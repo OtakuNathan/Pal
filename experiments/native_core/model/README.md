@@ -1358,3 +1358,13 @@ ambiguous/raw-control cases parse the immutable old and next manifests
 through a synchronous chunk iterator, compare the original last
 physical boundary, and normalize protocol envelopes. Nonmatching
 prefixes refuse before any provider submission.
+
+### Automatic endpoint admission
+
+The complete ABI 43 Anthropic economics/host/carrier contract is now
+consumed by the default direct endpoint route. Python retains only
+the opaque resident capability and cold affordability/expiration
+policy. Heartbeat uses the exact shape carrier and provider-only
+terminal receipt; transient compact consumes the native claim without
+retaining a new resident anchor. Older/incomplete images remain
+negotiated before any native submission.

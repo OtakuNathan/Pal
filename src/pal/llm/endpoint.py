@@ -25,14 +25,15 @@ from pal.llm.ir import (
 )
 from pal.llm.attempts import LLMAttemptResult
 from pal.llm.cache_capabilities import keepalive_profile
-from pal.llm.cache_keepalive import CacheKeepalive, NativeKeepaliveMaterial
+from pal.llm.cache_keepalive import CacheKeepalive, NativeKeepaliveMaterial, NativeAnthropicKeepaliveMaterial, KeepaliveMaterial
+from pal.llm.native_anthropic_evidence import NativeKeepaliveToken
 from pal.llm.decode_diagnostics import DecodeFailureCapture
 from pal.llm.response_evidence import WireResponseEvidence
 from pal.llm.models import LLMEndpointModel
 from pal.llm.model_hooks import ModelHookRegistry
 from pal.llm.native_model_service import NativeAuxKind, NativeBudgetPlan, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeModelHost
 from pal.llm.request_contracts import NativeGenerationInput
-from pal.llm.native_model_invocation import NativePreparedEvidence, NativeGenerationSettlement, NativeProjectionBridge, NativePull, NativeRouteAdmission, NativeRouteReason, NativeRetainedPrefix, NativeUpdate, iterate_native_auxiliary, iterate_native_model
+from pal.llm.native_model_invocation import NativePreparedEvidence, NativeGenerationSettlement, NativeProjectionBridge, NativePull, NativeRouteAdmission, NativeRouteReason, NativeRetainedPrefix, NativeUpdate, anthropic_keepalive_supported, invoke_native_anthropic_keepalive, iterate_native_auxiliary, iterate_native_model
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint, compile_endpoint_codec
 from pal.llm.endpoint_spec import LLMEndpointSpec, endpoint_spec_fingerprint
 from pal.llm.prompt_cache import PromptCacheCoordinator
@@ -104,6 +105,7 @@ class ShapeEndpointInvoker:
     lineage: ResponseLineage = field(default_factory=ResponseLineage, init=False, repr=False)
     _binding_lock: RLock = field(default_factory=RLock, init=False, repr=False)
     _native_closing: bool = field(default=False, init=False, repr=False)
+    _keepalive_generation: int = field(default=0, init=False, repr=False)
 
     @property
     def native_direct_projection(self) -> bool:
@@ -122,7 +124,8 @@ class ShapeEndpointInvoker:
                                                anthropic_scope=self.native_model_host.supports_anthropic_scope,
                                                automatic_cache=self.native_model_host.supports_automatic_cache,
                                                response_markers=allow_marker_generation and self._native_marker_generation(self.native_model_host),
-                                               completion_markers=allow_marker_generation and self._native_completion_marker_generation(self.native_model_host)) is NativeRouteReason.DIRECT
+                                               completion_markers=allow_marker_generation and self._native_completion_marker_generation(self.native_model_host),
+                                               anthropic_economics=allow_marker_generation and self._native_anthropic_generation(self.native_model_host)) is NativeRouteReason.DIRECT
 
     def _native_marker_generation(self, host: NativeModelHost) -> bool:
         return (self.native_direct_projection and host.supports_marker_evidence and host.supports_wire_diagnostics
@@ -131,6 +134,12 @@ class ShapeEndpointInvoker:
     def _native_completion_marker_generation(self, host: NativeModelHost) -> bool:
         return (self.native_direct_projection and host.supports_completion_wire_diagnostics
                 and host.supports_completion_provider_evidence and host.supports_automatic_cache)
+
+    def _native_anthropic_generation(self, host: NativeModelHost) -> bool:
+        return (self.native_direct_projection and host.supports_automatic_cache and host.supports_anthropic_wire_diagnostics
+                and host.supports_anthropic_provider_evidence and host.supports_anthropic_acceptance
+                and host.supports_anthropic_scope_retirement and host.supports_anthropic_ledger_observation
+                and host.supports_anthropic_keepalive_host and host.supports_anthropic_compact_claim)
 
     def native_direct_for(self, endpoint: LLMEndpointModel, request: LLMRequestIR | None = None, *,
                           allow_marker_generation: bool = True) -> bool:
@@ -155,8 +164,10 @@ class ShapeEndpointInvoker:
         with self._binding_lock:
             refresh = getattr(self.transport, "refresh_credentials", None)
             refreshed = bool(refresh() if callable(refresh) else False)
-            if refreshed and self.native_model_host is not None:
-                self.native_model_host.clear_endpoint_plans()
+            if refreshed:
+                self.clear_keepalive()
+                if self.native_model_host is not None:
+                    self.native_model_host.clear_endpoint_plans()
             return refreshed
 
     def resume_subscription(self, endpoint: LLMEndpointModel) -> None:
@@ -169,10 +180,10 @@ class ShapeEndpointInvoker:
             activate(endpoint_id)
 
     def close(self) -> None:
-        self.keepalive.clear()
+        with self._binding_lock:
+            self._native_closing = True
+            self.clear_keepalive()
         if self.native_model_host is not None:
-            with self._binding_lock:
-                self._native_closing = True
             self.native_model_host.close()
         close = getattr(self.transport, "close", None)
         if callable(close):
@@ -182,8 +193,8 @@ class ShapeEndpointInvoker:
 
     def prepare_endpoints(self, endpoints: Iterable[LLMEndpointModel]) -> None:
         endpoints = tuple(endpoints)
-        self.keepalive.clear()
         with self._binding_lock:
+            self.clear_keepalive()
             if isinstance(self.transport, DirectEndpointTransport):
                 self.transport.prepare_endpoints(endpoints)
             else:
@@ -221,16 +232,16 @@ class ShapeEndpointInvoker:
             return current[1]
 
     def configure_response_hooks(self, registry: ProviderResponseHookRegistry) -> None:
-        self.keepalive.clear()
         with self._binding_lock:
+            self.clear_keepalive()
             self.response_hooks = registry
             self._codecs.clear()
             if isinstance(self.transport, DirectEndpointTransport):
                 self.transport.configure_response_hooks(registry)
 
     def configure_model_hooks(self, registry: ModelHookRegistry) -> None:
-        self.keepalive.clear()
         with self._binding_lock:
+            self.clear_keepalive()
             self.model_hooks = registry
             self._codecs.clear()
             if isinstance(self.transport, DirectEndpointTransport):
@@ -248,11 +259,30 @@ class ShapeEndpointInvoker:
             with self._binding_lock:
                 host.retire_cache_turn(turn_id)
 
+    def _drop_keepalive(self, token: NativeKeepaliveToken | None) -> None:
+        if token is None:
+            return
+        host = self.native_model_host
+        if host is None:
+            logger.error("Native keepalive carrier has no host for release")
+            return
+        try:
+            host.drop_keepalive(token)
+        except Exception:
+            # Retire the upper authorization even if native release is refused.
+            # Exact token identity prevents it from revoking a newer carrier.
+            logger.exception("Native keepalive carrier release failed")
+
     def keepalive_snapshot(self, endpoint: LLMEndpointModel) -> dict[str, Any]:
+        self._drop_keepalive(self.keepalive.retire_inactive_anthropic())
         return self.keepalive.snapshot(endpoint_spec_fingerprint(endpoint))
 
     def clear_keepalive(self) -> None:
-        self.keepalive.clear()
+        with self._binding_lock:
+            self._keepalive_generation += 1
+            previous = self.keepalive.clear()
+            if previous is not None and isinstance(previous.native, NativeAnthropicKeepaliveMaterial):
+                self._drop_keepalive(previous.native.token)
 
     def claim_keepalive_compact(self, endpoint: LLMEndpointModel, epoch: str) -> bool:
         return self.keepalive.claim_compact(epoch, endpoint_spec_fingerprint(endpoint))
@@ -264,6 +294,7 @@ class ShapeEndpointInvoker:
         binding = self._binding(endpoint)
         anchor = self.keepalive.begin(epoch, endpoint_spec_fingerprint(binding.spec))
         if anchor is None:
+            self._drop_keepalive(self.keepalive.retire_inactive_anthropic())
             return False
         attempt_id = f"llm_keepalive_{uuid4().hex}"
         started = time.monotonic()
@@ -273,7 +304,15 @@ class ShapeEndpointInvoker:
         try:
             control.raise_if_cancelled()
             timeout = min(60., max(1., anchor.expires_at - started))
-            if anchor.native is not None:
+            if isinstance(anchor.native, NativeAnthropicKeepaliveMaterial):
+                host = self.native_model_host
+                if host is None or not isinstance(binding, LLMEndpoint) or not anthropic_keepalive_supported(host, binding):
+                    raise ValueError("native Anthropic keepalive carrier no longer supported")
+                accepted = invoke_native_anthropic_keepalive(host, binding, anchor.native.token,
+                    timeout_seconds=timeout, control=control,
+                    current=lambda: self.keepalive.current_heartbeat(anchor),
+                    admission=self._native_admission, on_evidence=evidence.observe_native)
+            elif isinstance(anchor.native, NativeKeepaliveMaterial):
                 host = self.native_model_host
                 material = anchor.native
                 heartbeat_request = material.heartbeat(binding.context, anchor.epoch)
@@ -334,6 +373,7 @@ class ShapeEndpointInvoker:
             renewed = self.keepalive.settle(anchor, evidence.usage, started_at=started,
                 accepted=accepted, provider=evidence.actual_provider,
                 rejection_reason="reasoning_removed" if reasoning_removed else "")
+            self._drop_keepalive(self.keepalive.retire_inactive_anthropic())
             logger.info("keepalive_settlement endpoint=%s epoch=%s renewed=%s read=%s write=%s reason=%s",
                 binding.spec.endpoint_id, anchor.epoch, renewed, evidence.usage.cached_input_tokens,
                 evidence.usage.cache_write_input_tokens, anchor.stopped or ("renewed" if renewed else "stale_anchor"))
@@ -673,7 +713,8 @@ class ShapeEndpointInvoker:
                                                    anthropic_scope=native_host.supports_anthropic_scope,
                                                    automatic_cache=native_host.supports_automatic_cache,
                                                    response_markers=self._native_marker_generation(native_host),
-                                                   completion_markers=self._native_completion_marker_generation(native_host))
+                                                   completion_markers=self._native_completion_marker_generation(native_host),
+                                                   anthropic_economics=self._native_anthropic_generation(native_host))
             if projection is not None and reason is NativeRouteReason.DIRECT:
                 reason = NativeRouteReason.WIRE_POLICY  # pinned compatibility plan
             if reason is not NativeRouteReason.DIRECT:
@@ -721,14 +762,32 @@ class ShapeEndpointInvoker:
                 finalize_request=lambda value: apply_provider_request_hooks(value, context),
             )
         epoch = str(request.metadata.get("keepalive_compact_epoch") or "")
-        if epoch:
-            fingerprint = endpoint_spec_fingerprint(binding.spec)
-            if not (self.keepalive.prove_compact(epoch, fingerprint, encoded) if encoded is not None
-                    else native_direct and self.keepalive.compact_valid(epoch, fingerprint)):
-                raise ValueError("hot cache compaction prefix no longer matches")
         resident = request.logical_scope_id == "pal:resident" and not request.metadata.get("transient_history")
-        if resident and not (epoch and native_direct):
-            self.keepalive.clear()
+        # A semantic warm compact is transient history under the resident
+        # logical scope. It can consume an existing claim, but must not
+        # publish a new Python keepalive anchor from the compact response.
+        carrier_admission = resident or bool(epoch and request.logical_scope_id == "pal:resident")
+        keepalive_requested = (carrier_admission and native_host is not None and plan.native_anthropic_policy is not None
+                               and anthropic_keepalive_supported(native_host, binding))
+        compact_token: NativeKeepaliveToken | None = None
+        capture_generation = 0
+        with self._binding_lock:
+            if epoch:
+                fingerprint = endpoint_spec_fingerprint(binding.spec)
+                if plan.native_anthropic_policy is not None:
+                    compact_token = self.keepalive.anthropic_compact_token(epoch, fingerprint)
+                    valid = keepalive_requested and compact_token is not None
+                else:
+                    valid = (self.keepalive.prove_compact(epoch, fingerprint, encoded) if encoded is not None
+                             else native_direct and self.keepalive.compact_valid(epoch, fingerprint))
+                if not valid:
+                    raise ValueError("hot cache compaction prefix no longer matches")
+            if resident:
+                if not (epoch and native_direct):
+                    self.clear_keepalive()
+                else:
+                    self._keepalive_generation += 1
+                capture_generation = self._keepalive_generation
         submitted = False
 
         def observe_submission() -> None:
@@ -826,6 +885,7 @@ class ShapeEndpointInvoker:
         prepared_receipt: NativePreparedEvidence | None = None
 
         native_settlement: NativeGenerationSettlement | None = None
+        offered_token: NativeKeepaliveToken | None = None
 
         def joined_generation(value: NativeGenerationSettlement) -> None:
             nonlocal native_settlement
@@ -844,8 +904,15 @@ class ShapeEndpointInvoker:
                     request_id=request_id, diagnostics=diagnostics, wire_description=value.wire_description)
                 plan = self.prompt_cache.bind_native_anthropic(plan, request, context, value.anthropic,
                     request_id=request_id, diagnostics=diagnostics, wire_description=value.wire_description)
-                if epoch and not self.keepalive.consume_native_compact(epoch, endpoint_spec_fingerprint(binding.spec), value.markers):
-                    raise ValueError("hot cache compaction prefix no longer matches")
+                if epoch:
+                    fingerprint = endpoint_spec_fingerprint(binding.spec)
+                    # Successful prepare is the native proof receipt. The upper
+                    # expiry/claim must still be current before first pull.
+                    consumed = (self.keepalive.consume_anthropic_compact(epoch, fingerprint, compact_token)
+                                if compact_token is not None
+                                else self.keepalive.consume_native_compact(epoch, fingerprint, value.markers))
+                    if not consumed:
+                        raise ValueError("hot cache compaction prefix no longer matches")
             prepared_receipt = value
             diagnostics.update(
                 native_projection_source=value.source.value, native_left_count=value.left_count,
@@ -873,6 +940,7 @@ class ShapeEndpointInvoker:
                     presentation=presentation, on_evidence=evidence.observe_native,
                     anthropic_policy=plan.native_anthropic_policy,
                     on_settlement=joined_generation if plan.native_anthropic_policy is not None else None,
+                    keepalive_requested=keepalive_requested, compact_token=compact_token,
                 )
             else:
                 capture = decode_with_capture(
@@ -1013,6 +1081,7 @@ class ShapeEndpointInvoker:
                                 and not (stream_control and stream_control.cancelled))
                     settlement = native_settlement.finish(accepted)
                     if settlement is not None:
+                        offered_token = settlement.keepalive_token
                         self.prompt_cache.bind_native_anthropic_settlement(plan, settlement)
                         diag["native_economic_settlement"] = settlement.kind.name.lower()
                     elif accepted and native_host is not None and native_host.supports_anthropic_ledger_observation:
@@ -1038,25 +1107,32 @@ class ShapeEndpointInvoker:
                                 plan.native_anthropic.applied if plan.native_anthropic is not None else (), **diag)
                         if (resident and submitted and plan.reminder and plan.mode == "explicit"
                                 and (encoded is not None and encoded.applied_cache_breakpoint_message_ids
-                                     or plan.native_markers is not None and plan.native_markers.points)):
+                                     or plan.native_markers is not None and plan.native_markers.points or offered_token is not None)):
                             try:
                                 profile = keepalive_profile(binding.spec, tuple(p.ttl for p in plan.breakpoints))
                                 if profile is not None and plan.reminder.ttl_seconds < profile.ttl_seconds:
                                     profile = replace(profile, ttl_seconds=plan.reminder.ttl_seconds)
                                 if profile is not None:
-                                    material = None
+                                    material: KeepaliveMaterial | None = None
                                     heartbeat = codec.prepare_keepalive(encoded, context) if encoded is not None else None
                                     if (encoded is None and prepared_receipt is not None and plan.native_markers is not None and
                                             native_host is not None and native_host.supports_provider_evidence):
                                         material_candidate = NativeKeepaliveMaterial(request, plan.native_markers, prepared_receipt.left)
                                         if material_candidate.supported(context):
                                             material = material_candidate
+                                    if offered_token is not None:
+                                        material = NativeAnthropicKeepaliveMaterial(offered_token)
                                     if heartbeat is not None or material is not None:
-                                        self.keepalive.capture(epoch=plan.reminder.observation_id, endpoint_id=binding.spec.endpoint_id,
-                                            binding=endpoint_spec_fingerprint(binding.spec), scope_key=plan.scope_key,
-                                            turn_id=str(request.metadata.get("turn_id") or ""), encoded=encoded,
-                                            native=material, plan_sequence=plan.plan_sequence, profile=profile, usage=usage, started_at=started_at,
-                                            provider=evidence.actual_provider)
+                                        with self._binding_lock:
+                                            if capture_generation == self._keepalive_generation and not self._native_closing:
+                                                retained = self.keepalive.capture(epoch=plan.reminder.observation_id, endpoint_id=binding.spec.endpoint_id,
+                                                    binding=endpoint_spec_fingerprint(binding.spec), scope_key=plan.scope_key,
+                                                    turn_id=str(request.metadata.get("turn_id") or ""), encoded=encoded,
+                                                    native=material, plan_sequence=plan.plan_sequence, profile=profile, usage=usage, started_at=started_at,
+                                                    provider=evidence.actual_provider)
+                                                if retained and isinstance(material, NativeAnthropicKeepaliveMaterial):
+                                                    offered_token = None
+                                                self._drop_keepalive(self.keepalive.retire_inactive_anthropic())
                             except Exception:
                                 # Optional idle optimization must never fail an accepted response.
                                 logger.exception("Could not retain a keepalive anchor")
@@ -1074,8 +1150,14 @@ class ShapeEndpointInvoker:
                         if callable(report_usage):
                             report_usage(endpoint, request_id=request_id, usage=usage, provider_response_count=1)
             finally:
-                if native_settlement is not None and not native_settlement.settled:
-                    native_settlement.finish(False)
+                try:
+                    if native_settlement is not None and not native_settlement.settled:
+                        native_settlement.finish(False)
+                finally:
+                    if compact_token is not None:
+                        self.keepalive.discard_anthropic_compact(compact_token)
+                        self._drop_keepalive(compact_token)
+                    self._drop_keepalive(offered_token)
 
     def _transport(self) -> LLMJSONTransportPort:
         if self.transport is None:

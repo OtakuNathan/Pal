@@ -9,6 +9,7 @@ import time
 
 from pal.llm.cache_capabilities import KeepaliveProfile
 from pal.llm.ir import LLMMessageIR, LLMRequestIR, LLMUsageIR, MessageRole, PromptRegionIR, TextPartIR, WireShape
+from pal.llm.native_anthropic_evidence import NativeKeepaliveToken
 from pal.llm.native_model_service import MarkerMode, NativeCacheMarkerEvidence, NativeLeftToken
 from pal.llm.shapes.base import EncodedRequest, ShapeContext, request_parameter_supported
 from pal.shared.json_values import freeze_json_mapping, thaw_json
@@ -71,6 +72,15 @@ class NativeKeepaliveMaterial:
         return any(point.path == previous.path and point.fingerprint == previous.fingerprint for point in evidence.points)
 
 
+@dataclass(frozen=True, slots=True)
+class NativeAnthropicKeepaliveMaterial:
+    """Only admission authority; the accepted wire stays with the shape owner."""
+    token: NativeKeepaliveToken
+
+
+KeepaliveMaterial = NativeKeepaliveMaterial | NativeAnthropicKeepaliveMaterial
+
+
 @dataclass
 class KeepaliveAnchor:
     epoch: str
@@ -92,7 +102,7 @@ class KeepaliveAnchor:
     stopped: str = ""
     in_flight: bool = False
     compact_claimed: bool = False
-    native: NativeKeepaliveMaterial | None = None
+    native: KeepaliveMaterial | None = None
 
     @property
     def budget(self) -> int:
@@ -136,25 +146,60 @@ class CacheKeepalive:
     def capture(self, *, epoch: str, endpoint_id: str, binding: str, scope_key: str,
                 turn_id: str, encoded: EncodedRequest | None = None, plan_sequence: int = 0,
                 profile: KeepaliveProfile, usage: LLMUsageIR, started_at: float,
-                provider: str, native: NativeKeepaliveMaterial | None = None) -> None:
+                provider: str, native: KeepaliveMaterial | None = None) -> bool:
         if (encoded is None) == (native is None):
             raise ValueError("keepalive anchor requires exactly one carrier")
         with self.lock:
             self.anchor = None
             if not complete_usage(usage):
-                return
+                return False
             if usage.input_tokens > 272000 and profile.ttl_seconds == 1800:
                 profile = replace(profile, input_price=profile.input_price * 2, output_multiplier=profile.output_multiplier * .75)
             target = usage.cached_input_tokens + usage.cache_write_input_tokens
             if target <= 0:
-                return
+                return False
             self.anchor = KeepaliveAnchor(epoch, endpoint_id, binding, scope_key, plan_sequence, turn_id,
                 freeze_encoded(encoded) if encoded is not None else None, profile, target,
                 usage.uncached_input_tokens, started_at + profile.ttl_seconds, provider, native=native)
+            return True
 
-    def clear(self) -> None:
+    def clear(self) -> KeepaliveAnchor | None:
         with self.lock:
+            previous, self.anchor = self.anchor, None
+            return previous
+
+    def retire_inactive_anthropic(self) -> NativeKeepaliveToken | None:
+        """Retain terminal policy diagnostics, but release the native wire."""
+        with self.lock:
+            a = self.anchor
+            if a is None or a.in_flight or not isinstance(a.native, NativeAnthropicKeepaliveMaterial):
+                return None
+            now = time.monotonic()
+            if not (a.stopped or now >= a.expires_at or
+                    (not a.in_flight and not a.compact_claimed and a.decision(now) == "stop")):
+                return None
+            material, a.native = a.native, None
+            return material.token
+
+    def anthropic_compact_token(self, epoch: str, binding: str) -> NativeKeepaliveToken | None:
+        with self.lock:
+            a = self.anchor
+            if not self.compact_valid(epoch, binding) or a is None or not isinstance(a.native, NativeAnthropicKeepaliveMaterial):
+                return None
+            return a.native.token
+
+    def consume_anthropic_compact(self, epoch: str, binding: str, token: NativeKeepaliveToken) -> bool:
+        with self.lock:
+            if self.anthropic_compact_token(epoch, binding) != token:
+                return False
             self.anchor = None
+            return True
+
+    def discard_anthropic_compact(self, token: NativeKeepaliveToken) -> None:
+        with self.lock:
+            a = self.anchor
+            if a is not None and isinstance(a.native, NativeAnthropicKeepaliveMaterial) and a.native.token == token:
+                self.anchor = None
 
     def snapshot(self, binding: str) -> dict[str, Any]:
         with self.lock:
@@ -253,7 +298,7 @@ class CacheKeepalive:
             if not self.compact_valid(epoch, binding):
                 return False
             anchor = self.anchor
-            return bool(anchor is not None and anchor.native is not None and anchor.native.proves_compact(evidence))
+            return bool(anchor is not None and isinstance(anchor.native, NativeKeepaliveMaterial) and anchor.native.proves_compact(evidence))
 
     def consume_native_compact(self, epoch: str, binding: str, evidence: NativeCacheMarkerEvidence | None) -> bool:
         with self.lock:

@@ -24,10 +24,10 @@ from pal.llm.ir import (
 )
 from pal.llm.response_evidence import NativeProviderEvidence
 from pal.llm.cache_policy import NativeAnthropicPolicy
-from pal.llm.native_anthropic_evidence import NativeAnthropicSettlement
+from pal.llm.native_anthropic_evidence import NativeAnthropicSettlement, NativeKeepaliveToken
 from pal.llm.native_model_service import (
     BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeComplete, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeEndpointConfig, EndpointConfiguration, NativeLeftToken,
-    NativeFailure, NativeInputLayout, NativeItem, NativeModelError, NativeModelHost, NativeObservation, NativePollError,
+    NativeFailure, NativeInputLayout, NativeItem, NativeKeepaliveCompleted, NativeModelError, NativeModelHost, NativeObservation, NativePollError,
     NativeReasoning, NativeText, NativeTool, SubmissionExtent, read_native_preview, read_native_preview_commits, NativeCacheMarkerEvidence, NativeWireDescription, NativeAnthropicEvidence, NativeGenerationCacheScope,
 )
 from pal.llm.request_contracts import NATIVE_LOCAL_REQUEST_FIELDS, NativeGenerationInput
@@ -305,7 +305,7 @@ class NativeRouteAdmission:
     @staticmethod
     def select(binding: EndpointCodec, request: LLMRequestIR | None, *, root_instructions: bool = False,
                shape_policy: bool = False, anthropic_scope: bool = False, automatic_cache: bool = False,
-               response_markers: bool = False, completion_markers: bool = False) -> NativeRouteReason:
+               response_markers: bool = False, completion_markers: bool = False, anthropic_economics: bool = False) -> NativeRouteReason:
         if not isinstance(binding, LLMEndpoint):
             return NativeRouteReason.ACCESS
         spec = binding.spec
@@ -319,7 +319,7 @@ class NativeRouteAdmission:
             return NativeRouteReason.EXTENSION
         from pal.llm.cache_capabilities import (CacheProfileError, supports_effort_updates,
                                                supports_turn_scoped_instructions)
-        from pal.llm.cache_policy import native_cache_affinity, native_response_marker_policy, native_completion_marker_policy, request_cache_context
+        from pal.llm.cache_policy import native_cache_affinity, native_response_marker_policy, native_completion_marker_policy, native_anthropic_policy, request_cache_context
         context = binding.context
         responses = context.wire_shape == WireShape.OPENAI_RESPONSE
         scoped_route = supports_turn_scoped_instructions(context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)
@@ -334,7 +334,8 @@ class NativeRouteAdmission:
             context = request_cache_context(context, request.metadata if request is not None else {})
             if (native_cache_affinity(context, automatic=automatic_cache) is None
                     and not (automatic_cache and ((response_markers and native_response_marker_policy(context) is not None)
-                        or (completion_markers and native_completion_marker_policy(context) is not None)))):
+                        or (completion_markers and native_completion_marker_policy(context) is not None)
+                        or (anthropic_economics and native_anthropic_policy(context) is not None)))):
                 return NativeRouteReason.WIRE_POLICY
         except CacheProfileError:
             # The compatibility compiler reports the invalid selection.
@@ -629,6 +630,74 @@ def _sampling_option(value: object) -> str:
     return value
 
 
+def anthropic_keepalive_supported(host: NativeModelHost, binding: EndpointCodec) -> bool:
+    from pal.llm.cache_capabilities import keepalive_profile
+    return (binding.context.wire_shape is WireShape.ANTHROPIC_MESSAGES
+            and host.supports_anthropic_keepalive_host and host.supports_anthropic_compact_claim
+            and keepalive_profile(binding.spec, ("1h",)) is not None)
+
+
+def invoke_native_anthropic_keepalive(
+    host: NativeModelHost, binding: LLMEndpoint, token: NativeKeepaliveToken, *,
+    timeout_seconds: float, control: LLMStreamControl,
+    current: Callable[[], bool], admission: Callable[[LLMEndpoint], ContextManager[None]],
+    on_evidence: Callable[[NativeProviderEvidence], None],
+) -> bool:
+    """Open the exact accepted carrier; never invoke the request compiler."""
+    control.raise_if_cancelled()
+    with admission(binding):
+        if not current():
+            raise _unsupported("native keepalive carrier expired or retired")
+        receipt = host.prepare_keepalive(binding.spec.endpoint_id, token, timeout_ms=int(timeout_seconds * 1000))
+    try:
+        resource = _Stream(host, receipt.stream_id, receipt.poll_fd)
+        owner = FdLease(resource_kind="llm.native.keepalive", _resource=resource,
+                        closer_sync=lambda x: x.close(), hard_closer_sync=lambda x: x.close())
+        capability = owner.acquire(operation_id="llm.keepalive", interrupt=lambda x, reason: x.cancel())
+    except BaseException:
+        host.close_stream(receipt.stream_id)
+        raise
+    bound = False
+    accepted = False
+    try:
+        control.bind(capability)
+        bound = True
+        if not current():
+            raise _unsupported("native keepalive carrier expired or retired before pull")
+        while True:
+            control.raise_if_cancelled()
+            value = capability.call_sync(lambda stream: stream.pull())
+            control.raise_if_cancelled()
+            if isinstance(value, NativeActivity):
+                if value.evidence is not None:
+                    on_evidence(value.evidence)
+                if value.http_status is not None:
+                    accepted = 200 <= value.http_status < 300
+                    if accepted:
+                        control.mark_provider_started()
+                elif accepted:
+                    control.touch_network()
+            elif isinstance(value, NativeKeepaliveCompleted):
+                on_evidence(value.evidence)
+                return accepted
+            elif isinstance(value, NativeFailure):
+                if value.evidence is not None:
+                    on_evidence(value.evidence)
+                raise _failure(value)
+            elif isinstance(value, NativeCancelled):
+                raise LLMStreamCancelledError("native keepalive cancelled")
+            else:
+                raise LLMProviderStartedError("unexpected native keepalive observation")
+    finally:
+        try:
+            outcome = capability.release_sync(reuse=False)
+            if outcome is not None and not outcome.is_detached:
+                raise LLMProviderStartedError("native keepalive stream close unconfirmed")
+        finally:
+            if bound:
+                control.unbind(capability)
+
+
 def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMRequestIR, *, auxiliary: bool = False,
                    anthropic_policy: NativeAnthropicPolicy | None = None) -> EndpointConfiguration:
     key = bound.auth.resolve()
@@ -665,6 +734,9 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
             affinity_identity = anthropic_policy.identity if anthropic_policy is not None else marker_policy.identity if marker_policy is not None else affinity.identity
             if compact_policy is not None:
                 affinity_identity = (*affinity_identity, "compact_markers", compact_scope)
+    heartbeat = anthropic_policy is not None and anthropic_keepalive_supported(host, bound)
+    if heartbeat:
+        affinity_identity = (*affinity_identity, "anthropic-keepalive")
     if host.retains_mount_plan:
         cached = host.cached_endpoint_plan(spec.endpoint_id, bound.lineage_generation, key, bindings, affinity_identity)
         if cached is not None:
@@ -678,6 +750,8 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
         options["cache_affinity"] = {"kind": affinity.kind.value, "profile": affinity.profile}
     if anthropic_policy is not None:
         options["anthropic_cache_policy"] = anthropic_policy.wire()
+        if heartbeat:
+            options["anthropic_keepalive"] = True
         if host.supports_anthropic_scope_retirement:
             options["anthropic_cache_binding"] = anthropic_policy.generation
     if marker_policy is not None:
@@ -940,7 +1014,13 @@ def iterate_native_model(
     retained_prefix: NativeRetainedPrefix | None = None,
     anthropic_policy: NativeAnthropicPolicy | None = None,
     on_settlement: Callable[[NativeGenerationSettlement], None] | None = None,
+    keepalive_requested: bool = False,
+    compact_token: NativeKeepaliveToken | None = None,
 ) -> Iterator[NativeUpdate]:
+    if (keepalive_requested or compact_token is not None) and (anthropic_policy is None or not anthropic_keepalive_supported(host, binding)):
+        raise _unsupported("native Anthropic keepalive authority")
+    if compact_token is not None and not keepalive_requested:
+        raise _unsupported("native compact claim requires capture")
     if anthropic_policy is not None and (on_settlement is None or encoded is not None or not host.supports_anthropic_acceptance):
         raise _unsupported("native Anthropic acceptance authority")
     if presentation and (not poll or not host.presents_native_updates):
@@ -978,7 +1058,7 @@ def iterate_native_model(
                                 expected_wire=proof, config=_native_config(host, bound, request, anthropic_policy=anthropic_policy), poll=poll, left=left,
                                 generation_input=generation_input, layout=layout,
                                 cache_scope=NativeGenerationCacheScope(str(request.metadata.get("turn_id") or request.metadata.get("artifact_turn_id") or ""),
-                                        str(request.metadata.get("turn_id", ""))) if anthropic_policy is not None else None)
+                                        str(request.metadata.get("turn_id", "")), keepalive_requested, compact_token) if anthropic_policy is not None else None)
     try:
         on_prepared(NativePreparedEvidence(receipt.wire_bytes, left.count if left is not None else 0,
                                            right_count, source, receipt.markers, left, receipt.wire_description, receipt.anthropic))

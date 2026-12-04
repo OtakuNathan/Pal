@@ -1924,3 +1924,31 @@ The endpoint's affordability, expiration and renewal policy still
 needs to pass this opaque capability through its cold driver. Explicit
 Anthropic automatic route admission remains fenced until that bridge
 and its end-to-end parity are verified.
+
+### Default explicit Anthropic route and opaque resident carrier
+
+The default direct route now admits the native Anthropic economic
+owner only when the complete wire/usage/acceptance/retirement/ledger
+and keepalive/compact-claim capabilities are available. The explicit
+older-image compatibility route is selected before submission. The
+supported native endpoint profile is unchanged by auxiliary Count or
+a nonresident request.
+
+The Python idle policy stores only the opaque accepted native token
+for Messages, not a request or replayed provider JSON. The bound
+keepalive program opens the existing carrier, transfers the stream
+through FdLease, observes provider-only usage and identity, and closes
+on every outcome. The cold affordability/expiry observer retains
+the existing renewal rules; explicit clear, profile/credential
+replacement, expiry and rejected renewal revoke the exact token.
+A resident capture generation stamp also rejects a receipt returned
+after a later clear. No Python request compiler or frozen history
+materialization is needed for heartbeat.
+
+A warm semantic compact may be transient history with the resident
+logical scope. It presents the exact outstanding token in the
+generation scope and consumes the upper claim only after native
+prefix verification and before first pull. Rejection releases the
+claim; an accepted transient compact cannot retain a new resident
+anchor. The native host's identity fence and the upper scheduling
+expiration remain separate checks.

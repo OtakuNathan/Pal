@@ -6956,3 +6956,40 @@ reported. Proofs: `/var/tmp/pal-compact-claim.gfuYTu`.
 
 The endpoint keepalive scheduling/renewal bridge and automatic route
 activation are outstanding. No push or live restart.
+
+## Default Anthropic native endpoint keepalive lifecycle
+
+The production endpoint now admits explicit Anthropic native
+economics in automatic mode. Forty-eight actual local HTTP cases
+cover direct/gateway, contiguous/retained table sources, successful
+renewal and compact, changed prefix refusal, insufficient read,
+provider failure, pre-admission and post-prepare cancellation, expiry,
+explicit clear, credential refresh, missing usage, rejected generation
+acceptance and an accepted offer superseded by clear. Portable
+generation/heartbeat/compact payloads are the comparison oracle;
+Python encode, marker planning and frozen history reads are forbidden
+during the native run. Count and nonresident generation preserve the
+accepted resident carrier. The retained compact cases run the actual
+async LLMRuntime generation program, its policy snapshot and retained
+measurement, the idle keepalive worker and transient compact with a
+single-use native claim.
+
+The broader 499-test regression passed 498 tests with one optional
+incompatible-image test skipped. The final expanded lifecycle suite
+passed all 48 cases after the transient-runtime and count assertions
+were added. Domain mypy passed 102 files; the keepalive policy module
+itself passed strict mypy. An additional strict endpoint/invocation
+check has the same 49 preexisting diagnostics as the exact previous
+revision, not a new clean full-module claim. Formal inventory passed;
+the native model topology and ABI are unchanged from the preceding
+40-safe/133-mutant TLC and 43-CTest verification.
+
+Two actual integrated cases (runtime retained hot compact and
+cancellation after prepare) passed under unsuppressed Memcheck.
+The Python process still has the independently reproduced 240-byte
+Pydantic import loss (exit 99); zero indirect loss and no invalid
+memory access were reported. Proofs:
+`/var/tmp/pal-anthropic-endpoint.pnDsbA`.
+
+Four local full CI batches have been started separately; their final
+results are not claimed here. No external push or live restart.
