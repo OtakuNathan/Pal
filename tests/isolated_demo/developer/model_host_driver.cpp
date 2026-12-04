@@ -12,7 +12,8 @@ void check(bool ok, std::source_location loc = std::source_location::current()) 
   }
 }
 m::MountInput mount(std::string image, std::string url) {
-  return {std::move(image), "endpoint", "offline", std::move(url), "openai_completion", "scope", "{}", "", {{"X-Arbitrary", "one"}}, true};
+  auto assembly = (std::filesystem::path(image).parent_path() / "pal_model_default_assembly.so").string();
+  return {std::move(image), "endpoint", "offline", std::move(url), "openai_completion", "scope", "{}", "", {{"X-Arbitrary", "one"}}, true, std::move(assembly)};
 }
 m::HostNumber opened(m::ModelHostLane& host, std::string request, std::string id) {
   auto result = host.generate({{"endpoint", std::move(request), 3000}, std::move(id), false});

@@ -495,7 +495,8 @@ public:
     MountIndex prepared;
     prepared.emplace(input.endpoint_id, stamp);
     EndpointConfig config{input.endpoint_id, input.model_id, input.base_url, {input.shape}, input.headers, std::move(options)};
-    auto status = registry_.publish(std::filesystem::path(input.image), std::move(config), {std::move(transport), {}, storage_});
+    auto status = registry_.publish_composed(std::filesystem::path(input.assembly_image), std::filesystem::path(input.image), std::move(config),
+                                             {std::move(transport), {}, storage_});
     if(status) {
       invalidate_keepalive_endpoint(input.endpoint_id);
       mounts_.write([&prepared](MountIndex& index) {

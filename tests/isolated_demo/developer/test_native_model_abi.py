@@ -23,3 +23,28 @@ def test_actual_live_model_rejects_incompatible_image_before_prepare(native_modu
         assert host.shutdown()
     finally:
         host.close()
+
+
+def test_model_assembly_is_required_and_mismatch_preserves_current_binding(native_module):
+    """Real model+shape image composition; no direct-shape retry on refusal."""
+    if not getattr(native_module, "MODEL_SERVICE_ENABLED", False):
+        pytest.skip("native model service required")
+    from dataclasses import replace
+
+    host = NativeModelHost(native_module)
+    config = NativeEndpointConfig("offline", "model", "http://127.0.0.1:1/v1",
+                                  "openai_response", "assembly-test", direct=True)
+    try:
+        host.mount(config)
+        # This is a valid .so, but exports the shape ABI, not the model ABI.
+        with pytest.raises(NativeModelMountError) as refused:
+            host.mount(replace(config, model_assembly="openai_response"))
+        assert refused.value.code == RegistryCode.ENTRY_MISSING
+        with pytest.raises(NativeModelMountError) as missing:
+            host.mount(replace(config, model_assembly="nonexistent_assembly"))
+        assert missing.value.code == RegistryCode.INVALID_PATH
+        # The previous valid binding has not been retired.
+        host.mount(config)
+        assert host.shutdown()
+    finally:
+        host.close()

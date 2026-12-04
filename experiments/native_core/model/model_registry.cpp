@@ -48,7 +48,8 @@ public:
   // Local dynamic-image ABI resources. Nothing outside this owning
   // generation retains the descriptor or the service pointer.
   void* library = nullptr;
-  ModuleV1 const* descriptor = nullptr;
+  void* assembly_library = nullptr;
+  ServiceDestroy destroy_service{};
   Service* service = nullptr;
   bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
   ~Generation() {
@@ -70,7 +71,8 @@ public:
       std::fputs("Pal model module: unjoined generation quarantined\n", stderr);
       return;
     }
-    if(service) descriptor->destroy(service);
+    if(service) destroy_service(service);
+    if(assembly_library && ::dlclose(assembly_library) != 0) std::fputs("Pal model assembly: loader close failed\n", stderr);
     if(library && ::dlclose(library) != 0) std::fputs("Pal model module: loader close failed\n", stderr);
   }
   bool phase_is(GenerationMachine::State phase) const noexcept {
@@ -121,7 +123,18 @@ void leave(Generation& generation) noexcept { generation.leave(); }
 }
 namespace {
 using Pin = std::shared_ptr<Generation>;
-RegistryValue<Pin> load(std::filesystem::path const& path, EndpointConfig const& config, IoPorts ports) noexcept {
+class LoadedShapeFactory final : public ShapeFactory {
+  ModuleV1 const* descriptor_; // borrowed only inside the pinned generation's assembly call
+public:
+  explicit LoadedShapeFactory(ModuleV1 const* descriptor) noexcept : descriptor_(descriptor) {}
+  ServiceBinding bind(EndpointConfig config, IoPorts ports) noexcept override {
+    if(config.shape.value != descriptor_->shape_id) return {{RegistryCode::abi_mismatch}};
+    auto* service = descriptor_->create(config, std::move(ports));
+    if(!service) return {{RegistryCode::bind_refused}};
+    return {{}, OwnedService(service, ServiceDestroy{descriptor_->destroy})};
+  }
+};
+RegistryValue<Pin> load(std::filesystem::path assembly, std::filesystem::path path, EndpointConfig config, IoPorts ports) noexcept {
   std::error_code error;
   if(!path.is_absolute() || !std::filesystem::is_regular_file(path, error)) return {{RegistryCode::invalid_path, error}};
   auto generation = std::make_shared<Generation>();
@@ -130,12 +143,45 @@ RegistryValue<Pin> load(std::filesystem::path const& path, EndpointConfig const&
   ::dlerror();
   auto entry = reinterpret_cast<ModuleEntry>(::dlsym(generation->library, "pal_model_module_v1"));
   if(::dlerror() || !entry) return {{RegistryCode::entry_missing}};
-  generation->descriptor = entry();
-  auto* descriptor = generation->descriptor;
-  if(!descriptor || descriptor->version != module_abi || descriptor->size != sizeof(ModuleV1) || !descriptor->shape_id ||
-     config.shape.value != descriptor->shape_id || !descriptor->create || !descriptor->destroy)
+  auto* descriptor = entry();
+  if(!descriptor || descriptor->version != module_abi || descriptor->size != sizeof(ModuleV1) || !descriptor->shape_id || !descriptor->create ||
+     !descriptor->destroy)
     return {{RegistryCode::abi_mismatch}};
-  generation->service = descriptor->create(config, std::move(ports));
+  auto factory = std::make_unique<LoadedShapeFactory>(descriptor);
+  ServiceBinding binding;
+  if(assembly.empty()) {
+    // Explicit lower-level shape tests only. Production mounts require a
+    // model image and cannot select this entry after a failed assembly.
+    binding = factory->bind(std::move(config), std::move(ports));
+  } else {
+    if(!assembly.is_absolute() || !std::filesystem::is_regular_file(assembly, error)) return {{RegistryCode::invalid_path, error}};
+    generation->assembly_library = ::dlopen(assembly.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if(!generation->assembly_library) return {{RegistryCode::open_failed}};
+    ::dlerror();
+    auto assemble = reinterpret_cast<AssemblyEntry>(::dlsym(generation->assembly_library, "pal_model_assembly_v1"));
+    if(::dlerror() || !assemble) return {{RegistryCode::entry_missing}};
+    auto* model = assemble();
+    if(!model || model->version != module_abi || model->size != sizeof(ModelAssemblyV1) || !model->identity || !*model->identity || !model->create ||
+       !model->destroy)
+      return {{RegistryCode::abi_mismatch}};
+    auto owner = std::unique_ptr<ModelAssembler, void (*)(ModelAssembler*) noexcept>(model->create(), model->destroy);
+    if(!owner) return {{RegistryCode::bind_refused}};
+    binding = owner->bind(std::move(config), std::move(ports), std::move(factory));
+  }
+  // A broken trusted image must not make the registry call a null
+  // destructor or unload executable code from a service it cannot join.
+  if(binding.value && !binding.value.get_deleter().destroy) {
+    (void)binding.value.release();
+    generation->library = nullptr;
+    generation->assembly_library = nullptr;
+    std::fputs("Pal model assembly: service without a destroy contract quarantined\n", stderr);
+    return {{RegistryCode::bind_refused}};
+  }
+  if(binding.value) {
+    generation->destroy_service = binding.value.get_deleter();
+    generation->service = binding.value.release();
+  }
+  if(!binding) return {binding.status};
   if(!generation->service) return {{RegistryCode::bind_refused}};
   if(!generation->service->quiescent()) return {{RegistryCode::bound_with_work}};
   return {{}, std::move(generation)};
@@ -186,15 +232,23 @@ Registry::~Registry() {
   if(!result) std::fputs("Pal model registry: unjoined generations quarantined\n", stderr);
 }
 RegistryStatus Registry::publish(std::filesystem::path file, EndpointConfig config, IoPorts ports) noexcept {
+  return publish_impl({}, std::move(file), std::move(config), std::move(ports));
+}
+RegistryStatus Registry::publish_composed(std::filesystem::path assembly, std::filesystem::path shape, EndpointConfig config, IoPorts ports) noexcept {
+  if(assembly.empty()) return {RegistryCode::invalid_path};
+  return publish_impl(std::move(assembly), std::move(shape), std::move(config), std::move(ports));
+}
+RegistryStatus Registry::publish_impl(std::filesystem::path assembly, std::filesystem::path file, EndpointConfig config, IoPorts ports) noexcept {
   if(!state_->on_owner()) return {RegistryCode::wrong_owner};
   if(!state_->data.read([](RegistryData const& d) { return d.phase.state() == RegistryMachine::State::Open; })) return {RegistryCode::closed};
   if(config.endpoint_id.empty()) return {RegistryCode::invalid_identity};
   // Load, validate and allocate a detached candidate outside all registry
   // Lease scopes. A rejected candidate is destroyed on this same owner.
-  auto next = load(file, config, ports);
+  auto endpoint = config.endpoint_id;
+  auto next = load(std::move(assembly), std::move(file), std::move(config), std::move(ports));
   if(!next) return next.status;
   std::map<std::string, Pin, std::less<>> prepared;
-  prepared.emplace(std::move(config.endpoint_id), std::move(next.value));
+  prepared.emplace(std::move(endpoint), std::move(next.value));
   return state_->data.write([&prepared](RegistryData& data) -> RegistryStatus {
     if(data.phase.state() != RegistryMachine::State::Open) return {RegistryCode::closed};
     auto candidate = prepared.begin();

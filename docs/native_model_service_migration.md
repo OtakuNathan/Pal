@@ -65,6 +65,18 @@ test are recorded. A test-only fixture or an optional ABI declaration is
 not production-path evidence.
 
 Satellite boundary verification: exception-disabled build, 43 CTest, 275
-focused projection/control tests, 232 compatibility/contract tests, 246
+focused projection/control tests, 232 compatibility/contract tests, 248
 additional runtime/cache/compact tests, and private live-config/history
 replay selected direct Native without any external provider submission.
+
+Model assembly milestone: production native mounts now require an explicit
+model assembly image, independently loaded from the shape image. A value-
+owned erased ShapeFactory capability is passed to the ModelAssembler;
+a single existing registry generation owns both image lifetimes and the
+returned service. Failed model binding cannot retry direct shape creation
+or retire the published binding. This is the first assembly seam, not yet
+the independent common-strategy binding or the final native-only ingress.
+Verified: CTest 43/43, 294 Python/native parity cases (1 opposite-mode image
+test skipped), and the new wrong-module/missing-module regression. Actual
+registry/host/compact/etc. TLC suite: 40 safe checks, 133 expected mutant
+counterexamples. The resident is not yet activated.
