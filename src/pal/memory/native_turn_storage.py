@@ -30,7 +30,7 @@ from pal.memory.native_ingress import InterjectionMemberWire, _interjection_memb
 from pal.memory.native_prompt_inputs import PromptPlanWire, encode_candidate, encode_checklist, encode_stable, _encode_message
 from pal.memory.contracts import InterjectionRejectedError, L1CloseKind
 from pal.memory.context_view import projected_messages
-from pal.memory.native_submission import FrozenReplayFacts, NativeCompactRestriction, NativeFrozenSource, NativeFrozenSpan, NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
+from pal.memory.native_submission import NativeDiagnosticRight, FrozenReplayFacts, NativeCompactRestriction, NativeFrozenSource, NativeFrozenSpan, NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
 from pal.memory.visibility_values import ContextRecordFacts, LegacyPreambleSource, LegacyPrefixReceipt, LegacyStableInstructions, PreamblePin, RoundSafetyEvidence, RoundSafetyKind, portable_round_safety
 from pal.shared.json_values import freeze_json_mapping
 
@@ -210,6 +210,7 @@ class NativeTableBinding(Protocol):
     def project_compact_successor(self, pin: object, stable: str) -> tuple[CompactInputWire, object | None]: ...
     def capture_frozen_source(self, whole: int, intra: int, suffix: str, borrowed: tuple[int, ...]) -> FrozenSourceWire: ...
     def capture_mixed_source(self, whole: int, intra: int, suffix: str, borrowed: tuple[int, ...]) -> tuple[FrozenSourceWire, object | None, tuple[str | BorrowedFrozenTurn, ...], bool, tuple[tuple[str, str, str], ...]]: ...
+    def capture_diagnostic_right(self, whole: int, intra: int) -> tuple[int, str, object | None]: ...
     def capture_frozen_span(self, whole: int, intra: int, stamp: str) -> tuple[int, str, object | None]: ...
     def validate_frozen_span(self, pin: object, whole: int, intra: int, stamp: str) -> tuple[int, str, bool]: ...
     def prepare_tool_contexts(self, turn_id: str, request: tuple[object, tuple[tuple[tuple[str, str, str, tuple[str, ...]], ...], ...]],
@@ -277,6 +278,8 @@ class NativeTableModule(Protocol):
     read_frozen_turn: Callable[[object, int], tuple[int, str, str]]
     read_frozen_ids: Callable[[object], tuple[int, str, int, tuple[str, ...]]]
     HISTORY_FROZEN_SPAN_ENABLED: int
+    HISTORY_DIAGNOSTIC_RIGHT_ENABLED: int
+    read_diagnostic_right: Callable[[object], tuple[int, str, str]]
     HISTORY_BOUNDARY_READ_ENABLED: int
     HISTORY_COMPACT_RESTRICTION_ENABLED: int
     HISTORY_COMPACT_INSTALL_ENABLED: int
@@ -540,6 +543,15 @@ def _read_frozen_compact_refs(read: Callable[[object, bool], tuple[int, str, str
     return refs
 
 
+def _read_diagnostic_right(read: Callable[[object], tuple[int, str, str]], pin: object) -> list[dict[str, Any]]:
+    code, detail, body = read(pin)
+    _check("read diagnostic R", code, detail)
+    value = json.loads(body)
+    if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
+        raise L1TurnProtocolError("invalid diagnostic R snapshot")
+    return value
+
+
 def _read_frozen_turn(read: Callable[[object, int], tuple[int, str, str]], pin: object, position: int) -> L1TurnIR:
     code, diagnostic, payload = read(pin, position)
     _check("read frozen turn", code, diagnostic)
@@ -559,8 +571,9 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
     only while a compatibility caller already holds that immutable record.
     """
 
-    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, initial_snapshot_references: bool = False, compact_references: bool = False, conversation_membership: bool = False, projection_facts: bool = False, compact_id_reader: Callable[[object], tuple[str, ...]] | None = None, range_composer: NativeRangeComposer | None = None, tool_success: bool = False, tool_hint: bool = False, typed_tool_result: bool = False, effort_history: bool = False, metadata_reader: Callable[[object], tuple[int, str, str]] | None = None, scoped_prompt: bool = False, legacy_preamble: bool = False, preamble: bool = False, preamble_batch: bool = False, context_facts: bool = False, active_projection: bool = False, scoped_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, tool_reference_reader: Callable[[object], tuple[int, str, str]] | None = None, context_mutation: bool = False, opening: bool = False, registered_opening: bool = False, interjection: bool = False, tool_context: bool = False, prompt_plan: bool = False, native_text_context_digest: bool = False, record_action: bool = False, replay_repair_root: str = "", active_record: bool = False, frozen_span: bool = False, frozen_readers: FrozenSourceReaders | None = None, complete_source: CompleteFrozenSource | None = None, compact_install: bool = False, compact_restriction: bool = False, boundary_read: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None, control_selection: bool = False) -> None:
+    def __init__(self, constructor: Callable[[int], NativeTableBinding], *, initial_snapshot_references: bool = False, compact_references: bool = False, conversation_membership: bool = False, projection_facts: bool = False, compact_id_reader: Callable[[object], tuple[str, ...]] | None = None, range_composer: NativeRangeComposer | None = None, tool_success: bool = False, tool_hint: bool = False, typed_tool_result: bool = False, effort_history: bool = False, metadata_reader: Callable[[object], tuple[int, str, str]] | None = None, scoped_prompt: bool = False, legacy_preamble: bool = False, preamble: bool = False, preamble_batch: bool = False, context_facts: bool = False, active_projection: bool = False, scoped_projection: bool = False, response_pin: bool = False, delta_pin: bool = False, tool_reference_reader: Callable[[object], tuple[int, str, str]] | None = None, context_mutation: bool = False, opening: bool = False, registered_opening: bool = False, interjection: bool = False, tool_context: bool = False, prompt_plan: bool = False, native_text_context_digest: bool = False, record_action: bool = False, replay_repair_root: str = "", active_record: bool = False, frozen_span: bool = False, frozen_readers: FrozenSourceReaders | None = None, complete_source: CompleteFrozenSource | None = None, compact_install: bool = False, compact_restriction: bool = False, boundary_read: bool = False, submission: Callable[[object], tuple[int, str, str]] | None = None, selection: tuple[Callable[[object], tuple[int, str, str]], Callable[[object, int], tuple[int, str, str]]] | None = None, control_selection: bool = False, diagnostic_right_reader: Callable[[object], tuple[int, str, str]] | None = None) -> None:
         self._native = constructor(0)
+        self._diagnostic_right_reader = diagnostic_right_reader
         if initial_snapshot_references:
             self.capture_snapshot_references = self._capture_snapshot_references
         if compact_references:
@@ -933,6 +946,15 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
                                   partial(_read_compact_ids, self._frozen_readers.ids, "read frozen message identities"), replay, MappingProxyType(aliases),
                                   partial(_read_frozen_compact_refs, read_refs, pin) if read_refs is not None else None,
                                   partial(_project_compact_input, compact_input, self._compact_id_reader, self._range_composer, pin) if compact_input else None)
+
+    def capture_diagnostic_right(self, whole: int, intra: int) -> NativeDiagnosticRight | None:
+        if self._diagnostic_right_reader is None:
+            return None
+        code, detail, pin = self._native.capture_diagnostic_right(whole, intra)
+        _check("capture diagnostic R", code, detail)
+        if pin is None:
+            raise L1TurnProtocolError("native diagnostic R pin missing")
+        return NativeDiagnosticRight(pin, partial(_read_diagnostic_right, self._diagnostic_right_reader))
 
     def capture_frozen_span(self, whole: int, intra: int, stamp: str) -> NativeFrozenSpan | None:
         if not self._frozen_span:
@@ -1761,6 +1783,10 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
                       binding.read_frozen_compact_refs if has_compact_refs else None, compact_input,
                       binding.insert_compact_seed if has_successor else None, insert_pinned, prefix_pins) if has_frozen_source else None
     try:
+        diagnostic_reader = binding.read_diagnostic_right if binding.HISTORY_DIAGNOSTIC_RIGHT_ENABLED == 1 else None
+    except AttributeError:
+        diagnostic_reader = None
+    try:
         frozen_span = binding.HISTORY_FROZEN_SPAN_ENABLED == 1
     except AttributeError:
         frozen_span = False
@@ -1785,4 +1811,4 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
     except AttributeError:
         preamble_batch = False
     return lambda: NativeTurnTable(constructor, initial_snapshot_references=initial_snapshot_references, compact_references=compact_references, conversation_membership=conversation_membership, preamble_batch=preamble_batch, opening=opening, registered_opening=registered_opening, interjection=interjection, projection_facts=projection_facts, compact_id_reader=compact_id_reader, range_composer=range_composer, tool_success=tool_success, tool_hint=tool_hint, typed_tool_result=typed_tool_result, effort_history=effort_history, metadata_reader=metadata_reader, scoped_prompt=scoped_prompt, legacy_preamble=legacy_preamble,
-                                   preamble=preamble, context_facts=context_facts, selection=selection, control_selection=control_selection, submission=submission, active_projection=active_projection, scoped_projection=scoped_projection, response_pin=response_pin, delta_pin=delta_pin, tool_reference_reader=binding.read_tool_references if tool_mutation else None, context_mutation=context_mutation, tool_context=tool_context, prompt_plan=prompt_plan, native_text_context_digest=native_text_context_digest, record_action=record_action, replay_repair_root=repair_root, active_record=active_record, frozen_span=frozen_span, frozen_readers=frozen_readers, complete_source=complete_source, compact_install=compact_install, compact_restriction=compact_restriction, boundary_read=boundary_read)
+                                   preamble=preamble, context_facts=context_facts, selection=selection, control_selection=control_selection, submission=submission, active_projection=active_projection, scoped_projection=scoped_projection, response_pin=response_pin, delta_pin=delta_pin, tool_reference_reader=binding.read_tool_references if tool_mutation else None, context_mutation=context_mutation, tool_context=tool_context, prompt_plan=prompt_plan, native_text_context_digest=native_text_context_digest, record_action=record_action, replay_repair_root=repair_root, active_record=active_record, frozen_span=frozen_span, frozen_readers=frozen_readers, complete_source=complete_source, compact_install=compact_install, compact_restriction=compact_restriction, boundary_read=boundary_read, diagnostic_right_reader=diagnostic_reader)

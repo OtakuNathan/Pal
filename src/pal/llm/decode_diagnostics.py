@@ -17,9 +17,10 @@ import traceback
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from pal.foundation.log_paths import pal_log_root
+from pal.foundation.diagnostics import diagnostic_text
 from pal.shared.json_values import thaw_json
 
 logger = logging.getLogger(__name__)
@@ -66,7 +67,8 @@ class DecodeFailureCapture:
         self.retained_bytes += len(encoded)
 
     def save(
-        self, exc: BaseException, *, request_context: Any = None, **metadata: Any,
+        self, exc: BaseException, *, request_context: Any = None,
+        request_context_reader: Callable[[], Any] | None = None, **metadata: Any,
     ) -> Path | None:
         """Best effort: persistence must never replace the original failure."""
         temporary: str | None = None
@@ -88,7 +90,7 @@ class DecodeFailureCapture:
                 "capture_errors": self.capture_errors,
                 "complete_capture": not (self.dropped_frames or self.truncated_frames or self.capture_errors),
                 "frames": [json.loads(frame) for frame in self.frames],
-                "request_context": _bounded_context(request_context),
+                "request_context": _read_context(request_context, request_context_reader),
             }
             with _WRITE_LOCK:
                 root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -124,6 +126,22 @@ def _capture_order(path: Path) -> tuple[int, str]:
     if len(timestamp) == 20 and timestamp.isascii() and timestamp.isdecimal():
         return int(timestamp), path.name
     return path.stat().st_mtime_ns, path.name
+
+
+def _read_context(identity: Any, reader: Callable[[], Any] | None) -> dict[str, Any] | None:
+    if reader is None:
+        return _bounded_context(identity)
+    try:
+        return _bounded_context(reader())
+    except Exception as exc:
+        # The native snapshot reader is diagnostic, not another business
+        # operation. Preserve the original failure and frame capture even
+        # if this optional read fails; explicitly mark the snapshot absent.
+        return {
+            "complete_capture": False,
+            "snapshot_identity": thaw_json(identity),
+            "capture_error": f"{type(exc).__name__}: {diagnostic_text(exc, limit=500)}",
+        }
 
 
 def _bounded_context(context: Any) -> dict[str, Any] | None:

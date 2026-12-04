@@ -386,6 +386,37 @@ void tool_result_publication() {
   check(final.shared_prefix(before_close, final->size()) == before_close->size());
   check(final->size() == before_close->size() + 1 && final->back().semantic_kind == "runtime_generated_closure");
 }
+void diagnostic_right_contract() {
+  TurnTable table;
+  auto left = ir::Json::parse(turn("L", "settled", 1, "excluded"), nullptr, false);
+  left["messages"].push_back(ir::Json::parse(fragment("left-tail", "visible suffix"), nullptr, false));
+  for(auto const& value : {left.dump(), turn("A", "active", 2, "active user")}) {
+    auto opened = table.prepare(TableChange::append, {{value}});
+    check(bool(opened.outcome) && bool(table.publish(opened.ticket)));
+  }
+  check(bool(table.stream_assistant("A", fragment("draft", "original draft")).outcome));
+  auto captured = table.capture_diagnostic_right({0, 1});
+  auto repeated = table.capture_diagnostic_right({0, 1});
+  check(bool(captured.outcome) && bool(repeated.outcome) && captured.pin.value && repeated.pin.value);
+  auto const& snapshot = *captured.pin.value;
+  check(snapshot.count == 3 && snapshot.spans.size() == 2);
+  check(snapshot.spans[0].begin == 1 && snapshot.spans[0].base == repeated.pin.value->spans[0].base);
+  check(snapshot.spans[1].base == repeated.pin.value->spans[1].base && snapshot.spans[1].draft.has_value());
+  check(bool(table.stream_assistant("A", fragment("draft", "changed draft")).outcome));
+  auto reset = table.prepare(TableChange::replace_all, {});
+  check(bool(reset.outcome) && bool(table.publish(reset.ticket)));
+  auto read = read_diagnostic_right(captured.pin);
+  check(bool(read.outcome));
+  auto json = ir::Json::parse(read.payload, nullptr, false);
+  check(json.is_array() && json.size() == 3);
+  check(json[0]["message_id"] == "left-tail" && json[1]["message_id"] == "m" && json[2]["message_id"] == "draft");
+  check(json[2] == std::get<ir::Json>(ir::encode_message(*snapshot.spans[1].draft)));
+  check(std::get<ir::Text>(snapshot.spans[1].draft->parts.front()).text == "original draft");
+  auto empty = table.capture_diagnostic_right({0, 0});
+  check(bool(empty.outcome) && read_diagnostic_right(empty.pin).payload == "[]");
+  check(table.capture_diagnostic_right({1, 0}).outcome.code == TableCode::invalid);
+  check(read_diagnostic_right({}).outcome.code == TableCode::invalid);
+}
 void frozen_span_contract() {
   TurnTable direct, foreign;
   auto left = ir::Json::parse(turn("L", "settled", 1, "left"), nullptr, false);
@@ -967,6 +998,10 @@ void pinned_history_range_contract() {
   check(!refused.outcome && !refused.raw && !refused.wire);
 }
 int main(int argc, char** argv) {
+  if(argc == 2 && std::string_view(argv[1]) == "--diagnostic-right") {
+    diagnostic_right_contract();
+    return 0;
+  }
   pinned_history_range_contract();
   if(argc == 2 && std::string_view(argv[1]) == "--pinned-range") return 0;
   message_series_contract();
@@ -982,6 +1017,7 @@ int main(int argc, char** argv) {
   typed_tool_result_fields();
   tool_result_publication();
   frozen_span_contract();
+  diagnostic_right_contract();
   compact_install_contract();
   semantic_checkpoint_contract();
   tool_context_pin_publication();

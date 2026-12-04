@@ -523,6 +523,7 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableSubmiss
 };
 namespace frozen_span_py_detail {
 inline constexpr char span_name[] = "pal.native.frozen_span.v2";
+inline constexpr char diagnostic_right_name[] = "pal.native.diagnostic_right.v1";
 inline constexpr char successor_name[] = "pal.native.compact_successor.v1";
 inline constexpr char draft_name[] = "pal.native.frozen_stamp_draft.v1";
 template <class Pin, const char* Name> struct Capsule {
@@ -547,6 +548,16 @@ template <class Pin, const char* Name> struct Capsule {
   }
 };
 }
+template <>
+struct py_backend::converter<::pal::native_v1::history::DiagnosticRightPin>
+    : frozen_span_py_detail::Capsule<::pal::native_v1::history::DiagnosticRightPin, frozen_span_py_detail::diagnostic_right_name> {};
+template <> struct py_backend::converter<::pal::native_v1::history::TableDiagnosticRight> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableDiagnosticRight value) {
+    return history_py_detail::checked(
+        Py_BuildValue("(iNN)", static_cast<int>(value.outcome.code), table_py_detail::diagnostic(ctx, value.outcome),
+                      history_py_detail::checked(converter<::pal::native_v1::history::DiagnosticRightPin>::to(ctx, std::move(value.pin)))));
+  }
+};
 template <>
 struct py_backend::converter<::pal::native_v1::history::FrozenSpanPin>
     : frozen_span_py_detail::Capsule<::pal::native_v1::history::FrozenSpanPin, frozen_span_py_detail::span_name> {};

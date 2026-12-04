@@ -1075,6 +1075,26 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
                     continuation.finalization_only = True
             return await finalize(executor, continuation, outcome)
         monkeypatch.setattr(TurnExecutor, "_finalize_accepted_contribution", final_round)
+    diagnostic_captures = []
+    if getattr(native_module, "HISTORY_DIAGNOSTIC_RIGHT_ENABLED", False):
+        from pal.core.turn_executor import TurnExecutor
+        from pal.memory.history_root import HistoryRoot
+        from pal.memory.native_submission import NativeDiagnosticRight
+        original_diagnostic = TurnExecutor._llm_failure_context
+
+        def no_diagnostic_body(*args, **kwargs):
+            raise AssertionError("successful native round read physical diagnostic R")
+
+        def capture_diagnostic(executor, continuation):
+            with monkeypatch.context() as patch:
+                patch.setattr(HistoryRoot, "right_messages", no_diagnostic_body)
+                context, pin = original_diagnostic(executor, continuation)
+            assert pin is not None
+            diagnostic_captures.append(context["llm_round_index"])
+            return context, pin
+
+        monkeypatch.setattr(TurnExecutor, "_llm_failure_context", capture_diagnostic)
+        monkeypatch.setattr(NativeDiagnosticRight, "read", no_diagnostic_body)
     receipts = []
     advice = []
     original_receipt = native_bridge.effect_receipt
@@ -1166,6 +1186,8 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
         assert advice == [stagnation]
     if native_position:
         assert native_rounds == [1, 2]
+    if getattr(native_module, "HISTORY_DIAGNOSTIC_RIGHT_ENABLED", False):
+        assert diagnostic_captures == [1, 2]
     if stagnation:
         assert "Tool execution has been terminated." in json.dumps(wire[1], ensure_ascii=False)
     assert len(observed) == 1 and observed[0][0] is not None

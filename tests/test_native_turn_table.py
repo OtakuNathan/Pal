@@ -488,7 +488,12 @@ def test_compact_anchor_and_repair_reuse_exact_native_batches(native_module, tab
     cache = PromptCacheCoordinator()
     plan = PromptCachePlan("scope", "key", PromptCacheDialect.OPENAI_AUTOMATIC,
         anchor=PromptCacheTrackPlan("anchor", "5m", submitted_message_id="frozen", submitted_fingerprint="fingerprint"))
+    from pal.llm.ir import NativeFailureContext
+    base = replace(base, native_failure_context=NativeFailureContext({"turn_id": "prior"}, forbidden),
+                   metadata={"failure_context": {"turn_id": "prior"}})
     cache._remember(plan, request=base, context=ctx)
+    retained_anchor = cache.eligible_anchor_request(logical_scope_id="pal:resident", endpoint_id="endpoint")["request"]
+    assert retained_anchor.native_failure_context is None and "failure_context" not in retained_anchor.metadata
     addition = message(MessageRole.ASSISTANT, "new in L", PromptRegionIR.SETTLED_HISTORY)
     store.append(L1TurnIR("second", (addition,), L1TurnState.SETTLED))
     memory.history_root.promote()

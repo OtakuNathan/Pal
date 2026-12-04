@@ -42,7 +42,7 @@ from pal.memory.turn_ir import (
     left_span_stamp,
 )
 from pal.shared.tool_protocol import ToolResultIR
-from pal.memory.native_submission import NativeSubmissionMessages, SubmissionFence
+from pal.memory.native_submission import NativeDiagnosticRight, NativeSubmissionMessages, SubmissionFence
 from pal.memory.history_owner import (
     HistoryOwnerFactory, HistoryOwnerState, OwnerChangeKind, OwnerReservation,
     PythonHistoryOwner, HistoryOwnerError, OwnerStatus,
@@ -254,6 +254,9 @@ class HistoryRoot:
 
     def left_messages(self) -> tuple[LLMMessageIR, ...]:
         return tuple(m for t in self.left_turns() for m in t.messages)
+
+    def capture_diagnostic_right(self) -> NativeDiagnosticRight | None:
+        return self.store.capture_diagnostic_right(self._cut.turn_count, self._cut.intra_messages)
 
     def right_messages(self) -> tuple[LLMMessageIR, ...]:
         return tuple(m for t in self.right_turns() for m in t.messages)

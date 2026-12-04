@@ -11,7 +11,7 @@ from pal.memory.history_contracts import CutPosition, SnapshotReferenceSource, C
 from pal.memory.continuity import ANCHOR_KEY, Continuity
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
 from pal.memory.visibility_values import LegacyPreambleSource, IndexedMessages, PreamblePin, RoundSafetyEvidence
-from pal.memory.native_submission import NativeCompactRestriction, NativeFrozenSource, NativeFrozenSpan
+from pal.memory.native_submission import NativeDiagnosticRight, NativeCompactRestriction, NativeFrozenSource, NativeFrozenSpan
 from pal.foundation.native_ir_pin import NativeIRPin
 from pal.memory.contracts import InterjectionPublishedError
 from pal.memory.turn_storage import ConversationKeys, ContextAppend, InterjectionAppend, PromptPlanRequest, RecordAction, NativeRecordPublication, L1TurnProtocolError, NativeToolMutation, NativeToolPublication, NativeControlSelectionPort, PythonTurnTable, TurnChange, TurnTableFactory, _protocol_ids
@@ -398,6 +398,9 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
 
     def capture_frozen_source(self, whole: int, intra: int, suffix: str) -> NativeFrozenSource | None:
         return self._records.capture_frozen_source(whole, intra, suffix)
+
+    def capture_diagnostic_right(self, whole: int, intra: int) -> NativeDiagnosticRight | None:
+        return self._records.capture_diagnostic_right(whole, intra)
 
     def capture_frozen_span(self, whole: int, intra: int, stamp: str) -> NativeFrozenSpan | None:
         return self._records.capture_frozen_span(whole, intra, stamp)

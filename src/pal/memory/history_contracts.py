@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from pal.llm.compaction import is_native_window
 from pal.llm.ir import LLMMessageIR, NativeHistoryBatch
-from pal.memory.native_submission import FrozenReplayFacts, NativeFrozenSource, NativeFrozenSpan, NativeSubmissionMessages
+from pal.memory.native_submission import NativeDiagnosticRight, FrozenReplayFacts, NativeFrozenSource, NativeFrozenSpan, NativeSubmissionMessages
 from pal.shared.tool_protocol import ToolResultIR
 from pal.shared.result_snapshot import NativeHistoryReferenceFacts, NativeHistoryReplacementFacts
 
@@ -374,6 +374,9 @@ class HistoryRootPort(Protocol):
         ...
 
     def left_messages(self) -> tuple[LLMMessageIR, ...]:
+        ...
+
+    def capture_diagnostic_right(self) -> NativeDiagnosticRight | None:
         ...
 
     def right_messages(self) -> tuple[LLMMessageIR, ...]:

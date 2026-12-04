@@ -15,6 +15,16 @@ SubmissionFence = tuple[str, str, int, int, int]
 
 
 @dataclass(frozen=True, slots=True, eq=False)
+class NativeDiagnosticRight:
+    """Exact detached physical R; compatibility JSON is cold and explicit."""
+    _pin: object = field(repr=False)
+    _read: Callable[[object], list[dict[str, Any]]] = field(repr=False)
+
+    def read(self) -> list[dict[str, Any]]:
+        return self._read(self._pin)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class NativeSubmissionMessages(Sequence[LLMMessageIR]):
     _pin: object = field(repr=False)
     _size: int

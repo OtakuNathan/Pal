@@ -610,3 +610,35 @@ def test_warm_continuity_id_mapping_uses_owner_cut_membership(native, native_mod
         patch.setattr(root.store, "get", forbidden)
         assert projection.left_model_ids(memory, ids) == ("continuity:seed", "ordinary")
         assert projection.left_model_ids(memory, ("ordinary",)) == ("ordinary",)
+
+
+def test_native_diagnostic_right_is_exact_detached_physical_suffix(native_root, native_module, monkeypatch):
+    from pal.llm.ir import MessageState
+    from pal.llm.serde import message_to_payload
+    if not getattr(native_module, "HISTORY_DIAGNOSTIC_RIGHT_ENABLED", False):
+        pytest.skip("native diagnostic R snapshot required")
+    root = native_root()
+    root.store.append(L1TurnIR("left", (msg(MessageRole.USER, "old", "old"),), L1TurnState.SETTLED))
+    u, a, r = (msg(MessageRole.USER, "covered", "u"), msg(MessageRole.ASSISTANT, "answer", "a"),
+               msg(MessageRole.USER, "current", "r"))
+    root.store.append(L1TurnIR("active", (u, a, r)))
+    root.promote(include_active=True)
+    assert root.cut.turn_count == 1 and root.cut.intra_messages == 2
+    draft = msg(MessageRole.ASSISTANT, "original draft", "draft", state=MessageState.IN_PROGRESS)
+    root.stream_right_assistant("active", draft)
+    expected = [message_to_payload(m) for m in root.right_messages()]
+    assert [m["message_id"] for m in expected] == ["r", "draft"]
+    def forbid(*_):
+        pytest.fail("diagnostic snapshot materialized history during capture")
+    with monkeypatch.context() as patch:
+        patch.setattr(root, "right_messages", forbid)
+        patch.setattr(root.store, "get", forbid)
+        captured = root.capture_diagnostic_right()
+        assert captured is not None
+    root.stream_right_assistant("active", replace(draft, parts=(TextPartIR("changed draft"),)))
+    root.store.clear()
+    assert captured.read() == expected
+    empty = root.store.capture_diagnostic_right(0, 0)
+    assert empty is not None and empty.read() == []
+    with pytest.raises((TypeError, ValueError, RuntimeError)):
+        native_module.read_diagnostic_right(object())

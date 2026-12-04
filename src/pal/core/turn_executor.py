@@ -55,7 +55,7 @@ from pal.llm.ir import (
     InstructionScopeIR,
     LLMFinishReason,
     LLMMessageIR,
-    NativeHistoryBatch, NativeHistoryProjection, NativeProjectedMessages, NativeRightMessages,
+    NativeHistoryBatch, NativeHistoryProjection, NativeProjectedMessages, NativeRightMessages, NativeFailureContext,
     LLMRequestIR,
     LLMResponseDeltaKind,
     LLMResponseIR,
@@ -588,8 +588,10 @@ class TurnExecutor:
             tool_definitions=tools,
             commit_scoped_instruction=True,
         )
+        failure_context, native_failure_context = self._llm_failure_context(continuation)
         request = replace(
             prompt,
+            native_failure_context=native_failure_context,
             policy=replace(
                 prompt.policy,
                 temperature=(
@@ -600,7 +602,7 @@ class TurnExecutor:
             ),
             metadata={
                 **dict(prompt.metadata),
-                "failure_context": self._llm_failure_context(continuation),
+                "failure_context": failure_context,
             },
         )
         snapshot_store = self.context.execution_runtime.result_snapshots
@@ -2373,7 +2375,7 @@ class TurnExecutor:
 
 
 
-    def _llm_failure_context(self, continuation) -> dict[str, Any]:
+    def _llm_failure_context(self, continuation) -> tuple[dict[str, Any], NativeFailureContext | None]:
         """Freeze diagnostic R before submission advances the live L/R cut.
 
         This snapshot is never sent to the provider or installed back into L1.
@@ -2395,9 +2397,12 @@ class TurnExecutor:
                     "revision": cut.revision,
                     "cut_id": cut.cut_id,
                 },
-                right_messages=[message_to_payload(m) for m in root.right_messages()],
             )
-        return context
+            native = root.capture_diagnostic_right()
+            if native is not None:
+                return context, NativeFailureContext(context, native.read)
+            context["right_messages"] = [message_to_payload(m) for m in root.right_messages()]
+        return context, None
 
     def _history_submission_observer(self, request: LLMRequestIR):
         memory = self.memory.optional

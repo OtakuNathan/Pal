@@ -2050,3 +2050,19 @@ Direct admission uses native image/reasoning facts for a terminal parts pin.
 ABI 46 / host soname 45 fences the revised host slot DTOs and model images;
 the IR soname is unchanged because the existing public IR signature is
 preserved. Older images negotiate before using the new slot vocabulary.
+
+### Detached diagnostic physical R
+
+Preparing a model attempt captures the current physical suffix as a
+detached typed diagnostic pin. It retains exact immutable message series
+and copies only a selected mutable draft. Capturing the snapshot does not
+encode messages, materialize Python history, or retain a borrow of the live
+table. Advancing the cut, replacing the active record or clearing history
+does not change the original diagnostic evidence.
+
+The endpoint reads the pin only on decode failure, retaining the previous
+bounded capture format. An unavailable diagnostic is explicitly marked
+incomplete without replacing the original failure. The provider request
+and cached anchor do not retain the diagnostic owner. Older extension
+images and the portable history backend preserve the eager compatibility
+snapshot. No shape image ABI or generated lifecycle relation changes.

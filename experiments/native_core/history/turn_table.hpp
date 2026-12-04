@@ -354,6 +354,10 @@ struct TableFrozenSpan {
   TableOutcome outcome{};
   FrozenSpanPin pin{};
 };
+struct TableDiagnosticRight {
+  TableOutcome outcome{};
+  DiagnosticRightPin pin{};
+};
 struct BorrowedTurnTokens {
   std::set<std::uint64_t> values;
 };
@@ -522,6 +526,18 @@ using EncodedTurn = std::variant<ir::Json, TableOutcome>;
   }
   ir::Json value = {{"turn_id", id}, {"state", state}, {"revision", revision}, {"metadata", metadata}, {"messages", std::move(messages)}};
   return value;
+}
+inline TableRead read_diagnostic_right(DiagnosticRightPin pin) {
+  if(!pin.value) return {{TableCode::invalid, "diagnostic R snapshot missing"}, {}};
+  auto messages = ir::Json::array();
+  messages.get_ref<ir::Json::array_t&>().reserve(pin.value->count);
+  for(auto const& span : pin.value->spans)
+    for(std::size_t i = 0; i < span.size(); ++i) {
+      auto value = ir::encode_message(span.at(i));
+      if(auto* error = std::get_if<ir::Error>(&value)) return {table_error(*error), {}};
+      messages.push_back(std::get<ir::Json>(std::move(value)));
+    }
+  return {{}, messages.dump()};
 }
 inline TableRead read_frozen_turn(FrozenSpanPin pin, TableNumber position) {
   // Detached source reads use only immutable pin-owned data. Table operations still check the owner.
@@ -2047,6 +2063,27 @@ public:
       begin = 0;
     }
     return {};
+  }
+  [[nodiscard]] TableDiagnosticRight capture_diagnostic_right(SubmissionPosition cut) const {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign diagnostic R owner"}};
+    if(cut.whole > current_.records.size() || (cut.intra && cut.whole == current_.records.size()))
+      return {{TableCode::invalid, "diagnostic cut outside history"}};
+    DiagnosticRight snapshot;
+    snapshot.spans.reserve(current_.records.size() - cut.whole);
+    auto begin = cut.intra;
+    for(auto at = position_at(cut.whole); at != current_.records.end(); ++at) {
+      auto end = visible_extent(*at);
+      // Match physical boundary read semantics: an exhausted boundary
+      // contributes no messages, while subsequent records remain visible.
+      if(begin < end) {
+        auto count = end - begin;
+        if(count > std::numeric_limits<std::size_t>::max() - snapshot.count) return {{TableCode::limit, "diagnostic R extent overflow"}};
+        snapshot.spans.push_back(pin_span(*at, static_cast<std::size_t>(begin), end));
+        snapshot.count += count;
+      }
+      begin = 0;
+    }
+    return {{}, {std::make_shared<DiagnosticRight const>(std::move(snapshot))}};
   }
   [[nodiscard]] TableFrozenSpan capture_frozen_span(SubmissionPosition cut, std::string stamp) const {
     auto captured = freeze_prefix(cut, stamp, nullptr);

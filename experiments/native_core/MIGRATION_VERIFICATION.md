@@ -7250,3 +7250,37 @@ reduction is substantial for this exact large-response followup; it is
 not an inference-performance claim or a whole-resident benchmark.
 Raw fixture and results: `/var/tmp/pal-model-pinned-slots.gKemlO/benchmark-slot.py`
 and `benchmark-slot.log`.
+
+## Detached diagnostic physical R
+
+The no-exceptions driver proves exact intra-record cut selection, immutable
+base sharing, copied mutable draft, detached reads after table mutation and
+clear, empty selection and invalid pin/position refusal. Unsuppressed
+Memcheck freed all 1,436 allocations with zero errors or loss. The Python
+regression compares the exact captured message payload against the portable
+snapshot, including a live draft, and verifies that failure after advancing
+the cut preserves original physical R. A failing diagnostic reader retains
+the original decode failure and frame evidence. Cache anchors release
+request-local diagnostic owners.
+
+All four actual private default native two-round tool cases forbid the
+diagnostic body reader on the success path and also forbid the eager
+physical history read during snapshot capture; both rounds return native
+pins. The focused adjacent regression passed 201 cases (23 parametrized
+HTTP cases deselected); all 43 native CTests passed. Domain mypy passed
+102 files. No formal relation was modified. Proofs:
+`/var/tmp/pal-diagnostic-right.YoovzF`.
+
+A local process-CPU microbenchmark of the exact diagnostic capture operation
+compares the previous eager Python message payload construction with the
+new pin on the same native history owner, 40 alternating observations per
+path. The detached cold read was checked equal before measuring.
+
+| Immutable payload bytes in physical R | Eager CPU median (μs) | Pin CPU median (μs) |
+|---|---:|---:|
+| 1,048,576 | 2,569.126 | 17.136 |
+| 8,388,608 | 20,942.831 | 21.956 |
+
+These are snapshot-only costs, not total generation latency or a
+measurement of the failure-time serialization. Raw script and output:
+`benchmark-diagnostic.py` and `benchmark-diagnostic.log` in the proof root.

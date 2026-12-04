@@ -1603,6 +1603,11 @@ class PromptCacheCoordinator:
         prefix_count = position + 1 if plan.native_markers is not None or plan.native_anthropic is not None else None
         prefix_request = request if prefix_count is not None else replace(
             request.with_message_suffix((), keep=position + 1), request_instructions="")
+        if prefix_request.native_failure_context is not None:
+            # A diagnostic pin belongs only to the original attempt, not
+            # the provider cache anchor or the next compact operation.
+            prefix_request = replace(prefix_request, native_failure_context=None,
+                metadata={key: value for key, value in prefix_request.metadata.items() if key != "failure_context"})
         self._anchor_evidence[plan.scope_key] = _AnchorReadEvidence(
             request=prefix_request,
             anchor_message_id=message_id,

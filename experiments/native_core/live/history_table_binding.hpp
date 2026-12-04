@@ -69,6 +69,7 @@ using ::pal::native_v1::history::read_frozen_compact_refs;
 using ::pal::native_v1::history::compact_input_conversation_ids;
 using ::pal::native_v1::history::compose_history_ranges;
 using ::pal::native_v1::history::read_frozen_turn;
+using ::pal::native_v1::history::read_diagnostic_right;
 class HistoryTable {
   using Table = ::pal::native_v1::history::TurnTable;
   using TableNumber = ::pal::native_v1::history::TableNumber;
@@ -238,6 +239,9 @@ public:
   }
   auto capture_frozen_source(TableNumber whole, TableNumber intra, std::string suffix, ::pal::native_v1::history::BorrowedTurnTokens borrowed) const {
     return read_owner([&](Table const& table) { return table.capture_frozen_source({whole.value, intra.value}, std::move(suffix), borrowed); });
+  }
+  auto capture_diagnostic_right(TableNumber whole, TableNumber intra) const {
+    return read_owner([whole, intra](Table const& table) { return table.capture_diagnostic_right({whole.value, intra.value}); });
   }
   auto capture_frozen_span(TableNumber whole, TableNumber intra, std::string stamp) const {
     return read_owner([whole, intra, stamp = std::move(stamp)](Table const& table) mutable {

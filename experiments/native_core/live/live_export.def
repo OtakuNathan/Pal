@@ -200,6 +200,9 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(complete_frozen_source)
     DECL_CALLABLE(::pal::native_v1::history::TableFrozenSource, ::pal::native_v1::history::FrozenDraftPin, ::pal::native_v1::history::MessageDigests)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(read_diagnostic_right)
+    DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::DiagnosticRightPin)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_frozen_turn)
     DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::FrozenSpanPin, ::pal::native_v1::history::TableNumber)
 END_CALLABLE_GROUP
@@ -357,6 +360,9 @@ BEGIN_CLASS(pal_live, HistoryTable)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(capture_frozen_source)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableFrozenSource, ::pal::native_v1::history::TableNumber, ::pal::native_v1::history::TableNumber, std::string, ::pal::native_v1::history::BorrowedTurnTokens)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(capture_diagnostic_right)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableDiagnosticRight, ::pal::native_v1::history::TableNumber, ::pal::native_v1::history::TableNumber)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(capture_frozen_span)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableFrozenSpan, ::pal::native_v1::history::TableNumber, ::pal::native_v1::history::TableNumber, std::string)

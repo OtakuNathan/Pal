@@ -1,7 +1,9 @@
+from dataclasses import replace
 import json
 import os
 
 import pytest
+from tests.test_native_live_bridge import native_module  # noqa: F401
 
 from pal.llm.decode_diagnostics import DecodeFailureCapture
 from pal.llm.shapes import codec_for_shape
@@ -177,13 +179,25 @@ def test_context_truncation_is_explicit_and_success_never_writes_capture(tmp_pat
     assert set(tmp_path.rglob("*.json")) == before
 
 
-def test_executor_freezes_r_before_submission_moves_cut_and_keeps_failure_out_of_l1(tmp_path, monkeypatch):
+@pytest.mark.parametrize("native", [False, True])
+def test_executor_freezes_r_before_submission_moves_cut_and_keeps_failure_out_of_l1(tmp_path, monkeypatch, native, request):
     from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
     from pal.memory import MemoryService
     from tests.test_v3_n3_vertical_trace import _runtime, _executor, _request_for, _drive
 
     monkeypatch.setenv("PAL_LOG_ROOT", str(tmp_path))
-    memory = MemoryService()
+    if native:
+        from pal.memory.native_turn_storage import native_turn_table_factory
+        from pal.memory.history_owner import native_history_owner_factory
+        from pal.memory.service import InMemoryL1Store
+        from pal.memory.turn_ir import L1TurnStore
+        module = request.getfixturevalue("native_module")
+        if not getattr(module, "HISTORY_DIAGNOSTIC_RIGHT_ENABLED", False):
+            pytest.skip("native diagnostic R snapshot required")
+        memory = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=native_turn_table_factory(module))),
+                               history_owner_factory=native_history_owner_factory(module))
+    else:
+        memory = MemoryService()
     memory.begin_l1_turn("old", user_message=LLMMessageIR(
         MessageRole.USER, (TextPartIR("already submitted"),), message_id="left-1",
     ))
@@ -204,6 +218,10 @@ def test_executor_freezes_r_before_submission_moves_cut_and_keeps_failure_out_of
             }]}, "finish_reason": "tool_calls"}]})
 
     executor = _executor(memory, _runtime(Transport()))
+    if native:
+        def forbid(*_):
+            pytest.fail("native diagnostic snapshot decoded R before failure")
+        monkeypatch.setattr(memory.history_root, "right_messages", forbid)
     _drive(executor, _request_for(memory, ()))
     document = json.loads(next(tmp_path.glob("llm-decode-failures/*.json")).read_text())
     context = document["request_context"]["snapshot"]
@@ -216,3 +234,34 @@ def test_executor_freezes_r_before_submission_moves_cut_and_keeps_failure_out_of
     assert "failed reasoning" in json.dumps(document["frames"])
     assert all("failed reasoning" not in m.reasoning_text
                for turn in memory.history.turns for m in turn.messages)
+
+
+def test_native_failure_context_reader_is_cold_and_preserves_original_error(tmp_path, monkeypatch):
+    from pal.llm.endpoint import ShapeEndpointInvoker
+    from pal.llm.ir import NativeFailureContext
+    from tests.test_llm_runtime_ir import _endpoint, _request
+    monkeypatch.setenv("PAL_LOG_ROOT", str(tmp_path))
+    calls = []
+    identity = {"turn_id": "T", "history_cut": {"cut_id": "cut"}}
+    def read():
+        calls.append(True)
+        return [{"message_id": "pinned R"}]
+    request = replace(_request(), native_failure_context=NativeFailureContext(identity, read), metadata={"failure_context": identity})
+    class Success:
+        def frames(self, endpoint, request):
+            yield _JSONFrame(0, {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]})
+    ShapeEndpointInvoker(transport=Success()).invoke(_endpoint(), request)
+    assert calls == [] and not list(tmp_path.rglob("*.json"))
+    capture = DecodeFailureCapture()
+    path = capture.save(RuntimeError("original failure"), request_context=identity,
+                        request_context_reader=request.native_failure_context.materialize)
+    doc = json.loads(path.read_text())
+    assert calls == [True] and doc["request_context"]["snapshot"] == {**identity, "right_messages": [{"message_id": "pinned R"}]}
+    def unavailable():
+        raise RuntimeError("diagnostic pin unavailable")
+    path = capture.save(ValueError("original error"), request_context=identity, request_context_reader=unavailable)
+    doc = json.loads(path.read_text())
+    assert doc["error_type"] == "ValueError" and doc["error"] == "original error"
+    assert doc["request_context"]["complete_capture"] is False
+    assert doc["request_context"]["snapshot_identity"] == identity
+    assert "diagnostic pin unavailable" in doc["request_context"]["capture_error"]

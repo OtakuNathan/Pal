@@ -845,6 +845,8 @@ class ShapeEndpointInvoker:
                 actual_provider=evidence.actual_provider,
                 returned_model=evidence.returned_model,
                 request_context=request.metadata.get("failure_context"),
+                request_context_reader=(request.native_failure_context.materialize
+                                        if request.native_failure_context is not None else None),
                 turn_id=str(request.metadata.get("turn_id") or ""),
                 llm_round_index=request.metadata.get("llm_round_index"),
             )

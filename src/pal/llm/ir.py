@@ -1356,6 +1356,19 @@ class NativeHistoryProjection:
         return self.source_messages[self.prefix_count:]
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class NativeFailureContext:
+    """Request-local immutable diagnostic R, read only on failure."""
+    identity: Mapping[str, Any]
+    read_right: Callable[[], list[dict[str, Any]]] = field(repr=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "identity", freeze_json_mapping(self.identity))
+
+    def materialize(self) -> dict[str, Any]:
+        return {**self.identity, "right_messages": self.read_right()}
+
+
 @dataclass(frozen=True)
 class LLMRequestIR:
     messages: tuple[LLMMessageIR, ...] | NativeProjectedMessages | NativeRightMessages
@@ -1369,6 +1382,7 @@ class LLMRequestIR:
     # serialization/equality and never sent to a provider.
     native_history_projection: NativeHistoryProjection | None = field(default=None, compare=False, repr=False)
     native_tools: NativeFrozenTools | None = field(default=None, compare=False, repr=False)
+    native_failure_context: NativeFailureContext | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if not (isinstance(self.messages, NativeRightMessages) or

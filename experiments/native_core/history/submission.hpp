@@ -28,6 +28,15 @@ struct SubmissionSpan {
   [[nodiscard]] std::size_t size() const noexcept { return end - begin + bool(draft); }
   [[nodiscard]] ir::Message const& at(std::size_t index) const noexcept { return index < end - begin ? (*base)[begin + index] : *draft; }
 };
+// Diagnostic evidence is an immutable physical R snapshot, not a
+// submission/compaction authority. No record or table borrow escapes.
+struct DiagnosticRight {
+  std::vector<SubmissionSpan> spans;
+  std::size_t count = 0;
+};
+struct DiagnosticRightPin {
+  std::shared_ptr<DiagnosticRight const> value;
+};
 struct SubmissionProof {
   std::uint64_t table = 0;
   SubmissionFence fence;
