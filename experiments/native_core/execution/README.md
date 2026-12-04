@@ -452,10 +452,16 @@ each append (or bounded shell stream-range batch), finalize and abort move the
 writer into a pooled FF file awaitable. libuv executes the physical work on
 its worker pool and resumes on the owner loop. The exact capture/work tickets
 join before the slot can become Ready again or release its lifetime credit.
-The result is transferred by value through the native caller's receipt into
-the owner command; the suspended continuation owns neither a raw ledger alias
-nor a Lease to mutable owner state. The only shared lifetime is the command
-receipt, which both semaphore parties must retain through release.
+The terminal FF receiver runs the exact settlement on the owner loop
+before returning the final typed result, including pre-submission allocation
+or queue refusal. Capture, reap, sweep and preview no longer transport a
+physical completion through the blocking caller and re-enqueue a separate
+owner command. Their detached ticket/context stays owner-only while suspended;
+no Lease to mutable ledger state crosses the suspension. The command and
+persistent lifetime credits cover settlement until the final reply. Only the
+outer synchronous Portal boundary retains a shared blocking receipt, because
+the waiter can wake before semaphore release itself returns. No intermediate
+native result is published to that waiter.
 
 The writer keeps the FD, OpenSSL-generated UUID4 identity and incremental
 SHA-256 context exclusively. It streams bounded chunks, syncs the immutable

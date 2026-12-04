@@ -80,6 +80,14 @@ int main() {
   check(completed.code == CaptureCode::ok && !completed.active && completed.physical_published && completed.reference);
   auto ref = *completed.reference;
   check(ref.size == 5);
+#ifdef PAL_TEST_CONTROLLER_ALLOCATION
+  // Failure must settle the preview pin on the owner before the waiter
+  // can return; the subsequent read and later reap must see no stale pin.
+  refuse_allocation.store(true);
+  auto refused_preview = lane.snapshot_preview(ledger.value, {ref, 4});
+  check(!refuse_allocation.load() && refused_preview.code == ReapCode::flow_failure && refused_preview.flow_failure == FlowFailure::Kind::allocation &&
+        refused_preview.extent == WorkExtent::not_submitted);
+#endif
   auto preview = lane.snapshot_preview(ledger.value, {ref, 4});
   check(preview.code == ReapCode::ok && preview.value && preview.value->omitted && !preview.needs_reap);
   check(preview.value->head == "ab" && preview.value->tail == std::string("\0\xef\xbf\xbd", 4));
@@ -98,6 +106,12 @@ int main() {
   std::ofstream(orphan) << "orphan";
   std::ofstream(pending) << "pending";
   std::ofstream(unrelated) << "keep";
+#ifdef PAL_TEST_CONTROLLER_ALLOCATION
+  refuse_allocation.store(true);
+  auto refused_sweep = lane.snapshot_sweep(ledger.value);
+  check(!refuse_allocation.load() && refused_sweep.code == ReapCode::flow_failure && refused_sweep.flow_failure == FlowFailure::Kind::allocation &&
+        std::filesystem::exists(orphan));
+#endif
   auto swept = lane.snapshot_sweep(ledger.value);
   check(swept.code == ReapCode::ok && swept.evidence.removed == 2);
   check(std::filesystem::exists(ref.path) && std::filesystem::exists(unrelated));
@@ -121,6 +135,12 @@ int main() {
   check(invalid.code == CaptureCode::file_failure && !invalid.active && invalid.failure.stage == FileStage::directory);
   check(lane.snapshot_retire(invalid_ledger.value).code == Code::ok);
   check(lane.snapshot_apply(ledger.value, FinishDelivery{{"lifetime", "call"}}).code == Code::ok);
+#ifdef PAL_TEST_CONTROLLER_ALLOCATION
+  refuse_allocation.store(true);
+  auto refused_reap = lane.snapshot_reap(ledger.value);
+  check(!refuse_allocation.load() && refused_reap.code == ReapCode::flow_failure && refused_reap.flow_failure == FlowFailure::Kind::allocation &&
+        refused_reap.removals.size() == 1 && !refused_reap.removals.front().attempted && std::filesystem::exists(ref.path));
+#endif
   auto reaped = lane.snapshot_reap(ledger.value);
   check(reaped.code == ReapCode::ok && reaped.removals.size() == 1 && reaped.removals.front().attempted && reaped.removals.front().failure.ok());
   check(!std::filesystem::exists(ref.path));
