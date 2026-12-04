@@ -921,7 +921,42 @@ void interjection_publication() {
   auto again = table.prepare_interjection("i", std::move(request), false);
   check(bool(again.outcome) && !again.changed && !again.ticket.value);
 }
+void pinned_history_range_contract() {
+  ir::Response response;
+  response.message.role = ir::Role::assistant;
+  response.message.message_id = "response";
+  response.message.parts.emplace_back(ir::Text{std::string(1024 * 1024, 'x')});
+  response.message.replay = ir::Replay{{"openai_response"}, "endpoint", "model", {{"opaque", std::string(1024 * 1024, 'y')}}, ir::Json{{"source", true}}};
+  auto sealed = ir::NativeValues::seal_response(std::move(response));
+  check(std::holds_alternative<ir::ResponseRef>(sealed));
+  auto owner = std::get<ir::ResponseRef>(std::move(sealed));
+  ir::Message shell;
+  shell.role = ir::Role::assistant;
+  shell.message_id = "response";
+  shell.prompt_region = ir::Region::active_history;
+  shell.replay = ir::Replay{{"openai_response"}, "endpoint", "model", ir::Json::object(), ir::Json::object()};
+  auto wire = std::get<ir::Json>(ir::encode_message(shell));
+  auto raw = wire;
+  raw["metadata"]["conversation_timestamp"] = "private";
+  auto composed = compose_history_ranges({{PinnedHistoryMessage{wire.dump(), raw.dump(), owner, owner}}});
+  check(bool(composed.outcome) && composed.ids == std::vector<std::string>{"response"});
+  check(bool(composed.range_raw) && bool(composed.range_wire));
+  auto r = (*composed.raw->slices().begin()).messages();
+  auto w = (*composed.wire->slices().begin()).messages();
+  check(&r[0].parts == &w[0].parts && &r[0].replay == &w[0].replay);
+  check(r[0].metadata.lookup("conversation_timestamp") && !w[0].metadata.lookup("conversation_timestamp"));
+  check(r[0].prompt_region == ir::Region::active_history && same_range_message(r[0], w[0]));
+  check(std::get<ir::Text>(w[0].parts[0]).text.size() == 1024 * 1024 && w[0].replay->payload == owner->message.replay->payload);
+  raw["message_id"] = "wrong-response";
+  auto refused = compose_history_ranges({{PinnedHistoryMessage{wire.dump(), raw.dump(), owner, owner}}});
+  check(!refused.outcome && !refused.raw && !refused.wire);
+  wire["replay"]["source_payload"] = nullptr;
+  refused = compose_history_ranges({{PinnedHistoryMessage{wire.dump(), wire.dump(), owner, owner}}});
+  check(!refused.outcome && !refused.raw && !refused.wire);
+}
 int main(int argc, char** argv) {
+  pinned_history_range_contract();
+  if(argc == 2 && std::string_view(argv[1]) == "--pinned-range") return 0;
   message_series_contract();
   if(argc == 3 && std::string_view(argv[1]) == "--repair-root") {
     shape_repair_contract(argv[2]);

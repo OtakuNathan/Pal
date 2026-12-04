@@ -15,7 +15,7 @@ from functools import partial
 from typing import Any, Mapping, Callable, NamedTuple, Protocol, TypeVar, cast
 from weakref import WeakValueDictionary, ref
 
-from pal.llm.ir import NativeFrozenPreamble, LLMMessageIR, MessageRole, NativeAssistantDelta, NativeCompactBatch, NativeCompactPayload, NativeRightMessages, NativeHistoryBatch, NativeHistoryFacts, NativeHistorySeries, NativeHistoryRange, NativeRangeInput, NativeRangeComposer
+from pal.llm.ir import NativeFrozenPreamble, LLMMessageIR, MessageRole, NativeAssistantDelta, NativeCompactBatch, NativeCompactPayload, NativeRightMessages, NativeHistoryBatch, NativeHistoryFacts, NativeHistorySeries, NativeHistoryRange, NativeRangeInput, NativeRangeComposer, NativeTerminalParts, NativeReplayPayload, NativePreviewParts
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, part_to_payload
 from pal.memory.turn_ir import L1TurnIR, L1TurnState, left_message_digest
 from pal.memory.turn_storage import apply_tool_success_hint, ConversationKeys, portable_conversation_membership, ContextAppend, ContextAppendKind, InterjectionAppend, boundary_slice, L1TurnProtocolError, NativeContextReceipt, NativeCompactMutation, NativePromptPlanReceipt, PromptPlanRequest, NativeRecordReceipt, NativeRecordPublication, RecordAction, RecordDiscard, ConversationReply, CloseRecord, NativeToolMutation, NativeToolPublication, TurnChange, TurnReservation, TurnTableFactory, successful_tools, preamble_data
@@ -140,7 +140,9 @@ ProjectCompactInput = Callable[[object, str, bool], CompactInputWire]
 InsertCompactSeed = Callable[[object, str], CompactInputWire]
 InsertPinnedCompactSeed = Callable[[object, str, object], CompactInputWire]
 ReadCompactInput = Callable[[object], tuple[int, str, str]]
-HistoryRangesWire = tuple[tuple[object, object, int, int, str | None] | tuple[str, str], ...]
+PinnedHistoryWire = tuple[str, str, tuple[object | None, object | None, object | None]]
+HistoryRangeWire = tuple[object, object, int, int, str | None] | tuple[str, str] | PinnedHistoryWire
+HistoryRangesWire = tuple[HistoryRangeWire, ...]
 ComposeHistoryRanges = Callable[[HistoryRangesWire], CompactInputWire]
 
 
@@ -258,6 +260,7 @@ class NativeTableModule(Protocol):
     compact_conversation_ids: Callable[[object], tuple[int, str, int, tuple[str, ...]]]
     HISTORY_COMPACT_PROJECTION_FACTS_ENABLED: int
     HISTORY_RANGE_COMPOSITION_ENABLED: int
+    HISTORY_PINNED_RANGE_ENABLED: int
     compose_history_ranges: ComposeHistoryRanges
     HISTORY_MIXED_SOURCE_ENABLED: int
     HISTORY_COMPACT_SUCCESSOR_ENABLED: int
@@ -460,19 +463,52 @@ def _compact_messages(result: CompactInputWire, read: ReadCompactInput,
     return NativeRightMessages(batch, (), cold_reader or read_messages)
 
 
+def _pinned_history_wire(raw: LLMMessageIR, wire: LLMMessageIR) -> PinnedHistoryWire | None:
+    """Only serialize the externally authored shell of a native-owned message."""
+    if isinstance(raw.parts, NativePreviewParts):
+        raise L1TurnProtocolError("in-progress native preview cannot be a warm history range")
+    response = raw.native_response_pin
+    parts = raw.parts.receipt.pin if isinstance(raw.parts, NativeTerminalParts) else response
+    replay = raw.replay
+    replay_pin = None
+    compact = None
+    shell_replay = replay
+    if replay is not None and isinstance(replay.payload, NativeReplayPayload):
+        replay_pin = replay.payload.receipt.pin
+        shell_replay = replace(replay, payload={}, source_payload={} if replay.source_payload is not None else None)
+    elif replay is not None and isinstance(replay.payload, NativeCompactPayload):
+        marker, compact = replay.payload.seed_fields(prefix_pins=True)
+        shell_replay = replace(replay, payload={"_pal_compaction": marker})
+    elif replay is not None and response is not None:
+        replay_pin = response
+        shell_replay = replace(replay, payload={}, source_payload={} if replay.source_payload is not None else None)
+    if parts is None and replay_pin is None and compact is None:
+        return None
+    if raw.parts is not wire.parts or raw.replay is not wire.replay:
+        raise L1TurnProtocolError("pinned raw/wire history changed semantic ownership")
+    if any(pin is not None and pin.kind is not NativeIRPinKind.RESPONSE for pin in (parts, replay_pin)):
+        raise L1TurnProtocolError("pinned warm history requires response authority")
+    def shell(message: LLMMessageIR) -> str:
+        value = replace(message, parts=() if parts is not None else message.parts, replay=shell_replay)
+        return json.dumps(message_to_payload(value), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    return (shell(wire), shell(raw), (parts.handle if parts is not None else None,
+            replay_pin.handle if replay_pin is not None else None, compact))
+
+
 class _NativeRangeComposer:
     def __init__(self, compose: ComposeHistoryRanges, read: ReadCompactInput,
-                 conversation_ids: Callable[[object], tuple[str, ...]] | None) -> None:
+                 conversation_ids: Callable[[object], tuple[str, ...]] | None, *, pinned_messages: bool) -> None:
         self.compose = compose
         self.read = read
         self.conversation_ids = conversation_ids
+        self.supports_pinned_messages = pinned_messages
 
     def __call__(self, ranges: tuple[NativeRangeInput, ...],
                  reader: Callable[[], tuple[LLMMessageIR, ...]]) -> NativeRightMessages:
-        value: list[tuple[object, object, int, int, str | None] | tuple[str, str]] = []
+        value: list[HistoryRangeWire] = []
         expected_ids: list[str] = []
         clean = True
-        def encode(messages: tuple[LLMMessageIR, ...]) -> str:
+        def encode(messages: list[LLMMessageIR]) -> str:
             return json.dumps([message_to_payload(m) for m in messages], ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         for item in ranges:
             if isinstance(item, NativeHistoryRange):
@@ -481,9 +517,22 @@ class _NativeRangeComposer:
                 expected_ids.extend(item.batch.message_ids[item.first:item.first + item.count])
                 clean &= item.batch.facts is not None and item.batch.facts.compact_scope_clean
             else:
-                raw = encode(item.raw)
-                wire = encode(item.wire)
-                value.append((wire, raw))
+                raw_rows: list[LLMMessageIR] = []
+                wire_rows: list[LLMMessageIR] = []
+                def flush() -> None:
+                    if raw_rows:
+                        value.append((encode(wire_rows), encode(raw_rows)))
+                        raw_rows.clear()
+                        wire_rows.clear()
+                for raw, wire in zip(item.raw, item.wire, strict=True):
+                    pinned = _pinned_history_wire(raw, wire) if self.supports_pinned_messages else None
+                    if pinned is None:
+                        raw_rows.append(raw)
+                        wire_rows.append(wire)
+                    else:
+                        flush()
+                        value.append(pinned)
+                flush()
                 expected_ids.extend(m.message_id for m in item.raw)
                 clean &= item.compact_scope_clean
         result = self.compose(tuple(value))
@@ -1693,7 +1742,12 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         has_compact_facts = False
     compact_id_reader = partial(_read_compact_ids, binding.compact_conversation_ids, "read compact conversation IDs") if has_compact_facts else None
     try:
-        range_composer = (_NativeRangeComposer(binding.compose_history_ranges, binding.read_compact_input, compact_id_reader)
+        pinned_ranges = binding.HISTORY_PINNED_RANGE_ENABLED == 1
+    except AttributeError:
+        pinned_ranges = False
+    try:
+        range_composer = (_NativeRangeComposer(binding.compose_history_ranges, binding.read_compact_input, compact_id_reader,
+                                               pinned_messages=pinned_ranges)
                           if binding.HISTORY_RANGE_COMPOSITION_ENABLED == 1 else None)
     except AttributeError:
         range_composer = None

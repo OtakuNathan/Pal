@@ -781,6 +781,25 @@ def test_native_auxiliary_stream_poll_and_cancellation_join(native_module):
                     assert len(seen) == sent
                     replay = ReplayEnvelope(WireShape.OPENAI_RESPONSE, "endpoint", config.model_id, NativeCompactPayload(proposal.body, marker))
                     seed_message = LLMMessageIR(MessageRole.ASSISTANT, replay=replay, semantic_kind="conversation_continuity")
+                    if getattr(native_module, "HISTORY_PINNED_RANGE_ENABLED", False):
+                        from pal.llm.ir import NativeCompactOutput, NativeSealedCompactMarker
+                        from pal.llm.serde import message_to_payload
+                        from pal.memory.native_turn_storage import _pinned_history_wire
+                        def no_read(*_):
+                            pytest.fail("pinned compact history read through Python")
+                        with pytest.MonkeyPatch.context() as patch:
+                            patch.setattr(NativeCompactOutput, "materialize", no_read)
+                            patch.setattr(NativeSealedCompactMarker, "__getitem__", no_read)
+                            shell = _pinned_history_wire(seed_message, seed_message)
+                            assert shell is not None
+                            result = native_module.compose_history_ranges((shell,))
+                            assert result[0] == 0 and result[2] == (seed_message.message_id,), result[:2]
+                            forged = json.loads(shell[1]); forged["replay"]["endpoint_id"] = "wrong"
+                            refusal = native_module.compose_history_ranges(((shell[0], json.dumps(forged), shell[2]),))
+                            assert refusal[0] != 0 and refusal[3] is None
+                        status, detail, body = native_module.read_compact_input(result[3])
+                        assert status == 0, detail
+                        assert json.loads(body) == [message_to_payload(seed_message)]
                     exact = replace(bare, messages=(seed_message, bare.messages[-1]))
                     from pal.shared.json_values import thaw_json
                     for field, replacement in (

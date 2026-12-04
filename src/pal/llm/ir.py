@@ -5,7 +5,7 @@ from collections.abc import Callable, Iterator, Sequence
 from typing import overload
 from enum import StrEnum
 import json
-from typing import Any, ClassVar, Literal, Mapping, TypeAlias, TYPE_CHECKING
+from typing import Any, ClassVar, Literal, Mapping, Protocol, TypeAlias, TYPE_CHECKING
 from uuid import uuid4
 
 if TYPE_CHECKING:
@@ -902,7 +902,7 @@ class NativeHistoryRange:
 
 @dataclass(frozen=True, slots=True)
 class NativeAuthoredHistoryRange:
-    """Only externally authored messages, with an explicit sanitized wire view."""
+    """Authored fields or owner-pinned messages, with an explicit wire view."""
     raw: tuple[LLMMessageIR, ...]
     wire: tuple[LLMMessageIR, ...]
     compact_scope_clean: bool
@@ -913,7 +913,11 @@ class NativeAuthoredHistoryRange:
 
 
 NativeRangeInput: TypeAlias = NativeHistoryRange | NativeAuthoredHistoryRange
-NativeRangeComposer: TypeAlias = Callable[[tuple[NativeRangeInput, ...], Callable[[], tuple[LLMMessageIR, ...]]], "NativeRightMessages"]
+class NativeRangeComposer(Protocol):
+    @property
+    def supports_pinned_messages(self) -> bool: ...
+    def __call__(self, ranges: tuple[NativeRangeInput, ...],
+                 reader: Callable[[], tuple[LLMMessageIR, ...]]) -> NativeRightMessages: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -1385,6 +1389,9 @@ class LLMRequestIR:
         if any(
             isinstance(part, ArtifactRefPartIR)
             for message in unchecked
+            # Sealed assistant response/preview parts cannot contain an
+            # ArtifactRef. The native message seal checks the role contract.
+            if not isinstance(message.parts, (NativeTerminalParts, NativePreviewParts))
             for part in message.parts
         ):
             raise ValueError("unresolved artifact reference reached LLM request boundary")
@@ -1460,7 +1467,20 @@ def request_has_image_input(request: LLMRequestIR) -> bool:
         if facts and facts.has_image:
             return True
         messages = messages.tail
-    return any(isinstance(part, ImagePartIR) for message in messages for part in message.parts)
+    for message in messages:
+        parts = message.parts
+        if isinstance(parts, NativeTerminalParts):
+            image = parts.receipt.pin.response_has_image()
+            if image is not None:
+                if image:
+                    return True
+                continue
+        elif isinstance(parts, NativePreviewParts):
+            # Native assistant delta vocabulary has no image alternative.
+            continue
+        if any(isinstance(part, ImagePartIR) for part in parts):
+            return True
+    return False
 
 
 @dataclass(frozen=True)

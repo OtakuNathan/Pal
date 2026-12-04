@@ -970,6 +970,31 @@ template <> struct py_backend::converter<::pal::native_v1::history::HistoryRange
         result.values.emplace_back(AuthoredHistoryRange{std::move(*wire), std::move(*raw)});
         continue;
       }
+      if(PyTuple_GET_SIZE(row) == 3) {
+        auto wire = converter<std::string>::from(ctx, PyTuple_GET_ITEM(row, 0));
+        auto raw = converter<std::string>::from(ctx, PyTuple_GET_ITEM(row, 1));
+        auto* pins = PyTuple_GET_ITEM(row, 2);
+        if(!wire || !raw || !PyTuple_CheckExact(pins) || PyTuple_GET_SIZE(pins) != 3) return {};
+        PinnedHistoryMessage message{std::move(*wire), std::move(*raw)};
+        auto response = [&](PyObject* value, ir::ResponseRef& out) {
+          if(value == Py_None) return true;
+          auto pin = converter<ir::ResponseRef>::from(ctx, value);
+          if(!pin || !*pin) return false;
+          out = std::move(*pin);
+          return true;
+        };
+        if(!response(PyTuple_GET_ITEM(pins, 0), message.parts) || !response(PyTuple_GET_ITEM(pins, 1), message.replay)) return {};
+        if(auto* value = PyTuple_GET_ITEM(pins, 2); value != Py_None) {
+          auto compact = converter<pal_live::CompactSeedPins>::from(ctx, value);
+          if(!compact || !compact->output.value || message.replay) return {};
+          message.compact = std::move(compact->output);
+          message.prefix = std::move(compact->prefix);
+          message.marker = std::move(compact->marker);
+        }
+        if(!message.parts && !message.replay && !message.compact.value) return {};
+        result.values.emplace_back(std::move(message));
+        continue;
+      }
       if(PyTuple_GET_SIZE(row) != 5) return {};
       auto wire = converter<CompactInputView>::from(ctx, PyTuple_GET_ITEM(row, 0));
       auto raw = converter<CompactInputView>::from(ctx, PyTuple_GET_ITEM(row, 1));

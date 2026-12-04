@@ -74,6 +74,19 @@ class NativeIRPin:
             raise RuntimeError("invalid native replay key query result")
         return found
 
+    def response_has_image(self) -> bool | None:
+        """Bounded admission fact; None only for an older native image."""
+        import _pal_native_resident
+        if self.kind is not NativeIRPinKind.RESPONSE:
+            raise ValueError("invalid native image query")
+        query = _pal_native_resident.__dict__.get("response_has_image")
+        if query is None:
+            return None
+        code, diagnostic, found = query(self.handle)
+        if code != 0 or type(found) is not bool:
+            raise RuntimeError(f"native response image query refused: {diagnostic}")
+        return found
+
     def read_response_parts(self) -> str:
         import _pal_native_resident
         if self.kind is not NativeIRPinKind.RESPONSE:

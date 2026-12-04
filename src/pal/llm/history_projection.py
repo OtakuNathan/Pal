@@ -1024,11 +1024,14 @@ class HistoryProjection:
         else:
             authored = right
         if authored:
-            # Native replay payload slots have their own owner and admission
-            # path. Never implicitly flatten those through generic JSON.
-            if any(isinstance(m.parts, (NativePreviewParts, NativeTerminalParts)) or m.native_response_pin is not None
-                   or (m.replay is not None and (isinstance(m.replay.payload, (NativeReplayPayload, NativeCompactPayload))
-                       or isinstance(m.replay.source_payload, NativeReplayPayload))) for m in authored):
+            # A partial preview is not a sealed history range. Older images
+            # may still need the explicit compatibility route for owner pins.
+            if any(isinstance(m.parts, NativePreviewParts) for m in authored):
+                return None
+            if not composer.supports_pinned_messages and any(
+                    isinstance(m.parts, NativeTerminalParts) or m.native_response_pin is not None
+                    or (m.replay is not None and (isinstance(m.replay.payload, (NativeReplayPayload, NativeCompactPayload))
+                        or isinstance(m.replay.source_payload, NativeReplayPayload))) for m in authored):
                 return None
             try:
                 wire = tuple(_sanitize_message(m, marker_evidence=True) for m in authored)

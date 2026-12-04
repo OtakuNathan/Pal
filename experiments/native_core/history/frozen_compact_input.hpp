@@ -255,9 +255,54 @@ struct HistoryRange {
 struct AuthoredHistoryRange {
   std::string wire, raw;
 };
-struct HistoryRanges {
-  std::vector<std::variant<HistoryRange, AuthoredHistoryRange>> values;
+// The shell owns only authored fields. Separate immutable response owners
+// retain semantic parts and replay; compact payloads use their existing pin.
+struct PinnedHistoryMessage {
+  std::string wire, raw;
+  ir::ResponseRef parts{}, replay{};
+  model::replay::CompactOutputPin compact{};
+  std::shared_ptr<const ir::Json> prefix{};
+  model::replay::CompactMarkerPin marker{};
 };
+struct HistoryRanges {
+  std::vector<std::variant<HistoryRange, AuthoredHistoryRange, PinnedHistoryMessage>> values;
+};
+inline ir::Result<ir::MessageBatch> decode_pinned_history_message(ir::Json shell, PinnedHistoryMessage const& pins) {
+  auto decoded = ir::decode_message(std::move(shell));
+  if(auto* error = std::get_if<ir::Error>(&decoded)) return *error;
+  auto message = std::get<ir::Message>(std::move(decoded));
+  auto matches = [&](ir::ResponseRef const& owner) {
+    return owner && owner->message.message_id == message.message_id && owner->message.role == message.role && owner->message.state == message.state &&
+           message.state == ir::State::complete;
+  };
+  if(pins.parts) {
+    if(!matches(pins.parts) || !message.parts.empty()) return ir::Error{ir::ErrorKind::schema, "invalid pinned history parts shell"};
+    message.parts = pins.parts->message.parts;
+  }
+  if(pins.replay) {
+    if(pins.compact.value || !matches(pins.replay) || !message.replay || !pins.replay->message.replay)
+      return ir::Error{ir::ErrorKind::schema, "invalid pinned history replay shell"};
+    auto const& original = *pins.replay->message.replay;
+    auto const& replay = *message.replay;
+    if(replay.shape.value != original.shape.value || replay.endpoint_id != original.endpoint_id || replay.model_id != original.model_id ||
+       !replay.payload.empty() || bool(replay.source_payload) != bool(original.source_payload) || (replay.source_payload && !replay.source_payload->empty()))
+      return ir::Error{ir::ErrorKind::schema, "pinned history replay binding changed"};
+    message.replay = original;
+  }
+  if(pins.compact.value) {
+    if(!message.replay || message.replay->shape.value != "openai_response" || message.replay->source_payload)
+      return ir::Error{ir::ErrorKind::schema, "invalid pinned history compact shell"};
+    auto& replay = *message.replay;
+    std::optional<ir::Json> prefix;
+    if(pins.prefix) prefix = *pins.prefix;
+    if(auto error =
+           model::replay::attach_compact_payload(replay.payload, *pins.compact.value, std::move(prefix), pins.marker, replay.endpoint_id, replay.model_id))
+      return *error;
+  }
+  std::vector<ir::Message> values;
+  values.push_back(std::move(message));
+  return ir::NativeValues::seal_messages(std::move(values));
+}
 
 inline bool same_range_message(ir::MessageView a, ir::MessageView b) noexcept {
   using namespace submission_detail;
@@ -284,6 +329,51 @@ inline FrozenCompactInput compose_history_ranges(HistoryRanges selected) {
       share_views &= range->raw == range->wire;
       raw_ranges.push_back({std::move(range->raw), range->first, range->count, range->region});
       wire_ranges.push_back({std::move(range->wire), range->first, range->count, range->region});
+      continue;
+    }
+    if(auto* pinned = std::get_if<PinnedHistoryMessage>(&item)) {
+      auto parsed = ir::parse_json(pinned->raw);
+      if(auto* error = std::get_if<ir::Error>(&parsed)) return {table_error(*error)};
+      auto shell = std::get<ir::Json>(std::move(parsed));
+      std::optional<ir::Json> alternate;
+      bool model_view = false;
+      if(pinned->raw != pinned->wire) {
+        auto wire = ir::parse_json(pinned->wire);
+        if(auto* error = std::get_if<ir::Error>(&wire)) return {table_error(*error)};
+        alternate = std::get<ir::Json>(std::move(wire));
+        // A standard metadata-only projection needs no second native body.
+        // Compare only the authored shells before admitting native payloads.
+        if(shell.is_object() && alternate->is_object()) {
+          auto rm = shell.find("metadata"), wm = alternate->find("metadata");
+          if(rm != shell.end() && wm != alternate->end() && rm->is_object() && wm->is_object() &&
+             submission_detail::frozen_json_equal(ir::MetadataView(*rm, ir::MetadataSelection::model).materialize(), *wm)) {
+            auto raw_fields = shell, wire_fields = *alternate;
+            raw_fields.erase("metadata");
+            wire_fields.erase("metadata");
+            model_view = submission_detail::frozen_json_equal(raw_fields, wire_fields);
+          }
+        }
+      }
+      auto raw = decode_pinned_history_message(std::move(shell), *pinned);
+      if(auto* error = std::get_if<ir::Error>(&raw)) return {table_error(*error)};
+      auto logical = std::get<ir::MessageBatch>(std::move(raw));
+      raw_ranges.push_back({logical, 0, 1, {}});
+      if(!alternate) wire_ranges.push_back({logical, 0, 1, {}});
+      else if(model_view) {
+        auto range = ir::MessageSlice::select(logical, 0, 1);
+        if(auto* error = std::get_if<ir::Error>(&range)) return {table_error(*error)};
+        auto frozen = ir::NativeValues::seal_input({std::get<ir::MessageSlice>(std::move(range))});
+        if(auto* error = std::get_if<ir::Error>(&frozen)) return {table_error(*error)};
+        auto wire = ir::NativeValues::model_input(std::get<ir::FrozenInput>(std::move(frozen)));
+        if(auto* error = std::get_if<ir::Error>(&wire)) return {table_error(*error)};
+        wire_ranges.push_back({std::get<ir::FrozenInput>(std::move(wire)), 0, 1, {}});
+        share_views = false;
+      } else {
+        auto wire = decode_pinned_history_message(std::move(*alternate), *pinned);
+        if(auto* error = std::get_if<ir::Error>(&wire)) return {table_error(*error)};
+        wire_ranges.push_back({std::get<ir::MessageBatch>(std::move(wire)), 0, 1, {}});
+        share_views = false;
+      }
       continue;
     }
     auto& authored = std::get<AuthoredHistoryRange>(item);

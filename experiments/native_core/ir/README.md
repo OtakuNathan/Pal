@@ -171,3 +171,11 @@ Raw and provider-facing views are checked for matching semantic content;
 only genuinely external authored messages are admitted through JSON.
 History compatibility readers remain lazy and do not define native wire
 or budget inputs.
+
+A warm range can also admit a detached response/compact value through
+its typed pin and authored shell. Native validation reconstructs only
+inside the native owner and checks the message and replay identity.
+A standard metadata-only wire projection shares the sealed message
+batch; raw and wire do not independently copy that payload. Separate
+response-to-message sealing is still a native copy, not a zero-copy
+claim about the original response owner.

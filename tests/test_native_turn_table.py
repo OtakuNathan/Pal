@@ -2743,3 +2743,132 @@ def test_native_history_range_contract_rejects_mismatched_and_out_of_bounds_pins
     for row in ((a, a, -1, 1, None), (a, a, 0, 1, "stable_system")):
         with pytest.raises((TypeError, ValueError, RuntimeError)):
             native_module.compose_history_ranges((row,))
+
+
+def test_warm_range_composes_native_response_and_replay_without_python_body_read(native_module, table_factory, monkeypatch):
+    from contextlib import closing
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from pal.llm.history_projection import HistoryProjection
+    from pal.llm.ir import (GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, NativeHistoryRange,
+        NativeRightMessages, NativeReplayPayload, NativeTerminalParts, PromptRegionIR, TextPartIR)
+    from pal.llm.native_model_service import NativeComplete, NativeEndpointConfig, NativeFailure, NativeModelHost
+    from pal.llm.serde import message_to_payload
+    from pal.memory.turn_ir import L1TurnState
+    if not getattr(native_module, "HISTORY_PINNED_RANGE_ENABLED", False):
+        pytest.skip("native pinned history ranges required")
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers['Content-Length']))
+            value = {"id": "provider-response", "model": "offline", "status": "completed",
+                "output": [{"type": "message", "id": "answer", "role": "assistant", "status": "completed",
+                    "content": [{"type": "output_text", "text": "kept native " * 1000}]}],
+                "usage": {"input_tokens": 1, "output_tokens": 1}}
+            body = json.dumps(value).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        def log_message(self, *_):
+            pass
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    question = LLMMessageIR(MessageRole.USER, (TextPartIR("question"),), message_id="q")
+    request = LLMRequestIR((question,), (), GenerationPolicyIR(100), logical_scope_id="scope")
+    try:
+        with closing(NativeModelHost(native_module)) as host:
+            config = NativeEndpointConfig("endpoint", "offline", f"http://127.0.0.1:{server.server_port}/v1",
+                "openai_response", "test", direct=True)
+            stream = host.generate("endpoint", request, "a", stream=False, timeout_ms=3000, config=config)
+            try:
+                for _ in range(20):
+                    terminal = host.next(stream.stream_id)
+                    assert not isinstance(terminal, NativeFailure), terminal
+                    if isinstance(terminal, NativeComplete):
+                        break
+                assert isinstance(terminal, NativeComplete)
+            finally:
+                host.close_stream(stream.stream_id)
+        message = terminal.response.message
+        assert isinstance(message.parts, NativeTerminalParts) and isinstance(message.replay.payload, NativeReplayPayload)
+        assert message.native_response_pin is not None
+        assert not message.parts.materialized and not message.replay.payload.materialized
+        store = L1TurnStore(table_factory=table_factory)
+        tail = LLMMessageIR(MessageRole.USER, (TextPartIR("continuation"),), message_id="next")
+        store.append(L1TurnIR("next-turn", (tail,), L1TurnState.SETTLED))
+        selection = store.select_native_history("")
+        assert selection is not None
+        composer = selection.batches[0].compose_ranges
+        assert composer is not None and composer.supports_pinned_messages
+        selected = NativeHistoryRange(selection.batches[0], 0, 1, PromptRegionIR.ACTIVE_DYNAMIC)
+        expected_tail = replace(tail, prompt_region=PromptRegionIR.ACTIVE_DYNAMIC)
+        variants = (message, replace(message, metadata={"conversation_timestamp": "private"},
+            prompt_region=PromptRegionIR.ACTIVE_HISTORY), replace(message, replay=None),
+            replace(message, parts=(TextPartIR("authored part"),)),
+            replace(message, metadata={"conversation_timestamp": "private", "continuity_part_index": 0}))
+        native_results = []
+        def forbidden(*_):
+            pytest.fail("native history composition read a compatibility body")
+        with monkeypatch.context() as patch:
+            patch.setattr(NativeTerminalParts, "_materialize", forbidden)
+            patch.setattr(NativeReplayPayload, "_materialize", forbidden)
+            for anchor_message in variants:
+                anchor = replace(request, messages=(anchor_message,))
+                from pal.llm.ir import request_has_image_input
+                assert not request_has_image_input(anchor)
+                out = HistoryProjection._attach_native_suffix(anchor, [(selected, lambda: (expected_tail,))], ())
+                assert out is not None and isinstance(out.messages, NativeRightMessages)
+                assert out.message_ids() == (anchor_message.message_id, "next")
+                assert not out.messages.materialized
+                native_results.append(out)
+            assert not message.parts.materialized and not message.replay.payload.materialized
+            # Exercise the actual warm eligibility and coverage path, using
+            # the native response pin to publish the live L1 record as well.
+            from pal.memory.contracts import L1CloseKind
+            from pal.memory.native_selection import NativeSelectedTurn
+            from pal.memory.service import InMemoryL1Store, MemoryService
+            live_store = L1TurnStore(table_factory=table_factory)
+            memory = MemoryService(l1_store=InMemoryL1Store(live_store))
+            memory.begin_l1_turn("first", user_message=question)
+            assert memory.stream_native_response("first", message)
+            assert memory.publish_native_l1_close("first", L1CloseKind.SETTLE)
+            live_store.append(L1TurnIR("second", (tail,), L1TurnState.SETTLED))
+            anchor = replace(request, messages=(question, message))
+            runtime = SimpleNamespace(prompt_cache_eligible_anchor_request=lambda **_: {
+                "request": anchor, "anchor_message_id": message.message_id,
+                "dialect": "openai_automatic", "wire_shape": "openai_response"})
+            projection = HistoryProjection(None, [], forbidden,
+                lambda _: {"capabilities": {"_pal_native_direct_projection": True}}, native_settled_projection=True)
+            patch.setattr(NativeSelectedTurn, "message_at", forbidden)
+            patch.setattr(NativeSelectedTurn, "materialize", forbidden)
+            replay, dialect, shape = projection.compaction_replay(memory, llm_runtime=runtime,
+                logical_scope_id="scope", preferred_endpoint_id="endpoint", include_active=False,
+                active_turn_id="", left_message_ids=(question.message_id, message.message_id, tail.message_id))
+            assert replay is not None and isinstance(replay.messages, NativeRightMessages)
+            assert replay.message_ids() == (question.message_id, message.message_id, tail.message_id)
+            assert (dialect, shape) == ("openai_automatic", "openai_response")
+            # Direct Portal admission must not substitute an unrelated response
+            # or ignore a conflicting authored part/replay binding.
+            from pal.llm.native_model_invocation import _sanitize_message
+            from pal.memory.native_turn_storage import _pinned_history_wire
+            shell = _pinned_history_wire(message, _sanitize_message(message, marker_evidence=True))
+            assert shell is not None
+            for field, bad in (("message_id", "forged"), ("parts", [{"kind": "text", "text": "wrong"}])):
+                raw = json.loads(shell[1]); raw[field] = bad
+                refused = native_module.compose_history_ranges(((shell[0], json.dumps(raw), shell[2]),))
+                assert refused[0] != 0 and refused[3] is None and refused[4] is None
+            raw = json.loads(shell[1]); raw["replay"]["model_id"] = "wrong"
+            refused = native_module.compose_history_ranges(((shell[0], json.dumps(raw), shell[2]),))
+            assert refused[0] != 0 and refused[3] is None and refused[4] is None
+        from pal.llm.native_model_invocation import _sanitize_message
+        for anchor_message, out in zip(variants, native_results, strict=True):
+            for pin, expected_message in ((out.messages.batch.raw_handle, anchor_message),
+                                          (out.messages.batch.handle, _sanitize_message(anchor_message, marker_evidence=True))):
+                status, detail, payload = native_module.read_compact_input(pin)
+                assert status == 0, detail
+                assert json.loads(payload) == [message_to_payload(expected_message), message_to_payload(expected_tail)]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(2)

@@ -562,6 +562,16 @@ PyObject* response_replay_contains(PyObject*, PyObject* args) {
 #endif
   return Py_BuildValue("(isO)", 1, "invalid native replay key query", Py_None);
 }
+PyObject* response_has_image(PyObject*, PyObject* value) {
+#if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
+  namespace ir = ::pal::native_v1::ir;
+  if(auto pin = response_pin(value)) {
+    auto found = std::any_of(pin->message.parts.begin(), pin->message.parts.end(), [](auto const& part) { return std::holds_alternative<ir::Image>(part); });
+    return Py_BuildValue("(isO)", 0, "", found ? Py_True : Py_False);
+  }
+#endif
+  return Py_BuildValue("(isO)", 1, "invalid native response image query", Py_None);
+}
 PyObject* read_response_parts(PyObject*, PyObject* value) {
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
   return response_member(::pal::native_v1::ir::read_response_parts(response_pin(value)));
@@ -681,6 +691,7 @@ PyMethodDef module_methods[] = {{"make_foreground", make_foreground, METH_NOARGS
                                 {"read_accepted_output", read_accepted_output, METH_VARARGS, nullptr},
                                 {"read_response_text", read_response_text, METH_VARARGS, nullptr},
                                 {"read_response_parts", read_response_parts, METH_O, nullptr},
+                                {"response_has_image", response_has_image, METH_O, nullptr},
                                 {"read_response_tool_value", read_response_tool_call<true>, METH_VARARGS, nullptr},
                                 {"read_response_tool_call", read_response_tool_call<false>, METH_VARARGS, nullptr},
                                 {nullptr, nullptr, 0, nullptr}};
@@ -846,6 +857,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_FROZEN_COMPACT_REFS_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_COMPACT_PROJECTION_FACTS_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_RANGE_COMPOSITION_ENABLED", payload_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "HISTORY_PINNED_RANGE_ENABLED", model_enabled && payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_FROZEN_SOURCE_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_FROZEN_SPAN_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_BOUNDARY_READ_ENABLED", payload_enabled) != 0 ||

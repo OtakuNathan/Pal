@@ -7146,3 +7146,33 @@ history reads, whereas the baseline performs one full settled read.
 This approximately 345x reduction concerns only partial anchor selection,
 not model latency or whole-resident throughput. Fixture and raw results:
 `/var/tmp/pal-history-ranges.qDC8ll/bench-cut.py` and `bench-cut.log`.
+
+## Pinned warm history shells (ABI 45 capability extension)
+
+Actual loopback Responses generation returns a detached native terminal
+parts/replay receipt. Warm admission composes it, metadata-only replacements,
+parts-only and replay-only wrappers with a selected native history range.
+The test forbids both compatibility body readers, checks exact raw/wire
+canonical values and the live warm anchor's L coverage through the real
+HistoryProjection path. A native terminal response is also published into
+live L1 from its response pin. The existing native compact proposal suite
+checks actual opaque output and sealed marker composition without Python
+reads, and refuses a mismatched route. Invalid message identities,
+nonempty part placeholders and replay bindings are refused, not replaced
+with an unrelated response.
+
+The exception-disabled native turn table contract checks that the raw and
+standard metadata-filtered wire view share the actual message parts and
+replay addresses. A standalone 2 MiB pinned-response fixture freed all 526
+allocations under Valgrind with zero errors and no loss. Integrated loopback
+response composition passed under unsuppressed Memcheck; the same 240-byte
+Pydantic import loss remains (exit 99), with zero indirect loss and no
+invalid memory accesses. The capability does not alter the dynamic model
+image ABI or any generated state machine.
+
+The focused history/compact/architecture/IR regression passed 250 cases
+and skipped eight optional shape/driver cases; all 43 CTests passed. Domain
+mypy passed 102 selected files, with no newly introduced strict errors in
+the four touched Python modules. Proofs: `/var/tmp/pal-pinned-ranges.U8ylmk`.
+The final adjacent runtime/provider/keepalive/tool regression passed all
+220 cases. No running user resident was restarted and nothing was pushed.

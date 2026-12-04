@@ -1992,7 +1992,33 @@ invalid extents and duplicate IDs, and publishes the composed view as an
 share the same inventory. The existing native model lane can thus reuse
 its independently published L and consume the ordered active input.
 
-Compatibility materialization remains explicit for older images, external
-metadata the native codec cannot admit, or authored wrappers retaining
-separate native terminal/replay receipts rather than a history owner pin.
+Compatibility materialization remains explicit for older images and
+external metadata the native codec cannot admit. A separate native
+terminal/replay receipt is now admitted through the pinned-message
+range below, rather than forcing the whole selected suffix cold.
 No new lifecycle machine or transition authority is introduced.
+
+### Pinned warm range shells
+
+When a cached anchor still contains a native terminal parts or replay
+receipt outside the history table, the range composer accepts that exact
+response pin plus the small authored message shell. Native validation
+checks message identity, completion, role and replay binding/source
+presence before admitting any body. Opaque compact output and sealed
+marker/prefix slots use the existing typed compact pins; they never enter
+Python JSON as full payloads. The normal history range path remains the
+first choice and retains the original native table pin.
+
+For an independently pinned response, the current native message batch
+requires a native copy of the selected semantic body during seal. The
+ordinary metadata-only raw/wire projection shares that one sealed body
+and freezes a filtered metadata view, with a separate native copy only
+when the wire metadata needs an explicitly different authored projection.
+No Python body reader is needed. The capability gate preserves older
+images before native admission.
+
+Request construction no longer traverses sealed assistant parts merely
+to reject unresolved artifacts: the native message seal already checks
+that artifacts are user-only. Warm image admission uses a bounded native
+boolean query for a response pin (older images retain the compatibility
+reader). The native preview delta vocabulary cannot contain image parts.
