@@ -95,6 +95,16 @@ of a failed owner can keep its metadata until rebuild but never revive
 it by retaining it. Retired identities are never reused and do not need
 a growing historical tombstone map.
 
+The registry has exactly one bare Lease write authority, held by the FF
+lane for its joined lifetime. Gate request, release and abandon operations
+take a typed read loan by value for the duration of their synchronous
+reduction; queued tickets retain only mount identities, never the loan.
+A later grant after publication therefore borrows the current registry
+again. Registry writers and readers run only on the owner lane; producer
+threads submit owning request values through FF, not registry leases.
+No shared decorator or atomic access counter is needed for this relation.
+The gate no longer stores a raw registry reference.
+
 The compatibility layer retains the immutable Python generation payload,
 not a second liveness bit or revision CAS. It captures and publishes
 that payload under the existing registry lock (needed while the Portal

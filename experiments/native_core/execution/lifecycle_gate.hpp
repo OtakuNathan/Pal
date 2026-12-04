@@ -1,5 +1,6 @@
 #pragma once
 #include "registry_authority.hpp"
+#include <lease/lease.hpp>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -38,6 +39,10 @@ public:
 // All mutating calls run on one FF owner. Queue/occupancy state is not
 // shared with producers. The release path pumps the waiting writers first.
 class GateAuthority final {
+public:
+  using RegistryRead = lease::access::shared_access<RegistryAuthority>;
+
+private:
   struct Entry {
     GateMode mode;
     MountNumber mount;
@@ -45,7 +50,6 @@ class GateAuthority final {
     std::unique_ptr<GrantNotice> notice;
     std::size_t workers = 0;
   };
-  RegistryAuthority& registry_;
   GateMachine phase_;
   std::map<std::uint64_t, Entry> tickets_;
   std::deque<std::uint64_t> readers_waiting_, writers_waiting_;
@@ -76,12 +80,12 @@ class GateAuthority final {
     tickets_.erase(it);
     return GateCode::ok;
   }
-  [[nodiscard]] GateCode grant(std::uint64_t id) noexcept {
+  [[nodiscard]] GateCode grant(RegistryRead registry, std::uint64_t id) noexcept {
     auto it = tickets_.find(id);
     if(it == tickets_.end() || it->second.phase.state() != TicketMachine::State::Queued) return GateCode::wrong_phase;
     auto& entry = it->second;
     if(entry.mount.value) {
-      auto code = registry_.admit(entry.mount);
+      auto code = registry->admit(entry.mount);
       if(code != GateCode::ok) {
         if(!entry.phase.dispatch<TicketMachine::Event::Refuse>()) return GateCode::wrong_phase;
         refusals_.push_back({std::move(entry.notice), code});
@@ -104,18 +108,18 @@ class GateAuthority final {
     ++lost_;
     return release_one(id);
   }
-  [[nodiscard]] GateCode pump() noexcept {
+  [[nodiscard]] GateCode pump(RegistryRead registry) noexcept {
     while(phase_.state() != GateMachine::State::Exclusive) {
       if(!writers_waiting_.empty()) {
         if(phase_.state() != GateMachine::State::Idle) return GateCode::ok;
         auto id = writers_waiting_.front();
         writers_waiting_.pop_front();
-        auto result = grant(id);
+        auto result = grant(registry, id);
         if(result != GateCode::ok) return result;
       } else if(!readers_waiting_.empty()) {
         auto id = readers_waiting_.front();
         readers_waiting_.pop_front();
-        auto result = grant(id);
+        auto result = grant(registry, id);
         if(result != GateCode::ok) return result;
       } else break;
     }
@@ -123,7 +127,7 @@ class GateAuthority final {
   }
 
 public:
-  explicit GateAuthority(RegistryAuthority& registry) noexcept : registry_(registry) {}
+  GateAuthority() = default;
   GateAuthority(GateAuthority const&) = delete;
   GateAuthority& operator=(GateAuthority const&) = delete;
   [[nodiscard]] std::size_t size() const noexcept { return tickets_.size(); }
@@ -137,7 +141,7 @@ public:
   [[nodiscard]] GateSnapshot snapshot() const noexcept {
     return {GateCode::ok, readers_, bool(writer_), readers_waiting_.size(), writers_waiting_.size(), lost_};
   }
-  [[nodiscard]] GateCode request(GateTicketNumber ticket, GateMode mode, std::unique_ptr<GrantNotice> notice, MountNumber mount = {}) {
+  [[nodiscard]] GateCode request(RegistryRead registry, GateTicketNumber ticket, GateMode mode, std::unique_ptr<GrantNotice> notice, MountNumber mount = {}) {
     if(!notice) return GateCode::invalid;
     if(!ticket.value || (mode != GateMode::shared && mode != GateMode::exclusive) || tickets_.contains(ticket.value)) {
       refusals_.push_back({std::move(notice), GateCode::invalid});
@@ -145,7 +149,7 @@ public:
     }
     tickets_.try_emplace(ticket.value, Entry{mode, mount, {}, std::move(notice)});
     (mode == GateMode::exclusive ? writers_waiting_ : readers_waiting_).push_back(ticket.value);
-    return pump();
+    return pump(std::move(registry));
   }
   [[nodiscard]] GateCode attach_worker(GateTicketNumber ticket) noexcept {
     auto found = tickets_.find(ticket.value);
@@ -161,16 +165,16 @@ public:
     --found->second.workers;
     return GateCode::ok;
   }
-  [[nodiscard]] GateCode release(GateTicketNumber ticket) noexcept {
+  [[nodiscard]] GateCode release(RegistryRead registry, GateTicketNumber ticket) noexcept {
     auto result = release_one(ticket.value);
-    return result == GateCode::ok ? pump() : result;
+    return result == GateCode::ok ? pump(std::move(registry)) : result;
   }
   // Exceptional receipt-channel failure: a caller that has not entered
   // its body may explicitly relinquish either a queued or granted lease.
-  [[nodiscard]] GateCode abandon(GateTicketNumber ticket) noexcept {
+  [[nodiscard]] GateCode abandon(RegistryRead registry, GateTicketNumber ticket) noexcept {
     auto it = tickets_.find(ticket.value);
     if(it == tickets_.end()) return GateCode::wrong_ticket;
-    if(it->second.phase.state() == TicketMachine::State::Granted) return release(ticket);
+    if(it->second.phase.state() == TicketMachine::State::Granted) return release(std::move(registry), ticket);
     if(it->second.phase.state() != TicketMachine::State::Queued) return GateCode::wrong_phase;
     auto& queue = it->second.mode == GateMode::shared ? readers_waiting_ : writers_waiting_;
     auto found = std::find(queue.begin(), queue.end(), ticket.value);
@@ -179,7 +183,7 @@ public:
     queue.erase(found);
     // The caller explicitly relinquished the receipt; no grant is issued.
     tickets_.erase(it);
-    return pump();
+    return pump(std::move(registry));
   }
   // Called only after FF closes its ingress and drains accepted commands.
   // Refuse queued leases; report, rather than pretend, any live grant.

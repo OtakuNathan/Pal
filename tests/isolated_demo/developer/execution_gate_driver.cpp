@@ -60,10 +60,12 @@ void terminal_refusal_order() {
     }
   };
   RegistryAuthority registry;
-  GateAuthority gate(registry);
+  auto registry_writer = lease::access::make_rw(registry);
+  GateAuthority gate;
   bool published = false;
-  check(gate.request({1}, GateMode::shared, std::make_unique<Probe>(published), {999}) == GateCode::ok);
+  check(gate.request(registry_writer.borrow_ro(), {1}, GateMode::shared, std::make_unique<Probe>(published), {999}) == GateCode::ok);
   check(!published && gate.size() == 0);
+  check(registry_writer->prepare().code == GateCode::ok);
   gate.publish_refusals();
   check(published && gate.snapshot().readers == 0);
   GateLane lane(2);

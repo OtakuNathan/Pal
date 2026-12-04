@@ -55,8 +55,11 @@ class GateLane final {
   bool started_ = false, joined_ = false;
   std::binary_semaphore ready_{0};
   std::optional<Executor> executor_;
+  // Stable lifetime through the joined FF lane. Only the owner thread
+  // uses this bare authority after launch; producers submit owning values.
   RegistryAuthority registry_;
-  GateAuthority authority_{registry_};
+  lease::access::exclusive_access<RegistryAuthority> registry_access_{lease::access::make_rw(registry_)};
+  GateAuthority authority_;
   WorkerAuthority workers_;
   logical::StorePool logical_;
   snapshots::Pool snapshots_;
@@ -461,7 +464,7 @@ class GateLane final {
     return command<GateCode>(
         [this, ticket, abandon](GateAuthority& owner) noexcept {
           auto before = owner.size();
-          auto code = abandon ? owner.abandon(ticket) : owner.release(ticket);
+          auto code = abandon ? owner.abandon(registry_access_.borrow_ro(), ticket) : owner.release(registry_access_.borrow_ro(), ticket);
           auto after = owner.size();
           return_credit(requests_shift, before - after);
           owner.publish_refusals();
@@ -624,7 +627,7 @@ public:
     }
     Task task{[this, ticket, mode, mount, sink = std::move(sink)]() mutable noexcept {
       auto before = authority_.size();
-      auto code = authority_.request(ticket, mode, std::move(sink), mount);
+      auto code = authority_.request(registry_access_.borrow_ro(), ticket, mode, std::move(sink), mount);
       if(code != GateCode::ok && code != GateCode::invalid) {
         std::fprintf(stderr, "native execution gate reduction failed (status %d)\n", static_cast<int>(code));
         auto shutdown = authority_.shutdown();
@@ -646,24 +649,28 @@ public:
                                  inspection_shift);
   }
   [[nodiscard]] MountReceipt prepare_mount() noexcept {
-    return command<MountReceipt>([this](GateAuthority&) noexcept { return registry_.prepare(); }, {GateCode::closed, {}}, {GateCode::full, {}}, registry_shift);
+    return command<MountReceipt>([this](GateAuthority&) noexcept { return registry_access_->prepare(); }, {GateCode::closed, {}}, {GateCode::full, {}},
+                                 registry_shift);
   }
   [[nodiscard]] RegistryReceipt publish(RegistryUpdate update) noexcept {
-    return command<RegistryReceipt>([this, update = std::move(update)](GateAuthority&) noexcept { return registry_.publish(update); }, {GateCode::closed},
-                                    {GateCode::full}, registry_shift);
+    return command<RegistryReceipt>([this, update = std::move(update)](GateAuthority&) noexcept { return registry_access_->publish(update); },
+                                    {GateCode::closed}, {GateCode::full}, registry_shift);
   }
   [[nodiscard]] RegistryReceipt registry_snapshot() noexcept {
-    return command<RegistryReceipt>([this](GateAuthority&) noexcept { return registry_.snapshot(); }, {GateCode::closed}, {GateCode::full}, registry_shift);
+    return command<RegistryReceipt>([this](GateAuthority&) noexcept { return registry_access_.borrow_ro()->snapshot(); }, {GateCode::closed}, {GateCode::full},
+                                    registry_shift);
   }
   [[nodiscard]] GateCode admit_mount(MountNumber mount) noexcept {
-    return command<GateCode>([this, mount](GateAuthority&) noexcept { return registry_.admit(mount); }, GateCode::closed, GateCode::full, registry_shift);
+    return command<GateCode>([this, mount](GateAuthority&) noexcept { return registry_access_.borrow_ro()->admit(mount); }, GateCode::closed, GateCode::full,
+                             registry_shift);
   }
   [[nodiscard]] GateCode activate_private(MountNumber mount) noexcept {
-    return command<GateCode>([this, mount](GateAuthority&) noexcept { return registry_.activate_private(mount); }, GateCode::closed, GateCode::full,
+    return command<GateCode>([this, mount](GateAuthority&) noexcept { return registry_access_->activate_private(mount); }, GateCode::closed, GateCode::full,
                              registry_shift);
   }
   [[nodiscard]] GateCode revoke_mount(MountNumber mount) noexcept {
-    return command<GateCode>([this, mount](GateAuthority&) noexcept { return registry_.revoke(mount); }, GateCode::closed, GateCode::full, registry_shift);
+    return command<GateCode>([this, mount](GateAuthority&) noexcept { return registry_access_->revoke(mount); }, GateCode::closed, GateCode::full,
+                             registry_shift);
   }
   [[nodiscard]] WorkerOffer prepare_worker(GateTicketNumber parent) noexcept {
     if(!worker_capacity_) return {GateCode::unavailable, {}};
