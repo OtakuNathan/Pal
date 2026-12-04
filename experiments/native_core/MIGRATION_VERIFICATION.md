@@ -5899,3 +5899,34 @@ Resident ELF .text grew from 3,517,688 to 3,520,824 bytes. The measurement
 is scoped digest work, not total resident PSS; the separate whole-process
 fixture above reports the latter. No hardware I-cache counter was sampled.
 Proof logs: `/var/tmp/pal-text-context-digest.Q0VnK7`.
+
+## Prepared-round lifecycle owner (9d5cd3cb)
+
+The generated RoundResource relation matched its TLA+ phase. Actual TLC
+for the augmented TurnProgram suite passed seven safe configurations and
+detected all 18 expected mutants, including completion before join,
+submission before start, and a cancellation that claims applied without
+a joined stream. The initial zero-argument Portal constructor failed
+at compile time; the explicit join policy constructor compiles and
+is covered by both policy branches in the guarded model.
+
+All 42 CTests passed on the final exception-disabled native image.
+The focused production boundary, resident bridge and HTTP cases passed
+103 tests, contract mypy checked 102 files, and formal inventory matched.
+Full native and portable batches from the detached business commit:
+9,487 native passes / 99 skips and 8,621 portable passes / 965 skips,
+zero failures/errors. The CPython 3.12 wheel's first run hit exhausted
+/tmp tmpfs in three fixture copies. With a new disk-backed short temp
+root all 88 installed-wheel cases passed.
+
+The isolated resource driver built with -fno-exceptions and its final
+unsuppressed Memcheck result was zero heap allocations and zero errors.
+Fourteen integrated native/portable resource and resident HTTP/tool
+cases passed Memcheck, with zero invalid-access contexts. The run
+reported 2,584 definite and 1,344 possible bytes in extension/loader
+paths, zero indirectly lost; leak contexts were not counted as
+access errors. This is not whole-process leak freedom.
+
+Resident ELF .text grew from 3,520,824 to 3,540,152 bytes, including
+the Portal class binding; no hardware I-cache counters were sampled.
+Proof logs: `/var/tmp/pal-round-resource.JXKVHW`.
