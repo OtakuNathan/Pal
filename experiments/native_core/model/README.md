@@ -1158,3 +1158,29 @@ own marker ordering, context-estimate and keepalive contracts. The native
 Chat route never manufactures a Responses keepalive capability. Old images
 and explicitly selected compatibility requests remain on the portable
 route before transport, not as a post-submission fallback.
+
+### Anthropic economic cache ledger
+
+`shapes/anthropic_cache_book.hpp` defines the native owner-loop contract for
+stateful Anthropic explicit caching. It takes a shape-owned indexed span
+resolver (three regional target lookups, at most two prior-ID lookups,
+and a cold fingerprint-rename lookup only on a missing ID). It never
+requires a reconstructed Python span array or decides whether a provider
+reported a cache hit. The bounded four-slot plan owns typed root/path,
+TTL, label and economic decisions. The original anchor/frontier epochs,
+minimum and incremental-credit economics, priority/deduplication and
+same-fingerprint rename behavior are preserved.
+
+A scope incarnation and plan sequence identify the exact pending plan.
+Jacquard defines prepare/admit/success/fail/retire topology. New prepare
+supersedes an outstanding receipt; only an admitted current success can
+commit credit, and a candidate promotes only when actually applied to
+wire. A failed resolver, unrepresentable extent or invalid receipt cannot
+publish partial data. A scope retirement/eviction cannot authorize an old
+receipt against a newly created scope. The age index bounds owner memory.
+
+The ledger deliberately does not yet claim default Anthropic admission.
+Its production consumer will be the retained native shape span/marker
+compiler; the differential driver uses portable encoded facts solely as
+the independent test oracle. No new permanent Python hot-path facade has
+been introduced for this intermediate contract.

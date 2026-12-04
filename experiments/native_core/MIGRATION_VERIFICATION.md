@@ -6534,3 +6534,35 @@ losses had third-party Pydantic/rpds import stacks. The integrated command
 therefore returned 99 under strict definite-loss accounting; this is not a
 claim of whole-process leak freedom. Proof: `/var/tmp/pal-chat-provider.oYBhno`
 (including `ci-reconciled.json`). No live runtime was activated or pushed.
+
+## Anthropic economic cache ledger contract
+
+The native `anthropic_cache::Book` owns scope-incarnation/sequence-bound
+pending plans and anchor/frontier credit. The resolver contract uses
+owning typed span facts and bounded target/old-ID probes rather than a
+linear history scan. A four-element fixed-capacity marker array enforces
+priority and slot deferral without per-plan vector allocation. Planning
+mutates a candidate copy, publishing only after successful proof; marker
+success consumes the admitted current receipt, while superseded, duplicate,
+failed or retired receipts cannot advance credit.
+
+The differential driver compares the exact Python track-plan fields,
+ordered labels/TTLs, and post-plan/post-success state across actual
+Anthropic-encoded test facts. Six direct/gateway economic traces, 150
+randomized rounds, four-slot ordering, incomplete frontier, unapplied
+candidate credit, scope TTL/eviction ABA, resolver refusal after partial
+lookup, invalid policy/receipt and numeric overflow were exercised. The
+native book plus portable cache regressions passed 58 tests; all 43
+exception-disabled CTests passed. Standalone Memcheck freed all heap
+blocks with zero errors; formal inventory passed. The native registry
+TLC suite passed 37 safe configurations (including generated
+`AnthropicCachePhase` and `AnthropicCacheLedgerSafety`) and detected 120
+expected mutants (five new stale-sequence, ABA, unadmitted, unapplied and
+failed-write counterexamples). The generated relation was checked from
+Jacquard. The model proves bounded lifecycle/authorization properties, not
+numeric guard arithmetic; the latter is covered by runtime differential
+and typed-refusal tests. Proof: `/var/tmp/pal-anthropic-book.MajfLT`.
+
+This is the native owner contract, not yet a production route claim. The
+next stage must bind the native Anthropic merged-row prefix and wire-site
+index and actual stream settlement to it. No live runtime was activated.

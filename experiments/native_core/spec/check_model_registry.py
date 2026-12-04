@@ -199,6 +199,33 @@ def main() -> int:
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, extra_support=host)
 
+        cache_phase = SPEC / "AnthropicCachePhase.tla"
+        cache_ledger = SPEC / "AnthropicCacheLedgerSafety.tla"
+        cache_emitter = work / cache_phase.stem
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="anthropic_cache_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", cache_emitter)
+        run(sys.executable, tool, "generate", "--emitter", cache_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Retired"}')
+        check(cache_phase, cache_phase.stem)
+        check(cache_ledger, cache_ledger.stem, extra_support=cache_phase)
+        cache_source = cache_ledger.read_text()
+        cache_mutants = (
+            ('anthropic_cache_stale', '/\\ phase="Submitted" /\\ ticket=pending /\\ P!Next /\\ event\'="Succeed"', '/\\ phase="Submitted" /\\ P!Next /\\ event\'="Succeed"', 'CommitExact'),
+            ('anthropic_cache_aba', '/\\ phase="Submitted" /\\ ticket=pending /\\ P!Next /\\ event\'="Succeed"', '/\\ phase="Submitted" /\\ ticket[2]=pending[2] /\\ P!Next /\\ event\'="Succeed"', 'CommitExact'),
+            ('anthropic_cache_unadmitted', '/\\ phase="Submitted" /\\ ticket=pending /\\ P!Next /\\ event\'="Succeed"', '/\\ phase \\in {"Prepared","Submitted"} /\\ ticket=pending /\\ phase\'="Settled" /\\ event\'="Succeed"', 'CommitExact'),
+            ('anthropic_cache_unapplied', "submitted'=IF applied /\\ candidate#0 THEN candidate ELSE submitted", "submitted'=IF candidate#0 THEN candidate ELSE submitted", 'AppliedOnly'),
+            ('anthropic_cache_failed_write', '/\\ audit\'=Audit("fail",ticket,FALSE)\n        /\\ pending\'=None /\\ UNCHANGED <<inc,seq,candidate,delta,submitted,accum,accepted,commits>>', '/\\ audit\'=Audit("fail",ticket,FALSE)\n        /\\ pending\'=None /\\ submitted\'=1 /\\ UNCHANGED <<inc,seq,candidate,delta,accum,accepted,commits>>', 'FailedOrStaleRetains'),
+        )
+        for name, before, after, invariant in cache_mutants:
+            if cache_source.count(before) != 1:
+                raise AssertionError(f"mutant {name} did not select one update")
+            path = work / name
+            path.mkdir()
+            module = path / cache_ledger.name
+            module.write_text(cache_source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION Spec\nCONSTANT Max = 2\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=cache_phase)
+
         shape = SPEC / "ShapeStreamPhase.tla"
         shape_safety = SPEC / "ShapeStreamSafety.tla"
         shape_emitter = work / shape.stem

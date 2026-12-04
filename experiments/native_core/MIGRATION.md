@@ -1686,3 +1686,16 @@ complete Chat evidence contract. Default API-key Chat explicit/hybrid
 requests use the native L/active/R compiler, with no portable encode or
 frozen-history materialization on the admitted route. The old-image and
 explicit compatibility paths remain negotiated before submission.
+
+## Anthropic stateful cache economics owner
+
+The owner-loop economic book now defines the native state contract for
+Anthropic anchor/frontier planning and exact admitted receipt settlement.
+The four marker slots, regional target lookups, fingerprint rename,
+epoch resets, accumulated credit, failure retention and stale/evicted
+scope fencing are implemented and independently differential-tested. The
+Jacquard topology and bounded TLC safety model cover authorization and
+settlement identity; runtime numeric and span guards are separately
+verified. The actual Anthropic shape still needs to supply the retained
+native prefix/site index and consume this plan in its wire and lifecycle
+path before default explicit admission is enabled.
