@@ -153,3 +153,80 @@ def test_native_automatic_cache_matches_portable_and_preserves_scope(native_modu
         server.shutdown()
         server.server_close()
         thread.join(2)
+
+
+@pytest.mark.parametrize("shape", [WireShape.OPENAI_COMPLETION, WireShape.ANTHROPIC_MESSAGES])
+def test_catalog_metadata_is_not_provider_policy(shape, native_module, monkeypatch):
+    """Catalog suggestions must not override operator settings or cause fallback."""
+    catalog = {"context_length": 200_000, "supports_thinking": True,
+               "supports_vision": False, "supports_tools": False}
+    spec = endpoint(
+        "glm", "glm-5", provider="zhipu", wire_shape=shape.value,
+        base_url="https://open.bigmodel.cn/api/paas/v4",
+        context_window=100_000, supports_vision=True, supports_tools=True,
+        capabilities_blob={**catalog, "prompt_cache": {"mode": "implicit"}},
+        thinking_levels_blob=["off"], default_thinking_level="off",
+    )
+    transport = DirectEndpointTransport(credential_resolver=lambda _: "offline")
+    binding = transport.bind(spec)
+    assert binding.spec.context_window == 100_000 and binding.spec.supports_tools
+    assert all(binding.spec.capabilities_blob[key] == value for key, value in catalog.items())
+    assert not set(catalog).intersection(binding.context.capabilities)
+    request = LLMRequestIR(
+        (LLMMessageIR(MessageRole.USER, (TextPartIR("offline"),), message_id="u"),),
+        (), GenerationPolicyIR(128), logical_scope_id="scope",
+    )
+    expected = codec_for_shape(shape).encode(
+        request, replace(binding.context, capabilities=binding.spec.capabilities_blob)
+    ).payload
+    assert binding.codec.encode(request, binding.context).payload == expected
+    admitted = {"root_instructions": True, "shape_policy": True, "anthropic_scope": True,
+                "automatic_cache": True}
+    assert NativeRouteAdmission.select(binding, request, **admitted) is NativeRouteReason.DIRECT
+    # Exercise the same native shape and endpoint plan, with no provider
+    # submission outside the process-local fixture.
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            data = b'{"error":{"message":"offline fixture"}}'
+            self.send_response(400)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host = NativeModelHost(native_module)
+    try:
+        prepare = host.prepare_endpoint_plan
+        monkeypatch.setattr(host, "prepare_endpoint_plan", lambda config: prepare(
+            replace(config, base_url=f"http://127.0.0.1:{server.server_port}/v1")))
+        config = _native_config(host, binding, request)
+        _, ready, _ = _admit(binding, request, None, stream=False, chain=False, split=True,
+                              root_instructions=True, shape_policy=True, anthropic_scope=True)
+        raw = binding.codec.encode(request, binding.context)
+        coordinator = PromptCacheCoordinator()
+        encoded = coordinator.inject(raw, coordinator.plan(request, binding.context, raw))
+        expected_wire = {**thaw_json(encoded.payload), **thaw_json(encoded.extra_body)}
+        receipt = host.generate(spec.endpoint_id, ready, "offline", stream=False, timeout_ms=3000,
+                                config=config, expected_wire=expected_wire)
+        for _ in range(20):
+            if isinstance(host.next(receipt.stream_id), NativeFailure):
+                break
+        else:
+            pytest.fail("offline HTTP request did not join")
+        host.close_stream(receipt.stream_id)
+        assert seen == [expected_wire]
+    finally:
+        host.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+    spec.capabilities_blob["unknown_wire_extension"] = True
+    assert NativeRouteAdmission.select(transport.bind(spec), request, **admitted) is NativeRouteReason.EXTENSION

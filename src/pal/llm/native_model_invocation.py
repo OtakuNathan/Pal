@@ -294,7 +294,7 @@ def _supports_native_policy(binding: LLMEndpoint, *, shape_policy: bool = False)
     if binding.response_hooks.provider or binding.response_hooks.endpoint:
         return False
     if binding.context.wire_shape == WireShape.OPENAI_RESPONSE:
-        return not (set(spec.capabilities_blob) - _RESPONSE_POLICY_FIELDS)
+        return not (set(spec.request_capabilities) - _RESPONSE_POLICY_FIELDS)
     if not shape_policy and binding.context.capabilities.get("sampling_policy") is not None:
         return False
     common = _LOCAL_POLICY_FIELDS
@@ -302,7 +302,7 @@ def _supports_native_policy(binding: LLMEndpoint, *, shape_policy: bool = False)
         common = common | {"sampling_policy", "supports_temperature", "unsupported_request_parameters"}
     if shape_policy and binding.context.wire_shape == WireShape.GEMINI_INTERACTIONS and spec.capabilities_blob.get("continuation_mode") == "full":
         common = common | {"continuation_mode"}
-    return not (set(spec.capabilities_blob) - common)
+    return not (set(spec.request_capabilities) - common)
 
 
 def _native_request_instructions(binding: LLMEndpoint, root_instructions: bool) -> bool:

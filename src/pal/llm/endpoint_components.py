@@ -47,7 +47,7 @@ def compile_endpoint_codec(
     return EndpointCodec(spec, codec, ShapeContext(
         route_origin=native_origin(spec),
         wire_shape=shape, endpoint_id=spec.endpoint_id, model_id=spec.model_id,
-        provider_id=spec.provider, base_url=spec.base_url, capabilities=spec.capabilities_blob,
+        provider_id=spec.provider, base_url=spec.base_url, capabilities=spec.request_capabilities,
     ), response_hooks=adapter.response_hooks, adapter=adapter)
 
 

@@ -95,6 +95,14 @@ Verified exception-disabled build, CTest 43/43, 292 focused native/Python
 parity cases (9 skips), independent real loopback strategy-image replacement
 with an older open stream (4 versus 1 wire breakpoints), 22 architecture
 contract checks, and the isolated three-image registry lifecycle under
-Valgrind (0 errors, 0 bytes in use at exit). The actual TLC rerun for this
-generation is in progress; this does not claim full end-to-end Valgrind or
-complete production activation.
+Valgrind (0 errors, 0 bytes in use at exit). Actual TLC rerun completed: 40 safe model checks and 133 expected
+mutant counterexamples (exit 0). This does not claim full end-to-end
+Valgrind or complete production activation.
+
+Catalog/policy boundary: retained wizard discovery metadata is separate
+from provider request capabilities; endpoint-declared capacity, tools,
+vision and thinking fields remain authoritative. Old persisted snapshots
+are preserved, and unknown wire extensions still refuse direct admission.
+Verified both GLM-style chat and Messages bindings with catalog overrides,
+native admission, exact portable/native loopback request bodies and explicit
+unknown-extension refusal. 195 endpoint/shape/cache/hook regressions pass.

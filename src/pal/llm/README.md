@@ -57,6 +57,10 @@ Invariants:
 - a persisted endpoint is uniquely identified by its lowercase access-provider slug and exact upstream model ID; `endpoint_id` is derived as `{provider}-{model_id}`. Display labels and wire shapes are not identity.
 - provider is credential/display/telemetry identity and may select only a
   response-syntax normalizer; it never selects request semantics or a codec
+- discovered catalog suggestions (`context_length`, `supports_thinking`,
+  `supports_tools`, `supports_vision`) remain durable administrative metadata;
+  the validated top-level endpoint fields own these constraints. Request
+  capabilities omit those catalog keys, never unknown wire extensions.
 - the validated endpoint row is the only thinking-level truth source
 - Resident thinking requests are frozen at turn admission. The first turn in
   a prefix pins its root effort in L1; documented/verified effort-update

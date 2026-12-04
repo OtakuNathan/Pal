@@ -44,6 +44,20 @@ class LLMEndpointSpec:
     transport: str = "http"
     _validated: ClassVar[bool] = False
 
+    @cached_property
+    def request_capabilities(self) -> Mapping[str, Any]:
+        """Provider policy, not the wizard's retained discovery metadata.
+
+        The validated endpoint fields own capacity, supported modalities
+        and thinking levels. The raw catalog snapshot remains persisted
+        for administration, even when the operator overrides those values.
+        Unknown extensions are deliberately retained for strict admission.
+        """
+        catalog = {"context_length", "supports_thinking", "supports_tools", "supports_vision"}
+        return freeze_json_mapping({
+            key: value for key, value in self.capabilities_blob.items() if key not in catalog
+        })
+
     @property
     def supports_response_continuation(self) -> bool:
         return self.capabilities_blob.get("continuation_mode") != "full" and (
