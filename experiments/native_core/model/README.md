@@ -1184,3 +1184,37 @@ Its production consumer will be the retained native shape span/marker
 compiler; the differential driver uses portable encoded facts solely as
 the independent test oracle. No new permanent Python hot-path facade has
 been introduced for this intermediate contract.
+
+### Anthropic economic wire (opt-in lower contract)
+
+`anthropic_cache_evidence.hpp` publishes the typed plan, exact applied
+semantic IDs, source paths, prefix/context estimates, and bounded lookup
+evidence. It is distinct from the stateless Chat/Responses marker
+receipt. The typed `GenerationCacheScope` separates the portable
+scope-turn identity from the frontier epoch input; it is not an
+untyped metadata escape hatch. ABI 35 fences the changed closed
+service vocabulary.
+
+`anthropic_span_audit.hpp` observes the actual provider rows while
+the converter authors them, retains rolling raw canonical SHA states
+at semantic boundaries, and binds the root parameters at prepare.
+Its immutable batches retain historical ID lookup, while current
+regional selection is bounded. A missing ID may trigger the portable
+fingerprint-rename search. Raw replay cache controls are part of the
+prefix evidence. Each raw system block is retained separately for
+canonical suffix binding; chronological digest state is not rebuilt
+from full history.
+
+`anthropic_wire_sites.hpp` retains raw upload chunks and structural
+insertion/replacement coordinates through the open row seam. The
+marker plan overlays only those selected ranges, preserving all
+unselected bytes (including original replay controls). Distinct
+semantic boundaries may address the same physical target; final TTL
+matches the ordered portable injection, and applied IDs remain
+semantic evidence. Count uses the isolated raw projection purpose,
+without marker injection or book settlement.
+
+This lower contract is explicit opt-in; the outer accepted-response
+and production diagnostic/provider evidence contract is still
+required before default native routing. A completed lower stream is
+not itself a grant of L1 acceptance.

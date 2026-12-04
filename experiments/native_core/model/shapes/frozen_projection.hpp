@@ -340,7 +340,7 @@ inline ShapeResult<http::ChunkBody> assemble_wire(ir::Json const& root, std::spa
 // A provider counter whose schema differs from the generation projection
 // may need a complete native value projection. Take immutable batch pins;
 // do not flatten or serialize a Python-owned L history.
-enum class ProjectionPurpose { ordinary, compact_markers, raw_marker_auxiliary };
+enum class ProjectionPurpose { ordinary, compact_markers, raw_marker_auxiliary, anthropic_economic };
 template <class Converter> auto projection_state(ir::Request const& request, bool omit_updates, ProjectionPurpose purpose = ProjectionPurpose::ordinary) {
   if constexpr(requires { Converter::projection_state(request, omit_updates, purpose); }) return Converter::projection_state(request, omit_updates, purpose);
   else if constexpr(requires { Converter::projection_state(request, omit_updates); }) return Converter::projection_state(request, omit_updates);

@@ -1,5 +1,6 @@
 #pragma once
 #include "wire_json.hpp"
+#include "pal_native/anthropic_cache_evidence.hpp"
 #include "shape_validation.hpp"
 #include <cmath>
 #include <compare>
@@ -21,22 +22,7 @@ struct Phase final : jacquard::AnthropicCachePhase::Machine<Phase> {
 };
 static_assert(Phase::validate_rulebook());
 
-enum class Root : std::uint8_t { system, messages };
-struct Path {
-  Root root;
-  std::uint64_t item;
-  std::optional<std::uint64_t> block; // system block is addressed by item alone
-  friend bool operator==(Path const&, Path const&) = default;
-};
-struct SpanFact {
-  std::string message_id, fingerprint;
-  std::uint64_t tokens = 0, position = 0;
-  std::optional<Path> target;
-  ir::Region region = ir::Region::unspecified;
-  bool complete = false;
-  [[nodiscard]] bool cacheable() const noexcept { return target && !fingerprint.empty() && tokens; }
-};
-using Fact = std::optional<SpanFact>;
+using namespace pal::native_v1::model::anthropic_cache;
 using Lookup = ShapeResult<Fact>;
 // Shape-owned retained span indices implement this lookup contract. A miss
 // by ID can take the cold fingerprint-rename path; normal preparation asks
@@ -48,79 +34,10 @@ concept SpanIndex = requires(Index& spans, std::string_view key, ir::Region regi
   { spans.latest(region, complete) } -> std::same_as<Lookup>;
 };
 
-enum class Ttl : std::uint8_t { hour, five_minutes };
-enum class Track : std::uint8_t { anchor, frontier };
-enum class Decision : std::uint8_t {
-  unavailable,
-  submitted_reuse,
-  below_provider_minimum,
-  economic_advance,
-  economic_batching,
-  target_unavailable,
-  slot_deferred
-};
-enum class Label : std::uint8_t { stable, anchor_submitted, frontier_submitted, anchor_candidate, frontier_candidate };
-struct Economics {
-  std::uint64_t minimum = 1024, threshold = 1024;
-  double read = .10, anchor_write = 2., frontier_write = 1.25;
-  [[nodiscard]] bool valid() const noexcept {
-    return std::isfinite(read) && read >= 0 && std::isfinite(anchor_write) && anchor_write >= 0 && std::isfinite(frontier_write) && frontier_write >= 0;
-  }
-};
-struct Epoch {
-  std::string turn, fingerprint;
-  friend bool operator==(Epoch const&, Epoch const&) = default;
-};
 struct TrackState {
   Fact submitted;
   std::uint64_t submitted_sequence = 0, last_recorded_sequence = 0, accumulated = 0, submitted_at = 0;
   Decision last_decision = Decision::unavailable;
-};
-struct TrackPlan {
-  Track track;
-  Ttl ttl;
-  Decision decision = Decision::unavailable;
-  std::optional<Epoch> epoch = {};
-  Fact submitted = {}, target = {};
-  bool candidate = false;
-  std::uint64_t base = 0, delta = 0, projected = 0;
-  double net = 0.;
-};
-struct Breakpoint {
-  Label label = Label::stable;
-  Ttl ttl = Ttl::hour;
-  SpanFact span;
-};
-class Points {
-  std::array<Breakpoint, 4> values_;
-  std::size_t count_ = 0;
-
-public:
-  [[nodiscard]] std::size_t size() const noexcept { return count_; }
-  auto begin() noexcept { return values_.begin(); }
-  auto end() noexcept { return values_.begin() + static_cast<std::ptrdiff_t>(count_); }
-  auto begin() const noexcept { return values_.begin(); }
-  auto end() const noexcept { return values_.begin() + static_cast<std::ptrdiff_t>(count_); }
-  bool push(Breakpoint point) {
-    if(count_ == values_.size()) return false;
-    values_[count_++] = std::move(point);
-    return true;
-  }
-};
-struct ScopeKey {
-  std::string logical_scope, turn;
-  friend auto operator<=>(ScopeKey const&, ScopeKey const&) = default;
-};
-struct Ticket {
-  ScopeKey scope;
-  std::uint64_t incarnation = 0, sequence = 0;
-  friend bool operator==(Ticket const&, Ticket const&) = default;
-};
-struct Plan {
-  Ticket ticket;
-  TrackPlan anchor{Track::anchor, Ttl::hour}, frontier{Track::frontier, Ttl::five_minutes};
-  Points points;
-  std::uint64_t estimated_prefix_tokens = 0;
 };
 struct Data {
   TrackState anchor, frontier;

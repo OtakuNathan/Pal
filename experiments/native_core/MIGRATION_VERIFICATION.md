@@ -6566,3 +6566,45 @@ and typed-refusal tests. Proof: `/var/tmp/pal-anthropic-book.MajfLT`.
 This is the native owner contract, not yet a production route claim. The
 next stage must bind the native Anthropic merged-row prefix and wire-site
 index and actual stream settlement to it. No live runtime was activated.
+
+## Anthropic retained economic wire and lower settlement
+
+The actual dynamically loaded Anthropic image now consumes the native
+economic book over shape-authored raw span facts, not portable fact
+fixtures. The lower contract returns the exact typed ordered plan,
+track fingerprints/economic fields, target coordinates, estimated
+prefix/context, semantic applied IDs and lookup counts. Frozen rows
+and the open merged row use immutable upload-site overlays. Raw replay
+controls are replaced at the selected position or otherwise preserved.
+The raw Count lane does not replace generation projection state.
+
+Nine actual HTTP differential cases cover direct/gateway rounds,
+frozen promotion, legal merge cuts, raw replay control and Unicode
+root guidance, prepared-close and HTTP failure, isolated Count,
+overlapping real SSE completions, large pinned L/active input, and
+distinct typed artifact/turn scope identity. The receipt fields,
+SHA fingerprints and ordered applied IDs are compared to the portable
+encoder/planner, in addition to the uploaded JSON. On a roughly 1.8 MB
+frozen/active request, four warm prepares sealed 222 new bytes each,
+reused over 1.7 MB, and took 104–300 microseconds local CPU time
+in the observed runs. These are local prepare measurements, not
+end-to-end provider latency or a system-root-size-independent bound.
+
+The exception-disabled full native build succeeded; 43/43 CTests
+passed. Focused cross-shape/model/host/cache regressions yielded 346
+passes and nine skips (including the separately exercised
+incompatible-image gate); the later typed-scope differential and
+actual incompatible-image test each passed. Four real-upload
+Valgrind subprocesses (large pinned input, overlapping SSE, and
+direct/gateway failure/count cases) freed all heap blocks with zero
+errors. The complete native registry TLC suite verified 37 safe
+configurations and detected all 120 expected mutants, including
+the generated Anthropic phase and ledger authorization model.
+Proof logs: `/var/tmp/pal-anthropic-econ-wire.87brSh`.
+
+Default Anthropic explicit admission remains fenced: lower physical
+success settlement is not the final accepted-response contract.
+The production typed scope, accepted-response receipt settlement,
+raw diagnostics and provider accounting/metadata must be wired before
+enabling that path. No live process was restarted and no remote push
+was made.

@@ -63,7 +63,7 @@ def build():
     return Path(root).resolve()
 
 
-def exchange(build, shape, steps, *, instructions=False, marker=False):
+def exchange(build, shape, steps, *, instructions=False, marker=False, fail_at=(), real_sse=False):
     seen = []
     lock = threading.Lock()
 
@@ -77,10 +77,19 @@ def exchange(build, shape, steps, *, instructions=False, marker=False):
             raw = self.rfile.read(int(self.headers["Content-Length"]))
             assert self.headers["X-Arbitrary"] == "one"
             with lock:
+                index = len(seen)
                 seen.append(raw)
-            data = json.dumps({"input_tokens": 41} if self.path.endswith("/input_tokens") else response(shape)).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
+            failed = index in fail_at
+            data = json.dumps({"type": "error", "error": {"type": "overloaded_error", "message": "fixture"}}
+                              if failed else {"input_tokens": 41}
+                              if self.path.endswith(("/input_tokens", "/count_tokens")) else response(shape)).encode()
+            content_type = "application/json"
+            if real_sse and not failed and json.loads(raw).get("stream"):
+                from tests.isolated_demo.developer.test_native_model_service import stream_frames
+                data = b"".join(stream_frames(shape == WireShape.ANTHROPIC_MESSAGES))
+                content_type = "text/event-stream"
+            self.send_response(503 if failed else 200)
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             try:

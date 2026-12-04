@@ -59,12 +59,22 @@ template <class Converter, class = void> struct GenerationEvidenceCache {
 template <class Converter> struct GenerationEvidenceCache<Converter, std::void_t<typename Converter::EvidenceCache>> {
   using type = typename Converter::EvidenceCache;
 };
+template <class Converter, class = void> struct GenerationPolicyOwner {
+  struct State {};
+  struct Attempt {};
+};
+template <class Converter> struct GenerationPolicyOwner<Converter, std::void_t<typename Converter::GenerationState, typename Converter::GenerationAttempt>> {
+  using State = typename Converter::GenerationState;
+  using Attempt = typename Converter::GenerationAttempt;
+};
 template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
   struct Pull final : http::Receiver {
     std::function<void(http::Observation&&)> callback;
     explicit Pull(std::function<void(http::Observation&&)> c) : callback(std::move(c)) {}
     void resume(http::Observation&& value) noexcept override { callback(std::move(value)); }
   };
+  using PolicyOwner = GenerationPolicyOwner<Converter>;
+  using PolicyAttempt = typename PolicyOwner::Attempt;
   struct GenerateOp {};
   struct CountOp {
     CountDigest digest;
@@ -85,7 +95,9 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
     std::vector<Observation> pending;
     std::size_t pending_index = 0;
     std::shared_ptr<Pull> pull;
-    Stream(http::Request request, std::string message_id, bool streaming) : prepared(std::move(request)), response_message_id(std::move(message_id)) {
+    [[no_unique_address]] PolicyAttempt policy_attempt;
+    Stream(http::Request request, std::string message_id, bool streaming, PolicyAttempt attempt = {})
+        : prepared(std::move(request)), response_message_id(std::move(message_id)), policy_attempt(std::move(attempt)) {
       if(streaming) decoder.emplace(response_message_id);
     }
     Stream(http::Request request, Operation op) : operation(std::move(op)), prepared(std::move(request)) {}
@@ -99,6 +111,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
     std::shared_ptr<WireStorage> wire_storage;
     ProjectionCache<Converter> projection;
     [[no_unique_address]] typename GenerationEvidenceCache<Converter>::type generation_evidence_cache;
+    [[no_unique_address]] typename PolicyOwner::State generation_policy_owner;
     ProjectionCache<Converter> compact_projection;
     // Allocate a separate raw Count projection only for divergent wire or
     // a cold Count preceding any compatible generation prefix.
@@ -169,21 +182,57 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       }
       return Converter::decode(config, std::move(value), std::move(stream.response_message_id));
     }
+    void discard_policy(PolicyAttempt& attempt) noexcept {
+      if constexpr(requires { Converter::discard_attempt(generation_policy_owner, attempt); }) Converter::discard_attempt(generation_policy_owner, attempt);
+    }
+    ShapeStatus admit_policy(PolicyAttempt& attempt) {
+      if constexpr(requires { Converter::admit_attempt(generation_policy_owner, attempt); }) return Converter::admit_attempt(generation_policy_owner, attempt);
+      else return {};
+    }
+    ShapeStatus settle_policy(PolicyAttempt& attempt, Observation const& result) {
+      if constexpr(requires { Converter::settle_attempt(generation_policy_owner, attempt, true); }) {
+        auto* completed = std::get_if<Completed>(&result);
+        return Converter::settle_attempt(generation_policy_owner, attempt,
+                                         completed && completed->response && completed->response->finish_reason != ir::Finish::error);
+      } else return {};
+    }
     template <class Done> portal::async_submission execute(Generate cmd, Done done) {
       if(cmd.response_message_id.empty() || !cmd.timeout_ms) return complete<GenerateResult>(done, invalid_shape_request("invalid generation admission"));
       if(auto failed = validate_basic(config, cmd.request, features)) return complete<GenerateResult>(done, std::move(*failed));
       if(!next_id || streams.size() + auxiliaries.size() >= 8) return complete<GenerateResult>(done, failure(FailureKind::unavailable));
       ShapeResult<http::Request> prepared;
       GenerationEvidence evidence;
-      if(cmd.request->has_prefix()) {
-        if(!wire_storage)
-          return complete<GenerateResult>(done, failure(FailureKind::unsupported, Extent::not_submitted, "frozen projection requires resident wire storage"));
-        prepared = projection.encode(
-            config, *cmd.request, cmd.streaming, *wire_storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
-            &evidence);
-      } else if constexpr(requires { Converter::encode(config, *cmd.request, cmd.streaming, evidence); })
-        prepared = Converter::encode(config, *cmd.request, cmd.streaming, evidence);
-      else prepared = Converter::encode(config, *cmd.request, cmd.streaming);
+      PolicyAttempt attempt;
+      struct Unpublished {
+        context* owner;
+        PolicyAttempt* attempt;
+        ~Unpublished() {
+          if(attempt) owner->discard_policy(*attempt);
+        }
+      } unpublished{this, &attempt};
+      bool stateful = false;
+      if constexpr(requires {
+                     Converter::stateful_generation(config);
+                     Converter::prepare_stateful(config, *cmd.request, cmd.cache_scope, cmd.streaming, projection, wire_storage, generation_policy_owner,
+                                                 attempt, evidence);
+                   }) {
+        stateful = Converter::stateful_generation(config);
+        if(stateful)
+          prepared = Converter::prepare_stateful(config, *cmd.request, cmd.cache_scope, cmd.streaming, projection, wire_storage, generation_policy_owner,
+                                                 attempt, evidence);
+      }
+      if(!stateful && cmd.cache_scope) return complete<GenerateResult>(done, invalid_shape_request("cache scope requires a stateful native shape"));
+      if(!stateful) {
+        if(cmd.request->has_prefix()) {
+          if(!wire_storage)
+            return complete<GenerateResult>(done, failure(FailureKind::unsupported, Extent::not_submitted, "frozen projection requires resident wire storage"));
+          prepared = projection.encode(
+              config, *cmd.request, cmd.streaming, *wire_storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
+              &evidence);
+        } else if constexpr(requires { Converter::encode(config, *cmd.request, cmd.streaming, evidence); })
+          prepared = Converter::encode(config, *cmd.request, cmd.streaming, evidence);
+        else prepared = Converter::encode(config, *cmd.request, cmd.streaming);
+      }
       if(auto* failed = std::get_if<Failure>(&prepared)) return complete<GenerateResult>(done, std::move(*failed));
       auto request = std::move(std::get<http::Request>(prepared));
       request.timeout_ms = cmd.timeout_ms;
@@ -215,9 +264,10 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       // Prepare the entire stream slot before issuing external I/O.
       auto id = next_id;
       // Construct the immovable semantic writer in its stable owner slot.
-      auto [where, inserted] = streams.try_emplace(id, std::move(request), std::move(cmd.response_message_id), cmd.streaming);
+      auto [where, inserted] = streams.try_emplace(id, std::move(request), std::move(cmd.response_message_id), cmd.streaming, std::move(attempt));
       (void)where;
       if(!inserted) return complete<GenerateResult>(done, failure(FailureKind::unavailable));
+      unpublished.attempt = nullptr;
       ++next_id;
       return complete<GenerateResult>(done, StreamOpened{{id}, wire_bytes, std::move(evidence)});
     }
@@ -227,15 +277,23 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       auto& s = it->second;
       if(s.pull) return complete<Observation>(done, failure(FailureKind::unavailable));
       if(s.phase.state() == ShapeStreamMachine::State::CancelPrepared) {
+        discard_policy(s.policy_attempt);
         if(!s.phase.template dispatch<ShapeStreamMachine::Event::Join>()) shape_stream_invariant();
         streams.erase(it);
         return complete<Observation>(done, Cancelled{});
       }
       if(s.phase.state() == ShapeStreamMachine::State::Prepared) {
         if(!s.prepared) shape_stream_invariant();
+        if(auto error = admit_policy(s.policy_attempt)) {
+          discard_policy(s.policy_attempt);
+          if(!s.phase.template dispatch<ShapeStreamMachine::Event::Refuse>()) shape_stream_invariant();
+          streams.erase(it);
+          return complete<Observation>(done, std::move(*error));
+        }
         auto admitted = io->submit(std::move(*s.prepared));
         s.prepared.reset();
         if(auto* failed = std::get_if<http::Failure>(&admitted)) {
+          discard_policy(s.policy_attempt);
           if(!s.phase.template dispatch<ShapeStreamMachine::Event::Refuse>()) shape_stream_invariant();
           streams.erase(it);
           return complete<Observation>(done, lower_failure(*failed));
@@ -330,6 +388,10 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
             if(!operation) shape_stream_invariant();
             count_cache.remember(operation->digest, *counted);
           }
+          if(auto error = settle_policy(s.policy_attempt, result)) {
+            error->extent = Extent::submitted;
+            result = std::move(*error);
+          }
           streams.erase(it);
         }
         (void)complete<Observation>(done, std::move(result));
@@ -350,6 +412,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       auto& s = it->second;
       if(s.phase.state() == ShapeStreamMachine::State::Prepared || s.phase.state() == ShapeStreamMachine::State::CancelPrepared) {
         s.prepared.reset();
+        discard_policy(s.policy_attempt);
         if(!s.phase.template dispatch<ShapeStreamMachine::Event::Cancel>()) shape_stream_invariant();
         return complete<CancelResult>(done, CancelSignalled{});
       }
@@ -369,6 +432,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       auto& s = it->second;
       if(s.phase.state() == ShapeStreamMachine::State::Prepared || s.phase.state() == ShapeStreamMachine::State::CancelPrepared) {
         s.prepared.reset();
+        discard_policy(s.policy_attempt);
         if(!s.phase.template dispatch<ShapeStreamMachine::Event::Join>()) shape_stream_invariant();
         streams.erase(it);
         return complete<CloseResult>(done, Joined{});
@@ -381,6 +445,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         it->second.pull.reset();
         if(std::holds_alternative<http::End>(value) || std::holds_alternative<http::Cancelled>(value) || std::holds_alternative<http::Failure>(value)) {
           if(!it->second.phase.template dispatch<ShapeStreamMachine::Event::Join>()) shape_stream_invariant();
+          discard_policy(it->second.policy_attempt);
           streams.erase(it);
           (void)complete<CloseResult>(done, Joined{});
         } else (void)complete<CloseResult>(done, failure(FailureKind::transport, Extent::unknown));

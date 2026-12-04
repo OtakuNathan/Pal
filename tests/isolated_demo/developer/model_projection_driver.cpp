@@ -1,6 +1,7 @@
 #include "pal_native/model_registry.hpp"
 #include "pal_native/wire_diagnostics.hpp"
 #include "ir_test_support.hpp"
+#include "anthropic_cache_test_support.hpp"
 #include <portal/extensions/flux_foundry/async.h>
 #include <executor/uv_executor.h>
 #include <uv.h>
@@ -114,10 +115,11 @@ template <class R> R run(uv_loop_t& loop, m::BoundInvocation<R> call) {
   check(result.has_value());
   return std::move(*result);
 }
-void join(uv_loop_t& loop, m::BoundService const& service, m::StreamId id) {
+void join(uv_loop_t& loop, m::BoundService const& service, m::StreamId id, bool expect_failure = false) {
   for(unsigned i = 0; i < 1000; ++i) {
     auto next = run(loop, service.next({id}));
-    if(std::holds_alternative<m::Completed>(next)) {
+    if(std::holds_alternative<m::Completed>(next) || std::holds_alternative<m::Failure>(next)) {
+      check(std::holds_alternative<m::Failure>(next) == expect_failure);
       check(std::holds_alternative<m::Joined>(run(loop, service.close({id}))));
       return;
     }
@@ -134,7 +136,7 @@ int main(int argc, char** argv) {
   auto option = argc == 5 ? std::string_view(argv[4]) : std::string_view{};
   if(argc == 5)
     check(option == "instructions" || option == "marker-explicit" || option == "marker-hybrid" || option == "marker-gateway-explicit" ||
-          option == "marker-gateway-hybrid");
+          option == "marker-gateway-hybrid" || option == "anthropic-economic" || option == "anthropic-economic-gateway");
   std::string input(std::istreambuf_iterator<char>(std::cin), {});
   auto steps = ir_test::take(ir::parse_json(input));
   check(steps.is_array());
@@ -155,6 +157,15 @@ int main(int argc, char** argv) {
       config.model_options["cache_affinity"] = {{"kind", gateway ? "key_session" : "key"}, {"profile", ""}};
       config.model_options["cache_marker_policy"] = {{"mode", hybrid ? "hybrid" : "explicit"}, {"gateway", gateway}, {"lookup_limit", hybrid ? 2 : 4}};
       if(config.shape.value == "openai_completion") config.model_options["instructions"] = true;
+    }
+    bool economic = option.starts_with("anthropic-economic");
+    if(economic) {
+      check(config.shape.value == "anthropic_messages");
+      bool gateway = option.ends_with("-gateway");
+      config.model_options["instructions"] = true;
+      config.model_options["anthropic_cache_policy"] = {{"gateway", gateway}, {"minimum", 1024},    {"threshold", 0},
+                                                        {"read", .1},         {"anchor_write", 2.}, {"frontier_write", 1.25}};
+      if(gateway) config.model_options["cache_affinity"] = {{"kind", "session"}, {"profile", ""}};
     }
     check(bool(registry.publish(argv[1], config, {http, nullptr, storage})));
     auto service = registry.bind("endpoint");
@@ -295,7 +306,7 @@ int main(int argc, char** argv) {
       }
       auto bound = ir_test::take(ir::NativeValues::seal_request(std::move(request)));
       std::uint64_t prepare_wall_ns = 0, prepare_cpu_ns = 0;
-      ir::Json markers = nullptr, description = nullptr;
+      ir::Json markers = nullptr, description = nullptr, anthropic = nullptr;
       if(action == "count_refused") {
         auto counted = run(loop, service.count({bound, 3000}));
         check(std::get<m::Failure>(counted).kind == m::FailureKind::unsupported);
@@ -305,7 +316,9 @@ int main(int argc, char** argv) {
       } else {
         auto wall_start = std::chrono::steady_clock::now();
         auto cpu_start = std::clock();
-        auto generated = run(loop, service.generate({bound, "projection", step.value("streaming", false), 3000}));
+        std::optional<m::GenerationCacheScope> scope;
+        if(economic) scope.emplace(m::GenerationCacheScope{step.value("cache_turn", std::string{}), step.value("frontier_turn", std::string{})});
+        auto generated = run(loop, service.generate({bound, "projection", step.value("streaming", false), 3000, {}, std::move(scope)}));
         prepare_wall_ns =
             static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - wall_start).count());
         auto cpu_end = std::clock();
@@ -319,6 +332,27 @@ int main(int argc, char** argv) {
         } else {
           auto* opened = std::get_if<m::StreamOpened>(&generated);
           check(opened);
+          if(auto const& e = opened->evidence.anthropic) {
+            auto plan = anthropic_test::plan_json(e->plan);
+            ir::Json facts = ir::Json::array();
+            for(auto const& point : e->plan.points) {
+              auto const& span = point.span;
+              ir::Json path = nullptr;
+              if(span.target) {
+                path = ir::Json::array({span.target->root == m::anthropic_cache::Root::system ? "system" : "messages", span.target->item});
+                if(span.target->block) {
+                  path.push_back("content");
+                  path.push_back(*span.target->block);
+                }
+              }
+              facts.push_back({{"id", span.message_id}, {"fingerprint", span.fingerprint}, {"path", std::move(path)}, {"tokens", span.tokens}});
+            }
+            anthropic = {{"plan", std::move(plan)},
+                         {"facts", std::move(facts)},
+                         {"context", e->estimated_context_tokens},
+                         {"applied", std::vector<std::string>(e->applied.begin(), e->applied.begin() + static_cast<std::ptrdiff_t>(e->applied_count))},
+                         {"lookups", e->lookup_probes}};
+          }
           if(auto const& e = opened->evidence.markers) {
             ir::Json points = ir::Json::array();
             for(auto const& p : e->points)
@@ -343,7 +377,9 @@ int main(int argc, char** argv) {
             description["compared"] = comparison.compared_units;
             prior_description = opened->evidence.wire_description;
           }
-          if(step.value("defer", false)) {
+          if(step.value("discard_prepared", false)) {
+            check(std::holds_alternative<m::Joined>(run(loop, service.close({opened->id}))));
+          } else if(step.value("defer", false)) {
             // Generate now owns a staged request, not a submitted exchange.
             // Start the first pull (the submission authority) and keep its
             // owning completion across the next projection replacement.
@@ -353,12 +389,13 @@ int main(int argc, char** argv) {
               first->emplace(std::move(result).value());
             });
             pending.push_back({opened->id, std::move(first)});
-          } else join(loop, service, opened->id);
+          } else join(loop, service, opened->id, step.value("fail_join", false));
         }
       }
       auto row = http->metrics();
       row["prepare_wall_ns"] = prepare_wall_ns;
       row["prepare_cpu_ns"] = prepare_cpu_ns;
+      if(!anthropic.is_null()) row["anthropic"] = std::move(anthropic);
       if(!markers.is_null()) row["markers"] = std::move(markers);
       if(!description.is_null()) row["description"] = std::move(description);
       metrics.push_back(std::move(row));

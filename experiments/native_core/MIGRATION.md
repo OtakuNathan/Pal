@@ -1699,3 +1699,24 @@ settlement identity; runtime numeric and span guards are separately
 verified. The actual Anthropic shape still needs to supply the retained
 native prefix/site index and consume this plan in its wire and lifecycle
 path before default explicit admission is enabled.
+
+## Anthropic native economic wire compiler
+
+The loaded Anthropic shape now owns an opt-in economic projection purpose:
+raw sorted-prefix SHA state, immutable retained span batches, root/system
+boundaries, merged message block coordinates and exact immutable marker
+sites. It consumes the native economic book directly, patches at most
+four selected cache controls in the upload manifest and returns typed
+plan/applied-site/context evidence. The separate raw count projection
+does not replace or settle the generation ledger. The lower stream
+admits the ticket on first pull and settles/discards at the physical
+terminal or close, with current-ticket fencing for superseded calls.
+
+This is not yet default explicit Anthropic admission: the production
+request contract must pass the typed scope, use the same receipt for
+acceptance-bound settlement, and preserve raw wire diagnostics, provider
+usage/cache reporting, and existing upper lifecycle behavior without
+materializing L/R. The raw canonical system suffix is still hashed when
+binding a chronological SHA boundary; bounded probes avoid scanning
+frozen chronological payload but do not imply constant cost for an
+arbitrarily large system root.

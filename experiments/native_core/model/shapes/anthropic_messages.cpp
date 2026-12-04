@@ -2,15 +2,44 @@
 #include "cache_affinity.hpp"
 #include "tool_wire.hpp"
 #include "anthropic_decoder.hpp"
+#include "anthropic_wire_sites.hpp"
+#include <chrono>
 namespace pal::native_v1::model::shapes {
 struct AnthropicConverter {
   static constexpr char const* shape = "anthropic_messages";
+  using CachePolicy = anthropic_cache::Economics;
   static constexpr SemanticFeatures features{true, true, true, true, false, true};
   static bool valid_effort(ir::Json const& value) {
     return value == "off" || value == "minimal" || value == "low" || value == "medium" || value == "high" || value == "xhigh" || value == "max";
   }
+  struct EconomicPolicy {
+    CachePolicy economics;
+    bool gateway;
+  };
+  static std::optional<EconomicPolicy> economic_policy(ir::Json const& value) {
+    if(!value.is_object() || value.size() != 6 || !value.contains("gateway") || !value.at("gateway").is_boolean()) return {};
+    auto integer = [&](char const* key) -> std::optional<std::uint64_t> {
+      auto it = value.find(key);
+      if(it == value.end() || !it->is_number_integer()) return {};
+      if(it->is_number_unsigned()) return it->get<std::uint64_t>();
+      auto n = it->get<std::int64_t>();
+      return n < 0 ? std::nullopt : std::optional(static_cast<std::uint64_t>(n));
+    };
+    auto real = [&](char const* key) -> std::optional<double> {
+      auto it = value.find(key);
+      if(it == value.end() || !it->is_number()) return {};
+      auto n = it->get<double>();
+      return std::isfinite(n) && n >= 0 ? std::optional(n) : std::nullopt;
+    };
+    auto min = integer("minimum"), threshold = integer("threshold");
+    auto read = real("read"), anchor = real("anchor_write"), frontier = real("frontier_write");
+    if(!min || !threshold || !read || !anchor || !frontier) return {};
+    return EconomicPolicy{{*min, *threshold, *read, *anchor, *frontier}, value.at("gateway").get<bool>()};
+  }
+  static bool stateful_generation(EndpointConfig const& config) noexcept { return config.model_options.contains("anthropic_cache_policy"); }
   static bool validate_model_option(std::string_view key, ir::Json const& value) {
     if(key == "cache_affinity") return cache_affinity_option(value);
+    if(key == "anthropic_cache_policy") return bool(economic_policy(value));
     if(key == "turn_scoped_instructions" || key == "effort_updates") return value.is_boolean();
     if(key == "thinking_levels") return value.is_array() && std::all_of(value.begin(), value.end(), valid_effort);
     if(key == "native_origin") {
@@ -35,12 +64,25 @@ struct AnthropicConverter {
     return model.size() == target.size() &&
            std::equal(target.begin(), target.end(), model.begin(), [&](char a, char b) { return a == (b == '.' ? '-' : lower(b)); });
   }
+  struct EconomicProjection {
+    anthropic_cache::SpanAudit audit;
+    anthropic_cache::WireSites messages, system;
+  };
   struct ProjectionState {
     WireArray messages, system;
+    std::optional<EconomicProjection> economic;
   };
+  static ProjectionState projection_state(ir::Request const&, bool, ProjectionPurpose purpose) {
+    ProjectionState state;
+    if(purpose == ProjectionPurpose::anthropic_economic) state.economic.emplace();
+    return state;
+  }
   static ShapeStatus append_projection(EndpointConfig const& config, ProjectionState& state, ir::MessageRange batch) {
     auto& messages = state.messages.tail;
     auto& system = state.system.tail;
+    auto* audit = state.economic ? &state.economic->audit : nullptr;
+    if(audit)
+      if(auto error = audit->begin()) return error;
     for(auto const& m : batch) {
       ir::Json blocks = ir::Json::array();
       if(m.instruction_scope == ir::Scope::next_user_message) {
@@ -48,11 +90,20 @@ struct AnthropicConverter {
           return unsupported_request("Messages scoped instruction requires a preceding user or tool result");
         for(auto const& part : m.parts) blocks.push_back({{"type", "text"}, {"text", std::get<ir::Text>(part).text}});
         messages.push_back({{"role", "system"}, {"clear_at", "next_user_message"}, {"content", std::move(blocks)}});
+        if(audit) {
+          if(auto error = audit->start_row(messages.back())) return error;
+          if(auto error = audit->body(m, false, true)) return error;
+        }
         continue;
       }
       auto text = message_text(m);
       if(state.messages.empty() && (m.role == ir::Role::system || (m.role == ir::Role::developer && m.prompt_region != ir::Region::active_dynamic))) {
-        if(!text.empty()) system.push_back({{"type", "text"}, {"text", std::move(text)}});
+        if(!text.empty()) {
+          system.push_back({{"type", "text"}, {"text", std::move(text)}});
+          if(audit)
+            if(auto error = audit->system(system.back(), m)) return error;
+        } else if(audit)
+          if(auto error = audit->empty(m)) return error;
         continue;
       }
       std::string role = m.role == ir::Role::assistant ? "assistant" : "user";
@@ -61,11 +112,18 @@ struct AnthropicConverter {
         if(!payload.is_object() || payload.size() != 1 || !payload.contains("content") || !payload.at("content").is_array())
           return unsupported_request("messages replay envelope");
         blocks = payload.at("content");
-        if(owns_cache_affinity(config))
+        if(owns_cache_affinity(config) && !stateful_generation(config))
           for(auto& block : blocks) strip_cache_control(block);
         SemanticDraftCore replay(m.message_id);
         for(std::size_t i = 0; i < blocks.size(); ++i) {
-          auto decoded = read_anthropic_block(replay, blocks[i], i, false);
+          auto decoded = [&] {
+            if(stateful_generation(config) && (blocks[i].contains("cache_control") || blocks[i].contains("prompt_cache_breakpoint"))) {
+              auto semantic = blocks[i];
+              strip_cache_control(semantic);
+              return read_anthropic_block(replay, semantic, i, false);
+            }
+            return read_anthropic_block(replay, blocks[i], i, false);
+          }();
           if(auto* error = std::get_if<ir::Error>(&decoded)) return request_ir_failure(*error);
         }
         auto matched = replay.matches_result(m.parts);
@@ -97,17 +155,38 @@ struct AnthropicConverter {
           auto actual = config.model_options.find("native_origin");
           if(actual == config.model_options.end() || *actual != *origin) return unsupported_request("Messages effort update lineage");
         }
-        if(!blocks.empty() && marker->at("effort") != "off")
+        if(!blocks.empty() && marker->at("effort") != "off") {
           messages.push_back({{"role", "system"}, {"content", ir::Json::array()}, {"output_config", {{"effort", marker->at("effort")}}}});
+          if(audit)
+            if(auto error = audit->start_row(messages.back())) return error;
+        }
       }
-      if(blocks.empty()) continue;
-      if(!messages.empty() && messages.back()["role"] == role)
+      if(blocks.empty() && !(stateful_generation(config) && m.replay)) {
+        if(audit)
+          if(auto error = audit->empty(m)) return error;
+        continue;
+      }
+      bool merged = !messages.empty() && messages.back()["role"] == role;
+      if(merged) {
+        if(audit)
+          if(auto error = audit->append_blocks(blocks)) return error;
         for(auto& b : blocks) messages.back()["content"].push_back(std::move(b));
-      else messages.push_back({{"role", role}, {"content", std::move(blocks)}});
+      } else {
+        messages.push_back({{"role", role}, {"content", std::move(blocks)}});
+        if(audit)
+          if(auto error = audit->start_row(messages.back())) return error;
+      }
+      if(audit)
+        if(auto error = audit->body(m, true, !merged)) return error;
     }
     return {};
   }
   static ShapeStatus freeze_projection(ProjectionState& state, WireStorage& storage) {
+    if(state.economic) {
+      if(auto error = state.economic->messages.freeze(state.messages, anthropic_cache::Root::messages, storage)) return error;
+      if(auto error = state.economic->system.freeze(state.system, anthropic_cache::Root::system, storage)) return error;
+      return state.economic->audit.freeze(storage);
+    }
     if(auto error = state.messages.freeze(storage, true)) return error;
     return state.system.freeze(storage);
   }
@@ -117,12 +196,14 @@ struct AnthropicConverter {
   static ShapeResult<ir::Json> projection_payload(EndpointConfig const& config, ir::Request const& r, ProjectionState& state) {
     auto& messages = state.messages.tail;
     if(state.messages.empty()) messages.push_back({{"role", "user"}, {"content", "Continue."}});
-    ir::Json body = {{"model", config.model_id}, {"messages", std::move(state.messages.tail)}, {"max_tokens", r.policy.max_output_tokens}};
+    ir::Json body = {{"model", config.model_id},
+                     {"messages", state.economic ? ir::Json::array() : std::move(state.messages.tail)},
+                     {"max_tokens", r.policy.max_output_tokens}};
     if(!r.request_instructions.empty()) {
       if(!root_instructions_enabled(config)) return unsupported_request("messages request instructions policy");
       state.system.tail.push_back({{"type", "text"}, {"text", r.request_instructions}});
     }
-    if(!state.system.empty()) body["system"] = std::move(state.system.tail);
+    if(!state.system.empty()) body["system"] = state.economic ? ir::Json::array() : std::move(state.system.tail);
     auto const& policy = r.policy;
     bool thinking = policy.thinking_level && *policy.thinking_level != ir::Thinking::off;
     bool const adaptive = always_adaptive(config.model_id);
@@ -195,6 +276,113 @@ struct AnthropicConverter {
     }
     return {"POST", std::move(url), std::move(headers), std::nullopt, streaming ? http::Framing::auto_sse : http::Framing::bytes};
   }
+  struct GenerationState {
+    anthropic_cache::Book book;
+  };
+  struct GenerationAttempt {
+    std::optional<anthropic_cache::Ticket> ticket;
+    std::array<std::string, 4> applied;
+    std::size_t count = 0;
+  };
+  static std::uint64_t cache_now() noexcept {
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+  }
+  static void discard_attempt(GenerationState& state, GenerationAttempt& attempt) noexcept {
+    if(attempt.ticket) (void)state.book.fail(*attempt.ticket);
+    attempt.ticket.reset();
+  }
+  static ShapeStatus admit_attempt(GenerationState& state, GenerationAttempt& attempt) noexcept {
+    if(!attempt.ticket) return {};
+    auto admitted = state.book.admit(*attempt.ticket);
+    if(admitted == anthropic_cache::Settlement::stale) {
+      attempt.ticket.reset();
+      return {};
+    }
+    if(admitted != anthropic_cache::Settlement::accepted) return invalid_shape_request("Anthropic marker admission phase");
+    return {};
+  }
+  static ShapeStatus settle_attempt(GenerationState& state, GenerationAttempt& attempt, bool success) {
+    if(!attempt.ticket) return {};
+    if(!success) {
+      discard_attempt(state, attempt);
+      return {};
+    }
+    auto result = state.book.succeed(*attempt.ticket, std::span(attempt.applied.data(), attempt.count), cache_now());
+    if(auto* error = std::get_if<Failure>(&result)) {
+      discard_attempt(state, attempt);
+      return std::move(*error);
+    }
+    if(std::get<0>(result) != anthropic_cache::Settlement::accepted && std::get<0>(result) != anthropic_cache::Settlement::stale) {
+      discard_attempt(state, attempt);
+      return invalid_shape_request("Anthropic marker settlement receipt");
+    }
+    attempt.ticket.reset();
+    return {};
+  }
+  static ShapeResult<http::Request> prepare_stateful(EndpointConfig const& config, ir::Request const& request, std::optional<GenerationCacheScope> const& scope,
+                                                     bool streaming, ProjectionCache<AnthropicConverter>& projection,
+                                                     std::shared_ptr<WireStorage> const& storage, GenerationState& owner, GenerationAttempt& attempt,
+                                                     GenerationEvidence& evidence) {
+    auto policy = economic_policy(config.model_options.at("anthropic_cache_policy"));
+    if(!policy) return invalid_shape_request("invalid Anthropic cache policy");
+    auto finish = [&](ProjectionState& state, ir::Json& body) -> ShapeResult<http::Request> {
+      if(!state.economic) return invalid_shape_request("missing Anthropic economic projection");
+      anthropic_cache::SpanAudit::BoundIndex index(state.economic->audit, body, request.request_instructions);
+      auto plan = owner.book.prepare({request.logical_scope_id.empty() ? "default" : request.logical_scope_id, scope ? scope->turn : ""},
+                                     scope ? scope->frontier_turn : "", policy->economics, index, cache_now());
+      if(auto* error = std::get_if<Failure>(&plan)) return std::move(*error);
+      auto value = std::move(std::get<0>(plan));
+      attempt.ticket = value.ticket;
+      std::array<std::pair<anthropic_cache::Path, anthropic_cache::Ttl>, 4> selected{};
+      std::size_t count = 0;
+      for(auto const& point : value.points) {
+        if(!point.span.target) continue;
+        attempt.applied[attempt.count++] = point.span.message_id;
+        auto found = std::find_if(selected.begin(), selected.begin() + static_cast<std::ptrdiff_t>(count),
+                                  [&](auto const& existing) { return existing.first == *point.span.target; });
+        if(found == selected.begin() + static_cast<std::ptrdiff_t>(count)) selected[count++] = {*point.span.target, point.ttl};
+        else found->second = point.ttl;
+      }
+      auto paths = std::span(selected.data(), count);
+      if(auto error = state.economic->messages.apply(state.messages, anthropic_cache::Root::messages, paths, storage.get())) return std::move(*error);
+      if(auto error = state.economic->system.apply(state.system, anthropic_cache::Root::system, paths, storage.get())) return std::move(*error);
+      auto context = index.context_tokens();
+      if(auto* error = std::get_if<Failure>(&context)) return std::move(*error);
+      evidence.anthropic.emplace(anthropic_cache::Evidence{std::move(value), attempt.applied, attempt.count, std::get<0>(context), index.probes()});
+      body["messages"] = std::move(state.messages.tail);
+      if(body.contains("system")) body["system"] = std::move(state.system.tail);
+      if(auto error = finalize_generation(config, request, body)) return std::move(*error);
+      if(policy->gateway != body.contains("session_id") || body.contains("prompt_cache_key"))
+        return invalid_shape_request("Anthropic marker affinity mismatch");
+      auto lower = prepare_http(config, body, streaming);
+      if(request.has_prefix()) {
+        auto splices = projection_splices(std::move(state));
+        auto manifest = assemble_wire(body, splices, *storage);
+        if(auto* error = std::get_if<Failure>(&manifest)) return std::move(*error);
+        lower.chunk_body = std::move(std::get<0>(manifest));
+      } else {
+        auto encoded = dump_wire(body);
+        if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);
+        lower.body = std::move(std::get<0>(encoded));
+      }
+      return lower;
+    };
+    ShapeResult<http::Request> result;
+    if(request.has_prefix()) {
+      if(!storage) return invalid_shape_request("Anthropic frozen economic storage missing");
+      result = projection.template project<http::Request>(
+          config, request, *storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); }, false, ProjectionUse::encode,
+          finish, ProjectionPurpose::anthropic_economic);
+    } else {
+      auto state = projection_state(request, false, ProjectionPurpose::anthropic_economic);
+      if(auto error = append_projection(config, state, *request.messages)) return std::move(*error);
+      auto payload = projection_payload(config, request, state);
+      if(auto* error = std::get_if<Failure>(&payload)) return std::move(*error);
+      result = finish(state, std::get<0>(payload));
+    }
+    if(std::holds_alternative<Failure>(result)) discard_attempt(owner, attempt);
+    return result;
+  }
   static ShapeResult<http::Request> encode(EndpointConfig const& config, ir::Request const& r, bool streaming) {
     auto body_result = payload(config, r);
     if(auto* error = std::get_if<Failure>(&body_result)) return std::move(*error);
@@ -205,6 +393,9 @@ struct AnthropicConverter {
     if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);
     request.body = std::move(std::get<0>(encoded));
     return request;
+  }
+  static ProjectionPurpose count_projection_purpose(EndpointConfig const& config) noexcept {
+    return stateful_generation(config) ? ProjectionPurpose::raw_marker_auxiliary : ProjectionPurpose::ordinary;
   }
   static ShapeResult<http::Request> prepare_count_http(EndpointConfig const& config, ir::Json& body, CountMode mode) {
     if(mode != CountMode::generation) return unsupported_request("messages compact-source count");

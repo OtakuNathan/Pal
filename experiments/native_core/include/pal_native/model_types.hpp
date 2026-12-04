@@ -1,5 +1,6 @@
 #pragma once
 #include "pal_native/prompt_ir.hpp"
+#include "pal_native/anthropic_cache_evidence.hpp"
 #include "pal_native/http.hpp"
 #include "pal_native/websocket.hpp"
 
@@ -10,6 +11,9 @@ struct StreamId {
   std::uint64_t value;
   friend bool operator==(StreamId, StreamId) = default;
 };
+struct GenerationCacheScope {
+  std::string turn, frontier_turn;
+};
 struct Generate {
   ir::RequestRef request;
   std::string response_message_id;
@@ -18,6 +22,7 @@ struct Generate {
   // Compatibility proof while the Python request compiler still exists.
   // Native-owned projections omit this value.
   std::optional<ir::Json> expected_wire{};
+  std::optional<GenerationCacheScope> cache_scope{};
 };
 struct Next {
   StreamId id;
@@ -105,6 +110,7 @@ struct CacheMarkerEvidence {
 struct GenerationEvidence {
   std::optional<CacheMarkerEvidence> markers;
   ir::WireDescriptionRef wire_description;
+  std::optional<anthropic_cache::Evidence> anthropic{};
 };
 struct StreamOpened {
   StreamId id;
