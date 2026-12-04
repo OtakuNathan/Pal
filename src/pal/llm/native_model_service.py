@@ -828,6 +828,7 @@ class NativeModelBinding(Protocol):
     def accept_stream(self, number: int) -> Tagged: ...
     def prepare_keepalive(self, value: tuple[int, str, int, bool]) -> Tagged: ...
     def drop_keepalive(self, token: int) -> Tagged: ...
+    def activate_endpoint(self, endpoint: str) -> Tagged: ...
     def retire_cache_turn(self, turn: str) -> Tagged: ...
     def count(self, value: RequestValue) -> Tagged: ...
     def compact(self, value: tuple[RequestValue, int]) -> Tagged: ...
@@ -1023,6 +1024,10 @@ class NativeModelHost:
             self.supports_gemini_provider_evidence = binding_module.MODEL_GEMINI_PROVIDER_EVIDENCE_ENABLED == 1
         except AttributeError:
             self.supports_gemini_provider_evidence = False
+        try:
+            self.supports_transport_retirement = binding_module.MODEL_TRANSPORT_RETIREMENT_ENABLED == 1
+        except AttributeError:
+            self.supports_transport_retirement = False
         try:
             self.supports_generation_context = binding_module.MODEL_GENERATION_CONTEXT_ENABLED == 1
         except AttributeError:
@@ -2061,6 +2066,11 @@ class NativeModelHost:
         if not self.supports_anthropic_keepalive_host:
             raise LLMTransportError("native keepalive host unavailable")
         _tagged(self._require().drop_keepalive(token))
+
+    def activate_endpoint(self, endpoint: str) -> None:
+        if not self.supports_transport_retirement:
+            raise LLMTransportError("native transport retirement unavailable")
+        _tagged(self._require().activate_endpoint(endpoint))
 
     def retire_cache_turn(self, turn: str) -> int:
         if not self.supports_anthropic_scope_retirement or not turn:

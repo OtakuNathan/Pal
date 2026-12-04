@@ -127,7 +127,7 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
     std::optional<SocketReusePolicy> reuse;
     std::unique_ptr<ContinuationPolicy> parents;
     bool current_socket(Clock::time_point created, std::uint64_t epoch) const noexcept {
-      return reuse && epoch == socket_epoch && Clock::now() - created < std::chrono::milliseconds(reuse->max_age_ms);
+      return reuse && active_timeout && epoch == socket_epoch && Clock::now() - created < std::chrono::milliseconds(reuse->max_age_ms);
     }
     bool acquire_epoch(Stream& stream) noexcept {
       if(!reuse) return true;
@@ -451,6 +451,13 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
       return complete<GenerateResult>(done, unsupported_request("socket keepalive operation"));
     }
     template <class Done> portal::async_submission execute(DropKeepalive, Done done) { return complete<CloseResult>(done, Joined{}); }
+    template <class Done> portal::async_submission execute(DeactivateTransport, Done done) {
+      // A cleared binding cannot return an old active carrier to idle.
+      // Its next acquisition advances the epoch before publishing a new carrier.
+      active_timeout.reset();
+      idle.reset();
+      return complete<CloseResult>(done, Joined{});
+    }
     template <class Done> portal::async_submission execute(RetireCacheTurn, Done done) { return complete<CacheRetireResult>(done, CacheTurnRetired{}); }
   };
   template <class C, class D> struct object_t {};

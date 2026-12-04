@@ -47,6 +47,9 @@ public:
       return m::Joined{};
     });
   }
+  portal::invocation<m::CloseResult> deactivate_transport(m::DeactivateTransport) override {
+    return call<m::CloseResult>(context_, [](Context&) -> m::CloseResult { return m::Joined{}; });
+  }
   portal::invocation<m::CacheRetireResult> retire_cache_turn(m::RetireCacheTurn) override {
     return call<m::CacheRetireResult>(context_, [](Context&) -> m::CacheRetireResult { return m::CacheTurnRetired{}; });
   }

@@ -352,13 +352,16 @@ def main() -> int:
         check(socket_reuse, socket_reuse.stem)
         reuse_mutants = (
             ("socket_reuse_keeps_idle_pin", r""" /\ active'=[active EXCEPT ![s]=idle]
-  /\ idle'=0 """.strip(), r""" /\ active'=[active EXCEPT ![s]=idle]
-  /\ idle'=idle """.strip(), "OneOwner"),
-            ("socket_reuse_stale_epoch", r"keep = (success /\ fresh /\ stamps[active[s]]=epoch)",
-             r"keep = (success /\ fresh)", "ReturnExact"),
-            ("socket_reuse_failed_terminal", r"keep = (success /\ fresh /\ stamps[active[s]]=epoch)",
-             r"keep = (fresh /\ stamps[active[s]]=epoch)", "ReturnExact"),
+  /\ idle'=0""", r""" /\ active'=[active EXCEPT ![s]=idle]
+  /\ idle'=idle""", "OneOwner"),
+            ("socket_reuse_stale_epoch", r"keep = (success /\ fresh /\ key#0 /\ stamps[active[s]]=epoch)",
+             r"keep = (success /\ fresh /\ key#0)", "ReturnExact"),
+            ("socket_reuse_failed_terminal", r"keep = (success /\ fresh /\ key#0 /\ stamps[active[s]]=epoch)",
+             r"keep = (fresh /\ key#0 /\ stamps[active[s]]=epoch)", "ReturnExact"),
             ("socket_reuse_switch_keeps_idle", r"epoch'=epoch+1 /\ idle'=0", r"epoch'=epoch+1 /\ idle'=idle", "IdleCurrent"),
+            ("socket_reuse_deactivate_keeps_idle", r"key#0 /\ key'=0 /\ idle'=0", r"key#0 /\ key'=0 /\ idle'=idle", "IdleCurrent"),
+            ("socket_reuse_deactivated_return", r"keep = (success /\ fresh /\ key#0 /\ stamps[active[s]]=epoch)",
+             r"keep = (success /\ fresh /\ stamps[active[s]]=epoch)", "ReturnExact"),
         )
         for name,before,after,invariant in reuse_mutants:
             path = work / name

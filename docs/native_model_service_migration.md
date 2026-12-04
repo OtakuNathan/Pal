@@ -435,6 +435,24 @@ passed, including eight targeted deliberate adverse mutants. ABI 58
 complete registry TLC: 49 safe checks, 157 expected mutant counterexamples.
 Exception-disabled build, CTest 44/44 and 68 focused subscription/Gemini
 regressions passed, including 22 new exact parent, frozen cut, stale
-retry and invalid-parent cases. Broad subscription/native service/architecture regression: 355 passed, 1 opposite-ABI skip. Full updated
-registry results are recorded below when complete. Production subscription
-access still requires native OAuth and endpoint activation retirement.
+retry and invalid-parent cases. Broad subscription/native service/architecture regression: 355 passed, 1 opposite-ABI skip. Full updated registry TLC: 50 safe checks and 161 expected mutant counterexamples. Production subscription access still requires native OAuth.
+
+
+Endpoint activation retirement milestone (ABI 60): a cold typed Portal
+settlement command retires transport carriers outside the selected active
+binding, including replaced generations still owing stream settlement.
+The resident selects only the endpoint identity and drives the command
+through its FF lane; the model's socket owner clears the idle carrier and
+active timeout binding without disturbing its frozen projection or accepted
+parent book. An already submitted old stream may finish, but cannot
+publish an idle carrier after deactivation, even if a later generation
+reacquires the same timeout. On HTTP bindings retirement is an honest
+no-op with respect to model-owned reusable socket state.
+
+Five new real-loopback activation cases (selected, other idle, other
+active, old completion after new carrier, and unmounted selection)
+passed. Exception-disabled build, CTest 44/44, 262 subscription/native
+model/runtime/architecture regressions (1 opposite-ABI skip), mypy 102
+files, and actual amended reuse guard TLC with four targeted
+counterexamples passed. Production OAuth and remaining Python LLM
+orchestration are still migration gates.

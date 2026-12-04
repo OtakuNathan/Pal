@@ -1065,6 +1065,9 @@ BEGIN_CLASS(pal_live, ModelHost)
     BEGIN_MEMBER_CALLABLE_GROUP(drop_keepalive)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::CloseResult, ::pal::native_v1::model::HostDropKeepalive)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(activate_endpoint)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::CloseResult, std::string)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(retire_cache_turn)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::CacheRetireResult, ::pal::native_v1::model::RetireCacheTurn)
     END_MEMBER_CALLABLE_GROUP

@@ -178,6 +178,8 @@ class ShapeEndpointInvoker:
             self.transport.resume_subscription(endpoint)
 
     def activate_endpoint(self, endpoint_id: str) -> None:
+        if self.native_model_host is not None and self.native_model_host.supports_transport_retirement:
+            self.native_model_host.activate_endpoint(endpoint_id)
         activate = getattr(self.transport, "activate_endpoint", None)
         if callable(activate):
             activate(endpoint_id)

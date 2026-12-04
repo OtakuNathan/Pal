@@ -415,6 +415,28 @@ class ModelHostState {
     });
   }
 
+  template <class Done> struct TransportRetirement {
+    std::vector<BoundService> services;
+    std::size_t index = 0;
+    std::optional<Failure> error;
+    Done done;
+  };
+  template <class Done> void retire_transports(std::unique_ptr<TransportRetirement<Done>> batch) {
+    if(batch->index == batch->services.size()) {
+      if(batch->error) batch->done(CloseResult(std::move(*batch->error)));
+      else batch->done(CloseResult(Joined{}));
+      return;
+    }
+    auto operation = batch->services[batch->index++].deactivate_transport({});
+    invoke(std::move(operation), Extent::not_submitted, [this, batch = std::move(batch)](CloseResult result) mutable noexcept {
+      if(auto* error = std::get_if<Failure>(&result); error && !batch->error) batch->error = std::move(*error);
+      auto refused = batch->done;
+      Task continuation{[this, batch = std::move(batch)]() mutable noexcept { retire_transports(std::move(batch)); }};
+      if(ff_.try_dispatch_batch(&continuation, 1) != 1)
+        refused(CloseResult(host_failure(FailureKind::unavailable, Extent::not_submitted, "transport retirement continuation refused")));
+    });
+  }
+
   template <class Done> struct CacheRetirement {
     RetireCacheTurn command;
     std::vector<BoundService> services;
@@ -1137,6 +1159,16 @@ public:
     }
     invoke(slot->service.drop_keepalive({std::move(slot->ticket)}), Extent::not_submitted, std::move(done));
   }
+  template <class Done> void activate_endpoint(std::string endpoint, Done done) {
+    auto services = registry_.settlement_services();
+    if(!services) {
+      done(CloseResult(host_failure(FailureKind::closed, Extent::not_submitted, "transport retirement registry unavailable")));
+      return;
+    }
+    auto selected = registry_.bind(std::move(endpoint));
+    if(selected) std::erase_if(services.value, [selected](BoundService const& service) { return selected.same_generation(service); });
+    retire_transports(std::make_unique<TransportRetirement<Done>>(TransportRetirement<Done>{std::move(services.value), 0, {}, std::move(done)}));
+  }
   template <class Done> void retire_cache_turn(RetireCacheTurn input, Done done) {
     if(input.turn.empty()) {
       done(CacheRetireResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "empty cache turn retirement")));
@@ -1630,6 +1662,7 @@ public:
   HOST_OPERATION(close, HostNumber, CloseResult, unknown)
   HOST_OPERATION(accept_stream, HostNumber, CloseResult, unknown)
   HOST_OPERATION(drop_keepalive, HostDropKeepalive, CloseResult, not_submitted)
+  HOST_OPERATION(activate_endpoint, std::string, CloseResult, not_submitted)
   HOST_OPERATION(retire_cache_turn, RetireCacheTurn, CacheRetireResult, not_submitted)
   HOST_OPERATION(count, HostRequest, CountResult, not_submitted)
   HOST_OPERATION(compact, HostCompact, CompactResult, not_submitted)

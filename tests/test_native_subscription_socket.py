@@ -302,6 +302,41 @@ def test_subscription_socket_concurrent_owner_and_latest_idle(native_module, sam
         fixture.close()
 
 
+@pytest.mark.parametrize("scenario", ["selected", "idle", "active", "active_new", "unmounted"])
+def test_subscription_endpoint_activation_retires_only_old_carriers(native_module, scenario):
+    fixture = SocketLoopback()
+    host = NativeModelHost(native_module)
+    try:
+        config = binding(fixture.url)
+        other = replace(config, endpoint_id="other")
+        host.mount(config)
+        if scenario != "unmounted":
+            host.mount(other)
+        if scenario in {"active", "active_new"}:
+            first = host.generate("chatgpt", authored_request(), "first", stream=True, timeout_ms=3000, config=config)
+            for _ in range(6):
+                event = host.next(first.stream_id)
+                if isinstance(event, NativeActivity) and event.wire_bytes is not None:
+                    break
+            else:
+                pytest.fail("first socket never submitted")
+        else:
+            assert isinstance(run_socket(host, config, 1), NativeComplete)
+        host.activate_endpoint("chatgpt" if scenario == "selected" else "other")
+        if scenario in {"active", "active_new"}:
+            if scenario == "active_new":
+                assert isinstance(run_socket(host, config, 2), NativeComplete)
+            assert isinstance(collect(host, first)[0], NativeComplete)
+            host.close_stream(first.stream_id)
+        host.activate_endpoint("chatgpt")
+        assert isinstance(run_socket(host, config, 3), NativeComplete)
+        expected = [1, 1] if scenario == "selected" else [1, 2, 2] if scenario == "active_new" else [1, 2]
+        assert [identity for identity, _ in fixture.seen] == expected
+    finally:
+        host.close()
+        fixture.close()
+
+
 class ParentSocketLoopback:
     def __init__(self, mode="normal"):
         self.mode = mode

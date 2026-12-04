@@ -226,6 +226,10 @@ public:
     Unlock unlock;
     return lane_->drop_keepalive(std::move(value));
   }
+  auto activate_endpoint(std::string value) noexcept {
+    Unlock unlock;
+    return lane_->activate_endpoint(std::move(value));
+  }
   auto retire_cache_turn(::pal::native_v1::model::RetireCacheTurn value) noexcept {
     Unlock unlock;
     return lane_->retire_cache_turn(std::move(value));

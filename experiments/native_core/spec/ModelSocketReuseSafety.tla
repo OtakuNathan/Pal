@@ -16,6 +16,9 @@ Switch ==
   /\ key' \in Keys \ {key}
   /\ epoch'=epoch+1 /\ idle'=0
   /\ UNCHANGED <<active,stamps,validReturn>>
+Deactivate ==
+  /\ key#0 /\ key'=0 /\ idle'=0
+  /\ UNCHANGED <<epoch,active,stamps,validReturn>>
 AcquireNew(s,c) ==
   /\ key#0 /\ active[s]=0 /\ stamps[c]=0
   /\ active'=[active EXCEPT ![s]=c]
@@ -29,18 +32,18 @@ AcquireIdle(s) ==
 Return(s) ==
   /\ active[s]#0
   /\ \E success,fresh \in BOOLEAN, keep \in BOOLEAN:
-      /\ keep = (success /\ fresh /\ stamps[active[s]]=epoch)
+      /\ keep = (success /\ fresh /\ key#0 /\ stamps[active[s]]=epoch)
       /\ idle'=IF keep THEN active[s] ELSE idle
-      /\ validReturn'=(validReturn /\ (~keep \/ (success /\ fresh /\ stamps[active[s]]=epoch)))
+      /\ validReturn'=(validReturn /\ (~keep \/ (success /\ fresh /\ key#0 /\ stamps[active[s]]=epoch)))
   /\ active'=[active EXCEPT ![s]=0]
   /\ UNCHANGED <<epoch,key,stamps>>
 DropIdle ==
   /\ idle#0 /\ idle'=0
   /\ UNCHANGED <<epoch,key,active,stamps,validReturn>>
-Next == Switch \/ DropIdle \/ (\E s \in Streams: AcquireIdle(s) \/ Return(s)) \/ (\E s \in Streams,c \in Sockets: AcquireNew(s,c))
+Next == Switch \/ Deactivate \/ DropIdle \/ (\E s \in Streams: AcquireIdle(s) \/ Return(s)) \/ (\E s \in Streams,c \in Sockets: AcquireNew(s,c))
 Spec == Init /\ [][Next]_vars
 OneOwner == /\ \A a,b \in Streams: a#b /\ active[a]#0 => active[a]#active[b]
             /\ idle#0 => \A s \in Streams: active[s]#idle
-IdleCurrent == idle#0 => stamps[idle]=epoch
+IdleCurrent == idle#0 => key#0 /\ stamps[idle]=epoch
 ReturnExact == validReturn
 ====

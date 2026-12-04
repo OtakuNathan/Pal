@@ -49,6 +49,8 @@ struct Close {
   GenerationDisposition disposition = GenerationDisposition::discard;
   bool keepalive_authorized = true; // host's exact current resident capture
 };
+// Cold transport retirement preserves accepted semantic/projection state.
+struct DeactivateTransport {};
 // Turn close is an owner-lifecycle action, not a provider operation.
 struct RetireCacheTurn {
   std::string turn;

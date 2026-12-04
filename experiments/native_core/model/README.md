@@ -1580,3 +1580,16 @@ slice inherits it only at code point boundaries. The lower manifest
 sender may skip revalidating these bytes while between code points;
 arbitrary chunks and unaligned slices still use incremental validation
 across fragment boundaries. No provider-specific data enters transport.
+
+
+### Cold endpoint transport retirement (image ABI 60 / host SO 60)
+
+The shared service table exposes DeactivateTransport, not a model-specific
+socket operation. Host activation retains the selected published generation
+and asks all other settlement generations to retire their transport state.
+HTTP models have no extra exclusive socket carrier to retire. On the socket
+owner the idle carrier is destroyed and the active timeout key cleared.
+A queued old generation may settle but cannot republish its old socket.
+A subsequent acquisition increments the binding epoch, fencing old active
+carriers even if the timeout is unchanged. Projection and semantic replay
+ownership are independent of transport retirement.
