@@ -221,6 +221,9 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_frozen_compact_refs)
     DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::FrozenSpanPin, bool)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(compose_history_ranges)
+    DECL_CALLABLE(::pal::native_v1::history::FrozenCompactInput, ::pal::native_v1::history::HistoryRanges)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(compact_conversation_ids)
     DECL_CALLABLE(::pal::native_v1::history::TableIdRange, ::pal::native_v1::history::CompactInputView)
 END_CALLABLE_GROUP

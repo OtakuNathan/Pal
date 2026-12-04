@@ -159,3 +159,15 @@ replay. It hides the enumerated history-local fields. Unknown fields remain
 visible to the shape validator. The caller pins the frozen input for the
 duration of synchronous reads. Explicit compatibility serialization applies
 the same selection when materializing metadata.
+
+Warm compact also composes exact subranges of immutable table/active pins.
+Whole L batches keep their original publication token. A boundary inside a
+batch creates a view of the selected extent, with an optional prompt-region
+overlay rather than a copy of the message body. Overlay and effective
+metadata selection are part of the range identity used by projection caches.
+The resulting ordered R is an `ActiveInput`, distinct from a detached frozen
+compact source, so it can be submitted behind a separately published L.
+Raw and provider-facing views are checked for matching semantic content;
+only genuinely external authored messages are admitted through JSON.
+History compatibility readers remain lazy and do not define native wire
+or budget inputs.

@@ -67,6 +67,7 @@ inline auto insert_pinned_compact_seed(::pal::native_v1::history::CompactSuccess
 using ::pal::native_v1::history::read_compact_input;
 using ::pal::native_v1::history::read_frozen_compact_refs;
 using ::pal::native_v1::history::compact_input_conversation_ids;
+using ::pal::native_v1::history::compose_history_ranges;
 using ::pal::native_v1::history::read_frozen_turn;
 class HistoryTable {
   using Table = ::pal::native_v1::history::TurnTable;

@@ -522,13 +522,22 @@ def test_compact_anchor_and_repair_reuse_exact_native_batches(native_module, tab
             assert "private R" not in req.message_ids()
             assert NativeRouteAdmission.select(binding, req) is NativeRouteReason.DIRECT
             _, admitted, _ = _admit(binding, req, None, stream=False, chain=False, split=True)
-            projected, token = bridge.prepare("endpoint", admitted)
-            assert token.count == 2 and (first is None or token == first)
-            first = token
             oracle = replace(req, messages=(pre, left, *req.messages.right), native_history_projection=None)
-            stream = host.generate("endpoint", projected, "comparison", stream=False, timeout_ms=3000,
-                                   left=token, expected_wire=expected(WireShape.OPENAI_RESPONSE, oracle))
-            host.close_stream(stream.stream_id)
+            from pal.llm.ir import NativeRightMessages
+            with monkeypatch.context() as hot:
+                if getattr(native_module, "HISTORY_RANGE_COMPOSITION_ENABLED", False):
+                    assert isinstance(req.messages.right, NativeRightMessages)
+                    hot.setattr(NativeRightMessages, "_materialize", forbidden)
+                    hot.setattr(NativeSelectedTurn, "message_at", forbidden)
+                projected, token = bridge.prepare("endpoint", admitted)
+                assert token.count == 2 and (first is None or token == first)
+                first = token
+                native_budget = host.measure_budget("endpoint", req.logical_scope_id, "", req)
+                oracle_budget = host.measure_budget("endpoint", req.logical_scope_id, "", oracle)
+                assert native_budget.estimate == oracle_budget.estimate
+                stream = host.generate("endpoint", projected, "comparison", stream=False, timeout_ms=3000,
+                                       left=token, expected_wire=expected(WireShape.OPENAI_RESPONSE, oracle))
+                host.close_stream(stream.stream_id)
     finally:
         host.close()
 
@@ -2608,3 +2617,129 @@ def test_native_text_context_digest_matches_authored_json_and_old_state(native_m
     with pytest.raises(TypeError):
         table._native.prepare_prompt_plan("digest", ("fixed", "", "[]", (tuple(wrong),), None, (), ()), False)
     assert native.active_l1_turn("digest") == expected
+
+
+@pytest.mark.parametrize("count", range(8))
+def test_native_history_range_keeps_owner_pins_across_anchor_cut(native_module, table_factory, monkeypatch, count):
+    from pal.llm.ir import (GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole,
+        NativeHistoryProjection, NativeProjectedMessages, NativeRightMessages, PromptRegionIR, TextPartIR)
+    from pal.memory.turn_ir import L1TurnState
+    if not getattr(native_module, "HISTORY_RANGE_COMPOSITION_ENABLED", False):
+        pytest.skip("native history range composition required")
+    store = L1TurnStore(table_factory=table_factory)
+    def m(ident, role=MessageRole.USER, region=PromptRegionIR.SETTLED_HISTORY):
+        return LLMMessageIR(role, (TextPartIR(ident * 100),), message_id=ident, prompt_region=region)
+    pre = m("p", MessageRole.SYSTEM, PromptRegionIR.STABLE_SYSTEM)
+    left = (m("a"), m("b"), m("c"), m("d"))
+    store.append(L1TurnIR("one", left[:2], L1TurnState.SETTLED))
+    store.append(L1TurnIR("two", left[2:], L1TurnState.SETTLED))
+    selected = store.select_native_history("")
+    assert selected is not None
+    right = (m("e", region=PromptRegionIR.ACTIVE_INPUT), m("f", region=PromptRegionIR.ACTIVE_DYNAMIC))
+    # Use the selected native ranges themselves for the active prefix to
+    # exercise a nested frozen-input cut and the independent region overlay.
+    from pal.llm.ir import NativeHistoryRange
+    composer = selected.batches[1].compose_ranges
+    assert composer is not None
+    active = composer((NativeHistoryRange(selected.batches[1], 0, 2, PromptRegionIR.ACTIVE_DYNAMIC),),
+        lambda: tuple(replace(value, prompt_region=PromptRegionIR.ACTIVE_DYNAMIC) for value in left[2:]))
+    # Only the first batch is L here; the second is an independently pinned R.
+    source = NativeProjectedMessages((pre,), selected.batches[:1], active.with_tail(right), lambda: left[:2])
+    request = LLMRequestIR(source, (), GenerationPolicyIR(100),
+        native_history_projection=NativeHistoryProjection(1, source.batches, source))
+    control = m("control", MessageRole.DEVELOPER, PromptRegionIR.ACTIVE_DYNAMIC)
+    expected = (pre, *left[:2], *(replace(value, prompt_region=PromptRegionIR.ACTIVE_DYNAMIC) for value in left[2:]), *right)
+    def forbidden(*_):
+        pytest.fail("read native history body during anchor cut")
+    with monkeypatch.context() as patch:
+        patch.setattr(NativeProjectedMessages, "_settled", forbidden)
+        patch.setattr(NativeRightMessages, "_materialize", forbidden)
+        cut = request.with_message_suffix((control,), keep=count)
+        assert cut.message_ids() == tuple(value.message_id for value in (*expected[:count], control))
+        if count >= 3:
+            assert cut.native_history_projection.batches[0] is selected.batches[0]
+        if count in (2, 4):
+            assert isinstance(cut.messages.right, NativeRightMessages)
+            receipt = cut.messages.right.batch
+            status, detail, payload = native_module.read_compact_input(receipt.handle)
+            assert status == 0, detail
+            wire = json.loads(payload)
+            assert [value["message_id"] for value in wire] == list(receipt.message_ids)
+            assert wire[0]["prompt_region"] == expected[count - 1].prompt_region.value
+    assert tuple(cut.messages) == (*expected[:count], control)
+
+
+def test_warm_native_suffix_stitches_authored_anchor_and_active_cut_without_reads(native_module, table_factory, monkeypatch):
+    from pal.llm.history_projection import HistoryProjection
+    from pal.llm.ir import (GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, NativeHistoryProjection,
+        NativeProjectedMessages, NativeRightMessages, PromptRegionIR, TextPartIR)
+    from pal.memory.native_selection import NativeActiveSelection, NativeSelectedTurn
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.memory.turn_ir import L1TurnState
+    if not getattr(native_module, "HISTORY_RANGE_COMPOSITION_ENABLED", False):
+        pytest.skip("native history range composition required")
+    store = L1TurnStore(table_factory=table_factory)
+    memory = MemoryService(l1_store=InMemoryL1Store(store))
+    def m(ident, role=MessageRole.USER, **kwargs):
+        return LLMMessageIR(role, (TextPartIR(ident),), message_id=ident, **kwargs)
+    a, b, c, d, e, f = (m(ident) for ident in "abcdef")
+    store.append(L1TurnIR("one", (a,), L1TurnState.SETTLED))
+    store.append(L1TurnIR("two", (b, c), L1TurnState.SETTLED))
+    store.append(L1TurnIR("active", (d, e, f)))
+    selection = store.select_native_history("")
+    assert selection is not None
+    pre = m("system", MessageRole.SYSTEM, prompt_region=PromptRegionIR.STABLE_SYSTEM)
+    b_authored = replace(b, prompt_region=PromptRegionIR.ACTIVE_INPUT, metadata={"conversation_timestamp": "private"})
+    a_settled = replace(a, prompt_region=PromptRegionIR.SETTLED_HISTORY)
+    source = NativeProjectedMessages((pre,), selection.batches[:1], (b_authored,), lambda: (a_settled,))
+    anchor = LLMRequestIR(source, (), GenerationPolicyIR(100), logical_scope_id="scope",
+        native_history_projection=NativeHistoryProjection(1, source.batches, source))
+    def forbidden(*_):
+        pytest.fail("native warm suffix decoded its selected message bodies")
+    projection = HistoryProjection(None, [], forbidden, lambda _: {"capabilities": {"_pal_native_direct_projection": True}},
+                                   native_settled_projection=True)
+    runtime = SimpleNamespace(prompt_cache_eligible_anchor_request=lambda **_: {
+        "request": anchor, "anchor_message_id": "b", "dialect": "openai_automatic", "wire_shape": "openai_response"})
+    with monkeypatch.context() as patch:
+        patch.setattr(NativeSelectedTurn, "message_at", forbidden)
+        patch.setattr(NativeSelectedTurn, "materialize", forbidden)
+        patch.setattr(NativeActiveSelection, "projected_right", forbidden)
+        patch.setattr(NativeProjectedMessages, "_settled", forbidden)
+        patch.setattr(NativeRightMessages, "_materialize", forbidden)
+        replay, dialect, shape = projection.compaction_replay(memory, llm_runtime=runtime,
+            logical_scope_id="scope", preferred_endpoint_id="endpoint", include_active=True,
+            active_turn_id="active", left_message_ids=("a", "b", "c", "d", "e"))
+        assert replay is not None and dialect == "openai_automatic" and shape == "openai_response"
+        assert replay.message_ids() == ("system", "a", "b", "c", "d", "e")
+        assert replay.native_history_projection.batches[0] is selection.batches[0]
+        assert isinstance(replay.messages.right, NativeRightMessages)
+        receipt = replay.messages.right.batch
+        for pin, private in ((receipt.handle, False), (receipt.raw_handle, True)):
+            status, detail, payload = native_module.read_compact_input(pin)
+            assert status == 0, detail
+            values = json.loads(payload)
+            assert [value["message_id"] for value in values] == ["b", "c", "d", "e"]
+            assert [value["prompt_region"] for value in values] == ["active_input", *(["active_dynamic"] * 3)]
+            assert ("conversation_timestamp" in values[0]["metadata"]) is private
+    store.clear()  # detached owner pins survive table replacement
+    assert tuple(replay.messages) == (pre, a_settled, b_authored,
+        *(replace(m, prompt_region=PromptRegionIR.ACTIVE_DYNAMIC) for m in (c, d, e)))
+
+
+def test_native_history_range_contract_rejects_mismatched_and_out_of_bounds_pins(native_module, table_factory):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.turn_ir import L1TurnState
+    if not getattr(native_module, "HISTORY_RANGE_COMPOSITION_ENABLED", False):
+        pytest.skip("native history range composition required")
+    store = L1TurnStore(table_factory=table_factory)
+    for turn_id, text in (("one", "original"), ("two", "different")):
+        store.append(L1TurnIR(turn_id, (LLMMessageIR(MessageRole.USER, (TextPartIR(text),), message_id="same"),), L1TurnState.SETTLED))
+    selected = store.select_native_history("")
+    a, b = (batch.handle for batch in selected.batches)
+    for rows in (((a, a, 1, 1, None),), ((a, b, 0, 1, None),),
+                 ((a, a, 0, 1, None), (b, b, 0, 1, None))):
+        result = native_module.compose_history_ranges(rows)
+        assert result[0] != 0 and result[3] is None and result[4] is None
+    for row in ((a, a, -1, 1, None), (a, a, 0, 1, "stable_system")):
+        with pytest.raises((TypeError, ValueError, RuntimeError)):
+            native_module.compose_history_ranges((row,))

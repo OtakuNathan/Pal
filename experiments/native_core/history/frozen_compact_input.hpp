@@ -11,6 +11,7 @@ struct FrozenCompactInput {
   ProjectionFacts facts{};
   ir::FrozenInput wire{}, raw{};
   std::size_t leading = 0;
+  ir::ActiveInput range_wire{}, range_raw{};
 };
 template <class CheckWindow> inline std::variant<ir::Message, TableOutcome> compact_continuity(ir::Message const& seed, CheckWindow check_window) {
   ir::Message value;
@@ -245,7 +246,112 @@ inline FrozenCompactInput insert_compact_seed(CompactSuccessorPin pin, std::stri
   } else next.wire = next.raw;
   return next;
 }
-using CompactInputView = std::variant<ir::MessageBatch, ir::FrozenInput>;
+using CompactInputView = ir::InputPin;
+struct HistoryRange {
+  CompactInputView wire, raw;
+  std::size_t first, count;
+  std::optional<ir::Region> region;
+};
+struct AuthoredHistoryRange {
+  std::string wire, raw;
+};
+struct HistoryRanges {
+  std::vector<std::variant<HistoryRange, AuthoredHistoryRange>> values;
+};
+
+inline bool same_range_message(ir::MessageView a, ir::MessageView b) noexcept {
+  using namespace submission_detail;
+  if(a.message_id != b.message_id || a.role != b.role || a.state != b.state || a.semantic_kind != b.semantic_kind || a.prompt_region != b.prompt_region ||
+     a.instruction_scope != b.instruction_scope)
+    return false;
+  if(std::addressof(a.replay) != std::addressof(b.replay) &&
+     !optional_equal(a.replay, b.replay, [](auto const& x, auto const& y) { return replay_equal_with(x, y, frozen_json_equal); }))
+    return false;
+  if(std::addressof(a.parts) == std::addressof(b.parts)) return true;
+  return a.parts.size() == b.parts.size() &&
+         std::equal(a.parts.begin(), a.parts.end(), b.parts.begin(), [](auto const& x, auto const& y) { return part_equal_with(x, y, frozen_json_equal); });
+}
+// The cold reader receives exact coextensive raw/wire slices. The native
+// route only receives IDs, admission facts and immutable owner pins.
+// Region overlays are checked as part of slice identity, not message copies.
+inline FrozenCompactInput compose_history_ranges(HistoryRanges selected) {
+  std::vector<ir::InputRange> raw_ranges, wire_ranges;
+  raw_ranges.reserve(selected.values.size());
+  wire_ranges.reserve(selected.values.size());
+  bool share_views = true;
+  for(auto& item : selected.values) {
+    if(auto* range = std::get_if<HistoryRange>(&item)) {
+      share_views &= range->raw == range->wire;
+      raw_ranges.push_back({std::move(range->raw), range->first, range->count, range->region});
+      wire_ranges.push_back({std::move(range->wire), range->first, range->count, range->region});
+      continue;
+    }
+    auto& authored = std::get<AuthoredHistoryRange>(item);
+    auto decode = [](std::string const& payload) -> ir::Result<ir::MessageBatch> {
+      auto json = ir::parse_json(payload);
+      if(auto* error = std::get_if<ir::Error>(&json)) return *error;
+      return ir::decode_messages(std::get<ir::Json>(std::move(json)));
+    };
+    auto raw = decode(authored.raw);
+    if(auto* error = std::get_if<ir::Error>(&raw)) return {table_error(*error)};
+    auto logical = std::get<ir::MessageBatch>(std::move(raw));
+    auto wire = authored.raw == authored.wire ? ir::Result<ir::MessageBatch>(logical) : decode(authored.wire);
+    if(auto* error = std::get_if<ir::Error>(&wire)) return {table_error(*error)};
+    auto mapped = std::get<ir::MessageBatch>(std::move(wire));
+    share_views &= logical == mapped;
+    if(logical->size() != mapped->size()) return {{TableCode::invalid, "authored history range extent mismatch"}};
+    raw_ranges.push_back({logical, 0, logical->size(), {}});
+    wire_ranges.push_back({mapped, 0, mapped->size(), {}});
+  }
+  auto raw = ir::NativeValues::compose_input(std::move(raw_ranges));
+  if(auto* error = std::get_if<ir::Error>(&raw)) return {table_error(*error)};
+  auto wire = share_views ? ir::Result<ir::FrozenInput>(std::get<ir::FrozenInput>(raw)) : ir::NativeValues::compose_input(std::move(wire_ranges));
+  if(auto* error = std::get_if<ir::Error>(&wire)) return {table_error(*error)};
+  FrozenCompactInput out;
+  out.raw = std::get<ir::FrozenInput>(std::move(raw));
+  out.wire = std::get<ir::FrozenInput>(std::move(wire));
+  if(out.raw->count != out.wire->count) return {{TableCode::invalid, "history range extent mismatch"}};
+  out.ids.reserve(out.wire->count);
+  std::set<std::string_view, std::less<>> seen;
+  auto logical = out.raw->slices();
+  auto ri = logical.begin();
+  std::size_t position = 0;
+  for(auto mapped : out.wire->slices()) {
+    auto messages = mapped.messages();
+    for(auto message : messages) {
+      if(!share_views) {
+        while(ri != logical.end() && position == (*ri).messages().size()) {
+          ++ri;
+          position = 0;
+        }
+        if(ri == logical.end()) return {{TableCode::invalid, "history range raw extent mismatch"}};
+        auto original = (*ri).messages();
+        if(!same_range_message(message, original[position++])) return {{TableCode::invalid, "history range semantic identity mismatch"}};
+      }
+      if(message.state != ir::State::complete || !seen.insert(message.message_id).second)
+        return {{TableCode::invalid, "history range contains unclosed or duplicate message"}};
+      if(out.leading == out.ids.size() && (message.role == ir::Role::system || message.role == ir::Role::developer)) ++out.leading;
+      out.ids.push_back(message.message_id);
+      out.facts.effort_update |= message.metadata.lookup("pal_effort_update") != nullptr;
+      out.facts.scoped_instruction |= message.instruction_scope == ir::Scope::next_user_message;
+      if(message.replay) {
+        out.facts.replay_bindings.insert({message.replay->shape.value, message.replay->endpoint_id, message.replay->model_id});
+        out.facts.native_window |= message.replay->payload.contains("_pal_compaction");
+      }
+      for(auto const& part : message.parts) {
+        out.facts.image |= std::holds_alternative<ir::Image>(part);
+        out.facts.unbound_reasoning |= std::holds_alternative<ir::Reasoning>(part) && !message.replay;
+      }
+    }
+  }
+  auto raw_active = ir::NativeValues::as_active_input(out.raw);
+  if(auto* error = std::get_if<ir::Error>(&raw_active)) return {table_error(*error)};
+  auto wire_active = share_views ? raw_active : ir::NativeValues::as_active_input(out.wire);
+  if(auto* error = std::get_if<ir::Error>(&wire_active)) return {table_error(*error)};
+  out.range_raw = std::get<ir::ActiveInput>(std::move(raw_active));
+  out.range_wire = std::get<ir::ActiveInput>(std::move(wire_active));
+  return out;
+}
 template <class Visit> inline TableOutcome visit_compact_input(CompactInputView const& view, Visit visit) {
   if(auto* batch = std::get_if<ir::MessageBatch>(&view); batch && *batch) return visit(std::span<ir::Message const>(**batch));
   if(auto* input = std::get_if<ir::FrozenInput>(&view); input && *input) {

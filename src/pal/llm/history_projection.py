@@ -1,13 +1,17 @@
 """Projection construction and replay are owned by LLM."""
 from __future__ import annotations
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Any, Callable, Mapping, Sequence
 from pal.shared.ports import ServiceRef
 from pal.llm.contracts import LLMService
 from pal.memory.contracts import MemoryServicePort
 from pal.memory.history_contracts import LeftSnapshot
 from uuid import uuid4
-from pal.llm.ir import LLMMessageIR, LLMRequestIR, PromptRegionIR, request_has_image_input
+from pal.llm.ir import (LLMMessageIR, LLMRequestIR, NativeAuthoredHistoryRange, NativeHistoryProjection,
+    NativeHistoryRange, NativeProjectedMessages, NativeRightMessages, NativeRangeInput,
+    NativeReplayPayload, NativeCompactPayload, NativePreviewParts, NativeTerminalParts,
+    NativeHistoryBatch, NativeCompactBatch, PromptRegionIR, request_has_image_input)
 from pal.memory.contracts import MemoryPackRequest
 
 
@@ -887,9 +891,11 @@ class HistoryProjection:
         if anchor_request.metadata.get("continuity_id", "") != memory_pack.metadata.get("continuity_id", ""):
             return None, "", ""
         from pal.memory.context_view import projected_messages
-        from pal.memory.native_selection import NativeSettledHistory, SelectedMessages
+        from pal.memory.native_selection import NativeSettledHistory, NativeSelectedTurn, SelectedMessages
 
         suffix: list[LLMMessageIR] = []
+        ranges: list[tuple[NativeHistoryRange, Callable[[], tuple[LLMMessageIR, ...]]]] = []
+        suffix_ids: list[str] = []
         anchor_found = False
         live_ids: list[str] = []
         left_id_set = set(left_ids) if left_ids is not None else None
@@ -900,50 +906,78 @@ class HistoryProjection:
                 return False
             live_ids.append(message_id)
             if anchor_found:
+                suffix_ids.append(message_id)
                 return True
             anchor_found = message_id == anchor_message_id
             return False
 
+        def dynamic(messages: Sequence[LLMMessageIR]) -> tuple[LLMMessageIR, ...]:
+            return tuple(replace(m, prompt_region=PromptRegionIR.ACTIVE_DYNAMIC) for m in messages)
+
         def append_projected(messages: Sequence[LLMMessageIR]) -> None:
-            suffix.extend(replace(m, prompt_region=PromptRegionIR.ACTIVE_DYNAMIC)
-                          for m in messages if follows_anchor(m.message_id))
+            suffix.extend(dynamic(tuple(m for m in messages if follows_anchor(m.message_id))))
+
+        def append_pin(batch: NativeHistoryBatch | NativeCompactBatch,
+                       read: Callable[[int, int], tuple[LLMMessageIR, ...]]) -> None:
+            positions = [i for i, identity in enumerate(batch.message_ids) if follows_anchor(identity)]
+            if not positions:
+                return
+            def read_dynamic(start: int, extent: int) -> tuple[LLMMessageIR, ...]:
+                return dynamic(read(start, extent))
+
+            def emit(first: int, last: int) -> None:
+                count = last - first + 1
+                ranges.append((NativeHistoryRange(batch, first, count, PromptRegionIR.ACTIVE_DYNAMIC),
+                               partial(read_dynamic, first, count)))
+
+            first = previous = positions[0]
+            for position in positions[1:]:
+                if position != previous + 1:
+                    emit(first, previous)
+                    first = position
+                previous = position
+            emit(first, previous)
 
         settled = memory_pack.l1_turns
         if use_batches and isinstance(settled, NativeSettledHistory):
             for record in settled.records:
-                needed = [identity for identity in record.batch.message_ids if follows_anchor(identity)]
-                if needed:
+                def read(first: int, count: int, record: NativeSelectedTurn = record) -> tuple[LLMMessageIR, ...]:
                     visible = SelectedMessages(record)
-                    suffix.extend(replace(visible[identity], prompt_region=PromptRegionIR.ACTIVE_DYNAMIC) for identity in needed)
+                    return tuple(visible[identity] for identity in record.batch.message_ids[first:first + count])
+                append_pin(record.batch, read)
         else:
             for turn in settled:
                 append_projected(self.project_messages(list(projected_messages(turn, settled=True)),
                     turn_id=turn.turn_id, artifact_scope_key=logical_scope_id, capabilities=capabilities))
         if include_active and active_turn_id:
-            active_turn_reader = (memory_service.active_l1_turn if memory_service is not None else None)
-            active_turn = (
-                active_turn_reader(str(active_turn_id))
-                if active_turn_reader is not None
-                else None
-            )
-            if active_turn is not None:
-                projected_active = self.project_messages(
-                    list(projected_messages(active_turn, settled=False)),
-                    turn_id=str(active_turn_id),
-                    artifact_scope_key=logical_scope_id,
-                    capabilities=capabilities,
-                )
-                append_projected(projected_active)
+            # An active selection is independently owner-issued; a provider
+            # requiring artifact exposure still takes the portable facade.
+            active_pin = None
+            if use_batches and isinstance(settled, NativeSettledHistory):
+                record = memory_service.active_l1_record(str(active_turn_id))
+                if record is not None:
+                    active_pin = memory_service.history.native_active_projection(record,
+                        preserve_scoped=bool(capabilities.get("supports_turn_scoped_instructions")))
+            if active_pin is not None:
+                append_pin(active_pin.batch, lambda first, count: active_pin.projected_right()[first:first + count])
+            else:
+                active_turn_reader = (memory_service.active_l1_turn if memory_service is not None else None)
+                active_turn = active_turn_reader(str(active_turn_id)) if active_turn_reader is not None else None
+                if active_turn is not None:
+                    projected_active = self.project_messages(
+                        list(projected_messages(active_turn, settled=False)),
+                        turn_id=str(active_turn_id), artifact_scope_key=logical_scope_id, capabilities=capabilities,
+                    )
+                    append_projected(projected_active)
         if not anchor_found:
             return None, "", ""
-        if left_ids is not None:
+        if left_ids is not None and model_left_ids is not None:
             # The raw/model substitution is 1:1 positionally, so the anchor
             # position is identical in both coordinate systems; the suffix
             # stays raw (live L1 projections carry raw ids).
             expected_suffix_ids = left_ids[
                 model_left_ids.index(anchor_message_id) + 1 :
             ]
-            suffix_ids = [str(message.message_id) for message in suffix]
             if tuple(suffix_ids) != tuple(expected_suffix_ids):
                 # W02/W03 coverage in v3 form: every L id after the anchor
                 # rides the suffix exactly once, in order — anything else
@@ -955,8 +989,59 @@ class HistoryProjection:
         # once (duplicated live ids refuse warm instead of guessing).
         if len(set(live_ids)) != len(live_ids):
             return None, "", ""
+        if ranges:
+            composed = self._attach_native_suffix(anchor_request, ranges, tuple(suffix))
+            if composed is not None:
+                return composed, dialect, wire_shape
         return (
-            anchor_request.with_message_suffix(tuple(suffix)),
+            anchor_request.with_message_suffix((*tuple(m for _, read in ranges for m in read()), *suffix)),
             dialect,
             wire_shape,
         )
+
+    @staticmethod
+    def _attach_native_suffix(anchor: LLMRequestIR,
+                              ranges: list[tuple[NativeHistoryRange, Callable[[], tuple[LLMMessageIR, ...]]]],
+                              suffix: tuple[LLMMessageIR, ...]) -> LLMRequestIR | None:
+        """Compose only owner pins; admit genuinely external R at the boundary."""
+        from pal.llm.native_model_invocation import _sanitize_message
+        from pal.llm.native_model_service import NativeModelError
+        from pal.memory.prompt_context import expired_context
+
+        composer = ranges[0][0].batch.compose_ranges
+        if composer is None or any(item.batch.compose_ranges is None for item, _ in ranges):
+            return None  # Older resident image: explicit compatibility view.
+        source = anchor.messages
+        recipe = anchor.native_history_projection
+        right = source.right if isinstance(source, NativeProjectedMessages) else source
+        selected: list[NativeRangeInput] = []
+        readers: list[Callable[[], tuple[LLMMessageIR, ...]]] = []
+        if isinstance(right, NativeRightMessages):
+            if right.batch.message_ids:
+                selected.append(NativeHistoryRange(right.batch, 0, len(right.batch.message_ids)))
+                readers.append(right._materialize)
+            authored = right.tail
+        else:
+            authored = right
+        if authored:
+            # Native replay payload slots have their own owner and admission
+            # path. Never implicitly flatten those through generic JSON.
+            if any(isinstance(m.parts, (NativePreviewParts, NativeTerminalParts)) or m.native_response_pin is not None
+                   or (m.replay is not None and (isinstance(m.replay.payload, (NativeReplayPayload, NativeCompactPayload))
+                       or isinstance(m.replay.source_payload, NativeReplayPayload))) for m in authored):
+                return None
+            try:
+                wire = tuple(_sanitize_message(m, marker_evidence=True) for m in authored)
+            except NativeModelError:
+                return None  # A genuinely external field needs the portable codec.
+            clean = not any(expired_context(m, active_turn_id="", preserve_turn_scoped=True) for m in authored)
+            selected.append(NativeAuthoredHistoryRange(authored, wire, clean))
+            readers.append(lambda: authored)
+        selected.extend(item for item, _ in ranges)
+        readers.extend(read for _, read in ranges)
+        composed = composer(tuple(selected), lambda: tuple(m for reader in readers for m in reader())).with_tail(suffix)
+        if isinstance(source, NativeProjectedMessages) and recipe is not None and recipe.source_messages is source:
+            view = source.with_right(composed)
+            return replace(anchor, messages=view, native_history_projection=NativeHistoryProjection(
+                recipe.preamble_count, recipe.batches, view, recipe.frozen_preamble))
+        return replace(anchor, messages=composed, native_history_projection=None)

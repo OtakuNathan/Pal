@@ -1598,8 +1598,8 @@ class PromptCacheCoordinator:
             return
         # The anchor identifies the end of this exact prefix, not a complete
         # request which may also contain later dynamic messages or R content.
-        # The native path keeps the immutable source and the exact cut. Only
-        # a cold handoff reader materializes a partial native history span.
+        # Keep the immutable source and exact cut. The native range selector
+        # retains partial history pins; portable readers materialize on demand.
         prefix_count = position + 1 if plan.native_markers is not None or plan.native_anthropic is not None else None
         prefix_request = request if prefix_count is not None else replace(
             request.with_message_suffix((), keep=position + 1), request_instructions="")

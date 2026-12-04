@@ -154,20 +154,22 @@ struct MessageView {
   std::optional<Replay> const& replay;
   MetadataView metadata;
   Scope instruction_scope;
-  MessageView(Message const& m, MetadataSelection selection = MetadataSelection::all) noexcept
-      : role(m.role), parts(m.parts), message_id(m.message_id), state(m.state), semantic_kind(m.semantic_kind), prompt_region(m.prompt_region),
+  MessageView(Message const& m, MetadataSelection selection = MetadataSelection::all, std::optional<Region> region = {}) noexcept
+      : role(m.role), parts(m.parts), message_id(m.message_id), state(m.state), semantic_kind(m.semantic_kind), prompt_region(region.value_or(m.prompt_region)),
         replay(m.replay), metadata(m.metadata, selection), instruction_scope(m.instruction_scope) {}
-  MessageView(Message&&, MetadataSelection = MetadataSelection::all) = delete;
+  MessageView(Message&&, MetadataSelection = MetadataSelection::all, std::optional<Region> = {}) = delete;
 };
 struct ReadMessage {
   MetadataSelection selection;
-  MessageView operator()(Message const& m) const noexcept { return {m, selection}; }
+  std::optional<Region> region;
+  MessageView operator()(Message const& m) const noexcept { return {m, selection, region}; }
 };
 class MessageRange : private std::ranges::transform_view<std::span<Message const>, ReadMessage> {
   using View = std::ranges::transform_view<std::span<Message const>, ReadMessage>;
 
 public:
-  MessageRange(std::span<Message const> values, MetadataSelection selection = MetadataSelection::all) noexcept : View(values, ReadMessage{selection}) {}
+  MessageRange(std::span<Message const> values, MetadataSelection selection = MetadataSelection::all, std::optional<Region> region = {}) noexcept
+      : View(values, ReadMessage{selection, region}) {}
   MessageRange(std::vector<Message> const& values) noexcept : MessageRange(std::span<Message const>(values)) {}
   MessageRange(std::vector<Message>&&) = delete;
   // Transform iterators borrow the range as well as its pinned messages.
@@ -217,7 +219,17 @@ class MessageSlice {
   friend class NativeValues;
   MessageBatch batch_;
   std::size_t first_, count_;
-  MessageSlice(MessageBatch batch, std::size_t first, std::size_t count) noexcept : batch_(std::move(batch)), first_(first), count_(count) {}
+  std::optional<Region> region_;
+  MetadataSelection metadata_ = MetadataSelection::all;
+  MessageSlice(MessageBatch batch, std::size_t first, std::size_t count, std::optional<Region> region = {},
+               MetadataSelection metadata = MetadataSelection::all) noexcept
+      : batch_(std::move(batch)), first_(first), count_(count), region_(region), metadata_(metadata) {}
+  MetadataSelection effective(MetadataSelection selection) const noexcept {
+    return metadata_ == MetadataSelection::model ? MetadataSelection::model : selection;
+  }
+  MessageSlice subrange(std::size_t first, std::size_t count, std::optional<Region> region, MetadataSelection selection) const noexcept {
+    return MessageSlice(batch_, first_ + first, count, region ? region : region_, effective(selection));
+  }
 
 public:
   class View;
@@ -225,9 +237,10 @@ public:
     MessageBatch::Identity batch_;
     std::size_t first_, count_;
     MetadataSelection selection_;
+    std::optional<Region> region_;
     friend class View;
     Identity(MessageSlice const& s, MetadataSelection selection) noexcept
-        : batch_(s.batch_.identity()), first_(s.first_), count_(s.count_), selection_(selection) {}
+        : batch_(s.batch_.identity()), first_(s.first_), count_(s.count_), selection_(s.effective(selection)), region_(s.region_) {}
 
   public:
     [[nodiscard]] bool matches(View) const noexcept;
@@ -242,7 +255,8 @@ public:
   public:
     [[nodiscard]] Identity identity() const noexcept { return {slice_, selection_}; }
     [[nodiscard]] MessageRange messages() const noexcept {
-      return {slice_.batch_ ? std::span<Message const>(*slice_.batch_).subspan(slice_.first_, slice_.count_) : std::span<Message const>(), selection_};
+      return {slice_.batch_ ? std::span<Message const>(*slice_.batch_).subspan(slice_.first_, slice_.count_) : std::span<Message const>(),
+              slice_.effective(selection_), slice_.region_};
     }
   };
   [[nodiscard]] View view(MetadataSelection selection = MetadataSelection::all) const& noexcept { return {*this, selection}; }
@@ -252,14 +266,15 @@ public:
     return MessageSlice(batch, first, count);
   }
   [[nodiscard]] bool extend(MessageBatch const& owner, std::size_t index) noexcept {
-    if(!batch_ || owner != batch_ || index != first_ + count_ || index >= batch_->size()) return false;
+    if(!batch_ || owner != batch_ || region_ || metadata_ != MetadataSelection::all || index != first_ + count_ || index >= batch_->size()) return false;
     ++count_;
     return true;
   }
   [[nodiscard]] explicit operator bool() const noexcept { return bool(batch_); }
 };
 inline bool MessageSlice::Identity::matches(View view) const noexcept {
-  return selection_ == view.selection_ && first_ == view.slice_.first_ && count_ == view.slice_.count_ && batch_.matches(view.slice_.batch_);
+  return selection_ == view.slice_.effective(view.selection_) && region_ == view.slice_.region_ && first_ == view.slice_.first_ &&
+         count_ == view.slice_.count_ && batch_.matches(view.slice_.batch_);
 }
 class MessageSlices {
   using Inventory = Ref<std::vector<MessageSlice>>;
@@ -277,6 +292,14 @@ public:
   auto slices() const&& = delete;
 };
 using FrozenInput = Ref<MessageSlices>;
+using InputPin = std::variant<MessageBatch, FrozenInput>;
+// A detached range selector; region is satellite metadata, never a
+// mutation or copy of the underlying message and its replay payload.
+struct InputRange {
+  InputPin source;
+  std::size_t first, count;
+  std::optional<Region> region;
+};
 // Exact model-facing active R ranges, distinct from a detached compact
 // source or frozen L. The seal owns the projected values, not a table.
 class ActiveInput {
@@ -414,7 +437,9 @@ public:
   [[nodiscard]] static Result<ToolBatch> seal_provider_tools(std::vector<std::string>);
   [[nodiscard]] static Result<MessageBatch> seal_messages(std::vector<Message>);
   [[nodiscard]] static Result<FrozenInput> seal_input(std::vector<MessageSlice>);
+  [[nodiscard]] static Result<FrozenInput> compose_input(std::vector<InputRange>);
   [[nodiscard]] static Result<ActiveInput> seal_active_input(std::vector<MessageSlice>);
+  [[nodiscard]] static Result<ActiveInput> as_active_input(FrozenInput);
   [[nodiscard]] static Result<FrozenInput> append_active(FrozenInput const&, ActiveInput const&);
   [[nodiscard]] static Result<FrozenInput> insert_input(FrozenInput const&, std::size_t, MessageBatch);
   [[nodiscard]] static Result<FrozenInput> splice_input(FrozenInput const&, std::size_t, MessageBatch);

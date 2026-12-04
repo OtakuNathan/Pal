@@ -886,6 +886,37 @@ class NativeFrozenPreamble:
 
 
 @dataclass(frozen=True, slots=True)
+class NativeHistoryRange:
+    """Exact owning range of a selected batch; optional warm-suffix region."""
+    batch: NativeHistoryBatch | NativeCompactBatch
+    first: int
+    count: int
+    region: PromptRegionIR | None = None
+
+    def __post_init__(self) -> None:
+        if (type(self.first) is not int or type(self.count) is not int or self.first < 0 or self.count <= 0
+                or self.first + self.count > len(self.batch.message_ids)
+                or (self.region is not None and self.region is not PromptRegionIR.ACTIVE_DYNAMIC)):
+            raise ValueError("invalid native history range")
+
+
+@dataclass(frozen=True, slots=True)
+class NativeAuthoredHistoryRange:
+    """Only externally authored messages, with an explicit sanitized wire view."""
+    raw: tuple[LLMMessageIR, ...]
+    wire: tuple[LLMMessageIR, ...]
+    compact_scope_clean: bool
+
+    def __post_init__(self) -> None:
+        if not self.raw or tuple(m.message_id for m in self.raw) != tuple(m.message_id for m in self.wire):
+            raise ValueError("authored history range identities differ")
+
+
+NativeRangeInput: TypeAlias = NativeHistoryRange | NativeAuthoredHistoryRange
+NativeRangeComposer: TypeAlias = Callable[[tuple[NativeRangeInput, ...], Callable[[], tuple[LLMMessageIR, ...]]], "NativeRightMessages"]
+
+
+@dataclass(frozen=True, slots=True)
 class NativeHistoryBatch:
     """Exact immutable native table value, not a Python-owned message copy."""
     table_id: int
@@ -895,6 +926,7 @@ class NativeHistoryBatch:
     facts: NativeHistoryFacts | None = None
     read_conversation_ids: Callable[[object], tuple[str, ...]] | None = field(default=None, compare=False, repr=False)
     raw_handle: object | None = field(default=None, compare=False, repr=False)
+    compose_ranges: NativeRangeComposer | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.table_id <= 0 or self.record_token <= 0 or self.handle is None:
@@ -937,6 +969,7 @@ class NativeCompactBatch:
     facts: NativeHistoryFacts
     read_conversation_ids: Callable[[object], tuple[str, ...]] | None = field(repr=False)
     insert_seed: Callable[[LLMMessageIR], NativeRightMessages] | None = field(default=None, repr=False)
+    compose_ranges: NativeRangeComposer | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -973,7 +1006,16 @@ class NativeRightMessages(Sequence[LLMMessageIR]):
 
     def prefix_with_suffix(self, count: int, suffix: tuple[LLMMessageIR, ...]) -> NativeRightMessages | tuple[LLMMessageIR, ...]:
         pinned = len(self.batch.message_ids)
+        if not 0 <= count <= len(self):
+            raise ValueError("native right prefix exceeds source")
         if count < pinned:
+            if count == 0:
+                return suffix
+            composer = self.batch.compose_ranges
+            if composer is not None:
+                selected = composer((NativeHistoryRange(self.batch, 0, count),),
+                                    lambda: self._materialize()[:count])
+                return selected.with_tail(suffix)
             return (*self[:count], *suffix)
         return self.with_tail((*self.tail[:count - pinned], *suffix))
 
@@ -1077,6 +1119,42 @@ class NativeProjectedMessages(Sequence[LLMMessageIR]):
         view = NativeProjectedMessages(self._preamble, self._batches, right, self._read_left, self._settled_series)
         object.__setattr__(view, "_left", self._left)
         return view
+
+    def prefix_with_suffix(self, count: int, suffix: tuple[LLMMessageIR, ...]) -> NativeProjectedMessages | tuple[LLMMessageIR, ...]:
+        if not 0 <= count <= len(self):
+            raise ValueError("native projected prefix exceeds source")
+        preamble_count = len(self._preamble)
+        if count < preamble_count:
+            return (*self._preamble[:count], *suffix)
+        if count >= self._prefix_count:
+            limit = count - self._prefix_count
+            right = (self._right.prefix_with_suffix(limit, suffix) if isinstance(self._right, NativeRightMessages)
+                     else (*self._right[:limit], *suffix))
+            return self.with_right(right)
+        # Keep every complete L batch as its original pin. Only the single
+        # boundary batch becomes a native sliced R; no settled-body read.
+        remaining = count - preamble_count
+        kept: list[NativeHistoryBatch] = []
+        full = 0
+        tail: tuple[LLMMessageIR, ...] | NativeRightMessages = suffix
+        for batch in self._batches:
+            extent = len(batch.message_ids)
+            if remaining >= extent:
+                kept.append(batch)
+                full += extent
+                remaining -= extent
+                continue
+            if remaining:
+                composer = batch.compose_ranges
+                if composer is None:
+                    return (*self[:count], *suffix)
+                first, stop = full, full + remaining
+                selected = composer((NativeHistoryRange(batch, 0, remaining),),
+                                    lambda: self._settled()[first:stop])
+                tail = selected.with_tail(suffix)
+            break
+        return NativeProjectedMessages(self._preamble, tuple(kept), tail,
+                                       lambda: self._settled()[:full] if full else ())
 
     @property
     def right(self) -> tuple[LLMMessageIR, ...] | NativeRightMessages:
@@ -1332,15 +1410,17 @@ class LLMRequestIR:
         if count == len(source) and not suffix:
             return self
         recipe = self.native_history_projection
+        messages: NativeProjectedMessages | NativeRightMessages | tuple[LLMMessageIR, ...]
+        if (isinstance(source, NativeProjectedMessages) and recipe is not None and recipe.source_messages is source
+                and (count >= recipe.prefix_count or any(batch.compose_ranges is not None for batch in source.batches))):
+            messages = source.prefix_with_suffix(count, suffix)
+            if isinstance(messages, NativeProjectedMessages):
+                frozen = recipe.frozen_preamble if recipe is not None and recipe.source_messages is source else None
+                projection = NativeHistoryProjection(len(messages.preamble), messages.batches, messages, frozen)
+                return replace(self, messages=messages, native_history_projection=projection)
+            return replace(self, messages=messages, native_history_projection=None)
         if recipe is not None and recipe.source_messages is source and count >= recipe.prefix_count:
-            right = recipe.right_messages()
-            limit = count - recipe.prefix_count
-            if isinstance(source, NativeProjectedMessages):
-                tail = (right.prefix_with_suffix(limit, suffix) if isinstance(right, NativeRightMessages)
-                        else (*right[:limit], *suffix))
-                messages = source.with_right(tail)
-            else:
-                messages = (*source[:count], *suffix)
+            messages = (*source[:count], *suffix)
             return replace(self, messages=messages, native_history_projection=replace(recipe, source_messages=messages))
         messages = (source.prefix_with_suffix(count, suffix) if isinstance(source, NativeRightMessages)
                     else (*source[:count], *suffix))

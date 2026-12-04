@@ -173,3 +173,14 @@ def test_direct_native_request_prefix_pins_and_suffix(driver):
     unresolved = LLMMessageIR(MessageRole.USER, (ArtifactRefPartIR("artifact"),), message_id="artifact")
     run(driver, "request_prefix", {"prefix": [message_to_payload(unresolved)],
         "request": dict(payload, messages=[])}, valid=False)
+
+
+def test_native_composed_range_reuses_owner_and_keeps_region_and_metadata_filter(driver):
+    from dataclasses import replace
+    messages = tuple(LLMMessageIR(MessageRole.USER, (TextPartIR(key),), message_id=key,
+        prompt_region=PromptRegionIR.SETTLED_HISTORY, metadata={"conversation_timestamp": "local"}) for key in "abc")
+    portable = [message_to_payload(m) for m in messages]
+    mapped = [message_to_payload(replace(m, prompt_region=PromptRegionIR.ACTIVE_DYNAMIC, metadata={})) for m in messages[1:]]
+    assert run(driver, "range_composition", portable) == {
+        "joined": [*portable, *mapped], "spliced": [mapped[0], portable[0], mapped[1]],
+    }

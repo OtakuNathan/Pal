@@ -7078,3 +7078,34 @@ speedup or claim about external model inference, network latency or
 sidecars. The current records include the full identical history and
 boot logs; private scratch was removed after both child processes joined.
 Proofs: `/var/tmp/pal-gemini-evidence.8J3Ud4`.
+
+## Warm compact immutable range composition (ABI 45)
+
+Actual native history selections now preserve complete L pins and select
+partial L/R boundaries without Python message reads. The dedicated tests
+forbid settled and active compatibility readers during warm preparation,
+verify the ordered region overlay across settled and partial active cuts,
+and compare exact raw/wire metadata. Detached pins remain readable after
+table replacement. Duplicate IDs, invalid extents and semantically different
+raw/wire pairs are refused. A native IR driver checks that composed message
+parts retain the original address, region and effective metadata selection
+are part of cache identity, and splice/append preserve both overlays.
+
+The actual native Responses model host receives the compact and repair
+request behind its original independently published L. The portable codec
+wire and budget estimates agree with the native route. Earlier-image
+compatibility tests also pass. The broad build passed 412 regressions;
+after the final shared-inventory optimization the focused suite passed
+198 cases and all 43 CTests again. Domain mypy passed 102 selected files;
+strict checking of three changed modules introduces no new errors over
+the previous revision (29 to 26 preexisting errors). Full native registry
+TLC verified 40 safe configurations and all 133 negative mutants; the
+inventory check also passed. No state machine was newly introduced.
+
+Native exception-disabled range composition under Valgrind (300 KB of
+message text) freed all 1,030 allocations, with zero errors and no leaks.
+Two actual integrated warm compact tests also passed under unsuppressed
+Memcheck. The Python process retains the independently reproduced 240-byte
+Pydantic import loss (exit 99), zero indirect loss and no invalid access.
+This does not claim that the whole interpreter is leak-free.
+Proofs: `/var/tmp/pal-history-ranges.qDC8ll`.

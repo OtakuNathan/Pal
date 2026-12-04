@@ -1247,8 +1247,9 @@ An eligible anchor retains its native settled batches and any complete active
 batch inside its boundary. Coverage uses role-filtered IDs from the native
 pins. The selected settled history supplies only the messages following the
 anchor. Adding a summary instruction or repair preserves the batch handles.
-An anchor ending inside an active batch materializes the selected part of
-that batch and keeps the settled pins. Endpoint admission continues to check
+Before ABI 45, an anchor ending inside an active batch materialized the selected
+part of that batch while preserving settled pins. ABI 45 replaces that
+compatibility path with native range selection as described below. Endpoint admission continues to check
 model hooks, provider-specific wire policy and replay bindings.
 
 Canonical Responses compact projects the frozen cut with its captured
@@ -1973,3 +1974,25 @@ automatic Interactions admission; an older image is negotiated to
 compatibility before submission, not used to silently drop facts.
 ABI 44 / host soname 43 fences old shape images; no new state machine
 or Python provider JSON traversal is introduced.
+
+### Warm compact immutable history ranges (ABI 45)
+
+Owner-issued complete L batches remain exact pins. A cut inside L or R
+selects only the required immutable range; warm suffixes compose the
+selected settled and active ranges in live order, using the original
+message IDs as the coverage proof. The prompt-region overlay makes the
+suffix dynamic without mutating or copying its semantic payload. Range
+identity includes the region and effective metadata selection, so a cached
+wire/budget projection cannot mistake an overlay for the original view.
+
+The Portal contract distinguishes owner ranges from genuinely authored raw
+and sanitized wire JSON. It validates coextensive semantic messages, rejects
+invalid extents and duplicate IDs, and publishes the composed view as an
+`ActiveInput`, not a second frozen L. Identical raw/wire compositions
+share the same inventory. The existing native model lane can thus reuse
+its independently published L and consume the ordered active input.
+
+Compatibility materialization remains explicit for older images, external
+metadata the native codec cannot admit, or authored wrappers retaining
+separate native terminal/replay receipts rather than a history owner pin.
+No new lifecycle machine or transition authority is introduced.

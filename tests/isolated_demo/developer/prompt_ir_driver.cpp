@@ -102,6 +102,41 @@ int main(int argc, char** argv) {
     DRIVER_TRY(bound, NativeValues::seal_request(std::move(request)));
     DRIVER_TRY(out, encode_request(*bound));
     std::cout << out.dump();
+  } else if(mode == "range_composition") {
+    DRIVER_TRY(batch, decode_messages(std::move(json)));
+    if(batch->size() != 3) return reject({ErrorKind::schema, "range fixture extent"});
+    DRIVER_TRY(original, MessageSlice::select(batch, 0, 3));
+    DRIVER_TRY(raw, NativeValues::seal_input({original}));
+    DRIVER_TRY(wire, NativeValues::model_input(raw));
+    DRIVER_TRY(selected, NativeValues::compose_input({{wire, 1, 2, Region::active_dynamic}}));
+    DRIVER_TRY(reselected, NativeValues::compose_input({{selected, 0, 2, {}}}));
+    auto initial = *wire->slices().begin();
+    auto changed = *selected->slices().begin();
+    auto retained = *reselected->slices().begin();
+    auto view = retained.messages();
+    if(std::addressof(view[0].parts) != std::addressof((*batch)[1].parts) || initial.identity().matches(changed) || !changed.identity().matches(retained) ||
+       view[0].metadata.lookup("conversation_timestamp"))
+      return reject({ErrorKind::schema, "range did not retain its original owner and projection"});
+    DRIVER_TRY(first, MessageSlice::select(batch, 1, 2));
+    if(first.view(MetadataSelection::model).identity().matches(changed)) return reject({ErrorKind::schema, "region overlay omitted from cache identity"});
+    DRIVER_TRY(active, NativeValues::as_active_input(reselected));
+    DRIVER_TRY(combined, NativeValues::append_active(raw, active));
+    DRIVER_TRY(addition, NativeValues::seal_messages({(*batch)[0]}));
+    DRIVER_TRY(spliced, NativeValues::splice_input(selected, 1, addition));
+    auto encode = [](FrozenInput const& input) -> Result<Json> {
+      Json values = Json::array();
+      for(auto slice : input->slices()) {
+        for(auto message : slice.messages()) {
+          auto item = encode_message(message);
+          if(auto* error = std::get_if<Error>(&item)) return *error;
+          values.push_back(std::get<Json>(std::move(item)));
+        }
+      }
+      return values;
+    };
+    DRIVER_TRY(joined, encode(combined));
+    DRIVER_TRY(reordered, encode(spliced));
+    std::cout << Json{{"joined", std::move(joined)}, {"spliced", std::move(reordered)}}.dump();
   } else if(mode == "request_prefix") {
     DRIVER_TRY(prefix, decode_messages(std::move(json.at("prefix"))));
     DRIVER_TRY(request, decode_request_with_prefix(std::move(json.at("request")), prefix));

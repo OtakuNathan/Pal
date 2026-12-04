@@ -828,13 +828,19 @@ Result<ActiveInput> NativeValues::seal_active_input(std::vector<MessageSlice> sl
   IR_TRY(value, seal_input(std::move(slices)));
   return ActiveInput(std::move(value));
 }
+Result<ActiveInput> NativeValues::as_active_input(FrozenInput input) {
+  IR_REQUIRE(bool(input), "missing active input pin");
+  for(auto slice : input->slices())
+    for(auto message : slice.messages()) IR_REQUIRE(message.state == State::complete, "active input requires complete messages");
+  return ActiveInput(std::move(input));
+}
 Result<FrozenInput> NativeValues::append_active(FrozenInput const& prefix, ActiveInput const& active) {
   IR_REQUIRE(prefix && active, "missing native active input");
   if(active->count > std::numeric_limits<std::size_t>::max() - prefix->count) return Error{ErrorKind::limit, "frozen active input size overflow"};
   if(!active->count) return prefix;
   auto ranges = *prefix->inventory_;
   auto const& right = *active->inventory_;
-  ranges.insert(ranges.end(), right.begin(), right.end());
+  for(auto const& range : right) ranges.push_back(range.subrange(0, range.count_, {}, active->selection_));
   auto inventory = MessageSlices::Inventory(std::make_shared<const std::vector<MessageSlice>>(std::move(ranges)));
   return FrozenInput(std::make_shared<MessageSlices const>(MessageSlices{std::move(inventory), prefix->count + active->count, prefix->selection_}));
 }
@@ -849,6 +855,42 @@ Result<FrozenInput> NativeValues::seal_input(std::vector<MessageSlice> slices) {
     count += messages.size();
   }
   auto inventory = MessageSlices::Inventory(std::make_shared<const std::vector<MessageSlice>>(std::move(slices)));
+  return FrozenInput(std::make_shared<MessageSlices const>(MessageSlices{std::move(inventory), count, MetadataSelection::all}));
+}
+// Compose checked subranges of immutable owner pins. No Message or text
+// is copied; a range can carry its own model-metadata and region overlay.
+Result<FrozenInput> NativeValues::compose_input(std::vector<InputRange> selected) {
+  std::vector<MessageSlice> ranges;
+  ranges.reserve(selected.size());
+  std::size_t count = 0;
+  for(auto& item : selected) {
+    if(item.count > std::numeric_limits<std::size_t>::max() - count) return Error{ErrorKind::limit, "composed input size overflow"};
+    if(auto* batch = std::get_if<MessageBatch>(&item.source)) {
+      IR_TRY(range, MessageSlice::select(*batch, item.first, item.count));
+      auto view = range.view().messages();
+      for(auto const& message : view)
+        for(auto const& part : message.parts) IR_REQUIRE(!std::holds_alternative<ArtifactRef>(part), "unresolved artifact at request boundary");
+      if(item.count) ranges.push_back(range.subrange(0, item.count, item.region, MetadataSelection::all));
+    } else {
+      auto const& pin = std::get<FrozenInput>(item.source);
+      IR_REQUIRE(pin && item.first <= pin->count && item.count <= pin->count - item.first, "invalid composed input range");
+      auto skip = item.first, left = item.count;
+      for(auto const& range : *pin->inventory_) {
+        if(!left) break;
+        if(skip >= range.count_) {
+          skip -= range.count_;
+          continue;
+        }
+        auto take = std::min(left, range.count_ - skip);
+        ranges.push_back(range.subrange(skip, take, item.region, pin->selection_));
+        skip = 0;
+        left -= take;
+      }
+      IR_REQUIRE(!left, "composed input extent mismatch");
+    }
+    count += item.count;
+  }
+  auto inventory = MessageSlices::Inventory(std::make_shared<const std::vector<MessageSlice>>(std::move(ranges)));
   return FrozenInput(std::make_shared<MessageSlices const>(MessageSlices{std::move(inventory), count, MetadataSelection::all}));
 }
 // Splice one sealed batch into a logical input. Only its own parts need
@@ -870,10 +912,10 @@ Result<FrozenInput> NativeValues::splice_input(FrozenInput const& source, std::s
     position -= at->count_;
     ranges.push_back(*at);
   }
-  if(position) ranges.push_back(MessageSlice(at->batch_, at->first_, position));
+  if(position) ranges.push_back(at->subrange(0, position, {}, source->selection_));
   ranges.push_back(MessageSlice(addition, 0, addition->size()));
   if(position) {
-    ranges.push_back(MessageSlice(at->batch_, at->first_ + position, at->count_ - position));
+    ranges.push_back(at->subrange(position, at->count_ - position, {}, source->selection_));
     ++at;
   }
   ranges.insert(ranges.end(), at, source->inventory_->end());

@@ -953,14 +953,52 @@ template <> struct py_backend::converter<::pal::native_v1::history::CompactInput
     return {};
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::HistoryRanges> {
+  static optional<::pal::native_v1::history::HistoryRanges> from(context_t& ctx, PyObject* value) {
+    using namespace ::pal::native_v1::history;
+    namespace ir = ::pal::native_v1::ir;
+    if(!PyTuple_CheckExact(value)) return {};
+    HistoryRanges result;
+    result.values.reserve(PyTuple_GET_SIZE(value));
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(value); ++i) {
+      auto* row = PyTuple_GET_ITEM(value, i);
+      if(!PyTuple_CheckExact(row)) return {};
+      if(PyTuple_GET_SIZE(row) == 2) {
+        auto wire = converter<std::string>::from(ctx, PyTuple_GET_ITEM(row, 0));
+        auto raw = converter<std::string>::from(ctx, PyTuple_GET_ITEM(row, 1));
+        if(!wire || !raw) return {};
+        result.values.emplace_back(AuthoredHistoryRange{std::move(*wire), std::move(*raw)});
+        continue;
+      }
+      if(PyTuple_GET_SIZE(row) != 5) return {};
+      auto wire = converter<CompactInputView>::from(ctx, PyTuple_GET_ITEM(row, 0));
+      auto raw = converter<CompactInputView>::from(ctx, PyTuple_GET_ITEM(row, 1));
+      auto first = history_py_detail::integer(PyTuple_GET_ITEM(row, 2));
+      auto count = history_py_detail::integer(PyTuple_GET_ITEM(row, 3));
+      auto* region_value = PyTuple_GET_ITEM(row, 4);
+      std::optional<ir::Region> region;
+      if(region_value != Py_None) {
+        // The sole public overlay is the portable warm compact suffix.
+        if(!PyUnicode_CheckExact(region_value)) return {};
+        auto field = converter<std::string>::from(ctx, region_value);
+        if(!field || *field != "active_dynamic") return {};
+        region = ir::Region::active_dynamic;
+      }
+      if(!wire || !raw || !first || !count || *first > std::numeric_limits<std::size_t>::max() || *count > std::numeric_limits<std::size_t>::max()) return {};
+      result.values.emplace_back(HistoryRange{std::move(*wire), std::move(*raw), static_cast<std::size_t>(*first), static_cast<std::size_t>(*count), region});
+    }
+    return result;
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::FrozenCompactInput> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::FrozenCompactInput const& r) {
     py_backend::object_ref ids(history_py_detail::checked(catalog_py_detail::strings_to(ctx, r.ids)), py_backend::ref_policy::owned);
-    auto pin = [&](auto const& value) {
+    auto pin = [&](auto const& value, auto const& active) {
+      if(active) return history_py_detail::checked(py_backend::converter<::pal::native_v1::ir::ActiveInput>::to(ctx, active));
       return value ? history_py_detail::checked(py_backend::converter<::pal::native_v1::ir::FrozenInput>::to(ctx, value)) : Py_NewRef(Py_None);
     };
-    py_backend::object_ref raw(pin(r.raw), py_backend::ref_policy::owned);
-    py_backend::object_ref wire(pin(r.wire), py_backend::ref_policy::owned);
+    py_backend::object_ref raw(pin(r.raw, r.range_raw), py_backend::ref_policy::owned);
+    py_backend::object_ref wire(pin(r.wire, r.range_wire), py_backend::ref_policy::owned);
     auto const& f = r.facts;
     return history_py_detail::checked(Py_BuildValue("(iNNNN(NNNNNN))", static_cast<int>(r.outcome.code), table_py_detail::diagnostic(ctx, r.outcome),
                                                     ids.release(), wire.release(), raw.release(), PyBool_FromLong(f.image), PyBool_FromLong(f.native_window),
