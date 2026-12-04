@@ -7213,3 +7213,40 @@ bytes in 23 dependency/loader contexts and 1,264 possible bytes match the
 prior private-runtime baseline; zero indirect loss and no invalid accesses
 were reported. Exit 99 remains visible, not suppressed. No running user
 resident was touched.
+
+### Complete ABI 46 local regression and slot measurement
+
+All four local Linux CI batches passed on business revision `4bfadfca`:
+
+| Batch | Passed | Skipped |
+|---|---:|---:|
+| core-a | 3265 | 1 |
+| core-b | 3078 | 12 |
+| bunshin-a | 1852 | 33 |
+| bunshin-b | 1704 | 143 |
+| Total | 9899 | 189 |
+
+Reports retain the individual optional driver and real-provider skips.
+The scratch tree was removed after all four processes joined. Reports:
+`/var/tmp/pal-local-ci46.oTm14u`.
+
+After CI, six fresh-process sequential loopback followup generations
+reused a native response with 1 MiB text. The comparison disabled only
+the new pinned-message capability for the Python-materializing baseline;
+both paths used the same native model host and exact provider shape.
+All six actual provider requests had identical byte lengths (1,048,935)
+and SHA-256. Native slots left both original response parts and replay
+cold; the baseline materialized both. Median results:
+
+| Metric | Inline Python materialization | Native slots |
+|---|---:|---:|
+| Whole local generation elapsed (ms) | 1020.786 | 1007.670 |
+| Process CPU (ms) | 20.784 | 7.592 |
+| Incremental settled PSS (KiB) | 6336 | 4156 |
+| Incremental peak RSS (KiB) | 11492 | 3304 |
+
+The local transport fixture dominates elapsed time. The CPU and memory
+reduction is substantial for this exact large-response followup; it is
+not an inference-performance claim or a whole-resident benchmark.
+Raw fixture and results: `/var/tmp/pal-model-pinned-slots.gKemlO/benchmark-slot.py`
+and `benchmark-slot.log`.
