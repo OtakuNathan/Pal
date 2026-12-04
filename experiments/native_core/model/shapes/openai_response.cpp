@@ -33,9 +33,18 @@ struct ResponsesConverter {
   static bool known_effort(ir::Json const& value) {
     return value == "off" || value == "minimal" || value == "low" || value == "medium" || value == "high" || value == "xhigh" || value == "max";
   }
+  static bool compact_marker_option(ir::Json const& value) noexcept {
+    return value.is_object() && value.size() == 3 && value.contains("lookup_limit") && value.at("lookup_limit").is_number_integer() &&
+           (value.at("lookup_limit") == 4 || value.at("lookup_limit") == 52) && value.contains("profile") && value.at("profile").is_string() &&
+           value.contains("empty_scope") && value.at("empty_scope").is_string() && !value.at("empty_scope").get_ref<std::string const&>().empty();
+  }
+  static ProjectionPurpose compact_projection_purpose(EndpointConfig const& config) noexcept {
+    return config.model_options.contains("compact_cache_marker_policy") ? ProjectionPurpose::compact_markers : ProjectionPurpose::ordinary;
+  }
   static bool validate_model_option(std::string_view key, ir::Json const& value) {
     if(key == "cache_affinity") return cache_affinity_option(value);
     if(key == "cache_marker_policy") return parse_marker_policy(value).has_value();
+    if(key == "compact_cache_marker_policy") return compact_marker_option(value);
     if(key == "instructions_are_suffix") return value.is_boolean();
     if(key == "effort_updates" || key == "instructions" || key == "reasoning_context" || key == "send_store" || key == "send_include" ||
        key == "send_temperature")
@@ -110,10 +119,21 @@ struct ResponsesConverter {
     bool placeholder = false;
     std::optional<WireDiagnosticProjection> diagnostics;
     ir::WireComponent diagnostic_owner = ir::WireComponent::history;
+    ProjectionPurpose purpose = ProjectionPurpose::ordinary;
+    bool compact_preamble = true;
+    std::optional<ir::Region> marker_region;
+    std::size_t message_start = 0;
+    bool first_omitted = false;
+    std::uint64_t compact_wire_markers = 0;
+    bool compact_markers() const noexcept { return purpose == ProjectionPurpose::compact_markers; }
   };
   static auto projection_key(ir::Request const& request) { return request.policy.thinking_level; }
-  static ProjectionState projection_state(ir::Request const& request, bool omit_updates) {
-    return {WireArray{}, request.policy.thinking_level, omit_updates, {}, 0, {}, {}};
+  static ProjectionState projection_state(ir::Request const& request, bool omit_updates, ProjectionPurpose purpose) {
+    ProjectionState state;
+    state.thinking = request.policy.thinking_level;
+    state.omit_updates = omit_updates;
+    state.purpose = purpose;
+    return state;
   }
   static ShapeStatus push(EndpointConfig const& config, ProjectionState& state, ir::Json item, std::optional<ir::WireComponent> attribution = {}) {
     // Preserve barriers in the original logical sequence even when the
@@ -125,8 +145,14 @@ struct ResponsesConverter {
       state.frozen_preamble.clear();
     }
     if(state.omit_updates && configuration_update(item)) {
+      if(state.compact_markers() && state.input.frozen_items + state.input.tail.size() == state.message_start) state.first_omitted = true;
       if(state.thinking) state.effort.observe(config, item);
       return {};
+    }
+    if(state.omit_updates && !state.compact_markers()) {
+      auto added = protocol_control_count(item, "prompt_cache_breakpoint");
+      if(added > std::numeric_limits<std::uint64_t>::max() - state.compact_wire_markers) return invalid_shape_request("compact marker count overflow");
+      state.compact_wire_markers += added;
     }
     if(state.diagnostics)
       if(auto error = state.diagnostics->append(item, attribution.value_or(state.diagnostic_owner), removable)) return error;
@@ -209,12 +235,13 @@ struct ResponsesConverter {
     if(state.diagnostics && !preserves_spans)
       if(auto error = state.diagnostics->invalidate_prior()) return error;
     first_item = state.input.frozen_items + items.size();
+    state.message_start = first_item;
     // Opaque provider output is carried verbatim. It is not decoded into
     // executable semantic items or treated as a new response.
     std::size_t position = 0;
     for(auto const& item : *output) {
       auto emitted = item;
-      strip_cache_envelope(config, emitted);
+      strip_cache_envelope(config, emitted, state.compact_markers());
       std::optional<ir::WireComponent> owner;
       if(preserves_spans && position < previous_owners.size() && previous_owners[position] != state.diagnostic_owner) owner = ir::WireComponent::unknown;
       if(auto error = push(config, state, std::move(emitted), owner)) return error;
@@ -236,17 +263,25 @@ struct ResponsesConverter {
     return {};
   }
   static std::optional<MarkerPath> continuity_path(ProjectionState const& state, ir::MessageView message, std::size_t first) {
-    if(!message.metadata.continuity_start() || first < state.input.frozen_items || first - state.input.frozen_items >= state.input.tail.size()) return {};
+    if(state.first_omitted || !message.metadata.continuity_start() || first < state.input.frozen_items ||
+       first - state.input.frozen_items >= state.input.tail.size())
+      return {};
     auto const& item = state.input.tail[first - state.input.frozen_items];
     auto content = item.find("content");
     if(content == item.end() || !content->is_array() || content->empty() || !marker_block(content->front())) return {};
     return MarkerPath{first, MarkerLane::content, 0};
   }
   static void observe_marker(ProjectionState& state, ir::MessageView message, std::size_t first, std::optional<MarkerPath> last = {}) {
-    if(state.markers) state.markers->index().observe(message, last, continuity_path(state, message, first));
+    if(state.markers) state.markers->index().observe(message, last, continuity_path(state, message, first), state.marker_region);
   }
   static ShapeStatus append_projection(EndpointConfig const& config, ProjectionState& state, ir::MessageRange batch) {
-    if(!state.omit_updates && !state.markers) {
+    if(state.compact_markers() && !state.markers) {
+      auto option = config.model_options.find("compact_cache_marker_policy");
+      if(!state.omit_updates || option == config.model_options.end() || !compact_marker_option(*option))
+        return invalid_shape_request("invalid responses compact marker policy");
+      state.markers.emplace(MarkerPolicy{MarkerMode::explicit_tail, false, option->at("lookup_limit").get<std::size_t>()});
+      if(auto error = state.markers->begin(false, false)) return error;
+    } else if(!state.omit_updates && !state.markers) {
       auto option = config.model_options.find("cache_marker_policy");
       if(option != config.model_options.end()) {
         auto policy = parse_marker_policy(*option);
@@ -261,6 +296,12 @@ struct ResponsesConverter {
     for(auto const& message : batch) {
       state.diagnostic_owner = diagnostic_region(message.prompt_region);
       auto first = state.input.frozen_items + input.size();
+      state.message_start = first;
+      state.first_omitted = false;
+      if(state.compact_markers()) {
+        state.compact_preamble = state.compact_preamble && (message.role == ir::Role::system || message.role == ir::Role::developer);
+        state.marker_region = state.compact_preamble ? ir::Region::stable_system : ir::Region::settled_history;
+      }
       std::optional<MarkerPath> last;
       if(message.replay) {
         auto const& payload = message.replay->payload;
@@ -270,7 +311,8 @@ struct ResponsesConverter {
           if(state.markers) {
             auto& index = state.markers->index();
             if(!preserves_spans) index.invalidate_spans();
-            if(message.state == ir::State::complete && message.prompt_region != ir::Region::active_dynamic) index.window(preserves_spans);
+            if(message.state == ir::State::complete && state.marker_region.value_or(message.prompt_region) != ir::Region::active_dynamic)
+              index.window(preserves_spans);
           }
           observe_marker(state, message, first);
           continue;
@@ -280,8 +322,19 @@ struct ResponsesConverter {
         SemanticDraftCore replay(message.message_id);
         for(auto const& item : payload.at("output")) {
           auto emitted = item;
-          strip_cache_envelope(config, emitted);
-          auto decoded = read_response_item(replay, emitted, input.size(), false);
+          strip_cache_envelope(config, emitted, state.compact_markers());
+          // The raw Count/ordinary Compact schema preserves replay control
+          // fields. Semantic validation ignores only those protocol-owned
+          // controls, without accepting arbitrary unknown response fields.
+          auto decoded = [&] {
+            if(!owns_cache_affinity(config) && !state.compact_markers() &&
+               (protocol_control_count(emitted, "prompt_cache_breakpoint") || protocol_control_count(emitted, "cache_control"))) {
+              auto semantic = emitted;
+              strip_cache_envelope(config, semantic, true);
+              return read_response_item(replay, semantic, input.size(), false);
+            }
+            return read_response_item(replay, emitted, input.size(), false);
+          }();
           if(auto* error = std::get_if<ir::Error>(&decoded)) return request_ir_failure(*error);
           if(auto error = push(config, state, std::move(emitted))) return error;
         }
@@ -489,17 +542,35 @@ struct ResponsesConverter {
     headers.push_back({"Content-Type", "application/json"});
     return http::Request{"POST", std::move(url), std::move(headers), std::nullopt};
   }
-  static ShapeResult<http::Request> prepare_compact_http(EndpointConfig const& config, ir::Json& body) {
-    // The standalone compact schema is only model + input. Do not
-    // accidentally send generation tools, reasoning or instructions.
-    ir::Json projected = {{"model", body.at("model")}, {"input", std::move(body.at("input"))}};
-    body = std::move(projected);
+  static ShapeStatus finalize_compact_payload(EndpointConfig const& config, ir::Request const& request, ProjectionState& state, ir::Json& body) {
+    // The standalone compact schema has its own controls; never inherit
+    // generation tools, reasoning, instructions or hybrid anchors.
+    body = ir::Json{{"model", body.at("model")}, {"input", std::move(body.at("input"))}};
+    if(!state.compact_markers()) return {};
+    auto option = config.model_options.find("compact_cache_marker_policy");
+    if(option == config.model_options.end() || !compact_marker_option(*option) || !state.markers)
+      return invalid_shape_request("missing responses compact marker projection");
+    if(auto error = append_cache_affinity(config, request, body, CacheAffinityKind::key, option->at("profile").get_ref<std::string const&>(),
+                                          option->at("empty_scope").get_ref<std::string const&>()))
+      return error;
+    body["prompt_cache_options"] = {{"mode", "explicit"}, {"ttl", "30m"}};
+    if(auto error = state.markers->apply(body.at("input"), state.input.frozen, state.input.frozen_items)) return error;
+    state.compact_wire_markers = state.markers->index().select().size();
+    return {};
+  }
+  static http::Request compact_http(EndpointConfig const& config) {
     auto url = trim_slash(config.base_url);
     if(!url.ends_with("/responses")) url += "/responses";
     url += "/compact";
     auto headers = config.headers;
     headers.push_back({"Content-Type", "application/json"});
     return http::Request{"POST", std::move(url), std::move(headers), std::nullopt};
+  }
+  static ShapeResult<http::Request> prepare_compact_http(EndpointConfig const& config, ir::Request const& request, ProjectionState& state, ir::Json& body,
+                                                         std::uint64_t& marker_count) {
+    if(auto error = finalize_compact_payload(config, request, state, body)) return std::move(*error);
+    marker_count = state.compact_wire_markers;
+    return compact_http(config);
   }
   template <class Prepare>
   static ShapeResult<http::Request> encode_auxiliary(EndpointConfig const& config, ir::Request const& request, Prepare prepare, bool omit_updates) {
@@ -518,8 +589,25 @@ struct ResponsesConverter {
     return encode_auxiliary(
         config, request, [mode](EndpointConfig const& c, ir::Json& body) { return prepare_count_http(c, body, mode); }, mode == CountMode::compact_source);
   }
+  static ShapeResult<http::Request> encode_compact(EndpointConfig const& config, ir::Request const& request, std::uint64_t& marker_count) {
+    auto value = compose_projection_with<ResponsesConverter>(
+        config, request, true,
+        [&](ProjectionState& state, ir::Json& body) -> ShapeStatus {
+          if(auto error = finalize_compact_payload(config, request, state, body)) return error;
+          marker_count = state.compact_wire_markers;
+          return {};
+        },
+        compact_projection_purpose(config));
+    if(auto* error = std::get_if<Failure>(&value)) return std::move(*error);
+    auto encoded = dump_wire(std::get<0>(value));
+    if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);
+    auto result = compact_http(config);
+    result.body = std::move(std::get<0>(encoded));
+    return result;
+  }
   static ShapeResult<http::Request> encode_compact(EndpointConfig const& config, ir::Request const& request) {
-    return encode_auxiliary(config, request, prepare_compact_http, true);
+    std::uint64_t marker_count = 0;
+    return encode_compact(config, request, marker_count);
   }
   static DescribeCompactResult describe_compact(EndpointConfig const& config, ir::Request const& request) {
     auto projected = payload(config, request);

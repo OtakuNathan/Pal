@@ -139,7 +139,8 @@ the window installation and cross-request budget, tier and adapter
 guards. Direct request compilation now also validates opaque replay, native
 window and effort-route admission and accepted call inventory through the
 same FF-owned immutable budget facts. Both original and hook-transformed
-projections are checked independently. Explicit compact cache controls,
+projections are checked independently. Official Responses standalone
+explicit/hybrid compact cache controls now belong to the native shape;
 remaining handoff/replay policy and other shape-specific policies remain
 migration gates. Keep the existing
 rollout/rollback path intact while retiring it.

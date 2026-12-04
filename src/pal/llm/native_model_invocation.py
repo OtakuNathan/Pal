@@ -13,7 +13,7 @@ import hashlib
 import json
 import sys
 import weakref
-from typing import Any, ContextManager, Generator
+from typing import Any, Callable, ContextManager, Generator
 
 from pal.foundation.fd_lease import FdCapability, FdCloseOutcome, FdLease
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint
@@ -603,16 +603,22 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
     bind_affinity = host.supports_automatic_cache
     cache_context = request_cache_context(bound.context, request.metadata)
     marker_policy = native_response_marker_policy(cache_context) if host.supports_marker_evidence and not auxiliary else None
+    compact_policy = native_response_marker_policy(cache_context) if (auxiliary and host.supports_compact_cache_markers
+        and bound.adapter is not None and bound.adapter.compaction_strategy == "openai_responses") else None
+    if compact_policy is not None and (compact_policy.mode != "explicit" or compact_policy.gateway):
+        compact_policy = None
+    compact_scope = str(request.metadata.get("prompt_cache_scope_id") or "pal:resident") if not request.logical_scope_id else "pal:resident"
     if bind_affinity:
         selected = marker_policy.affinity if marker_policy is not None else native_cache_affinity(cache_context, automatic=True)
         if selected is None:
-            # Count and description do not encode generation cache controls.
-            # Preserve their independent admission; Compact explicitly refuses
-            # the marker policy below before staging a provider request.
+            # Count and description never inherit generation cache controls.
+            # A separate operation-specific shape policy applies only to actual
+            # standalone compact, leaving earlier count wire unchanged.
             if not auxiliary:
                 raise _unsupported("native automatic cache policy")
             bind_affinity = False
-            affinity_identity = ("auxiliary_unbound", "")
+            affinity_identity = (("auxiliary_compact_markers", *compact_policy.identity, compact_scope)
+                                 if compact_policy is not None else ("auxiliary_unbound", ""))
         else:
             affinity = selected
             affinity_identity = marker_policy.identity if marker_policy is not None else affinity.identity
@@ -629,6 +635,9 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
         options["cache_affinity"] = {"kind": affinity.kind.value, "profile": affinity.profile}
     if marker_policy is not None:
         options["cache_marker_policy"] = {"mode": marker_policy.mode, "gateway": marker_policy.gateway, "lookup_limit": marker_policy.lookup_limit}
+    if compact_policy is not None:
+        options["compact_cache_marker_policy"] = {"lookup_limit": compact_policy.lookup_limit,
+            "profile": compact_policy.affinity.profile, "empty_scope": compact_scope}
     from pal.llm.compaction import native_origin
     target = (spec.wire_shape, spec.endpoint_id, spec.model_id)
     # This metadata is supplied by the runtime compiler from the loaded
@@ -746,6 +755,7 @@ def iterate_native_auxiliary(
     projection_bridge: NativeProjectionBridge | None, budget_plan: NativeBudgetPlan | None = None,
     measured_input: NativeGenerationInput | None = None, compact_count: CompactCountQuery | None = None, owned_compact: OwnedCompactQuery | None = None,
     owned_successor: OwnedSuccessorQuery | None = None,
+    on_compact_prepared: Callable[[int | None], None] | None = None,
 ) -> Generator[NativePull, None, NativeCounted | NativeSourceTier | NativeCompactCount | NativeCompactionProposal | NativeCompactionEvidence | NativeCompactDescription]:
     if not isinstance(binding, LLMEndpoint) or binding.adapter is None:
         raise _unsupported("unbound native auxiliary endpoint")
@@ -760,10 +770,12 @@ def iterate_native_auxiliary(
             or set(request.metadata) - _LOCAL_REQUEST):
         raise _unsupported("native auxiliary request instruction or metadata")
     if kind is NativeAuxKind.COMPACT:
-        from pal.llm.cache_policy import resolve_mode, request_cache_context
+        from pal.llm.cache_policy import native_response_marker_policy, resolve_mode, request_cache_context
         context = request_cache_context(binding.context, request.metadata)
         if resolve_mode(context) == "explicit":
-            raise _unsupported("native compact explicit cache controls")
+            markers = native_response_marker_policy(context)
+            if not (host.supports_compact_cache_markers and markers is not None and not markers.gateway):
+                raise _unsupported("native compact explicit cache controls")
     if (compact_count is not None or owned_compact is not None) and measured_input is None:
         raise NativeBudgetError(BudgetCode.INVALID, "compact count requires retained input")
     if control is not None:
@@ -818,6 +830,8 @@ def iterate_native_auxiliary(
         raise
     is_bound = False
     try:
+        if kind is NativeAuxKind.COMPACT and on_compact_prepared is not None:
+            on_compact_prepared(receipt.compact_marker_count)
         if control is not None:
             control.bind(capability)
             is_bound = True

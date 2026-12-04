@@ -18,6 +18,17 @@ inline bool cache_affinity_option(ir::Json const& value) noexcept {
          value.at("profile").is_string();
 }
 inline bool owns_cache_affinity(EndpointConfig const& config) noexcept { return config.model_options.contains("cache_affinity"); }
+inline std::uint64_t protocol_control_count(ir::Json const& node, std::string_view key) noexcept {
+  if(!node.is_object()) return 0;
+  std::uint64_t count = node.contains(key) ? 1 : 0;
+  for(auto field : {"content", "output"}) {
+    auto blocks = node.find(field);
+    if(blocks != node.end() && blocks->is_array())
+      for(auto const& block : *blocks)
+        if(block.is_object() && block.contains(key)) ++count;
+  }
+  return count;
+}
 inline void strip_cache_control(ir::Json& node) {
   if(!node.is_object()) return;
   node.erase("cache_control");
@@ -25,8 +36,8 @@ inline void strip_cache_control(ir::Json& node) {
 }
 // Only protocol envelopes. Tool schemas, arguments and nested user data are
 // never traversed. The cleanup is applied as a node is emitted, before sealing L.
-inline void strip_cache_envelope(EndpointConfig const& config, ir::Json& node) {
-  if(!owns_cache_affinity(config) || !node.is_object()) return;
+inline void strip_cache_envelope(EndpointConfig const& config, ir::Json& node, bool compact_markers = false) {
+  if((!owns_cache_affinity(config) && !compact_markers) || !node.is_object()) return;
   strip_cache_control(node);
   for(auto field : {"content", "output"}) {
     auto blocks = node.find(field);
@@ -34,19 +45,16 @@ inline void strip_cache_envelope(EndpointConfig const& config, ir::Json& node) {
       for(auto& block : *blocks) strip_cache_control(block);
   }
 }
-inline ShapeStatus apply_cache_affinity(EndpointConfig const& config, ir::Request const& request, ir::Json& body) {
-  auto policy = config.model_options.find("cache_affinity");
-  if(policy == config.model_options.end()) return {};
-  if(!cache_affinity_option(*policy)) return unsupported_request("invalid automatic cache affinity");
-  auto kind = *cache_affinity_kind(policy->at("kind"));
+inline ShapeStatus append_cache_affinity(EndpointConfig const& config, ir::Request const& request, ir::Json& body, CacheAffinityKind kind,
+                                         std::string_view profile, std::string_view empty_scope) {
   if(kind == CacheAffinityKind::none) return {};
   // Deliberately synthesize only the small canonical identity, never the
   // prompt or replay JSON. Order is the sorted-key portable hash contract.
   ir::Json identity = ir::Json::object();
-  if(auto const& profile = policy->at("profile"); profile != "") identity["cache_profile"] = profile;
+  if(!profile.empty()) identity["cache_profile"] = profile;
   identity["endpoint"] = config.endpoint_id;
   identity["model"] = config.model_id;
-  identity["scope"] = request.logical_scope_id.empty() ? "default" : request.logical_scope_id;
+  identity["scope"] = request.logical_scope_id.empty() ? empty_scope : std::string_view(request.logical_scope_id);
   identity["shape"] = config.shape.value;
   auto canonical = dump_wire(identity);
   if(auto* error = std::get_if<Failure>(&canonical)) return std::move(*error);
@@ -64,5 +72,11 @@ inline ShapeStatus apply_cache_affinity(EndpointConfig const& config, ir::Reques
   if(kind == CacheAffinityKind::key || kind == CacheAffinityKind::key_session) body["prompt_cache_key"] = key;
   if(kind == CacheAffinityKind::session || kind == CacheAffinityKind::key_session) body["session_id"] = std::move(key);
   return {};
+}
+inline ShapeStatus apply_cache_affinity(EndpointConfig const& config, ir::Request const& request, ir::Json& body) {
+  auto policy = config.model_options.find("cache_affinity");
+  if(policy == config.model_options.end()) return {};
+  if(!cache_affinity_option(*policy)) return unsupported_request("invalid automatic cache affinity");
+  return append_cache_affinity(config, request, body, *cache_affinity_kind(policy->at("kind")), policy->at("profile").get_ref<std::string const&>(), "default");
 }
 }

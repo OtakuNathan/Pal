@@ -6274,3 +6274,40 @@ CPU versus 17.874 ms for the contiguous cold preparation in that run.
 The route test also proves at least 160 immutable shared units skipped.
 No new state-machine topology was introduced. Proof:
 `/var/tmp/pal-wire-diagnostics.K3Apjm`.
+
+## Native standalone Responses compact cache policy (ABI 29 / host SO 28)
+
+Official Responses explicit/hybrid compact now selects the native owner
+by default on the new capability. Count remains a raw operation schema,
+including existing replay controls. Explicit compact has a separate native
+projection purpose: it reclassifies the preamble and closed source, removes
+configuration updates before selecting coordinates (including invalidating
+a removed continuity target), cleans only known protocol-control nodes,
+and overlays the selected marker fragments. The native L pins are reused;
+raw Count wire and normalized compact wire are intentionally distinct.
+Marker-only encoding does not calculate unused generation digests.
+Hybrid compact emits no new markers or generation cache options.
+
+A prepared compact receipt includes the actual marker count, including
+reported zero and any raw replay markers on an ordinary compact. Old
+images or preparation failures report unknown rather than inventing zero.
+This evidence does not replace the resident generation cache scope.
+Malformed new receipts close their unsubmitted stream and preserve errors.
+
+Four actual runtime configurations compared the exact count, compact and
+successor bodies with the portable runtime, including contiguous and frozen
+native history, explicit/hybrid, empty-scope affinity fallback, tool
+closure, effort removal and raw replay controls. All four also compacted a
+previous native window, covering preservation and invalidation of preamble
+spans and retaining the sealed compact replay. Python encoding, legacy
+worker and frozen-L materialization were forbidden on the native path.
+
+The focused suite passed 22 cases, including invalid mounts and malformed
+receipt cleanup. The broader shape/auxiliary/cache/boundary suite passed
+216 cases (8 skipped); all 42 exception-disabled CTests and 102-file mypy
+passed. Old-image admission still passed five selected tests. Actual TLC
+passed 35 safe configurations and detected 115 expected mutants.
+Integrated Valgrind passed all 22 focused cases: zero access errors and
+indirect loss, 240 definite bytes in three Pydantic allocations, 1,216
+possible bytes. No new lifecycle topology was introduced.
+Proof: `/var/tmp/pal-compact-markers.CW8cBO`.

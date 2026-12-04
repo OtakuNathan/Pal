@@ -311,8 +311,10 @@ inline ShapeResult<http::ChunkBody> assemble_wire(ir::Json const& root, std::spa
 // A provider counter whose schema differs from the generation projection
 // may need a complete native value projection. Take immutable batch pins;
 // do not flatten or serialize a Python-owned L history.
-template <class Converter> auto projection_state(ir::Request const& request, bool omit_updates) {
-  if constexpr(requires { Converter::projection_state(request, omit_updates); }) return Converter::projection_state(request, omit_updates);
+enum class ProjectionPurpose { ordinary, compact_markers };
+template <class Converter> auto projection_state(ir::Request const& request, bool omit_updates, ProjectionPurpose purpose = ProjectionPurpose::ordinary) {
+  if constexpr(requires { Converter::projection_state(request, omit_updates, purpose); }) return Converter::projection_state(request, omit_updates, purpose);
+  else if constexpr(requires { Converter::projection_state(request, omit_updates); }) return Converter::projection_state(request, omit_updates);
   else return typename Converter::ProjectionState{};
 }
 template <class Converter> auto projection_key(ir::Request const& request) {
@@ -320,8 +322,9 @@ template <class Converter> auto projection_key(ir::Request const& request) {
   else return std::monostate{};
 }
 template <class Converter, class Finalize>
-ShapeResult<ir::Json> compose_projection_with(EndpointConfig const& config, ir::Request const& request, bool omit_updates, Finalize&& finalize) {
-  auto state = projection_state<Converter>(request, omit_updates);
+ShapeResult<ir::Json> compose_projection_with(EndpointConfig const& config, ir::Request const& request, bool omit_updates, Finalize&& finalize,
+                                              ProjectionPurpose purpose = ProjectionPurpose::ordinary) {
+  auto state = projection_state<Converter>(request, omit_updates, purpose);
   std::vector<ir::FrozenLeftRef> chain;
   for(auto left = request.left; left; left = left->read([](ir::FrozenLeftData const& data) { return data.parent; })) chain.push_back(left);
   for(auto it = chain.rbegin(); it != chain.rend(); ++it) {
@@ -374,6 +377,7 @@ template <class Converter> class ProjectionCache {
     State state;
     decltype(projection_key<Converter>(std::declval<ir::Request const&>())) policy;
     bool omit_updates;
+    ProjectionPurpose purpose;
   };
   static_assert(std::is_nothrow_move_constructible_v<Entry>);
   std::optional<Entry> cached_;
@@ -387,11 +391,11 @@ template <class Converter> class ProjectionCache {
 public:
   template <class Output, class Validate, class Finish>
   ShapeResult<Output> project(EndpointConfig const& config, ir::Request const& request, WireStorage& storage, Validate&& validate, bool omit_updates,
-                              ProjectionUse use, Finish finish) {
+                              ProjectionUse use, Finish finish, ProjectionPurpose purpose = ProjectionPurpose::ordinary) {
     if(!request.has_prefix()) return invalid_shape_request("missing frozen projection source");
     std::optional<Entry> replacement;
     auto key = projection_key<Converter>(request);
-    bool reusable = cached_ && cached_->policy == key && cached_->omit_updates == omit_updates &&
+    bool reusable = cached_ && cached_->policy == key && cached_->omit_updates == omit_updates && cached_->purpose == purpose &&
                     (cached_->input ? cached_->input->matches(request.frozen_input) : !request.frozen_input);
     if(!reusable || !cached_->source.matches(request.left)) {
       std::vector<ir::FrozenLeftRef> additions;
@@ -400,7 +404,7 @@ public:
         additions.push_back(cursor);
         cursor = cursor->read([](ir::FrozenLeftData const& data) { return data.parent; });
       }
-      State candidate = cursor && reusable ? cached_->state : projection_state<Converter>(request, omit_updates);
+      State candidate = cursor && reusable ? cached_->state : projection_state<Converter>(request, omit_updates, purpose);
       for(auto it = additions.rbegin(); it != additions.rend(); ++it) {
         // Take only the immutable owning batch pin under the read lease.
         // Parsing and storage sealing do not extend that borrow.
@@ -418,7 +422,7 @@ public:
       }
       std::optional<DetachedKey> detached;
       if(use == ProjectionUse::encode && request.frozen_input) detached.emplace(request.frozen_input);
-      replacement.emplace(Entry{request.left.identity(), std::move(detached), std::move(candidate), key, omit_updates});
+      replacement.emplace(Entry{request.left.identity(), std::move(detached), std::move(candidate), key, omit_updates, purpose});
     }
     // Cached L/detached leading state and active state have separate
     // ownership. Appending R must not invalidate the frozen L chunks.
@@ -464,21 +468,23 @@ public:
   }
   template <class Validate, class Prepare>
   ShapeResult<http::Request> encode_with(EndpointConfig const& config, ir::Request const& request, WireStorage& storage, Validate&& validate, Prepare&& prepare,
-                                         bool omit_updates = false) {
-    return project<http::Request>(config, request, storage, std::forward<Validate>(validate), omit_updates, ProjectionUse::encode,
-                                  [&](State& current, ir::Json& root) -> ShapeResult<http::Request> {
-                                    auto prepared = [&] {
-                                      if constexpr(requires { prepare(config, current, root); }) return prepare(config, current, root);
-                                      else return prepare(config, root);
-                                    }();
-                                    if(auto* error = std::get_if<Failure>(&prepared)) return std::move(*error);
-                                    auto lower = std::move(std::get<0>(prepared));
-                                    auto splices = Converter::projection_splices(std::move(current));
-                                    auto manifest = assemble_wire(root, splices, storage);
-                                    if(auto* error = std::get_if<Failure>(&manifest)) return std::move(*error);
-                                    lower.chunk_body = std::move(std::get<0>(manifest));
-                                    return lower;
-                                  });
+                                         bool omit_updates = false, ProjectionPurpose purpose = ProjectionPurpose::ordinary) {
+    return project<http::Request>(
+        config, request, storage, std::forward<Validate>(validate), omit_updates, ProjectionUse::encode,
+        [&](State& current, ir::Json& root) -> ShapeResult<http::Request> {
+          auto prepared = [&] {
+            if constexpr(requires { prepare(config, current, root); }) return prepare(config, current, root);
+            else return prepare(config, root);
+          }();
+          if(auto* error = std::get_if<Failure>(&prepared)) return std::move(*error);
+          auto lower = std::move(std::get<0>(prepared));
+          auto splices = Converter::projection_splices(std::move(current));
+          auto manifest = assemble_wire(root, splices, storage);
+          if(auto* error = std::get_if<Failure>(&manifest)) return std::move(*error);
+          lower.chunk_body = std::move(std::get<0>(manifest));
+          return lower;
+        },
+        purpose);
   }
   template <class Validate>
   ShapeResult<http::Request> encode(EndpointConfig const& config, ir::Request const& request, bool streaming, WireStorage& storage, Validate&& validate,

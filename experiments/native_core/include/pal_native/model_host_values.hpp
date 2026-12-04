@@ -237,6 +237,7 @@ struct HostOpened {
   std::uint64_t wire_bytes = 0;
   int poll_fd = -1;
   GenerationEvidence evidence{};
+  std::optional<std::uint64_t> compact_marker_count{};
 };
 struct MountInput {
   std::string image, endpoint_id, model_id, base_url, shape, scope, options, ca;

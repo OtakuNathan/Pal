@@ -408,7 +408,11 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       exchange->start(std::get<http::RequestId>(admitted));
       return portal::async_submission::accept();
     }
-    ShapeResult<http::Request> prepare_compact(Compact cmd) {
+    struct PreparedCompact {
+      http::Request request;
+      std::optional<std::uint64_t> marker_count;
+    };
+    ShapeResult<PreparedCompact> prepare_compact(Compact cmd) {
       if constexpr(!supports_compact) return failure(FailureKind::unsupported);
       else {
         if(!policy.compact) return failure(FailureKind::unsupported);
@@ -416,16 +420,28 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         if(auto error = validate_basic(config, cmd.request, features)) return std::move(*error);
         if(cmd.request->has_prefix() && !cmd.full_projection) return unsupported_request("compact requires exact full projection");
         ShapeResult<http::Request> prepared;
-        if(cmd.request->has_prefix() && wire_storage)
-          prepared = compact_projection.encode_with(
-              config, *cmd.request, *wire_storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
-              Converter::prepare_compact_http, true);
+        std::uint64_t marker_count = 0;
+        if(cmd.request->has_prefix() && wire_storage) {
+          if constexpr(requires { Converter::compact_projection_purpose(config); }) {
+            prepared = compact_projection.encode_with(
+                config, *cmd.request, *wire_storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
+                [&](EndpointConfig const& c, typename Converter::ProjectionState& current, ir::Json& root) {
+                  return Converter::prepare_compact_http(c, *cmd.request, current, root, marker_count);
+                },
+                true, Converter::compact_projection_purpose(config));
+          } else
+            prepared = compact_projection.encode_with(
+                config, *cmd.request, *wire_storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
+                Converter::prepare_compact_http, true);
+        } else if constexpr(requires { Converter::encode_compact(config, *cmd.request, marker_count); })
+          prepared = Converter::encode_compact(config, *cmd.request, marker_count);
         else prepared = Converter::encode_compact(config, *cmd.request);
         if(auto* error = std::get_if<Failure>(&prepared)) return std::move(*error);
         auto request = std::move(std::get<0>(prepared));
         request.timeout_ms = cmd.timeout_ms;
         request.timeout_mode = http::TimeoutMode::network_inactivity;
-        return request;
+        if constexpr(requires { Converter::encode_compact(config, *cmd.request, marker_count); }) return PreparedCompact{std::move(request), marker_count};
+        else return PreparedCompact{std::move(request), {}};
       }
     }
     struct PreparedCount {
@@ -467,7 +483,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       else {
         auto prepared = prepare_compact(std::move(cmd));
         if(auto* error = std::get_if<Failure>(&prepared)) return complete<CompactResult>(done, std::move(*error));
-        return start_exchange<CompactResult, Converter::decode_compact>(std::move(std::get<0>(prepared)), std::move(done),
+        return start_exchange<CompactResult, Converter::decode_compact>(std::move(std::get<0>(prepared).request), std::move(done),
                                                                         [](CompactResult const&) noexcept {});
       }
     }
@@ -487,6 +503,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
     template <class Done> portal::async_submission execute(PrepareAux cmd, Done done) {
       http::Request request;
       Operation operation;
+      std::optional<std::uint64_t> compact_marker_count;
       if(cmd.kind == AuxKind::describe_compact) {
         if constexpr(requires { Converter::describe_compact(config, *cmd.request); }) {
           if(!policy.compact) return complete<AuxPrepareResult>(done, failure(FailureKind::unsupported));
@@ -517,7 +534,9 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       } else if(cmd.kind == AuxKind::compact) {
         auto prepared = prepare_compact({std::move(cmd.request), cmd.target_input_tokens, cmd.timeout_ms, cmd.full_projection});
         if(auto* error = std::get_if<Failure>(&prepared)) return complete<AuxPrepareResult>(done, std::move(*error));
-        request = std::move(std::get<0>(prepared));
+        auto value = std::move(std::get<0>(prepared));
+        request = std::move(value.request);
+        compact_marker_count = value.marker_count;
         operation = CompactOp{};
       } else return complete<AuxPrepareResult>(done, invalid_shape_request("invalid auxiliary operation"));
       if(!next_id || streams.size() + auxiliaries.size() >= 8) return complete<AuxPrepareResult>(done, failure(FailureKind::unavailable));
@@ -528,7 +547,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       (void)where;
       if(!inserted) return complete<AuxPrepareResult>(done, failure(FailureKind::unavailable));
       ++next_id;
-      return complete<AuxPrepareResult>(done, StreamOpened{{id}, std::get<0>(measured)});
+      return complete<AuxPrepareResult>(done, StreamOpened{{id}, std::get<0>(measured), {}, compact_marker_count});
     }
   };
   template <class C, class D> struct object_t {};

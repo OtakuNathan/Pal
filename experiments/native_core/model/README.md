@@ -1040,5 +1040,16 @@ The default direct route admits supported Responses explicit/hybrid generation
 only when marker projection, wire diagnostics and complete provider evidence
 are all available. Heartbeat reuses the previously admitted frozen prefix;
 semantic compaction generation consumes its claimed epoch against the actual
-prepared marker receipt. The provider-specific /compact operation remains a
-cold compatibility route for marker profiles.
+prepared marker receipt.
+
+Shape ABI 29 / host SO 28 also admits the supported official Responses
+standalone /compact route. Its explicit policy is operation-local: the
+shape reclassifies the logical preamble and the rest of the closed source,
+omits configuration updates before selecting coordinates, and applies
+markers to the actual compact schema. It uses a separate projection purpose
+from raw source Count so that a previously retained count wire (including
+raw replay controls) cannot masquerade as the normalized compact wire.
+The marker-only projection does not compute unused generation digests.
+Hybrid compact retains the ordinary compact schema. Typed prepared marker
+counts travel through the existing host stream receipt, not a new
+lifecycle state, and do not install generation cache evidence.

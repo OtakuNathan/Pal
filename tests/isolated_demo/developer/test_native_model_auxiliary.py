@@ -1871,6 +1871,8 @@ def test_runtime_direct_compact_premium_requires_submission(native_module, monke
     invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=lambda _: "offline"),
         native_model_host=host, native_projection_bridge=NativeProjectionBridge(host, direct=True))
     runtime = LLMRuntime(EndpointResolver(endpoints=(ep,)), Settings("endpoint"), endpoint_invoker=invoker)
+    if case == "premium_refused_prepare":
+        monkeypatch.setattr(host, "supports_compact_cache_markers", False)
     req = request()
     if case == "tail_above_tier":
         req = replace(req, metadata={"compact_includes_right_tail": True})

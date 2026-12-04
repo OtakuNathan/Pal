@@ -995,8 +995,12 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostAuxResult>
   static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostAuxResult const& value) {
     using namespace model_host_py_detail;
     if(auto* refused = std::get_if<m::compact::Step>(&value)) return tagged(9, converter<m::compact::Step>::to(ctx, *refused));
-    if(auto* opened = std::get_if<m::HostOpened>(&value))
+    if(auto* opened = std::get_if<m::HostOpened>(&value)) {
+      if(opened->compact_marker_count)
+        return tagged(0, history_py_detail::checked(Py_BuildValue("(NNiN)", number(opened->id.value), number(opened->wire_bytes), opened->poll_fd,
+                                                                  number(*opened->compact_marker_count))));
       return tagged(0, history_py_detail::checked(Py_BuildValue("(NNi)", number(opened->id.value), number(opened->wire_bytes), opened->poll_fd)));
+    }
     if(auto* refused = std::get_if<m::MountReply>(&value)) return tagged(2, converter<m::MountReply>::to(ctx, *refused));
     if(auto* counted = std::get_if<m::Counted>(&value)) return tagged(3, number(counted->input_tokens));
     if(auto* evidence = std::get_if<m::CompactionEvidence>(&value))

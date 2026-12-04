@@ -750,7 +750,7 @@ public:
     invoke(std::move(operation), Extent::not_submitted, [this, number = *number, done = std::move(done)](AuxPrepareResult result) mutable noexcept {
       if(auto* opened = std::get_if<StreamOpened>(&result)) {
         streams_.write([number, lower = opened->id](HostStreams& streams) { streams.publish(number, lower); });
-        done(HostAuxResult(HostOpened{number, opened->wire_bytes}));
+        done(HostAuxResult(HostOpened{number, opened->wire_bytes, -1, {}, opened->compact_marker_count}));
       } else {
         streams_.write([number](HostStreams& streams) { streams.refuse(number); });
         if(auto* counted = std::get_if<Counted>(&result)) done(HostAuxResult(*counted));

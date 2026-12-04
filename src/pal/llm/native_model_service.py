@@ -599,6 +599,7 @@ class NativeStreamReceipt:
     poll_fd: int | None = None
     markers: NativeCacheMarkerEvidence | None = None
     wire_description: NativeWireDescription | None = None
+    compact_marker_count: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -842,6 +843,7 @@ class NativeModelModule(Protocol):
     MODEL_RESPONSE_PROVIDER_EVIDENCE_ENABLED: int
     MODEL_RESPONSE_COMPLETE_EVIDENCE_ENABLED: int
     MODEL_WIRE_DIAGNOSTICS_ENABLED: int
+    MODEL_COMPACT_CACHE_MARKERS_ENABLED: int
     __file__: str
     def settle_budget_count(self, value: tuple[object, int | None]) -> tuple[int, int, int, int, bool]: ...
     def ModelHost(self, capacity: int) -> NativeModelBinding: ...
@@ -905,6 +907,10 @@ class NativeModelHost:
             self.supports_wire_diagnostics = binding_module.MODEL_WIRE_DIAGNOSTICS_ENABLED == 1
         except AttributeError:
             self.supports_wire_diagnostics = False
+        try:
+            self.supports_compact_cache_markers = binding_module.MODEL_COMPACT_CACHE_MARKERS_ENABLED == 1
+        except AttributeError:
+            self.supports_compact_cache_markers = False
         self._image_root = (image_root or Path(binding_module.__file__).parent).resolve()
         self._binding: NativeModelBinding | None = binding_module.ModelHost(capacity)
         self._endpoint_plans: dict[str, _EndpointPlanCache] = {}
@@ -1640,7 +1646,25 @@ class NativeModelHost:
             if effort is not None and not isinstance(effort, str):
                 raise LLMTransportError("invalid native effort evidence")
             return NativeCompactionEvidence(tuple(freeze_json_mapping(item) for item in payload["covered_prefix"]), effort)
-        return self._stream_receipt(_tagged(tagged), poll)
+        raw = _tagged(tagged)
+        receipt = self._stream_receipt(raw[:3], poll)
+        try:
+            if kind is NativeAuxKind.COMPACT and len(raw) == 4 and type(raw[3]) is int and raw[3] >= 0:
+                return replace(receipt, compact_marker_count=raw[3])
+            if len(raw) != 3 or (kind is NativeAuxKind.COMPACT and self.supports_compact_cache_markers):
+                raise LLMTransportError("invalid native auxiliary wire receipt")
+            return receipt
+        except BaseException as error:
+            if receipt.poll_fd is not None:
+                try:
+                    self.close_poll(receipt.stream_id)
+                except Exception as cleanup:
+                    error.add_note(f"native auxiliary poll cleanup failed: {cleanup}")
+            try:
+                self.close_stream(receipt.stream_id)
+            except Exception as cleanup:
+                error.add_note(f"native auxiliary stream cleanup failed: {cleanup}")
+            raise
 
     @staticmethod
     def _compact_proposal(value: str | tuple[object, str] | tuple[object, str, object]) -> NativeCompactionProposal:

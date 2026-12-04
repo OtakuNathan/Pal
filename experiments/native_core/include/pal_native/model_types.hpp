@@ -107,6 +107,9 @@ struct StreamOpened {
   StreamId id;
   std::uint64_t wire_bytes = 0;
   GenerationEvidence evidence{};
+  // Set only for the actual standalone Compact wire, never a count or
+  // resident generation receipt. Zero is a reported count, not absence.
+  std::optional<std::uint64_t> compact_marker_count{};
 };
 using GenerateResult = std::variant<StreamOpened, Failure>;
 struct Activity {

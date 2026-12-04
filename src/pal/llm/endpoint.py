@@ -515,11 +515,16 @@ class ShapeEndpointInvoker:
         if self.native_model_host is None or not self.native_direct_for(endpoint, request):
             raise RuntimeError("native auxiliary program requires the admitted direct model host")
         binding = self._binding(endpoint)
+        marker_count: int | None = None
+        def prepared_compact(count: int | None) -> None:
+            nonlocal marker_count
+            marker_count = count
         program = iterate_native_auxiliary(
             self.native_model_host, binding, request, kind=kind, mode=mode, target=target,
             timeout_seconds=timeout_seconds, control=stream_control, admission=self._native_admission,
             poll=poll_native, projection_bridge=self.native_projection_bridge, budget_plan=budget_plan, measured_input=measured_input,
             compact_count=compact_count, owned_compact=owned_compact, owned_successor=owned_successor,
+            on_compact_prepared=prepared_compact if kind is NativeAuxKind.COMPACT else None,
         )
         if kind is not NativeAuxKind.COMPACT:
             return (yield from program)
@@ -556,8 +561,9 @@ class ShapeEndpointInvoker:
                 operation="compact", status=status)
             usage = usage_from_mapping(raw or None, input_accounting="inclusive_cache", final=True)
             elapsed = time.monotonic() - started
-            logger.info("prompt_cache_usage operation=compact endpoint=%s status=%s markers=0 input=%s read=%s write=%s elapsed=%.3f",
-                        binding.spec.endpoint_id, status, usage.input_tokens if usage.has("input_tokens") else None,
+            logger.info("prompt_cache_usage operation=compact endpoint=%s status=%s markers=%s input=%s read=%s write=%s elapsed=%.3f",
+                        binding.spec.endpoint_id, status, marker_count if marker_count is not None else "unknown",
+                        usage.input_tokens if usage.has("input_tokens") else None,
                         usage.cached_input_tokens if usage.has("cached_input_tokens") else None,
                         usage.cache_write_input_tokens if usage.has("cache_write_input_tokens") else None, elapsed)
             attempt = LLMAttemptResult(

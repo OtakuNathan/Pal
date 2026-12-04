@@ -233,8 +233,12 @@ route also admits supported Responses explicit/hybrid API-key generation.
 Native shape images own the cache affinity fields, marker projection and
 immutable wire component descriptions without re-encoding frozen L. Keepalive
 and semantic compaction generation can reuse the exact retained prefix.
-Provider-specific /compact on these marker profiles and custom policy
-extensions still select the compatibility route before submission.
+With the standalone compact marker capability, supported official Responses
+/compact also uses the native shape: explicit compact has its own typed
+marker policy; hybrid compact has no newly injected cache controls. The
+Count wire remains independent, and real compact marker counts do not alter
+resident warm/reminder state. Custom policy extensions still select the
+compatibility route before submission.
 
 Native settled record tokens also publish detached input/replay capability facts;
 route selection does not revisit their individual parts. The optional ABI-v2
