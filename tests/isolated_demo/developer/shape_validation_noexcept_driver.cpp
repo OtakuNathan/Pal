@@ -797,10 +797,12 @@ int main(int argc, char** argv) {
   {
     s::CompletionDecoder decoder("assistant");
     auto first = decoder.feed(config, frame(R"({"id":"g","choices":[{"index":0,"delta":{"role":"assistant","content":"hel"}}]})"));
-    check(std::get<m::TextDelta>(first.first).text == "hel");
+    check(std::get<m::Activity>(first.first).evidence.generation_id == "g" && first.tail.size() == 1);
+    check(std::get<m::TextDelta>(first.tail[0]).text == "hel");
     auto last =
         decoder.feed(config, frame(R"({"choices":[{"delta":{"content":"lo"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}})"));
-    check(std::get<m::TextDelta>(last.first).text == "lo");
+    check(std::get<m::Activity>(last.first).evidence.usage->input_tokens == 12 && last.tail.size() == 1);
+    check(std::get<m::TextDelta>(last.tail[0]).text == "lo");
     auto end = decoder.feed(config, frame("[DONE]"));
     auto* done = std::get_if<m::Completed>(&end.first);
     check(done && std::get<ir::Text>(done->response->message.parts[0]).text == "hello" && done->response->usage.input_tokens == 12);
@@ -911,16 +913,29 @@ int main(int argc, char** argv) {
        R"({"choices":[{"message":{"role":"assistant","content":[{"type":"text","text":null}]},"finish_reason":"stop"}]})",
        R"({"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"c","function":null}]},"finish_reason":"tool_calls"}]})",
        R"({"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"c","function":{"name":"run","arguments":"["}}]},"finish_reason":"tool_calls"}]})",
-       R"({"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":7}]})",
-       R"({"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":-1}})"})
+       R"({"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":7}]})"})
     check(protocol(s::CompletionDecoder::decode(config, parse(bad), "assistant")));
   for(auto bad :
       {R"(null)", R"({"choices":false})", R"({"choices":[null]})", R"({"choices":[{"delta":{"role":"assistant","content":5}}]})",
        R"({"choices":[{"delta":{"tool_calls":[{"index":"0"}]}}]})", R"({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":false}}]}}]})",
-       R"({"choices":[{"delta":{"tool_calls":[{"id":"c","index":0,"function":{"arguments":7}}]}}]})", R"({"choices":[{"delta":{},"finish_reason":false}]})",
-       R"({"choices":[],"usage":{"prompt_tokens":"bad"}})"}) {
+       R"({"choices":[{"delta":{"tool_calls":[{"id":"c","index":0,"function":{"arguments":7}}]}}]})", R"({"choices":[{"delta":{},"finish_reason":false}]})"}) {
     s::CompletionDecoder decoder("assistant");
     check(protocol(decoder.feed(config, frame(bad)).first));
+  }
+  {
+    auto result = s::CompletionDecoder::decode(
+        config, parse(R"({"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":-1}})"), "assistant");
+    auto* done = std::get_if<m::Completed>(&result);
+    check(done && done->response->usage.input_tokens == 0 && done->response->usage.usage_anomaly == "negative:prompt_tokens");
+    s::CompletionDecoder decoder("assistant");
+    auto batch =
+        decoder.feed(config, frame(R"({"choices":[],"usage":{"prompt_tokens":"bad"},"prompt_cache_diagnostics":{"reason":"partial","other":"drop"}})"));
+    auto* activity = std::get_if<m::Activity>(&batch.first);
+    check(activity && activity->evidence.usage && activity->evidence.usage->usage_anomaly == "invalid:prompt_tokens");
+    auto error = decoder.feed(config, frame(R"({"error":{"message":"failed"},"prompt_cache_diagnostics":{"reason":"refused"}})"));
+    auto* failed = std::get_if<m::Failure>(&error.first);
+    check(failed && failed->evidence.usage && failed->evidence.usage->usage_anomaly == "invalid:prompt_tokens" &&
+          failed->evidence.cache_diagnostics->at("reason") == "refused");
   }
   {
     s::CompletionDecoder decoder("assistant");

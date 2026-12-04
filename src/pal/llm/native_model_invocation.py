@@ -302,7 +302,7 @@ class NativeRouteAdmission:
     @staticmethod
     def select(binding: EndpointCodec, request: LLMRequestIR | None, *, root_instructions: bool = False,
                shape_policy: bool = False, anthropic_scope: bool = False, automatic_cache: bool = False,
-               response_markers: bool = False) -> NativeRouteReason:
+               response_markers: bool = False, completion_markers: bool = False) -> NativeRouteReason:
         if not isinstance(binding, LLMEndpoint):
             return NativeRouteReason.ACCESS
         spec = binding.spec
@@ -316,7 +316,7 @@ class NativeRouteAdmission:
             return NativeRouteReason.EXTENSION
         from pal.llm.cache_capabilities import (CacheProfileError, supports_effort_updates,
                                                supports_turn_scoped_instructions)
-        from pal.llm.cache_policy import native_cache_affinity, native_response_marker_policy, request_cache_context
+        from pal.llm.cache_policy import native_cache_affinity, native_response_marker_policy, native_completion_marker_policy, request_cache_context
         context = binding.context
         responses = context.wire_shape == WireShape.OPENAI_RESPONSE
         scoped_route = supports_turn_scoped_instructions(context.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob)
@@ -330,7 +330,8 @@ class NativeRouteAdmission:
         try:
             context = request_cache_context(context, request.metadata if request is not None else {})
             if (native_cache_affinity(context, automatic=automatic_cache) is None
-                    and not (automatic_cache and response_markers and native_response_marker_policy(context) is not None)):
+                    and not (automatic_cache and ((response_markers and native_response_marker_policy(context) is not None)
+                        or (completion_markers and native_completion_marker_policy(context) is not None)))):
                 return NativeRouteReason.WIRE_POLICY
         except CacheProfileError:
             # The compatibility compiler reports the invalid selection.
@@ -597,13 +598,15 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
     spec = bound.spec
     from pal.llm.replay_compatibility import REPLAY_BINDINGS_KEY
     bindings = request.metadata.get(REPLAY_BINDINGS_KEY, ())
-    from pal.llm.cache_policy import NativeCacheAffinity, native_cache_affinity, native_response_marker_policy, request_cache_context
+    from pal.llm.cache_policy import NativeCacheAffinity, native_cache_affinity, native_response_marker_policy, native_completion_marker_policy, request_cache_context
     affinity = NativeCacheAffinity()
     affinity_identity: tuple[str, ...] = affinity.identity
     bind_affinity = host.supports_automatic_cache
     cache_context = request_cache_context(bound.context, request.metadata)
     shared_marker_mount = host.shares_marker_aux_mount
     marker_policy = native_response_marker_policy(cache_context) if host.supports_marker_evidence and (shared_marker_mount or not auxiliary) else None
+    if not auxiliary and host.supports_completion_provider_evidence and host.supports_completion_wire_diagnostics:
+        marker_policy = marker_policy or native_completion_marker_policy(cache_context)
     compact_policy = native_response_marker_policy(cache_context) if ((shared_marker_mount or auxiliary) and host.supports_compact_cache_markers
         and bound.adapter is not None and bound.adapter.compaction_strategy == "openai_responses") else None
     if compact_policy is not None and (compact_policy.mode != "explicit" or compact_policy.gateway):

@@ -102,7 +102,9 @@ class WireResponseEvidence:
     last_provider_sequence: int = -1
 
     def observe_native(self, facts: NativeProviderEvidence) -> None:
-        if self.wire_shape is not WireShape.OPENAI_RESPONSE:
+        if (self.wire_shape not in {WireShape.OPENAI_RESPONSE, WireShape.OPENAI_COMPLETION}
+                or self.wire_shape is WireShape.OPENAI_COMPLETION and (facts.reasoning_context is not None
+                    or facts.input_transformations is not None or facts.output_reasoning_ids is not None)):
             raise LLMTransportError("native provider evidence has incorrect wire shape")
         if facts.reasoning_context is not None:
             self.reasoning_context = facts.reasoning_context

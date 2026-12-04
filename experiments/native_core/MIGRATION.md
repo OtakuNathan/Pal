@@ -1675,3 +1675,14 @@ are shared with later attempts, independently of the upload chunk pins.
 The actual ABI exposes this capability separately from Responses. Native
 provider-response evidence and resident automatic marker admission remain
 the next required integration, not silently enabled by this milestone.
+
+## Native Chat provider evidence and default marker route (ABI 34 / host SO 33)
+
+The Chat shape now folds provider identity, usage (including explicit cache
+write, partial counters and costs), and cache diagnostics into typed
+provider receipts over JSON and the selective SSE parser. The bound native
+marker generation policy is shape-specific and admission demands the
+complete Chat evidence contract. Default API-key Chat explicit/hybrid
+requests use the native L/active/R compiler, with no portable encode or
+frozen-history materialization on the admitted route. The old-image and
+explicit compatibility paths remain negotiated before submission.

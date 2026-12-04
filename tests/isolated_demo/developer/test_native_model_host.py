@@ -1274,15 +1274,23 @@ def test_filtered_presentation_retains_one_ticket_over_network_activity(native_m
                 host.cancel(number)
                 assert isinstance(take(ticket), NativeCancelled)
             else:
+                received_provider_identity = False
                 for _ in range(20):
                     value = take(ticket)
-                    assert not isinstance(value, NativeActivity)
+                    if isinstance(value, NativeActivity):
+                        # Network-only activity must still be suppressed.
+                        # The new shape-owned typed provider evidence is a
+                        # semantic receipt, not a spurious network wakeup.
+                        assert value.http_status is None and value.evidence is not None
+                        received_provider_identity |= value.evidence.provider_generation_id == "streamed"
                     if isinstance(value, NativeComplete):
                         assert value.response.message.text == "native 继续"
                         break
                     ticket = host.begin_poll(number, presentation=True)
                 else:
                     pytest.fail("filtered semantic stream did not complete")
+                if getattr(native_module, "MODEL_COMPLETION_PROVIDER_EVIDENCE_ENABLED", False):
+                    assert received_provider_identity
             assert host.take_presentation_poll(number, ticket, "filtered")[1].code is PollCode.STALE
         finally:
             host.close_poll(number)

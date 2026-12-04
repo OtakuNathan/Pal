@@ -15,7 +15,7 @@ from pal.llm.cache_capabilities import explicit_lookup_limit
 from pal.llm.cache_policy import (
     CacheProfile, CacheProfileError, CACHE_PROFILES, PromptCacheDialect,
     resolve_profile as _resolve_profile, resolve_dialect as _resolve_dialect,
-    resolve_mode, OPENAI_EXPLICIT, validate_cache_policy, NativeResponseMarkerPolicy, native_response_marker_policy,
+    resolve_mode, OPENAI_EXPLICIT, validate_cache_policy, NativeGenerationMarkerPolicy, native_response_marker_policy, native_completion_marker_policy, native_generation_marker_policy,
 )
 
 from pal.llm.ir import (
@@ -90,7 +90,7 @@ class PromptCachePlan:
     profile_generation: str = ""
     allow_stable_anchor_marker: bool = False
     prepared_encoded: EncodedRequest | None = field(default=None, repr=False, compare=False)
-    native_marker_policy: NativeResponseMarkerPolicy | None = field(default=None, repr=False, compare=False)
+    native_marker_policy: NativeGenerationMarkerPolicy | None = field(default=None, repr=False, compare=False)
     native_markers: NativeCacheMarkerEvidence | None = field(default=None, repr=False, compare=False)
     lookup_limit: int = 4
     turn_id: str = ""
@@ -652,7 +652,7 @@ class PromptCacheCoordinator:
 
     def prepare_native_attempt(
         self, request: LLMRequestIR, context: ShapeContext, request_id: str,
-        *, marker_evidence: bool = False,
+        *, marker_evidence: bool = False, completion_marker_evidence: bool = False,
     ) -> tuple[PromptCachePlan, dict[str, Any]]:
         """Reserve a native-owned encode attempt; bind marker facts only from its receipt.
 
@@ -662,7 +662,8 @@ class PromptCacheCoordinator:
         dialect = _resolve_dialect(context)
         mode = resolve_mode(context)
         from pal.llm.cache_policy import native_cache_affinity
-        marker_policy = native_response_marker_policy(context) if marker_evidence else None
+        marker_policy = (native_response_marker_policy(context) if marker_evidence else None) or (
+            native_completion_marker_policy(context) if completion_marker_evidence else None)
         if marker_policy is None and native_cache_affinity(context, automatic=True) is None:
             raise CacheProfileError("native direct projection requires a supported cache policy")
         scope = (_tail_scope_key(request, context, dialect, mode) if marker_policy is not None
@@ -728,11 +729,12 @@ class PromptCacheCoordinator:
             if evidence is not None:
                 raise CacheProfileError("unexpected native cache marker receipt")
             return plan
-        if (evidence is None or plan.native_markers is not None or policy != native_response_marker_policy(context)
+        root = "messages" if policy.wire_shape is WireShape.OPENAI_COMPLETION else "input"
+        if (evidence is None or plan.native_markers is not None or policy != native_generation_marker_policy(context)
                 or evidence.mode.name.lower() != policy.mode or evidence.gateway != policy.gateway
-                or evidence.root.name.lower() != "input" or evidence.lookup_limit != policy.lookup_limit or evidence.cache_key != plan.cache_key
+                or evidence.root.name.lower() != root or evidence.lookup_limit != policy.lookup_limit or evidence.cache_key != plan.cache_key
                 or plan.scope_key != _tail_scope_key(request, context, plan.dialect, plan.mode)
-                or any(point.path[0] != "input" or point.message_position >= len(request.messages) or request.message_id_at(point.message_position) != point.message_id
+                or any(point.path[0] != root or point.message_position >= len(request.messages) or request.message_id_at(point.message_position) != point.message_id
                        for point in evidence.points)):
             raise CacheProfileError("native cache marker receipt does not match admitted request")
         points = tuple(PromptCacheBreakpoint(point.label.name.lower(), point.message_id, "30m",
@@ -769,7 +771,8 @@ class PromptCacheCoordinator:
                 if all(point.parent_item_type for point in evidence.points):
                     diagnostics["applied_marker_paths"] = [{"path": [*point.path, "prompt_cache_breakpoint"],
                         "message_id": point.message_id, "parent_item_type": point.parent_item_type}
-                        for point in sorted(evidence.points, key=lambda point: (point.message_position, point.continuity_only, point.path))]
+                        for point in sorted(evidence.points, key=lambda point: (point.message_position,
+                            point.continuity_only if root == "input" else False, point.path))]
                 if previous_description is None and not first_request:
                     # A compatibility-to-native transition has no comparable
                     # owning descriptor yet; never invent a first request.

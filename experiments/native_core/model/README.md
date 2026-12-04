@@ -1136,3 +1136,25 @@ shape returns both marker and diagnostic receipts before the first pull.
 The resident automatic marker route remains fenced until the Chat provider
 response evidence and plan/admission integration are verified against the
 portable route. Shape admission is not inferred solely from wire receipts.
+
+### Native Chat provider evidence and automatic marker admission (image ABI 34)
+
+Chat's shape decoder owns inclusive-cache provider accounting, using the
+same field-aware alias fold as Responses rather than a strict subset of
+valid counters. Partial observations preserve earlier fields, terminal
+reports can revise counters, and invalid/negative values remain explicit
+usage anomalies with their raw evidence. The compile-time selective SSE
+parser retains only the known identity, usage and diagnostic subtrees;
+provider evidence is published as typed observations alongside semantic
+content, and terminal failures retain prior evidence. Provider sequence
+filtering is independent of semantic tool/response acceptance.
+
+The native default explicit/hybrid Chat route is now admitted only by an
+image that owns marker selection, raw wire diagnostics and provider
+response evidence together. The cold endpoint policy includes the concrete
+wire shape; receipts are checked against that root and exact admitted
+message coordinates before the first pull. Chat and Responses keep their
+own marker ordering, context-estimate and keepalive contracts. The native
+Chat route never manufactures a Responses keepalive capability. Old images
+and explicitly selected compatibility requests remain on the portable
+route before transport, not as a post-submission fallback.

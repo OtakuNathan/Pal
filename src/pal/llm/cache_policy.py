@@ -195,30 +195,40 @@ def native_cache_affinity(context: ShapeContext, *, automatic: bool) -> NativeCa
 
 
 @dataclass(frozen=True, slots=True)
-class NativeResponseMarkerPolicy:
+class NativeGenerationMarkerPolicy:
     """A bound shape's immutable cache controls, independent of request content."""
     mode: Literal["explicit", "hybrid"]
     gateway: bool
     lookup_limit: int
     affinity: NativeCacheAffinity
+    wire_shape: WireShape
 
     @property
     def identity(self) -> tuple[str, ...]:
         return (*self.affinity.identity, self.mode, "gateway" if self.gateway else "direct", str(self.lookup_limit))
 
 
-def native_response_marker_policy(context: ShapeContext) -> NativeResponseMarkerPolicy | None:
-    if context.wire_shape is not WireShape.OPENAI_RESPONSE:
+def native_generation_marker_policy(context: ShapeContext) -> NativeGenerationMarkerPolicy | None:
+    direct = {WireShape.OPENAI_RESPONSE: PromptCacheDialect.OPENAI_RESPONSES_EXPLICIT,
+              WireShape.OPENAI_COMPLETION: PromptCacheDialect.OPENAI_CHAT_EXPLICIT}.get(context.wire_shape)
+    if direct is None:
         return None
     mode = resolve_mode(context)
     dialect = resolve_dialect(context)
-    if (mode not in ("explicit", "hybrid") or dialect not in
-            (PromptCacheDialect.OPENAI_RESPONSES_EXPLICIT, PromptCacheDialect.OPENROUTER_OPENAI_EXPLICIT)):
+    if mode not in ("explicit", "hybrid") or dialect not in (direct, PromptCacheDialect.OPENROUTER_OPENAI_EXPLICIT):
         return None
     profile = cache_options(context).get("cache_profile") or ""
     if not isinstance(profile, str):
         return None
     gateway = dialect is PromptCacheDialect.OPENROUTER_OPENAI_EXPLICIT
     affinity = NativeCacheAffinity(CacheAffinityKind.KEY_SESSION if gateway else CacheAffinityKind.KEY, profile)
-    return NativeResponseMarkerPolicy("explicit" if mode == "explicit" else "hybrid", gateway,
-                                      explicit_lookup_limit(context) if mode == "explicit" else 2, affinity)
+    return NativeGenerationMarkerPolicy("explicit" if mode == "explicit" else "hybrid", gateway,
+                                        explicit_lookup_limit(context) if mode == "explicit" else 2, affinity, context.wire_shape)
+
+
+def native_response_marker_policy(context: ShapeContext) -> NativeGenerationMarkerPolicy | None:
+    return native_generation_marker_policy(context) if context.wire_shape is WireShape.OPENAI_RESPONSE else None
+
+
+def native_completion_marker_policy(context: ShapeContext) -> NativeGenerationMarkerPolicy | None:
+    return native_generation_marker_policy(context) if context.wire_shape is WireShape.OPENAI_COMPLETION else None

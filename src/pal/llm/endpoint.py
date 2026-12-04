@@ -121,11 +121,16 @@ class ShapeEndpointInvoker:
                                                shape_policy=self.native_model_host.supports_shape_policy,
                                                anthropic_scope=self.native_model_host.supports_anthropic_scope,
                                                automatic_cache=self.native_model_host.supports_automatic_cache,
-                                               response_markers=allow_marker_generation and self._native_marker_generation(self.native_model_host)) is NativeRouteReason.DIRECT
+                                               response_markers=allow_marker_generation and self._native_marker_generation(self.native_model_host),
+                                               completion_markers=allow_marker_generation and self._native_completion_marker_generation(self.native_model_host)) is NativeRouteReason.DIRECT
 
     def _native_marker_generation(self, host: NativeModelHost) -> bool:
         return (self.native_direct_projection and host.supports_marker_evidence and host.supports_wire_diagnostics
                 and host.supports_complete_provider_evidence and host.supports_automatic_cache)
+
+    def _native_completion_marker_generation(self, host: NativeModelHost) -> bool:
+        return (self.native_direct_projection and host.supports_completion_wire_diagnostics
+                and host.supports_completion_provider_evidence and host.supports_automatic_cache)
 
     def native_direct_for(self, endpoint: LLMEndpointModel, request: LLMRequestIR | None = None, *,
                           allow_marker_generation: bool = True) -> bool:
@@ -649,7 +654,8 @@ class ShapeEndpointInvoker:
                                                    shape_policy=native_host.supports_shape_policy,
                                                    anthropic_scope=native_host.supports_anthropic_scope,
                                                    automatic_cache=native_host.supports_automatic_cache,
-                                                   response_markers=self._native_marker_generation(native_host))
+                                                   response_markers=self._native_marker_generation(native_host),
+                                                   completion_markers=self._native_completion_marker_generation(native_host))
             if projection is not None and reason is NativeRouteReason.DIRECT:
                 reason = NativeRouteReason.WIRE_POLICY  # pinned compatibility plan
             if reason is not NativeRouteReason.DIRECT:
@@ -684,7 +690,9 @@ class ShapeEndpointInvoker:
             if projection is not None:
                 raise ValueError("legacy encoded projection cannot enter the native direct path")
             plan, diagnostics = self.prompt_cache.prepare_native_attempt(request, context, request_id,
-                marker_evidence=native_host is not None and native_host.supports_marker_evidence)
+                marker_evidence=native_host is not None and native_host.supports_marker_evidence,
+                completion_marker_evidence=native_host is not None and native_host.supports_completion_wire_diagnostics
+                    and native_host.supports_completion_provider_evidence)
             encoded = None
         else:
             raw_encoded = projection if projection is not None else codec.encode(request, context)
@@ -801,7 +809,8 @@ class ShapeEndpointInvoker:
             nonlocal plan, prepared_receipt
             if native_direct:
                 if (plan.native_marker_policy is not None and native_host is not None
-                        and self._native_marker_generation(native_host) and value.wire_description is None):
+                        and (self._native_marker_generation(native_host) if shape is WireShape.OPENAI_RESPONSE
+                             else self._native_completion_marker_generation(native_host)) and value.wire_description is None):
                     raise LLMTransportError("native marker generation omitted wire diagnostics")
                 plan = self.prompt_cache.bind_native_markers(plan, request, context, value.markers,
                     request_id=request_id, diagnostics=diagnostics, wire_description=value.wire_description)
@@ -853,7 +862,8 @@ class ShapeEndpointInvoker:
                 if native_host is not None:
                     if response.usage.reported:
                         evidence.usage = response.usage
-                    prefer_wire = shape is WireShape.OPENAI_RESPONSE and native_host.supports_complete_provider_evidence
+                    prefer_wire = (shape is WireShape.OPENAI_RESPONSE and native_host.supports_complete_provider_evidence
+                                   or shape is WireShape.OPENAI_COMPLETION and native_host.supports_completion_provider_evidence)
                     if response.provider_generation_id and (not prefer_wire or not evidence.provider_generation_id):
                         evidence.provider_generation_id = response.provider_generation_id
                     if response.returned_model and (not prefer_wire or not evidence.returned_model):

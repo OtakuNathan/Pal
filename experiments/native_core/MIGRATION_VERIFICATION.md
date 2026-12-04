@@ -6486,3 +6486,51 @@ blocks and reported zero errors. No new lifecycle topology was introduced.
 Proof: `/var/tmp/pal-chat-diagnostics.Cc5ONm`.
 The default Chat marker route remains fenced for complete provider response
 evidence and resident admission parity. No live runtime was activated.
+
+## Native Chat provider evidence and default marker admission (ABI 34 / host SO 33)
+
+The Chat decoder now uses the shared inclusive-cache usage alias fold; its
+selective SSE parser retains typed provider identity, usage, and the three
+portable diagnostic fields. Partial reports, provider-sequence duplicates,
+cache writes, costs, negative/invalid-counter anomalies, and provider
+failure evidence are preserved rather than discarded or turned into a
+counter-schema refusal. The final response owns the same usage snapshot.
+The native marker policy binds the concrete Chat/Responses root and admits
+default Chat generation only with the complete shape evidence capability.
+
+Twelve JSON/SSE/poll/presentation provider-receipt tests matched the Python
+wire observer, including partial and anomalous reports. Eight actual HTTP
+cases covered direct/gateway × explicit/hybrid × JSON/SSE, retained native
+history including raw replay, root guidance, marker diagnostic comparison,
+usage, and the real async runtime generation program. They prohibit a
+Python codec encode or frozen L materialization. The 35-case focused
+route/receipt/accounting suite and all 42 exception-disabled CTests passed;
+102-file mypy, formal inventory and actual TLC (35 safe models, 115 expected
+mutants) passed. No lifecycle topology was changed.
+
+All four full local pytest batches ran for both native and portable images.
+One old presentation test initially rejected every activity receipt after
+HTTP head; it was corrected to require that network-only activity remains
+filtered while admitting the new explicit provider evidence. The complete
+30-case host file and its two exact filtered-ticket cases then passed.
+Additional built IR/HTTP/WebSocket/ABI drivers, initially not supplied to
+the batch environment, were run explicitly; a current exception-enabled
+Chat image was rebuilt and rejected by the exception-disabled host. No
+production source changed between the full batches and these rechecks.
+The test-ID reconciled results (raw batch XML plus explicit replacements)
+are **9,773 native passed / 109 skipped / 0 failed** and **8,666 portable
+passed / 1,216 skipped / 0 failed**. Skips include formal opt-ins (native
+model registry separately verified), real provider E2E, the user-owned
+Rust pilot without its cdylib, and optional external package/sink inputs.
+The initial nonzero batch result remains in the raw proof; the reconciliation
+records the exact replacement result for each affected test.
+
+Standalone shape-driver Memcheck freed every allocation with zero errors.
+Four integrated Chat route cases passed under Memcheck: no invalid memory
+access was reported; the unsuppressed 240 definite bytes in three blocks
+were in Pydantic import stacks, independently reproduced by importing
+pydantic_core only (the same 240 bytes), with zero indirect loss. Possible
+losses had third-party Pydantic/rpds import stacks. The integrated command
+therefore returned 99 under strict definite-loss accounting; this is not a
+claim of whole-process leak freedom. Proof: `/var/tmp/pal-chat-provider.oYBhno`
+(including `ci-reconciled.json`). No live runtime was activated or pushed.

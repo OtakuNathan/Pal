@@ -1,6 +1,7 @@
 #pragma once
 #include "codec_values.hpp"
 #include "completion_event_parser.hpp"
+#include "responses_usage.hpp"
 #include <map>
 
 // All inputs are untrusted wire values. Propagate typed failures before
@@ -82,24 +83,92 @@ inline ir::Result<ir::Finish> completion_finish(std::string const& value, bool h
 }
 class CompletionDecoder final {
   SemanticDraftCore draft;
-  StreamUsageCore usage{false};
+  ResponsesUsage usage;
+  ProviderResponseEvidence evidence;
+  std::optional<std::int64_t> provider_sequence_;
+  bool emit_evidence_ = false;
   ir::Json message = ir::Json::object();
   std::map<std::int64_t, ir::Json> tools;
   std::map<std::string, std::int64_t> indices;
-  ir::Status counters(ir::Json const& v) {
-    if(v.is_null()) return {};
-    COMPLETION_STATUS(require_fields_result(v, {"prompt_tokens", "completion_tokens", "total_tokens", "prompt_tokens_details", "completion_tokens_details"}));
-    COMPLETION_STATUS(usage.input_result(v, "prompt_tokens"));
-    COMPLETION_STATUS(usage.output_result(v, "completion_tokens"));
-    if(auto it = v.find("prompt_tokens_details"); it != v.end() && !it->is_null()) {
-      COMPLETION_STATUS(require_fields_result(*it, {"cached_tokens"}));
-      COMPLETION_STATUS(usage.cached_result(*it, "cached_tokens", "prompt_tokens_details.cached_tokens"));
+  bool admit_reporting(std::optional<std::int64_t> sequence) noexcept {
+    if(!sequence) return true;
+    if(provider_sequence_ && *sequence <= *provider_sequence_) return false;
+    provider_sequence_ = sequence;
+    return true;
+  }
+  void identity_fact(std::string_view value, std::optional<std::string>& slot) {
+    auto first = value.find_first_not_of(" \t\r\n\v\f");
+    if(first == value.npos) return;
+    value = value.substr(first, value.find_last_not_of(" \t\r\n\v\f") - first + 1);
+    if(!slot || *slot != value) {
+      slot = std::string(value);
+      emit_evidence_ = true;
     }
-    if(auto it = v.find("completion_tokens_details"); it != v.end() && !it->is_null()) {
-      COMPLETION_STATUS(require_fields_result(*it, {"reasoning_tokens"}));
-      COMPLETION_STATUS(usage.reasoning_result(*it, "reasoning_tokens", "completion_tokens_details.reasoning_tokens"));
+  }
+  void identity_facts(ProviderIdentity const& id) {
+    identity_fact(id.generation, evidence.generation_id);
+    identity_fact(id.model, evidence.returned_model);
+    identity_fact(id.provider, evidence.actual_provider);
+    identity_fact(id.tier, evidence.service_tier);
+  }
+  void report(ir::Json const& counters, ir::Json const& diagnostics, bool terminal) {
+    if(counters.is_object()) {
+      usage.observe(counters, terminal);
+      evidence.usage = usage.snapshot();
+      emit_evidence_ = true;
     }
-    return {};
+    if(diagnostics.is_object()) {
+      ir::Json safe = ir::Json::object();
+      for(auto key : {"type", "reason", "comparison_response_id"})
+        if(auto found = diagnostics.find(key); found != diagnostics.end()) safe[key] = *found;
+      evidence.cache_diagnostics = std::move(safe);
+      emit_evidence_ = true;
+    }
+  }
+  void report_object(ir::Json const& object, bool terminal, bool identity) {
+    if(!object.is_object()) return;
+    if(identity) {
+      auto read = [&](char const* key, auto& slot) {
+        if(auto found = object.find(key); found != object.end() && found->is_string()) identity_fact(found->template get_ref<std::string const&>(), slot);
+      };
+      read("id", evidence.generation_id);
+      read("model", evidence.returned_model);
+      read("provider", evidence.actual_provider);
+      read("service_tier", evidence.service_tier);
+    }
+    auto counters = object.find("usage"), diagnostics = object.find("prompt_cache_diagnostics");
+    static const ir::Json absent;
+    report(counters == object.end() ? absent : *counters, diagnostics == object.end() ? absent : *diagnostics, terminal);
+  }
+  void report_json(ir::Json const& object, bool terminal) {
+    if(!object.is_object()) return;
+    std::optional<std::int64_t> sequence;
+    if(auto found = object.find("sequence_number"); found != object.end()) {
+      if(found->is_number_unsigned()) {
+        auto n = found->get<std::uint64_t>();
+        if(n <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) sequence = static_cast<std::int64_t>(n);
+      } else if(found->is_number_integer()) sequence = found->get<std::int64_t>();
+      else if(found->is_boolean()) sequence = found->get<bool>() ? 1 : 0;
+    }
+    if(!admit_reporting(sequence)) return;
+    auto nested = object.find("response");
+    if(nested == object.end()) nested = object.find("message");
+    if(nested != object.end()) report_object(*nested, terminal, true);
+    report_object(object, terminal, object.contains("choices") || object.contains("output") || object.contains("content") || object.contains("steps"));
+  }
+  Failure failed(Failure error) {
+    error.evidence = std::move(evidence);
+    return error;
+  }
+  Failure provider_failed(ir::Json value) {
+    bool final = false;
+    if(auto choices = value.find("choices"); choices != value.end() && choices->is_array()) {
+      final = choices->empty();
+      for(auto const& choice : *choices)
+        if(choice.is_object() && (choice.contains("message") || present(choice, "finish_reason"))) final = true;
+    }
+    report_json(value, final);
+    return failed(provider_failure(std::move(value)));
   }
   ir::Status tool_deltas(ir::Json const& value) {
     COMPLETION_REQUIRE(value.is_array(), "invalid completion tool deltas");
@@ -169,10 +238,14 @@ class CompletionDecoder final {
     COMPLETION_TRY(wire, completion_wire::parse(event.data));
     if(wire.provider_error) {
       COMPLETION_TRY(value, ir::parse_json(event.data));
-      return ObservationBatchCore(provider_failure(std::move(value)));
+      return ObservationBatchCore(provider_failed(std::move(value)));
+    }
+    if(admit_reporting(wire.sequence)) {
+      report_object(wire.nested, wire.evidence_final, true);
+      identity_facts(wire.identity);
+      report(wire.usage, wire.diagnostics, wire.evidence_final);
     }
     COMPLETION_STATUS(draft.identity_fields_result(std::move(wire.identity)));
-    COMPLETION_STATUS(counters(wire.usage));
     if(!wire.choice_present) return ObservationBatchCore(Activity{});
     ObservationBatchCore observations;
     if(wire.delta) {
@@ -233,10 +306,10 @@ class CompletionDecoder final {
     COMPLETION_STATUS(read_completion_message(replay, message));
     COMPLETION_TRY(matches, replay.matches_result(draft));
     COMPLETION_REQUIRE(matches, "completion replay semantics changed");
-    COMPLETION_TRY(accounting, usage.finish_result());
+    auto accounting = usage.snapshot();
     return std::move(draft).seal_result(config, {{"message", std::move(message)}}, std::move(accounting), std::move(source));
   }
-  static ir::Result<ir::ResponseRef> decode_result(EndpointConfig const& config, ir::Json value, std::string message_id) {
+  ir::Result<ir::ResponseRef> decode_result(EndpointConfig const& config, ir::Json value) {
     COMPLETION_REQUIRE(value.is_object() && value.contains("choices"), "missing completion choices");
     auto const& choices = value.at("choices");
     COMPLETION_REQUIRE(choices.is_array() && choices.size() == 1, "one completion choice required");
@@ -252,26 +325,36 @@ class CompletionDecoder final {
       source = ir::Json{{"message", message}};
       message.erase("tool_calls");
     }
-    CompletionDecoder decoder(std::move(message_id));
-    COMPLETION_STATUS(decoder.draft.identity_result(value));
-    if(auto it = value.find("usage"); it != value.end()) COMPLETION_STATUS(decoder.counters(*it));
-    COMPLETION_STATUS(read_completion_message(decoder.draft, message));
-    COMPLETION_STATUS(decoder.draft.mark_result(reason));
-    COMPLETION_TRY(accounting, decoder.usage.finish_result());
-    return std::move(decoder.draft).seal_result(config, {{"message", std::move(message)}}, std::move(accounting), std::move(source));
+    COMPLETION_STATUS(draft.identity_result(value));
+    COMPLETION_STATUS(read_completion_message(draft, message));
+    COMPLETION_STATUS(draft.mark_result(reason));
+    auto accounting = usage.snapshot();
+    return std::move(draft).seal_result(config, {{"message", std::move(message)}}, std::move(accounting), std::move(source));
   }
 
 public:
   explicit CompletionDecoder(std::string id) : draft(std::move(id)) {}
   ObservationBatchCore feed(EndpointConfig const& config, http::SseEvent const& event) {
+    emit_evidence_ = false;
     auto result = feed_result(config, event);
-    if(auto* error = std::get_if<ir::Error>(&result)) return ir_protocol_failure(*error);
-    return std::move(std::get<0>(result));
+    if(auto* error = std::get_if<ir::Error>(&result)) return failed(ir_protocol_failure(*error));
+    auto batch = std::move(std::get<0>(result));
+    if(emit_evidence_ && !evidence.empty() && !semantic_terminal(batch.first)) {
+      if(!std::holds_alternative<Activity>(batch.first)) batch.tail.insert(batch.tail.begin(), std::move(batch.first));
+      batch.first = Activity{{}, {}, evidence};
+    }
+    return batch;
   }
-  Observation finish(EndpointConfig const& config) && { return response_observation(std::move(*this).finish_result(config), ReplayProof::exact); }
+  Observation finish(EndpointConfig const& config) && {
+    auto result = std::move(*this).finish_result(config);
+    return response_observation(std::move(result), ReplayProof::exact, std::move(evidence));
+  }
   static Observation decode(EndpointConfig const& config, ir::Json value, std::string id) {
-    if(present(value, "error")) return provider_failure(std::move(value));
-    return response_observation(decode_result(config, std::move(value), std::move(id)), ReplayProof::exact);
+    CompletionDecoder decoder(std::move(id));
+    if(present(value, "error")) return decoder.provider_failed(std::move(value));
+    decoder.report_json(value, true);
+    auto result = decoder.decode_result(config, std::move(value));
+    return response_observation(std::move(result), ReplayProof::exact, std::move(decoder.evidence));
   }
 };
 #undef COMPLETION_REQUIRE

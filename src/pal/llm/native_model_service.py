@@ -919,6 +919,10 @@ class NativeModelHost:
         except AttributeError:
             self.supports_completion_wire_diagnostics = False
         try:
+            self.supports_completion_provider_evidence = binding_module.MODEL_COMPLETION_PROVIDER_EVIDENCE_ENABLED == 1
+        except AttributeError:
+            self.supports_completion_provider_evidence = False
+        try:
             self.supports_provider_evidence = binding_module.MODEL_RESPONSE_PROVIDER_EVIDENCE_ENABLED == 1
         except AttributeError:
             self.supports_provider_evidence = False

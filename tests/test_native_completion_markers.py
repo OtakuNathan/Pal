@@ -55,7 +55,7 @@ def test_completion_marker_affinity_mismatch_refused_before_submission(native_mo
 
 
 @pytest.mark.parametrize("mode", ["explicit", "hybrid"])
-def test_completion_marker_lower_wire_does_not_claim_default_admission(native_module, mode):
+def test_completion_marker_default_admission_requires_all_receipts(native_module, mode):
     require_wire(native_module)
     host = NativeModelHost(native_module)
     try:
@@ -64,8 +64,11 @@ def test_completion_marker_lower_wire_does_not_claim_default_admission(native_mo
                       thinking_levels_blob=["high"], default_thinking_level="high", supports_response_continuation=False)
         invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=lambda _: "offline"),
             native_model_host=host, native_model_auto=True, native_projection_bridge=NativeProjectionBridge(host, direct=True))
-        # The native wire compiler is independently ready. The default route
-        # still requires exact marker receipts and raw diagnostic ownership.
+        complete = host.supports_completion_wire_diagnostics and host.supports_completion_provider_evidence
+        assert invoker.native_direct_for(ep, request()) is complete
+        # Older images and explicitly pinned compatibility routes remain fenced.
+        assert not invoker.native_direct_for(ep, request(), allow_marker_generation=False)
+        host.supports_completion_provider_evidence = False
         assert not invoker.native_direct_for(ep, request())
     finally:
         host.close()

@@ -7,7 +7,7 @@ namespace pal::native_v1::model::shapes::completion_wire {
 using wire_dfa::Name;
 using wire_dfa::NameDfa;
 namespace sw = selective_wire;
-enum class Root : std::uint8_t { id, model, tier, provider, error, usage, choices, count };
+enum class Root : std::uint8_t { id, model, tier, provider, error, usage, diagnostics, event_type, sequence, response, message, choices, count };
 enum class Choice : std::uint8_t { index, delta, message, finish, count };
 enum class Delta : std::uint8_t { role, content, reasoning, tool_calls, count };
 struct Traits {
@@ -19,13 +19,17 @@ struct Traits {
   static constexpr auto delta_count = static_cast<std::size_t>(Delta::count);
   static constexpr Root choices_field = Root::choices;
   static constexpr Choice delta_field = Choice::delta;
-  using RootDfa = NameDfa<Root, Name<"id", Root::id>, Name<"model", Root::model>, Name<"service_tier", Root::tier>, Name<"provider", Root::provider>,
-                          Name<"error", Root::error>, Name<"usage", Root::usage>, Name<"choices", Root::choices>>;
+  using RootDfa =
+      NameDfa<Root, Name<"id", Root::id>, Name<"model", Root::model>, Name<"service_tier", Root::tier>, Name<"provider", Root::provider>,
+              Name<"error", Root::error>, Name<"usage", Root::usage>, Name<"prompt_cache_diagnostics", Root::diagnostics>, Name<"type", Root::event_type>,
+              Name<"sequence_number", Root::sequence>, Name<"response", Root::response>, Name<"message", Root::message>, Name<"choices", Root::choices>>;
   using ChoiceDfa =
       NameDfa<Choice, Name<"index", Choice::index>, Name<"delta", Choice::delta>, Name<"message", Choice::message>, Name<"finish_reason", Choice::finish>>;
   using DeltaDfa = NameDfa<Delta, Name<"role", Delta::role>, Name<"content", Delta::content>, Name<"reasoning_content", Delta::reasoning>,
                            Name<"tool_calls", Delta::tool_calls>>;
-  static constexpr bool retain_root(Root field) noexcept { return field == Root::usage; }
+  static constexpr bool retain_root(Root field) noexcept {
+    return field == Root::usage || field == Root::diagnostics || field == Root::sequence || field == Root::response || field == Root::message;
+  }
   static constexpr bool retain_delta(Delta field) noexcept { return field == Delta::tool_calls; }
 };
 enum class FinishKind : std::uint8_t { length, filtered, tools, stop };
@@ -44,9 +48,10 @@ struct DeltaValue {
   ir::Json extras;
 };
 struct Event {
-  bool provider_error = false, choice_present = false;
+  bool provider_error = false, choice_present = false, evidence_final = false;
   ProviderIdentity identity;
-  ir::Json usage;
+  ir::Json usage, diagnostics, nested;
+  std::optional<std::int64_t> sequence;
   std::optional<DeltaValue> delta;
   std::optional<FinishKind> finish;
 };
@@ -79,9 +84,24 @@ inline ir::Result<Event> parse(std::string_view input, ir::JsonScanMode mode = i
      !identity(Root::provider, event.identity.provider))
     return sw::schema("invalid provider identity");
   event.usage = std::move(root.get(Root::usage).retained);
+  event.diagnostics = std::move(root.get(Root::diagnostics).retained);
+  event.nested = std::move(root.get(root.get(Root::response).type != sw::Type::absent ? Root::response : Root::message).retained);
+  auto const& sequence = root.get(Root::sequence).retained;
+  if(sequence.is_number_unsigned()) {
+    auto n = sequence.get<std::uint64_t>();
+    if(n <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) event.sequence = static_cast<std::int64_t>(n);
+  } else if(sequence.is_number_integer()) event.sequence = sequence.get<std::int64_t>();
+  else if(sequence.is_boolean()) event.sequence = sequence.get<bool>() ? 1 : 0;
+  auto const& type = root.get(Root::event_type);
+  bool implicit_event = !type.present() || (type.type == sw::Type::string && type.text.empty());
+  event.evidence_final = type.text == "response.completed" || type.text == "response.failed" || type.text == "response.incomplete" ||
+                         type.text == "message_delta" || type.text == "message_stop";
   if(root.get(Root::choices).type == sw::Type::absent) return sw::schema("missing completion choices");
   if(root.get(Root::choices).type != sw::Type::array || envelope.choices > 1) return sw::schema("one completion choice required");
-  if(!envelope.choices) return event;
+  if(!envelope.choices) {
+    event.evidence_final |= implicit_event;
+    return event;
+  }
   if(!envelope.choice_object) return sw::schema("invalid completion choice");
   event.choice_present = true;
   auto const& index = choice.get(Choice::index);
@@ -116,6 +136,7 @@ inline ir::Result<Event> parse(std::string_view input, ir::JsonScanMode mode = i
     event.finish = FinishDfa::match(finish.text);
     if(!event.finish) return sw::schema("unsupported completion finish");
   }
+  event.evidence_final |= implicit_event && bool(event.finish);
   return event;
 }
 }
