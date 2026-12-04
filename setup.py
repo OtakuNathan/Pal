@@ -54,7 +54,7 @@ class NativeResidentBuild(build_ext):
         targets = [ext.name]
         if http_enabled and payload_enabled:
             targets += [f"pal_model_{shape}" for shape in (
-                "openai_completion", "anthropic_messages", "openai_response", "gemini_interactions", "default_assembly", "common_strategies", "deepseek_assembly", "gemini_assembly")]
+                "openai_completion", "anthropic_messages", "openai_response", "gemini_interactions", "default_assembly", "common_strategies", "deepseek_assembly", "gemini_assembly", "chatgpt_assembly")]
         command = ["cmake", "--build", str(build), "--config", "Release",
                    "--target", *targets]
         if self.parallel:

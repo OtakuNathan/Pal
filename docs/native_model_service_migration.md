@@ -299,3 +299,37 @@ checks, 145 expected mutant counterexamples. Separate generated
 WebSocket phase, operation, handle and bridge conformance/safety suites:
 12 safe checks and 24 expected mutant counterexamples. Both runs exited
 zero with the approved TLC jar.
+
+Subscription wire-policy milestone (ABI 55): an independent
+`chatgpt_assembly` now binds a read-Lease model wire policy. The
+Responses shape supplies owned incremental input items and a root value,
+and uses an item read Lease for model guard validation. Subscription
+system role mapping, unsupported parameters, forced store=false,
+tool namespace wrapping and outbound replay namespace are implemented in
+the model image, not in the resident or generic IO. The transformed wire
+is what gets frozen. Namespaced provider tool items retain exact raw
+replay; unknown namespaces are refused at item opening, closing and
+terminal validation, while ordinary unbound Responses remain strict.
+Nonstream admission refuses before submission; incomplete or bare
+terminals cannot claim successful subscription settlement. The existing
+Responses generated state machine owns the phase relation; no new
+phase topology has been introduced.
+
+This milestone uses only isolated HTTP/SSE shape fixtures with synthetic
+credentials to compare the exact request and tool/replay parity against
+the portable subscription codec (including frozen history). It does not
+claim production WebSocket submission, profile refresh or quota pause
+ownership. The actual configured ChatGPT endpoints remain excluded from
+native admission until those mechanisms are joined.
+Verification: exception-disabled build, CTest 44/44, 401 broad portable/
+native/architecture regressions (1 opposite ABI skip), and 175 final
+Responses/provider/marker tests after correcting the active empty-string
+argument placeholder check. The 20 dedicated subscription cases include
+full/frozen wire parity, exact namespaced replay, item-open/item-close/
+terminal namespace validation both with and without streamed argument
+deltas, no accepted tool on failed/incomplete/missing terminal, and
+nonstream refusal before wire. Actual TLC on
+`SubscriptionResponseSafety`, extending the generated Responses item
+relation, passed; all four deliberate missing-namespace-guard and
+incomplete-success mutants produced their intended counterexamples.
+The new guard model is in the full registry proof runner.

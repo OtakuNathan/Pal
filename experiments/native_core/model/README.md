@@ -1497,3 +1497,18 @@ FF frame until the actual lower operation resolves. Allocation refusal is
 typed even in the exception-disabled build. This is generic plumbing, not
 a Responses-specific transport or a completed OAuth route. The lower
 WebSocket Jacquard machines still own connection and operation phases.
+
+### Subscription wire policy (image ABI 55 / host SO 55)
+
+The registered `chatgpt_assembly` owns an independent erased model wire
+policy. Responses projection transfers newly authored wire items and the
+root by value, and response validation receives a short read Lease.
+System/developer mapping, tool namespace wrapping, outgoing function
+namespace, subscription parameter omission and the completed-event
+requirement belong to the model image. The shape retains its strict
+structural decoder and exact raw replay. An unbound namespace remains a
+failure on ordinary Responses images; the subscription model accepts
+only its explicitly authorized namespace. Adaptation happens before
+sealing L, rather than rewriting historical JSON on every request.
+A subscription-specific HTTP fixture exercises the codec only; actual
+WebSocket generation and OAuth admission are still separate work.

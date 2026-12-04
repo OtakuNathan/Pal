@@ -295,6 +295,8 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
     }
     template <class Done> portal::async_submission execute(Generate cmd, Done done) {
       if(cmd.response_message_id.empty() || !cmd.timeout_ms) return complete<GenerateResult>(done, invalid_shape_request("invalid generation admission"));
+      if(config.wire_policy && (*config.wire_policy)->requires_completed_event() && !cmd.streaming)
+        return complete<GenerateResult>(done, unsupported_request("model requires a completed streaming event"));
       if(auto failed = validate_basic(config, cmd.request, features)) return complete<GenerateResult>(done, std::move(*failed));
       if(!next_id || streams.size() + auxiliaries.size() >= 8) return complete<GenerateResult>(done, failure(FailureKind::unavailable));
       ShapeResult<http::Request> prepared;

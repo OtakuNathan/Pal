@@ -593,6 +593,25 @@ def main() -> int:
             "--check", "--terminals", '{"Settled"}')
         check(item, item.stem)
         check(item_safety, item_safety.stem, extra_support=item)
+        subscription = SPEC / "SubscriptionResponseSafety.tla"
+        check(subscription, subscription.stem, extra_support=item)
+        subscription_mutants = (
+            ("subscription_foreign_open", r"""event' = "OpenItem" /\ candidate""", "event' = \"OpenItem\"", "NamespaceExact"),
+            ("subscription_foreign_close", r"""event' = "CloseItem" /\ candidate""", "event' = \"CloseItem\"", "NamespaceExact"),
+            ("subscription_foreign_terminal", r"""event' = "Settle" /\ candidate""", "event' = \"Settle\"", "NamespaceExact"),
+            ("subscription_incomplete_success", r'/\ terminalKind = "completed"', r'/\ TRUE', "CompletedOnly"),
+        )
+        for name, before, after, invariant in subscription_mutants:
+            path = work / name
+            path.mkdir()
+            source = subscription.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / subscription.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=item)
         for name, before, after, invariant, marker in (
             ("responses_wrong_item", r"/\ i=committed+1", r"/\ TRUE", "ItemExact", "OpenItem =="),
             ("responses_wrong_block", r"/\ b=blocks+1", r"/\ TRUE", "BlockExact", "OpenBlock =="),

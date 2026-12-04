@@ -292,6 +292,18 @@ public:
   virtual ~ModelResponseHooks() = default;
 };
 using ModelHookAccess = lease::access::shared_access<ModelResponseHooks const>;
+// Optional model-owned wire adaptation. Shapes transfer only the new
+// owned item or root surface, and validate response items using read Lease.
+// A model cannot mutate a sealed projection or the resident transport.
+class ModelWirePolicy {
+public:
+  virtual ir::Result<ir::Json> input_item(ir::Json) const noexcept = 0;
+  virtual ir::Result<ir::Json> request_root(ir::Json) const noexcept = 0;
+  virtual ir::Status validate_response_item(lease::access::shared_access<ir::Json const>) const noexcept = 0;
+  virtual bool requires_completed_event() const noexcept = 0;
+  virtual ~ModelWirePolicy() = default;
+};
+using ModelWireAccess = lease::access::shared_access<ModelWirePolicy const>;
 struct CancelSignalled {};
 using CancelResult = std::variant<CancelSignalled, Failure>;
 struct Joined {
@@ -308,6 +320,7 @@ struct EndpointConfig {
   std::optional<StrategyAccess> strategy{};
   std::optional<ModelHookAccess> response_hooks{};
   std::optional<ContinuationAccess> continuation{};
+  std::optional<ModelWireAccess> wire_policy{};
 };
 // Resident-owned transport services. Generations retain owning port pins, never
 // link their own network executor or acquire a second scheduling authority.

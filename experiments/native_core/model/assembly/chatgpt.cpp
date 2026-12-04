@@ -1,0 +1,63 @@
+#include "pal_native/model_assembly.hpp"
+
+namespace pal::native_v1::model {
+namespace {
+class SubscriptionWire final : public ModelWirePolicy {
+public:
+  ir::Result<ir::Json> input_item(ir::Json value) const noexcept override {
+    if(!value.is_object()) return ir::Error{ir::ErrorKind::schema, "subscription input item is not an object"};
+    if(value.contains("role") && value.at("role") == "system") value["role"] = "developer";
+    if(value.contains("type") && value.at("type") == "function_call") value["namespace"] = "pal";
+    return value;
+  }
+  ir::Result<ir::Json> request_root(ir::Json value) const noexcept override {
+    if(!value.is_object()) return ir::Error{ir::ErrorKind::schema, "subscription root is not an object"};
+    for(auto field : {"background", "conversation", "max_output_tokens", "max_tool_calls", "metadata", "moderation", "multi_agent", "prompt",
+                      "prompt_cache_retention", "safety_identifier", "temperature", "top_logprobs", "top_p", "truncation", "user", "previous_response_id"})
+      value.erase(field);
+    value["store"] = false;
+    if(auto tools = value.find("tools"); tools != value.end()) {
+      if(!tools->is_array()) return ir::Error{ir::ErrorKind::schema, "subscription tools are not an array"};
+      auto entries = std::move(*tools);
+      *tools = ir::Json::array({{{"type", "namespace"}, {"name", "pal"}, {"description", "Pal tools"}, {"tools", std::move(entries)}}});
+    }
+    return value;
+  }
+  ir::Status validate_response_item(lease::access::shared_access<ir::Json const> value) const noexcept override {
+    return value.read([](auto const& item) -> ir::Status {
+      if(!item.is_object()) return ir::Error{ir::ErrorKind::schema, "subscription response item is not an object"};
+      auto field = item.find("namespace");
+      if(field != item.end() && !field->is_null() && *field != "pal") return ir::Error{ir::ErrorKind::schema, "unexpected subscription tool namespace"};
+      return {};
+    });
+  }
+  bool requires_completed_event() const noexcept override { return true; }
+};
+class SubscriptionAssembler final : public ModelAssembler {
+public:
+  ServiceBinding bind(EndpointConfig config, IoPorts io, std::unique_ptr<ShapeFactory> shape, StrategyAccess strategy) noexcept override {
+    if(!shape || config.shape.value != "openai_response" || config.model_id.empty() || config.base_url.empty()) return {{RegistryCode::bind_refused}};
+    // Subscription's public profile has semantic checkpoint only and no
+    // explicit provider marker/count/compact operation. Do not silently
+    // discard those incompatible model options.
+    if(config.model_options.contains("cache_marker_policy") || config.model_options.contains("compact_cache_marker_policy"))
+      return {{RegistryCode::bind_refused}};
+    for(auto field : {"count_input", "compact"}) {
+      auto at = config.model_options.find(field);
+      if(at != config.model_options.end() && (!at->is_boolean() || at->get<bool>())) return {{RegistryCode::bind_refused}};
+    }
+    static const SubscriptionWire policy;
+    config.strategy.emplace(std::move(strategy));
+    config.wire_policy.emplace(lease::access::make_ro(static_cast<ModelWirePolicy const&>(policy)));
+    return shape->bind(std::move(config), std::move(io));
+  }
+};
+ModelAssembler* create() noexcept { return new SubscriptionAssembler; }
+void destroy(ModelAssembler* value) noexcept { delete value; }
+}
+}
+extern "C" [[gnu::visibility("default")]] pal::native_v1::model::ModelAssemblyV1 const* pal_model_assembly_v1() noexcept {
+  using namespace pal::native_v1::model;
+  static constexpr ModelAssemblyV1 descriptor{module_abi, sizeof(ModelAssemblyV1), "chatgpt_assembly", create, destroy};
+  return &descriptor;
+}

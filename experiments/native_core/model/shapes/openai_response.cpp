@@ -159,6 +159,11 @@ struct ResponsesConverter {
   }
   static ShapeStatus push(EndpointConfig const& config, ProjectionState& state, ir::Json item, std::optional<ir::WireComponent> attribution = {},
                           std::optional<std::reference_wrapper<ir::Json const>> raw = {}) {
+    if(config.wire_policy) {
+      auto adapted = (*config.wire_policy)->input_item(std::move(item));
+      if(auto* error = std::get_if<ir::Error>(&adapted)) return request_ir_failure(*error);
+      item = std::move(std::get<0>(adapted));
+    }
     // The local immutable replay source is the portable span/diagnostic
     // contract. Cleanup changes transmitted controls, not raw attribution
     // or preamble equivalence. The borrow never leaves this call.
@@ -358,9 +363,9 @@ struct ResponsesConverter {
                (protocol_control_count(emitted, "prompt_cache_breakpoint") || protocol_control_count(emitted, "cache_control"))) {
               auto semantic = emitted;
               strip_cache_envelope(config, semantic, true);
-              return read_response_item(replay, semantic, input.size(), false);
+              return read_response_item(config, replay, semantic, input.size(), false);
             }
-            return read_response_item(replay, emitted, input.size(), false);
+            return read_response_item(config, replay, emitted, input.size(), false);
           }();
           if(auto* error = std::get_if<ir::Error>(&decoded)) return request_ir_failure(*error);
           if(auto error = push(config, state, std::move(emitted), {}, std::cref(item))) return error;
@@ -504,6 +509,11 @@ struct ResponsesConverter {
         body["tools"].push_back(std::move(definition));
       }
       if(request.policy.tool_choice != "omit") body["tool_choice"] = request.policy.tool_choice;
+    }
+    if(config.wire_policy) {
+      auto adapted = (*config.wire_policy)->request_root(std::move(body));
+      if(auto* error = std::get_if<ir::Error>(&adapted)) return request_ir_failure(*error);
+      return std::move(std::get<0>(adapted));
     }
     return body;
   }

@@ -60,7 +60,8 @@ class Loopback:
                 is_sse = fixture.streaming and status == 200
                 data = json.dumps(value).encode()
                 if is_sse:
-                    data = b"data: " + data + b"\n\n"
+                    frames = value if isinstance(value, list) else [value]
+                    data = b"".join(b"data: " + json.dumps(frame).encode() + b"\n\n" for frame in frames)
                 self.send_response(status)
                 self.send_header("Content-Type", "text/event-stream" if is_sse else "application/json")
                 self.send_header("Content-Length", str(len(data)))

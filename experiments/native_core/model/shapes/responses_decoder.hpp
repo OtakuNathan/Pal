@@ -41,12 +41,12 @@ inline ir::Status response_header(ir::Json const& item, bool active = false) {
 inline ir::Status response_blocks(ir::Json const& item, bool reasoning, bool active = false) {
   RESP_STATUS(response_header(item, active));
   if(reasoning) {
-    RESP_STATUS(require_fields_result(item, {"type", "id", "status", "summary", "encrypted_content"}));
+    RESP_STATUS(require_fields_result(item, {"type", "id", "status", "summary", "encrypted_content", "namespace"}));
     RESP_REQUIRE(item.contains("type") && item.at("type") == "reasoning", "invalid reasoning item");
     RESP_REQUIRE(!present(item, "encrypted_content") || item.at("encrypted_content").is_string(), "invalid encrypted reasoning");
     if(!present(item, "summary")) return {};
   } else {
-    RESP_STATUS(require_fields_result(item, {"type", "id", "role", "status", "content"}));
+    RESP_STATUS(require_fields_result(item, {"type", "id", "role", "status", "content", "namespace"}));
     RESP_REQUIRE(item.contains("type") && item.at("type") == "message" && (!present(item, "role") || item.at("role") == "assistant"),
                  "unsupported responses message");
   }
@@ -56,7 +56,7 @@ inline ir::Status response_blocks(ir::Json const& item, bool reasoning, bool act
 }
 inline ir::Status response_call_header(ir::Json const& item, bool active = false) {
   RESP_STATUS(response_header(item, active));
-  RESP_STATUS(require_fields_result(item, {"type", "id", "status", "call_id", "name", "arguments"}));
+  RESP_STATUS(require_fields_result(item, {"type", "id", "status", "call_id", "name", "arguments", "namespace"}));
   RESP_TRY(id, required_text(item, "call_id"));
   RESP_TRY(name, required_text(item, "name"));
   RESP_REQUIRE(item.contains("type") && item.at("type") == "function_call" && !blank(id) && !blank(name), "invalid responses call");
@@ -79,8 +79,14 @@ inline ir::Result<std::string> response_item_id(SemanticDraftCore const& draft, 
   if(type == "function_call" && (!present(item, "id") || item.at("id").get_ref<std::string const&>().empty())) return required_text(item, "call_id");
   return item_identity_result(draft, item, index);
 }
-inline ir::Result<ObservationBatchCore> read_response_item(SemanticDraftCore& draft, ir::Json const& item, std::size_t index, bool commit = true,
-                                                           bool open = false) {
+inline ir::Status validate_model_item(EndpointConfig const& config, ir::Json const& item) {
+  if(config.wire_policy) return (*config.wire_policy)->validate_response_item(lease::access::make_ro(item));
+  if(item.contains("namespace")) return semantic_error("unbound response item namespace");
+  return {};
+}
+inline ir::Result<ObservationBatchCore> read_response_item(EndpointConfig const& config, SemanticDraftCore& draft, ir::Json const& item, std::size_t index,
+                                                           bool commit = true, bool open = false) {
+  RESP_STATUS(validate_model_item(config, item));
   RESP_TRY(type, required_text(item, "type"));
   ObservationBatchCore observations;
   ItemKind kind;
@@ -113,7 +119,9 @@ inline ir::Result<ObservationBatchCore> read_response_item(SemanticDraftCore& dr
   }
   return observations;
 }
-inline ir::Result<bool> same_response_content(ir::Json const& left, ir::Json const& right, bool active = false) {
+inline ir::Result<bool> same_response_content(EndpointConfig const& config, ir::Json const& left, ir::Json const& right, bool active = false) {
+  RESP_STATUS(validate_model_item(config, left));
+  RESP_STATUS(validate_model_item(config, right));
   RESP_TRY(kind, required_text(left, "type"));
   RESP_TRY(right_kind, required_text(right, "type"));
   if(kind != right_kind) return false;
@@ -121,7 +129,9 @@ inline ir::Result<bool> same_response_content(ir::Json const& left, ir::Json con
     RESP_STATUS(response_call_header(left, active));
     RESP_TRY(call, response_call(right));
     if(left.at("call_id") != call.call_id || left.at("name") != call.name) return false;
-    if(active && (!present(left, "arguments") || left.at("arguments").empty())) return true;
+    if(active && (!present(left, "arguments") || left.at("arguments").empty() ||
+                  (left.at("arguments").is_string() && left.at("arguments").get_ref<std::string const&>().empty())))
+      return true;
     if(!present(left, "arguments")) return call.arguments.empty();
     if(left.at("arguments").is_string() && present(right, "arguments") && right.at("arguments").is_string())
       return left.at("arguments") == right.at("arguments");
@@ -282,7 +292,7 @@ class ResponsesDecoder final {
       RESP_REQUIRE(final.is_array(), "invalid responses output");
       if(items.empty()) {
         for(auto const& item : final) {
-          RESP_TRY(read, read_response_item(draft, item, items.size()));
+          RESP_TRY(read, read_response_item(config, draft, item, items.size()));
           (void)read;
           items.push_back(item);
         }
@@ -292,7 +302,7 @@ class ResponsesDecoder final {
           RESP_TRY(a, response_item_id(draft, items[i], i));
           RESP_TRY(b, response_item_id(draft, final[i], i));
           RESP_REQUIRE(a == b, "responses item identity changed");
-          RESP_TRY(same, same_response_content(items[i], final[i]));
+          RESP_TRY(same, same_response_content(config, items[i], final[i]));
           RESP_REQUIRE(same, "responses final item content mismatch");
         }
         items = final;
@@ -320,6 +330,7 @@ class ResponsesDecoder final {
     // Explicit cold variants retain the complete original provider detail or
     // the legacy bare terminal object. No retry on a refused typed parse.
     if(kind == bare) {
+      RESP_REQUIRE(!config.wire_policy || !(*config.wire_policy)->requires_completed_event(), "model requires a completed streaming event");
       RESP_TRY(value, ir::parse_json(frame.data));
       if(present(value, "error") || (present(value, "status") && value.at("status") == "failed")) {
         bool final = value.contains("output") || value.contains("content");
@@ -336,7 +347,8 @@ class ResponsesDecoder final {
       RESP_TRY(value, ir::parse_json(frame.data));
       return ObservationBatchCore(provider_failed(std::move(value), kind == failed || kind == completed || kind == incomplete));
     };
-    if(kind == error || kind == failed) return provider_error();
+    if(kind == error || kind == failed || (kind == incomplete && config.wire_policy && (*config.wire_policy)->requires_completed_event()))
+      return provider_error();
     if(kind == created || kind == progress) {
       RESP_REQUIRE((kind != created || phase.state() == Phase::State::Waiting) && phase.state() != Phase::State::Settled, "invalid response start");
       auto const& response = event.payload;
@@ -364,7 +376,7 @@ class ResponsesDecoder final {
     }
     if(kind == item_added) {
       RESP_REQUIRE(phase.state() == Phase::State::BetweenItems && !active && std::uint64_t(event.output) == items.size(), "invalid responses item start");
-      RESP_TRY(observed, read_response_item(draft, event.payload, items.size(), false, true));
+      RESP_TRY(observed, read_response_item(config, draft, event.payload, items.size(), false, true));
       active = std::move(event.payload);
       transition<Phase::Event::OpenItem>();
       return observed;
@@ -439,7 +451,7 @@ class ResponsesDecoder final {
       RESP_REQUIRE(a == id, "responses item identity changed");
       RESP_REQUIRE(phase.state() != Phase::State::ArgumentsDone || (present(final, "arguments") && active->at("arguments") == final.at("arguments")),
                    "responses completed arguments changed");
-      RESP_TRY(same, same_response_content(*active, final, true));
+      RESP_TRY(same, same_response_content(config, *active, final, true));
       RESP_REQUIRE(same, "responses item content mismatch");
       ObservationBatchCore observations;
       RESP_TRY(item_kind, required_text(final, "type"));
