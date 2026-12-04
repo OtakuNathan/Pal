@@ -5863,3 +5863,39 @@ memory and shared-library mappings; sidecar processes are excluded.
 PSS depends on concurrent page sharing. These are measured fixture
 results, not a universal idle-memory claim. Proof:
 `/var/tmp/pal-text-context-digest.Q0VnK7/runtime-native-rss-pss.json`.
+
+## Native text context identity (7886d28e)
+
+All eight local native/portable batches completed from the detached
+business commit. JUnit totals: 9,480 native passes / 99 skips and
+8,621 portable passes / 958 skips, zero failures/errors. The CPython
+3.12 installed wheel passed 155 focused cases. The actual no-exception
+build passed all 41 CTests; 121 focused cases, 102-file contract mypy and
+formal inventory also passed. Existing turn-publication and history-round
+TLC suites passed seven safe configurations and detected all 17 expected
+mutants. No new machine topology was introduced.
+
+The text hashing driver checked the old canonical JSON digest, Unicode,
+control bytes, malformed input and bounded SSE2/staging-buffer seams.
+Unsuppressed standalone Memcheck reported 339,369 allocations and frees,
+no invalid accesses and no retained memory. Six integrated real
+resident HTTP/tool cases passed under Memcheck. The unsuppressed
+Memcheck process status was 17: 27 leak contexts, 2,664 definite bytes
+and 1,264 possible bytes, zero indirectly lost. These match the preceding
+third-party import/loader loss signature, with no reported invalid
+reads/writes/frees or uninitialized use. This is not a claim of
+whole-process leak freedom.
+
+Same-image warmed context identity measurements (median/P95 in
+microseconds; Python tracemalloc peak bytes):
+
+| Candidates × characters | Authored JSON median/P95 | Native typed text median/P95 | Python peak old → new |
+|---|---:|---:|---:|
+| 8 × 256 | 150.78 / 177.04 | 122.05 / 139.78 | 11,879 → 1,783 |
+| 64 × 1024 | 1,415.60 / 1,464.03 | 1,007.73 / 1,051.91 | 268,105 → 2,783 |
+| 128 × 8192 | 9,901.96 / 10,203.49 | 5,766.73 / 6,032.65 | 3,920,765 → 3,815 |
+
+Resident ELF .text grew from 3,517,688 to 3,520,824 bytes. The measurement
+is scoped digest work, not total resident PSS; the separate whole-process
+fixture above reports the latter. No hardware I-cache counter was sampled.
+Proof logs: `/var/tmp/pal-text-context-digest.Q0VnK7`.
