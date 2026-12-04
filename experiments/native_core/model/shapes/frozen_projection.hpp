@@ -1,5 +1,6 @@
 #pragma once
 #include "pal_native/model_types.hpp"
+#include "pal_native/utf8_whitespace.hpp"
 #include "shape_validation.hpp"
 #include "wire_json.hpp"
 #include <algorithm>
@@ -202,6 +203,34 @@ inline ShapeStatus freeze_array_values(std::vector<http::UploadChunk>& out, std:
   frozen_count += count;
   return {};
 }
+// Python's string merge uses Unicode whitespace. Only trim a validated
+// scalar at the boundary; malformed bytes are retained for the ordinary
+// typed wire validator. Neither operation scans the interior of the text.
+inline bool seam_whitespace(std::string_view scalar) noexcept {
+  if(!ir::valid_utf8(scalar)) return false;
+  std::size_t pos = 0;
+  return !scalar.empty() && utf8::consume_whitespace(scalar, pos) && pos == scalar.size();
+}
+inline std::size_t seam_trim_begin(std::string_view value) noexcept {
+  std::size_t begin = 0;
+  while(begin < value.size()) {
+    auto next = begin + 1;
+    while(next < value.size() && (static_cast<unsigned char>(value[next]) & 0xc0) == 0x80) ++next;
+    if(!seam_whitespace(value.substr(begin, next - begin))) break;
+    begin = next;
+  }
+  return begin;
+}
+inline std::size_t seam_trim_end(std::string_view value) noexcept {
+  auto end = value.size();
+  while(end) {
+    auto start = end - 1;
+    while(start && (static_cast<unsigned char>(value[start]) & 0xc0) == 0x80) --start;
+    if(!seam_whitespace(value.substr(start, end - start))) break;
+    end = start;
+  }
+  return end;
+}
 inline ShapeResult<http::UploadChunk> seal_string_content(WireStorage& storage, std::string_view text) {
   auto encoded = dump_wire(ir::Json(std::string(text)));
   if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);
@@ -258,8 +287,8 @@ struct WireArray {
       auto& content = last.at("content").get_ref<std::string&>();
       if(!content.empty()) {
         if(seam->trailing) return invalid_shape_request("untrimmed system seam changed");
-        auto end = content.find_last_not_of(" \t\r\n\v\f");
-        auto length = end == std::string::npos ? (seam->nonblank ? 0 : content.size()) : end + 1;
+        auto end = seam_trim_end(content);
+        auto length = end ? end : (seam->nonblank ? 0 : content.size());
         if(length) {
           auto sealed = seal_string_content(storage, std::string_view(content).substr(0, length));
           if(auto* error = std::get_if<Failure>(&sealed)) return std::move(*error);
@@ -270,7 +299,7 @@ struct WireArray {
           if(auto* error = std::get_if<Failure>(&sealed)) return std::move(*error);
           seam->trailing = std::move(std::get<0>(sealed));
         }
-        if(end != std::string::npos) seam->nonblank = true;
+        if(end) seam->nonblank = true;
         content.clear();
       }
     } else seam.reset();
@@ -510,8 +539,10 @@ public:
   ShapeResult<http::Request> encode(EndpointConfig const& config, ir::Request const& request, bool streaming, WireStorage& storage, Validate&& validate,
                                     GenerationEvidence* evidence = nullptr) {
     return encode_with(config, request, storage, std::forward<Validate>(validate),
-                       [streaming, &request, evidence](EndpointConfig const& c, State& current, ir::Json& root) -> ShapeResult<http::Request> {
-                         if constexpr(requires { Converter::finalize_projection_generation(c, request, current, root, evidence); }) {
+                       [streaming, &request, evidence, &storage](EndpointConfig const& c, State& current, ir::Json& root) -> ShapeResult<http::Request> {
+                         if constexpr(requires { Converter::finalize_projection_generation(c, request, current, root, evidence, storage); }) {
+                           if(auto error = Converter::finalize_projection_generation(c, request, current, root, evidence, storage)) return std::move(*error);
+                         } else if constexpr(requires { Converter::finalize_projection_generation(c, request, current, root, evidence); }) {
                            if(auto error = Converter::finalize_projection_generation(c, request, current, root, evidence)) return std::move(*error);
                          } else if constexpr(requires { Converter::finalize_projection_generation(c, request, current, root); }) {
                            if(auto error = Converter::finalize_projection_generation(c, request, current, root)) return std::move(*error);

@@ -102,7 +102,10 @@ ir::LeftStamp stamp(ir::Json const& value) {
 }
 int main(int argc, char** argv) {
   check(argc == 4 || argc == 5);
-  if(argc == 5) check(std::string_view(argv[4]) == "instructions" || std::string_view(argv[4]) == "marker-explicit");
+  auto option = argc == 5 ? std::string_view(argv[4]) : std::string_view{};
+  if(argc == 5)
+    check(option == "instructions" || option == "marker-explicit" || option == "marker-hybrid" || option == "marker-gateway-explicit" ||
+          option == "marker-gateway-hybrid");
   std::string input(std::istreambuf_iterator<char>(std::cin), {});
   auto steps = ir_test::take(ir::parse_json(input));
   check(steps.is_array());
@@ -116,11 +119,13 @@ int main(int argc, char** argv) {
     m::Registry registry;
     auto config = m::EndpointConfig{"endpoint", "offline", argv[3], {argv[2]}, {{"X-Arbitrary", "one"}}, ir::Json::object()};
     if(config.shape.value != "openai_completion") config.model_options = {{"count_input", true}};
-    if(argc == 5 && std::string_view(argv[4]) == "instructions") config.model_options["instructions"] = true;
-    if(argc == 5 && std::string_view(argv[4]) == "marker-explicit") {
-      check(config.shape.value == "openai_response");
-      config.model_options["cache_affinity"] = {{"kind", "key"}, {"profile", ""}};
-      config.model_options["cache_marker_policy"] = {{"mode", "explicit"}, {"gateway", false}, {"lookup_limit", 4}};
+    if(option == "instructions") config.model_options["instructions"] = true;
+    if(option.starts_with("marker-")) {
+      check(config.shape.value == "openai_response" || config.shape.value == "openai_completion");
+      bool gateway = option.starts_with("marker-gateway-"), hybrid = option.ends_with("-hybrid");
+      config.model_options["cache_affinity"] = {{"kind", gateway ? "key_session" : "key"}, {"profile", ""}};
+      config.model_options["cache_marker_policy"] = {{"mode", hybrid ? "hybrid" : "explicit"}, {"gateway", gateway}, {"lookup_limit", hybrid ? 2 : 4}};
+      if(config.shape.value == "openai_completion") config.model_options["instructions"] = true;
     }
     check(bool(registry.publish(argv[1], config, {http, nullptr, storage})));
     auto service = registry.bind("endpoint");
@@ -142,6 +147,25 @@ int main(int argc, char** argv) {
         request.tools = ir_test::take(ir::NativeValues::seal_tools({{"tool", "description", {{"bad", std::numeric_limits<double>::quiet_NaN()}}}}));
       auto bound = ir_test::take(ir::NativeValues::seal_request(std::move(request)));
       auto result = run(loop, service.generate({bound, "malformed", false, 3000}));
+      auto* failed = std::get_if<m::Failure>(&result);
+      check(failed && failed->kind == m::FailureKind::invalid_request && failed->extent == m::Extent::not_submitted &&
+            failed->ir_error == ir::ErrorKind::schema);
+      check(http->admissions == 0);
+    }
+
+    if(config.shape.value == "openai_completion") {
+      ir::Message left, right;
+      left.message_id = "blank-system";
+      left.role = ir::Role::system;
+      left.parts.emplace_back(ir::Text{" "});
+      right.message_id = "malformed-merged-system";
+      right.role = ir::Role::system;
+      right.parts.emplace_back(ir::Text{std::string("\xc0\x80", 2)});
+      ir::Request request;
+      request.messages = ir_test::take(ir::NativeValues::seal_messages({std::move(left), std::move(right)}));
+      request.policy.max_output_tokens = 1;
+      auto bound = ir_test::take(ir::NativeValues::seal_request(std::move(request)));
+      auto result = run(loop, service.generate({bound, "malformed-merged", false, 3000}));
       auto* failed = std::get_if<m::Failure>(&result);
       check(failed && failed->kind == m::FailureKind::invalid_request && failed->extent == m::Extent::not_submitted &&
             failed->ir_error == ir::ErrorKind::schema);

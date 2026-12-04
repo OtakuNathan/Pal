@@ -1640,3 +1640,16 @@ explicit/hybrid cache modes still requires the small native marker evidence
 and keepalive/telemetry ownership contract. Completion and Messages marker
 policies remain separate migration work. ABI 24 / host soname 23 fence the
 new shape option; prompt IR soname 18 is unchanged.
+
+## Native Chat marker wire compiler (image ABI 31)
+
+Completion's native explicit/hybrid lower wire path now folds the portable
+marker selection policy over the actual merged Chat rows. String and array
+seams preserve immutable byte fragments and bounded marker sites across L
+and active R extension. Root guidance is normalized at the correct seam;
+the original frozen body is not rewritten. Native invalid configuration,
+stale storage coordinates and malformed input refuse before submission.
+This is the shape wire milestone; exact cache-prefix fingerprints, raw
+diagnostic attribution for merged rows, and resident automatic admission
+remain separate required work. The existing compatibility route remains
+selected for those profiles until the complete evidence contract is met.

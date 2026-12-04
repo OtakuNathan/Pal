@@ -6383,3 +6383,41 @@ fixed loopback SSE fixture, and the synthetic history was retained rather
 than discarded. The large-prompt fixture source and small result logs
 are in the same proof directory. Temporary private runtime roots were
 automatically removed.
+
+## Native Chat marker wire and retained merge seams (ABI 31 / host SO 30)
+
+Completion explicit/hybrid now has a lower shape implementation of the
+same bounded candidate fold as Responses, but coordinates identify
+merged Chat rows and blocks. The raw string seam retains escaped content
+and trailing whitespace; the final normalized text block wraps the
+existing fragments. An array seam retains structural block-closing
+offsets alongside each immutable chunk. Finishing the row transfers
+these sites and pins to its lane manifest; checked overlays inject a
+shared marker fragment without rewriting frozen content. Root guidance
+can prepend a new head without renumbering cached body sites. Unicode
+whitespace matches the portable merge; malformed native text cannot
+disappear through a merge without a typed refusal.
+
+The final focused suite passed 36 cases (including 20 direct/gateway ×
+explicit/hybrid × head cases across every legal L or active-pinned cut,
+empty/dynamic-only inputs, active seam extension, invalid policy and
+affinity, and the default admission fence). A later-system seam case
+also passed. The matrix compares the portable body and byte-identical
+native contiguous versus split/warm bodies over actual libcurl HTTP.
+The 1.83 MB seam fixture reused 1,830,239/1,830,147 bytes in explicit/
+hybrid mode, sealing only 788 and 853 bytes on warm requests. Final
+local preparation CPU was 48–95 us versus 5.9–6.1 ms contiguous in
+that fixture. It measures the lower wire compiler only, not yet the
+complete marker evidence or whole-turn latency.
+
+All four large standalone wire/projection Memcheck cases freed every
+allocation and reported zero errors. The broader suite passed 282 cases,
+nine actual default/pilot resident HTTP cases passed, all 42 exception-
+disabled CTests and 102-file mypy passed. Actual TLC passed all 35 safe
+configurations and detected 115 expected mutants. No lifecycle topology
+changed. Proof: `/var/tmp/pal-chat-marker.tELPfw`.
+
+Default Completion explicit/hybrid admission still requires native
+prefix fingerprint and raw merged-row diagnostic evidence. Lower wire
+parity alone does not grant admission or imply end-to-end cache-plan
+parity.

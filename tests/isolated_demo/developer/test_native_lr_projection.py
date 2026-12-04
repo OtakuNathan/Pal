@@ -93,7 +93,7 @@ def exchange(build, shape, steps, *, instructions=False, marker=False):
     try:
         result = subprocess.run([str(build / "native_model_projection_driver"), str(build / f"pal_model_{shape.value}.so"),
                                  shape.value, f"http://127.0.0.1:{server.server_port}/v1",
-                                 *(["instructions"] if instructions else ["marker-explicit"] if marker else [])],
+                                 *(["instructions"] if instructions else [marker if isinstance(marker, str) else "marker-explicit"] if marker else [])],
                                 input=json.dumps(steps, ensure_ascii=False), text=True, capture_output=True, timeout=40)
         assert result.returncode == 0, (result.stdout, result.stderr)
         return json.loads(result.stdout), seen
@@ -537,3 +537,176 @@ def test_marker_generation_count_share_binding_and_reuse_exact_wire(build, repla
         assert metrics[1]["reused"] == 0 and metrics[1]["sealed"] > 1_000_000
     else:
         assert metrics[1]["reused"] > 1_000_000 and metrics[1]["sealed"] < 4096
+
+
+def chat_marker_context(mode, gateway):
+    return ShapeContext(WireShape.OPENAI_COMPLETION, "endpoint", "offline",
+        capabilities={"prompt_cache": {"protocol": "openrouter_openai_explicit" if gateway else "openai_chat_explicit", "mode": mode}},
+        base_url="http://127.0.0.1:1/v1")
+
+
+def chat_marker_wire(request, context):
+    from pal.llm.prompt_cache import PromptCacheCoordinator
+    from pal.shared.json_values import thaw_json
+    codec = codec_for_shape(WireShape.OPENAI_COMPLETION)
+    raw = codec.encode(request, context)
+    coordinator = PromptCacheCoordinator()
+    plan = coordinator.plan(request, context, raw)
+    encoded = coordinator.inject(raw, plan)
+    return {**thaw_json(encoded.payload), **thaw_json(encoded.extra_body)}
+
+
+@pytest.mark.parametrize("mode", ["explicit", "hybrid"])
+@pytest.mark.parametrize("gateway", [False, True])
+@pytest.mark.parametrize("head_kind", ["merged", "array", "empty", "unicode", "none"])
+def test_completion_marker_wire_parity_at_every_merge_cut(build, mode, gateway, head_kind):
+    from pal.llm.ir import ReplayEnvelope
+    shape = WireShape.OPENAI_COMPLETION
+    stable = PromptRegionIR.STABLE_SYSTEM
+    settled = PromptRegionIR.SETTLED_HISTORY
+    active = PromptRegionIR.ACTIVE_INPUT
+    history = PromptRegionIR.ACTIVE_HISTORY
+    dynamic = PromptRegionIR.ACTIVE_DYNAMIC
+    if head_kind == "merged":
+        head = (text(MessageRole.SYSTEM, 'system } \" 中文 \t  ', "s0", region=stable),
+                text(MessageRole.DEVELOPER, "  developer \n", "s1", region=stable))
+    elif head_kind == "array":
+        head = (LLMMessageIR(MessageRole.SYSTEM, (TextPartIR("block0"), TextPartIR("block1")), message_id="s0", prompt_region=stable),
+                text(MessageRole.DEVELOPER, "developer", "s1", region=stable))
+    elif head_kind == "empty":
+        head = (text(MessageRole.SYSTEM, "", "s0", region=stable), text(MessageRole.DEVELOPER, "", "s1", region=stable))
+    elif head_kind == "unicode":
+        head = (text(MessageRole.SYSTEM, "\u3000first\u00a0", "s0", region=stable),
+                text(MessageRole.DEVELOPER, "\u2007second\u202f", "s1", region=stable),
+                text(MessageRole.SYSTEM, "\u2003", "s2", region=stable))
+    else:
+        head = ()
+    replay = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("old answer"),), message_id="old-answer",
+        prompt_region=settled, replay=ReplayEnvelope(shape, "endpoint", "offline",
+            {"message": {"role": "assistant", "content": "old answer"}}))
+    multi = LLMMessageIR(MessageRole.USER, (TextPartIR("active one"), TextPartIR("active two")), message_id="active",
+                         prompt_region=active, metadata={"continuity_part_index": 0})
+    calls = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("call"), ToolCallIR("a", "tool", {}), ToolCallIR("b", "tool", {})),
+                         message_id="calls", prompt_region=history)
+    results = (LLMMessageIR(MessageRole.TOOL, (ToolResultIR("a", "tool", "first"),), message_id="result-a", prompt_region=history),
+               LLMMessageIR(MessageRole.TOOL, (ToolResultIR("b", "tool", "second"),), message_id="result-b", prompt_region=history))
+    messages = (*head, text(MessageRole.USER, "early", "u0", region=settled),
+                text(MessageRole.USER, "merged early", "u1", region=settled), replay, multi,
+                text(MessageRole.USER, "active merged", "active-merged", region=active), calls, *results,
+                text(MessageRole.USER, "followup", "followup", region=history),
+                text(MessageRole.DEVELOPER, "dynamic context", "dynamic", region=dynamic),
+                text(MessageRole.USER, "after cutoff", "after", region=history))
+    complete = replace(tool_request(), messages=messages, logical_scope_id="chat-marker",
+                       request_instructions="root suffix } \" 中文")
+    context = chat_marker_context(mode, gateway)
+    expected = chat_marker_wire(complete, context)
+    steps = [entry("full", complete)]
+    calls_at = messages.index(calls)
+    leaf = 0
+    for cut in range(len(messages) + 1):
+        right = replace(complete, messages=messages[cut:])
+        # L owns only closed tool groups. Active pins may end within a group.
+        inside_group = calls_at < cut < calls_at + 3
+        first = entry("seal", right, segment=messages[:calls_at if inside_group else cut], left_stamp=stamp(cut + 1))
+        repeat = entry("reuse", right)
+        if inside_group:
+            first["active_leaves"] = [[message_to_payload(m) for m in messages[calls_at:cut]]]
+            first["active_order"] = repeat["active_order"] = [leaf]
+            leaf += 1
+        steps.extend((first, repeat))
+    marker = "marker-" + ("gateway-" if gateway else "") + mode
+    metrics, seen = exchange(build, shape, steps, marker=marker)
+    assert len(seen) == len(steps)
+    for index, raw in enumerate(seen):
+        assert json.loads(raw) == expected, index
+        assert raw == seen[0], index
+    assert all(row["admissions"] == 1 for row in metrics)
+
+
+@pytest.mark.parametrize("mode", ["explicit", "hybrid"])
+def test_completion_marker_reuses_frozen_string_and_array_seams(build, mode):
+    shape = WireShape.OPENAI_COMPLETION
+    base = tool_request()
+    left = (text(MessageRole.SYSTEM, 'root } \" 中文 ' * 30000 + "  \t", "s", region=PromptRegionIR.STABLE_SYSTEM),
+            text(MessageRole.USER, "retained a " * 60000, "u1", region=PromptRegionIR.SETTLED_HISTORY),
+            text(MessageRole.USER, "retained b " * 60000, "u2", region=PromptRegionIR.SETTLED_HISTORY))
+    r1 = (text(MessageRole.USER, "tail one", "r1", region=PromptRegionIR.ACTIVE_INPUT),)
+    r2 = (*r1, text(MessageRole.USER, "tail two", "r2", region=PromptRegionIR.ACTIVE_HISTORY))
+    r3 = (*r2, text(MessageRole.ASSISTANT, "closed", "r3", region=PromptRegionIR.ACTIVE_HISTORY))
+    req = lambda values: replace(base, messages=tuple(values), logical_scope_id="chat-marker-reuse", request_instructions="root tail")
+    steps = [entry("full", req(left + r1)), entry("seal", req(r1), segment=left, left_stamp=stamp(1)),
+             entry("reuse", req(r2)), entry("storage_refused", req(r2), segment=left, left_stamp=stamp(2, 1)),
+             entry("reuse", req(r3))]
+    metrics, seen = exchange(build, shape, steps, marker="marker-" + mode)
+    expected = [chat_marker_wire(req(left + right), chat_marker_context(mode, False)) for right in (r1, r1, r2, r3)]
+    assert [json.loads(raw) for raw in seen] == expected
+    assert seen[0] == seen[1]
+    assert metrics[3]["admissions"] == 0
+    for index in (2, 4):
+        assert metrics[index]["reused"] > 1_000_000
+        assert metrics[index]["sealed"] < 4096
+    print("chat marker seam metrics:", json.dumps(metrics, separators=(",", ":")))
+
+
+@pytest.mark.parametrize("mode", ["explicit", "hybrid"])
+def test_completion_marker_empty_and_dynamic_only_wire(build, mode):
+    shape = WireShape.OPENAI_COMPLETION
+    cases = [((), ""), ((), "prepend guidance"),
+             ((text(MessageRole.USER, "", "empty", region=PromptRegionIR.ACTIVE_INPUT),), ""),
+             ((text(MessageRole.DEVELOPER, "context only", "dynamic", region=PromptRegionIR.ACTIVE_DYNAMIC),), ""),
+             ((text(MessageRole.SYSTEM, "", "blank system", region=PromptRegionIR.STABLE_SYSTEM),
+               text(MessageRole.DEVELOPER, "", "blank merged", region=PromptRegionIR.STABLE_SYSTEM)), "")]
+    steps, expected = [], []
+    ctx = chat_marker_context(mode, False)
+    for i, (messages, instructions) in enumerate(cases):
+        complete = replace(tool_request(), messages=messages, logical_scope_id="chat-empty", request_instructions=instructions)
+        steps += [entry("full", complete),
+                  entry("seal", replace(complete, messages=()), segment=messages, left_stamp=stamp(i + 1)),
+                  entry("reuse", replace(complete, messages=()))]
+        expected.extend([chat_marker_wire(complete, ctx)] * 3)
+    _, seen = exchange(build, shape, steps, marker="marker-" + mode)
+    assert [json.loads(raw) for raw in seen] == expected
+
+
+@pytest.mark.parametrize("mode", ["explicit", "hybrid"])
+def test_completion_marker_reuses_active_array_seam_extension(build, mode):
+    shape = WireShape.OPENAI_COMPLETION
+    stable = text(MessageRole.SYSTEM, "head", "s", region=PromptRegionIR.STABLE_SYSTEM)
+    first = text(MessageRole.USER, "a " * 400_000, "active-a", region=PromptRegionIR.ACTIVE_INPUT)
+    second = text(MessageRole.USER, "b " * 400_000, "active-b", region=PromptRegionIR.ACTIVE_HISTORY)
+    tail = text(MessageRole.USER, "small R", "r", region=PromptRegionIR.ACTIVE_HISTORY)
+    req = lambda values: replace(tool_request(), messages=tuple(values), logical_scope_id="chat-active")
+    a = entry("seal", req(()), segment=(stable,), left_stamp=stamp(1))
+    a["active_leaves"], a["active_order"] = [[message_to_payload(first)]], [0]
+    b = entry("reuse", req(()))
+    b["active_leaves"], b["active_order"] = [[message_to_payload(second)]], [0, 1]
+    c = entry("reuse", req((tail,)))
+    c["active_order"] = [0, 1]
+    d = entry("reuse", req((tail,)))
+    d["active_order"] = [0]
+    metrics, seen = exchange(build, shape, [a,b,c,d], marker="marker-" + mode)
+    ctx = chat_marker_context(mode, False)
+    expected = [chat_marker_wire(req(values), ctx) for values in ((stable,first),(stable,first,second),
+                                                                 (stable,first,second,tail),(stable,first,tail))]
+    assert [json.loads(raw) for raw in seen] == expected
+    assert metrics[1]["reused"] > 700_000
+    assert metrics[2]["reused"] > 1_500_000 and metrics[2]["sealed"] < 4096
+
+
+def test_completion_marker_late_system_seam_and_root_guidance(build):
+    shape = WireShape.OPENAI_COMPLETION
+    stable = PromptRegionIR.STABLE_SYSTEM
+    messages = (text(MessageRole.SYSTEM, "leading", "head", region=stable),
+                text(MessageRole.USER, "history", "u", region=PromptRegionIR.SETTLED_HISTORY),
+                text(MessageRole.SYSTEM, "late system\u3000", "late", region=stable),
+                text(MessageRole.DEVELOPER, "\u2003late developer", "late-merged", region=stable),
+                text(MessageRole.USER, "current", "active", region=PromptRegionIR.ACTIVE_INPUT))
+    complete = replace(tool_request(), messages=messages, request_instructions="append only to leading head", logical_scope_id="late-system")
+    steps = [entry("full", complete)]
+    for cut in range(len(messages) + 1):
+        right = replace(complete, messages=messages[cut:])
+        steps.append(entry("seal", right, segment=messages[:cut], left_stamp=stamp(cut + 1)))
+    _, seen = exchange(build, shape, steps, marker="marker-explicit")
+    want = chat_marker_wire(complete, chat_marker_context("explicit", False))
+    assert [json.loads(raw) for raw in seen] == [want] * len(steps)
+    assert all(raw == seen[0] for raw in seen)

@@ -1063,3 +1063,31 @@ rebuilt independently from that L. A divergent L uses a separate lazy raw
 projection. Neither path can replace the generation cache or its retained
 diagnostic unit pins. Raw replay is still represented in diagnostic hashes,
 even when known controls are removed from the actual generation wire.
+
+### Chat Completions explicit/hybrid marker wire (image ABI 31)
+
+The lower Completion shape accepts the native OpenAI-style marker policy
+with the protocol's 4-marker explicit or 2-anchor hybrid limit. Its
+candidate fold observes semantic message spans while the raw Chat codec
+merges adjacent system strings and user arrays. A marker coordinate names
+the merged row and exact block, including an interior continuity block;
+tool-call closure and the dynamic cutoff remain the same bounded policy.
+
+The raw merge seam and normalized upload are different views of the same
+owner. A string seam retains escaped immutable text fragments and its
+trailing whitespace separately; the final wire wraps those fragments in a
+text block without rebuilding their content. Array seams retain block
+closing offsets in their original pins. Finalizing a row transfers those
+pins and exact offsets into the lane's immutable row manifest. The
+request-local overlay inserts the shared marker fragment only at selected
+coordinates. A newly inserted request-local root-instruction row does not
+renumber or rewrite the cached body. A failed storage prepare leaves the
+previous projection intact. Python's Unicode whitespace merge is used at
+both contiguous and frozen string boundaries; malformed discarded input
+still refuses explicitly.
+
+The lower wire path is parity-tested, including split and active native
+inputs. Default Chat marker admission remains fenced until it also
+publishes exact prefix fingerprint and raw wire diagnostic receipts.
+No synthetic estimate or missing evidence is treated as a successful
+resident cache plan.
