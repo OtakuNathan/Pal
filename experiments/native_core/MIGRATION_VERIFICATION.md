@@ -7203,3 +7203,13 @@ independently reproduced 240-byte Pydantic import loss (exit 99), zero
 indirect loss and no invalid memory accesses.
 
 Proofs: `/var/tmp/pal-model-pinned-slots.gKemlO`.
+
+The full native registry TLC rerun on ABI 46 verified 40 safe configurations
+and detected all 133 expected counterexamples. No transition topology was
+changed by the slot contract. The actual default private native resident
+SSE → accepted tool → decorated Facade → native history publication →
+shutdown fixture also passed under unsuppressed Memcheck. Its 2,664 definite
+bytes in 23 dependency/loader contexts and 1,264 possible bytes match the
+prior private-runtime baseline; zero indirect loss and no invalid accesses
+were reported. Exit 99 remains visible, not suppressed. No running user
+resident was touched.
