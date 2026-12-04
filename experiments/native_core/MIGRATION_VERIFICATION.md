@@ -6160,3 +6160,46 @@ Direct resident explicit/hybrid admission is still fenced: heartbeat replay,
 compact-prefix proof and provider transformation evidence must be integrated
 before opening it. Full component-drift diagnostics are not inferred from
 marker coordinates or prefix token estimates.
+
+## Native provider evidence and retained-prefix heartbeat
+
+Responses now carries typed provider context, transformations (including
+unreported versus explicitly empty), reasoning item identities and cache
+diagnostic facts through the actual model observation path. Early SSE
+facts survive in the polling/presentation lane instead of being discarded
+as transport-only activity. The terminal decoder accepts explicit cache
+write counters and reported cost, rather than manufacturing zero writes.
+Shape ABI 26 / model host SO 25; the semantic IR ABI remains unchanged.
+Twelve real JSON/SSE/sync/poll/presentation combinations matched the
+portable response evidence and usage oracle; six malformed receipt cases
+refused. The broader regression passed 157 cases, and all 42
+exception-disabled CTests passed. Actual model registry TLC passed 35
+safe configurations and detected 115 expected mutants, including the
+Responses item, observation slot and semantic-draft relations.
+No new state-machine topology was introduced.
+
+The cold heartbeat driver now retains the exact previously admitted L
+access token and marker evidence plus the immutable request source. It
+cannot republish the old L: an obsolete token or changed marker receipt
+refuses before provider submission. Both ordinary effective and wholly
+native table-pinned L fixtures exercise the real HTTP path. The original
+provider input, effort, instructions, tools and marker controls are
+unchanged; only the 16-token output budget and trailing unmarked PING
+are new. A provider-reported reasoning removal prevents renewal even
+with complete cache-read usage. Hot compact proof requires the exact
+prior last marker fingerprint at the same wire path and consumes its
+claimed epoch once. The final keepalive/provider/boundary suite passed
+72 cases, with the 102-file mypy clean.
+
+Integrated provider-evidence and retained-heartbeat Memcheck passed all
+18 and eight tests respectively with zero access errors. Both retained
+240 definite bytes in three Pydantic allocations, 1,216 possible, and
+zero indirect. Whole-process leak freedom is not claimed.
+Proof: `/var/tmp/pal-provider-evidence.TLrdLo`.
+
+The first provider-evidence slice covers terminal success and positive
+created/progress receipts. Remaining work includes complete failure/outer
+SSE evidence and raw alias accounting, full native wire component drift
+comparison, and opening/testing the actual automatic route selection for
+explicit/hybrid policy. This is not yet a claim of resident marker-route
+completion.

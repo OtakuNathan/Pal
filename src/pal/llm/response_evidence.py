@@ -6,7 +6,53 @@ from typing import Any, Mapping
 
 from pal.llm.ir import LLMUsageIR, WireShape
 from pal.llm.usage_normalization import merge_usage, usage_from_mapping
-from pal.shared.json_values import thaw_json
+from pal.shared.json_values import freeze_json_mapping, thaw_json
+from pal.llm.transport_contracts import LLMTransportError
+
+
+@dataclass(frozen=True, slots=True)
+class NativeInputTransformation:
+    id: str | None = None
+    action: str | None = None
+    reason: str | None = None
+    type: str | None = None
+
+    def as_fields(self) -> dict[str, str]:
+        return {key: value for key, value in (("id", self.id), ("action", self.action),
+                ("reason", self.reason), ("type", self.type)) if value is not None}
+
+
+@dataclass(frozen=True, slots=True)
+class NativeProviderEvidence:
+    reasoning_context: str | None = None
+    input_transformations: tuple[NativeInputTransformation, ...] | None = None
+    output_reasoning_ids: tuple[str, ...] | None = None
+    prompt_cache_diagnostics: Mapping[str, Any] | None = None
+
+    @classmethod
+    def read(cls, value: Any) -> NativeProviderEvidence:
+        def invalid() -> LLMTransportError:
+            return LLMTransportError("invalid native provider evidence receipt")
+        if not isinstance(value, dict) or not set(value) <= {"reasoning_context", "input_transformations",
+                "output_reasoning_ids", "prompt_cache_diagnostics"}:
+            raise invalid()
+        context = value.get("reasoning_context")
+        transformations = value.get("input_transformations")
+        ids = value.get("output_reasoning_ids")
+        diagnostics = value.get("prompt_cache_diagnostics")
+        if "reasoning_context" in value and (not isinstance(context, str) or not context.strip()):
+            raise invalid()
+        if "input_transformations" in value and (not isinstance(transformations, list) or any(
+                not isinstance(item, dict) or not set(item) <= {"id", "action", "reason", "type"}
+                or not all(isinstance(field, str) for field in item.values()) for item in transformations)):
+            raise invalid()
+        if "output_reasoning_ids" in value and (not isinstance(ids, list) or not all(isinstance(item, str) for item in ids)):
+            raise invalid()
+        if "prompt_cache_diagnostics" in value and (not isinstance(diagnostics, dict) or not set(diagnostics) <= {
+                "type", "reason", "comparison_response_id"}):
+            raise invalid()
+        return cls(context, None if transformations is None else tuple(NativeInputTransformation(**item) for item in transformations),
+                   None if ids is None else tuple(ids), None if diagnostics is None else freeze_json_mapping(diagnostics))
 
 
 @dataclass
@@ -24,6 +70,18 @@ class WireResponseEvidence:
     output_reasoning_ids: tuple[str, ...] = ()
     last_sequence: int = -1
     last_provider_sequence: int = -1
+
+    def observe_native(self, facts: NativeProviderEvidence) -> None:
+        if self.wire_shape is not WireShape.OPENAI_RESPONSE:
+            raise LLMTransportError("native provider evidence has incorrect wire shape")
+        if facts.reasoning_context is not None:
+            self.reasoning_context = facts.reasoning_context
+        if facts.input_transformations is not None:
+            self.input_transformations = [item.as_fields() for item in facts.input_transformations]
+        if facts.output_reasoning_ids is not None:
+            self.output_reasoning_ids = facts.output_reasoning_ids
+        if facts.prompt_cache_diagnostics is not None:
+            self.prompt_cache_diagnostics = thaw_json(facts.prompt_cache_diagnostics)
 
     def observe(self, frame: Any) -> None:
         if frame.sequence <= self.last_sequence:

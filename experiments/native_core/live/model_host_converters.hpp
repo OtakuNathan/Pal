@@ -97,6 +97,25 @@ inline PyObject* text(py_backend::context_t& ctx, std::string value) { return py
 inline PyObject* bytes(std::string const& value) { return history_py_detail::checked(PyBytes_FromStringAndSize(value.data(), value.size())); }
 inline PyObject* number(std::uint64_t value) { return history_py_detail::checked(PyLong_FromUnsignedLongLong(value)); }
 inline PyObject* tagged(int kind, PyObject* payload) { return history_py_detail::checked(Py_BuildValue("(iN)", kind, payload)); }
+inline ir::Json provider_evidence(m::ProviderResponseEvidence const& value) {
+  ir::Json result = ir::Json::object();
+  if(value.reasoning_context) result["reasoning_context"] = *value.reasoning_context;
+  if(value.input_transformations) {
+    auto items = ir::Json::array();
+    for(auto const& item : *value.input_transformations) {
+      ir::Json fields = ir::Json::object();
+      if(item.id) fields["id"] = *item.id;
+      if(item.action) fields["action"] = *item.action;
+      if(item.reason) fields["reason"] = *item.reason;
+      if(item.type) fields["type"] = *item.type;
+      items.push_back(std::move(fields));
+    }
+    result["input_transformations"] = std::move(items);
+  }
+  if(value.output_reasoning_ids) result["output_reasoning_ids"] = *value.output_reasoning_ids;
+  if(value.cache_diagnostics) result["prompt_cache_diagnostics"] = *value.cache_diagnostics;
+  return result;
+}
 inline PyObject* failure(py_backend::context_t& ctx, m::Failure const& value) {
   auto* http = value.http_status ? number(*value.http_status) : Py_NewRef(Py_None);
   auto* ir_kind = value.ir_error ? number(static_cast<unsigned>(*value.ir_error)) : Py_NewRef(Py_None);
@@ -1211,6 +1230,11 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostObservatio
         [&](auto& item) -> PyObject* {
           using T = std::decay_t<decltype(item)>;
           if constexpr(std::is_same_v<T, m::Activity>) {
+            if(!item.evidence.empty()) {
+              if(item.http_status || !item.headers.empty())
+                return tagged(7, failure(ctx, m::host_failure(m::FailureKind::protocol, m::Extent::submitted, "mixed provider and HTTP activity evidence")));
+              return tagged(0, history_py_detail::checked(Py_BuildValue("(ONN)", Py_None, PyTuple_New(0), text(ctx, provider_evidence(item.evidence).dump()))));
+            }
             if(!item.http_status) return tagged(0, Py_NewRef(Py_None));
             py_backend::object_ref headers(history_py_detail::checked(PyTuple_New(item.headers.size())), py_backend::ref_policy::owned);
             for(std::size_t i = 0; i < item.headers.size(); ++i)
@@ -1241,13 +1265,16 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostObservatio
             if(item.replay != m::ReplayProof::exact || !item.response->message.replay) {
               auto encoded = ir::encode_response(*item.response);
               if(auto* error = std::get_if<ir::Error>(&encoded)) return tagged(7, failure(ctx, encode_failure(*error)));
-              py_backend::object_ref payload(history_py_detail::checked(text(ctx, std::get<ir::Json>(encoded).dump())), py_backend::ref_policy::owned);
+              auto& facts = std::get<ir::Json>(encoded);
+              if(!item.evidence.empty()) facts["provider_evidence"] = provider_evidence(item.evidence);
+              py_backend::object_ref payload(history_py_detail::checked(text(ctx, facts.dump())), py_backend::ref_policy::owned);
               py_backend::object_ref pin(history_py_detail::checked(converter<ir::ResponseRef>::to(ctx, item.response)), py_backend::ref_policy::owned);
               return tagged(5, history_py_detail::checked(Py_BuildValue("(NN)", payload.release(), pin.release())));
             }
             auto encoded = ir::encode_classified_terminal_index(item.response);
             if(auto* error = std::get_if<ir::Error>(&encoded)) return tagged(7, failure(ctx, encode_failure(*error)));
             auto [facts, nonblank] = std::get<ir::ClassifiedTerminalIndex>(std::move(encoded));
+            if(!item.evidence.empty()) facts.semantic["provider_evidence"] = provider_evidence(item.evidence);
             py_backend::object_ref payload(history_py_detail::checked(text(ctx, facts.semantic.dump())), py_backend::ref_policy::owned);
             py_backend::object_ref pin(history_py_detail::checked(converter<ir::ResponseRef>::to(ctx, item.response)), py_backend::ref_policy::owned);
             py_backend::object_ref shape(history_py_detail::checked(text(ctx, facts.replay.shape.value)), py_backend::ref_policy::owned);

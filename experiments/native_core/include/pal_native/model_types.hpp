@@ -89,10 +89,22 @@ struct StreamOpened {
   GenerationEvidence evidence{};
 };
 using GenerateResult = std::variant<StreamOpened, Failure>;
+// Provider-reported facts only. Missing evidence is not a negative report.
+struct InputTransformation {
+  std::optional<std::string> id, action, reason, type;
+};
+struct ProviderResponseEvidence {
+  std::optional<std::string> reasoning_context;
+  std::optional<std::vector<InputTransformation>> input_transformations;
+  std::optional<std::vector<std::string>> output_reasoning_ids;
+  std::optional<ir::Json> cache_diagnostics;
+  bool empty() const noexcept { return !reasoning_context && !input_transformations && !output_reasoning_ids && !cache_diagnostics; }
+};
 struct Activity {
   // Generic lower HTTP admission evidence, not provider semantic output.
   std::optional<unsigned> http_status{};
   std::vector<http::Header> headers{};
+  ProviderResponseEvidence evidence{};
 };
 struct TextDelta {
   std::string text;
@@ -121,6 +133,7 @@ enum class ReplayProof : std::uint8_t { unproven, exact };
 struct Completed {
   ir::ResponseRef response;
   ReplayProof replay = ReplayProof::unproven;
+  ProviderResponseEvidence evidence{};
 };
 struct Cancelled {};
 // A compact proposal is a value, not L1 installation authority.

@@ -22,6 +22,7 @@ from pal.llm.ir import (
     LLMResponseItemKind, LLMResponseUpdate, MessageRole, MessageState, PromptRegionIR, NativeCompactBatch, NativeHistoryProjection, NativeProjectedMessages, NativeRightMessages, NativeAssistantDelta, NativePreviewParts, NativePreviewReceipt, NativePreviewMetadata, NativePresentationUpdate,
     ReasoningPartIR, TextPartIR, ThinkingLevel, WireShape,
 )
+from pal.llm.response_evidence import NativeProviderEvidence
 from pal.llm.native_model_service import (
     BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeComplete, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeEndpointConfig, EndpointConfiguration, NativeLeftToken,
     NativeFailure, NativeInputLayout, NativeItem, NativeModelError, NativeModelHost, NativeObservation, NativePollError,
@@ -115,6 +116,31 @@ class NativePreparedEvidence:
     right_count: int
     source: NativeProjectionSource
     markers: NativeCacheMarkerEvidence | None = None
+    left: NativeLeftToken | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class NativeRetainedPrefix:
+    """Exact prior generation's read authority; never publishes an old L."""
+    token: NativeLeftToken | None
+
+    def prepare(self, endpoint: str, request: LLMRequestIR, *, marker_evidence: bool) -> tuple[LLMRequestIR, NativeProjectionSource]:
+        token = self.token
+        recipe = request.native_history_projection
+        if token is not None:
+            if (token.endpoint != endpoint or token.scope != request.logical_scope_id or not 0 < token.count <= len(request.messages)
+                    or recipe is not None and recipe.prefix_count != token.count):
+                raise _unsupported("retained native prefix binding changed")
+            messages = recipe.right_messages() if recipe is not None else tuple(request.messages[token.count:])
+            source = NativeProjectionSource.TABLE if recipe is not None else NativeProjectionSource.EFFECTIVE
+        else:
+            if recipe is not None and recipe.prefix_count:
+                raise _unsupported("retained native prefix omitted its token")
+            messages = recipe.right_messages() if recipe is not None else request.messages
+            source = NativeProjectionSource.CONTIGUOUS
+        if not isinstance(messages, (tuple, NativeRightMessages)):
+            raise _unsupported("retained native prefix layout changed")
+        return replace(request, messages=_sanitize_right(messages, marker_evidence=marker_evidence), native_history_projection=None), source
 
 
 class NativeProjectionBridge:
@@ -844,11 +870,15 @@ def iterate_native_model(
     admission: Callable[[LLMEndpoint], ContextManager[None]], poll: bool = False,
     projection_bridge: NativeProjectionBridge | None = None, generation_input: NativeGenerationInput | None = None,
     presentation: bool = False,
+    on_evidence: Callable[[NativeProviderEvidence], None] | None = None,
+    retained_prefix: NativeRetainedPrefix | None = None,
 ) -> Iterator[NativeUpdate]:
     if presentation and (not poll or not host.presents_native_updates):
         raise LLMTransportError("native presentation requires its admitted poll projection")
+    if retained_prefix is not None and (encoded is not None or generation_input is not None or projection_bridge is not None or chain):
+        raise _unsupported("conflicting retained generation prefix")
     bound, native_request, proof = _admit(binding, request, encoded, stream=stream, chain=chain,
-                                           split=projection_bridge is not None, retained=generation_input is not None,
+                                           split=projection_bridge is not None or retained_prefix is not None, retained=generation_input is not None,
                                            root_instructions=host.supports_root_instructions, shape_policy=host.supports_shape_policy,
                                            anthropic_scope=host.supports_anthropic_scope)
     if control is not None:
@@ -861,20 +891,25 @@ def iterate_native_model(
     with admission(bound):
         left = None
         layout = NativeInputLayout()
-        if generation_input is not None and projection_bridge is not None:
-            left, layout = _measured_layout(spec.endpoint_id, request, projection_bridge)
-            right_count = len(request.messages) - (left.count if left is not None else 0)
-        else:
-            if projection_bridge is not None:
-                native_request, left = projection_bridge.prepare(spec.endpoint_id, native_request)
+        if retained_prefix is not None:
+            native_request, source = retained_prefix.prepare(spec.endpoint_id, native_request, marker_evidence=host.supports_marker_evidence)
+            left = retained_prefix.token
             right_count = len(native_request.messages)
-        source = projection_bridge.source_kind(left) if projection_bridge is not None else NativeProjectionSource.CONTIGUOUS
+        else:
+            if generation_input is not None and projection_bridge is not None:
+                left, layout = _measured_layout(spec.endpoint_id, request, projection_bridge)
+                right_count = len(request.messages) - (left.count if left is not None else 0)
+            else:
+                if projection_bridge is not None:
+                    native_request, left = projection_bridge.prepare(spec.endpoint_id, native_request)
+                right_count = len(native_request.messages)
+            source = projection_bridge.source_kind(left) if projection_bridge is not None else NativeProjectionSource.CONTIGUOUS
         receipt = host.generate(spec.endpoint_id, native_request, response_id, stream=stream, timeout_ms=int(timeout_seconds * 1000),
                                 expected_wire=proof, config=_native_config(host, bound, request), poll=poll, left=left,
                                 generation_input=generation_input, layout=layout)
     try:
         on_prepared(NativePreparedEvidence(receipt.wire_bytes, left.count if left is not None else 0,
-                                           right_count, source, receipt.markers))
+                                           right_count, source, receipt.markers, left))
         resource = _Stream(host, receipt.stream_id, receipt.poll_fd, response_id if presentation else None)
         owner = FdLease(resource_kind="llm.native.model", _resource=resource,
                         closer_sync=lambda x: x.close(), hard_closer_sync=lambda x: x.close())
@@ -933,6 +968,8 @@ def iterate_native_model(
             if control is not None:
                 control.raise_if_cancelled()
             if isinstance(value, NativeActivity):
+                if value.evidence is not None and on_evidence is not None:
+                    on_evidence(value.evidence)
                 if value.http_status is not None:
                     accepted = 200 <= value.http_status < 300
                     if control is not None and accepted:
@@ -995,6 +1032,8 @@ def iterate_native_model(
                 yield preview_update(LLMResponseDeltaKind.ITEM_COMMITTED, value,
                                      item_id=value.item_id, item_kind=kind, tool_call=call)
             elif isinstance(value, NativeComplete):
+                if value.evidence is not None and on_evidence is not None:
+                    on_evidence(value.evidence)
                 yield LLMResponseUpdate(value.response, LLMResponseDeltaKind.STATE)
                 return
             elif isinstance(value, NativeCancelled):

@@ -22,6 +22,7 @@ from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR,
 from pal.llm.request_contracts import NATIVE_LOCAL_REQUEST_FIELDS, NativeGenerationInput, NativeUsagePrefix
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, request_envelope, response_from_native_facts, response_from_payload
 from pal.llm.transport_contracts import LLMTransportError
+from pal.llm.response_evidence import NativeProviderEvidence
 from pal.shared.tool_protocol import ToolCallIR
 
 
@@ -476,6 +477,7 @@ class NativeStreamReceipt:
 class NativeActivity:
     http_status: int | None = None
     headers: tuple[tuple[bytes, bytes], ...] = field(default=(), repr=False)
+    evidence: NativeProviderEvidence | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -513,6 +515,7 @@ class NativeItem:
 @dataclass(frozen=True, slots=True)
 class NativeComplete:
     response: LLMResponseIR
+    evidence: NativeProviderEvidence | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -708,6 +711,7 @@ class NativeModelModule(Protocol):
     MODEL_ANTHROPIC_SCOPE_ENABLED: int
     MODEL_AUTOMATIC_CACHE_ENABLED: int
     MODEL_RESPONSE_MARKER_EVIDENCE_ENABLED: int
+    MODEL_RESPONSE_PROVIDER_EVIDENCE_ENABLED: int
     __file__: str
     def settle_budget_count(self, value: tuple[object, int | None]) -> tuple[int, int, int, int, bool]: ...
     def ModelHost(self, capacity: int) -> NativeModelBinding: ...
@@ -756,6 +760,10 @@ class NativeModelHost:
             self.supports_marker_evidence = binding_module.MODEL_RESPONSE_MARKER_EVIDENCE_ENABLED == 1
         except AttributeError:
             self.supports_marker_evidence = False
+        try:
+            self.supports_provider_evidence = binding_module.MODEL_RESPONSE_PROVIDER_EVIDENCE_ENABLED == 1
+        except AttributeError:
+            self.supports_provider_evidence = False
         self._image_root = (image_root or Path(binding_module.__file__).parent).resolve()
         self._binding: NativeModelBinding | None = binding_module.ModelHost(capacity)
         self._endpoint_plans: dict[str, _EndpointPlanCache] = {}
@@ -1508,7 +1516,13 @@ class NativeModelHost:
     def _observation(value: Tagged) -> NativeObservation:
         kind, payload = value
         if kind == 0:
-            return NativeActivity() if payload is None else NativeActivity(payload[0], payload[1])
+            if payload is None:
+                return NativeActivity()
+            if len(payload) == 3:
+                if payload[0] is not None or payload[1] != ():
+                    raise LLMTransportError("invalid native provider activity receipt")
+                return NativeActivity(evidence=NativeProviderEvidence.read(json.loads(payload[2])))
+            return NativeActivity(payload[0], payload[1])
         if kind == 1:
             return NativeText(payload)
         if kind == 2:
@@ -1557,6 +1571,7 @@ class NativeModelHost:
                     raise LLMTransportError("native terminal has no response pin")
                 pin = NativeIRPin(NativeIRPinKind.RESPONSE, raw_pin)
                 fields = json.loads(raw)
+                evidence = NativeProviderEvidence.read(fields.pop("provider_evidence")) if "provider_evidence" in fields else None
                 if len(payload) >= 3:
                     shape, endpoint, model, has_source = payload[2]
                     receipt = NativeReplayReceipt(pin, WireShape(shape), endpoint, model, has_source)
@@ -1577,11 +1592,13 @@ class NativeModelHost:
                         terminal_parts = (NativeTerminalPartsReceipt(pin, count, text, reasoning, calls) if kind == 5
                             else NativeIndexedTerminalReceipt(pin, count, text, reasoning, calls, nonblank))
                         parts = NativeTerminalParts(terminal_parts)
-                    return NativeComplete(response_from_native_facts(fields, replay, pin, parts))
+                    return NativeComplete(response_from_native_facts(fields, replay, pin, parts), evidence)
                 response = response_from_payload(fields)
                 object.__setattr__(response.message, "native_response_pin", pin)
-                return NativeComplete(response)
-            return NativeComplete(response_from_payload(json.loads(payload)))
+                return NativeComplete(response, evidence)
+            fields = json.loads(payload)
+            evidence = NativeProviderEvidence.read(fields.pop("provider_evidence")) if "provider_evidence" in fields else None
+            return NativeComplete(response_from_payload(fields), evidence)
         if kind == 6:
             return NativeCancelled()
         if kind == 7:

@@ -8,8 +8,9 @@ from typing import Any
 import time
 
 from pal.llm.cache_capabilities import KeepaliveProfile
-from pal.llm.ir import LLMUsageIR
-from pal.llm.shapes.base import EncodedRequest
+from pal.llm.ir import LLMMessageIR, LLMRequestIR, LLMUsageIR, MessageRole, PromptRegionIR, TextPartIR, WireShape
+from pal.llm.native_model_service import MarkerMode, NativeCacheMarkerEvidence, NativeLeftToken
+from pal.llm.shapes.base import EncodedRequest, ShapeContext, request_parameter_supported
 from pal.shared.json_values import freeze_json_mapping, thaw_json
 
 
@@ -23,6 +24,53 @@ def complete_usage(usage: LLMUsageIR) -> bool:
             and not usage.usage_anomaly)
 
 
+@dataclass(frozen=True, slots=True)
+class NativeKeepaliveMaterial:
+    """Immutable semantic source and exact native wire boundary receipt.
+
+    The old L token is access evidence, not permission to republish old L.
+    A heartbeat must refuse a retired token before sending a request.
+    """
+    request: LLMRequestIR
+    markers: NativeCacheMarkerEvidence
+    left: NativeLeftToken | None
+
+    def __post_init__(self) -> None:
+        if self.markers.mode is not MarkerMode.EXPLICIT or not self.markers.points:
+            raise ValueError("native keepalive requires explicit marker evidence")
+        if self.left is not None and (self.left.scope != self.request.logical_scope_id
+                or not 0 < self.left.count <= len(self.request.messages)):
+            raise ValueError("native keepalive source does not own its prefix")
+
+    def supported(self, context: ShapeContext) -> bool:
+        return (context.wire_shape is WireShape.OPENAI_RESPONSE and (self.left is None or self.left.endpoint == context.endpoint_id)
+                and self.request.policy.tool_choice in {"auto", "omit", "none"}
+                and request_parameter_supported(context, "max_output_tokens"))
+
+    def heartbeat(self, context: ShapeContext, epoch: str) -> LLMRequestIR | None:
+        if not self.supported(context):
+            return None
+        ping = LLMMessageIR(MessageRole.USER, (TextPartIR("Reply only with PING. Do not call tools."),),
+            message_id="keepalive:" + epoch, prompt_region=PromptRegionIR.ACTIVE_DYNAMIC)
+        return replace(self.request.with_message_suffix((ping,)), policy=replace(self.request.policy, max_output_tokens=16))
+
+    def same_routing(self, evidence: NativeCacheMarkerEvidence) -> bool:
+        return (evidence.mode is self.markers.mode and evidence.gateway == self.markers.gateway
+                and evidence.cache_key == self.markers.cache_key)
+
+    def proves_heartbeat(self, evidence: NativeCacheMarkerEvidence | None) -> bool:
+        return (evidence is not None and self.same_routing(evidence)
+                and evidence.lookup_limit == self.markers.lookup_limit
+                and evidence.instructions_are_suffix == self.markers.instructions_are_suffix
+                and evidence.points == self.markers.points)
+
+    def proves_compact(self, evidence: NativeCacheMarkerEvidence | None) -> bool:
+        if evidence is None or not self.same_routing(evidence):
+            return False
+        previous = self.markers.points[-1]
+        return any(point.path == previous.path and point.fingerprint == previous.fingerprint for point in evidence.points)
+
+
 @dataclass
 class KeepaliveAnchor:
     epoch: str
@@ -31,7 +79,7 @@ class KeepaliveAnchor:
     scope_key: str
     plan_sequence: int
     turn_id: str
-    encoded: EncodedRequest
+    encoded: EncodedRequest | None
     profile: KeepaliveProfile
     target: int
     uncached_tail: int
@@ -44,6 +92,7 @@ class KeepaliveAnchor:
     stopped: str = ""
     in_flight: bool = False
     compact_claimed: bool = False
+    native: NativeKeepaliveMaterial | None = None
 
     @property
     def budget(self) -> int:
@@ -85,9 +134,11 @@ class CacheKeepalive:
         self.anchor: KeepaliveAnchor | None = None
 
     def capture(self, *, epoch: str, endpoint_id: str, binding: str, scope_key: str,
-                turn_id: str, encoded: EncodedRequest, plan_sequence: int = 0,
+                turn_id: str, encoded: EncodedRequest | None = None, plan_sequence: int = 0,
                 profile: KeepaliveProfile, usage: LLMUsageIR, started_at: float,
-                provider: str) -> None:
+                provider: str, native: NativeKeepaliveMaterial | None = None) -> None:
+        if (encoded is None) == (native is None):
+            raise ValueError("keepalive anchor requires exactly one carrier")
         with self.lock:
             self.anchor = None
             if not complete_usage(usage):
@@ -98,8 +149,8 @@ class CacheKeepalive:
             if target <= 0:
                 return
             self.anchor = KeepaliveAnchor(epoch, endpoint_id, binding, scope_key, plan_sequence, turn_id,
-                freeze_encoded(encoded), profile, target,
-                usage.uncached_input_tokens, started_at + profile.ttl_seconds, provider)
+                freeze_encoded(encoded) if encoded is not None else None, profile, target,
+                usage.uncached_input_tokens, started_at + profile.ttl_seconds, provider, native=native)
 
     def clear(self) -> None:
         with self.lock:
@@ -119,6 +170,10 @@ class CacheKeepalive:
             a.in_flight = True
             a.attempts += 1
             return a
+
+    def current_heartbeat(self, anchor: KeepaliveAnchor) -> bool:
+        with self.lock:
+            return self.anchor is anchor and anchor.in_flight and not anchor.stopped and time.monotonic() < anchor.expires_at
 
     def settle(self, a: KeepaliveAnchor, usage: LLMUsageIR, *, started_at: float,
                accepted: bool, provider: str, rejection_reason: str = "") -> bool:
@@ -167,6 +222,8 @@ class CacheKeepalive:
                 return False
             a = self.anchor
             assert a is not None
+            if a.encoded is None:
+                return False
             from pal.llm import cache_wire as wire
             from pal.llm.shapes.base import _provider_prefix
             old = {**thaw_json(a.encoded.payload), **thaw_json(a.encoded.extra_body)}
@@ -190,3 +247,17 @@ class CacheKeepalive:
             old_prefix = _provider_prefix(thaw_json(left.payload), path, instructions_are_suffix=left.instructions_are_suffix)
             return old_prefix is not None and old_prefix == _provider_prefix(
                 thaw_json(right.payload), path, instructions_are_suffix=right.instructions_are_suffix)
+
+    def prove_native_compact(self, epoch: str, binding: str, evidence: NativeCacheMarkerEvidence | None) -> bool:
+        with self.lock:
+            if not self.compact_valid(epoch, binding):
+                return False
+            anchor = self.anchor
+            return bool(anchor is not None and anchor.native is not None and anchor.native.proves_compact(evidence))
+
+    def consume_native_compact(self, epoch: str, binding: str, evidence: NativeCacheMarkerEvidence | None) -> bool:
+        with self.lock:
+            if not self.prove_native_compact(epoch, binding, evidence):
+                return False
+            self.anchor = None
+            return True

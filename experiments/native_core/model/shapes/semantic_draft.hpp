@@ -206,6 +206,13 @@ public:
     if(auto error = read("provider", identity.provider)) return error;
     return identity_fields_result(std::move(identity));
   }
+  ir::Status reasoning_context_result(std::string value) {
+    if(phase_.state() != SemanticDraftMachine::State::Open && phase_.state() != SemanticDraftMachine::State::Finished)
+      return semantic_error("reasoning context after semantic settlement");
+    if(!value.empty()) response.reasoning_context = std::move(value);
+    if(!phase_.dispatch<SemanticDraftMachine::Event::Identity>()) broken();
+    return {};
+  }
   ir::Status mark_result(ir::Finish value) {
     if(finish_ && *finish_ != value) return semantic_error("provider finish changed");
     if(!phase_.dispatch<SemanticDraftMachine::Event::Mark>()) return semantic_error("finish after semantic settlement");

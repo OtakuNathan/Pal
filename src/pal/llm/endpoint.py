@@ -25,14 +25,14 @@ from pal.llm.ir import (
 )
 from pal.llm.attempts import LLMAttemptResult
 from pal.llm.cache_capabilities import keepalive_profile
-from pal.llm.cache_keepalive import CacheKeepalive
+from pal.llm.cache_keepalive import CacheKeepalive, NativeKeepaliveMaterial
 from pal.llm.decode_diagnostics import DecodeFailureCapture
 from pal.llm.response_evidence import WireResponseEvidence
 from pal.llm.models import LLMEndpointModel
 from pal.llm.model_hooks import ModelHookRegistry
 from pal.llm.native_model_service import NativeAuxKind, NativeBudgetPlan, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeModelHost
 from pal.llm.request_contracts import NativeGenerationInput
-from pal.llm.native_model_invocation import NativePreparedEvidence, NativeProjectionBridge, NativePull, NativeRouteAdmission, NativeRouteReason, NativeUpdate, iterate_native_auxiliary, iterate_native_model
+from pal.llm.native_model_invocation import NativePreparedEvidence, NativeProjectionBridge, NativePull, NativeRouteAdmission, NativeRouteReason, NativeRetainedPrefix, NativeUpdate, iterate_native_auxiliary, iterate_native_model
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint, compile_endpoint_codec
 from pal.llm.endpoint_spec import LLMEndpointSpec, endpoint_spec_fingerprint
 from pal.llm.prompt_cache import PromptCacheCoordinator
@@ -248,20 +248,54 @@ class ShapeEndpointInvoker:
         error = ""
         try:
             control.raise_if_cancelled()
-            heartbeat = binding.codec.prepare_keepalive(anchor.encoded, binding.context)
-            if heartbeat is None:
-                raise ValueError("keepalive carrier no longer supported")
-            request = EncodedTransportRequest(request_id=attempt_id, wire_shape=binding.context.wire_shape,
-                timeout_seconds=min(60., max(1., anchor.expires_at - started)),
-                payload=heartbeat.payload, extra_body=heartbeat.extra_body,
-                stream=False, stream_control=control)
-            frames = binding.frames(request) if isinstance(binding, LLMEndpoint) else self._transport().frames(binding.spec, request)
-            with contextlib.closing(frames):
-                for frame in frames:
-                    evidence.observe(frame)
-                    body = frame.payload.get("response", frame.payload)
-                    accepted = (not body.get("error") and body.get("status") not in {"failed", "cancelled"}
-                                and frame.payload.get("type") not in {"error", "response.failed"})
+            timeout = min(60., max(1., anchor.expires_at - started))
+            if anchor.native is not None:
+                host = self.native_model_host
+                material = anchor.native
+                heartbeat_request = material.heartbeat(binding.context, anchor.epoch)
+                if (host is None or not host.supports_marker_evidence or not host.supports_provider_evidence
+                        or not isinstance(binding, LLMEndpoint) or heartbeat_request is None):
+                    raise ValueError("native keepalive carrier no longer supported")
+                head_accepted = False
+                def head(status: int, _bytes: int) -> None:
+                    nonlocal head_accepted
+                    head_accepted = 200 <= status < 300
+                def prepared(value: NativePreparedEvidence) -> None:
+                    if not self.keepalive.current_heartbeat(anchor) or not material.proves_heartbeat(value.markers):
+                        raise ValueError("native keepalive prefix no longer matches")
+                decoded = iterate_native_model(host, binding, heartbeat_request, None, stream=False,
+                    timeout_seconds=timeout, response_id=attempt_id, chain=False, control=control,
+                    on_head=head, on_prepared=prepared, admission=self._native_admission,
+                    retained_prefix=NativeRetainedPrefix(material.left), on_evidence=evidence.observe_native)
+                with contextlib.closing(decoded):
+                    for update in decoded:
+                        if not isinstance(update, LLMResponseUpdate):
+                            raise RuntimeError("unexpected native keepalive update")
+                        response = update.response
+                        evidence.usage = response.usage
+                        evidence.provider_generation_id = response.provider_generation_id
+                        evidence.returned_model = response.returned_model
+                        evidence.actual_provider = response.actual_provider
+                        evidence.service_tier = response.service_tier
+                        if response.reasoning_context:
+                            evidence.reasoning_context = response.reasoning_context
+                        accepted = head_accepted and response.message.state is MessageState.COMPLETE and response.finish_reason is not LLMFinishReason.ERROR
+            else:
+                if anchor.encoded is None:
+                    raise ValueError("keepalive carrier missing")
+                heartbeat = binding.codec.prepare_keepalive(anchor.encoded, binding.context)
+                if heartbeat is None:
+                    raise ValueError("keepalive carrier no longer supported")
+                request = EncodedTransportRequest(request_id=attempt_id, wire_shape=binding.context.wire_shape,
+                    timeout_seconds=timeout, payload=heartbeat.payload, extra_body=heartbeat.extra_body,
+                    stream=False, stream_control=control)
+                frames = binding.frames(request) if isinstance(binding, LLMEndpoint) else self._transport().frames(binding.spec, request)
+                with contextlib.closing(frames):
+                    for frame in frames:
+                        evidence.observe(frame)
+                        body = frame.payload.get("response", frame.payload)
+                        accepted = (not body.get("error") and body.get("status") not in {"failed", "cancelled"}
+                                    and frame.payload.get("type") not in {"error", "response.failed"})
             accepted = accepted and not control.cancelled
         except Exception as exc:
             error = type(exc).__name__
@@ -645,10 +679,13 @@ class ShapeEndpointInvoker:
                 finalize_request=lambda value: apply_provider_request_hooks(value, context),
             )
         epoch = str(request.metadata.get("keepalive_compact_epoch") or "")
-        if epoch and (encoded is None or not self.keepalive.prove_compact(epoch, endpoint_spec_fingerprint(binding.spec), encoded)):
-            raise ValueError("hot cache compaction prefix no longer matches")
+        if epoch:
+            fingerprint = endpoint_spec_fingerprint(binding.spec)
+            if not (self.keepalive.prove_compact(epoch, fingerprint, encoded) if encoded is not None
+                    else native_direct and self.keepalive.compact_valid(epoch, fingerprint)):
+                raise ValueError("hot cache compaction prefix no longer matches")
         resident = request.logical_scope_id == "pal:resident" and not request.metadata.get("transient_history")
-        if resident:
+        if resident and not (epoch and native_direct):
             self.keepalive.clear()
         submitted = False
 
@@ -744,11 +781,16 @@ class ShapeEndpointInvoker:
 
         capture = None
 
+        prepared_receipt: NativePreparedEvidence | None = None
+
         def native_prepared(value: NativePreparedEvidence) -> None:
-            nonlocal plan
+            nonlocal plan, prepared_receipt
             if native_direct:
                 plan = self.prompt_cache.bind_native_markers(plan, request, context, value.markers,
                     request_id=request_id, diagnostics=diagnostics)
+                if epoch and not self.keepalive.consume_native_compact(epoch, endpoint_spec_fingerprint(binding.spec), value.markers):
+                    raise ValueError("hot cache compaction prefix no longer matches")
+            prepared_receipt = value
             diagnostics.update(
                 native_projection_source=value.source.value, native_left_count=value.left_count,
                 native_right_count=value.right_count, native_wire_bytes_prepared=value.wire_bytes,
@@ -772,7 +814,7 @@ class ShapeEndpointInvoker:
                     control=stream_control, on_head=native_head, on_prepared=native_prepared,
                     admission=self._native_admission, poll=poll_native,
                     projection_bridge=self.native_projection_bridge, generation_input=generation_input if native_direct else None,
-                    presentation=presentation,
+                    presentation=presentation, on_evidence=evidence.observe_native,
                 )
             else:
                 capture = decode_with_capture(
@@ -797,7 +839,8 @@ class ShapeEndpointInvoker:
                     evidence.returned_model = response.returned_model
                     evidence.actual_provider = response.actual_provider
                     evidence.service_tier = response.service_tier
-                    evidence.reasoning_context = response.reasoning_context
+                    if response.reasoning_context:
+                        evidence.reasoning_context = response.reasoning_context
                 if response.message.has_certified_native_replay:
                     # The selected native shape already accepted replay
                     # against its exact semantic result. No Python replay
@@ -906,25 +949,36 @@ class ShapeEndpointInvoker:
                     round_index=diagnostics.get("round_index"), prefix_diagnostics=diagnostics)
                 if status == "success":
                     self.prompt_cache.record_success(plan, usage,
-                        applied_cache_breakpoint_message_ids=encoded.applied_cache_breakpoint_message_ids if encoded is not None else (), **diag)
-                    if encoded is not None and resident and submitted and plan.reminder and plan.mode == "explicit" and encoded.applied_cache_breakpoint_message_ids:
+                        applied_cache_breakpoint_message_ids=encoded.applied_cache_breakpoint_message_ids if encoded is not None else
+                            tuple(point.message_id for point in plan.native_markers.points) if plan.native_markers is not None else (), **diag)
+                    if (resident and submitted and plan.reminder and plan.mode == "explicit"
+                            and (encoded is not None and encoded.applied_cache_breakpoint_message_ids
+                                 or plan.native_markers is not None and plan.native_markers.points)):
                         try:
                             profile = keepalive_profile(binding.spec, tuple(p.ttl for p in plan.breakpoints))
                             if profile is not None and plan.reminder.ttl_seconds < profile.ttl_seconds:
                                 profile = replace(profile, ttl_seconds=plan.reminder.ttl_seconds)
-                            heartbeat = codec.prepare_keepalive(encoded, context) if profile else None
-                            if profile is not None and heartbeat is not None:
-                                self.keepalive.capture(epoch=plan.reminder.observation_id, endpoint_id=binding.spec.endpoint_id,
-                                    binding=endpoint_spec_fingerprint(binding.spec), scope_key=plan.scope_key,
-                                    turn_id=str(request.metadata.get("turn_id") or ""), encoded=encoded,
-                                    plan_sequence=plan.plan_sequence, profile=profile, usage=usage, started_at=started_at,
-                                    provider=evidence.actual_provider)
+                            if profile is not None:
+                                material = None
+                                heartbeat = codec.prepare_keepalive(encoded, context) if encoded is not None else None
+                                if (encoded is None and prepared_receipt is not None and plan.native_markers is not None and
+                                        native_host is not None and native_host.supports_provider_evidence):
+                                    candidate = NativeKeepaliveMaterial(request, plan.native_markers, prepared_receipt.left)
+                                    if candidate.supported(context):
+                                        material = candidate
+                                if heartbeat is not None or material is not None:
+                                    self.keepalive.capture(epoch=plan.reminder.observation_id, endpoint_id=binding.spec.endpoint_id,
+                                        binding=endpoint_spec_fingerprint(binding.spec), scope_key=plan.scope_key,
+                                        turn_id=str(request.metadata.get("turn_id") or ""), encoded=encoded,
+                                        native=material, plan_sequence=plan.plan_sequence, profile=profile, usage=usage, started_at=started_at,
+                                        provider=evidence.actual_provider)
                         except Exception:
                             # Optional idle optimization must never fail an accepted response.
                             logger.exception("Could not retain a keepalive anchor")
                 else:
                     self.prompt_cache.record_attempt(plan, status=status, usage=usage,
-                        applied_cache_breakpoint_message_ids=encoded.applied_cache_breakpoint_message_ids if encoded is not None else (),
+                        applied_cache_breakpoint_message_ids=encoded.applied_cache_breakpoint_message_ids if encoded is not None else
+                            tuple(point.message_id for point in plan.native_markers.points) if plan.native_markers is not None else (),
                         error=error_type, **diag)
                 transport = self._transport()
                 if isinstance(transport, LLMTransportAttemptReporter):

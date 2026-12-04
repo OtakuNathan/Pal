@@ -1,4 +1,5 @@
 #pragma once
+#include <cmath>
 #include "semantic_draft.hpp"
 #include <concepts>
 #include <limits>
@@ -69,9 +70,9 @@ inline ir::Result<std::string> required_text(ir::Json const& object, char const*
   if(found == object.end() || !found->is_string()) return semantic_error("missing or invalid provider text field");
   return found->get<std::string>();
 }
-inline Observation response_observation(ir::Result<ir::ResponseRef> result, ReplayProof proof) {
+inline Observation response_observation(ir::Result<ir::ResponseRef> result, ReplayProof proof, ProviderResponseEvidence evidence = {}) {
   if(auto* error = std::get_if<ir::Error>(&result)) return ir_protocol_failure(*error);
-  return Completed{std::move(std::get<0>(result)), proof};
+  return Completed{std::move(std::get<0>(result)), proof, std::move(evidence)};
 }
 inline ir::Result<ir::Json> decode_arguments_result(ir::Json const& wire) {
   if(wire.is_string()) return parse_arguments_result(wire.get_ref<std::string const&>());
@@ -99,6 +100,8 @@ class StreamUsageCore {
     std::string wire;
   };
   Field input_, output_, cached_, write_, reasoning_;
+  std::optional<double> cost_;
+  std::string cost_wire_;
   bool exclusive_;
   static ir::Status read(Field& f, ir::Json const& object, char const* key, std::string path = {}) {
     if(!object.is_object()) return semantic_error("expected usage object");
@@ -118,6 +121,16 @@ public:
   ir::Status cached_result(ir::Json const& v, char const* key, std::string path = {}) { return read(cached_, v, key, std::move(path)); }
   ir::Status write_result(ir::Json const& v, char const* key, std::string path = {}) { return read(write_, v, key, std::move(path)); }
   ir::Status reasoning_result(ir::Json const& v, char const* key, std::string path = {}) { return read(reasoning_, v, key, std::move(path)); }
+  ir::Status cost_result(ir::Json const& v, char const* key) {
+    auto it = v.find(key);
+    if(it == v.end() || it->is_null()) return {};
+    if(!it->is_number()) return semantic_error("invalid provider cost");
+    auto value = it->get<double>();
+    if(!std::isfinite(value) || value < 0) return semantic_error("invalid provider cost");
+    cost_ = value;
+    cost_wire_ = key;
+    return {};
+  }
   ir::Result<ir::Usage> finish_result() const {
     ir::Usage u;
     auto apply = [&](Field const& f, std::int64_t& value, char const* name) {
@@ -131,6 +144,11 @@ public:
     apply(cached_, u.cached_input_tokens, "cached_input_tokens");
     apply(write_, u.cache_write_input_tokens, "cache_write_input_tokens");
     apply(reasoning_, u.reasoning_tokens, "reasoning_tokens");
+    if(cost_) {
+      u.cost = *cost_;
+      u.reported_fields.emplace_back("cost");
+      u.raw_counters.push_back({cost_wire_, *cost_});
+    }
     u.reasoning_tokens_reported = reasoning_.value.has_value();
     u.raw_input_tokens = input_.value;
     u.reported = !u.reported_fields.empty();
