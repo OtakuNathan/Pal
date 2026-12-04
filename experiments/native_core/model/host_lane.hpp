@@ -61,6 +61,7 @@ struct HostStreamAccess {
   BoundService service;
   StreamId lower;
   bool poll = false;
+  HostNumber heartbeat_token{}; // one-time first-pull authority
 };
 class HostStreams {
   struct AssistantStream {
@@ -73,7 +74,8 @@ class HostStreams {
     HostStreamMachine phase;
     StreamId lower{0};
     bool poll = false;
-    std::string cache_turn;
+    std::string cache_turn, capture_endpoint;
+    HostNumber heartbeat_token{};
     std::variant<AssistantStream, HostCountPolicy, compact::AttemptId> payload{std::in_place_index<0>};
   };
   std::map<std::uint64_t, Entry> entries_;
@@ -98,7 +100,8 @@ public:
         terms);
   }
   std::optional<HostNumber> prepare(BoundService service, bool poll, std::optional<HostCountPolicy> terms = {},
-                                    std::optional<compact::AttemptId> submission = {}, std::string cache_turn = {}) {
+                                    std::optional<compact::AttemptId> submission = {}, std::string cache_turn = {}, std::string capture_endpoint = {},
+                                    HostNumber heartbeat_token = {}) {
     if(!service || !next_ || entries_.size() >= capacity_) return {};
     auto number = next_++;
     auto [where, inserted] = entries_.try_emplace(number);
@@ -106,6 +109,8 @@ public:
     where->second.service = std::move(service);
     where->second.poll = poll;
     where->second.cache_turn = std::move(cache_turn);
+    where->second.capture_endpoint = std::move(capture_endpoint);
+    where->second.heartbeat_token = heartbeat_token;
     if(terms) where->second.payload.emplace<HostCountPolicy>(*terms);
     if(submission) where->second.payload.emplace<compact::AttemptId>(*submission);
     return HostNumber{number};
@@ -135,7 +140,12 @@ public:
     if(entry.poll != poll) return host_failure(FailureKind::unavailable, Extent::unknown, "native model pull authority mismatch");
     if(!entry.phase.dispatch<HostStreamMachine::Event::BeginPull>())
       return host_failure(FailureKind::unavailable, Extent::unknown, "native model pull already active");
-    return HostStreamAccess{entry.service, entry.lower, entry.poll};
+    return HostStreamAccess{entry.service, entry.lower, entry.poll, entry.heartbeat_token};
+  }
+  void authorize_heartbeat(HostNumber number) noexcept {
+    auto found = entries_.find(number.value);
+    if(found == entries_.end() || found->second.phase.state() != HostStreamMachine::State::Pulling) host_invariant("native heartbeat first pull authority");
+    found->second.heartbeat_token = {};
   }
   Observed pull_joined(HostNumber number, Observation value) noexcept {
     auto found = entries_.find(number.value);
@@ -207,6 +217,10 @@ public:
     auto found = entries_.find(number.value);
     return found == entries_.end() ? std::string{} : found->second.cache_turn;
   }
+  std::string capture_endpoint(HostNumber number) const {
+    auto found = entries_.find(number.value);
+    return found == entries_.end() ? std::string{} : found->second.capture_endpoint;
+  }
   std::optional<HostStreamAccess> begin_close(HostNumber number) {
     auto found = entries_.find(number.value);
     if(found == entries_.end() || !found->second.phase.dispatch<HostStreamMachine::Event::BeginClose>()) return {};
@@ -264,6 +278,32 @@ class ModelHostState {
   execution::OwnerCell<HostStreams> streams_;
   execution::OwnerCell<LeftTable> lefts_;
   execution::OwnerCell<budget::Book> budgets_;
+  struct KeepaliveSlot {
+    HostNumber token;
+    std::string endpoint;
+    BoundService service;
+    anthropic_cache::Ticket ticket;
+  };
+  struct KeepaliveState {
+    HostNumber latest_capture{};
+    std::optional<KeepaliveSlot> slot;
+  };
+  execution::OwnerCell<KeepaliveState> keepalive_;
+  void invalidate_keepalive_endpoint(std::string_view endpoint) {
+    keepalive_.write([endpoint](KeepaliveState& value) {
+      if(value.slot && value.slot->endpoint == endpoint) value.slot.reset();
+    });
+  }
+  void abandon_keepalive() {
+    keepalive_.write([](KeepaliveState& value) { value = {}; });
+  }
+  bool heartbeat_current(HostNumber token) {
+    auto slot = keepalive_.read([token](KeepaliveState const& value) -> std::optional<KeepaliveSlot> {
+      if(!value.slot || value.slot->token.value != token.value) return {};
+      return value.slot;
+    });
+    return slot && registry_.bind(slot->endpoint).same_generation(slot->service);
+  }
   // Retired-turn admission guard survives even a replacement SO. The
   // economic implementation's own scope book is not replicated here.
   struct ClosedCacheTurns {
@@ -434,16 +474,19 @@ public:
     prepared.emplace(input.endpoint_id, stamp);
     EndpointConfig config{input.endpoint_id, input.model_id, input.base_url, {input.shape}, input.headers, std::move(options)};
     auto status = registry_.publish(std::filesystem::path(input.image), std::move(config), {std::move(transport), {}, storage_});
-    if(status)
+    if(status) {
+      invalidate_keepalive_endpoint(input.endpoint_id);
       mounts_.write([&prepared](MountIndex& index) {
         index.erase(prepared.begin()->first);
         index.merge(prepared);
       });
+    }
     return {status, {}};
   }
   RegistryStatus retire(std::string endpoint) {
     auto status = registry_.retire(endpoint);
     if(status) {
+      invalidate_keepalive_endpoint(endpoint);
       mounts_.write([&endpoint](MountIndex& index) { index.erase(endpoint); });
       lefts_.write([&endpoint](LeftTable& table) { table.erase_endpoint(endpoint); });
       budgets_.write([&endpoint](budget::Book& table) { table.erase_endpoint(endpoint); });
@@ -469,6 +512,7 @@ public:
     return {};
   }
   RegistryJoin shutdown() {
+    abandon_keepalive();
     auto status = registry_.shutdown();
     if(status.status) {
       mounts_.write([](MountIndex& index) { index.clear(); });
@@ -568,6 +612,7 @@ public:
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native left endpoint mismatch")));
       return;
     }
+    auto endpoint = input.cache_scope && input.cache_scope->keepalive_requested ? input.input.endpoint : std::string{};
     auto service = registry_.bind(std::move(input.input.endpoint));
     if(!service) {
       done(HostGenerateResult(host_failure(FailureKind::closed)));
@@ -600,14 +645,43 @@ public:
       done(HostGenerateResult(host_failure(FailureKind::invalid_request)));
       return;
     }
-    auto number = streams_.write([service, poll = input.poll, turn = input.cache_scope ? input.cache_scope->turn : std::string{}](
-                                     HostStreams& streams) mutable { return streams.prepare(std::move(service), poll, {}, {}, std::move(turn)); });
+    bool capture = input.cache_scope && input.cache_scope->keepalive_requested && request->logical_scope_id == "pal:resident";
+    Generate command{std::move(request), std::move(input.response_id), input.stream, input.input.timeout_ms, std::move(expected), std::move(input.cache_scope)};
+    if(capture) {
+      auto previous = keepalive_.write([](KeepaliveState& value) {
+        value.latest_capture = {};
+        auto old = std::move(value.slot);
+        value.slot.reset();
+        return old;
+      });
+      if(previous) {
+        auto operation = previous->service.drop_keepalive({std::move(previous->ticket)});
+        invoke(std::move(operation), Extent::not_submitted,
+               [this, service, endpoint = std::move(endpoint), command = std::move(command), poll = input.poll,
+                done = std::move(done)](CloseResult result) mutable noexcept {
+                 if(auto* error = std::get_if<Failure>(&result)) done(HostGenerateResult(std::move(*error)));
+                 else open_generation(std::move(service), std::move(endpoint), std::move(command), poll, true, std::move(done));
+               });
+        return;
+      }
+    }
+    open_generation(std::move(service), std::move(endpoint), std::move(command), input.poll, capture, std::move(done));
+  }
+  template <class Done> void open_generation(BoundService service, std::string endpoint, Generate command, bool poll, bool capture, Done done) {
+    if(capture && (!registry_.bind(endpoint).same_generation(service) || (command.cache_scope && cache_turn_closed(command.cache_scope->turn)))) {
+      done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted, "native generation binding retired")));
+      return;
+    }
+    auto number = streams_.write([service, poll, turn = command.cache_scope ? command.cache_scope->turn : std::string{},
+                                  capture_endpoint = capture ? std::move(endpoint) : std::string{}](HostStreams& streams) mutable {
+      return streams.prepare(std::move(service), poll, {}, {}, std::move(turn), std::move(capture_endpoint));
+    });
     if(!number) {
       done(HostGenerateResult(host_failure(FailureKind::unavailable)));
       return;
     }
-    auto operation = service.generate(
-        {std::move(request), std::move(input.response_id), input.stream, input.input.timeout_ms, std::move(expected), std::move(input.cache_scope)});
+    if(capture) keepalive_.write([number](KeepaliveState& value) { value.latest_capture = *number; });
+    auto operation = service.generate(std::move(command));
     invoke(std::move(operation), Extent::not_submitted, [this, number = *number, done = std::move(done)](GenerateResult result) mutable noexcept {
       if(auto* opened = std::get_if<StreamOpened>(&result)) {
         streams_.write([number, lower = opened->id](HostStreams& streams) { streams.publish(number, lower); });
@@ -839,6 +913,13 @@ public:
       return;
     }
     auto entry = std::move(std::get<HostStreamAccess>(found));
+    if(entry.heartbeat_token.value) {
+      if(!heartbeat_current(entry.heartbeat_token)) {
+        finish_observation(number, host_failure(FailureKind::closed, Extent::not_submitted, "native keepalive token retired"), std::move(done));
+        return;
+      }
+      streams_.write([number](HostStreams& streams) { streams.authorize_heartbeat(number); });
+    }
     invoke(entry.service.next({entry.lower}), Extent::unknown,
            [this, number, done = std::move(done)](Observation value) mutable noexcept { finish_observation(number, std::move(value), std::move(done)); });
   }
@@ -876,7 +957,16 @@ public:
       channel->complete(ticket, HostObservation(std::move(*failure)));
       return;
     }
-    presentation_step(number, std::move(std::get<HostStreamAccess>(found)), std::move(channel), ticket);
+    auto entry = std::move(std::get<HostStreamAccess>(found));
+    if(entry.heartbeat_token.value) {
+      if(!heartbeat_current(entry.heartbeat_token)) {
+        finish_observation(number, host_failure(FailureKind::closed, Extent::not_submitted, "native keepalive token retired"),
+                           [channel = std::move(channel), ticket](Observed joined) mutable noexcept { channel->complete(ticket, std::move(joined)); });
+        return;
+      }
+      streams_.write([number](HostStreams& streams) { streams.authorize_heartbeat(number); });
+    }
+    presentation_step(number, std::move(entry), std::move(channel), ticket);
   }
   template <class Done> void cancel(HostNumber number, Done done) {
     auto entry = streams_.read([number](HostStreams const& streams) { return streams.lookup(number); });
@@ -892,11 +982,40 @@ public:
       done(CloseResult(host_failure(FailureKind::closed, Extent::unknown)));
       return;
     }
-    invoke(entry->service.close({entry->lower, disposition}), Extent::unknown, [this, number, done = std::move(done)](CloseResult result) mutable noexcept {
-      if(std::holds_alternative<Joined>(result)) streams_.write([number](HostStreams& streams) { streams.join(number); });
-      else streams_.write([number](HostStreams& streams) { streams.close_failed(number); });
-      done(std::move(result));
-    });
+    auto endpoint = disposition == GenerationDisposition::accept
+                        ? streams_.read([number](HostStreams const& streams) { return streams.capture_endpoint(number); })
+                        : std::string{};
+    bool authorize = !endpoint.empty() && registry_.bind(endpoint).same_generation(entry->service) &&
+                     keepalive_.read([number](KeepaliveState const& value) { return value.latest_capture.value == number.value; });
+    auto service = entry->service;
+    auto operation = service.close({entry->lower, disposition, authorize});
+    invoke(
+        std::move(operation), Extent::unknown,
+        [this, number, endpoint = std::move(endpoint), service = std::move(service), authorize, done = std::move(done)](CloseResult result) mutable noexcept {
+          if(auto* joined = std::get_if<Joined>(&result)) {
+            streams_.write([number](HostStreams& streams) { streams.join(number); });
+            if(joined->anthropic && joined->anthropic->keepalive_available) {
+              bool current = authorize && registry_.bind(endpoint).same_generation(service) &&
+                             keepalive_.read([number](KeepaliveState const& value) { return value.latest_capture.value == number.value; });
+              if(current) {
+                keepalive_.write(
+                    [&](KeepaliveState& value) { value.slot.emplace(KeepaliveSlot{number, std::move(endpoint), service, joined->anthropic->ticket}); });
+                joined->keepalive_token = number.value;
+              } else {
+                // A retired offer cannot escape as host authority. Retain the
+                // economic settlement, but explicitly release its optional carrier.
+                joined->anthropic->keepalive_available = false;
+                auto drop = service.drop_keepalive({joined->anthropic->ticket});
+                invoke(std::move(drop), Extent::not_submitted, [result = std::move(result), done = std::move(done)](CloseResult released) mutable noexcept {
+                  if(std::holds_alternative<Failure>(released)) std::fputs("native model host: stale keepalive carrier release refused\n", stderr);
+                  done(std::move(result));
+                });
+                return;
+              }
+            }
+          } else streams_.write([number](HostStreams& streams) { streams.close_failed(number); });
+          done(std::move(result));
+        });
   }
   template <class Done> void accept_stream(HostNumber number, Done done) {
     auto turn = streams_.read([number](HostStreams const& streams) { return streams.cache_turn(number); });
@@ -905,6 +1024,46 @@ public:
       return;
     }
     close(number, std::move(done), GenerationDisposition::accept);
+  }
+  template <class Done> void prepare_keepalive(HostKeepaliveOpen input, Done done) {
+    auto slot = keepalive_.read([&](KeepaliveState const& value) -> std::optional<KeepaliveSlot> {
+      if(!value.slot || value.slot->token.value != input.token.value || value.slot->endpoint != input.endpoint) return {};
+      return value.slot;
+    });
+    if(!slot || !input.timeout_ms || !registry_.bind(input.endpoint).same_generation(slot->service)) {
+      done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted, "native keepalive token retired")));
+      return;
+    }
+    auto number = streams_.write([service = slot->service, poll = input.poll, token = input.token](HostStreams& streams) mutable {
+      return streams.prepare(std::move(service), poll, {}, {}, {}, {}, token);
+    });
+    if(!number) {
+      done(HostGenerateResult(host_failure(FailureKind::unavailable)));
+      return;
+    }
+    invoke(slot->service.prepare_keepalive({std::move(slot->ticket), input.timeout_ms}), Extent::not_submitted,
+           [this, number = *number, done = std::move(done)](GenerateResult result) mutable noexcept {
+             if(auto* opened = std::get_if<StreamOpened>(&result)) {
+               streams_.write([number, lower = opened->id](HostStreams& streams) { streams.publish(number, lower); });
+               done(HostGenerateResult(HostOpened{number, opened->wire_bytes, -1, std::move(opened->evidence)}));
+             } else {
+               streams_.write([number](HostStreams& streams) { streams.refuse(number); });
+               done(HostGenerateResult(std::move(std::get<Failure>(result))));
+             }
+           });
+  }
+  template <class Done> void drop_keepalive(HostDropKeepalive input, Done done) {
+    auto slot = keepalive_.write([input](KeepaliveState& value) -> std::optional<KeepaliveSlot> {
+      if(!value.slot || value.slot->token.value != input.token.value) return {};
+      auto old = std::move(value.slot);
+      value.slot.reset();
+      return old;
+    });
+    if(!slot) {
+      done(CloseResult(Joined{})); // idempotent, never drops a different token
+      return;
+    }
+    invoke(slot->service.drop_keepalive({std::move(slot->ticket)}), Extent::not_submitted, std::move(done));
   }
   template <class Done> void retire_cache_turn(RetireCacheTurn input, Done done) {
     if(input.turn.empty()) {
@@ -953,6 +1112,7 @@ public:
            std::move(done));
   }
   template <class Done> void drain(Done done) {
+    abandon_keepalive();
     (void)registry_.shutdown();
     auto ids = streams_.read([](HostStreams const& streams) { return streams.open_ids(); });
     advance(std::make_shared<Drain<Done>>(Drain<Done>{std::move(ids), 0, std::move(done)}));
@@ -1253,6 +1413,10 @@ public:
     return open_stream<HostGenerateResult>(std::move(value),
                                            [](ModelHostState& state, HostGenerate input, auto done) { state.generate(std::move(input), std::move(done)); });
   }
+  HostGenerateResult prepare_keepalive(HostKeepaliveOpen value) noexcept {
+    return open_stream<HostGenerateResult>(
+        std::move(value), [](ModelHostState& state, HostKeepaliveOpen input, auto done) { state.prepare_keepalive(std::move(input), std::move(done)); });
+  }
 
 private:
   template <class Result, class Input, class Start> Result open_measured(GenerateOpening opening, Input input, Start start) noexcept {
@@ -1392,6 +1556,7 @@ public:
   HOST_OPERATION(cancel, HostNumber, CancelResult, unknown)
   HOST_OPERATION(close, HostNumber, CloseResult, unknown)
   HOST_OPERATION(accept_stream, HostNumber, CloseResult, unknown)
+  HOST_OPERATION(drop_keepalive, HostDropKeepalive, CloseResult, not_submitted)
   HOST_OPERATION(retire_cache_turn, RetireCacheTurn, CacheRetireResult, not_submitted)
   HOST_OPERATION(count, HostRequest, CountResult, not_submitted)
   HOST_OPERATION(compact, HostCompact, CompactResult, not_submitted)

@@ -6,7 +6,7 @@ from enum import IntEnum
 import math
 import re
 import time
-from typing import Any, TypeVar
+from typing import Any, TypeVar, NewType
 
 from pal.llm.transport_contracts import LLMTransportError
 
@@ -224,6 +224,9 @@ class NativeAnthropicLedgerObservation:
         return cls(last_success, a, f)
 
 
+NativeKeepaliveToken = NewType("NativeKeepaliveToken", int)
+
+
 class AnthropicSettlementKind(IntEnum):
     CREDITED = 0
     STALE = 1
@@ -238,15 +241,18 @@ class NativeAnthropicSettlement:
     kind: AnthropicSettlementKind
     observation: NativeAnthropicLedgerObservation | None
     keepalive_available: bool = False
+    keepalive_token: NativeKeepaliveToken | None = None
 
     @classmethod
     def read(cls, value: Any) -> NativeAnthropicSettlement:
         try:
-            if type(value) is not tuple or len(value) not in (6, 7):
+            if type(value) is not tuple or len(value) not in (6, 7, 8):
                 raise ValueError("economic settlement extent")
             scope, turn, incarnation, sequence, kind, observation = value[:6]
-            keepalive = value[6] if len(value) == 7 else False
-            if type(keepalive) is not bool:
+            keepalive = value[6] if len(value) >= 7 else False
+            token = value[7] if len(value) == 8 else 0
+            if (type(keepalive) is not bool or not _uint(token)
+                    or len(value) == 8 and keepalive != bool(token)):
                 raise ValueError("economic keepalive offer")
             if (not isinstance(scope, str) or not scope or not isinstance(turn, str)
                     or not _uint(incarnation) or not incarnation or not _uint(sequence) or not sequence):
@@ -256,7 +262,8 @@ class NativeAnthropicSettlement:
             if (kind is AnthropicSettlementKind.CREDITED and (ledger is None or ledger.last_success != sequence)
                     or kind is AnthropicSettlementKind.STALE and (ledger is not None or keepalive)):
                 raise ValueError("economic settlement observation")
-            return cls(scope, turn, incarnation, sequence, kind, ledger, keepalive)
+            return cls(scope, turn, incarnation, sequence, kind, ledger, keepalive,
+                       NativeKeepaliveToken(token) if token else None)
         except (TypeError, ValueError, OverflowError) as exc:
             raise LLMTransportError("invalid native Anthropic settlement evidence") from exc
 

@@ -35,6 +35,7 @@ enum class GenerationDisposition : std::uint8_t { discard, accept };
 struct Close {
   StreamId id;
   GenerationDisposition disposition = GenerationDisposition::discard;
+  bool keepalive_authorized = true; // host's exact current resident capture
 };
 // Turn close is an owner-lifecycle action, not a provider operation.
 struct RetireCacheTurn {
@@ -206,6 +207,7 @@ struct CancelSignalled {};
 using CancelResult = std::variant<CancelSignalled, Failure>;
 struct Joined {
   std::optional<anthropic_cache::SettlementEvidence> anthropic{};
+  std::uint64_t keepalive_token = 0; // host-issued, never supplied by the shape
 };
 using CloseResult = std::variant<Joined, Failure>;
 using CacheRetireResult = std::variant<CacheTurnRetired, Failure>;

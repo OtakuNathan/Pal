@@ -292,6 +292,15 @@ struct MountReply {
   http::PoolInitStatus pool{};
 };
 using HostGenerateResult = std::variant<HostOpened, Failure, MountReply>;
+struct HostKeepaliveOpen {
+  HostNumber token;
+  std::string endpoint;
+  std::uint32_t timeout_ms = 0;
+  bool poll = false;
+};
+struct HostDropKeepalive {
+  HostNumber token;
+};
 struct HostRequest {
   std::string endpoint, request;
   std::uint32_t timeout_ms = 0;

@@ -1032,6 +1032,12 @@ BEGIN_CLASS(pal_live, ModelHost)
     BEGIN_MEMBER_CALLABLE_GROUP(accept_stream)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::CloseResult, ::pal::native_v1::model::HostNumber)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(prepare_keepalive)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostGenerateResult, ::pal::native_v1::model::HostKeepaliveOpen)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(drop_keepalive)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::CloseResult, ::pal::native_v1::model::HostDropKeepalive)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(retire_cache_turn)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::CacheRetireResult, ::pal::native_v1::model::RetireCacheTurn)
     END_MEMBER_CALLABLE_GROUP

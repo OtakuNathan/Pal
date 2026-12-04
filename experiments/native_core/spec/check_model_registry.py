@@ -112,6 +112,25 @@ def main() -> int:
             "--check", "--terminals", '{"Closed"}')
         check(host, host.stem)
         check(host_safety, host_safety.stem, extra_support=host)
+        heartbeat_host = SPEC / "NativeKeepaliveHostSafety.tla"
+        check(heartbeat_host, heartbeat_host.stem, extra_support=(modules[1], host))
+        heartbeat_source = heartbeat_host.read_text()
+        heartbeat_mutants = (
+            ("keepalive_host_wrong_generation", r"i=latest /\ owner[i]=current", "i=latest", "SlotExact"),
+            ("keepalive_host_old_capture", r"i=latest /\ owner[i]=current", "owner[i]=current", "SlotExact"),
+            ("keepalive_host_retained_token", r"current'=2 /\ slot'=0", r"current'=2 /\ UNCHANGED slot", "SlotExact"),
+            ("keepalive_host_stale_pull", r" /\ heartbeat=slot", "", "SubmitExact"),
+        )
+        for name, before, after, invariant in heartbeat_mutants:
+            path = work / name
+            path.mkdir()
+            if before not in heartbeat_source:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / heartbeat_host.name
+            module.write_text(heartbeat_source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION Spec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=(modules[1], host))
+
         host_mutants = (
             ("activity_releases_host_pull", r""" /\ state="Pulling" /\ last'="activity"
   /\ UNCHANGED <<state,event,lower,generation,current,usedLower,usedGeneration,joined>> """.strip(),

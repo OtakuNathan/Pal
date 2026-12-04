@@ -1011,11 +1011,11 @@ inline PyObject* economic_observation(ac::LedgerObservation const& value) {
   return history_py_detail::checked(Py_BuildValue("(NNNN)", number(value.observed_at_ms), number(value.last_success), economic_track_observation(value.anchor),
                                                   economic_track_observation(value.frontier)));
 }
-inline PyObject* economic_settlement(py_backend::context_t& ctx, ac::SettlementEvidence const& value) {
-  return history_py_detail::checked(Py_BuildValue("(NNNNiNO)", text(ctx, value.ticket.scope.logical_scope), text(ctx, value.ticket.scope.turn),
+inline PyObject* economic_settlement(py_backend::context_t& ctx, ac::SettlementEvidence const& value, std::uint64_t token) {
+  return history_py_detail::checked(Py_BuildValue("(NNNNiNON)", text(ctx, value.ticket.scope.logical_scope), text(ctx, value.ticket.scope.turn),
                                                   number(value.ticket.incarnation), number(value.ticket.sequence), static_cast<int>(value.kind),
                                                   value.observation ? economic_observation(*value.observation) : Py_NewRef(Py_None),
-                                                  value.keepalive_available ? Py_True : Py_False));
+                                                  value.keepalive_available ? Py_True : Py_False, number(token)));
 }
 inline PyObject* economic_evidence(py_backend::context_t& ctx, ac::Evidence const& value) {
   auto const& plan = value.plan;
@@ -1492,8 +1492,30 @@ template <> struct py_backend::converter<::pal::native_v1::model::CancelResult> 
 template <> struct py_backend::converter<::pal::native_v1::model::CloseResult> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::model::CloseResult const& value) {
     using namespace model_host_py_detail;
-    if(auto* joined = std::get_if<m::Joined>(&value); joined && joined->anthropic) return tagged(0, economic_settlement(ctx, *joined->anthropic));
+    if(auto* joined = std::get_if<m::Joined>(&value); joined && joined->anthropic)
+      return tagged(0, economic_settlement(ctx, *joined->anthropic, joined->keepalive_token));
     return acknowledgement(ctx, value);
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostKeepaliveOpen> {
+  static optional<::pal::native_v1::model::HostKeepaliveOpen> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 4)) return {};
+    auto token = history_py_detail::integer(PyTuple_GET_ITEM(value, 0));
+    auto endpoint = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
+    auto timeout = history_py_detail::integer(PyTuple_GET_ITEM(value, 2));
+    auto* poll = PyTuple_GET_ITEM(value, 3);
+    if(!token || !*token || !endpoint || endpoint->empty() || !timeout || !*timeout || *timeout > std::numeric_limits<std::uint32_t>::max() ||
+       !PyBool_Check(poll))
+      return {};
+    return m::HostKeepaliveOpen{{*token}, std::move(*endpoint), static_cast<std::uint32_t>(*timeout), poll == Py_True};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostDropKeepalive> {
+  static optional<::pal::native_v1::model::HostDropKeepalive> from(context_t&, PyObject* value) {
+    auto number = history_py_detail::integer(value);
+    if(!number || !*number) return {};
+    return ::pal::native_v1::model::HostDropKeepalive{{*number}};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::RetireCacheTurn> {

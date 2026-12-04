@@ -207,9 +207,9 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       }
       return false;
     }
-    ShapeResult<std::optional<anthropic_cache::SettlementEvidence>> accept_policy(PolicyAttempt& attempt) {
-      if constexpr(requires { Converter::accept_attempt(generation_policy_owner, attempt); })
-        return Converter::accept_attempt(generation_policy_owner, attempt);
+    ShapeResult<std::optional<anthropic_cache::SettlementEvidence>> accept_policy(PolicyAttempt& attempt, bool keepalive_authorized) {
+      if constexpr(requires { Converter::accept_attempt(generation_policy_owner, attempt, keepalive_authorized); })
+        return Converter::accept_attempt(generation_policy_owner, attempt, keepalive_authorized);
       return std::optional<anthropic_cache::SettlementEvidence>{};
     }
     template <class Done> portal::async_submission execute(Generate cmd, Done done) {
@@ -506,7 +506,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       if(s.phase.state() == ShapeStreamMachine::State::Joined) {
         Joined receipt;
         if(cmd.disposition == GenerationDisposition::accept) {
-          auto accepted = accept_policy(s.policy_attempt);
+          auto accepted = accept_policy(s.policy_attempt, cmd.keepalive_authorized);
           if(auto* error = std::get_if<Failure>(&accepted)) {
             error->extent = Extent::submitted;
             return complete<CloseResult>(done, std::move(*error));

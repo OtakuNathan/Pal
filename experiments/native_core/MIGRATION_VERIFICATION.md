@@ -6890,3 +6890,30 @@ The lower carrier is not yet a default runtime keepalive route:
 the exact host-generation binding, cold lifecycle/renewal observer
 and compact-prefix proof still need to be connected and verified.
 No push or live restart.
+
+## Anthropic exact host heartbeat offers
+
+The exception-disabled ABI 42 build and all 43 CTests passed. Twelve
+actual host/shape/HTTP cases cover direct and gateway, synchronous and
+poll delivery, contiguous and retained-prefix requests, exact-token
+admission, repeated stale first pull, replacement and retirement,
+overlapping captures and nonresident preservation. The final
+receipt/dynamic-access run passed 13 tests. The broader regression
+passed 353 tests with eight intentional skips; domain mypy (102 files)
+and the typed evidence module passed.
+
+Full native registry TLC checked 40 safe configurations and all 131
+expected counterexamples. The new composed host model detects wrong
+generation, old capture publication, retained token after replacement
+and stale first pull. Its generated relations do not prove the
+implementation's endpoint identity or physical I/O guards.
+
+Two expanded integrated host cases under unsuppressed Memcheck passed
+their behavioral assertions. Memcheck exited 99 for 240 definitely
+lost bytes in three Pydantic import contexts (previously independently
+reproduced); zero indirectly lost bytes, and no invalid access reported.
+The whole Python-host process is therefore not claimed leak-free.
+Proofs: `/var/tmp/pal-keepalive-host.oE4ucr`.
+
+Native compact-prefix claim proof and the production cold keepalive
+driver remain outstanding. No push or live restart.

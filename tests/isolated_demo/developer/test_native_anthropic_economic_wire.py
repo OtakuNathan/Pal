@@ -682,6 +682,12 @@ def test_economic_observation_and_settlement_reject_malformed_clock_credit_and_t
     receipt = ("scope", "turn", 1, 1, 0, (1001, 1, committed, empty))
     accepted = NativeAnthropicSettlement.read(receipt)
     assert accepted.matches(opened) and accepted.observation.anchor.submitted_prefix_tokens == 100
+    offered = NativeAnthropicSettlement.read((*receipt, True, 42))
+    assert offered.keepalive_available and offered.keepalive_token == 42
+    for malformed in ((*receipt, True, 0), (*receipt, False, 42), (*receipt, True, -1),
+                      ("scope", "turn", 1, 1, 1, None, True, 42)):
+        with pytest.raises(LLMTransportError, match="settlement evidence"):
+            NativeAnthropicSettlement.read(malformed)
     assert NativeAnthropicSettlement.read(("scope", "turn", 1, 1, 1, None)).matches(opened)
     assert not NativeAnthropicSettlement.read(("scope", "turn", 2, 1, 1, None)).matches(opened)
     for wrong in ((1001, 1, empty, empty), (1001, 0, committed, empty),

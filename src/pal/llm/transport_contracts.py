@@ -11,10 +11,9 @@ from pal.foundation.fd_lease import FdCancellationControl, FdCapability, FdLease
 from pal.llm.ir import WireShape
 from pal.llm.response_lineage import ResponsePrefix
 from pal.llm.models import LLMEndpointModel
-from pal.llm.shapes.base import _JSONFrame
-
 if TYPE_CHECKING:
     from pal.llm.attempts import LLMAttemptResult
+    from pal.llm.shapes.base import _JSONFrame
 
 
 class LLMTransportError(RuntimeError):

@@ -218,6 +218,14 @@ public:
     Unlock unlock;
     return lane_->accept_stream(value);
   }
+  auto prepare_keepalive(::pal::native_v1::model::HostKeepaliveOpen value) noexcept {
+    Unlock unlock;
+    return lane_->prepare_keepalive(std::move(value));
+  }
+  auto drop_keepalive(::pal::native_v1::model::HostDropKeepalive value) noexcept {
+    Unlock unlock;
+    return lane_->drop_keepalive(std::move(value));
+  }
   auto retire_cache_turn(::pal::native_v1::model::RetireCacheTurn value) noexcept {
     Unlock unlock;
     return lane_->retire_cache_turn(std::move(value));

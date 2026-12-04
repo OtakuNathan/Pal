@@ -389,7 +389,8 @@ struct AnthropicConverter {
     }
     return {};
   }
-  static ShapeResult<std::optional<anthropic_cache::SettlementEvidence>> accept_attempt(GenerationState& state, GenerationAttempt& attempt) {
+  static ShapeResult<std::optional<anthropic_cache::SettlementEvidence>> accept_attempt(GenerationState& state, GenerationAttempt& attempt,
+                                                                                        bool keepalive_authorized) {
     if(!attempt.ticket) return std::optional<anthropic_cache::SettlementEvidence>{};
     auto now = cache_now();
     auto result = state.book.succeed(*attempt.ticket, std::span(attempt.applied.data(), attempt.count), now);
@@ -400,7 +401,7 @@ struct AnthropicConverter {
     auto observation = kind == anthropic_cache::Settlement::accepted ? state.book.observe(*attempt.ticket, now) : std::nullopt;
     if(kind == anthropic_cache::Settlement::accepted && !observation) return invalid_shape_request("Anthropic accepted economic observation unavailable");
     bool available = false;
-    if(kind == anthropic_cache::Settlement::accepted && attempt.capture_epoch && attempt.capture_epoch == state.keepalive_epoch) {
+    if(kind == anthropic_cache::Settlement::accepted && keepalive_authorized && attempt.capture_epoch && attempt.capture_epoch == state.keepalive_epoch) {
       state.keepalive = std::move(attempt.keepalive);
       available = bool(state.keepalive);
     }

@@ -23,7 +23,7 @@ from pal.llm.request_contracts import NATIVE_LOCAL_REQUEST_FIELDS, NativeGenerat
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, request_envelope, response_from_native_facts, response_from_payload
 from pal.llm.transport_contracts import LLMTransportError
 from pal.llm.response_evidence import NativeProviderEvidence
-from pal.llm.native_anthropic_evidence import NativeAnthropicEvidence, NativeAnthropicSettlement
+from pal.llm.native_anthropic_evidence import NativeAnthropicEvidence, NativeAnthropicSettlement, NativeKeepaliveToken
 from pal.shared.tool_protocol import ToolCallIR
 
 
@@ -290,9 +290,10 @@ class NativeGenerationCacheScope:
     """Small typed endpoint admission value; never a serialized prompt."""
     turn: str
     frontier_turn: str
+    keepalive_requested: bool = False
 
-    def wire(self) -> tuple[str, str]:
-        return self.turn, self.frontier_turn
+    def wire(self) -> tuple[str, str] | tuple[str, str, bool]:
+        return (self.turn, self.frontier_turn, True) if self.keepalive_requested else (self.turn, self.frontier_turn)
 
 
 @dataclass(frozen=True, slots=True)
@@ -785,6 +786,8 @@ class NativeModelBinding(Protocol):
     def cancel(self, number: int) -> Tagged: ...
     def close_stream(self, number: int) -> Tagged: ...
     def accept_stream(self, number: int) -> Tagged: ...
+    def prepare_keepalive(self, value: tuple[int, str, int, bool]) -> Tagged: ...
+    def drop_keepalive(self, token: int) -> Tagged: ...
     def retire_cache_turn(self, turn: str) -> Tagged: ...
     def count(self, value: RequestValue) -> Tagged: ...
     def compact(self, value: tuple[RequestValue, int]) -> Tagged: ...
@@ -880,6 +883,7 @@ class NativeModelModule(Protocol):
     MODEL_ANTHROPIC_PROVIDER_EVIDENCE_ENABLED: int
     MODEL_ANTHROPIC_SCOPE_RETIREMENT_ENABLED: int
     MODEL_ANTHROPIC_LEDGER_OBSERVATION_ENABLED: int
+    MODEL_ANTHROPIC_KEEPALIVE_HOST_ENABLED: int
     MODEL_AUTOMATIC_CACHE_ENABLED: int
     MODEL_RESPONSE_MARKER_EVIDENCE_ENABLED: int
     MODEL_RESPONSE_PROVIDER_EVIDENCE_ENABLED: int
@@ -960,6 +964,10 @@ class NativeModelHost:
             self.supports_anthropic_ledger_observation = binding_module.MODEL_ANTHROPIC_LEDGER_OBSERVATION_ENABLED == 1
         except AttributeError:
             self.supports_anthropic_ledger_observation = False
+        try:
+            self.supports_anthropic_keepalive_host = binding_module.MODEL_ANTHROPIC_KEEPALIVE_HOST_ENABLED == 1
+        except AttributeError:
+            self.supports_anthropic_keepalive_host = False
         try:
             self.supports_anthropic_provider_evidence = binding_module.MODEL_ANTHROPIC_PROVIDER_EVIDENCE_ENABLED == 1
         except AttributeError:
@@ -1508,6 +1516,8 @@ class NativeModelHost:
                  poll: bool = False, left: NativeLeftToken | None = None,
                  generation_input: NativeGenerationInput | None = None, layout: NativeInputLayout = NativeInputLayout(),
                  cache_scope: NativeGenerationCacheScope | None = None) -> NativeStreamReceipt:
+        if cache_scope is not None and cache_scope.keepalive_requested and not self.supports_anthropic_keepalive_host:
+            raise LLMTransportError("native keepalive host unavailable")
         if generation_input is not None:
             if expected_wire is not None:
                 raise NativeModelError(NativeFailure(FailureKind.INVALID_REQUEST, SubmissionExtent.NOT_SUBMITTED,
@@ -1529,9 +1539,14 @@ class NativeModelHost:
         if tagged[0] == 2:
             self._mount_receipt(tagged[1])
             raise LLMTransportError("invalid native model mount refusal")
-        value = _tagged(tagged)
+        return self._opened_receipt(_tagged(tagged), poll)
+
+    def _opened_receipt(self, value: Any, poll: bool, *, heartbeat: bool = False) -> NativeStreamReceipt:
         try:
-            return self._stream_receipt(value, poll)
+            receipt = self._stream_receipt(value, poll)
+            if heartbeat and (receipt.anthropic is not None or receipt.markers is not None or receipt.wire_description is not None):
+                raise LLMTransportError("native keepalive unexpectedly returned generation evidence")
+            return receipt
         except LLMTransportError as error:
             # A refused local receipt can still own an unopened provider stream.
             if isinstance(value, tuple) and value and type(value[0]) is int and value[0] > 0:
@@ -1934,6 +1949,17 @@ class NativeModelHost:
         """Close a physically joined stateful generation with explicit acceptance."""
         value = _tagged(self._require().accept_stream(stream))
         return NativeAnthropicSettlement.read(value) if value is not None else None
+
+    def prepare_keepalive(self, endpoint: str, token: NativeKeepaliveToken, *, timeout_ms: int, poll: bool = False) -> NativeStreamReceipt:
+        if not self.supports_anthropic_keepalive_host:
+            raise LLMTransportError("native keepalive host unavailable")
+        value = _tagged(self._require().prepare_keepalive((token, endpoint, timeout_ms, poll)))
+        return self._opened_receipt(value, poll, heartbeat=True)
+
+    def drop_keepalive(self, token: NativeKeepaliveToken) -> None:
+        if not self.supports_anthropic_keepalive_host:
+            raise LLMTransportError("native keepalive host unavailable")
+        _tagged(self._require().drop_keepalive(token))
 
     def retire_cache_turn(self, turn: str) -> int:
         if not self.supports_anthropic_scope_retirement or not turn:

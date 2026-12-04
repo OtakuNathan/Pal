@@ -1884,3 +1884,19 @@ prove/consume the compact claim against the retained native wire before
 admitting the next generation. The existing Python affordability and
 provider-renewal observer must consume only bounded evidence and never
 reconstruct the native carrier.
+
+### Exact host heartbeat offers
+
+ABI 42 binds the native Anthropic carrier to a single resident host
+token, the originating endpoint generation and exact shape ticket.
+Only the latest authorized capture can publish an offer on acceptance.
+A replacement mount, retirement, exact drop or new resident capture
+revokes the host token; a prepared but unsubmitted heartbeat checks it
+again on first pull. Nonresident generation and retiring a turn do not
+revoke an unrelated offer. The heartbeat uses the ordinary native
+stream and provider-only terminal evidence; no Book is reopened.
+
+The cold keepalive scheduling/expiry policy and native compact-prefix
+claim proof remain to be connected to the endpoint. The low-level host
+token is an identity fence, not a wall-clock expiration mechanism.
+Automatic explicit Anthropic admission stays fenced.

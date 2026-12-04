@@ -1331,3 +1331,15 @@ uses the generated Book and stream relations for those guards.
 The shape-side authority is opt-in until host endpoint-generation
 binding, compact proof and native endpoint keepalive admission are
 connected.
+
+### Exact host heartbeat token
+
+ABI 42 adds the host prepare/drop commands and accepted-close token.
+The host owns one resident offer identified by its exact generation
+pin and shape ticket. It checks capture authority on acceptance and
+checks the offer again before the heartbeat stream's first pull.
+Generation replacement and retirement revoke matching offers; a stale
+drop cannot remove a newer offer. The unchanged generated stream and
+generation relations are composed in `NativeKeepaliveHostSafety`.
+Scheduling expiration and compact-prefix proof are separate obligations,
+not assertions of the host token topology.

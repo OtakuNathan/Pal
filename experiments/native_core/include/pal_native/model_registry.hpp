@@ -66,6 +66,7 @@ class BoundService {
 public:
   BoundService() = default;
   explicit operator bool() const noexcept { return bool(generation_); }
+  [[nodiscard]] bool same_generation(BoundService const& other) const noexcept { return generation_ && generation_ == other.generation_; }
   [[nodiscard]] RegistryStatus status() const noexcept {
     return !generation_ && status_.code == RegistryCode::ok ? RegistryStatus{RegistryCode::missing} : status_;
   }
