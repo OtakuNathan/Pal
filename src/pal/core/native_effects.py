@@ -17,7 +17,7 @@ from pal.core.core_events import TURN_END, TURN_START, TURN_INPUT_ADMITTED
 from pal.core.interjection import interjection_input, prepare_interjection_batch, _acknowledge_cross_scope_interjection_async
 from pal.core.native_backend import load_native_extension
 from pal.core.native_bridge import NativeInputFull, NativeLease
-from pal.core.turn_executor import PreparedLLMRound
+from pal.core.turn_executor import PreparedLLMRound, RoundResourcePort
 from pal.core.turns import ExternalTurnContext, LLMPreflightEffect, LLMRequestEffect, MailboxReplyEffect, MailboxReplyStreamUpdateEffect, MemoryCompactEffect, NativeToolPosition, ToolCallEffect
 from pal.foundation import EventEnvelope
 from pal.foundation.diagnostics import exception_report
@@ -113,6 +113,13 @@ class NativeRoundEffects:
         if self._native_position and not self._native_finalization:
             raise RuntimeError("native turn position contract requires its round mode")
         self._preview_factory = module.ChannelPreview if module.__dict__.get("CHANNEL_PREVIEW_ENABLED", 0) == 1 else None
+        self._round_resource_factory: Callable[[], RoundResourcePort] | None = None
+        try:
+            has_round_resource = module.ROUND_RESOURCE_OWNER_ENABLED == 1
+        except AttributeError:
+            has_round_resource = False
+        if has_round_resource:
+            self._round_resource_factory = lambda: module.RoundResource(True)
         self._texts: dict[str, tuple[str, int, str | NativeIndexedTerminalReceipt, str]] = {}
 
     def _next(self) -> str:
@@ -414,14 +421,15 @@ class NativeRoundEffects:
         effect = LLMRequestEffect(assembly_context=active.assembly,
             max_output_tokens=self.executor.llm.current.resolve_output_budget(preferred_endpoint_id=ctx.preferred_llm_endpoint_id))
         prepared = self.executor.prepare_llm_round(effect, ctx, deferred=True, preview_stream=True,
-                                                   native_round=number if self._native_position else None)
+                                                   native_round=number if self._native_position else None,
+                                                   lifecycle=self._round_resource_factory() if self._round_resource_factory is not None else None)
         try:
             try:
                 outcome = await self.executor.generate_prepared_llm_round(prepared)
             except asyncio.CancelledError:
                 # Generate was submitted, its private draft was never published.
                 # No admission receipt leaves the generic uncertain terminal intact.
-                if prepared.closed and prepared.stream_closed and prepared.submission is not None:
+                if prepared.lifecycle.applied_cancel():
                     return _fault("cancelled", "applied", "submitted model generation cancelled before draft publication")
                 raise
             if outcome.finish_reason == LLMFinishReason.COMPACT_REQUIRED:

@@ -63,6 +63,27 @@ def main() -> int:
         premature.write_text(replace_one(handoff.read_text(), 'state = "Returned"', 'state = "Driving"'))
         (work / "ForegroundHandoff.cfg").write_text((SPEC / "ForegroundHandoff.cfg").read_text())
         check(premature, "early-foreground-join", foreground, "JoinAfterReturn")
+        resource_emitter = work / "resource-emitter"
+        emit(DSL.parent, resource_emitter, "round_resource_phase.inc")
+        run(sys.executable, tool, "generate", "--emitter", resource_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Closed"}')
+        resource_phase = SPEC / "RoundResourcePhase.tla"
+        resource_safety = SPEC / "RoundResourceSafety.tla"
+        check(resource_phase, "round-resource-phase")
+        check(resource_safety, "round-resource-safety", resource_phase)
+        for name, before, after, invariant in (
+            ("round_early_complete", "(event' = \"Complete\" /\\ requireJoin => joined)", 'TRUE', "JoinBeforeCompletion"),
+            ("round_unjoined_cancel", 'state = "Generating" /\\ submitted /\\ joined',
+             'state = "Generating" /\\ submitted', "CancelEvidence"),
+            ("round_early_submission", 'Submission == /\\ state = "Generating" /\\ ~joined',
+             'Submission == /\\ state = "Fresh" /\\ ~joined', "EvidenceAfterStart"),
+        ):
+            mutant_dir = work / name
+            mutant_dir.mkdir()
+            mutant = mutant_dir / resource_safety.name
+            mutant.write_text(replace_one(resource_safety.read_text(), before, after))
+            (mutant_dir / "RoundResourceSafety.cfg").write_text((SPEC / "RoundResourceSafety.cfg").read_text())
+            check(mutant, name, resource_phase, invariant)
         mode_emitter = work / "mode-emitter"
         emit(DSL.parent, mode_emitter, "tool_loop_mode.inc")
         run(sys.executable, tool, "generate", "--emitter", mode_emitter, "--output", SPEC,

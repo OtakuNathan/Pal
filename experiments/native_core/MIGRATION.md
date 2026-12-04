@@ -1480,3 +1480,22 @@ across candidates, streams ordinary byte spans directly, and scans
 escapes with bounded SSE2 loads where available (scalar otherwise).
 Invalid typed input or digest failures are reported instead of silently
 switching identities. No new lifecycle state machine is introduced.
+
+## Native prepared-round resource lifecycle
+
+The current Portal image declares `ROUND_RESOURCE_OWNER_ENABLED`. The
+resident effect facade creates one owner-loop-affine resource per
+Generate. Jacquard generates Fresh → Generating → Ready → Accepting
+and the one-shot Close transitions. Submission observation may repeat
+during provider retries; joining the private iterator is a separate
+monotonic fact. Deferred completion cannot precede an acknowledged join.
+A cancellation is reported as applied only if Close retired a still
+private generation with both submitted and joined evidence.
+
+The effect facade retains the authored request, stream payload, projection
+attempt and receipt callback. It neither mirrors the native phase flags
+nor stores a second receipt solely to infer cancellation. The close
+receipt claims projection cleanup exactly once; it cannot retire a
+successor's draft. Portable and older images use the same resource port
+with the portable owner. The native FF TurnProgram remains the scheduler;
+the resource is a local lifecycle contract, not another turn schedule.

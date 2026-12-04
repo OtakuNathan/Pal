@@ -171,6 +171,15 @@ endif()
 if(PAL_NATIVE_BUILD_TESTS)
     enable_testing()
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+    if(PAL_NATIVE_JACQUARD_INCLUDE_DIR AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        add_executable(native_round_resource_driver
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/round_resource_driver.cpp)
+        target_include_directories(native_round_resource_driver PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+        target_compile_options(native_round_resource_driver PRIVATE -fno-exceptions)
+        add_test(NAME native_round_resource_test COMMAND native_round_resource_driver)
+    endif()
+
     add_executable(native_turn_guard_driver kernel/stagnation.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/turn_guard_driver.cpp)
     target_include_directories(native_turn_guard_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/kernel)

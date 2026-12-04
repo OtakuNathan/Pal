@@ -14,9 +14,9 @@ import inspect
 import json
 import logging
 from datetime import datetime, timezone
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import partial, singledispatchmethod
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Sequence
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Protocol, Sequence
 
 from pal.execution.contracts import ToolCallBudget
 from pal.llm.compaction_contracts import CompactionService
@@ -109,13 +109,80 @@ def _artifact_unavailable_summary(refs: list[ArtifactRefPartIR]) -> str:
     return "\n".join(lines)
 
 
+class RoundResourcePort(Protocol):
+    """Owner-loop lifecycle; payloads and callbacks belong to the facade."""
+
+    def begin(self) -> bool: ...
+    def observe_submission(self) -> bool: ...
+    def join(self) -> bool: ...
+    def complete(self) -> bool: ...
+    def accept(self) -> bool: ...
+    def close(self) -> bool: ...
+    def is_closed(self) -> bool: ...
+    def applied_cancel(self) -> bool: ...
+
+
+@dataclass
+class _PortableRoundResource:
+    started: bool = False
+    ready: bool = False
+    accepting: bool = False
+    closed: bool = False
+    submitted: bool = False
+    joined: bool = False
+    cancelled: bool = False
+
+    def begin(self) -> bool:
+        if self.started or self.closed:
+            return False
+        self.started = True
+        return True
+
+    def observe_submission(self) -> bool:
+        if not self.started or self.closed or self.joined:
+            return False
+        self.submitted = True
+        return True
+
+    def join(self) -> bool:
+        if not self.started or self.closed or self.joined:
+            return False
+        self.joined = True
+        return True
+
+    def complete(self) -> bool:
+        if not self.started or self.closed or self.ready:
+            return False
+        self.ready = True
+        return True
+
+    def accept(self) -> bool:
+        if not self.ready or self.closed or self.accepting:
+            return False
+        self.accepting = True
+        return True
+
+    def close(self) -> bool:
+        if self.closed:
+            return False
+        self.cancelled = self.started and not self.ready and self.joined and self.submitted
+        self.closed = True
+        return True
+
+    def is_closed(self) -> bool:
+        return self.closed
+
+    def applied_cancel(self) -> bool:
+        return self.cancelled
+
+
 @dataclass
 class PreparedLLMRound:
-    """An owner-local generation resource, not a resident scheduling cursor.
+    """Private authored generation payload; lifecycle belongs to its resource.
 
     Native hosts retain this object behind a private handle between Generate
-    and Accept. The provider and projection remain Python-owned. Closing a
-    resource releases only its own projection attempt, never a successor.
+    and Accept. Closing a resource releases only its own projection attempt,
+    never a successor.
     """
 
     owner: TurnExecutor
@@ -127,15 +194,12 @@ class PreparedLLMRound:
     on_submitted: Any
     deferred: bool = False
     preview_stream: bool = False
-    started: bool = False
-    accepting: bool = False
-    closed: bool = False
+    lifecycle: RoundResourcePort = field(default_factory=_PortableRoundResource)
     outcome: LLMGenerationResult | None = None
-    submission: RequestSubmission | None = None
-    stream_closed: bool = False
 
     def observe_submission(self, receipt: RequestSubmission) -> None:
-        self.submission = receipt
+        if not self.lifecycle.observe_submission():
+            raise ValueError("LLM round cannot observe this submission")
         if self.on_submitted is not None:
             self.on_submitted(receipt)
 
@@ -511,6 +575,7 @@ class TurnExecutor:
     def prepare_llm_round(
         self, effect: LLMRequestEffect, continuation: Any, *, deferred: bool = False,
         preview_stream: bool = False, native_round: int | None = None,
+        lifecycle: RoundResourcePort | None = None,
     ) -> PreparedLLMRound:
         """Compile the real generation inputs without scheduling a resident turn."""
         continuation.llm_round_index = (continuation.llm_round_index + 1 if native_round is None else native_round)
@@ -559,10 +624,11 @@ class TurnExecutor:
         return PreparedLLMRound(
             self, continuation, continuation.llm_round_index, llm_runtime, request,
             projection_pack, on_submitted, deferred=deferred, preview_stream=preview_stream,
+            lifecycle=lifecycle if lifecycle is not None else _PortableRoundResource(),
         )
 
     def _check_prepared_llm_round(self, prepared: PreparedLLMRound) -> None:
-        if prepared.owner is not self or prepared.closed:
+        if prepared.owner is not self or prepared.lifecycle.is_closed():
             raise ValueError("LLM round is not an open resource of this executor")
         if prepared.continuation.llm_round_index != prepared.index:
             raise ValueError("LLM round belongs to an earlier generation")
@@ -570,9 +636,8 @@ class TurnExecutor:
     async def generate_prepared_llm_round(self, prepared: PreparedLLMRound) -> LLMGenerationResult:
         """Drain one generation. Deferred hosts keep its contribution private."""
         self._check_prepared_llm_round(prepared)
-        if prepared.started:
+        if not prepared.lifecycle.begin():
             raise ValueError("LLM round generation already started")
-        prepared.started = True
         try:
             options: dict[str, Any] = {
                 "projection_pack": prepared.projection,
@@ -587,6 +652,8 @@ class TurnExecutor:
                 prepared.continuation, prepared.runtime, prepared.request, **options,
             )
             self._check_prepared_llm_round(prepared)
+            if not prepared.lifecycle.complete():
+                raise ValueError("LLM round generation did not join")
             prepared.outcome = outcome
             return outcome
         except BaseException:
@@ -596,9 +663,8 @@ class TurnExecutor:
     async def accept_prepared_llm_round(self, prepared: PreparedLLMRound) -> LLMGenerationResult:
         """Publish exactly this generation's contribution and projection."""
         self._check_prepared_llm_round(prepared)
-        if prepared.outcome is None or prepared.accepting:
+        if prepared.outcome is None or not prepared.lifecycle.accept():
             raise ValueError("LLM round has no completed generation to accept")
-        prepared.accepting = True
         continuation = prepared.continuation
         original = prepared.outcome
         # R6 (review 95373ef): the prepared projection draft belongs to THIS
@@ -652,8 +718,7 @@ class TurnExecutor:
         """Idempotently release the exact resource, even after successful Accept."""
         if prepared.owner is not self:
             raise ValueError("LLM round belongs to a different executor")
-        if not prepared.closed:
-            prepared.closed = True
+        if prepared.lifecycle.close():
             self.projection.abandon(prepared.projection)
 
     async def _recover_llm_provider_failure(self, continuation: Any, outcome: LLMGenerationResult) -> LLMGenerationResult:
@@ -1262,8 +1327,8 @@ class TurnExecutor:
                 except (asyncio.CancelledError, RuntimeError):
                     if deferred_round is not None:
                         raise
-            if deferred_round is not None:
-                deferred_round.stream_closed = True
+            if deferred_round is not None and not deferred_round.lifecycle.join():
+                raise ValueError("LLM round cannot record stream join")
         if final_response is None:
             return self._generation_result_from_text(
                 "LLM stream completed without a response.",

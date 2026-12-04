@@ -79,6 +79,9 @@ Interaction rule:
   projection acceptance are used; deferred generation exposes no canonical
   assistant/tool authority until acceptance. The host must release an abandoned
   round, which retires only that round's projection resource, not its successor.
+  Current native images own the private resource lifecycle and submission/join
+  evidence through a generated Jacquard RoundResource; the facade owns only
+  its actual authored request, response and projection resources.
   `ExternalTurnContext` owns business-effect state without a Python `TurnProgram`;
   external schedulers can invoke the same Execution effect and explicitly seal
   the finished batch rather than letting a Python effect advance the schedule.

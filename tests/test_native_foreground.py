@@ -74,7 +74,8 @@ assert signal.getsignal(signal.SIGTERM) == previous
 
 
 @pytest.mark.parametrize(("observed", "closed"), [(False, True), (True, False), (True, True)])
-def test_generation_cancellation_requires_observed_submission(observed, closed):
+@pytest.mark.parametrize("native", [False, True])
+def test_generation_cancellation_requires_observed_submission(observed, closed, native, request):
     import asyncio
     from types import SimpleNamespace
     from unittest.mock import Mock
@@ -85,19 +86,29 @@ def test_generation_cancellation_requires_observed_submission(observed, closed):
 
     effects = object.__new__(NativeRoundEffects)
     effects._native_position = False
+    effects._round_resource_factory = None
     effects._draft = effects._batch = None
     context = SimpleNamespace(accepted_tool_batch_open=False, llm_round_index=0, preferred_llm_endpoint_id=None)
     executor = Mock()
     effects.executor = executor
     callback = Mock()
-    prepared = PreparedLLMRound(executor, context, 1, None, None, None, callback, deferred=True)
+    if native:
+        module = request.getfixturevalue("native_module")
+        if module.__dict__.get("ROUND_RESOURCE_OWNER_ENABLED") != 1:
+            pytest.skip("native resource ownership required")
+        prepared = PreparedLLMRound(executor, context, 1, None, None, None, callback,
+                                    deferred=True, lifecycle=module.RoundResource(True))
+    else:
+        prepared = PreparedLLMRound(executor, context, 1, None, None, None, callback, deferred=True)
     executor.prepare_llm_round.return_value = prepared
     receipt = RequestSubmission("request", "endpoint", "model", ())
     async def cancel(round_):
+        assert round_.lifecycle.begin()
         if observed:
             round_.observe_submission(receipt)
-        round_.closed = True
-        round_.stream_closed = closed
+        if closed:
+            assert round_.lifecycle.join()
+        assert round_.lifecycle.close()
         raise asyncio.CancelledError()
     executor.generate_prepared_llm_round = cancel
     result = effects._generate(SimpleNamespace(context=context, assembly=None), 1)

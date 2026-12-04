@@ -1,0 +1,22 @@
+// One private provider draft. The enclosing FF turn owns scheduling;
+// this resource governs only completion, acceptance and exact cleanup.
+BEGIN_MACHINE(RoundResourcePhase)
+  STATE(Fresh)
+  STATE(Generating)
+  STATE(Ready)
+  STATE(Accepting)
+  STATE(Closed)
+  EVENT(Begin)
+  EVENT(Complete)
+  EVENT(Accept)
+  EVENT(Close)
+  INIT(Fresh)
+  TERMINAL(Closed)
+  ON(Fresh, Begin, Generating)
+  ON(Generating, Complete, Ready)
+  ON(Ready, Accept, Accepting)
+  ON(Fresh, Close, Closed)
+  ON(Generating, Close, Closed)
+  ON(Ready, Close, Closed)
+  ON(Accepting, Close, Closed)
+END_MACHINE

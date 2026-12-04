@@ -2,6 +2,7 @@
 #include "../kernel/foreground.hpp"
 #include "turn_guard_binding.hpp"
 #include "../kernel/channel_preview.hpp"
+#include "../kernel/round_resource.hpp"
 #include "history_cut_binding.hpp"
 #include "execution_dispatch_binding.hpp"
 #include "execution_catalog_binding.hpp"
@@ -51,6 +52,10 @@ inline BodyRead read_interjection_body(RegisteredBody body) { return {std::move(
 class ChannelPreview : public ::pal::native_v1::presentation::ChannelPreview {
 public:
   using ::pal::native_v1::presentation::ChannelPreview::ChannelPreview;
+};
+class RoundResource : public ::pal::native_v1::RoundResource {
+public:
+  using ::pal::native_v1::RoundResource::RoundResource;
 };
 class PromptLayout {
   const ::pal::native_v1::prompt::Layout layout_;
@@ -525,6 +530,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::ExecutionCatalog::register_all(*state->context, module);
     portal::exports::FrozenToolSurface::register_all(*state->context, module);
     portal::exports::ChannelPreview::register_all(*state->context, module);
+    portal::exports::RoundResource::register_all(*state->context, module);
     portal::exports::TurnStagnation::register_all(*state->context, module);
     portal::exports::PromptLayout::register_all(*state->context, module);
     portal::exports::ExecutionSearchRank::register_all(*state->context, module);
@@ -685,9 +691,10 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "EXECUTION_REGISTRY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_WORKER_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_RESULT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_OUTPUT_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EFFECT_VALUES_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "TURN_FINALIZATION_OWNER_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "TURN_POSITION_OWNER_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "RESIDENT_CONTROL_FACTS_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "RESIDENT_VIEW_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "NOTICE_VALUES_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "OWNER_VALUES_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "CONTRACT_VERSION", 2) != 0) {
+       PyModule_AddIntConstant(object, "ROUND_RESOURCE_OWNER_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "TURN_POSITION_OWNER_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "RESIDENT_CONTROL_FACTS_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "RESIDENT_VIEW_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "NOTICE_VALUES_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "OWNER_VALUES_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "CONTRACT_VERSION", 2) != 0) {
       Py_DECREF(object);
       return nullptr;
     }
