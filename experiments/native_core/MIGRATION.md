@@ -1600,3 +1600,17 @@ retains attempt accounting for this slice without fabricating an encoded
 payload or prefix estimate. Explicit/hybrid marker planners are still
 separately admitted compatibility contracts. ABI 22 / host soname 21 fence
 the new model options; IR soname 18 is unchanged.
+
+## Immutable upload subranges (image ABI 23)
+
+Native `UploadChunk` supports checked zero-copy subranges of the same
+resident-owned backing allocation. An insertion manifest identifies an
+exact source pin and byte coordinate; it rejects stale, unordered,
+out-of-range and unsealed coordinates before emitting its result. The
+result holds source subranges and inserted fragments, not rewritten
+payload strings. This is provider-independent transport infrastructure
+for subsequent shape-owned marker insertion, not a cache planner in HTTP.
+The actual libcurl upload/reuse/cancellation loopback driver uses the
+subrange/overlay contract with repeated multi-megabyte immutable bytes.
+The shape image ABI 23 and host soname 22 fence the changed upload value
+layout; prompt IR soname 18 remains unchanged.

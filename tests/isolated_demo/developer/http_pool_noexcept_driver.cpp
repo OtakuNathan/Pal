@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <source_location>
 #include <thread>
 #if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
@@ -51,10 +52,49 @@ int main() {
   check(event_status == detail::SseCode::limit);
   detail::UploadCursor unsealed(ChunkBody{{UploadChunk{}}});
   check(unsealed.status() == detail::UploadCode::unsealed);
-  detail::UploadCursor cursor(ChunkBody{{Pool::seal_upload_chunk("ab"), Pool::seal_upload_chunk({}), Pool::seal_upload_chunk("cd")}});
+  auto backing = Pool::seal_upload_chunk("!abcd?");
+  auto middle = backing.slice(1, 4);
+  check(middle && middle->bytes() == "abcd" && middle->bytes().data() == backing.bytes().data() + 1);
+  auto first = middle->slice(0, 2), last = middle->slice(2, 2), empty = middle->slice(4, 0);
+  check(first && last && empty && *empty && empty->bytes().empty());
+  check(first->bytes().data() == middle->bytes().data() && last->bytes().data() == middle->bytes().data() + 2);
+  check(!middle->slice(3, 2) && !middle->slice(5, 0) && !middle->slice(0, std::numeric_limits<std::size_t>::max()));
+  check(!UploadChunk{}.slice(0, 0));
+  check(*first != *last && middle->slice(0, 4) == middle);
+  backing = {};
+  middle.reset();
+  detail::UploadCursor cursor(ChunkBody{{*first, *empty, *last}});
+  first.reset();
+  empty.reset();
+  last.reset();
   std::array<char, 4> bytes{};
-  check(cursor.status() == detail::UploadCode::ok && cursor.size() == 4 && cursor.read(bytes) == 4 && cursor.consumed() == 4);
-  check(std::string(bytes.data(), bytes.size()) == "abcd");
+  check(cursor.status() == detail::UploadCode::ok && cursor.size() == 4);
+  check(cursor.read(std::span(bytes).first(3)) == 3 && cursor.consumed() == 3);
+  check(cursor.read(std::span(bytes).last(1)) == 1 && cursor.consumed() == 4);
+  check(cursor.read(bytes) == 0 && std::string(bytes.data(), bytes.size()) == "abcd");
+  auto value = Pool::seal_upload_chunk("abcdef"), unrelated = Pool::seal_upload_chunk("tail");
+  auto mark = Pool::seal_upload_chunk("!");
+  ChunkBody body{{value, unrelated}};
+  std::array<UploadInsertion, 2> patches{{{0, 2, value, mark}, {0, 4, value, mark}}};
+  auto inserted = insert_upload_chunks(body, patches);
+  check(std::holds_alternative<ChunkBody>(inserted));
+  auto& chunks = std::get<ChunkBody>(inserted).chunks;
+  check(chunks.size() == 6 && chunks[0].bytes() == "ab" && chunks[1] == mark && chunks[2].bytes() == "cd" && chunks[3] == mark && chunks[4].bytes() == "ef" &&
+        chunks[5] == unrelated);
+  check(chunks[0].bytes().data() == value.bytes().data() && chunks[2].bytes().data() == value.bytes().data() + 2 &&
+        chunks[4].bytes().data() == value.bytes().data() + 4);
+  auto invalid_patch = patches;
+  invalid_patch[0].source = Pool::seal_upload_chunk("abcdef");
+  check(std::get<UploadPatchError>(insert_upload_chunks(body, invalid_patch)) == UploadPatchError::stale_source);
+  invalid_patch = patches;
+  invalid_patch[1].offset = 2;
+  check(std::get<UploadPatchError>(insert_upload_chunks(body, invalid_patch)) == UploadPatchError::unordered);
+  invalid_patch[1].offset = 7;
+  check(std::get<UploadPatchError>(insert_upload_chunks(body, invalid_patch)) == UploadPatchError::invalid_offset);
+  invalid_patch[1].offset = 4;
+  invalid_patch[1].inserted = {};
+  check(std::get<UploadPatchError>(insert_upload_chunks(body, invalid_patch)) == UploadPatchError::unsealed);
+
   uv_loop_t loop{};
   check(uv_loop_init(&loop) == 0);
   auto refused = Pool::create(loop, 0);

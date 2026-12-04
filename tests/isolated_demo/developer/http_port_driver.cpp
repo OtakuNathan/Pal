@@ -3,6 +3,7 @@
 #include <flow/flow.h>
 #include <executor/uv_executor.h>
 #include <uv.h>
+#include <array>
 #include <cstdlib>
 #include <iostream>
 #include <stdexcept>
@@ -33,11 +34,21 @@ struct Consumer final : Receiver {
   ChunkBody reusable;
   ChunkBody upload_body() {
     if(reusable.chunks.empty()) {
-      std::string block(1024 * 1024 + 17, '\0');
-      for(std::size_t i = 0; i < block.size(); ++i) block[i] = static_cast<char>(i % 251);
-      auto sealed = Pool::seal_upload_chunk(std::move(block));
-      reusable.chunks = {Pool::seal_upload_chunk({}),    Pool::seal_upload_chunk("prefix"), sealed, Pool::seal_upload_chunk({}), sealed,
-                         Pool::seal_upload_chunk("tail")};
+      constexpr std::size_t length = 1024 * 1024 + 17;
+      std::string block("prefix");
+      block.resize(6 + length);
+      for(std::size_t i = 0; i < length; ++i) block[6 + i] = static_cast<char>(i % 251);
+      block += "tail";
+      auto allocation = Pool::seal_upload_chunk(std::move(block));
+      // These fixed coordinates are backed by a single sealed allocation;
+      // both requests keep their own checked subrange pins.
+      auto prefix = allocation.slice(0, 6), sealed = allocation.slice(6, length), tail = allocation.slice(6 + length, 4);
+      auto empty = allocation.slice(6, 0);
+      if(!prefix || !sealed || !tail || !empty) std::abort();
+      std::array<UploadInsertion, 2> insertions{{{1, 0, *sealed, *prefix}, {3, length, *sealed, *tail}}};
+      auto patched = insert_upload_chunks(ChunkBody{{*empty, *sealed, *empty, *sealed}}, insertions);
+      if(!std::holds_alternative<ChunkBody>(patched)) std::abort();
+      reusable = std::move(std::get<ChunkBody>(patched));
     }
     return reusable;
   }

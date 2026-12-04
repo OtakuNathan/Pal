@@ -305,3 +305,16 @@ eight-field contract keeps total mode. An earlier binding cannot
 silently accept the new mode. The outer LLM wall deadline remains
 separate; progressing network traffic cannot extend that deadline.
 Model image ABI 20 and host soname 18 fence the new HTTP Request value.
+
+### Immutable subranges and byte overlays
+
+`UploadChunk::slice(offset, size)` borrows no raw storage and allocates no
+new payload. It retains the same resident-created control block and returns
+an owning subrange pin; bounds are relative to the current pin, including
+nested slices, and checked without overflow. A sealed empty slice is distinct
+from an unsealed value. `insert_upload_chunks` accepts ordered insertions
+with an exact source pin, byte offset and sealed fragment, validates all
+coordinates before constructing a result, and emits only subranges and
+existing pins. A stale, duplicate, out-of-bounds or unsealed coordinate is a
+typed refusal. It never parses or interprets bytes. A request-local overlay
+can therefore add wire controls without changing a frozen base allocation.
