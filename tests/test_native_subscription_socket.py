@@ -300,3 +300,251 @@ def test_subscription_socket_concurrent_owner_and_latest_idle(native_module, sam
     finally:
         host.close()
         fixture.close()
+
+
+class ParentSocketLoopback:
+    def __init__(self, mode="normal"):
+        self.mode = mode
+        self.seen = []
+        self.connections = []
+        self._lock = threading.Lock()
+        def handler(socket):
+            with self._lock:
+                conn = len(self.connections) + 1
+                self.connections.append(conn)
+            try:
+                while True:
+                    raw = socket.recv(timeout=6)
+                    body = json.loads(raw)
+                    with self._lock:
+                        index = len(self.seen) + 1
+                        self.seen.append((conn, body, len(raw.encode())))
+                    parent = body.get("previous_response_id")
+                    if parent and mode in {"stale", "stale_twice", "unrelated", "late"}:
+                        if mode == "late":
+                            socket.send(json.dumps({"type": "response.created", "response": {"id": "bad", "status": "in_progress"}}))
+                        code = "other_error" if mode == "unrelated" else "previous_response_not_found"
+                        socket.send(json.dumps({"type": "error", "error": {"code": code}}))
+                        continue
+                    if mode == "stale_twice" and index == 3:
+                        socket.send(json.dumps({"type": "error", "error": {"code": "previous_response_not_found"}}))
+                        continue
+                    terminal = tool_reply(None) if mode == "null_namespace" and index == 1 else _completed()
+                    terminal["response"]["id"] = f"p{index}"
+                    if mode == "no_terminal_output" and index == 1:
+                        item = terminal["response"].pop("output")[0]
+                        opened = {**item, "content": []}
+                        for frame in (
+                            {"type": "response.created", "response": {"id": "p1", "status": "in_progress"}},
+                            {"type": "response.output_item.added", "output_index": 0, "item": opened},
+                            {"type": "response.content_part.added", "output_index": 0, "content_index": 0,
+                             "part": {"type": "output_text", "text": ""}},
+                            {"type": "response.output_text.delta", "output_index": 0, "content_index": 0, "delta": "OK"},
+                            {"type": "response.content_part.done", "output_index": 0, "content_index": 0,
+                             "part": {"type": "output_text", "text": "OK"}},
+                            {"type": "response.output_item.done", "output_index": 0, "item": item},
+                        ):
+                            socket.send(json.dumps(frame))
+                    socket.send(json.dumps(terminal))
+            except ConnectionClosed:
+                pass
+        self.server = serve(handler, "127.0.0.1", 0, close_timeout=.5)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True); self.thread.start()
+
+    @property
+    def url(self):
+        return f"ws://127.0.0.1:{self.server.socket.getsockname()[1]}/v1"
+
+    def close(self):
+        self.server.shutdown(); self.thread.join(2)
+
+
+def parent_exchange(host, config, req, identity, *, freeze=0, timeout=3000, generation_context=None):
+    left = None
+    if freeze:
+        host.mount(config)
+        left = host.prepare_left("chatgpt", req.logical_scope_id, req.messages[:freeze])
+        req = replace(req, messages=req.messages[freeze:])
+    receipt = host.generate("chatgpt", req, identity, stream=True, timeout_ms=timeout, config=config, left=left,
+                            context=generation_context)
+    try:
+        result, events = collect(host, receipt)
+        sent = [(event.wire_bytes, event.previous_parent) for event in events
+                if isinstance(event, NativeActivity) and event.wire_bytes is not None]
+        return result, sent
+    finally:
+        host.close_stream(receipt.stream_id)
+
+
+def following(req, response):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    return replace(req, messages=(
+        req.messages[0],
+        *(replace(message, prompt_region=PromptRegionIR.SETTLED_HISTORY) for message in req.messages[1:]),
+        replace(response.message, prompt_region=PromptRegionIR.SETTLED_HISTORY),
+        LLMMessageIR(MessageRole.USER, (TextPartIR("settled after parent"),), prompt_region=PromptRegionIR.SETTLED_HISTORY),
+        LLMMessageIR(MessageRole.USER, (TextPartIR("next"),), prompt_region=PromptRegionIR.ACTIVE_INPUT),
+    ))
+
+
+@pytest.mark.parametrize("frozen", [False, True])
+@pytest.mark.parametrize("mode", ["normal", "stale", "stale_twice", "unrelated", "late"])
+def test_socket_parent_exact_suffix_and_first_frame_retry(native_module, frozen, mode):
+    from pal.llm.response_lineage import ResponseLineage
+    fixture = ParentSocketLoopback(mode)
+    host = NativeModelHost(native_module)
+    try:
+        config = binding(fixture.url)
+        first = authored_request()
+        one, sent = parent_exchange(host, config, first, "r1")
+        assert isinstance(one, NativeComplete), one
+        assert sent == [(fixture.seen[0][2], False)]
+        second = following(first, one.response)
+        oracle = ResponseLineage()
+        oracle.remember("scope", one.response.message.message_id, "p1", portable(first),
+                        thaw_json(one.response.message.replay.payload["output"]))
+        full = portable(second)
+        match = oracle.match("scope", second.messages, full)
+        assert match is not None
+        expected = {**full, "input": full["input"][match.length:], "previous_response_id": "p1"}
+        two, sent = parent_exchange(host, config, second, "r2", freeze=len(second.messages)-1 if frozen else 0)
+        assert fixture.seen[1][0] == 1 and fixture.seen[1][1] == expected
+        if mode in {"stale", "stale_twice"}:
+            assert len(fixture.seen) == 3 and fixture.seen[2][0] == 1 and fixture.seen[2][1] == full
+            assert sent == [(fixture.seen[1][2], True), (fixture.seen[2][2], False)]
+        else:
+            assert len(fixture.seen) == 2 and sent == [(fixture.seen[1][2], True)]
+        assert isinstance(two, NativeComplete if mode in {"normal", "stale"} else NativeFailure), two
+    finally:
+        host.close(); fixture.close()
+
+
+@pytest.mark.parametrize("changed", ["scope", "root", "tools", "input", "connection", "image", "full_mode", "no_terminal_output"])
+def test_socket_parent_requires_exact_proof_and_same_connection(native_module, changed):
+    from pal.llm.ir import TextPartIR
+    from pal.shared.tool_protocol import ToolDefinitionIR
+    fixture = ParentSocketLoopback("no_terminal_output" if changed == "no_terminal_output" else "normal")
+    host = NativeModelHost(native_module)
+    try:
+        config = binding(fixture.url)
+        if changed == "full_mode":
+            config = replace(config, options={**config.options, "continuation_mode": "full"})
+        if changed == "root":
+            config = replace(config, options={**config.options, "instructions": True})
+        first = authored_request()
+        one, _ = parent_exchange(host, config, first, "r1")
+        assert isinstance(one, NativeComplete), one
+        second = following(first, one.response)
+        if changed == "scope":
+            second = replace(second, logical_scope_id="other")
+        elif changed == "root":
+            second = replace(second, request_instructions="new root")
+        elif changed == "tools":
+            second = replace(second, tools=(ToolDefinitionIR("different", "tool", {"type":"object"}),))
+        elif changed == "input":
+            second = replace(second, messages=(second.messages[0], replace(second.messages[1], parts=(TextPartIR("different input"),)), *second.messages[2:]))
+        elif changed == "image":
+            config = replace(config, headers=(("Authorization", "Bearer changed"),))
+        two, sent = parent_exchange(host, config, second, "r2", timeout=2000 if changed=="connection" else 3000,
+                                    freeze=len(second.messages)-1)
+        assert isinstance(two, NativeComplete), two
+        assert fixture.seen[1][1] == portable(second)
+        assert sent == [(fixture.seen[1][2], False)]
+        if changed in {"connection","image"}:
+            assert fixture.seen[1][0] == 2
+        else:
+            assert fixture.seen[1][0] == 1
+    finally:
+        host.close(); fixture.close()
+
+
+
+def test_socket_suffix_instruction_policy_matches_portable_lineage(native_module):
+    from pal.llm.response_lineage import ResponseLineage
+    fixture=ParentSocketLoopback()
+    host=NativeModelHost(native_module)
+    try:
+        config=binding(fixture.url)
+        config=replace(config,options={**config.options,"instructions":True,"instructions_are_suffix":True})
+        first=replace(authored_request(),request_instructions="old request-local instruction")
+        previous,_=parent_exchange(host,config,first,"r1")
+        assert isinstance(previous,NativeComplete)
+        second=replace(following(first,previous.response),request_instructions="new request-local instruction")
+        oracle=ResponseLineage()
+        oracle.remember("scope",previous.response.message.message_id,"p1",portable(first),
+                        thaw_json(previous.response.message.replay.payload["output"]),instructions_are_suffix=True)
+        full=portable(second)
+        matched=oracle.match("scope",second.messages,full,instructions_are_suffix=True)
+        assert matched is not None
+        result,sent=parent_exchange(host,config,second,"r2",freeze=len(second.messages)-1)
+        assert isinstance(result,NativeComplete),result
+        assert fixture.seen[1][1]=={**full,"input":full["input"][matched.length:],"previous_response_id":"p1"}
+        assert sent==[(fixture.seen[1][2],True)]
+    finally:
+        host.close(); fixture.close()
+
+
+def test_socket_model_requires_last_response_on_the_leased_connection(native_module):
+    fixture=ParentSocketLoopback()
+    host=NativeModelHost(native_module)
+    try:
+        config=binding(fixture.url)
+        first=authored_request()
+        one,_=parent_exchange(host,config,first,"r1")
+        assert isinstance(one,NativeComplete)
+        # A different branch completes on the same physical connection.
+        branch=replace(first,logical_scope_id="branch")
+        two,_=parent_exchange(host,config,branch,"r2")
+        assert isinstance(two,NativeComplete)
+        third=following(first,one.response)
+        three,sent=parent_exchange(host,config,third,"r3")
+        assert isinstance(three,NativeComplete)
+        assert [conn for conn,_,_ in fixture.seen]==[1,1,1]
+        assert fixture.seen[2][1]==portable(third)
+        assert sent==[(fixture.seen[2][2],False)]
+    finally:
+        host.close(); fixture.close()
+
+
+def test_socket_semantic_compaction_does_not_publish_parent_on_legacy_scope(native_module):
+    from pal.llm.native_model_service import NativeGenerationContext, NativeGenerationPurpose
+    fixture=ParentSocketLoopback()
+    host=NativeModelHost(native_module)
+    try:
+        config=binding(fixture.url)
+        first=replace(authored_request(),logical_scope_id="")
+        normal=NativeGenerationContext(legacy_scope="legacy")
+        compact=NativeGenerationContext(NativeGenerationPurpose.SEMANTIC_COMPACTION,"legacy")
+        one,_=parent_exchange(host,config,first,"r1",generation_context=normal)
+        assert isinstance(one,NativeComplete)
+        second=following(first,one.response)
+        two,sent=parent_exchange(host,config,second,"r2",generation_context=compact)
+        assert isinstance(two,NativeComplete) and sent==[(fixture.seen[1][2],True)]
+        third=following(second,two.response)
+        three,sent=parent_exchange(host,config,third,"r3",generation_context=normal)
+        assert isinstance(three,NativeComplete)
+        assert fixture.seen[2][1]==portable(third) and sent==[(fixture.seen[2][2],False)]
+    finally:
+        host.close(); fixture.close()
+
+
+def test_socket_parent_rejects_semantic_match_with_changed_effective_wire(native_module):
+    from pal.llm.ir import LLMMessageIR, MessageRole
+    from pal.shared.tool_protocol import ToolResultIR
+    fixture=ParentSocketLoopback("null_namespace")
+    host=NativeModelHost(native_module)
+    try:
+        config=binding(fixture.url)
+        first=authored_request()
+        one,_=parent_exchange(host,config,first,"r1")
+        assert isinstance(one,NativeComplete)
+        assert thaw_json(one.response.message.replay.payload)["output"][0]["namespace"] is None
+        follow=following(first,one.response)
+        second=replace(follow,messages=(*follow.messages[:3],
+            LLMMessageIR(MessageRole.TOOL,(ToolResultIR("c1","probe","ok"),),prompt_region=PromptRegionIR.SETTLED_HISTORY),
+            *follow.messages[3:]))
+        two,sent=parent_exchange(host,config,second,"r2",freeze=len(second.messages)-1)
+        assert isinstance(two,NativeComplete)
+        assert fixture.seen[1][1]==portable(second) and sent==[(fixture.seen[1][2],False)]
+    finally:
+        host.close(); fixture.close()

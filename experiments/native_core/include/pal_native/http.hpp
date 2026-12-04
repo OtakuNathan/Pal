@@ -131,6 +131,8 @@ public:
   Pool(Pool const&) = delete;
   Pool& operator=(Pool const&) = delete;
   static UploadChunk seal_upload_chunk(std::string bytes);
+  // A sealed text pin carries an immutable complete UTF-8 proof.
+  static UploadChunk seal_upload_text_chunk(std::string bytes);
   Admission submit(Request) noexcept;
   NextAdmission next(RequestId, ReceiverPin) noexcept;
   bool cancel(RequestId) noexcept;

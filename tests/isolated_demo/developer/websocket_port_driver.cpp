@@ -183,11 +183,11 @@ struct Test {
         ChunkBody body;
         auto add = [&](std::string bytes) { body.chunks.push_back(Pool::seal_upload_chunk(std::move(bytes))); };
         if(mode == "chunk_text") {
-          add("hello");
+          body.chunks.push_back(Pool::seal_upload_text_chunk("hello"));
           add("\xe4");
           add("\xb8\x96\xe7");
           add("\x95\x8c");
-          for(unsigned i = 0; i < 10; ++i) add(std::string(128 * 1024, 'x'));
+          for(unsigned i = 0; i < 10; ++i) body.chunks.push_back(Pool::seal_upload_text_chunk(std::string(128 * 1024, 'x')));
           issue(Send{{MessageKind::text, {}}, 3000, std::move(body)});
         } else if(mode == "chunk_binary") {
           add(std::string("\0\xff\x80", 3));

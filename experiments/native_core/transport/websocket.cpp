@@ -383,7 +383,13 @@ struct Connection::State : std::enable_shared_from_this<State> {
     for(auto const& chunk : send.chunks->chunks) {
       if(!chunk || chunk.bytes().empty() || chunk.bytes().size() > config.max_message_bytes - total) return false;
       total += chunk.bytes().size();
-      if(send.message.kind == MessageKind::text && !text.append(chunk.bytes())) return false;
+      if(send.message.kind == MessageKind::text) {
+        if(chunk.utf8_proved()) {
+          // A complete sealed text fragment cannot consume a pending
+          // continuation byte; otherwise its proof avoids rescanning L.
+          if(!text.complete()) return false;
+        } else if(!text.append(chunk.bytes())) return false;
+      }
     }
     return send.message.kind != MessageKind::text || text.complete();
   }

@@ -66,7 +66,7 @@ struct GeminiConverter {
       }
       if(state.lineage) {
         for(auto i = first; i < steps.size(); ++i)
-          if(auto error = state.lineage->step(steps[i])) return error;
+          if(auto error = state.lineage->step(lease::access::make_ro(static_cast<ir::Json const&>(steps[i])))) return error;
         if(message.replay && !message.replay->source_payload && first < steps.size())
           if(auto error = state.lineage->mark(message.message_id)) return error;
       }
@@ -202,7 +202,7 @@ struct GeminiConverter {
       auto suffix = state.steps.frozen;
       if(point->coordinate.items < state.steps.frozen_items) {
         if(!point->cut) return invalid_shape_request("interaction frozen parent coordinate missing");
-        auto sliced = interaction_suffix(std::move(suffix), *point->cut);
+        auto sliced = wire_parent_suffix(std::move(suffix), *point->cut);
         if(auto* error = std::get_if<Failure>(&sliced)) return std::move(*error);
         suffix = std::move(std::get<0>(sliced));
       } else {
@@ -241,7 +241,7 @@ struct GeminiConverter {
     if(steps->size() > std::numeric_limits<std::size_t>::max() - attempt.items) return invalid_shape_request("interaction accepted prefix extent");
     auto digest = *attempt.input;
     for(auto const& step : *steps)
-      if(auto error = InteractionLineage::append_item(lease::access::make_rw(digest), step)) return error;
+      if(auto error = InteractionLineage::append_item(lease::access::make_rw(digest), lease::access::make_ro(step))) return error;
     auto hex = digest.hex();
     if(auto* error = std::get_if<Failure>(&hex)) return std::move(*error);
     if(!owner.parents->remember({attempt.scope,

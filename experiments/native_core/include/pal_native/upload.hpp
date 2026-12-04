@@ -18,9 +18,11 @@ class Pool;
 class UploadChunk {
   std::shared_ptr<const std::string> bytes_;
   std::size_t offset_ = 0, size_ = 0;
-  explicit UploadChunk(std::shared_ptr<const std::string> bytes) noexcept : bytes_(std::move(bytes)), size_(bytes_ ? bytes_->size() : 0) {}
-  UploadChunk(std::shared_ptr<const std::string> bytes, std::size_t offset, std::size_t size) noexcept
-      : bytes_(std::move(bytes)), offset_(offset), size_(size) {}
+  bool utf8_proved_ = false;
+  explicit UploadChunk(std::shared_ptr<const std::string> bytes, bool utf8_proved = false) noexcept
+      : bytes_(std::move(bytes)), size_(bytes_ ? bytes_->size() : 0), utf8_proved_(utf8_proved) {}
+  UploadChunk(std::shared_ptr<const std::string> bytes, std::size_t offset, std::size_t size, bool utf8_proved) noexcept
+      : bytes_(std::move(bytes)), offset_(offset), size_(size), utf8_proved_(utf8_proved) {}
   friend class Pool;
 
 public:
@@ -31,10 +33,15 @@ public:
   // coordinates are relative to this pin, not its full backing allocation.
   [[nodiscard]] std::optional<UploadChunk> slice(std::size_t offset, std::size_t size) const noexcept {
     if(!bytes_ || offset > size_ || size > size_ - offset) return {};
-    return UploadChunk(bytes_, offset_ + offset, size);
+    auto boundary = [this](std::size_t position) noexcept {
+      return position == size_ || (static_cast<unsigned char>((*bytes_)[offset_ + position]) & 0xc0) != 0x80;
+    };
+    bool proof = utf8_proved_ && boundary(offset) && boundary(offset + size);
+    return UploadChunk(bytes_, offset_ + offset, size, proof);
   }
+  [[nodiscard]] bool utf8_proved() const noexcept { return bool(bytes_) && utf8_proved_; }
   [[nodiscard]] bool shares_backing(UploadChunk const& other) const noexcept { return bytes_ && bytes_ == other.bytes_; }
-  friend bool operator==(UploadChunk const&, UploadChunk const&) = default;
+  friend bool operator==(UploadChunk const& a, UploadChunk const& b) noexcept { return a.bytes_ == b.bytes_ && a.offset_ == b.offset_ && a.size_ == b.size_; }
 };
 struct ChunkBody {
   std::vector<UploadChunk> chunks;

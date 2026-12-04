@@ -52,6 +52,11 @@ int main() {
   check(event_status == detail::SseCode::limit);
   detail::UploadCursor unsealed(ChunkBody{{UploadChunk{}}});
   check(unsealed.status() == detail::UploadCode::unsealed);
+  auto text = Pool::seal_upload_text_chunk("a\xe4\xb8\x96z");
+  check(text && text.utf8_proved());
+  auto aligned = text.slice(1, 3), split = text.slice(2, 2);
+  check(aligned && aligned->utf8_proved() && split && !split->utf8_proved());
+  check(!Pool::seal_upload_text_chunk("\xe4") && !Pool::seal_upload_chunk("ascii").utf8_proved());
   auto backing = Pool::seal_upload_chunk("!abcd?");
   auto middle = backing.slice(1, 4);
   check(middle && middle->bytes() == "abcd" && middle->bytes().data() == backing.bytes().data() + 1);

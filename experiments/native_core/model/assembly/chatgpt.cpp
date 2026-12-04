@@ -1,4 +1,5 @@
 #include "pal_native/model_assembly.hpp"
+#include "../strategy/parent_book.hpp"
 
 namespace pal::native_v1::model {
 namespace {
@@ -34,6 +35,16 @@ public:
   bool requires_completed_event() const noexcept override { return true; }
   std::optional<SocketReusePolicy> socket_reuse() const noexcept override { return SocketReusePolicy{55ull * 60 * 1000}; }
 };
+class ResponseParents final : public ParentBook {
+public:
+  bool stale(ParentRejection failure) const noexcept override {
+    return failure.status == 0 && !failure.parent_id.empty() && failure.error_status == "previous_response_not_found";
+  }
+};
+class ResponseParentFactory final : public ContinuationFactory {
+public:
+  std::unique_ptr<ContinuationPolicy> create() const noexcept override { return std::make_unique<ResponseParents>(); }
+};
 class SubscriptionAssembler final : public ModelAssembler {
 public:
   ServiceBinding bind(EndpointConfig config, IoPorts io, std::unique_ptr<ShapeFactory> shape, StrategyAccess strategy) noexcept override {
@@ -51,6 +62,16 @@ public:
       if(*transport == "websocket") config.generation_transport = GenerationTransport::websocket;
       else if(*transport != "http") return {{RegistryCode::bind_refused}};
       config.model_options.erase(transport);
+    }
+    bool continuation = true;
+    if(auto mode = config.model_options.find("continuation_mode"); mode != config.model_options.end()) {
+      if(*mode == "full") continuation = false;
+      else if(*mode != "auto") return {{RegistryCode::bind_refused}};
+      config.model_options.erase(mode);
+    }
+    if(continuation && config.generation_transport == GenerationTransport::websocket) {
+      static const ResponseParentFactory parents;
+      config.continuation.emplace(lease::access::make_ro(static_cast<ContinuationFactory const&>(parents)));
     }
     static const SubscriptionWire policy;
     config.strategy.emplace(std::move(strategy));

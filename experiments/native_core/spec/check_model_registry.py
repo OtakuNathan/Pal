@@ -326,6 +326,28 @@ def main() -> int:
             module.write_text(source.replace(before, after, 1))
             module.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, extra_support=socket_phase)
+        socket_parent = SPEC / "ModelSocketParentRetrySafety.tla"
+        check(socket_parent, socket_parent.stem, extra_support=socket_phase)
+        socket_parent_mutants = (
+            ("socket_parent_retry_before_join", r"/\ ~seen /\ stale /\ physical /\ retries=0",
+             r"/\ ~seen /\ stale /\ retries=0", "RetryProof"),
+            ("socket_parent_retry_unrelated", r"/\ ~seen /\ stale /\ physical /\ retries=0",
+             r"/\ ~seen /\ physical /\ retries=0", "RetryProof"),
+            ("socket_parent_retry_keeps_full", r"chained'=FALSE /\ fallback'=FALSE",
+             r"chained'=chained /\ fallback'=fallback", "FullAfterRetry"),
+            ("socket_parent_frame_keeps_retry", r"seen'=TRUE /\ fallback'=FALSE /\ physical'=FALSE",
+             r"seen'=TRUE /\ fallback'=fallback /\ physical'=FALSE", "FallbackBeforeFrame"),
+        )
+        for name,before,after,invariant in socket_parent_mutants:
+            path = work / name
+            path.mkdir()
+            source = socket_parent.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match model")
+            module = path / socket_parent.name
+            module.write_text(source.replace(before,after,1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module,name,invariant=invariant,extra_support=socket_phase)
         socket_reuse = SPEC / "ModelSocketReuseSafety.tla"
         check(socket_reuse, socket_reuse.stem)
         reuse_mutants = (

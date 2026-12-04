@@ -111,6 +111,7 @@ struct ResponsesConverter {
   };
   struct ProjectionState {
     WireArray input;
+    std::optional<WireInputLineage> lineage;
     std::optional<ir::Thinking> thinking;
     bool omit_updates = false;
     EffortEvidence effort;
@@ -189,6 +190,8 @@ struct ResponsesConverter {
     }
     if(state.diagnostics)
       if(auto error = state.diagnostics->append(original, attribution.value_or(state.diagnostic_owner), removable)) return error;
+    if(state.lineage)
+      if(auto error = state.lineage->step(lease::access::make_ro(static_cast<ir::Json const&>(item)))) return error;
     state.input.tail.push_back(std::move(item));
     return {};
   }
@@ -308,6 +311,11 @@ struct ResponsesConverter {
     if(state.markers) state.markers->index().observe(message, last, continuity_path(state, message, first), state.marker_region);
   }
   static ShapeStatus append_projection(EndpointConfig const& config, ProjectionState& state, ir::MessageRange batch) {
+    if(config.continuation && !state.lineage) {
+      state.lineage.emplace();
+      if(!state.lineage->initialize()) return cache_digest_refused();
+    }
+
     if(state.compact_markers() && !state.markers) {
       auto option = config.model_options.find("compact_cache_marker_policy");
       if(!state.omit_updates || option == config.model_options.end() || !compact_marker_option(*option))
@@ -339,6 +347,7 @@ struct ResponsesConverter {
       if(message.replay) {
         auto const& payload = message.replay->payload;
         if(payload.is_object() && payload.contains("_pal_compaction")) {
+          if(state.lineage) return unsupported_request("socket continuation requires semantic checkpoint history");
           bool preserves_spans = true;
           if(auto error = append_native_window(config, state, payload, first, preserves_spans)) return error;
           if(state.markers) {
@@ -374,6 +383,8 @@ struct ResponsesConverter {
         auto matched = replay.matches_result(message.parts);
         if(auto* error = std::get_if<ir::Error>(&matched)) return request_ir_failure(*error);
         if(!std::get<0>(matched)) return unsupported_request("responses replay semantics");
+        if(state.lineage && !message.replay->source_payload && first < state.lineage->items)
+          if(auto error = state.lineage->mark(message.message_id)) return error;
         observe_marker(state, message, first);
         continue;
       }
@@ -431,6 +442,11 @@ struct ResponsesConverter {
     return {};
   }
   static ShapeStatus freeze_projection(ProjectionState& state, WireStorage& storage) {
+    if(state.lineage) {
+      if(state.markers || state.omit_updates) return invalid_shape_request("socket lineage cannot freeze altered input");
+      return state.lineage->freeze(lease::access::make_rw(state.input), storage);
+    }
+
     // Seal all L bytes, including the suppressible suffix. Each suffix item
     // owns its exact independent chunk (with its preceding comma), so an R
     // window can drop matching chunks without mutating or reencoding L.
@@ -468,7 +484,11 @@ struct ResponsesConverter {
   static ShapeResult<ir::Json> projection_payload(EndpointConfig const& config, ir::Request const& request, ProjectionState& state) {
     auto& input = state.input.tail;
     state.placeholder = state.input.empty();
-    if(state.placeholder) input.push_back({{"role", "user"}, {"content", "Continue."}});
+    if(state.placeholder) {
+      input.push_back({{"role", "user"}, {"content", "Continue."}});
+      if(state.lineage)
+        if(auto error = state.lineage->step(lease::access::make_ro(static_cast<ir::Json const&>(input.back())))) return std::move(*error);
+    }
     ir::Json body = {{"model", config.model_id}, {"input", std::move(state.input.tail)}, {"max_output_tokens", request.policy.max_output_tokens}};
     if(!request.request_instructions.empty()) {
       if(!enabled(config, "instructions")) return unsupported_request("responses request instructions policy");
@@ -555,7 +575,9 @@ struct ResponsesConverter {
     return {"POST", std::move(url), std::move(headers), std::nullopt, streaming ? http::Framing::auto_sse : http::Framing::bytes};
   }
   static ShapeResult<PreparedSocketGeneration> prepare_socket(EndpointConfig const& config, ir::Request const& request, std::uint32_t timeout_ms,
-                                                              ProjectionCache<ResponsesConverter>& cache, WireStorage& storage) {
+                                                              ProjectionCache<ResponsesConverter>& cache, WireStorage& storage,
+                                                              std::optional<lease::access::shared_access<ContinuationPolicy const>> policy,
+                                                              GenerationContext context) {
     auto url = trim_slash(config.base_url);
     if(url.starts_with("https://")) url.replace(0, 5, "wss");
     else if(url.starts_with("http://")) url.replace(0, 4, "ws");
@@ -566,12 +588,7 @@ struct ResponsesConverter {
     if(host.empty() || host.find('@') != std::string::npos || url.find_first_of("?#") != std::string::npos)
       return invalid_shape_request("invalid WebSocket endpoint authority");
     if(!url.ends_with("/responses")) url += "/responses";
-    auto finish = [&](ProjectionState& state, ir::Json& root) -> ShapeResult<PreparedSocketGeneration> {
-      GenerationEvidence evidence;
-      if(auto error = finalize_projection_generation(config, request, state, root, &evidence)) return std::move(*error);
-      for(auto field : {"stream", "background", "previous_response_id"}) root.erase(field);
-      root["type"] = "response.create";
-      auto splices = projection_splices(std::move(state));
+    auto render = [&](ir::Json const& root, std::span<WireSplice const> splices) -> ShapeResult<std::pair<ws::Send, std::uint64_t>> {
       auto manifest = assemble_wire(root, splices, storage);
       if(auto* error = std::get_if<Failure>(&manifest)) return std::move(*error);
       auto body = std::move(std::get<0>(manifest));
@@ -581,9 +598,72 @@ struct ResponsesConverter {
         size += chunk.bytes().size();
       }
       if(!size) return invalid_shape_request("empty socket wire");
-      ws::Connect connection{url, config.headers};
+      return std::pair{ws::Send{{ws::MessageKind::text, {}}, timeout_ms, std::move(body)}, size};
+    };
+    auto finish = [&](ProjectionState& state, ir::Json& root) -> ShapeResult<PreparedSocketGeneration> {
+      GenerationEvidence evidence;
+      if(auto error = finalize_projection_generation(config, request, state, root, &evidence)) return std::move(*error);
+      for(auto field : {"stream", "background", "previous_response_id"}) root.erase(field);
+      root["type"] = "response.create";
+      std::optional<SocketParentAttempt> attempt;
+      std::optional<ParentChoice> chosen;
+      std::optional<WireParentPoint> point;
+      auto frozen_items = state.input.frozen_items;
+      if(policy) {
+        if(!state.lineage || state.lineage->items != frozen_items + root.at("input").size()) return invalid_shape_request("socket lineage projection extent");
+        auto& lineage = *state.lineage;
+        bool suffix_instructions = enabled(config, "instructions_are_suffix");
+        auto digest = wire_parent_root(ir::Json::array({config.model_id, suffix_instructions, ir::Json{},
+                                                        suffix_instructions || !root.contains("instructions") ? ir::Json{} : root.at("instructions"),
+                                                        root.contains("tools") ? root.at("tools") : ir::Json{}}));
+        if(auto* error = std::get_if<Failure>(&digest)) return std::move(*error);
+        attempt.emplace();
+        attempt->input = lineage.input;
+        attempt->items = lineage.items;
+        attempt->scope = request.logical_scope_id.empty() ? std::move(context.legacy_scope) : request.logical_scope_id;
+        attempt->remember = context.purpose == GenerationPurpose::conversation;
+        attempt->root = std::move(std::get<0>(digest));
+        ParentQuery query{attempt->scope, attempt->root, attempt->items, {}};
+        for(auto id : (*policy)->known(attempt->scope))
+          if(auto candidate = lineage.find(std::move(id))) query.candidates.push_back(std::move(candidate->coordinate));
+        chosen = (*policy)->choose(std::move(query));
+        if(chosen) {
+          point = lineage.find(chosen->coordinate.message_id);
+          if(!point || point->coordinate.items != chosen->coordinate.items || point->coordinate.digest != chosen->coordinate.digest ||
+             !point->coordinate.items || point->coordinate.items >= lineage.items || chosen->provider_id.empty())
+            return invalid_shape_request("socket model returned unproved parent");
+        }
+      }
+      auto splices = projection_splices(std::move(state));
+      auto full = render(root, splices);
+      if(auto* error = std::get_if<Failure>(&full)) return std::move(*error);
+      auto full_wire = std::move(std::get<0>(full));
+      if(chosen) {
+        auto suffix = std::move(splices[0].prefix);
+        if(point->coordinate.items < frozen_items) {
+          if(!point->cut) return invalid_shape_request("socket frozen parent coordinate missing");
+          auto sliced = wire_parent_suffix(std::move(suffix), *point->cut);
+          if(auto* error = std::get_if<Failure>(&sliced)) return std::move(*error);
+          suffix = std::move(std::get<0>(sliced));
+        } else {
+          auto skip = point->coordinate.items - frozen_items;
+          auto& tail = root.at("input");
+          if(skip > tail.size()) return invalid_shape_request("socket active parent coordinate missing");
+          tail.erase(tail.begin(), tail.begin() + skip);
+          suffix.clear();
+        }
+        root["previous_response_id"] = chosen->provider_id;
+        std::array delta_splices{WireSplice{"input", SpliceKind::array, std::move(suffix), {}, {}}};
+        auto delta = render(root, delta_splices);
+        if(auto* error = std::get_if<Failure>(&delta)) return std::move(*error);
+        auto selected = std::move(std::get<0>(delta));
+        attempt->suffix.emplace(PreparedParentWire{std::move(chosen->provider_id), std::move(selected.first), selected.second});
+      }
+      ws::Connect connection;
+      connection.url = url;
+      connection.headers = config.headers;
       connection.timeout_ms = std::min<std::uint32_t>(timeout_ms, 10000);
-      return PreparedSocketGeneration{std::move(connection), ws::Send{{ws::MessageKind::text, {}}, timeout_ms, std::move(body)}, size, std::move(evidence)};
+      return PreparedSocketGeneration{std::move(connection), std::move(full_wire.first), full_wire.second, std::move(evidence), std::move(attempt)};
     };
     if(request.has_prefix())
       return cache.template project<PreparedSocketGeneration>(
@@ -593,6 +673,53 @@ struct ResponsesConverter {
     auto root = projection_payload(config, request, state);
     if(auto* error = std::get_if<Failure>(&root)) return std::move(*error);
     return finish(state, std::get<0>(root));
+  }
+  static std::optional<ParentRejection> socket_parent_rejection(std::string_view bytes, std::string parent) {
+    // Use the shape DFA to identify an error envelope; only that cold
+    // path needs its complete provider error detail for model classification.
+    auto event = responses_wire::parse(bytes);
+    auto* typed = std::get_if<responses_wire::Event>(&event);
+    if(!typed || typed->kind != responses_wire::Kind::error) return {};
+    auto parsed = ir::parse_json(bytes);
+    auto* root = std::get_if<ir::Json>(&parsed);
+    if(!root || !root->is_object() || !root->contains("type") || root->at("type") != "error") return {};
+    auto detail = root->find("error");
+    auto const& error = detail != root->end() && detail->is_object() ? *detail : *root;
+    auto code = error.find("code");
+    if(code == error.end() || !code->is_string()) return {};
+    auto message = error.find("message");
+    return ParentRejection{0, std::move(parent), code->get<std::string>(),
+                           message != error.end() && message->is_string() ? message->get<std::string>() : std::string{}};
+  }
+  static bool socket_parent_terminal(bool output_proven, Completed const& completed) {
+    if(!output_proven || !completed.response || completed.replay != ReplayProof::exact) return false;
+    auto const& replay = completed.response->message.replay;
+    return replay && !replay->source_payload && replay->payload.contains("output") && replay->payload.at("output").is_array() &&
+           !replay->payload.at("output").empty();
+  }
+  static ShapeStatus remember_socket_parent(lease::access::exclusive_access<ContinuationPolicy> access, SocketParentAttempt attempt,
+                                            Completed const& completed) {
+    if(!attempt.remember || !attempt.input || !attempt.items || attempt.scope.empty() || !completed.response || completed.replay != ReplayProof::exact)
+      return {};
+    auto response = completed.response;
+    if(response->finish_reason != ir::Finish::stop && response->finish_reason != ir::Finish::tool_calls) return {};
+    auto const& replay = response->message.replay;
+    if(!replay || replay->source_payload || response->provider_generation_id.empty() || replay->shape.value != shape) return {};
+    auto output = replay->payload.find("output");
+    if(output == replay->payload.end() || !output->is_array() || output->empty()) return {};
+    if(output->size() > std::numeric_limits<std::size_t>::max() - attempt.items) return invalid_shape_request("socket accepted parent extent");
+    auto digest = std::move(*attempt.input);
+    for(auto const& item : *output)
+      if(auto error = WireInputLineage::append_item(lease::access::make_rw(digest), lease::access::make_ro(item))) return error;
+    auto hex = digest.hex();
+    if(auto* error = std::get_if<Failure>(&hex)) return std::move(*error);
+    ParentRecord record{std::move(attempt.scope),
+                        std::move(attempt.root),
+                        response->provider_generation_id,
+                        {response->message.message_id, attempt.items + output->size(), std::move(std::get<0>(hex))}};
+    if(!access.write([record = std::move(record)](auto& policy) mutable { return policy.remember(std::move(record)); }))
+      return invalid_shape_request("socket accepted parent refused");
+    return {};
   }
   static ShapeResult<http::Request> encode(EndpointConfig const& config, ir::Request const& request, bool streaming, GenerationEvidence& evidence) {
     auto body_result = compose_projection_with<ResponsesConverter>(config, request, false, [&](ProjectionState& state, ir::Json& body) {

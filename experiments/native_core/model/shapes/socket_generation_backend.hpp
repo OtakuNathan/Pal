@@ -1,5 +1,6 @@
 #pragma once
 #include "basic_http_backend.hpp"
+#include "wire_lineage.hpp"
 #include "../socket_awaitable.hpp"
 #include "pal_native/static_flow.hpp"
 #include <flow/flow.h>
@@ -8,11 +9,24 @@
 #include "jacquard/machine.hpp"
 
 namespace pal::native_v1::model::shapes {
+struct PreparedParentWire {
+  std::string provider_id;
+  ws::Send request;
+  std::uint64_t bytes;
+};
+struct SocketParentAttempt {
+  std::optional<CacheDigest> input;
+  std::size_t items = 0;
+  std::string scope, root;
+  bool remember = true;
+  std::optional<PreparedParentWire> suffix;
+};
 struct PreparedSocketGeneration {
   ws::Connect connection;
   ws::Send request;
   std::uint64_t wire_bytes;
   GenerationEvidence evidence{};
+  std::optional<SocketParentAttempt> parent{};
 };
 struct ModelSocketStreamMachine final : jacquard::ModelSocketStreamPhase::Machine<ModelSocketStreamMachine> {
   struct Rules {
@@ -40,7 +54,10 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
     Machine phase;
     std::optional<ws::Connect> connection;
     std::optional<ws::Send> request;
-    std::uint64_t wire_bytes;
+    std::uint64_t wire_bytes, active_wire_bytes = 0;
+    std::optional<SocketParentAttempt> parent;
+    std::string sent_parent_id;
+    bool seen_frame = false, parent_verified = false;
     std::unique_ptr<SocketIo> socket;
     Clock::time_point socket_created{};
     std::uint64_t socket_epoch = 0;
@@ -54,8 +71,8 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
     std::optional<State> cancelled_operation;
     std::optional<BoundedDiagnosticFrames> diagnostic;
     Stream(PreparedSocketGeneration value, std::string message_id)
-        : connection(std::move(value.connection)), request(std::move(value.request)), wire_bytes(value.wire_bytes), decoder(std::move(message_id)),
-          timeout_ms(request->timeout_ms) {}
+        : connection(std::move(value.connection)), request(std::move(value.request)), wire_bytes(value.wire_bytes), parent(std::move(value.parent)),
+          decoder(std::move(message_id)), timeout_ms(request->timeout_ms) {}
     Stream(Stream const&) = delete;
     Stream& operator=(Stream const&) = delete;
     template <Event E> void advance() noexcept {
@@ -75,6 +92,8 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
       detach_socket();
       connection.reset();
       request.reset();
+      parent.reset();
+      sent_parent_id.clear();
     }
     void clear_semantic() noexcept {
       pending.clear();
@@ -106,6 +125,7 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
     std::optional<std::uint32_t> active_timeout;
     std::uint64_t socket_epoch = 0;
     std::optional<SocketReusePolicy> reuse;
+    std::unique_ptr<ContinuationPolicy> parents;
     bool current_socket(Clock::time_point created, std::uint64_t epoch) const noexcept {
       return reuse && epoch == socket_epoch && Clock::now() - created < std::chrono::milliseconds(reuse->max_age_ms);
     }
@@ -134,8 +154,8 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
       idle.reset();
       return true;
     }
-    context(EndpointConfig c, std::shared_ptr<WebSocketIo> p, std::shared_ptr<WireStorage> s)
-        : config(std::move(c)), io(std::move(p)), storage(std::move(s)), reuse((*config.wire_policy)->socket_reuse()) {}
+    context(EndpointConfig c, std::shared_ptr<WebSocketIo> p, std::shared_ptr<WireStorage> s, std::unique_ptr<ContinuationPolicy> continuation)
+        : config(std::move(c)), io(std::move(p)), storage(std::move(s)), reuse((*config.wire_policy)->socket_reuse()), parents(std::move(continuation)) {}
     bool quiescent() const noexcept { return streams.empty(); }
 
     static constexpr auto socket_flow =
@@ -180,8 +200,16 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
       s.terminal.reset();
       if(auto* completed = std::get_if<Completed>(&result); completed && completed->response && completed->replay == ReplayProof::exact) {
         s.accept_ready = completed->response->finish_reason == ir::Finish::stop || completed->response->finish_reason == ir::Finish::tool_calls;
+        auto provider = completed->response->provider_generation_id;
+        if(s.accept_ready && s.parent && s.parent_verified && parents) {
+          if(auto error = Converter::remember_socket_parent(lease::access::make_rw(*parents), std::move(*s.parent), *completed)) {
+            error->extent = Extent::submitted;
+            result = std::move(*error);
+            s.accept_ready = false;
+          }
+        }
         if(s.accept_ready && s.socket && current_socket(s.socket_created, s.socket_epoch))
-          idle.emplace(Carrier{std::move(s.socket), s.socket_created, s.socket_epoch, completed->response->provider_generation_id});
+          idle.emplace(Carrier{std::move(s.socket), s.socket_created, s.socket_epoch, std::move(provider)});
       }
       s.detach();
       s.template advance<Event::Join>();
@@ -247,7 +275,7 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
       }
       if(phase == State::Sending && std::holds_alternative<ws::Sent>(value)) {
         s.template advance<Event::SendJoined>();
-        (void)complete<Observation>(done, Activity{{}, {}, {}, WireSendReceipt{s.wire_bytes, false}});
+        (void)complete<Observation>(done, Activity{{}, {}, {}, WireSendReceipt{s.active_wire_bytes, !s.sent_parent_id.empty()}});
         return;
       }
       if(phase == State::Receiving) {
@@ -256,8 +284,31 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
             (void)terminal_failure(s, failure(FailureKind::protocol, Extent::submitted, "nontext provider WebSocket message"), std::move(done));
             return;
           }
+          if(!s.sent_parent_id.empty() && !s.seen_frame && s.request && parents) {
+            auto rejection = Converter::socket_parent_rejection(message->bytes, s.sent_parent_id);
+            bool stale = false;
+            if(rejection)
+              stale =
+                  lease::access::make_ro(static_cast<ContinuationPolicy const&>(*parents)).read([value = std::move(*rejection)](auto const& policy) mutable {
+                    return policy.stale(std::move(value));
+                  });
+            if(stale) {
+              lease::access::make_rw(*parents).write([id = std::move(s.sent_parent_id)](auto& policy) mutable { policy.retire(std::move(id)); });
+              s.sent_parent_id.clear();
+              s.template advance<Event::Retry>();
+              (void)complete<Observation>(done, Activity{});
+              return;
+            }
+          }
+          s.seen_frame = true;
+          s.request.reset(); // A first semantic frame irrevocably consumes retry authority.
           http::SseEvent frame{{}, {}, std::move(message->bytes), {}};
           auto batch = s.decoder.feed(config, frame);
+          if(s.parent && s.parent->remember) {
+            auto& last = batch.tail.empty() ? batch.first : batch.tail.back();
+            if(auto* completed = std::get_if<Completed>(&last))
+              s.parent_verified = Converter::socket_parent_terminal(s.decoder.terminal_output_proven(), *completed);
+          }
           s.retain(std::move(frame.data));
           s.pending.clear();
           s.pending_index = 0;
@@ -282,7 +333,9 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
         return complete<GenerateResult>(done, invalid_shape_request("invalid socket generation admission"));
       if(auto failed = validate_basic(config, cmd.request, Converter::features)) return complete<GenerateResult>(done, std::move(*failed));
       if(!next_id || streams.size() >= 8) return complete<GenerateResult>(done, failure(FailureKind::unavailable));
-      auto prepared = Converter::prepare_socket(config, *cmd.request, cmd.timeout_ms, projection, *storage);
+      std::optional<lease::access::shared_access<ContinuationPolicy const>> policy;
+      if(parents) policy.emplace(lease::access::make_ro(static_cast<ContinuationPolicy const&>(*parents)));
+      auto prepared = Converter::prepare_socket(config, *cmd.request, cmd.timeout_ms, projection, *storage, std::move(policy), std::move(cmd.context));
       if(auto* failed = std::get_if<Failure>(&prepared)) return complete<GenerateResult>(done, std::move(*failed));
       auto value = std::move(std::get<0>(prepared));
       auto bytes = value.wire_bytes;
@@ -325,8 +378,20 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
       }
       if(state == State::ReadyToSend) {
         if(!s.request) shape_stream_invariant();
-        auto action = std::move(*s.request);
-        s.request.reset();
+        ws::Send action;
+        if(s.parent && s.parent->suffix && !s.last_provider_id.empty() && s.last_provider_id == s.parent->suffix->provider_id) {
+          auto selected = std::move(*s.parent->suffix);
+          s.parent->suffix.reset();
+          s.sent_parent_id = std::move(selected.provider_id);
+          s.active_wire_bytes = selected.bytes;
+          action = std::move(selected.request);
+        } else {
+          action = std::move(*s.request);
+          s.request.reset();
+          s.sent_parent_id.clear();
+          s.active_wire_bytes = s.wire_bytes;
+          if(s.parent) s.parent->suffix.reset();
+        }
         s.template advance<Event::BeginSend>();
         return issue(cmd.id.value, SocketCommand{lease::access::make_rw(*s.socket), std::move(action)}, std::move(done));
       }
@@ -402,7 +467,7 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
 };
 template <class Converter> Service* create_socket_service(EndpointConfig const& config, IoPorts io) noexcept {
   using Backend = SocketGenerationBackend<Converter>;
-  if(!io.websocket || !io.wire_storage || !config.wire_policy || config.response_hooks || config.continuation || config.shape.value != Converter::shape ||
+  if(!io.websocket || !io.wire_storage || !config.wire_policy || config.response_hooks || config.shape.value != Converter::shape ||
      config.endpoint_id.empty() || config.model_id.empty() || config.base_url.empty())
     return nullptr;
   if(auto reuse = (*config.wire_policy)->socket_reuse();
@@ -411,7 +476,9 @@ template <class Converter> Service* create_socket_service(EndpointConfig const& 
     return nullptr;
   auto allowed = BasicHttpBackend<Converter>::context::bind_policy(config);
   if(!allowed || allowed->count || allowed->compact) return nullptr;
-  auto owner = std::make_shared<typename Backend::context>(config, std::move(io.websocket), std::move(io.wire_storage));
+  auto parents = config.continuation ? (*config.continuation)->create() : nullptr;
+  if(config.continuation && !parents) return nullptr;
+  auto owner = std::make_shared<typename Backend::context>(config, std::move(io.websocket), std::move(io.wire_storage), std::move(parents));
   using Delegate = portal::pal_model_service<typename Backend::context>;
   return new(std::nothrow) ServiceAdapter<Backend>(std::move(owner), typename Delegate::object_t{});
 }

@@ -256,7 +256,7 @@ public:
 };
 class HostWireStorage final : public WireStorage {
 public:
-  http::UploadChunk seal(std::string bytes) override { return http::Pool::seal_upload_chunk(std::move(bytes)); }
+  http::UploadChunk seal(std::string bytes) override { return http::Pool::seal_upload_text_chunk(std::move(bytes)); }
 };
 class ModelHostState {
   using Executor = flux_foundry::uv_executor;

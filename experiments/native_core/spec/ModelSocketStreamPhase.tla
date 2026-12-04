@@ -5,7 +5,7 @@
 VARIABLES state, event
 
 States == {"Prepared", "Opening", "Probing", "ReadyToSend", "Sending", "ReadyToReceive", "Receiving", "TerminalStaged", "CancelPending", "CancelReady", "Joined"}
-Events == {"BeginOpen", "BeginProbe", "ProbeJoined", "ProbeMiss", "OpenJoined", "BeginSend", "SendJoined", "BeginReceive", "MessageJoined", "Stage", "Fail", "Cancel", "Join"}
+Events == {"BeginOpen", "BeginProbe", "ProbeJoined", "ProbeMiss", "OpenJoined", "BeginSend", "SendJoined", "BeginReceive", "MessageJoined", "Stage", "Retry", "Fail", "Cancel", "Join"}
 AllowedTerminals == {"Joined"}
 
 Init == state = "Prepared" /\ event = "NONE"
@@ -21,6 +21,7 @@ Next ==
   \/ /\ state = "ReadyToReceive" /\ state' = "Receiving" /\ event' = "BeginReceive"
   \/ /\ state = "Receiving" /\ state' = "ReadyToReceive" /\ event' = "MessageJoined"
   \/ /\ state = "Receiving" /\ state' = "TerminalStaged" /\ event' = "Stage"
+  \/ /\ state = "Receiving" /\ state' = "ReadyToSend" /\ event' = "Retry"
   \/ /\ state = "Prepared" /\ state' = "Joined" /\ event' = "Fail"
   \/ /\ state = "Opening" /\ state' = "Joined" /\ event' = "Fail"
   \/ /\ state = "Probing" /\ state' = "Joined" /\ event' = "Fail"

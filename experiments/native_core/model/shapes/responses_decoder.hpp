@@ -169,6 +169,7 @@ class ResponsesDecoder final {
   ResponsesUsage usage;
   ProviderResponseEvidence evidence;
   bool emit_evidence_ = false;
+  bool terminal_output_proven_ = false;
   ir::Json items = ir::Json::array();
   std::optional<ir::Json> active;
   std::optional<std::int64_t> sequence;
@@ -315,7 +316,11 @@ class ResponsesDecoder final {
     RESP_STATUS(draft.mark_result(finish));
     auto accounting = usage.snapshot();
     auto result = std::move(draft).seal_result(config, {{"output", std::move(items)}}, std::move(accounting));
-    if(std::holds_alternative<ir::ResponseRef>(result)) transition<Phase::Event::Settle>();
+    if(std::holds_alternative<ir::ResponseRef>(result)) {
+      terminal_output_proven_ = (finish == ir::Finish::stop || finish == ir::Finish::tool_calls) && present(response, "output") &&
+                                response.at("output").is_array() && !response.at("output").empty();
+      transition<Phase::Event::Settle>();
+    }
     return result;
   }
   ir::Result<ObservationBatchCore> feed_result(EndpointConfig const& config, http::SseEvent const& frame) {
@@ -484,6 +489,7 @@ class ResponsesDecoder final {
 
 public:
   explicit ResponsesDecoder(std::string id) : draft(std::move(id)) {}
+  bool terminal_output_proven() const noexcept { return terminal_output_proven_; }
   ObservationBatchCore feed(EndpointConfig const& config, http::SseEvent const& frame) {
     emit_evidence_ = false;
     auto result = feed_result(config, frame);

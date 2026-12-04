@@ -46,6 +46,11 @@ Stage ==
   /\ pending'=FALSE /\ physical'=FALSE /\ terminal' \in BOOLEAN
   /\ safeJoin'=(safeJoin /\ physical)
   /\ UNCHANGED <<socket,sent,success>>
+Retry ==
+  /\ physical /\ Next /\ event'="Retry"
+  /\ pending'=FALSE /\ physical'=FALSE /\ sent'=FALSE
+  /\ safeJoin'=(safeJoin /\ physical)
+  /\ UNCHANGED <<socket,terminal,success>>
 Fail ==
   /\ (~pending \/ physical) /\ Next /\ event'="Fail"
   /\ socket'=FALSE /\ pending'=FALSE /\ physical'=FALSE /\ terminal'=FALSE
@@ -61,7 +66,7 @@ Join ==
   /\ success'=terminal
   /\ safeJoin'=(safeJoin /\ (~pending \/ physical))
   /\ UNCHANGED <<sent,terminal>>
-SafetyNext == BeginOpen \/ BeginSend \/ BeginReceive \/ Physical \/ OpenJoined \/ ProbeMiss \/ SendJoined \/ MessageJoined \/ Stage \/ Fail \/ Cancel \/ Join
+SafetyNext == BeginOpen \/ BeginSend \/ BeginReceive \/ Physical \/ OpenJoined \/ ProbeMiss \/ SendJoined \/ MessageJoined \/ Stage \/ Retry \/ Fail \/ Cancel \/ Join
 SafetySpec == SafetyInit /\ [][SafetyNext]_vars
 PendingExact == pending = (state \in {"Opening","Probing","Sending","Receiving","CancelPending"})
 SocketExact == socket = (state \in {"Opening","Probing","ReadyToSend","Sending","ReadyToReceive","Receiving","TerminalStaged"})

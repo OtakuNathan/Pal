@@ -1555,3 +1555,28 @@ retire the previous idle carrier; already active old-epoch streams may
 settle but cannot publish a new idle carrier. Concurrent requests never
 share a socket, and the latest eligible successful completion replaces
 the older idle carrier. Model-image retirement destroys its carriers.
+
+### Exact connection-local parent continuation (image ABI 59 / host SO 59)
+
+The model image owns a bounded continuation book keyed by logical scope
+and exact wire root. Responses and Interactions use the same incremental
+canonical input lineage and cut-coordinate mechanism. The Responses
+socket projection records the digest over the transformed input before
+sealing L; the frozen prefix is sliced by immutable chunk coordinates,
+never rebuilt as a Python or JSON object on a later round. A remembered
+parent is usable only if the current input proves the full accepted
+prefix and the exclusive carrier last completed that same provider ID.
+Full mode, compact purpose, unmatched source evidence and changed
+scope/root/input are not eligible to seed or reuse an unproved parent.
+
+A model-classified exact first-frame stale-parent error retires the old
+parent and permits one full resend on the same joined carrier. No other
+failure, later error or second rejection is automatically retried. The
+generated phase relation and separate guarded retry model cover physical
+receive settlement, first-frame authorization and fallback consumption.
+
+Sealed complete UTF-8 wire chunks carry a validation receipt. A pinned
+slice inherits it only at code point boundaries. The lower manifest
+sender may skip revalidating these bytes while between code points;
+arbitrary chunks and unaligned slices still use incremental validation
+across fragment boundaries. No provider-specific data enters transport.

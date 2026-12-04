@@ -546,6 +546,10 @@ PoolInit Pool::create(uv_loop_t& loop, std::size_t capacity, std::optional<std::
 }
 Pool::~Pool() { shutdown(); }
 UploadChunk Pool::seal_upload_chunk(std::string bytes) { return UploadChunk(std::make_shared<const std::string>(std::move(bytes))); }
+UploadChunk Pool::seal_upload_text_chunk(std::string bytes) {
+  if(!transport_detail::utf8(bytes)) return {};
+  return UploadChunk(std::make_shared<const std::string>(std::move(bytes)), true);
+}
 Admission Pool::submit(Request r) noexcept { return state_->submit(std::move(r)); }
 NextAdmission Pool::next(RequestId id, ReceiverPin receiver) noexcept {
   auto& s = *state_;

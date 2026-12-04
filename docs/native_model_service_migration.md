@@ -415,3 +415,26 @@ proof, one-shot first-frame stale-parent retry, endpoint deactivation
 retirement and OAuth remain outstanding.
 Final exception-disabled build, CTest 44/44, 153 broader native socket,
 host, model and architecture regressions passed (1 opposite ABI skip).
+
+Exact connection-local continuation milestone (ABI 59): Responses and
+Gemini use a common native incremental lineage mechanism and model-owned
+bounded parent book. Subscription Responses reuses only the exact
+accepted wire prefix on the same exclusive carrier; root, scope, raw
+replay identity, input digest and last provider ID must all agree.
+Frozen interior suffixes use pinned chunk coordinates. Full requests and
+semantic compaction do not acquire an unproved parent. Exact first-frame
+stale-parent error authorizes one full resend after physical join, on the
+same carrier; a second rejection, unrelated error or late error remains a
+typed terminal failure. The decoder proves the raw completion evidence
+without a second terminal DOM parse. UTF-8 proof on sealed immutable text
+chunks avoids rescanning frozen wire on repeat socket sends while
+preserving validation at arbitrary fragment boundaries.
+
+Actual generated topology and guarded socket/parent-retry TLC tests
+passed, including eight targeted deliberate adverse mutants. ABI 58
+complete registry TLC: 49 safe checks, 157 expected mutant counterexamples.
+Exception-disabled build, CTest 44/44 and 68 focused subscription/Gemini
+regressions passed, including 22 new exact parent, frozen cut, stale
+retry and invalid-parent cases. Broad subscription/native service/architecture regression: 355 passed, 1 opposite-ABI skip. Full updated
+registry results are recorded below when complete. Production subscription
+access still requires native OAuth and endpoint activation retirement.
