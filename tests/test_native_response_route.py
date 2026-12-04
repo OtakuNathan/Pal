@@ -391,3 +391,47 @@ def test_invalid_compact_marker_receipt_closes_unsubmitted_stream(monkeypatch, p
     with pytest.raises(LLMTransportError, match="invalid native auxiliary wire receipt"):
         host.prepare_auxiliary("marker", request, kind=NativeAuxKind.COMPACT, target=100, timeout_ms=1000, poll=poll)
     assert calls == ([("poll", 7)] if poll else []) + [("stream", 7)]
+
+
+def test_responses_compatibility_worker_detaches_native_history_on_owner(native_module):
+    """An unported per-request feature must not transfer a table pin to a worker."""
+    from pal.llm.contracts import LLMPreflightRequest
+    from pal.shared import LLMPreflightStatus
+    from tests.test_model_compaction_strategies import OperationTransport
+
+    async def run():
+        ep = endpoint("sol", "gpt-6.2-sol", transport="http", supports_streaming=False,
+                      capabilities_blob={"prompt_cache": {"mode": "explicit"}})
+        host = NativeModelHost(native_module)
+        transport = OperationTransport()
+        invoker = ShapeEndpointInvoker(transport=transport, native_model_host=host, native_model_auto=True,
+                                       native_projection_bridge=NativeProjectionBridge(host, direct=True))
+        runtime = LLMRuntime(EndpointResolver(endpoints=(ep,)), Settings("sol"), endpoint_invoker=invoker)
+        try:
+            old = message("old", MessageRole.USER, PromptRegionIR.SETTLED_HISTORY)
+            store = L1TurnStore((L1TurnIR("settled", (old,), L1TurnState.SETTLED),),
+                                table_factory=native_turn_table_factory(native_module))
+            selected = store.select_native_history("")
+            assert selected is not None
+            active = replace(message("active", MessageRole.USER, PromptRegionIR.ACTIVE_INPUT),
+                             metadata={"source_metadata": {"channel": "fixture"}})
+            def projected():
+                return selected.projected_left()
+            for phase in ("preflight", "generate"):
+                view = NativeProjectedMessages((), selected.batches, (active,), projected)
+                request = LLMRequestIR(view, (), GenerationPolicyIR(512), logical_scope_id="pal:resident",
+                                       native_history_projection=NativeHistoryProjection(0, selected.batches, view))
+                assert not runtime._native_direct_for(ep, request)
+                assert not view.materialized
+                if phase == "preflight":
+                    advice = await runtime.preflight(LLMPreflightRequest(request=request))
+                    assert advice.status == LLMPreflightStatus.READY
+                else:
+                    outcome = await collect_generation(runtime.generate(request))
+                    assert "handoff 47" in outcome.text
+                assert view.materialized
+            assert transport.requests
+        finally:
+            host.close()
+
+    asyncio.run(run())

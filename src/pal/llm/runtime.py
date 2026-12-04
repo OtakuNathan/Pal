@@ -49,6 +49,10 @@ from pal.llm.ir import (
     MessageRole,
     MessageState,
     NativeRightMessages,
+    NativeProjectedMessages,
+    NativeTerminalParts,
+    NativePreviewParts,
+    NativeReplayPayload,
     NativeCompactBatch,
     NativeCompactOutput,
     NativeCompactMarker,
@@ -415,6 +419,8 @@ class LLMRuntime:
                 return count > limit
             return await _run_native_async(program())
 
+        request = self._portable_worker_request(request)
+
         def check():
             prepared = self._compile_request(endpoint, request, count_native=False)
             return self._count_native_input(endpoint, prepared.request, compact_source=True, control=control) > limit
@@ -752,6 +758,9 @@ class LLMRuntime:
         try:
             if direct:
                 return await _run_native_async(program(poll_native=True))
+            request = self._portable_worker_request(request)
+            if next_request is not None:
+                next_request = self._portable_worker_request(next_request)
             return await self._await_native_job(lambda: _run_native_sync(program(poll_native=False)), control)
         except Exception as exc:
             if attempt is not None:
@@ -766,6 +775,33 @@ class LLMRuntime:
         finally:
             if attempt is not None:
                 finish_owner(False)
+
+    @staticmethod
+    def _portable_worker_request(request: LLMRequestIR) -> LLMRequestIR:
+        """Detach owner-local IR on the owning loop before a compatibility worker."""
+        from pal.llm.serde import message_from_payload, message_to_payload
+
+        source = request.messages
+        messages = tuple(source)
+        detached = tuple(
+            message_from_payload(message_to_payload(message))
+            if (isinstance(message.parts, (NativeTerminalParts, NativePreviewParts))
+                or message.native_response_pin is not None
+                or (message.replay is not None
+                    and isinstance(message.replay.payload, (NativeReplayPayload, NativeCompactPayload))))
+            else message
+            for message in messages
+        )
+        if (not isinstance(source, (NativeProjectedMessages, NativeRightMessages))
+                and request.native_history_projection is None and request.native_tools is None
+                and request.native_failure_context is None
+                and all(before is after for before, after in zip(messages, detached, strict=True))):
+            return request
+        metadata = request.metadata
+        if request.native_failure_context is not None:
+            metadata = {**metadata, "failure_context": request.native_failure_context.materialize()}
+        return replace(request, messages=detached, metadata=metadata, native_history_projection=None,
+                       native_tools=None, native_failure_context=None)
 
     async def _await_native_job(self, perform, control):
         task = asyncio.create_task(asyncio.to_thread(perform))
@@ -1410,8 +1446,9 @@ class LLMRuntime:
             ))
         elif self.model_adapters[endpoint.endpoint_id].input_counter:
             control = LLMStreamControl()
+            portable = self._portable_worker_request(request.request)
             prepared = await self._await_native_job(
-                lambda: self._compile_request(endpoint, request.request, stream_control=control), control,
+                lambda: self._compile_request(endpoint, portable, stream_control=control), control,
             )
         else:
             prepared = self._compile_request(endpoint, request.request)
@@ -2167,6 +2204,11 @@ class LLMRuntime:
                         raise RuntimeError("private presentation leaked into public generation")
                     yield item
             return
+        request = self._portable_worker_request(request)
+        if generation_plan is not None:
+            portable = self._portable_worker_request(generation_plan.prepared.request)
+            if portable is not generation_plan.prepared.request:
+                generation_plan = replace(generation_plan, prepared=replace(generation_plan.prepared, request=portable))
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[object] = asyncio.Queue()
         done = object()
