@@ -7,7 +7,7 @@ Close, Compact and Count methods. A new shape supplies a Portal backend and
 its IR converter, plus bound endpoint/model configuration. The resident
 never dispatches a model name or shape through a central switch.
 
-Current composed model ABI (50) mounts an explicit model assembly image,
+Current composed model ABI (51) mounts an explicit model assembly image,
 shape image and common-strategy image. Their C descriptors are validated
 before the detached candidate binds; exception and Lease-checking mode
 bits must match. The registry pins all three executable images in one
@@ -52,8 +52,20 @@ projection state, while the actual response hook reconstructs its private
 continuation prefix only from active/detached R. Retained budget seeds
 preserve the marker without granting replay authority. The closing fragment
 carries the accepted replay and the provider source, permitting the portable
-merge contract. Full native recovery orchestration and post-merge replay
-acceptance remain migration debt.
+merge contract. Full native recovery orchestration remains migration debt.
+
+ABI 51 moves the accepted-replay binding itself into the model image.
+The raw shape decoder still validates the protocol, and the model hook
+certifies the accepted replay before the terminal receipt leaves native.
+Unchanged text/reasoning retains the original provider payload without
+copying it. Transformed tool arguments and synthetic inventories produce
+the exact portable effective payload and retain raw source evidence.
+On subsequent history projection, the shape decodes effective and
+original payloads separately; only the model's own normalization and
+payload reconstruction may certify a non-identical semantic projection.
+Merged recovery sources are reconstructed attempt-by-attempt and checked
+against both effective wire and accepted parts. Diagnostic source cannot
+grant tool authority. Certified terminal pins bypass Python replay repair.
 
 Model ABI 16 carries an immutable tool-surface pin in the prompt request.
 The execution-owned surface, budget boundary and prepared provider request

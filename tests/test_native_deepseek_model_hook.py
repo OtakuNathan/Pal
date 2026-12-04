@@ -151,6 +151,28 @@ def body(value):
     return {"type": "text", "text": value}
 
 
+def assert_replay_parity(response, oracle):
+    from pal.shared.json_values import thaw_json
+
+    assert response.message.has_certified_native_replay
+    assert response.message.replay is not None and oracle.message.replay is not None
+    def comparable(value):
+        value = thaw_json(value)
+        def walk(item):
+            if isinstance(item, dict):
+                if item.get("type") == "tool_use" and str(item.get("id", "")).startswith("call_ds_"):
+                    item["id"] = "synthetic_" + item["id"].rsplit("_", 1)[-1]
+                for child in item.values():
+                    walk(child)
+            elif isinstance(item, list):
+                for child in item:
+                    walk(child)
+        walk(value)
+        return value
+    assert comparable(response.message.replay.payload) == comparable(oracle.message.replay.payload)
+    assert comparable(response.message.replay.source_payload) == comparable(oracle.message.replay.source_payload)
+
+
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize("text,thinking", [
     ("ordinary answer", ThinkingLevel.OFF),
@@ -180,7 +202,7 @@ def test_native_model_hook_matches_python_text_oracle(native_module, streaming, 
     assert [(call.name, call.args) for call in response.tool_calls] == [
         (call.name, call.args) for call in oracle.tool_calls
     ]
-    assert response.message.replay is None
+    assert_replay_parity(response, oracle)
     assert response.usage.input_tokens == oracle.usage.input_tokens
     assert response.usage.output_tokens == oracle.usage.output_tokens
     if streaming and not oracle.tool_calls:
@@ -208,7 +230,7 @@ def test_native_model_hook_normalizes_native_tool_input(native_module, streaming
     observed = exchange(native_module, frames, request, streaming=streaming)
     assert isinstance(observed[-1], NativeComplete), observed[-1]
     assert observed[-1].response.tool_calls == oracle.tool_calls
-    assert observed[-1].response.message.replay is None
+    assert_replay_parity(observed[-1].response, oracle)
 
 
 @pytest.mark.parametrize("streaming", [False, True])
@@ -285,6 +307,7 @@ def test_native_model_hook_reasoning_and_inventory(native_module, streaming, con
     assert [(call.name, call.args) for call in response.tool_calls] == [
         (call.name, call.args) for call in oracle.tool_calls
     ]
+    assert_replay_parity(response, oracle)
     if streaming:
         assert [value.call for value in observed if isinstance(value, NativeTool)] == list(response.tool_calls)
 
@@ -309,7 +332,7 @@ def test_bound_deepseek_model_image_owns_two_rounds(native_module):
     assert isinstance(first[-1], NativeComplete), first[-1]
     response = first[-1].response
     assert response.message.metadata["protocol_tool_inventory_adapted"] is True
-    assert response.message.replay is None
+    assert response.message.has_certified_native_replay
     assert response.reasoning_text == "thought"
     call = response.tool_calls[0]
     second_request = replace(request, messages=(
@@ -349,12 +372,13 @@ def test_native_deepseek_manifest_does_not_replace_custom_hook():
                                            automatic_cache=True) is NativeRouteReason.EXTENSION
 
 
-def test_production_invoker_does_not_execute_python_deepseek_hook(native_module, monkeypatch):
+@pytest.mark.parametrize("streaming", [False, True])
+def test_production_invoker_does_not_execute_python_deepseek_hook(native_module, monkeypatch, streaming):
     from pal.llm.native_model_invocation import NativeProjectionBridge
     from pal.llm.response_hooks import ProviderResponseHookRegistry
     from pal.llm.transport import DirectEndpointTransport
 
-    frames = frames_for([body("visible\n" + _dsml_call())], streaming=False)
+    frames = frames_for([body("visible\n" + _dsml_call())], streaming=streaming)
     served = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -363,9 +387,10 @@ def test_production_invoker_does_not_execute_python_deepseek_hook(native_module,
 
         def do_POST(self):
             served.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-            data = json.dumps(frames[0]).encode()
+            data = ("".join(f"event: {frame['type']}\ndata: {json.dumps(frame)}\n\n" for frame in frames).encode()
+                    if streaming else json.dumps(frames[0]).encode())
             self.send_response(200)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", "text/event-stream" if streaming else "application/json")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -381,13 +406,14 @@ def test_production_invoker_does_not_execute_python_deepseek_hook(native_module,
     try:
         spec = _endpoint()
         spec.base_url = f"http://127.0.0.1:{server.server_port}/v1"
-        spec.supports_streaming = False
+        spec.supports_streaming = streaming
         original = ProviderResponseHookRegistry.builtin()
         registry = ProviderResponseHookRegistry({
             "deepseek": replace(original.hooks["deepseek"], normalize_updates=forbidden),
         })
         transport = DirectEndpointTransport(credential_resolver=lambda _: "offline")
         monkeypatch.setattr(transport, "frames", forbidden)
+        monkeypatch.setattr("pal.llm.replay_acceptance.bind_accepted_replay", forbidden)
         invoker = ShapeEndpointInvoker(
             transport=transport, response_hooks=registry,
             native_model_host=host, native_model_auto=True,
@@ -395,7 +421,7 @@ def test_production_invoker_does_not_execute_python_deepseek_hook(native_module,
         )
         request = _request()
         assert invoker.native_model_for(spec, request)
-        response, _ = invoker.invoke(spec, request)
+        response, _ = invoker.invoke(spec, request, stream=streaming)
         assert response.text == "visible"
         assert [call.name for call in response.tool_calls] == ["search_tools"]
         assert len(served) == 1
@@ -431,6 +457,7 @@ def test_native_private_recovery_chain_matches_portable_wire_and_semantics(nativ
         assert response.reasoning_text == oracle.reasoning_text
         assert [(x.name, x.args) for x in response.tool_calls] == [(x.name, x.args) for x in oracle.tool_calls]
         assert "DSML" not in "".join(value.text for value in native if isinstance(value, NativeText))
+        assert_replay_parity(response, oracle)
         native_responses.append(response)
         oracle_responses.append(oracle)
         if finish == "max_tokens":
@@ -445,6 +472,23 @@ def test_native_private_recovery_chain_matches_portable_wire_and_semantics(nativ
     n, o = merged.message.replay.payload["content"], oracle.message.replay.payload["content"]
     assert n[:-1] == o[:-1] and n[-1]["name"] == o[-1]["name"] and n[-1]["input"] == o[-1]["input"]
     assert [(x.name, x.args) for x in merged.tool_calls] == [(x.name, x.args) for x in oracle.tool_calls]
+    # The merged history is now ordinary, not a private recovery fragment.
+    # A new request with frozen L must prove the merged source/effective
+    # replay without re-opening or re-executing its historical call.
+    from pal.llm.ir import LLMMessageIR, MessageRole, PromptRegionIR, TextPartIR
+    from pal.shared.tool_protocol import ToolResultIR
+    call = merged.tool_calls[0]
+    next_request = replace(request, logical_scope_id="merged-recovery", messages=(
+        *(replace(message, prompt_region=PromptRegionIR.SETTLED_HISTORY) for message in request.messages),
+        replace(merged.message, prompt_region=PromptRegionIR.SETTLED_HISTORY),
+        LLMMessageIR(MessageRole.TOOL, (ToolResultIR(call.call_id, call.name, "offline result"),),
+                     prompt_region=PromptRegionIR.SETTLED_HISTORY),
+        LLMMessageIR(MessageRole.USER, (TextPartIR("continue"),)),
+    ))
+    next_result = exchange(native_module, frames_for([body("done")], streaming=streaming),
+                           next_request, streaming=streaming, through_binding=True, split_at=3)
+    assert isinstance(next_result[-1], NativeComplete), next_result[-1]
+    assert next_result[-1].response.text == "done"
 
 
 @pytest.mark.parametrize("mutation", ["tampered_prefix", "missing_instruction", "foreign_endpoint",
@@ -526,6 +570,7 @@ def test_production_invoker_private_recovery_stays_native(native_module, monkeyp
         })
         transport = DirectEndpointTransport(credential_resolver=lambda _: "offline")
         monkeypatch.setattr(transport, "frames", forbidden)
+        monkeypatch.setattr("pal.llm.replay_acceptance.bind_accepted_replay", forbidden)
         invoker = ShapeEndpointInvoker(
             transport=transport, response_hooks=registry,
             native_model_host=host, native_model_auto=True,
@@ -549,3 +594,98 @@ def test_production_invoker_private_recovery_stays_native(native_module, monkeyp
         server.shutdown()
         server.server_close()
         thread.join(2)
+
+
+@pytest.mark.parametrize("mutation", ["source_arguments", "effective_arguments", "source_missing", "source_reasoning", "source_arguments_strict"])
+def test_adapted_replay_requires_both_source_and_effective_proof(native_module, mutation):
+    from pal.llm.ir import LLMMessageIR, MessageRole, ReplayEnvelope, TextPartIR
+    from pal.llm.native_model_service import NativeModelError, SubmissionExtent
+    from pal.shared.json_values import thaw_json
+
+    request = _request(thinking=ThinkingLevel.OFF if mutation == "source_arguments_strict" else ThinkingLevel.HIGH)
+    text = "visible\n" + _dsml_call() if mutation == "source_arguments_strict" else "a thought</think>visible\n" + _dsml_call()
+    frames = frames_for([body(text)], streaming=False)
+    original, _ = ShapeEndpointInvoker(
+        credential_resolver=lambda _: "offline", transport=_FramesTransport(frames),
+    ).invoke(_endpoint(), request)
+    replay = original.message.replay
+    effective, source = thaw_json(replay.payload), thaw_json(replay.source_payload)
+    if mutation in {"source_arguments", "source_arguments_strict"}:
+        source["content"][0]["text"] = source["content"][0]["text"].replace("introspection", "other")
+    elif mutation == "effective_arguments":
+        effective["content"][-1]["input"]["namespace"] = "other"
+    elif mutation == "source_missing":
+        source = None
+    else:
+        source["content"][0]["text"] = source["content"][0]["text"].replace("a thought", "different thought")
+    changed = replace(original.message, parts=tuple(original.message.parts),
+                      replay=ReplayEnvelope(replay.wire_shape, replay.endpoint_id, replay.model_id, effective, source))
+    invalid = replace(request, messages=(*request.messages, changed,
+                                         LLMMessageIR(MessageRole.USER, (TextPartIR("next"),))))
+    with pytest.raises(NativeModelError) as error:
+        exchange(native_module, frames_for([body("not reached")], streaming=False),
+                 invalid, streaming=False, expect_refused=True)
+    assert error.value.failure.extent is SubmissionExtent.NOT_SUBMITTED
+
+
+def test_textual_reasoning_adapted_replay_reprojects_exactly(native_module):
+    from pal.llm.ir import LLMMessageIR, MessageRole, PromptRegionIR, TextPartIR
+    from pal.shared.tool_protocol import ToolResultIR
+
+    request = _request(thinking=ThinkingLevel.HIGH)
+    first_frames = frames_for([body("a thought</think>visible\n" + _dsml_call())], streaming=False)
+    first = exchange(native_module, first_frames, request, streaming=False, through_binding=True)
+    assert isinstance(first[-1], NativeComplete)
+    observed = first[-1].response
+    oracle, _ = ShapeEndpointInvoker(
+        credential_resolver=lambda _: "offline", transport=_FramesTransport(first_frames),
+    ).invoke(_endpoint(), request)
+    assert_replay_parity(observed, oracle)
+    call = observed.tool_calls[0]
+    next_request = replace(request, logical_scope_id="adapted-replay", messages=(
+        *(replace(message, prompt_region=PromptRegionIR.SETTLED_HISTORY) for message in request.messages),
+        replace(observed.message, prompt_region=PromptRegionIR.SETTLED_HISTORY),
+        LLMMessageIR(MessageRole.TOOL, (ToolResultIR(call.call_id, call.name, "offline result"),),
+                     prompt_region=PromptRegionIR.SETTLED_HISTORY),
+        LLMMessageIR(MessageRole.USER, (TextPartIR("next"),)),
+    ))
+    final = exchange(native_module, frames_for([body("done")], streaming=False),
+                     next_request, streaming=False, through_binding=True, split_at=3)
+    assert isinstance(final[-1], NativeComplete)
+    assert final[-1].response.text == "done"
+
+
+@pytest.mark.parametrize("content,thinking", [
+    ([body("visible\n" + _dsml_call(name="mirror")),
+      {"type": "tool_use", "id": "native-id", "name": "search_tools", "input": {"x": 1}}], ThinkingLevel.OFF),
+    ([{"type": "tool_use", "id": "native-id", "name": "search_tools", "input": _dsml_call()}], ThinkingLevel.OFF),
+    ([body("a thought</think>visible answer")], ThinkingLevel.HIGH),
+])
+def test_native_model_accepted_replay_remains_projectable(native_module, content, thinking):
+    from pal.llm.ir import LLMMessageIR, MessageRole, PromptRegionIR, TextPartIR
+    from pal.shared.tool_protocol import ToolResultIR
+
+    request = _request(thinking=thinking)
+    frames = frames_for(content, streaming=True)
+    oracle, _ = ShapeEndpointInvoker(
+        credential_resolver=lambda _: "offline", transport=_FramesTransport(frames),
+    ).invoke(_endpoint(), request)
+    first = exchange(native_module, frames, request, streaming=True, through_binding=True)
+    assert isinstance(first[-1], NativeComplete)
+    response = first[-1].response
+    assert_replay_parity(response, oracle)
+    results = tuple(LLMMessageIR(
+        MessageRole.TOOL, (ToolResultIR(call.call_id, call.name, "offline result"),),
+        prompt_region=PromptRegionIR.SETTLED_HISTORY,
+    ) for call in response.tool_calls)
+    settled = (
+        *(replace(message, prompt_region=PromptRegionIR.SETTLED_HISTORY) for message in request.messages),
+        replace(response.message, prompt_region=PromptRegionIR.SETTLED_HISTORY), *results,
+    )
+    next_request = replace(request, logical_scope_id="model-replay", messages=(
+        *settled, LLMMessageIR(MessageRole.USER, (TextPartIR("next"),)),
+    ))
+    final = exchange(native_module, frames_for([body("done")], streaming=True),
+                     next_request, streaming=True, through_binding=True, split_at=len(settled))
+    assert isinstance(final[-1], NativeComplete)
+    assert final[-1].response.text == "done"

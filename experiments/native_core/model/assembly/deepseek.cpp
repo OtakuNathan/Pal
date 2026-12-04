@@ -100,6 +100,70 @@ ir::Result<std::string> recovery_prefix(ir::RequestRef request) {
   for(auto it = fragments.rbegin(); it != fragments.rend(); ++it) out += *it;
   return out;
 }
+// The model owns accepted replay adaptation, while the Messages decoder
+// owns the raw shape grammar. Retain the raw source only when semantics
+// changed; the effective payload is the one and only future wire authority.
+using AcceptedPartsAccess = lease::access::shared_access<std::vector<ir::Part> const>;
+ir::Result<ir::Replay> bind_messages_replay(ir::Replay replay, AcceptedPartsAccess accepted, bool adapted) {
+  if(replay.shape.value != "anthropic_messages" || !replay.payload.is_object() || replay.payload.size() != 1 || !replay.payload.contains("content") ||
+     !replay.payload.at("content").is_array())
+    return grammar_error("DeepSeek missing Messages replay");
+  struct Inventory {
+    std::vector<ir::ToolCall> calls;
+    std::string text;
+  };
+  auto inventory = accepted.read([adapted](auto const& parts) {
+    Inventory value;
+    for(auto const& part : parts) {
+      if(auto* call = std::get_if<ir::ToolCall>(&part)) value.calls.push_back(*call);
+      else if(adapted)
+        if(auto* text = std::get_if<ir::Text>(&part)) value.text += text->text;
+    }
+    return value;
+  });
+  auto calls = std::move(inventory.calls);
+  auto text = std::move(inventory.text);
+  // Ordinary text/reasoning replays are already exactly the portable
+  // accepted wire. No source copy, payload rewrite or text allocation.
+  if(calls.empty()) {
+    for(auto const& block : replay.payload.at("content"))
+      if(!block.is_object() || !block.contains("type") || block.at("type") == "tool_use")
+        return grammar_error("DeepSeek replay inventory differs from acceptance");
+    return replay;
+  }
+  auto original = replay.payload;
+  bool changed = false;
+  std::size_t index = 0;
+  for(auto& block : replay.payload.at("content")) {
+    if(!block.is_object() || !block.contains("type")) return grammar_error("DeepSeek invalid replay block");
+    if(block.at("type") != "tool_use") continue;
+    if(index >= calls.size() || !block.contains("id") || block.at("id") != calls[index].call_id || !block.contains("input") || !block.contains("name"))
+      return grammar_error("DeepSeek replay inventory differs from acceptance");
+    auto call = std::move(calls[index++]);
+    if(block.at("name") != call.name) changed = true;
+    auto input = block.at("input");
+    if(input.is_string()) {
+      auto parsed = ir::parse_json(input.get<std::string>());
+      if(auto* value = std::get_if<ir::Json>(&parsed); value && value->is_object()) input = std::move(*value);
+    }
+    if(!input.is_object() || nlohmann::json(input) != nlohmann::json(call.arguments)) changed = true;
+    block["name"] = std::move(call.name);
+    block["input"] = std::move(call.arguments);
+  }
+  if(index != calls.size()) {
+    if(index || !adapted) return grammar_error("DeepSeek replay inventory differs from acceptance");
+    auto content = ir::Json::array();
+    for(auto& block : replay.payload.at("content"))
+      if(block.at("type") != "text") content.push_back(std::move(block));
+    if(!text.empty()) content.push_back({{"type", "text"}, {"text", std::move(text)}});
+    for(auto& call : calls)
+      content.push_back({{"type", "tool_use"}, {"id", std::move(call.call_id)}, {"name", std::move(call.name)}, {"input", std::move(call.arguments)}});
+    replay.payload["content"] = std::move(content);
+    changed = true;
+  }
+  if(changed && !replay.source_payload) replay.source_payload = std::move(original);
+  return replay;
+}
 class DeepSeekStream final : public ResponseHook {
   BodyGate gate_;
   std::string recovery_, source_text_, source_reason_, deferred_;
@@ -243,33 +307,21 @@ class DeepSeekStream final : public ResponseHook {
           if(std::holds_alternative<ir::ToolCall>(p)) candidate.message.parts.push_back(std::move(p));
       }
       candidate.finish_reason = ir::Finish::tool_calls;
-      if(!recovery_.empty() && calls_.empty()) {
-        // The accepted closing fragment has a new tool inventory. Retain
-        // the provider source and the exact accepted Messages replay,
-        // rather than leaving a mixed missing/present recovery chain.
-        // Raw earlier fragments are still required by the merge contract.
-        auto& replay = candidate.message.replay;
-        if(!replay || replay->shape.value != "anthropic_messages" || !replay->payload.is_object() || !replay->payload.contains("content") ||
-           !replay->payload.at("content").is_array())
-          return fail(std::move(completed), "DeepSeek recovery closure lacks replay");
-        auto content = ir::Json::array();
-        for(auto const& block : replay->payload.at("content"))
-          if(block.is_object() && block.contains("type") && block.at("type") != "text") content.push_back(block);
-        for(auto const& part : candidate.message.parts)
-          if(auto* call = std::get_if<ir::ToolCall>(&part))
-            content.push_back({{"type", "tool_use"}, {"id", call->call_id}, {"name", call->name}, {"input", call->arguments}});
-        if(!replay->source_payload) replay->source_payload = replay->payload;
-        replay->payload["content"] = std::move(content);
-      } else candidate.message.replay.reset();
     } else {
       candidate.message.parts = std::move(projected_);
-      candidate.message.replay.reset();
       if(candidate.message.parts.empty()) return fail(std::move(completed), "DeepSeek response has no semantic parts");
+    }
+    if(candidate.message.replay) {
+      auto flag = candidate.message.metadata.find("protocol_tool_inventory_adapted");
+      bool adapted = flag != candidate.message.metadata.end() && flag->is_boolean() && flag->get<bool>();
+      auto replay = bind_messages_replay(std::move(*candidate.message.replay), lease::access::make_ro(std::as_const(candidate.message.parts)), adapted);
+      if(auto* error = std::get_if<ir::Error>(&replay)) return fail(std::move(completed), std::string(error->diagnostic));
+      candidate.message.replay = std::move(std::get<0>(replay));
     }
     auto sealed = ir::NativeValues::seal_response(std::move(candidate));
     if(auto* error = std::get_if<ir::Error>(&sealed)) return fail(std::move(completed), std::string(error->diagnostic));
     completed.response = std::move(std::get<0>(sealed));
-    completed.replay = ReplayProof::unproven;
+    completed.replay = completed.response->message.replay ? ReplayProof::exact : ReplayProof::unproven;
     if(!streamed_) return {std::move(completed), {}};
     result = push(std::move(result), std::move(completed));
     return result;
@@ -349,6 +401,92 @@ bool safe_fragment(ReplayReviewInput input, bool continued, bool thinking) {
   auto flag = message.metadata.find("preserve_replay_for_output_recovery");
   return flag != message.metadata.end() && flag->is_boolean() && flag->get<bool>() && same_parts(message.parts, std::move(input.accepted));
 }
+struct NormalizedReplay {
+  std::vector<ir::Part> parts;
+  bool hidden, adapted;
+};
+ir::Result<NormalizedReplay> normalize_replay_parts(std::string id, std::vector<ir::Part> parts, ir::Finish finish, bool thinking, std::string prefix = {}) {
+  ir::Response raw;
+  raw.message.role = ir::Role::assistant;
+  raw.message.message_id = std::move(id);
+  raw.message.parts = std::move(parts);
+  raw.finish_reason = finish;
+  auto sealed = ir::NativeValues::seal_response(std::move(raw));
+  if(auto* error = std::get_if<ir::Error>(&sealed)) return *error;
+  DeepSeekStream review(thinking, std::move(prefix));
+  auto result = review.observe(Completed{std::move(std::get<0>(sealed))});
+  auto* complete = std::get_if<Completed>(&result.first);
+  if(!complete || !complete->response || !result.tail.empty()) return grammar_error("DeepSeek replay normalization refused");
+  auto message = complete->response->message;
+  bool hidden = message.metadata.contains("preserve_replay_for_output_recovery");
+  bool adapted = message.metadata.contains("protocol_tool_inventory_adapted");
+  return NormalizedReplay{std::move(message.parts), hidden, adapted};
+}
+std::string raw_body(std::vector<ir::Part> parts) {
+  std::string text;
+  for(auto& part : parts)
+    if(auto* value = std::get_if<ir::Text>(&part)) text += value->text;
+  return text;
+}
+// A merged message takes the first attempt's message identity. Synthetic
+// call IDs came from the last attempt, which is not present in raw wire.
+// The accepted typed inventory supplies those IDs (never diagnostic raw
+// text); the normalized source must still match every name and argument.
+ir::Result<std::vector<ir::Part>> align_merged_calls(std::vector<ir::Part> parts, std::vector<ir::Part> accepted) {
+  std::vector<ir::ToolCall> calls;
+  for(auto& p : accepted)
+    if(auto* call = std::get_if<ir::ToolCall>(&p)) calls.push_back(std::move(*call));
+  std::size_t index = 0;
+  for(auto& part : parts)
+    if(auto* call = std::get_if<ir::ToolCall>(&part)) {
+      if(index >= calls.size() || call->name != calls[index].name || nlohmann::json(call->arguments) != nlohmann::json(calls[index].arguments))
+        return grammar_error("DeepSeek merged replay tool semantics changed");
+      auto suffix = "_" + std::to_string(index);
+      if(!calls[index].call_id.starts_with("call_ds_") || !calls[index].call_id.ends_with(suffix) || calls[index].call_id.size() <= 8 + suffix.size())
+        return grammar_error("DeepSeek merged replay call identity");
+      call->call_id = std::move(calls[index++].call_id);
+    }
+  if(index != calls.size()) return grammar_error("DeepSeek merged replay inventory changed");
+  return parts;
+}
+bool prove_accepted_replay(AcceptedReplayInput input, bool thinking) {
+  if(!input.exact_endpoint) return false;
+  if(input.source.empty()) {
+    auto result = normalize_replay_parts(input.message_id, std::move(input.effective), ir::Finish::stop, thinking);
+    if(auto* normalized = std::get_if<NormalizedReplay>(&result)) return same_parts(std::move(normalized->parts), std::move(input.accepted));
+    return false;
+  }
+  if(!input.merged_source && input.source.size() != 1) return false;
+  // Reconstruct accepted payload *and* semantics from every original
+  // attempt. A diagnostic source cannot authorize altered effective wire.
+  std::vector<ir::Part> semantic;
+  auto contents = ir::Json::array();
+  std::string prefix;
+  for(std::size_t index = 0; index < input.source.size(); ++index) {
+    auto attempt = std::move(input.source[index]);
+    auto final = index + 1 == input.source.size();
+    auto text = raw_body(attempt.parts);
+    auto normalized = normalize_replay_parts(input.message_id, std::move(attempt.parts), final ? ir::Finish::stop : ir::Finish::length, thinking, prefix);
+    auto* value = std::get_if<NormalizedReplay>(&normalized);
+    if(!value) return false;
+    if(input.merged_source && final && value->adapted) {
+      auto aligned = align_merged_calls(std::move(value->parts), input.accepted);
+      auto* parts = std::get_if<std::vector<ir::Part>>(&aligned);
+      if(!parts) return false;
+      value->parts = std::move(*parts);
+    }
+    auto bound = bind_messages_replay({input.replay.shape, input.replay.endpoint_id, input.replay.model_id, std::move(attempt.payload), {}},
+                                      lease::access::make_ro(std::as_const(value->parts)), value->adapted);
+    auto* replay = std::get_if<ir::Replay>(&bound);
+    if(!replay) return false;
+    for(auto& block : replay->payload.at("content")) contents.push_back(std::move(block));
+    for(auto& part : value->parts)
+      if(final || !std::holds_alternative<ir::ToolCall>(part)) semantic.push_back(std::move(part));
+    if(value->hidden) prefix += text;
+    else prefix.clear();
+  }
+  return ir::Json{{"content", std::move(contents)}} == input.replay.payload && same_parts(std::move(semantic), std::move(input.accepted));
+}
 class DeepSeekReplayReview final : public ReplayReview {
   RecoveryMachine phase_;
 
@@ -387,6 +525,10 @@ public:
   }
   bool requires_reasoning_signature() const noexcept override { return false; }
   std::unique_ptr<ReplayReview> replay_review() const noexcept override { return std::make_unique<DeepSeekReplayReview>(); }
+  ir::Status verify_accepted_replay(AcceptedReplayInput input) const noexcept override {
+    if(prove_accepted_replay(input, false) || prove_accepted_replay(std::move(input), true)) return {};
+    return grammar_error("DeepSeek accepted replay differs from source or semantics");
+  }
   HookStart start(ir::RequestRef request) const noexcept override {
     auto prefix = recovery_prefix(request);
     if(auto* error = std::get_if<ir::Error>(&prefix)) return hook_failure(std::string(error->diagnostic), Extent::not_submitted);

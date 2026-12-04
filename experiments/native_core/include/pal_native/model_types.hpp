@@ -168,7 +168,7 @@ struct ItemCommitted {
   // argument JSON. This is a provider commitment, not L1 acceptance.
   std::optional<std::string> tool_call_id = {};
 };
-// The selected shape, not the HTTP/host layer, certifies that the replay
+// The selected shape/model, not the HTTP/host layer, certifies that the replay
 // already has the accepted semantic inventory and requires no adapter
 // rewrite. Unproven responses retain the explicit compatibility path.
 enum class ReplayProof : std::uint8_t { unproven, exact };
@@ -253,12 +253,28 @@ public:
   bool bound() const noexcept { return bool(value_); }
   void bind(std::unique_ptr<ReplayReview> value) noexcept { value_ = std::move(value); }
 };
+// The shape decodes both effective and diagnostic source payloads into
+// typed parts. The model may prove a transformed replay, but neither the
+// source payload nor a metadata flag alone is acceptance authority.
+struct ReplaySourceAttempt {
+  ir::Json payload;
+  std::vector<ir::Part> parts;
+};
+struct AcceptedReplayInput {
+  bool exact_endpoint;
+  std::string message_id;
+  ir::Replay replay;
+  std::vector<ir::Part> effective, accepted;
+  std::vector<ReplaySourceAttempt> source;
+  bool merged_source = false;
+};
 class ModelResponseHooks {
 public:
   virtual ir::Result<ir::Json> normalize_tool_input(std::string, ir::Json) const noexcept = 0;
   virtual bool requires_reasoning_signature() const noexcept = 0;
   virtual HookStart start(ir::RequestRef) const noexcept = 0;
   virtual std::unique_ptr<ReplayReview> replay_review() const noexcept = 0;
+  virtual ir::Status verify_accepted_replay(AcceptedReplayInput) const noexcept = 0;
   virtual ~ModelResponseHooks() = default;
 };
 using ModelHookAccess = lease::access::shared_access<ModelResponseHooks const>;

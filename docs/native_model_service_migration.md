@@ -171,3 +171,33 @@ explicit model-owned accepted-replay proof/repair (including raw source
 versus effective payload), rather than assuming that direct generation
 or the recovery merge alone establishes exact multi-turn replay parity.
 The recovery-loop orchestration itself remains Python in this stage.
+
+
+DeepSeek accepted-replay milestone (ABI 51): the model image now binds
+accepted Messages replay itself, following portable inventory and raw
+source semantics. Exact native certification is emitted only after this
+binding. No Python accepted-replay repair is required. Ordinary
+text/reasoning keeps the original replay, normalized native arguments and
+synthetic calls retain raw source where changed. Subsequent projection
+decodes original/effective shape payload separately and the model proves
+both normalized semantic inventory and exact reconstructed effective
+payload. Merged recovery sources are replayed through the same model fold
+attempt by attempt, and a later frozen-L request is tested. Diagnostic
+source alone cannot authorize a different tool call or a different wire.
+
+Verified production invoker with Python transport, hook, and
+accepted-replay binding deliberately disabled. Portable/native replay
+payload and source payload parity (synthetic IDs normalized for fixture
+comparison), including native args, Markdown examples, textual and
+structured reasoning, mirrored native calls, 3-fragment recovery merge
+and subsequent frozen history wire. Mutated source/effective payloads,
+including a mutated source whose effective semantic inventory still
+matches, reject before HTTP. CTest 43/43; 479 broad regressions (1 opposite
+ABI skip), 73 final optimized hook/replay tests plus the production
+invoker streaming variant, actual TLC 43 safe and 137 expected mutant
+counterexamples. A read-only audit of all 22 configured enabled endpoints with synthetic
+credentials and an ordinary isolated request now selects direct for 16;
+remaining access blockers are the 3 Gemini continuation routes and 3
+ChatGPT OAuth/WebSocket routes. This is admission evidence only, not
+complete runtime or provider validation. Native recovery orchestration
+and other acceptance inventory items remain outstanding.
