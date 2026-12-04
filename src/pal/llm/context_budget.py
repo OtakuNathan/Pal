@@ -87,7 +87,9 @@ def message_fingerprint(message: LLMMessageIR) -> bytes:
             payload = payload.materialize()
         content = (replay.wire_shape, replay.endpoint_id, replay.model_id, payload)
     from pal.llm.effort_updates import EFFORT_UPDATE
-    return hashlib.sha256(repr((message.role, message.prompt_region == "active_dynamic", message.instruction_scope, content, message.metadata.get(EFFORT_UPDATE))).encode()).digest()
+    from pal.llm.ir import authored_tool_context
+    effort = None if authored_tool_context(message) else message.metadata.get(EFFORT_UPDATE)
+    return hashlib.sha256(repr((message.role, message.prompt_region == "active_dynamic", message.instruction_scope, content, effort)).encode()).digest()
 
 
 @dataclass(frozen=True)

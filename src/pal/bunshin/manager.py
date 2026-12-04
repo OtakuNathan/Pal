@@ -65,6 +65,7 @@ class BunshinManager:
     logger: logging.Logger = field(default_factory=lambda: logging.getLogger("pal.bunshin.manager"))
     max_parallel_modules: int | None = None
     runtime_db_path: Path | None = None
+    native_model_service: bool = False
     graceful_shutdown_timeout_seconds: float = _DEFAULT_SHUTDOWN_TIMEOUT_SECONDS
     server: asyncio.base_events.Server | None = None
     role_server: asyncio.base_events.Server | None = None
@@ -147,6 +148,9 @@ class BunshinManager:
         )
 
         self.workflow_outbox = WorkflowEffectDispatcher(handlers)
+
+        if self.native_model_service:
+            self.native_semantic_broker = NativeSemanticBroker.from_runtime_root(self.runtime_root, usage=self.llm_proxy.usage)
 
     @property
     def event_queue(self) -> list[dict[str, Any]]:
@@ -920,6 +924,9 @@ class BunshinManager:
                 "cannot unregister worker before its process owner completes cleanup"
             )
         self.run_ledger.reap(run_id)
+        if self.native_semantic_broker is not None:
+            self.native_semantic_broker.retain_scopes({semantic_role_scope(row.run_id, row.attempt_id)
+                for row in self.runs.values() if row.active and row.attempt_id and row.run_id != run_id})
 
     async def send_decision(self, payload: dict[str, Any]) -> dict[str, Any]:
         decision = BunshinApprovalDecision.from_dict(payload)
@@ -1194,6 +1201,9 @@ class BunshinManager:
         return self.llm_proxy.record_usage(state.run_id, state.attempt_id, params)
 
     async def refresh_llm_endpoints(self, _params: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        if self.native_semantic_broker is not None:
+            result = self.native_semantic_broker.refresh_endpoints()
+            return {"ok": True, "runtime_loaded": True, "refreshed": True, **result}
         refreshed = await self.llm_proxy.retire_transport()
         return {"ok": True, "runtime_loaded": False, "refreshed": refreshed}
 
@@ -1292,6 +1302,7 @@ class BunshinManager:
             "health_source": "bunshin_manager",
             "lifecycle_protocol": "plugin_raii.v1",
             "manager_pid": os.getpid(),
+            "llm_model_service": "native_semantic_v3" if self.native_semantic_broker is not None else "portable_wire_v2",
             "started_at": self.started_at,
             "run_count": len(self.runs),
             "active_count": len(active),
@@ -1307,6 +1318,7 @@ class BunshinManager:
             "prompt_log_enabled": self.prompt_log_enabled,
             "pending_event_count": len(self.event_queue),
             **self.llm_proxy.health(),
+            **(self.native_semantic_broker.health() if self.native_semantic_broker is not None else {}),
             "fd_leases": fd_lease_snapshot(resource_kind=None),
             "event_subscriber_count": len(self.event_subscribers),
             "bunshin_db_path": str(self.workflow_service.repository.database.db_path),

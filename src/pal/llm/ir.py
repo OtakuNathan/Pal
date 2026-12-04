@@ -831,6 +831,20 @@ class LLMMessageIR:
         return tuple(part for part in self.parts if isinstance(part, _ToolCallIR))
 
 
+def authored_tool_context(message: LLMMessageIR) -> bool:
+    if message.role is not MessageRole.USER or message.semantic_kind != "reference" or message.replay is not None:
+        return False
+    call = message.metadata.get("source_tool_call_id")
+    name = message.metadata.get("source_tool_name")
+    if not isinstance(call, str) or not call or not isinstance(name, str) or not name:
+        return False
+    prefix = f"tool-context:{call}:"
+    if not message.message_id.startswith(prefix):
+        return False
+    suffix = message.message_id[len(prefix):]
+    return bool(suffix and suffix.isascii() and suffix.isdecimal())
+
+
 @dataclass(frozen=True)
 class GenerationPolicyIR:
     max_output_tokens: int

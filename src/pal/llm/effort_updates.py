@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from typing import Any, TYPE_CHECKING
 
 from pal.llm.cache_capabilities import supports_effort_updates
-from pal.llm.ir import LLMMessageIR, MessageRole, ThinkingLevel
+from pal.llm.ir import LLMMessageIR, MessageRole, ThinkingLevel, authored_tool_context
 if TYPE_CHECKING:
     from pal.llm.shapes.base import ShapeContext
 
@@ -81,7 +81,7 @@ def effort_route_changed(source: Any, target: Any) -> bool:
 
 
 def incompatible_effort_update(message: LLMMessageIR, facts: Mapping[str, Any]) -> bool:
-    marker = message.metadata.get(EFFORT_UPDATE)
+    marker = None if authored_tool_context(message) else message.metadata.get(EFFORT_UPDATE)
     if not isinstance(marker, Mapping):
         return False
     return (not binding_matches(marker, facts) or not facts.get("supports_effort_updates")
@@ -98,7 +98,7 @@ def can_append(facts: Mapping[str, Any], base: str, desired: str) -> bool:
 
 
 def message_effort_update(message: LLMMessageIR, context: ShapeContext) -> str | None:
-    marker = message.metadata.get(EFFORT_UPDATE)
+    marker = None if authored_tool_context(message) else message.metadata.get(EFFORT_UPDATE)
     if (message.role != MessageRole.USER or not isinstance(marker, Mapping)
             or not binding_matches(marker, {"endpoint_id": context.endpoint_id,
                                             "model_id": context.model_id,

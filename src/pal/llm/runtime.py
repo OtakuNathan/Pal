@@ -33,7 +33,7 @@ from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import NativeDelay, NativePull, NativeProgramItem, materialize_presentation
 from pal.llm.native_model_service import NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
-from pal.llm.invocation_contracts import CacheTurnInvokerPort, KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort, SemanticRequestInvokerPort
+from pal.llm.invocation_contracts import CacheTurnInvokerPort, KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort, SemanticRequestInvokerPort, SemanticCompactInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix, LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent, NativeSwitchPrompt
 from pal.llm.ir import (
@@ -358,6 +358,8 @@ class LLMRuntime:
             if not isinstance(result, NativeCounted):
                 raise LLMRequestPreparationError("Native Count returned an invalid receipt")
             return result.input_tokens
+        if self._native_model_required():
+            raise LLMRequestPreparationError("native-only token count route is not admitted")
         if measured_input is not None or budget_plan is not None or (poll_native and isinstance(invoker, ShapeEndpointInvoker) and invoker.native_model_auto):
             raise LLMEndpointSpecStaleError("native count route no longer admitted")
         return self._count_native_input_legacy(endpoint, request, control=control, compact_source=compact_source)
@@ -404,7 +406,7 @@ class LLMRuntime:
             return False
         control = LLMStreamControl()
 
-        host = self._native_budget_host(endpoint, request)
+        host = self._native_budget_host(endpoint, None if self._native_model_required() else request)
         if host is not None:
             def program():
                 prepared = yield from self._compile_request_program(endpoint, request, count_native=False, poll_native=True, retain_for="auxiliary")
@@ -422,6 +424,8 @@ class LLMRuntime:
                 return count > limit
             return await _run_native_async(program())
 
+        if self._native_model_required():
+            raise LLMRequestPreparationError("native-only compact source route is not admitted")
         request = self._portable_worker_request(request)
 
         def check():
@@ -431,7 +435,7 @@ class LLMRuntime:
         return await self._await_native_job(check, control)
 
     async def acompact_native(self, request: LLMRequestIR, *, timeout_seconds: float = 180.0,
-                              next_request: LLMRequestIR | None = None) -> tuple["ReplayEnvelope", int, dict[str, Any]]:
+                              next_request: LLMRequestIR | None = None, stream_control: LLMStreamControl | None = None) -> tuple["ReplayEnvelope", int, dict[str, Any]]:
         """One native attempt, through the same auth, cancellation and usage owner."""
         from pal.llm.ir import LLMMessageIR, MessageRole, ReplayEnvelope
         from pal.llm.transport_contracts import LLMStreamControl
@@ -441,15 +445,31 @@ class LLMRuntime:
         endpoint = LLMEndpointSpec.from_value(endpoints[0])
         adapter = self.model_adapters[endpoint.endpoint_id]
         invoker = self.endpoint_invoker
+        control = stream_control or LLMStreamControl()
+        if adapter.compaction_strategy == "openai_responses" and isinstance(invoker, SemanticCompactInvokerPort):
+            # The Manager owns the entire compact attempt, not merely the
+            # provider compact payload; source/successor replay and count
+            # cannot be constructed by a sidecar's Python codec.
+            def bounded(value: LLMRequestIR) -> LLMRequestIR:
+                maximum = min(value.policy.max_output_tokens, endpoint.max_output_tokens or OUTPUT_LIMIT, OUTPUT_LIMIT)
+                return replace(self._portable_worker_request(value), policy=replace(value.policy, max_output_tokens=maximum))
+            source = bounded(request)
+            successor = bounded(next_request) if next_request is not None else None
+            return await self._await_native_job(lambda: invoker.compact_transaction(endpoint, source,
+                next_request=successor, timeout_seconds=timeout_seconds, stream_control=control), control)
         if adapter.compaction_strategy != "openai_responses" or not isinstance(invoker, ModelAdapterInvokerPort):
             raise LLMRequestPreparationError("Selected endpoint cannot perform native compaction")
-        control = LLMStreamControl()
 
         premium_submitted = False
         marker_compact = (isinstance(invoker, ShapeEndpointInvoker) and invoker.native_model_host is not None
                           and invoker.native_model_host.supports_compact_cache_markers)
         direct = (isinstance(invoker, ShapeEndpointInvoker) and self._native_direct_for(endpoint, request, allow_marker_generation=marker_compact)
                   and (next_request is None or self._native_direct_for(endpoint, next_request, allow_marker_generation=marker_compact)))
+
+        if self._native_model_required():
+            direct = self._native_direct_for(endpoint, None, allow_marker_generation=marker_compact)
+            if not direct:
+                raise LLMRequestPreparationError("native-only compact route is not admitted")
 
         gate: NativeCompactAdmission | None = None
         host = invoker.native_model_host if direct and isinstance(invoker, ShapeEndpointInvoker) else None
@@ -898,6 +918,8 @@ class LLMRuntime:
         path (no endpoint, or compilation refused).
         """
 
+        if self._native_model_required():
+            return None
         if isinstance(self.endpoint_invoker, SemanticRequestInvokerPort):
             # A sidecar's process-bound invoker owns provider compilation;
             # a worker must never prepare a competing wire projection.
@@ -1447,7 +1469,7 @@ class LLMRuntime:
 
     async def preflight(self, request: LLMPreflightRequest) -> LLMPreflightAdvice:
         endpoint = self._preflight_endpoint(request)
-        if self._native_direct_for(endpoint, request.request):
+        if self._native_model_required() or self._native_direct_for(endpoint, request.request):
             prepared = await _run_native_async(self._compile_request_program(
                 endpoint, request.request, stream_control=LLMStreamControl(), poll_native=True,
             ))
@@ -1584,6 +1606,9 @@ class LLMRuntime:
         # F2: receipts are per generation; clearing here keeps a stale
         # receipt from an earlier round from authorizing a later freeze.
         self.last_projection_receipt = None
+        if self._native_model_required() and (projection is not None or generation_plan is not None):
+            error = LLMRequestPreparationError("native-only generation refuses compatibility projection")
+            return _failure_result(str(error), exc=error)
         try:
             endpoints = self._enabled_endpoints(request)
         except Exception as exc:
@@ -1811,6 +1836,10 @@ class LLMRuntime:
         # F2: per-generation receipt; cleared so late readers cannot see a
         # previous round's receipt.
         self.last_projection_receipt = None
+        if self._native_model_required() and (projection is not None or generation_plan is not None):
+            error = LLMRequestPreparationError("native-only generation refuses compatibility projection")
+            yield LLMResponseUpdate(_failure_result(str(error), exc=error).response, delta_kind=LLMResponseDeltaKind.STATE)
+            return
         try:
             endpoints = self._enabled_endpoints(request)
         except Exception as exc:
@@ -2581,9 +2610,11 @@ class LLMRuntime:
         prepared = replace(hooked, policy=policy, model_hint=endpoint.model_id, metadata={
             **dict(hooked.metadata), REPLAY_BINDINGS_KEY: replay_bindings,
         })
-        if (poll_native and isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
-                and self.endpoint_invoker.native_model_auto and not self._native_direct_for(endpoint, prepared)):
-            raise LLMEndpointSpecStaleError("native request route changed during compilation")
+        if not _is_stub_endpoint(endpoint) and not self._native_direct_for(endpoint, prepared):
+            if self._native_model_required():
+                raise LLMRequestPreparationError("native-only request route is not admitted")
+            if (poll_native and isinstance(self.endpoint_invoker, ShapeEndpointInvoker) and self.endpoint_invoker.native_model_auto):
+                raise LLMEndpointSpecStaleError("native request route changed during compilation")
         native_host = switch_advice_host or self._native_budget_host(endpoint, prepared)
         if native_host is not None:
             replay_policy = self._native_replay_policy(endpoint, replay_bindings, check_replay=check_replay, host=native_host)
@@ -2689,6 +2720,7 @@ class LLMRuntime:
             thinking_level=level,
             thinking_budget_tokens=budget,
             reasoning_context=reasoning_context,
+            thinking_selection="configured",
         )
 
     def _compile_native_generation_policy(
@@ -2724,7 +2756,8 @@ class LLMRuntime:
         code, output, level, budget, context = decision[:5]
         if code == RequestPolicyCode.OK:
             effective_policy = replace(policy, max_output_tokens=output, thinking_level=levels[level],
-                                       thinking_budget_tokens=budget or None, reasoning_context=contexts[context])
+                                       thinking_budget_tokens=budget or None, reasoning_context=contexts[context],
+                                       thinking_selection="configured")
             if len(decision) == 6:
                 if decision[5] is None:
                     raise LLMRequestPreparationError("Native policy compiler omitted its effective settings")
@@ -2778,11 +2811,14 @@ class LLMRuntime:
             return True
         return invoker.native_direct_for(endpoint, self._native_route_request(endpoint, request), allow_marker_generation=allow_marker_generation)
 
+    def _native_model_required(self) -> bool:
+        return isinstance(self.endpoint_invoker, ShapeEndpointInvoker) and self.endpoint_invoker.native_model_required
+
     def _native_program_for(self, request: LLMRequestIR, *, projection=None, generation_plan=None) -> bool:
         invoker = self.endpoint_invoker
         if not isinstance(invoker, ShapeEndpointInvoker) or invoker.native_model_host is None:
             return False
-        if not invoker.native_model_auto:
+        if invoker.native_model_required or not invoker.native_model_auto:
             return True
         if projection is not None or generation_plan is not None:
             return False  # immutable compatibility projection

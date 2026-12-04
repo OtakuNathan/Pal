@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from typing import Any, TYPE_CHECKING
 
 from pal.llm.compaction import NATIVE_WINDOW_KEY, is_native_window
+from pal.llm.ir import authored_tool_context
 from pal.llm.effort_updates import EFFORT_PIN, EFFORT_UPDATE, binding, binding_matches, can_append, effort_lookup_endpoints
 from pal.memory.history_contracts import EffortHistoryReader, EffortHistorySource, EffortRoute, GenerationEffort, OpeningEffortPolicy
 from pal.shared.json_values import thaw_json
@@ -81,7 +82,7 @@ def _has_retained_update(memory: MemoryServicePort, facts: Mapping[str, Any], *,
         return reader.has_update(route, native)
     for turn in memory.history.turns:
         for message in turn.messages:
-            if _matching(message.metadata.get(EFFORT_UPDATE), facts):
+            if not authored_tool_context(message) and _matching(message.metadata.get(EFFORT_UPDATE), facts):
                 return True
             if native:
                 pin = _native_pin(message, facts)

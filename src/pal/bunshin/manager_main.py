@@ -8,7 +8,7 @@ from pathlib import Path
 from pal.foundation import PalV2Database
 from pal.foundation.service_logging import configure_process_logging
 from pal.llm.models import LLMEndpointModel, PalRuntimeSettingModel
-from pal.bunshin.ipc import BUNSHIN_RUNTIME_DB_PATH_ENV
+from pal.bunshin.ipc import BUNSHIN_RUNTIME_DB_PATH_ENV, BUNSHIN_NATIVE_MODEL_RPC_ENV
 from pal.bunshin.manager import BunshinManager
 from pal.bunshin.paths import bunshin_runtime_ownership, require_bunshin_archive_cutover_complete
 
@@ -17,6 +17,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="pal-bunshin-manager")
     parser.add_argument("--runtime-root", type=Path, required=True)
     parser.add_argument("--runtime-db-path", type=Path, default=None)
+    parser.add_argument("--native-model-service", action="store_true")
     parser.add_argument("--max-parallel-llm-nodes", type=int, default=None)
     parser.add_argument("--max-parallel-modules", type=int, default=None)
     return parser
@@ -31,7 +32,7 @@ async def amain(
     runtime_root: Path,
     *,
     runtime_db_path: Path | None = None,
-    max_parallel_modules: int | None = None,
+    max_parallel_modules: int | None = None, native_model_service: bool = False,
 ) -> int:
     configure_logging(runtime_root)
     with bunshin_runtime_ownership(runtime_root):
@@ -41,7 +42,7 @@ async def amain(
             manager = BunshinManager(
                 runtime_root=runtime_root,
                 runtime_db_path=runtime_db_path,
-                max_parallel_modules=max_parallel_modules,
+                max_parallel_modules=max_parallel_modules, native_model_service=native_model_service,
             )
             await manager.run()
         finally:
@@ -78,6 +79,10 @@ def _open_runtime_database(
 
 def main() -> int:
     args = build_parser().parse_args()
+    if args.native_model_service:
+        os.environ[BUNSHIN_NATIVE_MODEL_RPC_ENV] = "1"
+    else:
+        os.environ.pop(BUNSHIN_NATIVE_MODEL_RPC_ENV, None)
     max_parallel = args.max_parallel_llm_nodes if args.max_parallel_llm_nodes is not None else args.max_parallel_modules
     runtime_db_path = args.runtime_db_path
     if runtime_db_path is None:
@@ -87,7 +92,7 @@ def main() -> int:
         amain(
             args.runtime_root,
             runtime_db_path=runtime_db_path,
-            max_parallel_modules=max_parallel,
+            max_parallel_modules=max_parallel, native_model_service=args.native_model_service,
         )
     )
 

@@ -20,11 +20,12 @@ from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.repository import RuntimeSettingSnapshot
 from pal.llm.secret_store import EncryptedFileSecretStore
 from pal.lsp import build_lsp_plugin
-from pal.bunshin.ipc import BUNSHIN_RUNTIME_DB_PATH_ENV
+from pal.bunshin.ipc import BUNSHIN_RUNTIME_DB_PATH_ENV, BUNSHIN_NATIVE_MODEL_RPC_ENV
 from pal.memory import MemoryService, register_with_core as register_memory_with_core
 from pal.skill import SkillRepository, SkillService, register_with_core as register_skill_with_core
 from pal.skill.repository import ReadOnlySkillRepository
 from pal.bunshin.llm_transport import ManagerProxyTransport
+from pal.bunshin.llm_semantic_client import ManagerSemanticInvoker
 from pal.bunshin.llm_output_budget import BunshinEndpointResolver
 from pal.bunshin.web_broker import BunshinBrokerWebClient
 from pal.plugins.l3 import register_with_core as register_l3_with_core
@@ -210,12 +211,9 @@ def build_role_llm(
         llm_runtime = LLMRuntime(
             endpoint_resolver=endpoint_resolver,
             settings_repository=local_settings,  # type: ignore[arg-type]
-            endpoint_invoker=ShapeEndpointInvoker(
-                transport=ManagerProxyTransport(
-                    runtime_root=Path(runtime_root),
-                    run_id=run_id,
-                )
-            ),
+            endpoint_invoker=(ManagerSemanticInvoker(Path(runtime_root), run_id)
+                if os.environ.get(BUNSHIN_NATIVE_MODEL_RPC_ENV) == "1" else
+                ShapeEndpointInvoker(transport=ManagerProxyTransport(runtime_root=Path(runtime_root), run_id=run_id))),
             config=config,
         )
     elif llm_authority == "host":

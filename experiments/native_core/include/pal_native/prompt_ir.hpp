@@ -124,8 +124,29 @@ inline bool adapted_tool_inventory(Message const& message) noexcept {
   auto flag = message.metadata.find("protocol_tool_inventory_adapted");
   return message.role == Role::assistant && flag != message.metadata.end() && flag->is_boolean() && flag->get<bool>();
 }
+// Tool-authored user contexts carry arbitrary plugin satellites. Their
+// exact call-derived identity separates them from provider control fields.
+inline bool authored_tool_context(Message const& message) noexcept {
+  if(message.role != Role::user || message.semantic_kind != "reference" || message.replay) return false;
+  auto call = message.metadata.find("source_tool_call_id"), name = message.metadata.find("source_tool_name");
+  if(call == message.metadata.end() || name == message.metadata.end() || !call->is_string() || !name->is_string()) return false;
+  auto source = std::string_view(call->get_ref<std::string const&>());
+  if(source.empty() || name->get_ref<std::string const&>().empty()) return false;
+  auto identity = std::string_view(message.message_id);
+  constexpr std::string_view prefix = "tool-context:";
+  if(!identity.starts_with(prefix)) return false;
+  identity.remove_prefix(prefix.size());
+  if(!identity.starts_with(source)) return false;
+  identity.remove_prefix(source.size());
+  if(!identity.starts_with(':')) return false;
+  identity.remove_prefix(1);
+  if(identity.empty()) return false;
+  for(auto c : identity)
+    if(c < '0' || c > '9') return false;
+  return true;
+}
 inline bool model_local_field(Message const& message, std::string_view key) noexcept {
-  return history_local_field(key) || (authored_context_field(key) && authored_prompt_context(message)) ||
+  return authored_tool_context(message) || history_local_field(key) || (authored_context_field(key) && authored_prompt_context(message)) ||
          (key == "protocol_tool_inventory_adapted" && adapted_tool_inventory(message));
 }
 // Borrows only while the enclosing immutable batch is pinned. Unknown fields
@@ -133,19 +154,21 @@ inline bool model_local_field(Message const& message, std::string_view key) noex
 class MetadataView {
   Json const& fields_;
   MetadataSelection selection_;
-  bool authored_ = false, adapted_ = false;
+  bool authored_ = false, adapted_ = false, tool_context_ = false;
   bool visible(std::string_view key) const noexcept {
-    return selection_ == MetadataSelection::all ||
-           (!history_local_field(key) && !(authored_ && authored_context_field(key)) && !(adapted_ && key == "protocol_tool_inventory_adapted"));
+    return selection_ == MetadataSelection::all || (!tool_context_ && !history_local_field(key) && !(authored_ && authored_context_field(key)) &&
+                                                    !(adapted_ && key == "protocol_tool_inventory_adapted"));
   }
 
 public:
   MetadataView(Json const& fields, MetadataSelection selection) noexcept : fields_(fields), selection_(selection) {}
   MetadataView(Json&&, MetadataSelection) = delete;
   MetadataView(Message const& message, MetadataSelection selection) noexcept
-      : fields_(message.metadata), selection_(selection), authored_(authored_prompt_context(message)), adapted_(adapted_tool_inventory(message)) {}
+      : fields_(message.metadata), selection_(selection), authored_(authored_prompt_context(message)), adapted_(adapted_tool_inventory(message)),
+        tool_context_(authored_tool_context(message)) {}
   MetadataView(Message&&, MetadataSelection) = delete;
   bool is_object() const noexcept { return fields_.is_object(); }
+  bool tool_context() const noexcept { return tool_context_; }
   std::size_t size() const {
     if(selection_ == MetadataSelection::all) return fields_.size();
     std::size_t count = 0;
@@ -155,6 +178,7 @@ public:
   // This is local projection evidence, not a provider JSON field. It remains
   // available even when the view filters the record's ordinary metadata.
   [[nodiscard]] bool continuity_start() const noexcept {
+    if(tool_context_) return false;
     auto value = fields_.find("continuity_part_index");
     return value != fields_.end() && ((value->is_number() && *value == 0) || (value->is_boolean() && !value->get<bool>()));
   }

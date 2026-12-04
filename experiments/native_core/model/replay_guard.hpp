@@ -167,7 +167,7 @@ struct Summary {
   std::vector<RouteFact> routes;
   bool valid_payload = true, invalid_payload_window = false;
   template <class Equal> void add(ir::MessageView message, Equal equal) {
-    if(auto effort = message.metadata.lookup("pal_effort_update"); effort && effort->is_object())
+    if(auto effort = message.metadata.lookup("pal_effort_update"); !message.metadata.tool_context() && effort && effort->is_object())
       efforts.insert(
           {{text(*effort, "wire_shape"), text(*effort, "endpoint_id"), text(*effort, "model_id")}, text(*effort, "route_origin"), text(*effort, "effort")});
     if(!message.replay) return;

@@ -1002,7 +1002,7 @@ class TurnTable final {
       record.has_snapshot_references |= message.metadata.contains("result_snapshots");
       if(turn.state != TurnState::active) {
         record.has_effort_window |= message.replay && message.replay->payload.contains("_pal_compaction");
-        record.has_effort_update |= message.metadata.contains("pal_effort_update");
+        record.has_effort_update |= !ir::authored_tool_context(message) && message.metadata.contains("pal_effort_update");
       }
       for(std::size_t p = 0; p < message.parts.size(); ++p) {
         auto const& part = message.parts[p];
@@ -1327,7 +1327,7 @@ public:
       if(record.turn.state != TurnState::active && !record.has_effort_update && !(include_window && record.has_effort_window)) continue;
       for(std::size_t i = 0, end = visible_extent(record); i < end; ++i) {
         auto const& message = visible_at(record, i);
-        if(route.matches(prompt_context::field(message.metadata, "pal_effort_update"))) return {{}, true};
+        if(!ir::authored_tool_context(message) && route.matches(prompt_context::field(message.metadata, "pal_effort_update"))) return {{}, true};
         if(!include_window) continue;
         auto result = read_window_effort<TableSuccess>(message, route, [](ir::Json const& pin) -> TableSuccess {
           auto base = pin.find("base"), effective = pin.find("effective");
@@ -1508,11 +1508,12 @@ public:
       facts.image |= std::holds_alternative<ir::Image>(part);
       facts.unbound_reasoning |= std::holds_alternative<ir::Reasoning>(part) && !message.replay;
     }
-    facts.effort_update |= message.metadata.contains("pal_effort_update");
+    bool tool_context = ir::authored_tool_context(message);
+    facts.effort_update |= !tool_context && message.metadata.contains("pal_effort_update");
     facts.observe_replay(message);
     bool normalize = false;
     for(auto it = message.metadata.begin(); it != message.metadata.end(); ++it) {
-      if(it.key() == "committed_items" || it.key() == "pal_effort_update") continue;
+      if(!tool_context && (it.key() == "committed_items" || it.key() == "pal_effort_update")) continue;
       if(!ir::model_local_field(message, it.key())) return TableOutcome{TableCode::unsupported, "projection requires model metadata"};
       normalize = true;
     }

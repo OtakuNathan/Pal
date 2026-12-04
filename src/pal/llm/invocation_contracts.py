@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterable, Iterator
 from typing import Any, Protocol, runtime_checkable
 
 from pal.llm.attempts import LLMAttemptResult
-from pal.llm.ir import LLMRequestIR, LLMResponseIR, LLMResponseUpdate
+from pal.llm.ir import LLMRequestIR, LLMResponseIR, LLMResponseUpdate, ReplayEnvelope
 from pal.llm.models import LLMEndpointModel
 from pal.llm.model_hooks import ModelHookRegistry
 from pal.llm.request_contracts import RequestSubmission
@@ -92,3 +92,9 @@ class SemanticRequestInvokerPort(Protocol):
     """Process-bound invoker accepting semantic requests, never provider wire."""
     def count_request(self, endpoint: LLMEndpointModel, request: LLMRequestIR, *, compact_source: bool = False,
                       timeout_seconds: float = 180.0, stream_control: LLMStreamControl | None = None) -> int: ...
+
+@runtime_checkable
+class SemanticCompactInvokerPort(Protocol):
+    def compact_transaction(self, endpoint: LLMEndpointModel, request: LLMRequestIR, *,
+                            next_request: LLMRequestIR | None = None, timeout_seconds: float = 180.0,
+                            stream_control: LLMStreamControl | None = None) -> tuple[ReplayEnvelope, int, dict[str, Any]]: ...

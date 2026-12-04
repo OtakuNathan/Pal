@@ -33,7 +33,7 @@ Decision compile(Input input) noexcept {
 RetainedDecision compile_retained(Input input) noexcept {
   auto decision = compile(input);
   if(decision.code != Code::ok) return {decision, {}};
-  return {decision, ir::ResolvedPolicy{decision.output, decision.level, decision.budget, input.selection, decision.context}};
+  return {decision, ir::ResolvedPolicy{decision.output, decision.level, decision.budget, ir::ThinkingSelection::configured, decision.context}};
 }
 
 }

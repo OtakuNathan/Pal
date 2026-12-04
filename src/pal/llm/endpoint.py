@@ -32,7 +32,7 @@ from pal.llm.native_diagnostic_values import NativeDiagnosticFrames
 from pal.llm.response_evidence import WireResponseEvidence
 from pal.llm.models import LLMEndpointModel
 from pal.llm.model_hooks import ModelHookRegistry
-from pal.llm.native_model_service import NativeAuxKind, NativeBudgetPlan, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeModelHost
+from pal.llm.native_model_service import NativeAuxKind, NativeBudgetPlan, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeModelHost, NativeModelError, NativeFailure, FailureKind, SubmissionExtent
 from pal.llm.request_contracts import NativeGenerationInput
 from pal.llm.native_model_invocation import native_subscription_account, native_subscription_available, resume_native_subscription, NativePreparedEvidence, NativeGenerationSettlement, NativeProjectionBridge, NativePull, NativeRouteAdmission, NativeRouteReason, NativeRetainedPrefix, NativeUpdate, anthropic_keepalive_supported, invoke_native_anthropic_keepalive, iterate_native_auxiliary, iterate_native_model
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint, compile_endpoint_codec
@@ -101,6 +101,7 @@ class ShapeEndpointInvoker:
     model_hooks: ModelHookRegistry = field(default_factory=lambda: ModelHookRegistry({}))
     native_model_host: NativeModelHost | None = None
     native_model_auto: bool = False
+    native_model_required: bool = False
     native_projection_bridge: NativeProjectionBridge | None = None
     _codecs: dict[str, tuple[str, EndpointCodec]] = field(default_factory=dict, init=False, repr=False)
     lineage: ResponseLineage = field(default_factory=ResponseLineage, init=False, repr=False)
@@ -151,6 +152,12 @@ class ShapeEndpointInvoker:
         return self.native_direct_projection and self.native_model_for(endpoint, request, allow_marker_generation=allow_marker_generation)
 
     def __post_init__(self) -> None:
+        if self.native_model_required:
+            host = self.native_model_host
+            if (not self.native_model_auto or not self.native_direct_projection or host is None
+                    or not host.secret_store_configured or not host.supports_api_key_access
+                    or not host.supports_subscription_access):
+                raise RuntimeError("native-only model composition is missing its direct access capabilities")
         if isinstance(self.transport, DirectEndpointTransport):
             self.transport.configure_response_hooks(self.response_hooks)
             self.transport.configure_model_hooks(self.model_hooks)
@@ -185,6 +192,8 @@ class ShapeEndpointInvoker:
                 if isinstance(binding, LLMEndpoint) and native_subscription_account(binding) is not None:
                     resume_native_subscription(host, binding)
                     return
+            if self.native_model_required:
+                raise self._native_required_error("compatibility subscription resume")
             if isinstance(self.transport, DirectEndpointTransport):
                 self.transport.resume_subscription(endpoint)
 
@@ -360,6 +369,8 @@ class ShapeEndpointInvoker:
                             evidence.reasoning_context = response.reasoning_context
                         accepted = head_accepted and response.message.state is MessageState.COMPLETE and response.finish_reason is not LLMFinishReason.ERROR
             else:
+                if self.native_model_required:
+                    raise self._native_required_error("compatibility keepalive carrier")
                 if anchor.encoded is None:
                     raise ValueError("keepalive carrier missing")
                 heartbeat = binding.codec.prepare_keepalive(anchor.encoded, binding.context)
@@ -405,7 +416,14 @@ class ShapeEndpointInvoker:
                 self.attempt_sink(attempt)
         return renewed
 
+    @staticmethod
+    def _native_required_error(operation: str) -> NativeModelError:
+        return NativeModelError(NativeFailure(FailureKind.UNSUPPORTED, SubmissionExtent.NOT_SUBMITTED,
+                                              "native-only model service refuses " + operation))
+
     def encode_request(self, endpoint: LLMEndpointModel, request: LLMRequestIR) -> EncodedRequest:
+        if self.native_model_required:
+            raise self._native_required_error("compatibility encoding")
         from pal.llm.replay_compatibility import REPLAY_BINDINGS_KEY
         binding = self._binding(endpoint)
         context = replace(binding.context, capabilities={
@@ -416,6 +434,8 @@ class ShapeEndpointInvoker:
 
     def encode_compact_request(self, endpoint: LLMEndpointModel, request: LLMRequestIR,
                                encoded: EncodedRequest) -> EncodedRequest:
+        if self.native_model_required:
+            raise self._native_required_error("compatibility compaction encoding")
         binding = self._binding(endpoint)
         context = replace(binding.context, capabilities={**binding.context.capabilities,
             "prompt_cache": request.metadata.get("cache_policy_selection", binding.context.capabilities.get("prompt_cache", {}))})
@@ -460,6 +480,8 @@ class ShapeEndpointInvoker:
         extra_body: dict[str, Any] | None = None,
         timeout_seconds: float = 180.0, stream_control: LLMStreamControl | None = None,
     ) -> dict[str, Any]:
+        if self.native_model_required:
+            raise self._native_required_error("encoded provider operation")
         from pal.llm.usage_normalization import usage_from_mapping
         binding = self._binding(endpoint)
         from pal.llm.model_adapter import supports_native_compaction
@@ -740,10 +762,14 @@ class ShapeEndpointInvoker:
             if projection is not None and reason is NativeRouteReason.DIRECT:
                 reason = NativeRouteReason.WIRE_POLICY  # pinned compatibility plan
             if reason is not NativeRouteReason.DIRECT:
+                if self.native_model_required:
+                    raise self._native_required_error(reason.value)
                 native_host = None
                 logger.info("LLM shape route endpoint=%s route=compatibility reason=%s", endpoint.endpoint_id, reason.value)
             else:
                 logger.debug("LLM shape route endpoint=%s route=native_direct", endpoint.endpoint_id)
+        if self.native_model_required and native_host is None:
+            raise self._native_required_error("missing native route")
         if poll_native and native_host is None:
             # A concurrently retired profile cannot enter the blocking
             # compatibility worker from a prepared owner-loop program.

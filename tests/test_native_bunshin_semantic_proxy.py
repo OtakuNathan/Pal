@@ -156,16 +156,17 @@ def test_semantic_role_gateway_rejects_raw_wire_and_wrong_attempt(native_module,
             assert response_from_payload(events[-1]["response"]).text == "ok"
             assert len(fixture.requests) == 1
             from pal.bunshin.llm_semantic_client import ManagerSemanticInvoker
-            from pal.bunshin.ipc import ROLE_GATEWAY_TOKEN_ENV
-            from pal.llm.runtime import EndpointResolver, LLMRuntime
+            from pal.bunshin.ipc import ROLE_GATEWAY_TOKEN_ENV, BUNSHIN_NATIVE_MODEL_RPC_ENV
+            from pal.bunshin.runner_components.runtime_build import build_role_llm
             from pal.llm.contracts import collect_generation
             from pal.core.runtime_config import RuntimeConfig
             monkeypatch.setenv(ROLE_GATEWAY_TOKEN_ENV, "synthetic-role-token")
+            monkeypatch.setenv(BUNSHIN_NATIVE_MODEL_RPC_ENV, "1")
             monkeypatch.setattr(type(codec_for_shape(WireShape.OPENAI_RESPONSE)), "encode", forbidden)
-            worker = ManagerSemanticInvoker(tmp_path, "run")
-            runtime = LLMRuntime(endpoint_resolver=EndpointResolver(repository=LLMEndpointRepository()),
-                settings_repository=RuntimeSettingRepository(), endpoint_invoker=worker,
+            runtime = build_role_llm(llm_authority="manager_proxy", runtime_root=tmp_path, run_id="run",
+                llm_repository=LLMEndpointRepository(), settings=RuntimeSettingRepository(),
                 config=RuntimeConfig(runtime_root=tmp_path))
+            assert runtime is not None and isinstance(runtime.endpoint_invoker, ManagerSemanticInvoker)
             try:
                 assert runtime.prepare_generation_plan(request) is None
                 result = await collect_generation(runtime.generate(request))
@@ -292,6 +293,15 @@ def test_semantic_worker_streams_typed_tool_receipts(native_module, monkeypatch,
 
         def do_POST(self):
             requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            if len(requests) > 1:
+                body = json.dumps({"error": {"code": "rate_limit_fixture", "type": "rate_limit_error",
+                                             "message": "private fixture diagnostic"}}).encode()
+                self.send_response(429)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             frames = [{"id": "fixture", "model": "vision", "choices": [{"index": 0, "delta": {
                         "role": "assistant", "content": "checking", "tool_calls": [{"index": 0, "id": "fixture-call",
                         "type": "function", "function": {"name": "echo", "arguments": "{\"value\":1}"}}]}}]},
@@ -344,8 +354,130 @@ def test_semantic_worker_streams_typed_tool_receipts(native_module, monkeypatch,
             assert len(submissions) == len(attempts) == 1
             assert len(requests) == 1
             assert manager.llm_proxy.usage.snapshot()["provider_response_count"] == 1
+            from pal.llm.transport_contracts import LLMHTTPTransportError, LLMStreamControl
+            control = LLMStreamControl()
+            with pytest.raises(LLMHTTPTransportError) as failure:
+                await asyncio.to_thread(lambda: list(worker.invoke_updates(configured, request,
+                    timeout_seconds=4, stream_control=control)))
+            assert failure.value.status == 429
+            assert failure.value.payload == {"error": {"code": "rate_limit_fixture", "type": "rate_limit_error"}}
+            assert not control.provider_started
+            assert "private fixture diagnostic" not in str(failure.value)
         finally:
             worker.close()
+            server.close()
+            await server.wait_closed()
+            await cleanup_role_gateway_endpoint(tmp_path)
+            await manager.native_semantic_broker.aclose()
+            manager.native_semantic_broker = None
+
+    try:
+        asyncio.run(run())
+    finally:
+        invoker.close()
+        database.close()
+        provider.shutdown()
+        provider.server_close()
+        thread.join(2)
+
+
+def test_semantic_worker_complete_compact_transaction_and_successor(native_module, monkeypatch, tmp_path):
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from pal.bunshin.ipc import ROLE_GATEWAY_TOKEN_ENV, start_role_gateway_server, cleanup_role_gateway_endpoint
+    from pal.bunshin.llm_semantic_client import ManagerSemanticInvoker
+    from pal.bunshin.manager import BunshinRunState
+    from pal.core.runtime_config import RuntimeConfig
+    from pal.llm.endpoint_spec import LLMEndpointSpec
+    from pal.llm.repository import LLMEndpointRepository, RuntimeSettingRepository
+    from pal.llm.runtime import EndpointResolver, LLMRuntime
+    from pal.llm.ir import PromptRegionIR
+    from pal.llm.compaction import validate_native_window
+    from pal.shared import BunshinInvocationPack
+    from tests.test_bunshin_llm_transport import _manager
+
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            seen.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            if self.path.endswith("/input_tokens"):
+                result = {"object": "response.input_tokens", "input_tokens": 31}
+            elif self.path.endswith("/compact"):
+                result = {"output": [{"type": "compaction", "encrypted_content": "fictional"}],
+                          "usage": {"input_tokens": 31, "output_tokens": 5}}
+            else:
+                result = {"id": "reply", "model": "gpt-6.2-sol", "status": "completed",
+                          "output": [{"type": "message", "role": "assistant", "id": "answer", "status": "completed",
+                                      "content": [{"type": "output_text", "text": "ok"}]}],
+                          "usage": {"input_tokens": 31, "output_tokens": 1}}
+            body = json.dumps(result).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    provider = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=provider.serve_forever, daemon=True)
+    thread.start()
+    database, manager = _manager(tmp_path)
+    host = NativeModelHost(native_module)
+    EncryptedFileSecretStore(tmp_path / "secrets.json").set_secret(SecretRef("fixture"), "synthetic-key")
+    monkeypatch.delenv("fixture", raising=False)
+    model = endpoint("openai-gpt-6.2-sol", "gpt-6.2-sol", transport="http", base_url="https://api.openai.com/v1",
+                     credential_ref="fixture", supports_streaming=False)
+    configured = LLMEndpointRepository().upsert(**LLMEndpointSpec.from_value(model).to_payload())
+    RuntimeSettingRepository().set_active_llm_endpoint_id(configured.endpoint_id)
+    manager.runs["run"] = BunshinRunState("session", "run", BunshinInvocationPack(invocation_id="session",
+        metadata={"preferred_endpoint_id": configured.endpoint_id}), assignment_id="assignment", attempt_id="attempt")
+    monkeypatch.setattr(manager.role_gateway, "authorize", lambda token: {"assignment": {"session_id": "session"}, "attempt_id": "attempt"})
+    monkeypatch.setenv(ROLE_GATEWAY_TOKEN_ENV, "synthetic-token")
+
+    def forbidden(*_, **__):
+        pytest.fail("native compact transaction may not encode provider wire in Python")
+
+    host.configure_secrets(tmp_path)
+    prepare = host.prepare_endpoint_plan
+    monkeypatch.setattr(host, "prepare_endpoint_plan", lambda config: prepare(replace(config, base_url=f"http://127.0.0.1:{provider.server_port}/v1")))
+    invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden),
+        native_model_host=host, native_model_auto=True, native_model_required=True,
+        native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    native_runtime = LLMRuntime(EndpointResolver(repository=LLMEndpointRepository()), RuntimeSettingRepository(),
+        endpoint_invoker=invoker, config=RuntimeConfig(runtime_root=tmp_path), usage_ledger=manager.llm_proxy.usage)
+    worker = ManagerSemanticInvoker(tmp_path, "run")
+    worker_runtime = LLMRuntime(EndpointResolver(repository=LLMEndpointRepository()), RuntimeSettingRepository(),
+        endpoint_invoker=worker, config=RuntimeConfig(runtime_root=tmp_path))
+    stable = LLMMessageIR(MessageRole.SYSTEM, (TextPartIR("stable"),), message_id="system", prompt_region=PromptRegionIR.STABLE_SYSTEM)
+    source = LLMRequestIR((stable, LLMMessageIR(MessageRole.USER, (TextPartIR("old input"),),
+        message_id="old", prompt_region=PromptRegionIR.SETTLED_HISTORY)), (), GenerationPolicyIR(128))
+    successor = replace(source, messages=(stable, LLMMessageIR(MessageRole.USER, (TextPartIR("next"),),
+        message_id="next", prompt_region=PromptRegionIR.ACTIVE_INPUT)))
+
+    async def run():
+        manager.native_semantic_broker = NativeSemanticBroker(invoker, usage=manager.llm_proxy.usage, runtime=native_runtime)
+        server, _ = await start_role_gateway_server(tmp_path, manager._handle_role_client)
+        monkeypatch.setattr(type(codec_for_shape(WireShape.OPENAI_RESPONSE)), "encode", forbidden)
+        monkeypatch.setattr(invoker.transport, "frames", forbidden)
+        try:
+            replay, count, usage = await worker_runtime.acompact_native(source, next_request=successor)
+            validate_native_window(replay)
+            assert count == 31
+            assert usage["input_tokens"] == 31
+            assert sum(path.endswith("/compact") for path, _ in seen) == 1
+            assert sum(path.endswith("/input_tokens") for path, _ in seen) >= 2
+            seed = LLMMessageIR(MessageRole.ASSISTANT, (), message_id="continuity:installed", semantic_kind="conversation_continuity",
+                prompt_region=PromptRegionIR.SETTLED_HISTORY, replay=replay)
+            request = replace(successor, messages=(stable, seed, successor.messages[-1]))
+            response = await asyncio.to_thread(lambda: worker.invoke(configured, request, timeout_seconds=4)[0])
+            assert response.text == "ok"
+            assert "fictional" in json.dumps(seen[-1][1])
+        finally:
+            worker_runtime.close()
             server.close()
             await server.wait_closed()
             await cleanup_role_gateway_endpoint(tmp_path)

@@ -14,13 +14,13 @@ from pal.foundation.fd_lease import FdCloseOutcome, FdLease
 from pal.foundation.sidecar import SidecarRpcError
 from pal.llm.attempts import LLMAttemptResult
 from pal.llm.endpoint_spec import endpoint_spec_fingerprint
-from pal.llm.ir import LLMFinishReason, LLMRequestIR, LLMResponseDeltaKind, LLMResponseIR, LLMResponseUpdate
+from pal.llm.ir import LLMFinishReason, LLMRequestIR, LLMResponseDeltaKind, LLMResponseIR, LLMResponseUpdate, ReplayEnvelope, WireShape
 from pal.llm.models import LLMEndpointModel
 from pal.llm.request_contracts import RequestSubmission
 from pal.llm.response_hooks import ProviderResponseHookRegistry
 from pal.llm.serde import part_from_payload, request_to_payload, response_from_payload
 from pal.llm.shapes.base import EncodedRequest
-from pal.llm.transport_contracts import LLMEndpointSpecStaleError, LLMProviderStartedError, LLMStreamControl, LLMTransportError
+from pal.llm.transport_contracts import LLMEndpointSpecStaleError, LLMHTTPTransportError, LLMProviderStartedError, LLMStreamControl, LLMTransportError
 from pal.shared.tool_protocol import ToolCallIR
 
 
@@ -147,8 +147,32 @@ class ManagerSemanticInvoker:
                 raise ChatGPTError.from_dict(failure) from None
             if exc.kind == "endpoint_spec_stale" and not started:
                 raise LLMEndpointSpecStaleError(str(exc)) from exc
+            if exc.kind == "credential" and not started:
+                from pal.llm.credentials import LLMCredentialUnavailableError
+                raise LLMCredentialUnavailableError("semantic model credential unavailable") from exc
+            native = evidence.get("native_failure")
+            native_error = None
+            if isinstance(native, Mapping):
+                from pal.llm.native_model_service import FailureKind, NativeFailure, NativeModelError, SubmissionExtent
+                native_error = NativeModelError(NativeFailure(FailureKind(native["kind"]), SubmissionExtent(native["extent"]),
+                    "semantic native broker failure", http_status=native.get("http_status"), ir_error=native.get("ir_error")))
+            http = evidence.get("http_failure")
+            if isinstance(http, Mapping) and type(http.get("status")) is int:
+                failure = LLMHTTPTransportError({"error": dict(http.get("error") or {})},
+                    status=http["status"], request_id=str(http.get("request_id") or ""))
+                failure.args = (f"semantic native provider HTTP {http['status']}",)
+                failure.__cause__ = native_error or exc
+                if started:
+                    raise LLMProviderStartedError(str(failure)) from failure
+                raise failure
             if started:
-                raise LLMProviderStartedError(str(exc)) from exc
+                raise LLMProviderStartedError(str(exc)) from (native_error or exc)
+            if native_error is not None:
+                raise native_error from exc
+            if exc.kind == "native_route":
+                from pal.llm.native_model_service import FailureKind, NativeFailure, NativeModelError, SubmissionExtent
+                raise NativeModelError(NativeFailure(FailureKind.UNSUPPORTED, SubmissionExtent.NOT_SUBMITTED,
+                    "semantic native route refused")) from exc
             raise LLMTransportError(str(exc)) from exc
         finally:
             try:
@@ -253,3 +277,22 @@ class ManagerSemanticInvoker:
                 or not isinstance(usage, Mapping) or not isinstance(diagnostics, Mapping)):
             raise LLMTransportError("invalid semantic compact receipt")
         return SemanticCompactResult(tuple(output), usage, diagnostics)
+
+
+    def compact_transaction(self, endpoint: LLMEndpointModel, request: LLMRequestIR, *,
+                            next_request: LLMRequestIR | None = None, timeout_seconds: float = 180.0,
+                            stream_control: LLMStreamControl | None = None) -> tuple[ReplayEnvelope, int, dict[str, Any]]:
+        receipt = self._auxiliary(endpoint, request, "compact_transaction",
+            successor=request_to_payload(next_request) if next_request is not None else None,
+            timeout_seconds=timeout_seconds, stream_control=stream_control)
+        replay, count, usage = receipt.get("replay"), receipt.get("input_tokens"), receipt.get("usage")
+        if (receipt.get("event") != "semantic_compact_transaction" or not isinstance(replay, Mapping)
+                or type(count) is not int or count < 0 or not isinstance(usage, Mapping)):
+            raise LLMTransportError("invalid semantic compact transaction receipt")
+        value = ReplayEnvelope(WireShape(replay["wire_shape"]), replay["endpoint_id"], replay["model_id"],
+                               replay["payload"], source_payload=replay.get("source_payload"))
+        from pal.llm.compaction import validate_native_window
+        if not value.matches(wire_shape=WireShape(endpoint.wire_shape), endpoint_id=endpoint.endpoint_id, model_id=endpoint.model_id):
+            raise LLMTransportError("semantic compact transaction changed endpoint")
+        validate_native_window(value)
+        return value, count, dict(usage)

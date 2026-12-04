@@ -61,6 +61,7 @@ class NativeCompositionProfile:
     history_payload: bool = False
     model: bool = False
     model_auto: bool = False
+    model_required: bool = False
     projection: bool = False
     direct: bool = False
     persistence: bool = False
@@ -111,7 +112,11 @@ def select_native_profile(module: object | None, root: Path, environment: Mappin
     # Normal composition selects a route before operation admission, while
     # explicit pilot selection remains strict and never negotiates a route.
     model = _native_flag(declarations, "MODEL_SERVICE_ENABLED")
-    selected.update(model=model, projection=model, direct=model, model_auto=model)
+    complete_access = model and all(_native_flag(declarations, name) for name in (
+        "MODEL_API_KEY_ACCESS_ENABLED", "MODEL_SUBSCRIPTION_ACCESS_ENABLED",
+        "MODEL_SECRET_STORE_ENABLED", "MODEL_VISION_PROJECTION_ENABLED",
+    ))
+    selected.update(model=model, projection=model, direct=model, model_auto=model, model_required=complete_access)
 
     from pal.memory.persistence.journal_fence import entry_exists, journal_fence, mapped_present
     with journal_fence(root, write=False) as directory:

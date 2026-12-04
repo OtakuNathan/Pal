@@ -200,7 +200,8 @@ def compose_runtime(
     if native_profile.prompt_layout:
         from pal.core.native_prompt_layout import NativePromptLayout
         prompt_layout = NativePromptLayout(native_module)
-    context = MainContext(execution_runtime=execution_runtime, prompt_layout=prompt_layout)
+    context = MainContext(execution_runtime=execution_runtime, prompt_layout=prompt_layout,
+                          native_model_service=native_profile.model_required)
     native_direct_projection = native_profile.direct
     native_projection_requested = native_profile.projection
     native_model_requested = native_profile.model
@@ -261,6 +262,7 @@ def compose_runtime(
             native_ws=native_ws,
             native_model_host=native_model_host, native_projection=native_projection_requested,
             native_direct_projection=native_direct_projection, native_model_auto=native_profile.model_auto,
+            native_model_required=native_profile.model_required,
         ),
         config=config,
     )

@@ -25,6 +25,7 @@ from pal.bunshin.ipc import (
     bunshin_port_path,
     open_manager_connection,
     python_subprocess_env,
+    BUNSHIN_NATIVE_MODEL_RPC_ENV,
 )
 from pal.bunshin.paths import BunshinRuntimeBusy, bunshin_runtime_ownership
 from pal.bunshin.repository import BunshinRepository
@@ -57,6 +58,7 @@ class BunshinManagerProvider:
     runtime_root: Path
     context: MainContext | None = None
     runtime_db_path: Path | None = None
+    native_model_service: bool = False
     process: subprocess.Popen[bytes] | None = field(default=None, init=False, repr=False)
     last_health: dict[str, Any] = field(default_factory=dict)
     last_error: str = ""
@@ -555,6 +557,8 @@ class BunshinManagerProvider:
             else:
                 try:
                     health = self._validate_health(owned_health)
+                    if self.native_model_service and health.get("llm_model_service") != "native_semantic_v3":
+                        raise RuntimeError("owned bunshin manager model service is incompatible")
                     if self._pid_from_health(health) != status[0]:
                         raise RuntimeError("bunshin manager endpoint is not owned by this plugin attachment")
                     return health
@@ -581,6 +585,11 @@ class BunshinManagerProvider:
             str(self.runtime_root),
         ]
         child_env = python_subprocess_env()
+        if self.native_model_service:
+            argv.append("--native-model-service")
+            child_env[BUNSHIN_NATIVE_MODEL_RPC_ENV] = "1"
+        else:
+            child_env.pop(BUNSHIN_NATIVE_MODEL_RPC_ENV, None)
         if self.runtime_db_path is not None:
             argv.extend(("--runtime-db-path", str(self.runtime_db_path)))
             child_env[BUNSHIN_RUNTIME_DB_PATH_ENV] = str(self.runtime_db_path)
@@ -597,6 +606,8 @@ class BunshinManagerProvider:
                 raise RuntimeError("bunshin manager exited during startup")
             try:
                 health = self._validate_health(self._lifecycle_client.health_sync())
+                if self.native_model_service and health.get("llm_model_service") != "native_semantic_v3":
+                    raise RuntimeError("bunshin manager did not publish the required semantic model service")
                 if self._pid_from_health(health) != current[0]:
                     raise RuntimeError("bunshin manager endpoint is not owned by this plugin attachment")
                 return health
@@ -796,7 +807,7 @@ def register_with_core(
     manager = BunshinManagerProvider(
         runtime_root=resolved_root,
         context=context,
-        runtime_db_path=runtime_db_path,
+        runtime_db_path=runtime_db_path, native_model_service=context.native_model_service,
     )
     public = BunshinPublicProvider(
         runtime_root=resolved_root,

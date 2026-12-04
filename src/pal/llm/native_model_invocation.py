@@ -18,7 +18,7 @@ from typing import Any, Callable, ContextManager, Generator
 from pal.foundation.fd_lease import FdCapability, FdCloseOutcome, FdLease
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint
 from pal.llm.ir import (
-    ContentPartIR, ImagePartIR, InstructionScopeIR, LLMMessageIR, LLMRequestIR, LLMResponseDeltaKind, LLMResponseIR,
+    ContentPartIR, ImagePartIR, InstructionScopeIR, authored_tool_context, LLMMessageIR, LLMRequestIR, LLMResponseDeltaKind, LLMResponseIR,
     LLMResponseItemKind, LLMResponseUpdate, MessageRole, MessageState, PromptRegionIR, NativeHistoryProjection, NativeProjectedMessages, NativeRightMessages, NativeAssistantDelta, NativeTerminalParts, NativePreviewParts, NativePreviewReceipt, NativePreviewMetadata, NativePresentationUpdate,
     ReasoningPartIR, TextPartIR, ThinkingLevel, WireShape,
 )
@@ -76,6 +76,8 @@ def _local_message_fields(message: LLMMessageIR) -> frozenset[str]:
 
 
 def _sanitize_message(message: LLMMessageIR, *, marker_evidence: bool = False) -> LLMMessageIR:
+    if authored_tool_context(message):
+        return replace(message, metadata={})
     if set(message.metadata) - _local_message_fields(message) - _WIRE_MESSAGE:
         raise _unsupported("message metadata")
     metadata = {key: value for key, value in message.metadata.items() if key in _WIRE_MESSAGE}
@@ -446,6 +448,8 @@ class NativeRouteAdmission:
         # thinking signatures). Other model images retain strict proof.
         unbound_reasoning_ok = bool(_native_model_assembly(binding) and binding.response_hooks.native_omits_unsigned_reasoning)
         def message_ok(message: LLMMessageIR) -> bool:
+            if authored_tool_context(message):
+                message = replace(message, metadata={})
             if (message.state != MessageState.COMPLETE or (message.instruction_scope != InstructionScopeIR.PERSISTENT and not scoped)
                     or set(message.metadata) - _local_message_fields(message) - _WIRE_MESSAGE):
                 return False

@@ -354,6 +354,10 @@ def test_native_http_through_runtime(native_module, tmp_path, monkeypatch, histo
 
 @pytest.mark.parametrize("provider,expected_native", [("test", True), ("openai", True), ("deepseek", False)])
 def test_default_native_composition_with_real_http_and_portable_restore(native_module, tmp_path, monkeypatch, provider, expected_native):
+    # This deliberately unsupported DeepSeek Completion fixture is the
+    # earlier-image differential oracle, not a production fallback.
+    if not expected_native and getattr(native_module, "MODEL_API_KEY_ACCESS_ENABLED", False):
+        monkeypatch.setattr(native_module, "MODEL_API_KEY_ACCESS_ENABLED", 0)
     if provider == "openai" and not getattr(native_module, "MODEL_AUTOMATIC_CACHE_ENABLED", False):
         pytest.skip("automatic cache image required")
     from pal.llm.native_model_service import NativeModelHost

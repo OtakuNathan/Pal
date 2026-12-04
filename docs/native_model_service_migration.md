@@ -669,3 +669,44 @@ Nine encrypted checkpoint/digest/identity tampering cases and 115 focused
 checkpoint, role gateway, native and portable regressions pass; mypy 102.
 Standalone semantic compact transaction and production mode selection
 remain open.
+
+Native-only admission and semantic production composition (ABI 65): the
+complete access/vision image now selects a required direct model service,
+not automatic Python compatibility. The effective native request policy
+normalizes an authored lowest-supported selector into the resolved
+configured policy before shape admission, exactly as the portable
+compiler now does. Explicit offline stubs and earlier differential
+images remain distinct test/control profiles. Unknown production route,
+history or extension features fail before submission; encoded projection,
+raw provider operations and portable keepalive are refused. This exposed
+a previously hidden tool-context satellite defect: an exact call-derived
+user reference retains arbitrary plugin metadata in durable L1 but never
+grants provider effort, continuity or replay authority. Native history
+facts, metadata views, fingerprints and replay guards now agree, including
+reserved-looking plugin fields.
+
+The complete native resident composition propagates a required semantic
+model mode to the Bunshin Manager subprocess. Its health must declare
+the v3 native broker; role workers choose the semantic invoker, not the
+provider-frame transport. Manager has its own native owner lane using
+the identical native model service/images and keeps the existing
+assignment-scoped RPC boundary. Its credentials never enter Python;
+endpoint refresh fences the native generation. A role compact transaction
+now delegates source preparation, provider compact, exact successor
+count and replay sealing to the native-owner runtime; the Manager
+authorizes the resulting compact window for the role's subsequent
+generation, and rejects raw compact proposals in this composition.
+Structured HTTP and native failure evidence crosses the RPC boundary
+without raw provider bodies; a genuine rejected HTTP 429 remains
+not-accepted, with its typed status/code intact.
+
+Verification: coherent exception-disabled ABI 65 build, 313 focused
+regressions (8 expected capability/platform skips), 15 strict and real
+default-runtime/Bunshin cases, CTest 47/47, mypy 102 and formal inventory.
+The production-shaped role client, real gateway, streamed tool receipts,
+native count/compact+successor replay, rejected 429 and restart scope
+tests use only isolated loopback providers and synthetic credentials.
+The native default integration exercised Manager subprocess startup
+with the required semantic service. No live activation or external paid
+request. The upper generation/preflight/retry/cache coordination still
+requires migration; no completion claim is made.

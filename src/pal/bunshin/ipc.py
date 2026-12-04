@@ -20,6 +20,7 @@ from pal.foundation.sidecar import (
 
 ROLE_GATEWAY_TOKEN_ENV = "PAL_BUNSHIN_ROLE_ASSIGNMENT_TOKEN"
 BUNSHIN_RUNTIME_DB_PATH_ENV = "PAL_BUNSHIN_RUNTIME_DB_PATH"
+BUNSHIN_NATIVE_MODEL_RPC_ENV = "PAL_BUNSHIN_NATIVE_MODEL_RPC"
 # An older Manager silently treated every request as generation. A new method
 # name makes a mixed worker/Manager generation fail before provider submission.
 LLM_TRANSPORT_STREAM_METHOD = "llm_transport_stream_v2"

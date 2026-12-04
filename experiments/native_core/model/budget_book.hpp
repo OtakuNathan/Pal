@@ -30,7 +30,7 @@ inline ir::Result<Fingerprint> fingerprint(ir::MessageView message) {
   } else content = std::move(value.at("parts"));
   ir::Json effort = nullptr;
   auto& metadata = value.at("metadata");
-  if(auto found = metadata.find("pal_effort_update"); found != metadata.end()) effort = std::move(*found);
+  if(auto found = metadata.find("pal_effort_update"); !message.metadata.tool_context() && found != metadata.end()) effort = std::move(*found);
   ir::Json proof =
       ir::Json::array({std::move(value.at("role")), message.prompt_region == ir::Region::active_dynamic,
                        message.instruction_scope == ir::Scope::persistent ? "persistent" : "next_user_message", std::move(content), std::move(effort)});

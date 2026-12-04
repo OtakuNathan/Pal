@@ -394,7 +394,7 @@ inline FrozenCompactInput compose_history_ranges(HistoryRanges selected) {
         return {{TableCode::invalid, "history range contains unclosed or duplicate message"}};
       if(out.leading == out.ids.size() && (message.role == ir::Role::system || message.role == ir::Role::developer)) ++out.leading;
       out.ids.push_back(message.message_id);
-      out.facts.effort_update |= message.metadata.lookup("pal_effort_update") != nullptr;
+      out.facts.effort_update |= !message.metadata.tool_context() && message.metadata.lookup("pal_effort_update") != nullptr;
       out.facts.scoped_instruction |= message.instruction_scope == ir::Scope::next_user_message;
       if(message.replay) {
         out.facts.replay_bindings.insert({message.replay->shape.value, message.replay->endpoint_id, message.replay->model_id});

@@ -208,6 +208,7 @@ class SemanticOperation(StrEnum):
     GENERATE = "generate"
     COUNT = "input_tokens"
     COMPACT = "compact"
+    COMPACT_TRANSACTION = "compact_transaction"
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,6 +223,7 @@ class RoleSemanticRequest:
     timeout_seconds: float
     compact_source: bool = False
     compact_target: int = 0
+    successor: LLMRequestIR | None = None
 
 
 def semantic_role_scope(run_id: str, attempt_id: str) -> str:
@@ -242,7 +244,7 @@ def authorize_role_semantic_request(
     Replay receipts and trusted provider policy are separate Manager checks.
     """
     allowed = {"run_id", "_broker_attempt_id", "request_id", "endpoint_id", "endpoint_spec_fingerprint",
-               "wire_shape", "operation", "stream", "timeout_seconds", "request", "compact_source", "compact_target"}
+               "wire_shape", "operation", "stream", "timeout_seconds", "request", "compact_source", "compact_target", "successor"}
     if set(params) - allowed:
         raise LLMProxyError("unexpected semantic RPC fields")
     if (type(params.get("endpoint_id")) is not str or type(params.get("wire_shape")) is not str
@@ -277,27 +279,39 @@ def authorize_role_semantic_request(
         raise LLMProxyError("invalid semantic RPC operation options")
     if operation is SemanticOperation.COUNT and counting_shape(endpoint) is None:
         raise LLMProxyError("endpoint does not support semantic token counting")
-    if (operation is SemanticOperation.COMPACT or compact_source) and (not supports_native_compaction(endpoint)
+    if (operation in {SemanticOperation.COMPACT, SemanticOperation.COMPACT_TRANSACTION} or compact_source) and (not supports_native_compaction(endpoint)
             or endpoint.capabilities_blob.get("compaction_strategy") == "semantic_checkpoint"):
         raise LLMProxyError("endpoint does not support standalone compact")
     if target and endpoint.context_window is not None and target > endpoint.context_window:
         raise LLMProxyError("semantic compact target exceeds endpoint capacity")
-    try:
-        request = request_from_payload(params["request"])
-    except (KeyError, TypeError, ValueError):
-        raise LLMProxyError("invalid semantic RPC request") from None
-    if request.model_hint not in {None, endpoint.model_id}:
-        raise LLMProxyError("semantic request changed endpoint model identity")
-    if endpoint.max_output_tokens is not None and request.policy.max_output_tokens > endpoint.max_output_tokens:
-        raise LLMProxyError("semantic output budget exceeds assignment authority")
-    # Run scope comes solely from the authenticated broker assignment and
-    # is never an arbitrary caller-supplied lineage/cache key.
     scope = semantic_role_scope(run_id, attempt_id)
-    metadata = dict(request.metadata)
-    for field in ("cache_policy_selection", "cache_policy_snapshot", "prompt_cache_scope_id", "projection_scope_id",
-                  "keepalive_compact_epoch", "_pal_replay_compatible_bindings", "preferred_endpoint_id",
-                  "preferred_model_id", "preferred_endpoint_source", "model_hooks_already_applied"):
-        metadata.pop(field, None)
-    request = replace(request, model_hint=endpoint.model_id, logical_scope_id=scope, metadata=metadata)
+
+    def bind_request(payload: Any) -> LLMRequestIR:
+        try:
+            request = request_from_payload(payload)
+        except (KeyError, TypeError, ValueError):
+            raise LLMProxyError("invalid semantic RPC request") from None
+        if request.model_hint not in {None, endpoint.model_id}:
+            raise LLMProxyError("semantic request changed endpoint model identity")
+        if endpoint.max_output_tokens is not None and request.policy.max_output_tokens > endpoint.max_output_tokens:
+            raise LLMProxyError("semantic output budget exceeds assignment authority")
+        # The exact authenticated assignment owns scope and replay/cache
+        # policy. The worker cannot supply another native owner capability.
+        metadata = dict(request.metadata)
+        for field in ("cache_policy_selection", "cache_policy_snapshot", "prompt_cache_scope_id", "projection_scope_id",
+                      "keepalive_compact_epoch", "_pal_replay_compatible_bindings", "preferred_endpoint_id",
+                      "preferred_model_id", "preferred_endpoint_source", "model_hooks_already_applied"):
+            metadata.pop(field, None)
+        return replace(request, model_hint=endpoint.model_id, logical_scope_id=scope, metadata=metadata)
+
+    if "request" not in params:
+        raise LLMProxyError("semantic RPC request is required")
+    request = bind_request(params["request"])
+    successor = None
+    if params.get("successor") is not None:
+        if operation is not SemanticOperation.COMPACT_TRANSACTION:
+            raise LLMProxyError("only a compact transaction may bind a successor")
+        successor = bind_request(params["successor"])
+
     return RoleSemanticRequest(request_id, endpoint, LLMEndpointSpec.from_value(configured), request, operation, stream,
-                               _bounded_transport_timeout(params.get("timeout_seconds")), compact_source, target)
+                               _bounded_transport_timeout(params.get("timeout_seconds")), compact_source, target, successor)

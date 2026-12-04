@@ -39,6 +39,7 @@ class MainContext:
     introspection_registry: dict[str, IntrospectionPort] = field(default_factory=dict)
     port_registry: PortRegistry = field(default_factory=PortRegistry)
     configuration_operations: dict[str, tuple[str, ConfigurationHandler]] = field(default_factory=dict)
+    native_model_service: bool = False
     _command_router: ControlPlanePort | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self):

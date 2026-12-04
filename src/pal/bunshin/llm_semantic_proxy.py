@@ -12,16 +12,19 @@ import hashlib
 import json
 from collections.abc import AsyncGenerator, Iterable
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any
 
 from pal.bunshin.llm_admission import RoleSemanticRequest, SemanticOperation
 from pal.bunshin.llm_proxy import LLMProxyError
 from pal.llm.endpoint import ShapeEndpointInvoker
-from pal.llm.ir import LLMFinishReason, LLMMessageIR, LLMRequestIR, LLMResponseDeltaKind, LLMResponseIR, MessageState
+from pal.llm.ir import LLMFinishReason, LLMMessageIR, LLMRequestIR, LLMResponseDeltaKind, LLMResponseIR, MessageRole, MessageState, ReplayEnvelope
 from pal.llm.models import LLMEndpointModel
 from pal.llm.native_model_invocation import NativePull
 from pal.llm.native_model_service import NativeAuxKind, NativeCompactionProposal, NativeCountMode, NativeCounted
 from pal.llm.request_contracts import NATIVE_LOCAL_REQUEST_FIELDS
+from pal.llm.runtime import LLMRuntime
+from pal.llm.compaction import NATIVE_WINDOW_KEY, validate_native_window
 from pal.llm.serde import message_to_payload, part_to_payload, response_to_payload
 from pal.llm.transport_contracts import LLMStreamControl
 from pal.llm.usage import LLMUsageLedger
@@ -44,10 +47,43 @@ def _replay_digest(message: LLMMessageIR) -> str | None:
                                      allow_nan=False, separators=(",", ":")).encode()).hexdigest()
 
 
+def _compact_replay_value(replay: ReplayEnvelope) -> dict[str, Any]:
+    return {"wire_shape": replay.wire_shape.value, "endpoint_id": replay.endpoint_id,
+            "model_id": replay.model_id, "payload": thaw_json(replay.payload),
+            "source_payload": thaw_json(replay.source_payload) if replay.source_payload is not None else None}
+
+
+def _compact_digest(replay: ReplayEnvelope) -> str:
+    validate_native_window(replay)
+    return "compact:" + hashlib.sha256(json.dumps(_compact_replay_value(replay), sort_keys=True,
+        ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()).hexdigest()
+
+
+def _message_proof(message: LLMMessageIR) -> str | None:
+    replay = message.replay
+    if (replay is not None and NATIVE_WINDOW_KEY in replay.payload and message.role is MessageRole.ASSISTANT
+            and message.state is MessageState.COMPLETE and not message.parts
+            and message.semantic_kind in {"conversation_continuity", "runtime_context_summary"}):
+        # A compact transaction's output becomes a new continuity seed;
+        # the Memory owner assigns its ID only when it installs the window.
+        return _compact_digest(replay)
+    return _replay_digest(message)
+
+
+class _NativeCredentialFence:
+    def resolve(self, _endpoint) -> str | None:
+        raise RuntimeError("semantic native broker refused portable credential resolution")
+
+    def refresh(self) -> None:
+        # A cold generation fence, never a Python secret-store read.
+        pass
+
+
 @dataclass
 class NativeSemanticBroker:
     invoker: ShapeEndpointInvoker
     usage: LLMUsageLedger = field(default_factory=lambda: LLMUsageLedger(scope="bunshin_manager_semantic"))
+    runtime: LLMRuntime | None = None
     _replay: dict[str, set[str]] = field(default_factory=dict, init=False, repr=False)
     _requests: dict[str, str] = field(default_factory=dict, init=False, repr=False)
     _seeded: set[str] = field(default_factory=set, init=False, repr=False)
@@ -59,12 +95,51 @@ class NativeSemanticBroker:
     # snapshot. No worker-supplied replay metadata can authorize itself.
     _receipt_limit: int = 32768
 
+    @classmethod
+    def from_runtime_root(cls, runtime_root: Path, *, usage: LLMUsageLedger) -> NativeSemanticBroker:
+        from pal.core.native_backend import load_native_extension
+        from pal.core.runtime_config import RuntimeConfig
+        from pal.llm.native_model_invocation import NativeProjectionBridge
+        from pal.llm.native_model_service import NativeModelHost
+        from pal.llm.repository import LLMEndpointRepository, RuntimeSettingRepository, RuntimeSettingSnapshot
+        from pal.llm.runtime import EndpointResolver
+        from pal.llm.transport import DirectEndpointTransport
+
+        host = NativeModelHost(load_native_extension())
+        try:
+            host.configure_secrets(runtime_root)
+            invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=_NativeCredentialFence().resolve),
+                native_model_host=host, native_projection_bridge=NativeProjectionBridge(host, direct=True),
+                native_model_auto=True, native_model_required=True)
+            endpoints = EndpointResolver(repository=LLMEndpointRepository())
+            settings = RuntimeSettingSnapshot(RuntimeSettingRepository(),
+                endpoint_ids=tuple(endpoint.endpoint_id for endpoint in endpoints.endpoints))
+            runtime = LLMRuntime(endpoint_resolver=endpoints, settings_repository=settings,
+                endpoint_invoker=invoker, config=RuntimeConfig.load(runtime_root), usage_ledger=usage)
+            return cls(invoker, usage=usage, runtime=runtime)
+        except BaseException:
+            host.close()
+            raise
+
+    def health(self) -> dict[str, Any]:
+        return {"llm_semantic_request_count": len(self._requests),
+                "llm_semantic_active_count": len(self._active),
+                "llm_semantic_replay_proof_count": self._proof_count}
+
+    def refresh_endpoints(self) -> dict[str, Any]:
+        if self._closed or self.runtime is None:
+            raise RuntimeError("native semantic broker has no active endpoint runtime")
+        return self.runtime.refresh_llm_endpoints()
+
     def __post_init__(self) -> None:
         host = self.invoker.native_model_host
         if host is None or not self.invoker.native_direct_projection or not host.secret_store_configured:
             raise RuntimeError("semantic broker requires a direct native model and secret capability")
         if not (host.supports_api_key_access and host.supports_subscription_access):
             raise RuntimeError("semantic broker requires native credential ownership")
+        if self.runtime is not None and (self.runtime.endpoint_invoker is not self.invoker
+                or self.runtime.usage_ledger is not self.usage or not self.invoker.native_model_required):
+            raise RuntimeError("semantic compact runtime must own the same native invoker and usage")
         self.invoker.configure_attempt_sink(self.usage.record_attempt)
         self._idle.set()
 
@@ -74,7 +149,7 @@ class NativeSemanticBroker:
     def seed_scope(self, scope: str, messages: Iterable[LLMMessageIR]) -> None:
         if scope in self._seeded:
             raise LLMProxyError("semantic checkpoint scope was already seeded")
-        proofs = {proof for message in messages if (proof := _replay_digest(message)) is not None}
+        proofs = {proof for message in messages if (proof := _message_proof(message)) is not None}
         accepted = self._replay.setdefault(scope, set())
         new = proofs - accepted
         if self._proof_count + len(new) > self._receipt_limit:
@@ -92,8 +167,8 @@ class NativeSemanticBroker:
         self._seeded.intersection_update(retained)
         self._requests = {identity: scope for identity, scope in self._requests.items() if scope in retained}
 
-    def _prepare(self, command: RoleSemanticRequest) -> LLMRequestIR:
-        request = command.request
+    def _prepare(self, command: RoleSemanticRequest, request: LLMRequestIR | None = None) -> LLMRequestIR:
+        request = command.request if request is None else request
         scope = request.logical_scope_id
         if not scope.startswith("bunshin:") or scope == "pal:resident":
             raise LLMProxyError("unbound semantic broker scope")
@@ -102,7 +177,7 @@ class NativeSemanticBroker:
         accepted = self._replay.get(scope, set())
         messages = []
         for message in request.messages:
-            proof = _replay_digest(message)
+            proof = _message_proof(message)
             if proof is not None and proof not in accepted:
                 raise LLMProxyError("semantic replay has no Manager-owned receipt")
             metadata = {name: value for name, value in message.metadata.items() if name not in _ROLE_LOCAL_MESSAGE}
@@ -116,6 +191,8 @@ class NativeSemanticBroker:
         metadata.pop("cache_policy_selection", None)
         metadata.pop("cache_policy_snapshot", None)
         metadata.pop("keepalive_compact_epoch", None)
+        metadata["preferred_endpoint_id"] = command.endpoint.endpoint_id
+        metadata["endpoint_fallback_policy"] = "none"
         return replace(request, messages=tuple(messages), metadata=metadata)
 
     def _remember(self, scope: str, response: LLMResponseIR) -> None:
@@ -123,12 +200,15 @@ class NativeSemanticBroker:
             return
         proof = _replay_digest(response.message)
         if proof is not None:
-            accepted = self._replay.setdefault(scope, set())
-            if proof not in accepted:
-                if self._proof_count >= self._receipt_limit:
-                    raise LLMProxyError("semantic replay receipt capacity exhausted", provider_started=True, kind="local_state")
-                accepted.add(proof)
-                self._proof_count += 1
+            self._record_proof(scope, proof)
+
+    def _record_proof(self, scope: str, proof: str) -> None:
+        accepted = self._replay.setdefault(scope, set())
+        if proof not in accepted:
+            if self._proof_count >= self._receipt_limit:
+                raise LLMProxyError("semantic replay receipt capacity exhausted", provider_started=True, kind="local_state")
+            accepted.add(proof)
+            self._proof_count += 1
 
     def _reserve(self, command: RoleSemanticRequest) -> LLMStreamControl:
         if self._closed:
@@ -148,7 +228,8 @@ class NativeSemanticBroker:
         try:
             request = self._prepare(command)
             endpoint = LLMEndpointModel(**command.configured_endpoint.to_payload())
-            if not self.invoker.native_direct_for(endpoint, request):
+            admission_request = None if command.operation is SemanticOperation.COMPACT_TRANSACTION else request
+            if not self.invoker.native_direct_for(endpoint, admission_request):
                 raise LLMProxyError("semantic broker native route is not admitted", kind="native_route")
             if command.operation is SemanticOperation.GENERATE:
                 async with contextlib.aclosing(self._generate(command, endpoint, request, control)) as updates:
@@ -207,6 +288,19 @@ class NativeSemanticBroker:
                "tool_call": None, "item_id": "", "item_kind": None, "response": response_to_payload(terminal)}
 
     async def _auxiliary(self, command, endpoint, request, control) -> dict[str, Any]:
+        if command.operation is SemanticOperation.COMPACT_TRANSACTION:
+            if self.runtime is None:
+                raise LLMProxyError("semantic compact transaction owner is not configured")
+            successor = self._prepare(command, command.successor) if command.successor is not None else None
+            replay, count, usage = await self.runtime.acompact_native(request, next_request=successor,
+                timeout_seconds=command.timeout_seconds, stream_control=control)
+            if replay.endpoint_id != command.endpoint.endpoint_id or replay.model_id != command.endpoint.model_id:
+                raise LLMProxyError("native compact transaction changed bound endpoint", provider_started=control.provider_started)
+            self._record_proof(request.logical_scope_id, _compact_digest(replay))
+            return {"event": "semantic_compact_transaction", "replay": _compact_replay_value(replay),
+                    "input_tokens": count, "usage": thaw_json(usage)}
+        if command.operation is SemanticOperation.COMPACT and self.runtime is not None:
+            raise LLMProxyError("complete compact transaction is required")
         program = self.invoker.native_auxiliary_program(endpoint, request,
             kind=NativeAuxKind.COUNT if command.operation is SemanticOperation.COUNT else NativeAuxKind.COMPACT,
             mode=NativeCountMode.COMPACT_SOURCE if command.compact_source else NativeCountMode.GENERATION,
@@ -239,7 +333,10 @@ class NativeSemanticBroker:
             for control in self._active.values():
                 control.cancel("semantic_broker_close")
             raise RuntimeError("semantic broker must join its active operations before close")
-        self.invoker.close()
+        if self.runtime is not None:
+            self.runtime.close()
+        else:
+            self.invoker.close()
         self._replay.clear()
         self._requests.clear()
         self._seeded.clear()
