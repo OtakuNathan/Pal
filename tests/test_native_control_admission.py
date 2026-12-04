@@ -8,6 +8,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+import pytest
+
 from pal.core.native_bridge import NativeResidentBridge
 from pal.core.native_event_owner import NativeEventOwner
 from pal.foundation import EventEnvelope
@@ -101,6 +103,114 @@ def test_native_handler_claim_uses_current_owner_attempt_not_self_busy(native_mo
         finally:
             released.set()
             assert (await asyncio.wait_for(bridge.close(),5))['clean']
+            context.execution_runtime.shutdown()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("event_kind", "claim_kind", "user_arrives", "allowed"), [
+    (EventKind.CONTROL_ACTION, "context_change", False, True),
+    (EventKind.CONTROL_ACTION, "idle_operation", False, True),
+    (EventKind.CONTROL_ACTION, "memory_maintenance", False, False),
+    ("fixture.ordinary", "context_change", False, False),
+    (EventKind.CONTROL_ACTION, "context_change", True, False),
+])
+def test_current_control_dispatch_late_source_order(native_module, event_kind, claim_kind, user_arrives, allowed):
+    async def run():
+        context = build_context()
+        decisions = []
+        done = asyncio.Event()
+        owner = AsyncOwner()
+
+        class Handler:
+            def can_handle(self, kind): return True
+
+            async def handle(self, event, context):
+                # A real control panel refresh, timer or channel delivery can
+                # signal readiness after this event owns dispatch.
+                assert bridge.notify_sources()
+                if user_arrives:
+                    assert bridge.post_user('waiting', 'hello', 'route') == 'queued'
+                decision = await bridge.controls.claim(claim_kind)
+                decisions.append((decision.lease is not None, decision.reason))
+                if decision.lease is not None:
+                    assert await bridge.controls.release(decision.lease)
+                done.set()
+                return []
+
+        context.event_handler_registry.register(event_kind, Handler(), owner=None, module_id='fixture')
+        async def prepare(envelope): return envelope
+        event_owner = NativeEventOwner(context, prepare_user=prepare, submit_user=lambda _: 'queued')
+        bridge = NativeResidentBridge(owner, event_owner=event_owner)
+        try:
+            assert bridge.post_event(EventEnvelope(event_kind=event_kind,
+                source_kind='fixture', payload={})) == 'queued'
+            await asyncio.wait_for(done.wait(), 5)
+            if allowed:
+                assert decisions == [(True, '')]
+            elif user_arrives:
+                assert decisions[0][0] is False and decisions[0][1] in {'active_turn', 'pending_users'}
+                await asyncio.wait_for(owner.closed.wait(), 5)
+            else:
+                assert decisions == [(False, 'pending_sources')]
+            await until(bridge, lambda s: s['control_hold'] is None and not s['owner_work_active'] and not s['source_scan_pending'])
+        finally:
+            assert (await asyncio.wait_for(bridge.close(), 5))['clean']
+            context.execution_runtime.shutdown()
+    asyncio.run(run())
+
+
+def test_control_cannot_cross_earlier_incomplete_source_discovery(native_module):
+    async def run():
+        from pal.shared import ChannelEnvelope, EndpointConfig, ResponseHandle
+        context = build_context()
+        done = asyncio.Event()
+        user_seen = asyncio.Event()
+        decisions = []
+
+        class OneSource:
+            def __init__(self, source_id, may_emit_user_input, event):
+                self.source_id = source_id
+                self.may_emit_user_input = may_emit_user_input
+                self.event = event
+
+            def prepare(self, context): return self.event is not None
+
+            def drain(self, context):
+                event, self.event = self.event, None
+                return [event] if event is not None else []
+
+        class Handler:
+            def can_handle(self, kind): return True
+            async def handle(self, event, context):
+                decision = await bridge.controls.claim('context_change')
+                decisions.append(decision)
+                if decision.lease is not None:
+                    assert await bridge.controls.release(decision.lease)
+                done.set()
+                return []
+
+        control = EventEnvelope(event_kind=EventKind.CONTROL_ACTION, source_kind='fixture', payload={})
+        user = ChannelEnvelope(EventEnvelope(event_kind=EventKind.USER_MESSAGE, source_kind='channel',
+            payload={'text': 'earlier user'}), EndpointConfig('endpoint', 'fixture', 'route'),
+            ResponseHandle('endpoint', {'message_id': 'user'}))
+        context.event_source_registry.attach('control', OneSource('fixture.control', False, control))
+        context.event_source_registry.attach('user', OneSource('fixture.user', True, user))
+        context.event_handler_registry.register(EventKind.CONTROL_ACTION, Handler(), owner=None, module_id='fixture')
+
+        async def prepare(envelope):
+            user_seen.set()
+            return envelope
+        event_owner = NativeEventOwner(context, prepare_user=prepare, submit_user=lambda _: 'queued')
+        bridge = NativeResidentBridge(AsyncOwner(), queued_events=1, event_owner=event_owner)
+        try:
+            assert bridge.notify_sources()
+            await asyncio.wait_for(done.wait(), 5)
+            assert len(decisions) == 1
+            assert decisions[0].lease is None and decisions[0].reason == 'pending_sources'
+            await asyncio.wait_for(user_seen.wait(), 5)
+            await until(bridge, lambda s: not s['owner_work_active'] and not s['source_scan_pending'])
+        finally:
+            assert (await asyncio.wait_for(bridge.close(), 5))['clean']
             context.execution_runtime.shutdown()
     asyncio.run(run())
 

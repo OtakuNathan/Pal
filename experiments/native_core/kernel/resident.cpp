@@ -915,6 +915,9 @@ private:
     OwnerOperation operation;
     std::size_t reserved;
     std::uint64_t retry_epoch;
+    // A control dispatch selected after source discovery is ordered before
+    // producer notifications arriving during that exact dispatch.
+    bool ordered_control;
   };
   std::deque<OwnerQueueItem> owner_queue_;
   std::set<std::uint64_t> owned_event_refs_;
@@ -1788,8 +1791,11 @@ private:
       } else if(program_ || outstanding_) refusal = ControlUnavailable::active_turn;
       else if(other_work()) refusal = ControlUnavailable::unresolved_close;
       else if(current_view().pending_users) refusal = ControlUnavailable::pending_users;
-      else if(owner_work_port_ && (sources_dirty_ || unscanned_users_possible_ || owner_wake_pending_.load(std::memory_order_acquire) ||
-                                   (owner_active_ && std::holds_alternative<ScanSources>(owner_active_->operation))))
+      else if(owner_work_port_ &&
+              (sources_dirty_ || unscanned_users_possible_ || owner_wake_pending_.load(std::memory_order_acquire) ||
+               (owner_active_ && std::holds_alternative<ScanSources>(owner_active_->operation))) &&
+              !(offer.origin_owner_attempt && owner_active_ && owner_active_->attempt == offer.origin_owner_attempt && owner_active_->ordered_control &&
+                (offer.owner.kind == ControlWorkKind::context_change || offer.owner.kind == ControlWorkKind::idle_operation)))
         refusal = ControlUnavailable::pending_sources;
       else if(offer.owner.kind != ControlWorkKind::context_change &&
               (!owner_queue_.empty() || (owner_active_ && owner_active_->attempt != offer.origin_owner_attempt)))
@@ -1945,7 +1951,17 @@ private:
       return false;
     }
     auto const attempt = ++owner_attempt_;
-    owner_active_ = ActiveOwnerWork{attempt, op, reserved, owner_retry_epoch_};
+    bool ordered_control = false;
+    if constexpr(std::is_same_v<Op, DispatchOwnerEvent>) {
+      // The scheduler normally finishes discovery before dispatch. If
+      // capacity or a producer wake prevents that, keep the source guard
+      // strict. A later wake alone cannot revoke an already ordered
+      // control action; known users, barriers and active turns are still
+      // checked at the actual claim.
+      ordered_control =
+          op.event.kind == OwnerEventKind::control && !sources_dirty_ && !unscanned_users_possible_ && !owner_wake_pending_.load(std::memory_order_acquire);
+    }
+    owner_active_ = ActiveOwnerWork{attempt, op, reserved, owner_retry_epoch_, ordered_control};
     // Business prepare/handler may consult the resident's current phase.
     // Publish the settled reduction before making its request readable.
     publish_view();

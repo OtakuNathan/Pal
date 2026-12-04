@@ -164,7 +164,13 @@ an explicit legacy/isolated adapter, not a retry route.
 * `claim_control(reference, kind, origin_attempt)` transfers an exclusive
   control request; `control_claim` returns an exact lease or refusal. The
   origin attempt identifies a calling owner handler, so it is not mistaken
-  for competing work. `release_control` accepts only the exposed lease, uses
+  for competing work. A control dispatch selected after source discovery can
+  claim its context-change/idle-operation hold despite a later producer wake;
+  known queued users, active turns, and incomplete discovery at dispatch still
+  refuse admission. Background/maintenance claims do not inherit this ordering.
+  Later source work is retained and scanned after the dispatch; this is a guard
+  on the existing ownership relation, not a second transition authority.
+  `release_control` accepts only the exposed lease, uses
   its own capacity through quiescence, and returns a matching release receipt.
   The view includes the exact control hold and meaningful admission revision.
   Reset reserves quiescence before interrupting the live turn, can withdraw a
