@@ -77,7 +77,10 @@ class NativePromptLayout:
         if binding.PROMPT_LAYOUT_ENABLED != 1:
             raise RuntimeError("native prompt layout capability unavailable")
         self._native = binding.PromptLayout(1)
-        self.supports_surface = getattr(binding, "PROMPT_SURFACE_ENABLED", 0) == 1
+        try:
+            self.supports_surface = binding.PROMPT_SURFACE_ENABLED == 1
+        except AttributeError:  # Older installed images only expose layout.
+            self.supports_surface = False
 
     def plan_surface(self, prompt_ir: PromptIR, *, freeze_persona: bool) -> tuple[SurfacePlacement, ...]:
         if not self.supports_surface:
