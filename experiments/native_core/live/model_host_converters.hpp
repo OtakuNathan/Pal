@@ -919,10 +919,20 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCacheScope
     return m::HostCacheScope{std::move(*turn), std::move(*frontier), requested, token};
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::GenerationContext> {
+  static optional<::pal::native_v1::model::GenerationContext> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 2)) return {};
+    auto purpose = history_py_detail::integer(PyTuple_GET_ITEM(value, 0));
+    auto scope = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
+    if(!purpose || *purpose > 1 || !scope) return {};
+    return m::GenerationContext{static_cast<m::GenerationPurpose>(*purpose), std::move(*scope)};
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::HostGenerate> {
   static optional<::pal::native_v1::model::HostGenerate> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
-    if(!tuple(value, 7) && !tuple(value, 8)) return {};
+    if(!tuple(value, 7) && !tuple(value, 8) && !tuple(value, 9)) return {};
     auto request = converter<m::HostRequest>::from(ctx, PyTuple_GET_ITEM(value, 0));
     auto response = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
     auto* stream = PyTuple_GET_ITEM(value, 2);
@@ -945,13 +955,19 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostGenerate> 
       left.emplace(std::move(*parsed));
     }
     std::optional<m::HostCacheScope> scope;
-    if(PyTuple_GET_SIZE(value) == 8 && PyTuple_GET_ITEM(value, 7) != Py_None) {
+    if(PyTuple_GET_SIZE(value) >= 8 && PyTuple_GET_ITEM(value, 7) != Py_None) {
       auto parsed = converter<m::HostCacheScope>::from(ctx, PyTuple_GET_ITEM(value, 7));
       if(!parsed) return {};
       scope.emplace(std::move(*parsed));
     }
-    return m::HostGenerate{std::move(*request), std::move(*response), stream == Py_True, std::move(*expected),
-                           std::move(mount),    poll == Py_True,      std::move(left),   std::move(scope)};
+    m::GenerationContext generation;
+    if(tuple(value, 9)) {
+      auto parsed = converter<m::GenerationContext>::from(ctx, PyTuple_GET_ITEM(value, 8));
+      if(!parsed) return {};
+      generation = std::move(*parsed);
+    }
+    return m::HostGenerate{std::move(*request), std::move(*response), stream == Py_True, std::move(*expected), std::move(mount),
+                           poll == Py_True,     std::move(left),      std::move(scope),  std::move(generation)};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::HostAux> {
@@ -1292,17 +1308,23 @@ template <> struct py_backend::converter<::pal::native_v1::model::RetainedAux> {
 template <> struct py_backend::converter<::pal::native_v1::model::RetainedGenerate> {
   static optional<::pal::native_v1::model::RetainedGenerate> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
-    if((!tuple(value, 3) && !tuple(value, 4)) || !PyBool_Check(PyTuple_GET_ITEM(value, 2))) return {};
+    if((!tuple(value, 3) && !tuple(value, 4) && !tuple(value, 5)) || !PyBool_Check(PyTuple_GET_ITEM(value, 2))) return {};
     auto opening = read_opening<m::GenerateOpening>(ctx, PyTuple_GET_ITEM(value, 0), generation_seed);
     auto id = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
     if(!opening || !id) return {};
     std::optional<m::HostCacheScope> scope;
-    if(PyTuple_GET_SIZE(value) == 4 && PyTuple_GET_ITEM(value, 3) != Py_None) {
+    if(PyTuple_GET_SIZE(value) >= 4 && PyTuple_GET_ITEM(value, 3) != Py_None) {
       auto parsed = converter<m::HostCacheScope>::from(ctx, PyTuple_GET_ITEM(value, 3));
       if(!parsed) return {};
       scope.emplace(std::move(*parsed));
     }
-    return m::RetainedGenerate{std::move(*opening), std::move(*id), PyTuple_GET_ITEM(value, 2) == Py_True, std::move(scope)};
+    m::GenerationContext generation;
+    if(tuple(value, 5)) {
+      auto parsed = converter<m::GenerationContext>::from(ctx, PyTuple_GET_ITEM(value, 4));
+      if(!parsed) return {};
+      generation = std::move(*parsed);
+    }
+    return m::RetainedGenerate{std::move(*opening), std::move(*id), PyTuple_GET_ITEM(value, 2) == Py_True, std::move(scope), std::move(generation)};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::HostBudgetCount> {

@@ -98,7 +98,7 @@ def portable_wire(request, streaming):
     return value
 
 
-def exchange(host, binding, request, identity, streaming, freeze=0, retained=False):
+def exchange(host, binding, request, identity, streaming, freeze=0, retained=False, context=None):
     left = None
     if freeze:
         host.mount(binding)
@@ -114,7 +114,7 @@ def exchange(host, binding, request, identity, streaming, freeze=0, retained=Fal
             retain_generate=True).generation_input
         assert seed is not None
     receipt = host.generate(binding.endpoint_id, request, identity, stream=streaming, timeout_ms=3000,
-                            config=binding, left=left, generation_input=seed)
+                            config=binding, left=left, generation_input=seed, context=context)
     heads = []
     try:
         for _ in range(100):
@@ -339,6 +339,89 @@ def test_native_gemini_parent_from_retained_budget_input(native_module, streamin
         full = portable_wire(second, streaming)
         extent = len(portable_wire(initial, streaming)["input"]) + 1
         assert fixture.seen[1][0] == {**full, "input": full["input"][extent:], "previous_interaction_id": "p1"}
+    finally:
+        host.close()
+        fixture.close()
+
+
+@pytest.mark.parametrize("retained", [False, True])
+def test_native_generation_context_compact_never_remembers_parent(native_module, retained):
+    from pal.llm.native_model_service import NativeGenerationContext, NativeGenerationPurpose
+
+    fixture = Loopback([(200, result("p1")), (200, result("p2", "p1")), (200, result("p3", "p1"))], False)
+    host = NativeModelHost(native_module)
+    try:
+        binding = config(fixture)
+        initial = replace(initial_request(), logical_scope_id="")
+        normal = NativeGenerationContext(legacy_scope="legacy")
+        compact = NativeGenerationContext(NativeGenerationPurpose.SEMANTIC_COMPACTION, "legacy")
+        first, _ = exchange(host, binding, initial, "r1", False, retained=retained, context=normal)
+        assert isinstance(first, NativeComplete)
+        second = followup(initial, first.response, False)
+        two, _ = exchange(host, binding, second, "r2", False, retained=retained, context=compact)
+        assert isinstance(two, NativeComplete)
+        third = followup(second, two.response, False)
+        three, _ = exchange(host, binding, third, "r3", False, retained=retained, context=normal)
+        assert isinstance(three, NativeComplete)
+        assert fixture.seen[0][0] == portable_wire(initial, False)
+        cut = len(portable_wire(initial, False)["input"]) + 1
+        for request, seen in ((second, fixture.seen[1][0]), (third, fixture.seen[2][0])):
+            full = portable_wire(request, False)
+            assert seen == {**full, "input": full["input"][cut:], "previous_interaction_id": "p1"}
+    finally:
+        host.close()
+        fixture.close()
+
+
+@pytest.mark.parametrize("canonical", [False, True])
+def test_production_gemini_typed_purpose_and_scope(native_module, monkeypatch, canonical):
+    from pal.llm.endpoint import ShapeEndpointInvoker
+    from pal.llm.native_model_invocation import NativeProjectionBridge
+    from pal.llm.transport import DirectEndpointTransport
+    from pal.llm.shapes.gemini import GeminiInteractionsCodec
+    from tests.test_model_switch import endpoint
+
+    fixture = Loopback([(200, result("p1")), (200, result("p2", "p1")), (200, result("p3", "p1"))], False)
+    host = NativeModelHost(native_module)
+    try:
+        spec = endpoint("fixture", "gemini-fixture", provider="google", transport="http",
+                        wire_shape="gemini_interactions", base_url=fixture.url,
+                        capabilities_blob={"continuation_mode": "auto", "prompt_cache": {"enabled": False}},
+                        thinking_levels_blob=["off"], default_thinking_level="off")
+        invoker = ShapeEndpointInvoker(
+            transport=DirectEndpointTransport(credential_resolver=lambda _: "offline"),
+            native_model_host=host, native_model_auto=True,
+            native_projection_bridge=NativeProjectionBridge(host, direct=True),
+        )
+        first = replace(initial_request(), logical_scope_id="canonical" if canonical else "",
+                        metadata={"prompt_cache_scope_id": "legacy"})
+
+        def forbidden(*args, **kwargs):
+            pytest.fail("typed generation context cannot use Python provider wire or lineage")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(invoker.transport, "frames", forbidden)
+            patch.setattr(invoker.lineage, "match", forbidden)
+            patch.setattr(invoker.lineage, "remember", forbidden)
+            patch.setattr(GeminiInteractionsCodec, "encode", forbidden)
+            assert invoker.native_direct_for(spec, first)
+            one, _ = invoker.invoke(spec, first, timeout_seconds=4)
+            second = replace(followup(first, one, False), metadata={
+                "purpose": "memory_compaction_engine",
+                "prompt_cache_scope_id": "ignored" if canonical else "legacy",
+            })
+            assert invoker.native_direct_for(spec, second)
+            two, _ = invoker.invoke(spec, second, timeout_seconds=4)
+            third = replace(followup(second, two, False), metadata=first.metadata)
+            assert invoker.native_direct_for(spec, third)
+            three, _ = invoker.invoke(spec, third, timeout_seconds=4)
+            assert three.provider_generation_id == "p3"
+
+        cut = len(portable_wire(first, False)["input"]) + 1
+        assert len(fixture.seen) == 3
+        for request, seen in ((second, fixture.seen[1][0]), (third, fixture.seen[2][0])):
+            full = portable_wire(request, False)
+            assert seen == {**full, "input": full["input"][cut:], "previous_interaction_id": "p1"}
     finally:
         host.close()
         fixture.close()

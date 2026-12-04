@@ -310,13 +310,13 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       bool stateful = false;
       if constexpr(requires {
                      Converter::stateful_generation(config);
-                     Converter::prepare_stateful(config, *cmd.request, cmd.cache_scope, cmd.streaming, projection, wire_storage, generation_policy_owner,
-                                                 attempt, evidence);
+                     Converter::prepare_stateful(config, *cmd.request, cmd.cache_scope, std::move(cmd.context), cmd.streaming, projection, wire_storage,
+                                                 generation_policy_owner, attempt, evidence);
                    }) {
         stateful = Converter::stateful_generation(config);
         if(stateful)
-          prepared = Converter::prepare_stateful(config, *cmd.request, cmd.cache_scope, cmd.streaming, projection, wire_storage, generation_policy_owner,
-                                                 attempt, evidence);
+          prepared = Converter::prepare_stateful(config, *cmd.request, cmd.cache_scope, std::move(cmd.context), cmd.streaming, projection, wire_storage,
+                                                 generation_policy_owner, attempt, evidence);
       }
       if(!stateful && cmd.cache_scope) return complete<GenerateResult>(done, invalid_shape_request("cache scope requires a stateful native shape"));
       if(!stateful) {

@@ -289,6 +289,32 @@ class NativeModelMountError(LLMTransportError):
 
 
 CacheScopeWireValue = tuple[str, str] | tuple[str, str, bool] | tuple[str, str, bool, NativeKeepaliveToken]
+GenerationContextWire = tuple[int, str]
+
+
+class NativeGenerationPurpose(IntEnum):
+    CONVERSATION = 0
+    SEMANTIC_COMPACTION = 1
+
+
+@dataclass(frozen=True, slots=True)
+class NativeGenerationContext:
+    purpose: NativeGenerationPurpose = NativeGenerationPurpose.CONVERSATION
+    legacy_scope: str = ""
+
+    @classmethod
+    def from_request(cls, request: LLMRequestIR) -> NativeGenerationContext:
+        purpose = (NativeGenerationPurpose.SEMANTIC_COMPACTION
+                   if request.metadata.get("purpose") == "memory_compaction_engine"
+                   else NativeGenerationPurpose.CONVERSATION)
+        scope = "" if request.logical_scope_id else request.metadata.get("prompt_cache_scope_id") or ""
+        if not isinstance(scope, str):
+            raise NativeModelError(NativeFailure(FailureKind.INVALID_REQUEST, SubmissionExtent.NOT_SUBMITTED,
+                                                 "native generation scope must be text"))
+        return cls(purpose, scope)
+
+    def wire(self) -> GenerationContextWire:
+        return (int(self.purpose), self.legacy_scope)
 
 
 @dataclass(frozen=True, slots=True)
@@ -764,7 +790,7 @@ class NativeModelBinding(Protocol):
     def mount(self, value: MountWireValue) -> tuple[int, int, int, int]: ...
     def retire(self, endpoint: str) -> tuple[int, int]: ...
     def retain(self, endpoints: tuple[str, ...]) -> tuple[int, int]: ...
-    def generate(self, value: tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue]) -> Tagged: ...
+    def generate(self, value: tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue | None, GenerationContextWire]) -> Tagged: ...
     def prepare_aux(self, value: AuxiliaryValue) -> Tagged: ...
     def prepare_generation(self, value: tuple[tuple[BudgetValue, NativeBudgetLimits], bool]) -> tuple[tuple[BudgetPlanValue, object | None], object | None]: ...
     def prepare_compact_generation(self, value: tuple[tuple[BudgetValue, NativeBudgetLimits], bool, bool] |
@@ -779,7 +805,7 @@ class NativeModelBinding(Protocol):
     def finish_compact(self, value: tuple[int, bool]) -> bool: ...
     def open_source_price(self, value: OpeningValue) -> Tagged: ...
     def prepare_retained_aux(self, value: tuple[OpeningValue, int, int, int]) -> Tagged: ...
-    def generate_retained(self, value: tuple[OpeningValue, str, bool] | tuple[OpeningValue, str, bool, CacheScopeWireValue]) -> Tagged: ...
+    def generate_retained(self, value: tuple[OpeningValue, str, bool] | tuple[OpeningValue, str, bool, CacheScopeWireValue] | tuple[OpeningValue, str, bool, CacheScopeWireValue | None, GenerationContextWire]) -> Tagged: ...
     def open_retained_count(self, value: OpeningValue) -> Tagged: ...
     def prepare_budget_count(self, value: tuple[AuxiliaryValue, object]) -> Tagged: ...
     def prepare_left(self, value: tuple[tuple[str, str, int], bool, str | tuple[str, tuple[MessageSlot, ...]]]) -> tuple[int, str, int, int]: ...
@@ -997,6 +1023,10 @@ class NativeModelHost:
             self.supports_gemini_provider_evidence = binding_module.MODEL_GEMINI_PROVIDER_EVIDENCE_ENABLED == 1
         except AttributeError:
             self.supports_gemini_provider_evidence = False
+        try:
+            self.supports_generation_context = binding_module.MODEL_GENERATION_CONTEXT_ENABLED == 1
+        except AttributeError:
+            self.supports_generation_context = False
         try:
             self.supports_provider_evidence = binding_module.MODEL_RESPONSE_PROVIDER_EVIDENCE_ENABLED == 1
         except AttributeError:
@@ -1561,7 +1591,11 @@ class NativeModelHost:
                  expected_wire: Mapping[str, Any] | None = None, config: EndpointConfiguration | None = None,
                  poll: bool = False, left: NativeLeftToken | None = None,
                  generation_input: NativeGenerationInput | None = None, layout: NativeInputLayout = NativeInputLayout(),
-                 cache_scope: NativeGenerationCacheScope | None = None) -> NativeStreamReceipt:
+                 cache_scope: NativeGenerationCacheScope | None = None,
+                 context: NativeGenerationContext | None = None) -> NativeStreamReceipt:
+        if context is not None and not self.supports_generation_context:
+            raise NativeModelError(NativeFailure(FailureKind.UNSUPPORTED, SubmissionExtent.NOT_SUBMITTED,
+                                                 "native generation context unavailable"))
         if cache_scope is not None and cache_scope.compact_token is not None:
             if not self.supports_anthropic_compact_claim or not cache_scope.keepalive_requested:
                 raise NativeModelError(NativeFailure(FailureKind.UNSUPPORTED, SubmissionExtent.NOT_SUBMITTED, "native Anthropic compact claim unavailable"))
@@ -1572,7 +1606,10 @@ class NativeModelHost:
                 raise NativeModelError(NativeFailure(FailureKind.INVALID_REQUEST, SubmissionExtent.NOT_SUBMITTED,
                                                      "retained generation cannot take a wire override"))
             opening = self._measured_opening(endpoint, request, generation_input, config, timeout_ms, poll, left, layout)
-            if cache_scope is None:
+            if context is not None:
+                tagged = self._require().generate_retained((opening, response_id, stream,
+                    cache_scope.wire() if cache_scope is not None else None, context.wire()))
+            elif cache_scope is None:
                 tagged = self._require().generate_retained((opening, response_id, stream))
             else:
                 tagged = self._require().generate_retained((opening, response_id, stream, cache_scope.wire()))
@@ -1581,7 +1618,9 @@ class NativeModelHost:
             access = left.access if left is not None else None
             proof = "" if expected_wire is None else json.dumps(dict(expected_wire), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
             command = (self._request(endpoint, request, timeout_ms), response_id, stream, proof, mount, poll, access)
-            if cache_scope is None:
+            if context is not None:
+                tagged = self._require().generate((*command, cache_scope.wire() if cache_scope is not None else None, context.wire()))
+            elif cache_scope is None:
                 tagged = self._require().generate(command)
             else:
                 tagged = self._require().generate((*command, cache_scope.wire()))

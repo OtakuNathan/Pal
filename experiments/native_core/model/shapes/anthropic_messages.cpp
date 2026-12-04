@@ -487,7 +487,7 @@ struct AnthropicConverter {
     return finish(state, std::get<0>(body));
   }
   static ShapeResult<http::Request> prepare_stateful(EndpointConfig const& config, ir::Request const& request, std::optional<GenerationCacheScope> const& scope,
-                                                     bool streaming, ProjectionCache<AnthropicConverter>& projection,
+                                                     GenerationContext, bool streaming, ProjectionCache<AnthropicConverter>& projection,
                                                      std::shared_ptr<WireStorage> const& storage, GenerationState& owner, GenerationAttempt& attempt,
                                                      GenerationEvidence& evidence) {
     auto policy = economic_policy(config.model_options.at("anthropic_cache_policy"));

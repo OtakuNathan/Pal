@@ -19,6 +19,13 @@ struct GenerationCacheScope {
   bool keepalive_requested = false;
   std::optional<anthropic_cache::Ticket> compact_claim{};
 };
+enum class GenerationPurpose : std::uint8_t { conversation, semantic_compaction };
+// Typed owner context, independent of provider wire and projection scope.
+// Legacy scope is consulted only if the canonical logical scope is empty.
+struct GenerationContext {
+  GenerationPurpose purpose = GenerationPurpose::conversation;
+  std::string legacy_scope;
+};
 struct Generate {
   ir::RequestRef request;
   std::string response_message_id;
@@ -28,6 +35,7 @@ struct Generate {
   // Native-owned projections omit this value.
   std::optional<ir::Json> expected_wire{};
   std::optional<GenerationCacheScope> cache_scope{};
+  GenerationContext context{};
 };
 struct Next {
   StreamId id;

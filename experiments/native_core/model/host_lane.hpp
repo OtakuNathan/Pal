@@ -678,7 +678,8 @@ public:
     if(input.cache_scope)
       scope.emplace(
           GenerationCacheScope{std::move(input.cache_scope->turn), std::move(input.cache_scope->frontier_turn), input.cache_scope->keepalive_requested});
-    Generate command{std::move(request), std::move(input.response_id), input.stream, input.input.timeout_ms, std::move(expected), std::move(scope)};
+    Generate command{std::move(request), std::move(input.response_id), input.stream, input.input.timeout_ms, std::move(expected),
+                     std::move(scope),   std::move(input.context)};
     if(claim) {
       open_generation(std::move(service), std::move(endpoint), std::move(command), input.poll, true, std::move(done), claim);
       return;
@@ -1503,11 +1504,12 @@ private:
 public:
   HostGenerateResult generate_retained(RetainedGenerate value) noexcept {
     if(value.response_id.empty()) return host_failure(FailureKind::invalid_request, Extent::not_submitted, "missing response identity");
-    return open_measured<HostGenerateResult>(std::move(value.opening),
-                                             HostGenerate{{}, std::move(value.response_id), value.stream, {}, {}, false, {}, std::move(value.cache_scope)},
-                                             [](ModelHostState& state, HostGenerate input, auto done, ir::RequestRef right) {
-                                               state.generate(std::move(input), std::move(done), std::move(right));
-                                             });
+    return open_measured<HostGenerateResult>(
+        std::move(value.opening),
+        HostGenerate{{}, std::move(value.response_id), value.stream, {}, {}, false, {}, std::move(value.cache_scope), std::move(value.context)},
+        [](ModelHostState& state, HostGenerate input, auto done, ir::RequestRef right) {
+          state.generate(std::move(input), std::move(done), std::move(right));
+        });
   }
   HostAuxResult prepare_retained_aux(RetainedAux value) noexcept {
     if(value.kind == AuxKind::describe_compact) value.opening.poll = false;

@@ -327,6 +327,7 @@ struct HostGenerate {
   bool poll = false;
   std::optional<LeftAccess> left{};
   std::optional<HostCacheScope> cache_scope{};
+  GenerationContext context{};
 };
 struct HostAux {
   HostRequest input;
@@ -371,6 +372,7 @@ struct RetainedGenerate {
   std::string response_id;
   bool stream;
   std::optional<HostCacheScope> cache_scope{};
+  GenerationContext context{};
 };
 struct RetainedAux {
   GenerateOpening opening;

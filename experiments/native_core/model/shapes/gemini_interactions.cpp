@@ -146,6 +146,7 @@ struct GeminiConverter {
     std::optional<CacheDigest> input;
     std::size_t items = 0;
     std::string scope, root;
+    bool remember = true;
     std::optional<ParentChoice> parent;
     std::optional<http::Request> fallback;
   };
@@ -171,7 +172,7 @@ struct GeminiConverter {
     return lower;
   }
   static ShapeResult<http::Request> prepare_stateful(EndpointConfig const& config, ir::Request const& request,
-                                                     std::optional<GenerationCacheScope> const& cache_scope, bool streaming,
+                                                     std::optional<GenerationCacheScope> const& cache_scope, GenerationContext context, bool streaming,
                                                      ProjectionCache<GeminiConverter>& cache, std::shared_ptr<WireStorage> const& storage,
                                                      GenerationState& owner, GenerationAttempt& attempt, GenerationEvidence&) {
     if(cache_scope) return invalid_shape_request("interaction continuation cannot use cache scope");
@@ -185,7 +186,8 @@ struct GeminiConverter {
       if(auto* error = std::get_if<Failure>(&digest)) return std::move(*error);
       attempt.input = lineage.input;
       attempt.items = lineage.items;
-      attempt.scope = request.logical_scope_id;
+      attempt.scope = request.logical_scope_id.empty() ? std::move(context.legacy_scope) : request.logical_scope_id;
+      attempt.remember = context.purpose == GenerationPurpose::conversation;
       attempt.root = std::move(std::get<0>(digest));
       ParentQuery query{attempt.scope, attempt.root, attempt.items, {}};
       for(auto id : owner.parents->known(attempt.scope))
@@ -228,7 +230,8 @@ struct GeminiConverter {
   }
   static void discard_attempt(GenerationState&, GenerationAttempt& attempt) noexcept { attempt = {}; }
   static ShapeStatus finish_generation(GenerationState& owner, GenerationAttempt& attempt, Completed const& completed) {
-    if(!attempt.input || !attempt.items || attempt.scope.empty() || !completed.response || completed.replay != ReplayProof::exact) return {};
+    if(!attempt.remember || !attempt.input || !attempt.items || attempt.scope.empty() || !completed.response || completed.replay != ReplayProof::exact)
+      return {};
     auto response = completed.response;
     if(response->finish_reason != ir::Finish::stop && response->finish_reason != ir::Finish::tool_calls) return {};
     auto const& replay = response->message.replay;

@@ -1470,3 +1470,12 @@ durable history commit. Future reuse still requires an actual eligible
 replay identity and exact projected history proof; an observation alone
 does not grant authority to change history. Semantic compaction purpose
 and legacy metadata-derived scopes remain explicit admission debt.
+
+ABI 53 / host SO 53 adds a provider-neutral typed generation context to the
+same Portal Generate receipt contract, including retained measured input.
+It conveys the request purpose and a legacy logical scope only when the
+canonical scope is absent. The model may use previously proved parent
+lineage for a semantic-compaction request but never remembers that result
+as a parent. Canonical scope remains authoritative. No provider payload,
+generic metadata, or untyped configuration is added to the resident
+request path.

@@ -30,7 +30,7 @@ from pal.llm.native_anthropic_evidence import NativeAnthropicSettlement, NativeK
 from pal.llm.native_model_service import (
     BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeComplete, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeEndpointConfig, EndpointConfiguration, NativeLeftToken,
     NativeFailure, NativeInputLayout, NativeItem, NativeKeepaliveCompleted, NativeModelError, NativeModelHost, NativeObservation, NativePollError,
-    NativeReasoning, NativeText, NativeTool, SubmissionExtent, read_native_preview, read_native_preview_commits, NativeCacheMarkerEvidence, NativeWireDescription, NativeAnthropicEvidence, NativeGenerationCacheScope,
+    NativeReasoning, NativeText, NativeTool, SubmissionExtent, read_native_preview, read_native_preview_commits, NativeCacheMarkerEvidence, NativeWireDescription, NativeAnthropicEvidence, NativeGenerationCacheScope, NativeGenerationContext,
 )
 from pal.llm.request_contracts import NATIVE_LOCAL_REQUEST_FIELDS, NativeGenerationInput
 from pal.llm.shapes.base import EncodedRequest
@@ -354,7 +354,7 @@ class NativeRouteAdmission:
     def select(binding: EndpointCodec, request: LLMRequestIR | None, *, root_instructions: bool = False,
                shape_policy: bool = False, anthropic_scope: bool = False, automatic_cache: bool = False,
                response_markers: bool = False, completion_markers: bool = False, anthropic_economics: bool = False,
-               gemini_evidence: bool = False) -> NativeRouteReason:
+               gemini_evidence: bool = False, generation_context: bool = False) -> NativeRouteReason:
         if not isinstance(binding, LLMEndpoint):
             return NativeRouteReason.ACCESS
         spec = binding.spec
@@ -394,12 +394,12 @@ class NativeRouteAdmission:
             return NativeRouteReason.WIRE_POLICY
         if request is None:
             return NativeRouteReason.DIRECT
-        if spec.supports_response_continuation and (
-                request.metadata.get("purpose") == "memory_compaction_engine"
-                or (not request.logical_scope_id and request.metadata.get("prompt_cache_scope_id"))):
-            # Native purpose/scope ownership is a separate migration
-            # boundary; do not reinterpret the portable lineage contract.
-            return NativeRouteReason.WIRE_POLICY
+        if spec.supports_response_continuation:
+            legacy_scope = "" if request.logical_scope_id else request.metadata.get("prompt_cache_scope_id") or ""
+            if not isinstance(legacy_scope, str):
+                return NativeRouteReason.WIRE_POLICY
+            if not generation_context and (request.metadata.get("purpose") == "memory_compaction_engine" or legacy_scope):
+                return NativeRouteReason.WIRE_POLICY
         policy = request.policy
         if (set(request.metadata) - _LOCAL_REQUEST or policy.thinking_selection != "configured"
                 or (policy.thinking_budget_tokens is not None and not (shape_policy and context.wire_shape == WireShape.ANTHROPIC_MESSAGES))
@@ -1133,9 +1133,12 @@ def iterate_native_model(
                     native_request, left = projection_bridge.prepare(spec.endpoint_id, native_request)
                 right_count = len(native_request.messages)
             source = projection_bridge.source_kind(left) if projection_bridge is not None else NativeProjectionSource.CONTIGUOUS
+        context = NativeGenerationContext.from_request(request) if spec.supports_response_continuation else None
+        if context == NativeGenerationContext():
+            context = None
         receipt = host.generate(spec.endpoint_id, native_request, response_id, stream=stream, timeout_ms=int(timeout_seconds * 1000),
                                 expected_wire=proof, config=_native_config(host, bound, request, anthropic_policy=anthropic_policy), poll=poll, left=left,
-                                generation_input=generation_input, layout=layout,
+                                generation_input=generation_input, layout=layout, context=context,
                                 cache_scope=NativeGenerationCacheScope(str(request.metadata.get("turn_id") or request.metadata.get("artifact_turn_id") or ""),
                                         str(request.metadata.get("turn_id", "")), keepalive_requested, compact_token) if anthropic_policy is not None else None)
     try:

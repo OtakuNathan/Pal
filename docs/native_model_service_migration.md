@@ -243,3 +243,27 @@ Semantic-compaction purpose and metadata-derived scope admission still
 require a typed native generation context. ChatGPT OAuth/WebSocket,
 native orchestration and the remaining acceptance inventory are not
 complete. No external provider submission or live activation.
+
+Gemini purpose/scope milestone (ABI 53): the closed Generate operation
+now carries an owned typed purpose and fallback logical scope independently
+of the provider wire. Both contiguous and retained measured inputs carry
+the same context. The canonical scope wins over legacy metadata. A compact
+request may chain to existing exact lineage but does not publish a new
+parent record, matching portable behavior. The transitional facade converts
+its original metadata at ingress; no Python transport, codec or lineage
+execution is needed for these cases. In the native model output, scope,
+purpose and lineage authority remain separate from L/R projection ownership.
+
+Focused verification: 26 Gemini continuation tests, including retained
+and inline special-purpose parity, production-path legacy/canonical scope
+selection with Python codec and lineage forbidden, CTest 43/43, mypy
+102 files. The read-only 22-endpoint audit confirms 19 ordinary direct
+routes and only the three ChatGPT OAuth/WebSocket endpoints blocked on
+access; all three configured Gemini endpoints also select direct for
+the semantic-compaction and legacy-scope combinations.
+Broader verification: 281 tests passed and one opposite-mode ABI skip;
+the architecture inventory caught three unnecessary dynamic capability
+lookups. They were replaced by the explicit typed attribute and existing
+capability negotiation convention; the affected native and architecture
+rerun passed 39 cases (9 deselected), and mypy passed again. No new state
+machine or generated relation changed since the ABI 52 actual TLC run.

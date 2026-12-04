@@ -127,7 +127,8 @@ class ShapeEndpointInvoker:
                                                response_markers=allow_marker_generation and self._native_marker_generation(self.native_model_host),
                                                completion_markers=allow_marker_generation and self._native_completion_marker_generation(self.native_model_host),
                                                anthropic_economics=allow_marker_generation and self._native_anthropic_generation(self.native_model_host),
-                                               gemini_evidence=self.native_model_host.supports_gemini_provider_evidence) is NativeRouteReason.DIRECT
+                                               gemini_evidence=self.native_model_host.supports_gemini_provider_evidence,
+                                               generation_context=self.native_model_host.supports_generation_context) is NativeRouteReason.DIRECT
 
     def _native_marker_generation(self, host: NativeModelHost) -> bool:
         return (self.native_direct_projection and host.supports_marker_evidence and host.supports_wire_diagnostics
@@ -717,7 +718,8 @@ class ShapeEndpointInvoker:
                                                    response_markers=self._native_marker_generation(native_host),
                                                    completion_markers=self._native_completion_marker_generation(native_host),
                                                    anthropic_economics=self._native_anthropic_generation(native_host),
-                                                   gemini_evidence=native_host.supports_gemini_provider_evidence)
+                                                   gemini_evidence=native_host.supports_gemini_provider_evidence,
+                                                   generation_context=native_host.supports_generation_context)
             if projection is not None and reason is NativeRouteReason.DIRECT:
                 reason = NativeRouteReason.WIRE_POLICY  # pinned compatibility plan
             if reason is not NativeRouteReason.DIRECT:
