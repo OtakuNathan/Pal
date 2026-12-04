@@ -5999,3 +5999,36 @@ zero failures: 9,518 native passes / 99 skips, 8,624 portable passes /
 993 skips. The installed-image and integrated Memcheck checks are tracked
 separately; the same-image CPU and poll-ticket benchmark above does not
 substitute for them. Proof: `/var/tmp/pal-filtered-presentation.r7zdqC`.
+
+The installed filtered-presentation CPython 3.12 image subsequently passed
+all seven selected presentation/default-resident cases. Both private
+filtered-poll cancellation/heartbeat cases passed unsuppressed Memcheck
+with zero access errors. On the default interpreter allocator the process
+reported 240 definite bytes in three Pydantic extension allocations and
+1,696 possible bytes; zero indirect loss. An alternate `PYTHONMALLOC=malloc`
+run reported CPython import/type registration allocations as well and is
+retained separately, not compared numerically against the default allocator.
+Neither run establishes whole-process leak freedom.
+
+## Scoped Messages and native L/R (d9de89fc)
+
+The initial tests uncovered a scoped reminder metadata refusal. The owner
+now retains the raw record and normalizes its three proven local fields
+only in the distinct scope-preserving wire projection. All eleven final
+scope cases passed, including exact Python wire proof under a runtime
+prompt that forbids native L/R materialization, four contiguous/split
+wire layouts, independent ordinary/scope cache tokens, and typed invalid
+predecessor/feature refusals. The broader suite passed 240 tests; 102-file
+mypy passed. Portable-focused verification returned 169 passes/seven skips.
+All 42 exception-disabled CTests passed.
+
+Actual TLC regenerated and checked history-round (two safe/two mutant),
+turn-publication (five safe/15 mutant), and model-registry (35 safe/115
+mutant) configurations. All eight detached full local batches passed:
+9,529 native / 99 skipped, 8,624 portable / 1,004 skipped. All eleven
+scoped cases passed default-allocator Memcheck: zero access errors, 240
+definite bytes in three Pydantic extension allocations, 1,216 possible,
+zero indirect. The alternate malloc-allocator run is retained separately;
+it also had zero access errors but reported interpreter import/registration
+allocations. This is not whole-process leak freedom. Installed-wheel
+verification is tracked separately. Proof: `/var/tmp/pal-anthropic-scope.HnlxRv`.
