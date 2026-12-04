@@ -333,3 +333,27 @@ nonstream refusal before wire. Actual TLC on
 relation, passed; all four deliberate missing-namespace-guard and
 incomplete-success mutants produced their intended counterexamples.
 The new guard model is in the full registry proof runner.
+
+Immutable WebSocket wire milestone (ABI 56): the generic transport now
+accepts a transferred chunk manifest as a single logical message without
+concatenating or reserializing frozen bytes. Libcurl owns frame masking,
+fragmentation and partial writes; the owner lane advances bounded
+fragment batches, releases only fully consumed pins, and validates
+incremental text UTF-8 across chunk boundaries. Invalid manifests are
+refused before wire and do not invalidate a usable connection. Real
+loopback text split inside Unicode code points, large binary fragments,
+invalid-manifest refusal and cancellation during a backpressured 32 MiB
+manifest are verified. The existing generated WebSocket operation phase
+is unchanged; the added `WebSocketChunkSendSafety` guard model proves
+release only after actual consumption, exact prefix, no early success
+and typed failure. Actual lower ownership TLC: 5 safe checks, 13 expected
+mutant counterexamples, including the four new broken-fragment mutants.
+Actual full model-registry TLC, including the subscription guard:
+46 safe checks and 149 expected mutant counterexamples. The isolated
+fragmented-text path under Valgrind retained 0 bytes and reported 0 errors.
+Final exception-disabled build, CTest 44/44, 111 focused WebSocket/model/
+subscription/Gemini regressions (1 opposite-mode ABI skip), and eight
+repeat backpressure cancellation cases passed. The actual production
+Responses WebSocket model operation, connection-specific previous-id
+selection, and OAuth remain unported; the manifest is a transport
+mechanism, not evidence of direct subscription route availability.

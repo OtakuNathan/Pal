@@ -37,6 +37,7 @@ struct LifetimeReceiver final : Receiver {
 struct Test {
   Connection& socket;
   flux_foundry::uv_executor& ff;
+  uv_loop_t* loop;
   std::string mode;
   uv_timer_t timer{};
   bool timer_open = false;
@@ -156,6 +157,72 @@ struct Test {
       stop();
       return;
     }
+    if(mode == "chunk_cancel") {
+      if(step++ == 0) {
+        check(std::holds_alternative<Opened>(value));
+        pal::native_v1::http::ChunkBody body;
+        auto chunk = pal::native_v1::http::Pool::seal_upload_chunk(std::string(256 * 1024, 'x'));
+        body.chunks.assign(128, chunk); // 32 MiB, pins only; force backpressure.
+        check(uv_timer_init(loop, &timer) == 0);
+        timer_open = true;
+        timer.data = this;
+        check(uv_timer_start(&timer, [](uv_timer_t* h) noexcept { static_cast<Test*>(h->data)->socket.shutdown(); }, 50, 0) == 0);
+        issue(Send{{MessageKind::binary, {}}, 3000, std::move(body)});
+      } else {
+        check(std::holds_alternative<Cancelled>(value));
+        stop();
+      }
+      return;
+    }
+    if(mode == "chunk_text" || mode == "chunk_binary" || mode == "chunk_invalid") {
+      using pal::native_v1::http::ChunkBody;
+      using pal::native_v1::http::Pool;
+      if(step == 0) {
+        check(std::holds_alternative<Opened>(value));
+        ++step;
+        ChunkBody body;
+        auto add = [&](std::string bytes) { body.chunks.push_back(Pool::seal_upload_chunk(std::move(bytes))); };
+        if(mode == "chunk_text") {
+          add("hello");
+          add("\xe4");
+          add("\xb8\x96\xe7");
+          add("\x95\x8c");
+          for(unsigned i = 0; i < 10; ++i) add(std::string(128 * 1024, 'x'));
+          issue(Send{{MessageKind::text, {}}, 3000, std::move(body)});
+        } else if(mode == "chunk_binary") {
+          add(std::string("\0\xff\x80", 3));
+          add(std::string(1024 * 1024, 'x'));
+          add(std::string(1024 * 1024, 'y'));
+          issue(Send{{MessageKind::binary, {}}, 3000, std::move(body)});
+        } else {
+          add("\xe4");
+          add("bad");
+          issue(Send{{MessageKind::text, {}}, 3000, std::move(body)});
+        }
+        return;
+      }
+      if(mode == "chunk_invalid" && step >= 1 && step <= 5) {
+        auto* refused = std::get_if<Failure>(&value);
+        check(refused && refused->kind == FailureKind::invalid_request && refused->extent == Extent::connected);
+        auto index = step++;
+        if(index == 1) issue(Send{{MessageKind::binary, {}}, 2000, ChunkBody{{{}}}});
+        else if(index == 2) issue(Send{{MessageKind::binary, {}}, 2000, ChunkBody{{Pool::seal_upload_chunk("")}}});
+        else if(index == 3) issue(Send{{MessageKind::binary, "conflict"}, 2000, ChunkBody{{Pool::seal_upload_chunk("one")}}});
+        else if(index == 4) issue(Send{{MessageKind::binary, {}}, 2000, ChunkBody{{Pool::seal_upload_chunk(std::string(20, 'x'))}}});
+        else issue(Send{{MessageKind::text, "hello"}, 2000});
+        return;
+      }
+      if(step == 1 || (mode == "chunk_invalid" && step == 6)) {
+        check(std::holds_alternative<Sent>(value));
+        step = 7;
+        issue(Receive{3000});
+        return;
+      }
+      auto* answer = std::get_if<Message>(&value);
+      check(answer && answer->kind == MessageKind::text && answer->bytes == "ok");
+      stop();
+      return;
+    }
     if(auto* f = std::get_if<Failure>(&value)) {
       std::cerr << "failure " << static_cast<int>(f->kind) << " code " << f->transport_code << " extent " << static_cast<int>(f->extent) << "\n";
       check((mode == "limit" && f->kind == pal::native_v1::http::FailureKind::limit) ||
@@ -230,7 +297,7 @@ int main(int argc, char** argv) {
     config.headers = {{"X-Arbitrary", "one"}};
     config.timeout_ms = 3000;
     if(argc >= 4) config.ca_bundle = argv[3];
-    if(std::string_view(argv[2]) == "limit") config.max_message_bytes = 10;
+    if(std::string_view(argv[2]) == "limit" || std::string_view(argv[2]) == "chunk_invalid") config.max_message_bytes = 10;
     auto created = Connection::create(loop, std::move(config));
     check(std::holds_alternative<std::unique_ptr<Connection>>(created));
     auto& owner = std::get<std::unique_ptr<Connection>>(created);
@@ -250,7 +317,7 @@ int main(int argc, char** argv) {
       check(submission.submit(Open{}, ReceiverPin{}) == Admission::closed);
     } else {
       auto& connection = *owner;
-      Test test{connection, ff, argv[2]};
+      Test test{connection, ff, &loop, argv[2]};
       if(test.mode == "pre_cancel") {
         auto receiver = std::make_shared<PreCancelReceiver>();
         auto never = std::make_shared<NeverReceiver>();

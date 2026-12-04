@@ -1512,3 +1512,17 @@ only its explicitly authorized namespace. Adaptation happens before
 sealing L, rather than rewriting historical JSON on every request.
 A subscription-specific HTTP fixture exercises the codec only; actual
 WebSocket generation and OAuth admission are still separate work.
+
+### Immutable WebSocket message manifests (image ABI 56 / host SO 56)
+
+The generic `ws::Send` accepts either one contiguous message or an owned
+manifest of immutable resident wire pins. The lower transport uses libcurl
+WebSocket fragmentation for one logical message, with the type bit on
+all fragments and continuation on all nonfinal fragments
+([libcurl send contract](https://curl.se/libcurl/c/curl_ws_send.html)).
+It neither parses provider JSON nor concatenates L. An incremental
+UTF-8 validator checks text across arbitrary chunk boundaries before
+submission. A bounded batch advances actual byte offsets, releasing a
+pin only after libcurl accepts its entire fragment. Unsealed, empty,
+over-budget, conflicting and invalid-text manifests are refused before
+send. Lower cancellation detaches the action and all remaining pins.

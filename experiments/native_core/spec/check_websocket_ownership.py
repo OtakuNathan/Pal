@@ -96,6 +96,22 @@ def main() -> int:
                 cfg = safety.with_suffix(".cfg")
                 (mutant / cfg.name).write_text(cfg.read_text())
                 check(mutant / safety.name, label, phase, invariant)
+        chunks = SPEC / "WebSocketChunkSendSafety.tla"
+        phase = SPEC / "WebSocketOperationPhase.tla"
+        check(chunks, "chunk_send_safety", phase)
+        for label, before, after, invariant in (
+            ("chunk_release_early", r"/\ index \in Ids /\ offset = Bytes", r"/\ index \in Ids", "ReleasedConsumed"),
+            ("chunk_skip_pin", "index' = index+1", "index' = index+2", "ExactPrefix"),
+            ("chunk_early_success", r"/\ index = Chunks+1", r"/\ TRUE", "SuccessExact"),
+            ("chunk_failure_success", "success' = FALSE", "success' = TRUE", "SuccessExact"),
+        ):
+            mutant = work / label
+            mutant.mkdir()
+            module = mutant / chunks.name
+            module.write_text(replace_one(chunks.read_text(), before, after))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nCONSTANTS Chunks = 3 Bytes = 2\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, label, phase, invariant)
     return 0
 
 

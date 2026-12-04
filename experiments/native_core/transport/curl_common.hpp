@@ -44,30 +44,40 @@ inline CURLcode curl_init_status() noexcept {
   static CurlGlobal global;
   return global.status;
 }
-inline bool utf8(std::string_view s) noexcept {
-  for(std::size_t i = 0; i < s.size();) {
-    unsigned char c = static_cast<unsigned char>(s[i++]);
-    if(c < 0x80) continue;
-    unsigned count;
-    std::uint32_t cp;
-    if(c >= 0xc2 && c <= 0xdf) {
-      count = 1;
-      cp = c & 31;
-    } else if(c >= 0xe0 && c <= 0xef) {
-      count = 2;
-      cp = c & 15;
-    } else if(c >= 0xf0 && c <= 0xf4) {
-      count = 3;
-      cp = c & 7;
-    } else return false;
-    if(count > s.size() - i) return false;
-    for(unsigned j = 0; j < count; ++j) {
-      auto next = static_cast<unsigned char>(s[i++]);
-      if((next & 0xc0) != 0x80) return false;
-      cp = (cp << 6) | (next & 63);
+class Utf8Stream {
+  unsigned remaining_ = 0;
+  std::uint32_t cp_ = 0, minimum_ = 0;
+
+public:
+  bool append(std::string_view bytes) noexcept {
+    for(unsigned char c : bytes) {
+      if(!remaining_) {
+        if(c < 0x80) continue;
+        if(c >= 0xc2 && c <= 0xdf) {
+          remaining_ = 1;
+          cp_ = c & 31;
+          minimum_ = 0x80;
+        } else if(c >= 0xe0 && c <= 0xef) {
+          remaining_ = 2;
+          cp_ = c & 15;
+          minimum_ = 0x800;
+        } else if(c >= 0xf0 && c <= 0xf4) {
+          remaining_ = 3;
+          cp_ = c & 7;
+          minimum_ = 0x10000;
+        } else return false;
+      } else {
+        if((c & 0xc0) != 0x80) return false;
+        cp_ = (cp_ << 6) | (c & 63);
+        if(!--remaining_ && (cp_ < minimum_ || (cp_ >= 0xd800 && cp_ <= 0xdfff) || cp_ > 0x10ffff)) return false;
+      }
     }
-    if((count == 2 && cp < 0x800) || (count == 3 && cp < 0x10000) || (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff) return false;
+    return true;
   }
-  return true;
+  bool complete() const noexcept { return remaining_ == 0; }
+};
+inline bool utf8(std::string_view bytes) noexcept {
+  Utf8Stream proof;
+  return proof.append(bytes) && proof.complete();
 }
 }

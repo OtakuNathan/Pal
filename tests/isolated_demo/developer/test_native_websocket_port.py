@@ -414,3 +414,45 @@ def test_typed_portal_websocket_values_preserve_binary_and_keep_connection(live_
             assert live_session.ws_close(identity)
             server.shutdown()
             thread.join(2)
+
+
+@pytest.mark.parametrize("mode", ["chunk_text", "chunk_binary", "chunk_invalid"])
+def test_generic_websocket_immutable_chunk_message(driver, mode):
+    seen = []
+    def handler(socket):
+        value = socket.recv(timeout=5)
+        seen.append(value)
+        socket.send("ok")
+    with serve(handler, "127.0.0.1", 0, close_timeout=.5, max_size=4 * 1024 * 1024) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"ws://127.0.0.1:{server.socket.getsockname()[1]}/test"
+            result = subprocess.run([str(driver), url, mode], capture_output=True, text=True, timeout=8)
+            assert result.returncode == 0, (result.stdout, result.stderr)
+            assert result.stdout.strip() == "passed"
+            expected = {"chunk_text": "hello世界" + "x" * (10 * 128 * 1024),
+                        "chunk_binary": b"\0\xff\x80" + b"x" * (1024 * 1024) + b"y" * (1024 * 1024),
+                        "chunk_invalid": "hello"}
+            assert seen == [expected[mode]]
+        finally:
+            server.shutdown()
+            thread.join(2)
+
+
+
+def test_generic_websocket_cancel_fragmented_send(driver):
+    release = threading.Event()
+    def handler(socket):
+        release.wait(4)
+    with serve(handler, "127.0.0.1", 0, close_timeout=.5, max_queue=1, max_size=64 * 1024 * 1024) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"ws://127.0.0.1:{server.socket.getsockname()[1]}/test"
+            result = subprocess.run([str(driver), url, "chunk_cancel"], capture_output=True, text=True, timeout=8)
+            assert result.returncode == 0, (result.stdout, result.stderr)
+        finally:
+            release.set()
+            server.shutdown()
+            thread.join(2)

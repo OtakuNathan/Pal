@@ -71,7 +71,7 @@ struct Connection::State : std::enable_shared_from_this<State> {
   std::optional<FailureKind> callback_failure;
   std::vector<http::Header> incoming;
   unsigned status = 0;
-  std::size_t header_bytes = 0, sent = 0;
+  std::size_t header_bytes = 0, sent = 0, send_chunk = 0;
   std::string rejection_body, assembled;
   std::optional<MessageKind> assembled_kind;
   explicit State(uv_loop_t& l, Connect c) : loop(l), config(std::move(c)) {}
@@ -374,25 +374,66 @@ struct Connection::State : std::enable_shared_from_this<State> {
   bool set_deadline(std::uint32_t ms) noexcept {
     return ms && uv_timer_start(&deadline, [](uv_timer_t* h) noexcept { static_cast<State*>(h->data)->fail(FailureKind::timeout); }, ms, 0) == 0;
   }
+  bool valid_send(Send const& send) const noexcept {
+    if(!send.timeout_ms) return false;
+    if(!send.chunks) return send.message.bytes.size() <= config.max_message_bytes && (send.message.kind != MessageKind::text || utf8(send.message.bytes));
+    if(!send.message.bytes.empty() || send.chunks->chunks.empty()) return false;
+    std::size_t total = 0;
+    Utf8Stream text;
+    for(auto const& chunk : send.chunks->chunks) {
+      if(!chunk || chunk.bytes().empty() || chunk.bytes().size() > config.max_message_bytes - total) return false;
+      total += chunk.bytes().size();
+      if(send.message.kind == MessageKind::text && !text.append(chunk.bytes())) return false;
+    }
+    return send.message.kind != MessageKind::text || text.complete();
+  }
   void drive_send() noexcept {
-    auto const& m = std::get<Send>(*action).message;
-    size_t n = 0;
-    auto rc = curl_ws_send(easy, m.bytes.data() + sent, m.bytes.size() - sent, &n, 0, m.kind == MessageKind::text ? CURLWS_TEXT : CURLWS_BINARY);
-    if(n > m.bytes.size() - sent) {
-      fail(FailureKind::protocol);
+    auto& send = std::get<Send>(*action);
+    // Each sealed chunk is one fragment of the same message. libcurl owns
+    // masking/framing; CURLWS_CONT is present on every nonfinal fragment.
+    // Bound work per wake while releasing only fully consumed pins.
+    for(unsigned batch = 0; batch < 8; ++batch) {
+      auto flags = send.message.kind == MessageKind::text ? CURLWS_TEXT : CURLWS_BINARY;
+      std::string_view bytes = send.message.bytes;
+      if(send.chunks) {
+        auto& chunks = send.chunks->chunks;
+        if(send_chunk >= chunks.size() || !chunks[send_chunk]) {
+          fail(FailureKind::internal);
+          return;
+        }
+        bytes = chunks[send_chunk].bytes();
+        if(send_chunk + 1 < chunks.size()) flags |= CURLWS_CONT;
+      }
+      if(sent > bytes.size()) {
+        fail(FailureKind::internal);
+        return;
+      }
+      std::size_t n = 0;
+      auto rc = curl_ws_send(easy, bytes.data() + sent, bytes.size() - sent, &n, 0, flags);
+      if(n > bytes.size() - sent) {
+        fail(FailureKind::protocol);
+        return;
+      }
+      sent += n;
+      if(rc == CURLE_OK && sent == bytes.size()) {
+        if(send.chunks) {
+          auto& chunks = send.chunks->chunks;
+          chunks[send_chunk++] = {};
+          sent = 0;
+          if(send_chunk < chunks.size()) continue;
+        }
+        finish(Sent{});
+        notify();
+        return;
+      }
+      if(rc != CURLE_OK && rc != CURLE_AGAIN) {
+        fail(FailureKind::network, static_cast<int>(rc));
+        return;
+      }
+      if(!watch(socket, UV_WRITABLE)) fail(FailureKind::internal);
       return;
     }
-    sent += n;
-    if(rc == CURLE_OK && sent == m.bytes.size()) {
-      finish(Sent{});
-      notify();
-      return;
-    }
-    if(rc != CURLE_OK && rc != CURLE_AGAIN) {
-      fail(FailureKind::network, static_cast<int>(rc));
-      return;
-    }
-    if(!watch(socket, UV_WRITABLE)) fail(FailureKind::internal);
+    notify();
   }
   void peer_closed(std::string_view payload) noexcept {
     Closed value;
@@ -525,11 +566,12 @@ struct Connection::State : std::enable_shared_from_this<State> {
         return;
       }
       if(auto* s = std::get_if<Send>(&*action)) {
-        if(s->message.bytes.size() > config.max_message_bytes || (s->message.kind == MessageKind::text && !utf8(s->message.bytes)) || !s->timeout_ms) {
+        if(!valid_send(*s)) {
           finish(Failure{FailureKind::invalid_request, Extent::connected});
           return;
         }
         sent = 0;
+        send_chunk = 0;
         if(!set_deadline(s->timeout_ms)) {
           fail(FailureKind::internal);
           return;

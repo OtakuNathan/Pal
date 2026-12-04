@@ -22,6 +22,9 @@ struct Open {};
 struct Send {
   Message message;
   std::uint32_t timeout_ms;
+  // Optional immutable byte manifest for this single WebSocket message.
+  // The contiguous message body must be empty when these pins are supplied.
+  std::optional<http::ChunkBody> chunks{};
 };
 struct Receive {
   std::uint32_t timeout_ms;
