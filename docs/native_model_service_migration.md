@@ -390,3 +390,28 @@ the expanded 13 direct acceptance/poll cases and mypy 102 files.
 Actual generated-relation conformance, socket stream topology and
 guard model are safe; all four deliberate physical-join, cancellation
 credit and premature-success mutants produce their intended counterexamples.
+
+Connection-affine socket reuse milestone (ABI 58): the subscription
+model supplies the 55-minute reuse policy through the erased wire
+strategy. A model service generation owns at most one idle socket
+carrier. The generated socket stream relation now includes probing and
+negative-probe recovery before any provider submission. Active sockets
+remain exclusive to their streams; timeout-key changes use monotonic
+epochs, so an older active request may settle honestly but cannot
+overwrite the current idle carrier. Failed/incomplete/cancelled streams
+never return reusable sockets. A successful exact terminal transfers the
+unique socket and its last provider ID into the idle slot; a later
+generation reload owns a new slot. This matches the portable connection
+ownership and one-idle economics, independent of parent selection.
+
+20 direct socket cases passed, including sequential reuse, failed and
+peer-closed socket replacement, timeout binding change, credential/image
+replacement with synthetic credentials, and overlapping requests on
+equal/different timeout epochs. Actual updated generated topology and
+stream/reuse guarded TLC passed with all eight deliberate adverse
+mutants. Prior ABI 57 full registry run finished with 48 safe checks and
+153 expected mutant counterexamples. Exact previous-response prefix
+proof, one-shot first-frame stale-parent retry, endpoint deactivation
+retirement and OAuth remain outstanding.
+Final exception-disabled build, CTest 44/44, 153 broader native socket,
+host, model and architecture regressions passed (1 opposite ABI skip).

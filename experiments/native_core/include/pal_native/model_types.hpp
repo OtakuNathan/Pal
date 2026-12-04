@@ -295,12 +295,16 @@ using ModelHookAccess = lease::access::shared_access<ModelResponseHooks const>;
 // Optional model-owned wire adaptation. Shapes transfer only the new
 // owned item or root surface, and validate response items using read Lease.
 // A model cannot mutate a sealed projection or the resident transport.
+struct SocketReusePolicy {
+  std::uint64_t max_age_ms;
+};
 class ModelWirePolicy {
 public:
   virtual ir::Result<ir::Json> input_item(ir::Json) const noexcept = 0;
   virtual ir::Result<ir::Json> request_root(ir::Json) const noexcept = 0;
   virtual ir::Status validate_response_item(lease::access::shared_access<ir::Json const>) const noexcept = 0;
   virtual bool requires_completed_event() const noexcept = 0;
+  virtual std::optional<SocketReusePolicy> socket_reuse() const noexcept = 0;
   virtual ~ModelWirePolicy() = default;
 };
 using ModelWireAccess = lease::access::shared_access<ModelWirePolicy const>;

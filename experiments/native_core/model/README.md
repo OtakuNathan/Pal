@@ -1542,3 +1542,16 @@ including under filtered native presentation polling. Early acceptance,
 binary provider messages, failed/incomplete terminals and unjoined
 cancellation are refused. This initial operation closes the socket at
 terminal; idle reuse, parent continuation and OAuth are still pending.
+
+### Connection-affine socket reuse (image ABI 58 / host SO 58)
+
+The model image supplies the reuse age policy (subscription: 55 minutes).
+A service generation has at most one idle unique socket carrier. Probing
+an idle carrier is an explicit generated lower-action phase; only an
+affirmative open receipt permits sending. A negative probe retires that
+carrier before a new connection is opened, while a failed/ambiguous
+request is never retried. Timeout identity changes advance an epoch and
+retire the previous idle carrier; already active old-epoch streams may
+settle but cannot publish a new idle carrier. Concurrent requests never
+share a socket, and the latest eligible successful completion replaces
+the older idle carrier. Model-image retirement destroys its carriers.

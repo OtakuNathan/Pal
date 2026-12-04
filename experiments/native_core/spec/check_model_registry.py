@@ -326,6 +326,29 @@ def main() -> int:
             module.write_text(source.replace(before, after, 1))
             module.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, extra_support=socket_phase)
+        socket_reuse = SPEC / "ModelSocketReuseSafety.tla"
+        check(socket_reuse, socket_reuse.stem)
+        reuse_mutants = (
+            ("socket_reuse_keeps_idle_pin", r""" /\ active'=[active EXCEPT ![s]=idle]
+  /\ idle'=0 """.strip(), r""" /\ active'=[active EXCEPT ![s]=idle]
+  /\ idle'=idle """.strip(), "OneOwner"),
+            ("socket_reuse_stale_epoch", r"keep = (success /\ fresh /\ stamps[active[s]]=epoch)",
+             r"keep = (success /\ fresh)", "ReturnExact"),
+            ("socket_reuse_failed_terminal", r"keep = (success /\ fresh /\ stamps[active[s]]=epoch)",
+             r"keep = (fresh /\ stamps[active[s]]=epoch)", "ReturnExact"),
+            ("socket_reuse_switch_keeps_idle", r"epoch'=epoch+1 /\ idle'=0", r"epoch'=epoch+1 /\ idle'=idle", "IdleCurrent"),
+        )
+        for name,before,after,invariant in reuse_mutants:
+            path = work / name
+            path.mkdir()
+            source = socket_reuse.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match model")
+            module = path / socket_reuse.name
+            module.write_text(source.replace(before,after,1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION Spec\nCONSTANTS SocketLimit = 3 EpochLimit = 3\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module,name,invariant=invariant)
         socket_owner = SPEC / "ModelSocketOwnerSafety.tla"
         check(socket_owner, socket_owner.stem)
         socket_mutants = (

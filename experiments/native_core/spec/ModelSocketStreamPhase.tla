@@ -4,14 +4,17 @@
 
 VARIABLES state, event
 
-States == {"Prepared", "Opening", "ReadyToSend", "Sending", "ReadyToReceive", "Receiving", "TerminalStaged", "CancelPending", "CancelReady", "Joined"}
-Events == {"BeginOpen", "OpenJoined", "BeginSend", "SendJoined", "BeginReceive", "MessageJoined", "Stage", "Fail", "Cancel", "Join"}
+States == {"Prepared", "Opening", "Probing", "ReadyToSend", "Sending", "ReadyToReceive", "Receiving", "TerminalStaged", "CancelPending", "CancelReady", "Joined"}
+Events == {"BeginOpen", "BeginProbe", "ProbeJoined", "ProbeMiss", "OpenJoined", "BeginSend", "SendJoined", "BeginReceive", "MessageJoined", "Stage", "Fail", "Cancel", "Join"}
 AllowedTerminals == {"Joined"}
 
 Init == state = "Prepared" /\ event = "NONE"
 
 Next ==
   \/ /\ state = "Prepared" /\ state' = "Opening" /\ event' = "BeginOpen"
+  \/ /\ state = "Prepared" /\ state' = "Probing" /\ event' = "BeginProbe"
+  \/ /\ state = "Probing" /\ state' = "ReadyToSend" /\ event' = "ProbeJoined"
+  \/ /\ state = "Probing" /\ state' = "Prepared" /\ event' = "ProbeMiss"
   \/ /\ state = "Opening" /\ state' = "ReadyToSend" /\ event' = "OpenJoined"
   \/ /\ state = "ReadyToSend" /\ state' = "Sending" /\ event' = "BeginSend"
   \/ /\ state = "Sending" /\ state' = "ReadyToReceive" /\ event' = "SendJoined"
@@ -20,9 +23,11 @@ Next ==
   \/ /\ state = "Receiving" /\ state' = "TerminalStaged" /\ event' = "Stage"
   \/ /\ state = "Prepared" /\ state' = "Joined" /\ event' = "Fail"
   \/ /\ state = "Opening" /\ state' = "Joined" /\ event' = "Fail"
+  \/ /\ state = "Probing" /\ state' = "Joined" /\ event' = "Fail"
   \/ /\ state = "Sending" /\ state' = "Joined" /\ event' = "Fail"
   \/ /\ state = "Receiving" /\ state' = "Joined" /\ event' = "Fail"
   \/ /\ state = "Opening" /\ state' = "CancelPending" /\ event' = "Cancel"
+  \/ /\ state = "Probing" /\ state' = "CancelPending" /\ event' = "Cancel"
   \/ /\ state = "Sending" /\ state' = "CancelPending" /\ event' = "Cancel"
   \/ /\ state = "Receiving" /\ state' = "CancelPending" /\ event' = "Cancel"
   \/ /\ state = "CancelPending" /\ state' = "CancelPending" /\ event' = "Cancel"

@@ -200,3 +200,103 @@ def test_subscription_socket_presentation_receipt_and_pending_cancel(native_modu
             release.set()
             host.close()
             server.shutdown(); thread.join(2)
+
+
+class SocketLoopback:
+    def __init__(self, *, failure_first=False, close_first=False):
+        self.connections = []
+        self.seen = []
+        self.closed = threading.Event()
+        self.failure_first = failure_first
+        self.close_first = close_first
+        self._lock = threading.Lock()
+        def handler(socket):
+            with self._lock:
+                identity = len(self.connections) + 1
+                self.connections.append((identity, socket.request.headers.get("Authorization")))
+            try:
+                while True:
+                    raw = socket.recv(timeout=6)
+                    with self._lock:
+                        index = len(self.seen) + 1
+                        self.seen.append((identity, json.loads(raw)))
+                    if failure_first and index == 1:
+                        socket.send(json.dumps({"type": "response.incomplete", "response": {"status": "incomplete"}}))
+                    else:
+                        terminal = _completed()
+                        terminal["response"]["id"] = f"p{index}"
+                        socket.send(json.dumps(terminal))
+                    if close_first and index == 1:
+                        socket.close()
+                        self.closed.set()
+                        return
+            except ConnectionClosed:
+                pass
+        self.server = serve(handler, "127.0.0.1", 0, close_timeout=.5)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    @property
+    def url(self):
+        return f"ws://127.0.0.1:{self.server.socket.getsockname()[1]}/v1"
+
+    def close(self):
+        self.server.shutdown()
+        self.thread.join(2)
+
+
+def run_socket(host, config, index, timeout=3000):
+    receipt = host.generate("chatgpt", authored_request(), f"r{index}", stream=True, timeout_ms=timeout, config=config)
+    try:
+        return collect(host, receipt)[0]
+    finally:
+        host.close_stream(receipt.stream_id)
+
+
+@pytest.mark.parametrize("scenario", ["reuse", "failure", "peer_closed", "timeout", "generation"])
+def test_subscription_socket_reuse_exact_lifetime(native_module, scenario):
+    fixture = SocketLoopback(failure_first=scenario == "failure", close_first=scenario == "peer_closed")
+    host = NativeModelHost(native_module)
+    try:
+        config = binding(fixture.url)
+        first = run_socket(host, config, 1)
+        assert isinstance(first, NativeFailure if scenario == "failure" else NativeComplete)
+        if scenario == "peer_closed":
+            assert fixture.closed.wait(2)
+        if scenario == "generation":
+            config = replace(config, headers=(("Authorization", "Bearer changed"),))
+        second = run_socket(host, config, 2, 2000 if scenario == "timeout" else 3000)
+        assert isinstance(second, NativeComplete), second
+        assert [identity for identity, _ in fixture.seen] == ([1, 1] if scenario == "reuse" else [1, 2])
+        if scenario == "generation":
+            assert fixture.connections == [(1, "Bearer isolated"), (2, "Bearer changed")]
+        assert all(body == portable(authored_request()) for _, body in fixture.seen)
+    finally:
+        host.close()
+        fixture.close()
+
+
+@pytest.mark.parametrize("same_timeout", [False, True])
+def test_subscription_socket_concurrent_owner_and_latest_idle(native_module, same_timeout):
+    fixture = SocketLoopback()
+    host = NativeModelHost(native_module)
+    try:
+        config = binding(fixture.url)
+        a = host.generate("chatgpt", authored_request(), "a", stream=True, timeout_ms=3000, config=config)
+        for _ in range(6):
+            event = host.next(a.stream_id)
+            if isinstance(event, NativeActivity) and event.wire_bytes is not None:
+                break
+        else:
+            pytest.fail("first socket never submitted")
+        b_timeout = 3000 if same_timeout else 2000
+        b = host.generate("chatgpt", authored_request(), "b", stream=True, timeout_ms=b_timeout, config=config)
+        assert isinstance(collect(host, b)[0], NativeComplete)
+        host.close_stream(b.stream_id)
+        assert isinstance(collect(host, a)[0], NativeComplete)
+        host.close_stream(a.stream_id)
+        assert isinstance(run_socket(host, config, 3, b_timeout), NativeComplete)
+        assert [identity for identity, _ in fixture.seen] == [1, 2, 1 if same_timeout else 2]
+    finally:
+        host.close()
+        fixture.close()

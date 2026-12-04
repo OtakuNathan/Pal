@@ -3,6 +3,7 @@
 #include "../socket_awaitable.hpp"
 #include "pal_native/static_flow.hpp"
 #include <flow/flow.h>
+#include <chrono>
 #define SM_DEF "model_socket_stream_phase.inc"
 #include "jacquard/machine.hpp"
 
@@ -28,12 +29,22 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
   using Machine = ModelSocketStreamMachine;
   using State = Machine::State;
   using Event = Machine::Event;
+  using Clock = std::chrono::steady_clock;
+  struct Carrier {
+    std::unique_ptr<SocketIo> socket;
+    Clock::time_point created;
+    std::uint64_t epoch;
+    std::string last_provider_id;
+  };
   struct Stream {
     Machine phase;
     std::optional<ws::Connect> connection;
     std::optional<ws::Send> request;
     std::uint64_t wire_bytes;
     std::unique_ptr<SocketIo> socket;
+    Clock::time_point socket_created{};
+    std::uint64_t socket_epoch = 0;
+    std::string last_provider_id;
     typename Converter::StreamDecoder decoder;
     std::uint32_t timeout_ms;
     std::vector<Observation> pending;
@@ -52,11 +63,16 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
     }
     bool pending_action() const noexcept {
       auto state = phase.state();
-      return state == State::Opening || state == State::Sending || state == State::Receiving || state == State::CancelPending;
+      return state == State::Opening || state == State::Probing || state == State::Sending || state == State::Receiving || state == State::CancelPending;
     }
-    void detach() noexcept {
+    void detach_socket() noexcept {
       if(socket) socket->shutdown();
       socket.reset();
+      last_provider_id.clear();
+      socket_created = {};
+    }
+    void detach() noexcept {
+      detach_socket();
       connection.reset();
       request.reset();
     }
@@ -86,7 +102,40 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
     ProjectionCache<Converter> projection;
     std::map<std::uint64_t, Stream> streams;
     std::uint64_t next_id = 1;
-    context(EndpointConfig c, std::shared_ptr<WebSocketIo> p, std::shared_ptr<WireStorage> s) : config(std::move(c)), io(std::move(p)), storage(std::move(s)) {}
+    std::optional<Carrier> idle;
+    std::optional<std::uint32_t> active_timeout;
+    std::uint64_t socket_epoch = 0;
+    std::optional<SocketReusePolicy> reuse;
+    bool current_socket(Clock::time_point created, std::uint64_t epoch) const noexcept {
+      return reuse && epoch == socket_epoch && Clock::now() - created < std::chrono::milliseconds(reuse->max_age_ms);
+    }
+    bool acquire_epoch(Stream& stream) noexcept {
+      if(!reuse) return true;
+      if(stream.socket_epoch) return true;
+      if(!active_timeout || *active_timeout != stream.timeout_ms) {
+        if(socket_epoch == std::numeric_limits<std::uint64_t>::max()) return false;
+        ++socket_epoch;
+        active_timeout = stream.timeout_ms;
+        idle.reset();
+      }
+      stream.socket_epoch = socket_epoch;
+      return true;
+    }
+    bool acquire_idle(Stream& stream) noexcept {
+      if(!idle) return false;
+      if(!current_socket(idle->created, idle->epoch)) {
+        idle.reset();
+        return false;
+      }
+      if(stream.socket_epoch != idle->epoch) return false;
+      stream.socket = std::move(idle->socket);
+      stream.socket_created = idle->created;
+      stream.last_provider_id = std::move(idle->last_provider_id);
+      idle.reset();
+      return true;
+    }
+    context(EndpointConfig c, std::shared_ptr<WebSocketIo> p, std::shared_ptr<WireStorage> s)
+        : config(std::move(c)), io(std::move(p)), storage(std::move(s)), reuse((*config.wire_policy)->socket_reuse()) {}
     bool quiescent() const noexcept { return streams.empty(); }
 
     static constexpr auto socket_flow =
@@ -129,8 +178,11 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
       if(!s.terminal || s.pending_index < s.pending.size()) shape_stream_invariant();
       auto result = std::move(*s.terminal);
       s.terminal.reset();
-      if(auto* completed = std::get_if<Completed>(&result); completed && completed->response && completed->replay == ReplayProof::exact)
+      if(auto* completed = std::get_if<Completed>(&result); completed && completed->response && completed->replay == ReplayProof::exact) {
         s.accept_ready = completed->response->finish_reason == ir::Finish::stop || completed->response->finish_reason == ir::Finish::tool_calls;
+        if(s.accept_ready && s.socket && current_socket(s.socket_created, s.socket_epoch))
+          idle.emplace(Carrier{std::move(s.socket), s.socket_created, s.socket_epoch, completed->response->provider_generation_id});
+      }
       s.detach();
       s.template advance<Event::Join>();
       s.finish_diagnostic(result);
@@ -177,6 +229,17 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
         return;
       }
       auto value = std::move(outcome).value();
+      if(phase == State::Probing) {
+        if(auto* available = std::get_if<ws::Available>(&value)) {
+          if(available->open) s.template advance<Event::ProbeJoined>();
+          else {
+            s.detach_socket();
+            s.template advance<Event::ProbeMiss>();
+          }
+          (void)complete<Observation>(done, Activity{});
+          return;
+        }
+      }
       if(phase == State::Opening && std::holds_alternative<ws::Opened>(value)) {
         s.template advance<Event::OpenJoined>();
         (void)complete<Observation>(done, Activity{});
@@ -244,6 +307,11 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
       if(s.pending_index < s.pending.size() || state == State::TerminalStaged) return next_semantic(s, std::move(done));
       if(state == State::Prepared) {
         if(!s.connection) shape_stream_invariant();
+        if(!acquire_epoch(s)) return terminal_failure(s, failure(FailureKind::unavailable, Extent::not_submitted, "socket epoch exhausted"), std::move(done));
+        if(acquire_idle(s)) {
+          s.template advance<Event::BeginProbe>();
+          return issue(cmd.id.value, SocketCommand{lease::access::make_rw(*s.socket), ws::Probe{}}, std::move(done));
+        }
         auto created = io->stage(std::move(*s.connection));
         s.connection.reset();
         if(auto* error = std::get_if<ws::InitFailure>(&created)) {
@@ -251,6 +319,7 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
           return terminal_failure(s, failure(kind, Extent::not_submitted, "native WebSocket stage refused"), std::move(done));
         }
         s.socket = std::move(std::get<0>(created));
+        s.socket_created = Clock::now();
         s.template advance<Event::BeginOpen>();
         return issue(cmd.id.value, SocketCommand{lease::access::make_rw(*s.socket), ws::Open{}}, std::move(done));
       }
@@ -335,6 +404,10 @@ template <class Converter> Service* create_socket_service(EndpointConfig const& 
   using Backend = SocketGenerationBackend<Converter>;
   if(!io.websocket || !io.wire_storage || !config.wire_policy || config.response_hooks || config.continuation || config.shape.value != Converter::shape ||
      config.endpoint_id.empty() || config.model_id.empty() || config.base_url.empty())
+    return nullptr;
+  if(auto reuse = (*config.wire_policy)->socket_reuse();
+     reuse && (!reuse->max_age_ms ||
+               reuse->max_age_ms > std::uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::duration::max()).count())))
     return nullptr;
   auto allowed = BasicHttpBackend<Converter>::context::bind_policy(config);
   if(!allowed || allowed->count || allowed->compact) return nullptr;

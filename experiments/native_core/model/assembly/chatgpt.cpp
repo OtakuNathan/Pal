@@ -32,6 +32,7 @@ public:
     });
   }
   bool requires_completed_event() const noexcept override { return true; }
+  std::optional<SocketReusePolicy> socket_reuse() const noexcept override { return SocketReusePolicy{55ull * 60 * 1000}; }
 };
 class SubscriptionAssembler final : public ModelAssembler {
 public:
