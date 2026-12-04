@@ -17,8 +17,14 @@ the versioned prompt IR library.
 `ServiceAdapter<Backend>` is the thin native module ABI projection. It uses
 Portal's generated `bind_erased_async` view and `invocation<R>`; the host's
 `BoundInvocation<R>` adds only the admission/lifetime guard, and FF consumes
-it through Portal's existing concrete invocation adapter. There is one
-Portal erasure, not a second erased invocation with another operation state. The request and result
+it through Portal's existing concrete invocation adapter. The model host
+borrows one compile-time FF blueprint per result type: there is no
+per-pull blueprint construction or owning blueprint control block.
+Nothrow-copyable completion handlers are stored directly in the FF receiver;
+only a move-only or potentially throwing-copy handler needs Portal's
+exactly-once slot adapter. Each call still carries its own owning invocation
+and generation pin. There is one Portal erasure, not a second erased
+invocation with another operation state. The request and result
 remain typed C++ values. There is no Portal RPC wire-frame encode/decode in
 this same-process calls path. The external JSON converter is instantiated
 only in its shape image; native IO is borrowed through the generic owner
