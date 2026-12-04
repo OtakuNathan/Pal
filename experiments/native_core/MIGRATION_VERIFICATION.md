@@ -7109,3 +7109,40 @@ Memcheck. The Python process retains the independently reproduced 240-byte
 Pydantic import loss (exit 99), zero indirect loss and no invalid access.
 This does not claim that the whole interpreter is leak-free.
 Proofs: `/var/tmp/pal-history-ranges.qDC8ll`.
+
+### Complete local CI and targeted range-cut measurement (ABI 45)
+
+All four local Linux CI batches on the business revision `88005e02`
+completed without failures or errors using the exception-disabled live/model
+build. The optional independently supplied driver fixtures and real-provider
+cases remain separately accounted for by the JUnit skip reports.
+
+| Batch | Passed | Skipped |
+|---|---:|---:|
+| core-a | 3262 | 1 |
+| core-b | 3078 | 12 |
+| bunshin-a | 1852 | 33 |
+| bunshin-b | 1704 | 143 |
+| Total | 9896 | 189 |
+
+The scratch tree was removed after all four processes joined. Reports:
+`/var/tmp/pal-local-ci45.9uUfHO`.
+
+Six fresh-process range-cut measurements ran sequentially afterward,
+with no test or compile jobs overlapping. The fixture holds eight native
+batches (256 messages, 8 MiB of text) and cuts inside batch seven, retaining
+209 history messages and the preamble before appending one instruction.
+The baseline disables the range composer to reproduce the old Python
+compatibility cut; it is not a benchmark of the entire old resident.
+Both routes return the identical ordered IDs. Native performs zero cold
+history reads, whereas the baseline performs one full settled read.
+
+| Metric | Python compatibility | Native ranges |
+|---|---:|---:|
+| Median cut time (ms) | 27.865 | 0.081 |
+| Median incremental PSS (KiB) | 9696 | 120 |
+| Peak RSS increase (KiB), observed range | 10840–10912 | 0–256 |
+
+This approximately 345x reduction concerns only partial anchor selection,
+not model latency or whole-resident throughput. Fixture and raw results:
+`/var/tmp/pal-history-ranges.qDC8ll/bench-cut.py` and `bench-cut.log`.
