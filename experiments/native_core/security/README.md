@@ -15,3 +15,21 @@ This is a provider-neutral local storage mechanism. It has no OAuth,
 request, model or endpoint knowledge. No live secret record is accessed by
 its tests. The real file lock/transaction owner and model-specific access
 policy are subsequent integration stages.
+
+## File transactions
+
+The native transaction uses the existing `secrets.json.lock` file fence,
+and validates every encrypted record before admitting any read or write.
+A private, fixed bound limits the input document. Legacy hostname-key and
+plaintext entries are migrated to the current key under that same fence;
+an unreadable entry prevents any overwrite. The owner never receives an
+unverified record. The transaction contains encrypted values and exposes
+only the explicitly selected record through its typed API.
+
+Final updates consume the unique transaction. Native publication creates
+an exclusive 0600 temporary file, writes and syncs the encrypted document,
+atomically replaces the secret file, then syncs its directory. A
+post-rename synchronization failure returns uncertain, not committed.
+Unchanged valid encrypted entries are retained byte-for-byte. The
+nonblocking acquisition reports contention; a future async owner will
+queue/retry acquisition without blocking its model execution lane.

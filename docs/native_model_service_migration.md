@@ -469,3 +469,16 @@ No actual runtime credential was read. This prerequisite does not
 establish production auth availability: the secret transaction mechanism,
 OAuth policy, native generation integration and pause/resume still need
 to be completed.
+
+Native secret transaction prerequisite: the generic file mechanism shares
+the portable `secrets.json.lock` fence, authenticates the complete
+encrypted record inventory, explicitly migrates configured legacy keys
+and legacy plaintext, and refuses malformed/unreadable/ambiguous stores.
+Final encrypted updates transfer unique transaction ownership and publish
+via exclusive 0600 temporary file, sync, replace and directory sync.
+Unrelated encrypted entries remain byte-identical. No provider or OAuth
+logic is present in the file component. Eight private synthetic
+Python/native storage and fence interoperability cases passed, including
+corruption refusal, legacy migration and both directions of a held lock.
+The native fixture passes CTest and Valgrind (0 bytes in use, 0 errors).
+Async ownership and the actual access policy remain separate obligations.
