@@ -6036,3 +6036,31 @@ verification is tracked separately. Proof: `/var/tmp/pal-anthropic-scope.HnlxRv`
 The exact `d9de89fc` CPython 3.12 wheel was then built and installed in a
 private image (module origins verified). All 155 installed scope, turn-table
 and portable instruction-policy cases passed; no resident activation occurred.
+
+## Automatic cache affinity (44622316)
+
+The final committed image's 20 private loopback parity cases cover all
+admitted affinity combinations, Unicode/escaped scope identity, contiguous
+and frozen-L requests, profile/default/disabled snapshot changes, retained
+replay marker removal, and same-named fields inside a user tool schema.
+The real default-runtime OpenAI-provider two-turn case passed with stable
+cache key, no Python wire encoding and the existing native L/R ownership
+assertions. The initial aux regression showed that an explicit cache policy
+must still permit independent Count/Describe; the corrected configuration
+fence preserves that admission without admitting native generation or
+explicit compact. All three targeted aux cases and the final broad suite
+(171 passed/eight standalone skips) passed. The earlier combined runtime
+suite passed 194 cases with 26 skips and only this now-corrected failure.
+
+All 42 exception-disabled CTests passed, the 102-file mypy and formal
+inventory checks passed, and actual model-registry TLC passed 35 safe
+configurations/detected 115 expected mutants. All 20 affinity parity cases
+passed default-allocator integrated Memcheck with zero access errors,
+240 definite bytes in three Pydantic extension allocations, 1,216 possible,
+zero indirect. This is not whole-process leak freedom. Full detached and
+installed-wheel verification continue independently. Proof:
+`/var/tmp/pal-auto-cache.lFRIwK`.
+
+Human source review `daa42e3e` is a formatting-only child of `44622316`;
+all 265 changed paths were independently regenerated with the human
+formatter from the exact development commit and compared byte-for-byte.
