@@ -6032,3 +6032,7 @@ zero indirect. The alternate malloc-allocator run is retained separately;
 it also had zero access errors but reported interpreter import/registration
 allocations. This is not whole-process leak freedom. Installed-wheel
 verification is tracked separately. Proof: `/var/tmp/pal-anthropic-scope.HnlxRv`.
+
+The exact `d9de89fc` CPython 3.12 wheel was then built and installed in a
+private image (module origins verified). All 155 installed scope, turn-table
+and portable instruction-policy cases passed; no resident activation occurred.
