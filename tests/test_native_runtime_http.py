@@ -1329,7 +1329,7 @@ def test_native_channel_interjections_reach_real_followup_and_checkpoint(native_
             return envelope
         monkeypatch.setattr(ChannelIngressCompiler, "compile", multipart)
     original = effects.NativeRoundEffects._invoke
-    async def interject(owner, active, *args):
+    async def interject(owner, active, *args, **kwargs):
         channel = owner.agent.context.require_port("channel:channel")
         endpoint = channel.get_endpoint(active.context.delivery_binding.endpoint.endpoint_id)
         for text in ("first interjection", "second interjection"):
@@ -1340,7 +1340,7 @@ def test_native_channel_interjections_reach_real_followup_and_checkpoint(native_
         if pinned:
             routes = [entry for entry in owner._users.values() if isinstance(entry, effects._RegisteredUserRoute)]
             assert len(routes) == (1 if input_path == "mixed" else 2)
-        return await original(owner, active, *args)
+        return await original(owner, active, *args, **kwargs)
     monkeypatch.setattr(effects.NativeRoundEffects, "_invoke", interject)
     if input_path != "cold":
         monkeypatch.setattr(effects, "prepare_interjection_batch", lambda *_: pytest.fail("Python assembled the native prefix"))
