@@ -18,7 +18,7 @@ from pal.core.interjection import interjection_input, prepare_interjection_batch
 from pal.core.native_backend import load_native_extension
 from pal.core.native_bridge import NativeInputFull, NativeLease
 from pal.core.turn_executor import PreparedLLMRound
-from pal.core.turns import ExternalTurnContext, LLMPreflightEffect, LLMRequestEffect, MailboxReplyEffect, MailboxReplyStreamUpdateEffect, MemoryCompactEffect, ToolCallEffect
+from pal.core.turns import ExternalTurnContext, LLMPreflightEffect, LLMRequestEffect, MailboxReplyEffect, MailboxReplyStreamUpdateEffect, MemoryCompactEffect, NativeToolPosition, ToolCallEffect
 from pal.foundation import EventEnvelope
 from pal.foundation.diagnostics import exception_report
 from pal.core.native_effect_values import read_accepted_output
@@ -109,6 +109,9 @@ class NativeRoundEffects:
         self._native_output = module.__dict__.get("NATIVE_ACCEPTED_OUTPUT_ENABLED", 0) == 1
         self._native_batch_pins = module.__dict__.get("NATIVE_BATCH_PIN_ENABLED", 0) == 1
         self._native_finalization = module.__dict__.get("TURN_FINALIZATION_OWNER_ENABLED", 0) == 1
+        self._native_position = module.__dict__.get("TURN_POSITION_OWNER_ENABLED", 0) == 1
+        if self._native_position and not self._native_finalization:
+            raise RuntimeError("native turn position contract requires its round mode")
         self._preview_factory = module.ChannelPreview if module.__dict__.get("CHANNEL_PREVIEW_ENABLED", 0) == 1 else None
         self._texts: dict[str, tuple[str, int, str | NativeIndexedTerminalReceipt, str]] = {}
 
@@ -235,12 +238,18 @@ class NativeRoundEffects:
             return _fault("stale", "not_applied", "effect belongs to an unbound generation")
         ctx = active.context
         if self._native_finalization and operation in {"preflight", "generate", "accept"}:
-            expected = {"preflight": 1, "generate": 2, "accept": 3}[operation]
+            expected = {"preflight": 2 if self._native_position else 1, "generate": 2, "accept": 3}[operation]
             if len(fields) != expected or type(fields[-1]) is not bool:
                 return _fault("schema", "not_applied", "invalid native round mode")
             # This is a read-only business view of the mode owned by TurnProgram.
             ctx.finalization_only = fields.pop()
+        if self._native_position and operation in {"preflight", "generate", "compact", "accept", "invoke", "seal_round"}:
+            if not fields or type(fields[0]) is not int or not 0 < fields[0] < (1 << 64):
+                return _fault("schema", "not_applied", "invalid native round number")
         if operation == "preflight":
+            if self._native_position:
+                # The prompt consumes the number of already consumed attempts.
+                ctx.llm_round_index = fields[0] - 1
             effect = LLMPreflightEffect(assembly_context=active.assembly,
                 max_output_tokens=self.executor.llm.current.resolve_output_budget(preferred_endpoint_id=ctx.preferred_llm_endpoint_id))
             advice = await self.executor.execute_turn_effect_async(ctx, effect)
@@ -263,12 +272,32 @@ class NativeRoundEffects:
         if operation == "accept":
             return await self._accept(active, *fields)
         if operation == "invoke":
+            if self._native_position:
+                if len(fields) != 6:
+                    return _fault("schema", "not_applied", "invalid native invocation position")
+                number, reference, index, count, sequence, call_id = fields
+                try:
+                    position = NativeToolPosition(index, count, sequence)
+                except ValueError as error:
+                    return _fault("schema", "not_applied", str(error))
+                return await self._invoke(active, number, reference, call_id, position=position)
             return await self._invoke(active, *fields)
         if operation == "seal_round":
-            number, = fields
-            if ctx.llm_round_index != number:
+            if self._native_position:
+                if len(fields) != 2 or (fields[1] is not None and type(fields[1]) is not str):
+                    return _fault("schema", "not_applied", "invalid native round seal")
+                number, batch = fields
+                tool_batch = batch is not None
+                if self._batch != batch or ctx.accepted_tool_batch_open != tool_batch:
+                    return _fault("stale", "not_applied", "round seal does not match outstanding publication")
+            else:
+                number, = fields
+                tool_batch = ctx.accepted_tool_batch_open
+            if self._native_position:
+                ctx.llm_round_index = number
+            elif ctx.llm_round_index != number:
                 return _fault("stale", "not_applied", "round seal belongs to another native round")
-            saved = (await self.executor.seal_completed_tool_batch(ctx) if ctx.accepted_tool_batch_open
+            saved = (await self.executor.seal_completed_tool_batch(ctx) if tool_batch
                      else await self.executor._checkpoint_resident_async(turn, "round", ctx))
             if active.accepted_output == ("present_update", number, self._batch):
                 active.accepted_output = None
@@ -379,11 +408,13 @@ class NativeRoundEffects:
 
     async def _generate(self, active: _Active, number: int) -> Mapping[str, Any]:
         ctx = active.context
-        if self._draft is not None or ctx.accepted_tool_batch_open or ctx.llm_round_index + 1 != number:
+        if (self._draft is not None or ctx.accepted_tool_batch_open
+                or (not self._native_position and ctx.llm_round_index + 1 != number)):
             return _fault("stale", "not_applied", "generation does not own the next unsealed round")
         effect = LLMRequestEffect(assembly_context=active.assembly,
             max_output_tokens=self.executor.llm.current.resolve_output_budget(preferred_endpoint_id=ctx.preferred_llm_endpoint_id))
-        prepared = self.executor.prepare_llm_round(effect, ctx, deferred=True, preview_stream=True)
+        prepared = self.executor.prepare_llm_round(effect, ctx, deferred=True, preview_stream=True,
+                                                   native_round=number if self._native_position else None)
         try:
             try:
                 outcome = await self.executor.generate_prepared_llm_round(prepared)
@@ -417,8 +448,10 @@ class NativeRoundEffects:
                        reserved_output_tokens: int, limit_reached: bool) -> Mapping[str, Any]:
         ctx = active.context
         if (self._draft is not None or ctx.accepted_tool_batch_open or self._batch is not None
-                or ctx.llm_round_index + 1 != number):
+                or (not self._native_position and ctx.llm_round_index + 1 != number)):
             return _fault("stale", "not_applied", "compaction requires the next unpublished round")
+        if self._native_position:
+            ctx.llm_round_index = number - 1
         if self.transient:
             detail = (ctx.budget_failure_feedback_text or "The side question exceeds the available context budget; "
                       "the main conversation was not compacted. Please shorten the question.")
@@ -485,6 +518,8 @@ class NativeRoundEffects:
             return _fault("stale", "not_applied", "draft is not the staged contribution")
         _, prepared = self._draft
         self._draft = None
+        if self._native_position:
+            active.context.llm_round_index = number
         try:
             outcome = await self.executor.accept_prepared_llm_round(prepared)
             message = outcome.response.message
@@ -516,11 +551,14 @@ class NativeRoundEffects:
             text or "The LLM completed this turn without producing a final answer.",
             str(outcome.finish_reason) if text else str(LLMFinishReason.FALLBACK)))
 
-    async def _invoke(self, active: _Active, number: int, reference: str, call_id: str) -> Mapping[str, Any]:
+    async def _invoke(self, active: _Active, number: int, reference: str, call_id: str,
+                      *, position: NativeToolPosition | None = None) -> Mapping[str, Any]:
         ctx = active.context
-        index = len(ctx.pending_tool_results)
-        if (self._batch != reference or ctx.llm_round_index != number or not ctx.accepted_tool_batch_open
-                or index >= len(ctx.pending_tool_call_batch)):
+        index = len(ctx.pending_tool_results) if position is None else position.index
+        if position is not None and (len(ctx.pending_tool_results) != index or len(ctx.pending_tool_call_batch) != position.count):
+            return _fault("stale", "not_applied", "native invocation position does not match local publication resources")
+        if (self._batch != reference or (position is None and ctx.llm_round_index != number)
+                or not ctx.accepted_tool_batch_open or index >= len(ctx.pending_tool_call_batch)):
             return _fault("stale", "not_applied", "call is not the next accepted batch member")
         batch = ctx.pending_tool_call_batch
         if type(batch) is NativeToolCallSequence and batch.call_id_at(index) != call_id:
@@ -528,12 +566,15 @@ class NativeRoundEffects:
         call = batch[index]
         if call.call_id != call_id:
             return _fault("stale", "not_applied", "call is not the next accepted batch member")
+        if position is not None:
+            ctx.llm_round_index = number
         # A withdrawn/unknown tool is a domain rejection, not an effect
         # transport failure. Execution resolves its captured generation and
         # appends the paired rejection exactly as on the Python resident.
         if self._native_finalization:
             result = await self.executor.invoke_tool_effect(ToolCallEffect(tool_call=call), ctx,
-                                                            deferred_seal=True, native_finalization=True)
+                                                            deferred_seal=True, native_finalization=True,
+                                                            native_position=position)
             return _ok(call_id=call_id, tool_ok=bool(result.payload.ok), stop_after_batch=bool(ctx.stop_after_tool_batch),
                        finalization_required=result.finalization_required)
         result = await self.executor.invoke_tool_effect(ToolCallEffect(tool_call=call), ctx, deferred_seal=True)

@@ -248,6 +248,13 @@ def test_native_finalization_latches_after_first_result(native_module, refuse_ba
             await asyncio.wait_for(owner.closed.wait(), 5)
             await until(bridge, lambda view: view["phase"] == "idle")
             assert [args[-1] for op, args in owner.operations if op == "invoke"] == ["a", "b"]
+            if getattr(native_module, "TURN_POSITION_OWNER_ENABLED", False):
+                assert [args[3:] for op, args in owner.operations if op == "invoke"] == [
+                    [1, "90", 0, 2, 0, "a"], [1, "90", 1, 2, 1, "b"]]
+                assert [args[3] for op, args in owner.operations if op == "preflight"] == (
+                    [1, 2, 3] if compact else [1, 2])
+                assert [args[3:] for op, args in owner.operations if op == "seal_round"] == (
+                    [[1, "90"]] if refuse_batch else [[1, "90"], [3 if compact else 2, None]])
             for operation in ("preflight", "generate", "accept"):
                 expected = [False, True, True] if compact and operation != "accept" else [False, True]
                 assert [args[-1] for op, args in owner.operations if op == operation] == expected
@@ -259,6 +266,36 @@ def test_native_finalization_latches_after_first_result(native_module, refuse_ba
             assert report["clean"] is not refuse_batch
             assert [(fault["kind"], fault["extent"]) for fault in report["unresolved"]] == (
                 [("schema", "uncertain")] if refuse_batch else [])
+
+    asyncio.run(run())
+
+
+def test_native_position_advances_only_after_matching_result(native_module):
+    if not getattr(native_module, "TURN_POSITION_OWNER_ENABLED", False):
+        pytest.skip("native tool position required")
+
+    class Owner(AsyncOwner):
+        async def execute_effect(self, operation, args):
+            result = await super().execute_effect(operation, args)
+            if operation == "accept" and args[3] == 2:
+                return dict(status="ok", kind="batch", batch="93", calls=["c"], mid_text=None)
+            return result
+
+    async def run():
+        owner = Owner()
+        owner.use_tools = True
+        bridge = NativeResidentBridge(owner)
+        try:
+            assert bridge.post_user("chat", "hello", "binding") == "queued"
+            await asyncio.wait_for(owner.closed.wait(), 5)
+            await until(bridge, lambda view: view["phase"] == "idle")
+            assert [args[3:] for op, args in owner.operations if op == "invoke"] == [
+                [1, "90", 0, 2, 0, "a"], [1, "90", 1, 2, 1, "b"],
+                [2, "93", 0, 1, 2, "c"]]
+            assert [args[3:] for op, args in owner.operations if op == "seal_round"] == [
+                [1, "90"], [2, "93"], [3, None]]
+        finally:
+            assert (await asyncio.wait_for(bridge.close(), 5))["clean"]
 
     asyncio.run(run())
 

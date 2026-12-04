@@ -671,7 +671,7 @@ private:
           } else if constexpr(std::is_same_v<Op, Accept>) {
             return handle_live(live_drafts_, op.draft.value, key);
           } else if constexpr(std::is_same_v<Op, Invoke>) {
-            if(op.id.value.empty()) { return false; }
+            if(op.id.value.empty() || !op.position.valid()) { return false; }
             return handle_live(live_batches_, op.batch.value, key);
           } else if constexpr(std::is_same_v<Op, SealRound>) {
             if(auto const* batch = std::get_if<BatchRef>(&op.round)) { return handle_live(live_batches_, batch->value, key); }

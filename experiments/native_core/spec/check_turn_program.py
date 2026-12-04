@@ -94,6 +94,14 @@ def main() -> int:
             check(safety, name, mutant / phase.name, invariant)
 
         for name, original, replacement, invariant in (
+            ("wrong_offered_position", 'offeredIndex\' = IF state = "Invoke" THEN nextIndex ELSE offeredIndex',
+             'offeredIndex\' = IF state = "Invoke" THEN nextIndex + 1 ELSE offeredIndex', "NoWrongPosition"),
+            ("wrong_offered_sequence", 'offeredSequence\' = IF state = "Invoke" THEN toolSequence ELSE offeredSequence',
+             'offeredSequence\' = IF state = "Invoke" THEN toolSequence + 1 ELSE offeredSequence', "NoWrongPosition"),
+            ("missing_sequence_advance", 'THEN toolSequence + 1 ELSE toolSequence',
+             'THEN toolSequence ELSE toolSequence', "ExactToolSequence"),
+            ("missing_position_advance", 'THEN nextIndex + 1 ELSE nextIndex',
+             'THEN nextIndex ELSE nextIndex', "ExactCallPosition"),
             ("finalization_accepts_batch", '  /\\ (state = "Accept" /\\ finalizing => event\' = "SealReady" /\\ answer\')\n',
              "", "NoFinalizationBatch"),
             ("finalization_reset", 'ELSE {finalizing}\n  /\\ finalizeSeen',

@@ -171,6 +171,7 @@ inline void effect(py_backend::context_t& ctx, Dict& d, EffectNoticeValue const&
           args.push(number(op.opening.reference));
         } else if constexpr(std::is_same_v<Op, Preflight>) {
           d.str("operation", "preflight");
+          args.push(number(value.round));
           args.push(PyBool_FromLong(op.mode == RoundMode::finalization));
         } else if constexpr(std::is_same_v<Op, Interject>) {
           d.str("operation", "interject");
@@ -194,10 +195,15 @@ inline void effect(py_backend::context_t& ctx, Dict& d, EffectNoticeValue const&
           d.str("operation", "invoke");
           args.push(number(value.round));
           args.push(identity(op.batch.value));
+          args.push(number(op.position.index));
+          args.push(number(op.position.count));
+          args.push(number(op.position.sequence));
           args.push(text(op.id.value));
         } else if constexpr(std::is_same_v<Op, SealRound>) {
           d.str("operation", "seal_round");
           args.push(number(value.round));
+          if(auto* batch = std::get_if<BatchRef>(&op.round)) args.push(identity(batch->value));
+          else args.push(Py_NewRef(Py_None));
         } else if constexpr(std::is_same_v<Op, Reply>) {
           d.str("operation", "reply");
           args.push(number(value.round));

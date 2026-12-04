@@ -127,7 +127,7 @@ Effect seal_effect(Sink<Terminal<SealRound>>& sink, BatchRef batch, Ticket t = t
 }
 
 Effect invoke_effect(Sink<Terminal<Invoke>>& sink, BatchRef batch, CallId id, Ticket t = ticket()) {
-    return Request<Invoke>{t, Invoke{batch, std::move(id)}, collector(sink)};
+    return Request<Invoke>{t, Invoke{batch, std::move(id), {0, 1, 0}}, collector(sink)};
 }
 
 Effect reply_effect(Sink<Terminal<Reply>>& sink, TextRef text, Ticket t = ticket()) {

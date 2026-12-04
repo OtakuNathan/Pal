@@ -191,3 +191,45 @@ def test_native_invoke_defers_revoked_alias_to_execution():
         assert seen == [call]
 
     asyncio.run(run())
+
+
+def test_native_invocation_position_is_the_exact_owner_view():
+    import asyncio
+    from types import SimpleNamespace
+    import pytest
+    from pal.core.native_effects import NativeRoundEffects
+    from pal.core.turns import NativeToolPosition
+    from pal.shared.tool_protocol import ToolCallIR
+
+    async def run():
+        effects = object.__new__(NativeRoundEffects)
+        effects._batch = "batch-2"
+        effects._native_finalization = True
+        call = ToolCallIR(name="second", arguments={}, call_id="b")
+        ctx = SimpleNamespace(llm_round_index=999, accepted_tool_batch_open=True, stop_after_tool_batch=False,
+                              pending_tool_results=[object()], pending_tool_call_batch=[object(), call])
+        position = NativeToolPosition(1, 2, 7)
+        seen = []
+
+        async def invoke(effect, continuation, *, deferred_seal, native_finalization, native_position):
+            assert effect.tool_call is call and continuation is ctx
+            assert deferred_seal and native_finalization and native_position is position
+            assert ctx.llm_round_index == 3
+            seen.append(effect.tool_call)
+            return SimpleNamespace(payload=SimpleNamespace(ok=True), finalization_required=False)
+
+        effects.executor = SimpleNamespace(invoke_tool_effect=invoke)
+        active = SimpleNamespace(context=ctx)
+        assert (await effects._invoke(active, 3, "batch-2", "b", position=NativeToolPosition(0, 2, 7)))["kind"] == "stale"
+        assert (await effects._invoke(active, 3, "batch-2", "b", position=NativeToolPosition(1, 3, 7)))["kind"] == "stale"
+        assert (await effects._invoke(active, 3, "batch-2", "forged", position=position))["kind"] == "stale"
+        assert not seen and ctx.llm_round_index == 999
+        result = await effects._invoke(active, 3, "batch-2", "b", position=position)
+        assert result == {"status": "ok", "call_id": "b", "tool_ok": True, "stop_after_batch": False,
+                          "finalization_required": False}
+        assert seen == [call]
+        for values in ((True, 2, 1), (2, 2, 2), (1, 2, 0), (0, 1, 2**64-1)):
+            with pytest.raises(ValueError, match="invocation position"):
+                NativeToolPosition(*values)
+
+    asyncio.run(run())

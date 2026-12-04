@@ -1005,6 +1005,35 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
     native_finalization = bool(getattr(native_module, "TURN_FINALIZATION_OWNER_ENABLED", False))
     if stagnation and not native_finalization:
         pytest.skip("native finalization owner required")
+    native_position = bool(getattr(native_module, "TURN_POSITION_OWNER_ENABLED", False))
+    native_rounds = []
+    if native_position:
+        from pal.core.turn_executor import TurnExecutor
+        original_prepare = TurnExecutor.prepare_llm_round
+        original_invoke = TurnExecutor.invoke_tool_effect
+
+        def prepare(executor, effect, continuation, **kwargs):
+            if kwargs.get("deferred"):
+                number = kwargs["native_round"]
+                continuation.llm_round_index = 999  # not an authority for this attempt
+                prepared = original_prepare(executor, effect, continuation, **kwargs)
+                assert prepared.index == continuation.llm_round_index == number
+                native_rounds.append(number)
+                return prepared
+            return original_prepare(executor, effect, continuation, **kwargs)
+
+        async def invoke(executor, effect, continuation, **kwargs):
+            position = kwargs.get("native_position")
+            if position is not None:
+                assert (position.index, position.count, position.sequence) == (0, 1, 0)
+                continuation.tool_batch_count = 999  # native observed sequence wins
+                result = await original_invoke(executor, effect, continuation, **kwargs)
+                assert continuation.tool_batch_count == 1
+                return result
+            return await original_invoke(executor, effect, continuation, **kwargs)
+
+        monkeypatch.setattr(TurnExecutor, "prepare_llm_round", prepare)
+        monkeypatch.setattr(TurnExecutor, "invoke_tool_effect", invoke)
     presentations = []
     if pinned_output:
         from pal.foundation.native_ir_pin import NativeIRPin
@@ -1120,6 +1149,8 @@ def test_default_native_real_tool_round_publishes_exact_result_pin(native_module
         native_stagnation=stagnation)
     if native_finalization:
         assert advice == [stagnation]
+    if native_position:
+        assert native_rounds == [1, 2]
     if stagnation:
         assert "Tool execution has been terminated." in json.dumps(wire[1], ensure_ascii=False)
     assert len(observed) == 1 and observed[0][0] is not None

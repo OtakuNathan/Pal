@@ -84,6 +84,7 @@ def test_generation_cancellation_requires_observed_submission(observed, closed):
     from pal.llm.request_contracts import RequestSubmission
 
     effects = object.__new__(NativeRoundEffects)
+    effects._native_position = False
     effects._draft = effects._batch = None
     context = SimpleNamespace(accepted_tool_batch_open=False, llm_round_index=0, preferred_llm_endpoint_id=None)
     executor = Mock()

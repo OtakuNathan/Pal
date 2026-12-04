@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <type_traits>
 #include <string>
@@ -141,9 +142,16 @@ struct RecordedResult {
   bool stop_after_batch = false;
   ToolLoopAdvice advice = ToolLoopAdvice::continue_loop;
 };
+struct CallPosition {
+  std::size_t index, count;
+  std::uint64_t sequence;
+  constexpr CallPosition(std::size_t i, std::size_t n, std::uint64_t s) noexcept : index(i), count(n), sequence(s) {}
+  constexpr bool valid() const noexcept { return index < count && index <= sequence && sequence < std::numeric_limits<std::uint64_t>::max(); }
+};
 struct Invoke {
   BatchRef batch;
   CallId id;
+  CallPosition position;
   using Result = RecordedResult;
 };
 // Finish tool context after the complete batch (or finish an answer-only round),

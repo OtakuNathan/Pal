@@ -119,7 +119,62 @@ void check_stop_during_view_publication() {
   check(resident.stop_and_join().clean);
   check(service.stopped && !service.open_timer);
 }
+// A direct native effect port must obey the same ordered receipt contract
+// as Portal, including a mismatching call ID after a real invocation.
+void check_native_positions(bool wrong_id) {
+  struct PositionPort final : EffectPort {
+    bool wrong;
+    unsigned round = 0, invoked = 0, seals = 0, replies = 0;
+    std::atomic<bool> closed{false};
+    std::optional<ExitKind> exit;
+    explicit PositionPort(bool bad) : wrong(bad) {}
+    Enqueue submit(Effect effect) noexcept override {
+      if(auto* open = std::get_if<Request<Open>>(&effect)) open->finish(Point{Persistence::saved});
+      else if(auto* preflight = std::get_if<Request<Preflight>>(&effect)) preflight->finish(Preflight::Result{Prepared{}});
+      else if(auto* generate = std::get_if<Request<Generate>>(&effect)) generate->finish(Generate::Result{DraftRef{++round}});
+      else if(auto* accept = std::get_if<Request<Accept>>(&effect)) {
+        check(accept->input.draft.value == round);
+        if(round < 3) accept->finish(Accept::Result{Batch{BatchRef{round}, {CallId{"a"}, CallId{"b"}}, {}}});
+        else accept->finish(Accept::Result{Answer{TextRef{1}}});
+      } else if(auto* invoke = std::get_if<Request<Invoke>>(&effect)) {
+        auto const& op = invoke->input;
+        check(op.batch.value == round && op.position.valid());
+        check(op.position.index == invoked % 2 && op.position.count == 2 && op.position.sequence == invoked);
+        check(op.id.value == (invoked % 2 ? "b" : "a"));
+        ++invoked;
+        invoke->finish(RecordedResult{CallId{wrong ? "other" : op.id.value}, true});
+      } else if(auto* seal = std::get_if<Request<SealRound>>(&effect)) {
+        if(round < 3) check(std::get<BatchRef>(seal->input.round).value == round);
+        else check(std::holds_alternative<AnswerRound>(seal->input.round));
+        ++seals;
+        seal->finish(Point{Persistence::saved});
+      } else if(auto* reply = std::get_if<Request<Reply>>(&effect)) {
+        ++replies;
+        reply->finish(Reply::Result{OutboxAccepted{"answer"}});
+      } else if(auto* close = std::get_if<Request<CloseTurn>>(&effect)) {
+        exit = close->input.kind;
+        close->finish(CloseReceipt{MemoryClosed{}, ClosePoint::saved, {}});
+        closed = true;
+      } else return Enqueue::closed;
+      return Enqueue::queued;
+    }
+    void cancel_generation(Ticket const&) noexcept override {}
+  } port(wrong_id);
+  TraceSink trace;
+  auto created = Resident::create({2, 8, 1}, port, trace);
+  auto& resident = *std::get<std::unique_ptr<Resident>>(created);
+  check(resident.post(UserInput{"position", "hello", "binding"}) == Enqueue::queued);
+  wait([&] { return port.closed.load(); });
+  auto drain = resident.stop_and_join();
+  check(port.exit == (wrong_id ? ExitKind::aborted : ExitKind::completed));
+  if(wrong_id) {
+    check(port.invoked == 1 && port.seals == 0 && port.replies == 0 && !drain.clean);
+    check(drain.unresolved.size() == 1 && drain.unresolved[0].kind == FaultKind::schema && drain.unresolved[0].extent == Extent::uncertain);
+  } else check(port.invoked == 4 && port.seals == 3 && port.replies == 1 && drain.clean);
+}
 int main() {
+  check_native_positions(false);
+  check_native_positions(true);
   check_stop_during_view_publication();
   check_user_transfer_capacity();
   Port port;

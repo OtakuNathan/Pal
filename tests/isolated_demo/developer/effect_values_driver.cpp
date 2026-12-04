@@ -13,7 +13,7 @@ int main() {
   if(!std::holds_alternative<Generate::Result>(generate) || std::get<DraftRef>(std::get<Generate::Result>(generate)).value != 3) return 3;
   auto malformed = terminal_value(Generate{}, {DraftRef{0}});
   if(!std::holds_alternative<Fault>(malformed)) return 4;
-  auto invoke = terminal_value(Invoke{{1}, {"c"}}, {RecordedResult{{"other"}, true, false}});
+  auto invoke = terminal_value(Invoke{{1}, {"c"}, {0, 1, 0}}, {RecordedResult{{"other"}, true, false}});
   if(!std::holds_alternative<Fault>(invoke)) return 5;
   auto close = terminal_value(CloseTurn{ExitKind::aborted, "close"}, {Fault{FaultKind::transport, Extent::not_applied, "not admitted"}});
   if(!std::holds_alternative<ClosePending>(close.memory) || close.checkpoint != ClosePoint::not_attempted) return 6;

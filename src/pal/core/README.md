@@ -82,6 +82,10 @@ Interaction rule:
   `ExternalTurnContext` owns business-effect state without a Python `TurnProgram`;
   external schedulers can invoke the same Execution effect and explicitly seal
   the finished batch rather than letting a Python effect advance the schedule.
+  Current native images also supply the round, accepted call extent/index,
+  sequence and exact seal resource; the facade retains derived debug/prompt
+  views and its Python-authored publication resources, not independent
+  progression authority.
 - `NativeResidentBridge` is the owner-loop transport for a Portal native
   session. C++ owns admission/effect sequencing and signals a bounded mailbox
   through its wake descriptor; `NativeRoundEffects` retains prepared rounds and

@@ -1406,3 +1406,34 @@ compatibility before submission; it does not read native history to
 assemble root instructions. Real Completion stagnation turns now produce
 both accepted native response pins, including the finalization answer,
 without routing the second generation through the compatibility codec.
+
+## Native turn positions and round seal authority
+
+A current image declaring `TURN_POSITION_OWNER_ENABLED` transfers the
+exact next round at Preflight and the indexed generation attempt at
+Generate. The shared Prompt/LLM Facade consumes those numbers rather
+than incrementing its own round counter; the portable scheduler and
+earlier images keep their existing independent counter. A generated
+draft remains a local resource, bound to the exact round and handle,
+not a second turn-program owner.
+
+Every Invoke now carries a typed CallPosition: index inside the accepted
+batch, its original extent, and the zero-based invocation sequence for
+the entire native turn. The reducer advances index and sequence only on
+the exact joined result. Its direct native port also rejects a result
+whose call ID differs from the named member, reporting uncertain evidence
+instead of advancing or repeating the effect. New position values are
+validated before the addressed Python tool Facade reads its accepted call.
+Local lists retain only the Python-authored resources necessary for
+tool-context publication; the extent/next-index and log sequence come
+from the scheduler, not a local list scan or counter. Current SealRound
+carries the native batch handle or an explicit answer-round disposition.
+The Facade validates the exact local resource and selects settlement from
+that receipt, rather than from its own batch-open scheduling flag.
+
+The guarded TurnProgramSafety composition tracks the remaining and
+original accepted extents, the offered position and sequence, and the
+joined invocation count. Generated Jacquard phase/mode are unchanged.
+The historical embedded experiment adapter explicitly selects its old
+JSON wire contract; the actual live Portal and live JSON notice contracts
+both carry the new owner values.

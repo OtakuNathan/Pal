@@ -37,6 +37,7 @@ from pal.core.turns import (
     MailboxReplyEffect,
     MailboxReplyStreamUpdateEffect,
     MemoryCompactEffect,
+    NativeToolPosition,
     ToolCallEffect,
     ToolObservation,
     TurnContinuation,
@@ -509,10 +510,10 @@ class TurnExecutor:
 
     def prepare_llm_round(
         self, effect: LLMRequestEffect, continuation: Any, *, deferred: bool = False,
-        preview_stream: bool = False,
+        preview_stream: bool = False, native_round: int | None = None,
     ) -> PreparedLLMRound:
         """Compile the real generation inputs without scheduling a resident turn."""
-        continuation.llm_round_index = continuation.llm_round_index + 1
+        continuation.llm_round_index = (continuation.llm_round_index + 1 if native_round is None else native_round)
         llm_runtime = self.llm.current
         tools = self._resolve_llm_tool_ir(continuation, effect.tools_override)
         prompt = self.build_turn_prompt(
@@ -764,7 +765,7 @@ class TurnExecutor:
         return await self.invoke_tool_effect(effect, continuation)
 
     async def invoke_tool_effect(self, effect: ToolCallEffect, continuation: Any, *, deferred_seal: bool = False,
-                                 native_finalization: bool = False):
+                                 native_finalization: bool = False, native_position: NativeToolPosition | None = None):
         """Invoke through Execution and commit its result to the published batch.
 
         An external scheduler can keep the completed batch open until its own
@@ -772,7 +773,11 @@ class TurnExecutor:
         """
         self._ensure_not_interrupted(continuation)
         execution_call = effect.tool_call
-        pending_index = len(continuation.pending_tool_results)
+        pending_index = len(continuation.pending_tool_results) if native_position is None else native_position.index
+        if native_position is not None and (
+                len(continuation.pending_tool_results) != pending_index
+                or len(continuation.pending_tool_call_batch) != native_position.count):
+            raise ValueError("native invocation position does not match local publication resources")
         if execution_call is None and continuation.pending_tool_call_batch:
             if 0 <= pending_index < len(continuation.pending_tool_call_batch):
                 execution_call = continuation.pending_tool_call_batch[pending_index]
@@ -863,7 +868,7 @@ class TurnExecutor:
                 structured=tool_result.structured,
             )
         )
-        sequence = continuation.tool_batch_count
+        sequence = continuation.tool_batch_count if native_position is None else native_position.sequence
         guard = self.turn_manager.guard
         if isinstance(guard, AuthoredStagnationGuard) and guard.authored_enabled:
             if guard.accepted_enabled and locator is not None:
@@ -875,7 +880,7 @@ class TurnExecutor:
                     self.context.execution_runtime.stagnation_payload(execution_call, tool_result))
             # Hash refusal leaves the sequence untouched. A guard verdict
             # refusal after an observed stamp preserves the portable ordering.
-            continuation.tool_batch_count += 1
+            continuation.tool_batch_count = sequence + 1
             verdict = decode_native_stagnation_verdict(observed)
         else:
             record = ToolExecutionRecord(
@@ -886,7 +891,7 @@ class TurnExecutor:
                     self.context.execution_runtime.stagnation_payload(execution_call, tool_result)
                 ),
             )
-            continuation.tool_batch_count += 1
+            continuation.tool_batch_count = sequence + 1
             verdict = guard.observe_batch(continuation.turn_id, [record])
         finalization_required = verdict.recommended_action == GuardAction.TERMINATE_TOOL_LOOP
         if finalization_required:
@@ -915,7 +920,8 @@ class TurnExecutor:
                 execution_call,
                 tool_result,
             )
-            if len(continuation.pending_tool_results) >= len(continuation.pending_tool_call_batch):
+            if (len(continuation.pending_tool_results) >= len(continuation.pending_tool_call_batch)
+                    if native_position is None else native_position.index + 1 == native_position.count):
                 await self._append_l1_tool_context_messages_async(
                     continuation,
                     continuation.pending_tool_call_batch,

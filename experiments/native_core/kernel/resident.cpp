@@ -725,6 +725,7 @@ private:
     DraftRef draft{};
     Batch batch{};
     std::size_t next_call = 0;
+    std::uint64_t tool_sequence = 0;
     TextRef final_text{};
     ExitKind exit = ExitKind::completed;
     std::string exit_reason;
@@ -1235,8 +1236,10 @@ private:
          std::holds_alternative<Batch>(std::get<AcceptResult>(done.value)))
         done.fault = Fault{FaultKind::schema, Extent::uncertain, "finalization cannot accept another tool batch"};
       else if(done.op == TraceOp::invoke) {
-        auto advice = std::get<RecordedResult>(done.value).advice;
-        if(advice != ToolLoopAdvice::continue_loop && advice != ToolLoopAdvice::finalize)
+        auto const& recorded = std::get<RecordedResult>(done.value);
+        if(program_->next_call >= program_->batch.ordered_calls.size() || recorded.id.value != program_->batch.ordered_calls[program_->next_call].value)
+          done.fault = Fault{FaultKind::schema, Extent::uncertain, "recorded result does not match accepted call"};
+        else if(recorded.advice != ToolLoopAdvice::continue_loop && recorded.advice != ToolLoopAdvice::finalize)
           done.fault = Fault{FaultKind::schema, Extent::uncertain, "invalid tool-loop advice"};
       }
     }
@@ -1371,6 +1374,7 @@ private:
       if(recorded.advice == ToolLoopAdvice::finalize) program_->loop_mode.finalize();
       if(recorded.stop_after_batch) latch_stop();
       ++program_->next_call;
+      ++program_->tool_sequence;
       if(program_->next_call < program_->batch.ordered_calls.size()) program_->advance<ProgramEvent::CallsReady>();
       else program_->advance<ProgramEvent::SealReady>();
       break;
@@ -1530,12 +1534,20 @@ private:
     case Stage::Accept:
       return launch(Accept{program_->draft, program_->loop_mode.mode()}, TraceOp::accept);
     case Stage::Invoke:
-      if(program_->next_call >= program_->batch.ordered_calls.size()) {
+      if(program_->next_call >= program_->batch.ordered_calls.size() || program_->next_call > program_->tool_sequence) {
         emit_failure(program_->lease, FaultKind::schema, Extent::not_applied, program_->round, "invalid accepted call extent");
         finish_program(ExitKind::aborted, "invalid_accepted_call_extent");
         return true;
       }
-      return launch(Invoke{program_->batch.handle, program_->batch.ordered_calls[program_->next_call]}, TraceOp::invoke);
+      if(program_->tool_sequence == std::numeric_limits<std::uint64_t>::max()) {
+        emit_failure(program_->lease, FaultKind::unavailable, Extent::not_applied, program_->round, "tool sequence exhausted");
+        finish_program(ExitKind::aborted, "tool_sequence_exhausted");
+        return true;
+      }
+      return launch(Invoke{program_->batch.handle,
+                           program_->batch.ordered_calls[program_->next_call],
+                           {program_->next_call, program_->batch.ordered_calls.size(), program_->tool_sequence}},
+                    TraceOp::invoke);
     case Stage::Seal: {
       std::variant<BatchRef, AnswerRound> const round =
           program_->sealing_answer ? std::variant<BatchRef, AnswerRound>{AnswerRound{}} : std::variant<BatchRef, AnswerRound>{program_->batch.handle};

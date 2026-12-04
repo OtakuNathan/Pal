@@ -230,7 +230,7 @@ private:
   }
   template <class Op> typename Op::Result call_effect(Op const& op, Ticket const& ticket) {
     try {
-      auto encoded = wire::encode(op, ticket, round_);
+      auto encoded = wire::encode(op, ticket, round_, wire::EffectWireContract::legacy_edge);
       auto terminal = session_call(Method::call_json, [&] { return session_->call_json(std::string(encoded.operation), encoded.arguments); });
       return wire::decode_result(op, wire::parse_terminal(terminal, std::is_same_v<Op, CloseTurn> ? "close" : "ok"));
     } catch(wire::WireFault const& error) { throw OwnerFault(error.fault); }

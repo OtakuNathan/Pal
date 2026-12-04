@@ -55,6 +55,21 @@ class EffectRequest:
     effect_id: str = field(default_factory=lambda: str(uuid4()))
 
 
+@dataclass(frozen=True, slots=True)
+class NativeToolPosition:
+    """Exact scheduler-owned position of one published batch member."""
+
+    index: int
+    count: int
+    sequence: int
+
+    def __post_init__(self) -> None:
+        if (any(type(value) is not int or not 0 <= value < (1 << 64)
+                for value in (self.index, self.count, self.sequence))
+                or not self.index < self.count or not self.index <= self.sequence < (1 << 64) - 1):
+            raise ValueError("invalid native invocation position")
+
+
 @dataclass(frozen=True)
 class EffectResult:
     status: str

@@ -170,26 +170,35 @@ inline std::string presentation(AcceptedText const& source, bool terminal) {
   return std::get<std::string>(std::move(result));
 }
 #endif
-template <class Op> EncodedEffect encode(Op const& op, Ticket const& t, std::uint64_t round) {
+enum class EffectWireContract { live, legacy_edge };
+template <class Op> EncodedEffect encode(Op const& op, Ticket const& t, std::uint64_t round, EffectWireContract contract = EffectWireContract::live) {
   if constexpr(std::is_same_v<Op, Open>) {
     return {"open", payload(t, {quote(op.opening.message_id), user_text(op.opening), quote(op.opening.binding)})};
   } else if constexpr(std::is_same_v<Op, OpenBackground>) {
     return {"open_background", payload(t, {std::to_string(op.opening.reference)})};
   } else if constexpr(std::is_same_v<Op, Preflight>) {
-    return {"preflight", payload(t, {op.mode == RoundMode::finalization ? "true" : "false"})};
+    if(contract == EffectWireContract::legacy_edge) return {"preflight", payload(t, {})};
+    return {"preflight", payload(t, {std::to_string(round), op.mode == RoundMode::finalization ? "true" : "false"})};
   } else if constexpr(std::is_same_v<Op, Interject>) {
     return {"interject", payload(t, {ingress(op.prefix)})};
   } else if constexpr(std::is_same_v<Op, Generate>) {
+    if(contract == EffectWireContract::legacy_edge) return {"generate", payload(t, {std::to_string(round)})};
     return {"generate", payload(t, {std::to_string(round), op.mode == RoundMode::finalization ? "true" : "false"})};
   } else if constexpr(std::is_same_v<Op, Compact>) {
     return {"compact", payload(t, {std::to_string(round), std::to_string(op.budget.target_input_budget), std::to_string(op.budget.reserved_output_tokens),
                                    op.limit_reached ? "true" : "false"})};
   } else if constexpr(std::is_same_v<Op, Accept>) {
+    if(contract == EffectWireContract::legacy_edge) return {"accept", payload(t, {std::to_string(round), quote(std::to_string(op.draft.value))})};
     return {"accept", payload(t, {std::to_string(round), quote(std::to_string(op.draft.value)), op.mode == RoundMode::finalization ? "true" : "false"})};
   } else if constexpr(std::is_same_v<Op, Invoke>) {
-    return {"invoke", payload(t, {std::to_string(round), quote(std::to_string(op.batch.value)), quote(op.id.value)})};
+    if(contract == EffectWireContract::legacy_edge)
+      return {"invoke", payload(t, {std::to_string(round), quote(std::to_string(op.batch.value)), quote(op.id.value)})};
+    return {"invoke", payload(t, {std::to_string(round), quote(std::to_string(op.batch.value)), std::to_string(op.position.index),
+                                  std::to_string(op.position.count), std::to_string(op.position.sequence), quote(op.id.value)})};
   } else if constexpr(std::is_same_v<Op, SealRound>) {
-    return {"seal_round", payload(t, {std::to_string(round)})};
+    if(contract == EffectWireContract::legacy_edge) return {"seal_round", payload(t, {std::to_string(round)})};
+    auto* batch = std::get_if<BatchRef>(&op.round);
+    return {"seal_round", payload(t, {std::to_string(round), batch ? quote(std::to_string(batch->value)) : "null"})};
   } else if constexpr(std::is_same_v<Op, Reply>) {
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
     if(op.text.source.response)
@@ -277,7 +286,7 @@ template <class Op> typename Op::Result decode_result(Op const& op, JsonValue co
     return batch;
   } else if constexpr(std::is_same_v<Op, Invoke>) {
     auto const& id = text(r, "call_id");
-    if(id != op.id.value) malformed("call_id");
+    if(!op.position.valid() || id != op.id.value) malformed("call_id");
     return {CallId{id}, boolean(r, "tool_ok"), has_field(r, "stop_after_batch") && boolean(r, "stop_after_batch"),
             has_field(r, "finalization_required") && boolean(r, "finalization_required") ? ToolLoopAdvice::finalize : ToolLoopAdvice::continue_loop};
   } else if constexpr(std::is_same_v<Op, Reply>) {
