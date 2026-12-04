@@ -5798,3 +5798,38 @@ extension/loader stacks. No full-process leak-free claim is made.
 The packaged resident ELF .text increased from 3,500,664 to
 3,504,120 bytes. No I-cache or latency benefit is claimed for the
 scalar authority change.
+
+## Unified prompt surface and native L1 assembly (967839ae, 884e55db)
+
+The typed surface capability declaration is part of the live module contract;
+both local core-a batches originally rejected an unreviewed dynamic access.
+After correction at 884e55db, the complete core-a batches were repeated:
+3,218 native and 2,914 portable passed. The other six batches, whose source
+paths were unchanged by the declaration correction, passed. Aggregating
+their JUnit reports gives 9,479 native passes / 99 skips and 8,621 portable
+passes / 957 skips, with zero failures/errors in either mode.
+
+The no-exception model image passed all 41 CTest checks. Focused native
+regressions passed 99 cases, contract mypy checked 102 source files, and
+formal inventory matched. No new state-machine topology was introduced.
+The isolated prompt layout driver passed unsuppressed Memcheck (43
+allocations, 43 frees, no losses or invalid accesses). Nine integrated
+resident cases passed under Memcheck without invalid accesses; residual
+process loss was 2,664 definite and 1,264 possible bytes in previously
+identified extension/loader paths, not a whole-process leak-free result.
+The CPython 3.12 wheel from the business commit passed 137 focused cases;
+the later correction was Python-only and was covered by both core-a runs.
+
+The same-image warmed admitted L1 benchmark compared the old discarded
+portable prompt draft against the new native-only surface path. Median/P95
+in microseconds, Python tracemalloc peak in bytes:
+
+| Candidates × characters | Old median/P95 | New median/P95 | Python peak old → new |
+|---|---:|---:|---:|
+| 8 × 256 | 339.46 / 354.42 | 254.53 / 270.17 | 27,606 → 19,193 |
+| 64 × 1024 | 3,621.98 / 3,671.20 | 2,316.69 / 2,357.91 | 420,254 → 260,005 |
+| 128 × 8192 | 22,658.83 / 38,354.47 | 11,815.18 / 20,119.68 | 4,525,078 → 2,365,013 |
+
+The resident binary instruction section grew from 3,504,120 to 3,517,688
+bytes; I-cache hardware counters and full process memory were not measured
+by this benchmark. Proof logs: /var/tmp/pal-prompt-surface.5n8RFJ.
