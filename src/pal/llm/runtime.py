@@ -33,7 +33,7 @@ from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import NativeDelay, NativePull, NativeProgramItem, materialize_presentation
 from pal.llm.native_model_service import NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
-from pal.llm.invocation_contracts import KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort
+from pal.llm.invocation_contracts import CacheTurnInvokerPort, KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix, LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent, NativeSwitchPrompt
 from pal.llm.ir import (
@@ -2302,6 +2302,9 @@ class LLMRuntime:
         return snapshot
 
     def end_prompt_cache_turn(self, turn_id: str) -> None:
+        if isinstance(self.endpoint_invoker, CacheTurnInvokerPort):
+            self.endpoint_invoker.end_prompt_cache_turn(str(turn_id))
+            return
         cache = getattr(self.endpoint_invoker, "prompt_cache", None)
         close = getattr(cache, "end_turn", None)
         if callable(close):

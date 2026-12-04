@@ -677,6 +677,8 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
         options["cache_affinity"] = {"kind": affinity.kind.value, "profile": affinity.profile}
     if anthropic_policy is not None:
         options["anthropic_cache_policy"] = anthropic_policy.wire()
+        if host.supports_anthropic_scope_retirement:
+            options["anthropic_cache_binding"] = anthropic_policy.generation
     if marker_policy is not None:
         options["cache_marker_policy"] = {"mode": marker_policy.mode, "gateway": marker_policy.gateway, "lookup_limit": marker_policy.lookup_limit}
     if compact_policy is not None:

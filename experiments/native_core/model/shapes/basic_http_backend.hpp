@@ -449,6 +449,12 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       s.pending_index = 0;
       return complete<CancelResult>(done, CancelSignalled{});
     }
+    template <class Done> portal::async_submission execute(RetireCacheTurn cmd, Done done) {
+      if(cmd.turn.empty()) return complete<CacheRetireResult>(done, invalid_shape_request("empty cache turn retirement"));
+      if constexpr(requires { Converter::retire_cache_turn(generation_policy_owner, cmd.turn); })
+        return complete<CacheRetireResult>(done, CacheTurnRetired{Converter::retire_cache_turn(generation_policy_owner, cmd.turn)});
+      return complete<CacheRetireResult>(done, CacheTurnRetired{});
+    }
     template <class Done> portal::async_submission execute(Close cmd, Done done) {
       auto it = streams.find(cmd.id.value);
       if(it == streams.end()) {

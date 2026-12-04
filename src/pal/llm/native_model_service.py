@@ -780,6 +780,7 @@ class NativeModelBinding(Protocol):
     def cancel(self, number: int) -> Tagged: ...
     def close_stream(self, number: int) -> Tagged: ...
     def accept_stream(self, number: int) -> Tagged: ...
+    def retire_cache_turn(self, turn: str) -> Tagged: ...
     def count(self, value: RequestValue) -> Tagged: ...
     def compact(self, value: tuple[RequestValue, int]) -> Tagged: ...
     def shutdown(self) -> tuple[int, int, bool]: ...
@@ -869,6 +870,10 @@ class NativeModelModule(Protocol):
     MODEL_ROOT_INSTRUCTIONS_ENABLED: int
     MODEL_SHAPE_POLICY_ENABLED: int
     MODEL_ANTHROPIC_SCOPE_ENABLED: int
+    MODEL_ANTHROPIC_WIRE_DIAGNOSTICS_ENABLED: int
+    MODEL_ANTHROPIC_ACCEPTANCE_ENABLED: int
+    MODEL_ANTHROPIC_PROVIDER_EVIDENCE_ENABLED: int
+    MODEL_ANTHROPIC_SCOPE_RETIREMENT_ENABLED: int
     MODEL_AUTOMATIC_CACHE_ENABLED: int
     MODEL_RESPONSE_MARKER_EVIDENCE_ENABLED: int
     MODEL_RESPONSE_PROVIDER_EVIDENCE_ENABLED: int
@@ -941,6 +946,10 @@ class NativeModelHost:
         except AttributeError:
             self.supports_anthropic_wire_diagnostics = False
             self.supports_anthropic_acceptance = False
+        try:
+            self.supports_anthropic_scope_retirement = binding_module.MODEL_ANTHROPIC_SCOPE_RETIREMENT_ENABLED == 1
+        except AttributeError:
+            self.supports_anthropic_scope_retirement = False
         try:
             self.supports_anthropic_provider_evidence = binding_module.MODEL_ANTHROPIC_PROVIDER_EVIDENCE_ENABLED == 1
         except AttributeError:
@@ -1911,6 +1920,14 @@ class NativeModelHost:
     def accept_stream(self, stream: int) -> None:
         """Close a physically joined stateful generation with explicit acceptance."""
         _tagged(self._require().accept_stream(stream))
+
+    def retire_cache_turn(self, turn: str) -> int:
+        if not self.supports_anthropic_scope_retirement or not turn:
+            raise LLMTransportError("native cache turn retirement unavailable")
+        count = _tagged(self._require().retire_cache_turn(turn))
+        if type(count) is not int or not 0 <= count < 2**64:
+            raise LLMTransportError("invalid native cache retirement receipt")
+        return count
 
     def count(self, endpoint: str, request: LLMRequestIR, *, timeout_ms: int) -> int:
         return int(_tagged(self._require().count(self._request(endpoint, request, timeout_ms))))

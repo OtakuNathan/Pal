@@ -345,6 +345,18 @@ public:
     erase(found);
     return true;
   }
+  std::uint64_t retire_turn(std::string_view turn) {
+    if(turn.empty()) return 0; // unscoped calls have no turn-close authority
+    std::uint64_t count = 0;
+    for(auto it = scopes_.begin(); it != scopes_.end();) {
+      auto current = it++;
+      if(current->first.turn == turn) {
+        erase(current);
+        ++count;
+      }
+    }
+    return count;
+  }
   [[nodiscard]] std::optional<Snapshot> snapshot(ScopeKey const& key) const {
     auto it = scopes_.find(key);
     if(it == scopes_.end()) return {};

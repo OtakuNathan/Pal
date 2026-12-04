@@ -53,6 +53,11 @@ int main(int argc, char** argv) {
   auto stream = std::get<m::StreamOpened>(opened).id;
   check(bool(registry.publish(file, config, {})));
   check(registry.retired_count().value == 1 && registry.collect_retired().value == 0);
+  {
+    auto services = registry.settlement_services();
+    check(bool(services) && services.value.size() == 2);
+    for(auto const& service : services.value) check(std::holds_alternative<m::CacheTurnRetired>(run(service.retire_cache_turn({"turn"}))));
+  }
   refused(std::move(stale), std::errc::operation_canceled);
   check(std::holds_alternative<m::Activity>(run(old.next({stream}))));
   check(std::holds_alternative<m::Joined>(run(old.close({stream}))));
@@ -62,12 +67,14 @@ int main(int argc, char** argv) {
   check(std::get<m::Counted>(run(current.count({{}, 100}))).input_tokens == 42);
   std::thread foreign([&] {
     check(registry.bind("test").status().code == m::RegistryCode::wrong_owner);
+    check(registry.settlement_services().status.code == m::RegistryCode::wrong_owner);
     refused(current.count({{}, 100}), std::errc::operation_not_permitted);
   });
   foreign.join();
   auto draining = registry.shutdown();
   check(bool(draining.status) && !draining.joined);
   check(registry.bind("test").status().code == m::RegistryCode::closed);
+  check(registry.settlement_services().status.code == m::RegistryCode::closed);
   current = {};
   check(bool(registry.shutdown()));
 #ifdef RTLD_NOLOAD

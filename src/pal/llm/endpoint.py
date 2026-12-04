@@ -236,6 +236,18 @@ class ShapeEndpointInvoker:
             if isinstance(self.transport, DirectEndpointTransport):
                 self.transport.configure_model_hooks(registry)
 
+    def end_prompt_cache_turn(self, turn_id: str) -> None:
+        if not turn_id:
+            return
+        # Close admission in the observer before crossing to the native
+        # economic owner. The native host independently fences new admission
+        # and retires scopes even on previously replaced endpoint images.
+        self.prompt_cache.end_turn(turn_id)
+        host = self.native_model_host
+        if host is not None and host.supports_anthropic_scope_retirement:
+            with self._binding_lock:
+                host.retire_cache_turn(turn_id)
+
     def keepalive_snapshot(self, endpoint: LLMEndpointModel) -> dict[str, Any]:
         return self.keepalive.snapshot(endpoint_spec_fingerprint(endpoint))
 

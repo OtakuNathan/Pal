@@ -227,6 +227,24 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(f"SPECIFICATION Spec\nCONSTANT Max = 2\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, extra_support=cache_phase)
 
+        retirement = SPEC / "AnthropicTurnRetirementSafety.tla"
+        check(retirement, retirement.stem, extra_support=cache_phase)
+        retirement_source = retirement.read_text()
+        retirement_mutants = (
+            ("anthropic_retired_turn_admit", r"Prepare == /\ ~closed", r"Prepare == /\ TRUE", "ClosedAdmission"),
+            ("anthropic_retired_turn_accept", r"Accept == /\ ~closed", r"Accept == /\ TRUE", "ClosedAcceptance"),
+            ("anthropic_retirement_skips_image", r' /\ (2 \notin targets \/ b="Retired")', "", "RetirementComplete"),
+        )
+        for name, before, after, invariant in retirement_mutants:
+            path = work / name
+            path.mkdir()
+            if before not in retirement_source:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / retirement.name
+            module.write_text(retirement_source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION Spec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=cache_phase)
+
         shape = SPEC / "ShapeStreamPhase.tla"
         shape_safety = SPEC / "ShapeStreamSafety.tla"
         shape_emitter = work / shape.stem

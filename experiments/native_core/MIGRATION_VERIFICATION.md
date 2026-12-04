@@ -6758,3 +6758,46 @@ Proof logs: `/var/tmp/pal-accept-regression.iJlnP4`,
 The default route remains fenced for native scope/profile retirement,
 authoritative settlement observations, keepalive and compact claims.
 No push or live restart.
+
+## Native Anthropic turn retirement and profile isolation
+
+The ABI 39 exception-disabled full build passed, including the new
+shared service retirement operation. The actual native host test
+prepared scopes on two endpoints, retained a joined stream from a
+replaced image, and changed only the cold profile generation (same
+numeric economics). The new image began at sequence one with no old
+submitted anchor/frontier. Turn retirement returned exactly four
+scopes across the active/retired images; a duplicate returned zero.
+The joined old stream's explicit acceptance was refused and normal
+close succeeded. Generation requests for the closed turn, including
+one addressed to a never-mounted endpoint, were refused before
+transport. An unrelated scope retained its exact incarnation and
+advanced sequence normally. The production runtime turn boundary
+and new profile generation were also exercised in all eight
+direct/gateway, contiguous/retained and synchronous/poll variants,
+with Python encode/planning/credit and L materialization forbidden.
+
+Final regression: 294 passed, eight intentional non-Responses Compact
+skips; an incompatible older same-mode shape image was refused.
+Domain mypy passed in 102 files, architecture checks passed, and
+all 43 CTests passed. The standalone Book and registry drivers also
+check multi-scope retirement, stale receipts, detached active/retired
+pins, foreign-owner refusal, and exact reclaim. Both standalone
+Memcheck runs freed all blocks with zero errors. Two actual integrated
+retirement route cases passed under normal-allocator Memcheck;
+strict exit 99 contains only the previously independently reproduced
+240 definite Pydantic-import bytes, zero indirect loss, no reported
+invalid accesses.
+
+The complete native registry TLC run verified 38 safe configurations
+and detected all 124 expected mutants. The new composed model checks
+both generated Book instances against the closed-turn guard while an
+image is replaced, and refuses dropped prepare/acceptance guards and
+a premature completion that skips a captured image. The proof is
+bounded to a retained closed-turn tombstone; runtime time/size limits
+and the exact receipt guards are not inferred from the topology.
+Proofs: `/var/tmp/pal-cache-retire.5SvgaB`.
+
+The authoritative observation snapshot and independent native
+keepalive/compact proof are still required before default activation.
+No push or live restart.

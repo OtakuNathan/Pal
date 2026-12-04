@@ -1802,3 +1802,30 @@ at the correct turn/profile lifecycle boundary, its authoritative
 post-settlement observation exposed without a duplicate Python ledger,
 and native keepalive material and compaction proof integrated before
 enabling the default route.
+
+## Anthropic native turn retirement and profile isolation
+
+A cold, typed `RetireCacheTurn` operation now reaches the native host
+through the shared Portal method table. On the FF owner it snapshots
+the active and still-pinned retired service generations, fences new
+admission/acceptance for that turn, and retires every matching logical
+scope on each bound shape. The Anthropic Book uses its generated
+`Retire` relation and the same age index as eviction. Explicit acceptance
+of a retired turn is refused, not reported as credited; the existing
+stream can still be ordinarily closed. Already admitted transport work
+retains its ordinary cancellation/physical-join contract. A bounded
+host turn tombstone prevents old input from recreating the scope after
+endpoint replacement while retained. Failed retirement continuation
+returns an explicit failure; the cold command is idempotent.
+
+The cache profile generation is part of the cold mount identity even
+when numeric economics do not change. The Python runtime invokes the
+typed cold retirement port at its existing turn boundary. No prompt
+body or Python economic ledger is involved. Native shape ABI 39 fences
+the added service operation.
+
+The last outstanding pieces of default explicit Anthropic admission
+are the authoritative economic reporting snapshot and the exact
+native keepalive carrier/compact proof. Keepalive is independent of a
+closed turn's planning Book; it must not reopen the retired economic
+scope or rematerialize a previous request.

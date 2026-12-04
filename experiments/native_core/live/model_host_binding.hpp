@@ -218,6 +218,10 @@ public:
     Unlock unlock;
     return lane_->accept_stream(value);
   }
+  auto retire_cache_turn(::pal::native_v1::model::RetireCacheTurn value) noexcept {
+    Unlock unlock;
+    return lane_->retire_cache_turn(std::move(value));
+  }
   auto count(::pal::native_v1::model::HostRequest value) noexcept {
     Unlock unlock;
     return lane_->count(std::move(value));

@@ -222,6 +222,17 @@ BoundService Registry::bind(std::string id) const noexcept {
     return found == data.active.end() ? BoundService(RegistryStatus{RegistryCode::missing}) : BoundService(found->second);
   });
 }
+RegistryValue<std::vector<BoundService>> Registry::settlement_services() const noexcept {
+  if(!state_->on_owner()) return {{RegistryCode::wrong_owner}};
+  return state_->data.read([](RegistryData const& data) -> RegistryValue<std::vector<BoundService>> {
+    if(data.phase.state() != RegistryMachine::State::Open) return {{RegistryCode::closed}};
+    std::vector<BoundService> out;
+    out.reserve(data.active.size() + data.retired.size());
+    for(auto const& [id, generation] : data.active) out.push_back(BoundService(generation));
+    for(auto const& generation : data.retired) out.push_back(BoundService(generation));
+    return {{}, std::move(out)};
+  });
+}
 RegistryStatus Registry::retire(std::string id) noexcept {
   if(!state_->on_owner()) return {RegistryCode::wrong_owner};
   return state_->data.write([id = std::move(id)](RegistryData& data) -> RegistryStatus {

@@ -1289,3 +1289,18 @@ applied semantic IDs and context estimates, together with the owning
 wire-description pin. Host receipt construction does not export the
 full diagnostic unit sequence. Python validates the bounded envelope
 and native comparisons stay on the pinned data.
+
+### Turn-close retirement
+
+ABI 39 adds a cold `RetireCacheTurn` command to the common service
+contract, with a typed count of retired scopes. The FF host first fences
+admission and acceptance by turn, then uses detached registry settlement
+pins for both active and old retained images. Stateless shapes retire no
+scopes; the Anthropic owner retires matching scopes via its generated
+Book relation. The host's bounded turn guard has no economic state.
+Registry collection cannot unload an image while that command retains
+its service pin. Duplicate turn retirement is idempotent; a refused
+continuation is a typed error rather than a successful partial result.
+`AnthropicTurnRetirementSafety` composes two generated Book machines
+to verify the closed-turn admission/acceptance fence and completion
+of retirement for captured images.

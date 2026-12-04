@@ -81,12 +81,19 @@ def test_native_economic_route_accepted_attempts(native_module, monkeypatch, gat
         sequence = [("reject", base), ("failed", base), ("sink_error", base), ("abandoned", base),
                     ("success", base), ("success", base), ("reject", active),
                     ("success", extended), ("success", extended)]
+        if host.supports_anthropic_scope_retirement:
+            # Same economics, new profile generation. Only the cold mount
+            # binding changes; the new Book starts without prior credit.
+            sequence.append(("success", replace(extended, metadata={**extended.metadata,
+                "cache_policy_selection": {"mode": "explicit", "minimum_tokens": 1024, "generation": "2"}})))
         oracle, codec = PromptCacheCoordinator(rolling_net_threshold_tokens=0), AnthropicMessagesCodec()
         expected, diagnostics, plans = [], [], []
         for index, (outcome, req) in enumerate(sequence):
-            raw = codec.encode(req, ctx)
+            from pal.llm.cache_policy import request_cache_context
+            selected_context = request_cache_context(ctx, req.metadata)
+            raw = codec.encode(req, selected_context)
             request_id = f"oracle-{index}"
-            plan, encoded, diag = oracle.prepare_attempt(req, ctx, raw, request_id)
+            plan, encoded, diag = oracle.prepare_attempt(req, selected_context, raw, request_id)
             oracle.submit_attempt(plan, request_id=request_id, diagnostics=diag)
             expected.append({**thaw_json(encoded.payload), **thaw_json(encoded.extra_body)})
             diagnostics.append(diag)
@@ -168,8 +175,122 @@ def test_native_economic_route_accepted_attempts(native_module, monkeypatch, gat
                 assert _native_config(host, invoker._binding(ep), req, anthropic_policy=policy) is mount
                 assert "cache_control" not in json.dumps(seen[-1])
         assert len(attempts) == len(sequence)
+        if host.supports_anthropic_scope_retirement:
+            from pal.llm.runtime import EndpointResolver, LLMRuntime
+            from tests.test_model_switch import Settings
+            runtime = LLMRuntime(EndpointResolver(endpoints=(ep,)), Settings("fixture"), endpoint_invoker=invoker)
+            runtime.end_prompt_cache_turn("turn")
+            assert host.retire_cache_turn("turn") == 0
+            before = len(seen)
+            with pytest.raises(LLMTransportError):
+                invoker.invoke(ep, base, stream=False, timeout_seconds=4)
+            assert len(seen) == before
         assert host.shutdown()
     finally:
+        host.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+
+
+def test_retire_turn_fences_replaced_images_and_preserves_other_scopes(native_module):
+    from pal.llm.native_model_service import (
+        FailureKind, NativeComplete, NativeEndpointConfig, NativeFailure, NativeGenerationCacheScope,
+        NativeModelError, SubmissionExtent,
+    )
+
+    host = NativeModelHost(native_module)
+    if not host.supports_anthropic_scope_retirement:
+        host.close()
+        pytest.skip("native cache scope retirement image required")
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_): pass
+
+        def do_POST(self):
+            seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            body = json.dumps({"id": "reply", "model": "claude-offline", "type": "message", "role": "assistant",
+                "content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn",
+                "usage": {"input_tokens": 30, "output_tokens": 3}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def config(endpoint_id, generation):
+        return NativeEndpointConfig(endpoint_id, "claude-offline", f"http://127.0.0.1:{server.server_port}/v1",
+            "anthropic_messages", "retirement-fixture", direct=True, options={
+                "anthropic_cache_policy": {"gateway": False, "minimum": 1024, "threshold": 0,
+                    "read": .1, "anchor_write": 2., "frontier_write": 1.25},
+                "anthropic_cache_binding": generation,
+            })
+
+    base = _active_tool_request(_request())
+    pending = set()
+
+    def generate(mount, turn, logical_scope="one", *, accept=True):
+        result = host.generate(mount.endpoint_id, replace(base, logical_scope_id=logical_scope), "result",
+            stream=False, timeout_ms=3000, config=mount, cache_scope=NativeGenerationCacheScope(turn, turn))
+        pending.add(result.stream_id)
+        for _ in range(100):
+            update = host.next(result.stream_id)
+            assert not isinstance(update, NativeFailure)
+            if isinstance(update, NativeComplete):
+                break
+        else:
+            pytest.fail("native cache generation did not join")
+        if accept:
+            host.accept_stream(result.stream_id)
+            pending.remove(result.stream_id)
+        assert result.anthropic is not None
+        return result
+
+    try:
+        old, new, other = config("a", "1"), config("a", "2"), config("b", "1")
+        first = generate(old, "closing", accept=False)
+        other_old_scope = generate(old, "closing", "two")
+        assert other_old_scope.anthropic.sequence == 1
+        assert generate(old, "closing", "two").anthropic.sequence == 2
+        # Changing only the policy generation must create a new economic
+        # owner, even though all configured prices and upload bytes agree.
+        fresh = generate(new, "closing", "two")
+        assert fresh.anthropic.sequence == 1
+        assert fresh.anthropic.anchor.submitted is None
+        assert fresh.anthropic.frontier.submitted is None
+        generate(other, "closing")
+        surviving = generate(new, "stays")
+        assert surviving.anthropic.sequence == 1
+        assert host.retire_cache_turn("closing") == 4
+        assert host.retire_cache_turn("closing") == 0
+        # The original service was replaced but its joined stream is still
+        # pinned. Acceptance is explicitly refused; normal close still joins.
+        with pytest.raises(NativeModelError) as refused:
+            host.accept_stream(first.stream_id)
+        assert refused.value.failure.kind is FailureKind.CLOSED
+        host.close_stream(first.stream_id)
+        pending.remove(first.stream_id)
+        before = len(seen)
+        for mount in (old, new, other, config("not-mounted", "3")):
+            with pytest.raises(NativeModelError) as failure:
+                host.generate(mount.endpoint_id, base, "refused", stream=False, timeout_ms=3000, config=mount,
+                              cache_scope=NativeGenerationCacheScope("closing", "closing"))
+            assert failure.value.failure.kind is FailureKind.CLOSED
+            assert failure.value.failure.extent is SubmissionExtent.NOT_SUBMITTED
+        assert len(seen) == before
+        later = generate(new, "stays")
+        assert later.anthropic.sequence == 2
+        assert later.anthropic.incarnation == surviving.anthropic.incarnation
+        assert host.retire_cache_turn("stays") == 1
+        assert host.shutdown()
+    finally:
+        for stream in pending:
+            host.close_stream(stream)
         host.close()
         server.shutdown()
         server.server_close()

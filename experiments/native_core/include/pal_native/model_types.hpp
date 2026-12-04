@@ -35,6 +35,13 @@ struct Close {
   StreamId id;
   GenerationDisposition disposition = GenerationDisposition::discard;
 };
+// Turn close is an owner-lifecycle action, not a provider operation.
+struct RetireCacheTurn {
+  std::string turn;
+};
+struct CacheTurnRetired {
+  std::uint64_t scopes = 0;
+};
 struct Compact {
   ir::RequestRef request;
   std::uint64_t target_input_tokens;
@@ -186,6 +193,7 @@ struct CancelSignalled {};
 using CancelResult = std::variant<CancelSignalled, Failure>;
 struct Joined {};
 using CloseResult = std::variant<Joined, Failure>;
+using CacheRetireResult = std::variant<CacheTurnRetired, Failure>;
 struct EndpointConfig {
   std::string endpoint_id, model_id, base_url;
   ir::ShapeId shape;

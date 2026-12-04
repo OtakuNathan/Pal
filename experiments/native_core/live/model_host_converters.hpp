@@ -1470,6 +1470,20 @@ template <> struct py_backend::converter<::pal::native_v1::model::CancelResult> 
 template <> struct py_backend::converter<::pal::native_v1::model::CloseResult> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::model::CloseResult const& value) { return model_host_py_detail::acknowledgement(ctx, value); }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::RetireCacheTurn> {
+  static optional<::pal::native_v1::model::RetireCacheTurn> from(context_t& ctx, PyObject* value) {
+    auto turn = converter<std::string>::from(ctx, value);
+    if(!turn || turn->empty()) return {};
+    return ::pal::native_v1::model::RetireCacheTurn{std::move(*turn)};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::CacheRetireResult> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::CacheRetireResult const& value) {
+    using namespace model_host_py_detail;
+    if(auto* retired = std::get_if<m::CacheTurnRetired>(&value)) return tagged(0, number(retired->scopes));
+    return tagged(1, failure(ctx, std::get<m::Failure>(value)));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::CountResult> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::model::CountResult const& value) {
     using namespace model_host_py_detail;

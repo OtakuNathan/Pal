@@ -87,6 +87,8 @@ public:
   Registry& operator=(Registry const&) = delete;
   [[nodiscard]] RegistryStatus publish(std::filesystem::path, EndpointConfig, IoPorts) noexcept;
   [[nodiscard]] BoundService bind(std::string) const noexcept;
+  // Detached settlement pins include replaced images still owning streams.
+  [[nodiscard]] RegistryValue<std::vector<BoundService>> settlement_services() const noexcept;
   [[nodiscard]] RegistryStatus retire(std::string) noexcept;
   [[nodiscard]] RegistryValue<std::size_t> collect_retired() noexcept;
   [[nodiscard]] RegistryJoin shutdown() noexcept; // joined only after every retired generation drains

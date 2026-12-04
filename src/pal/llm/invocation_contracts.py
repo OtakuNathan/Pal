@@ -73,6 +73,12 @@ class ModelAdapterInvokerPort(Protocol):
 
 
 @runtime_checkable
+class CacheTurnInvokerPort(Protocol):
+    """Cold retirement boundary for an invoker-owned cache turn."""
+    def end_prompt_cache_turn(self, turn_id: str) -> None: ...
+
+
+@runtime_checkable
 class KeepaliveInvokerPort(Protocol):
     def keepalive_snapshot(self, endpoint: LLMEndpointModel) -> dict[str, Any]: ...
     def clear_keepalive(self) -> None: ...

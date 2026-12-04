@@ -40,6 +40,7 @@ struct AnthropicConverter {
   static bool stateful_generation(EndpointConfig const& config) noexcept { return config.model_options.contains("anthropic_cache_policy"); }
   static bool validate_model_option(std::string_view key, ir::Json const& value) {
     if(key == "cache_affinity") return cache_affinity_option(value);
+    if(key == "anthropic_cache_binding") return value.is_string() && !value.get_ref<std::string const&>().empty();
     if(key == "anthropic_cache_policy") return bool(economic_policy(value));
     if(key == "turn_scoped_instructions" || key == "effort_updates") return value.is_boolean();
     if(key == "thinking_levels") return value.is_array() && std::all_of(value.begin(), value.end(), valid_effort);
@@ -348,6 +349,7 @@ struct AnthropicConverter {
   static std::uint64_t cache_now() noexcept {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
   }
+  static std::uint64_t retire_cache_turn(GenerationState& state, std::string_view turn) { return state.book.retire_turn(turn); }
   static void discard_attempt(GenerationState& state, GenerationAttempt& attempt) noexcept {
     if(attempt.ticket) (void)state.book.fail(*attempt.ticket);
     attempt.ticket.reset();

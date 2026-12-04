@@ -205,10 +205,11 @@ class NativeAnthropicPolicy:
     anchor_write: float
     frontier_write: float
     affinity: NativeCacheAffinity
+    generation: str
 
     @property
     def identity(self) -> tuple[str, ...]:
-        return (*self.affinity.identity, "anthropic-economic", str(self.minimum), str(self.threshold),
+        return (*self.affinity.identity, "anthropic-economic", self.generation, str(self.minimum), str(self.threshold),
                 str(self.read), str(self.anchor_write), str(self.frontier_write))
 
     def wire(self) -> dict[str, Any]:
@@ -244,7 +245,8 @@ def native_anthropic_policy(context: ShapeContext, *, minimum: int = 1024, thres
         raise CacheProfileError("unrepresentable native Anthropic economics")
     gateway = dialect is PromptCacheDialect.OPENROUTER_ANTHROPIC_EXPLICIT
     return NativeAnthropicPolicy(gateway, minimum, threshold, read, anchor, frontier,
-        NativeCacheAffinity(CacheAffinityKind.SESSION if gateway else CacheAffinityKind.NONE, profile))
+        NativeCacheAffinity(CacheAffinityKind.SESSION if gateway else CacheAffinityKind.NONE, profile),
+        str(options.get("generation") or "0"))
 
 
 @dataclass(frozen=True, slots=True)

@@ -12,6 +12,7 @@
 #include <atomic>
 #include <limits>
 #include <map>
+#include <deque>
 #include <semaphore>
 #include <set>
 #include "async_observation.hpp"
@@ -72,6 +73,7 @@ class HostStreams {
     HostStreamMachine phase;
     StreamId lower{0};
     bool poll = false;
+    std::string cache_turn;
     std::variant<AssistantStream, HostCountPolicy, compact::AttemptId> payload{std::in_place_index<0>};
   };
   std::map<std::uint64_t, Entry> entries_;
@@ -96,13 +98,14 @@ public:
         terms);
   }
   std::optional<HostNumber> prepare(BoundService service, bool poll, std::optional<HostCountPolicy> terms = {},
-                                    std::optional<compact::AttemptId> submission = {}) {
+                                    std::optional<compact::AttemptId> submission = {}, std::string cache_turn = {}) {
     if(!service || !next_ || entries_.size() >= capacity_) return {};
     auto number = next_++;
     auto [where, inserted] = entries_.try_emplace(number);
     if(!inserted) host_invariant("native model stream identity reused");
     where->second.service = std::move(service);
     where->second.poll = poll;
+    where->second.cache_turn = std::move(cache_turn);
     if(terms) where->second.payload.emplace<HostCountPolicy>(*terms);
     if(submission) where->second.payload.emplace<compact::AttemptId>(*submission);
     return HostNumber{number};
@@ -200,6 +203,10 @@ public:
     auto found = entries_.find(number.value);
     return found != entries_.end() && found->second.phase.state() == HostStreamMachine::State::Pulling;
   }
+  std::string cache_turn(HostNumber number) const {
+    auto found = entries_.find(number.value);
+    return found == entries_.end() ? std::string{} : found->second.cache_turn;
+  }
   std::optional<HostStreamAccess> begin_close(HostNumber number) {
     auto found = entries_.find(number.value);
     if(found == entries_.end() || !found->second.phase.dispatch<HostStreamMachine::Event::BeginClose>()) return {};
@@ -257,6 +264,24 @@ class ModelHostState {
   execution::OwnerCell<HostStreams> streams_;
   execution::OwnerCell<LeftTable> lefts_;
   execution::OwnerCell<budget::Book> budgets_;
+  // Retired-turn admission guard survives even a replacement SO. The
+  // economic implementation's own scope book is not replicated here.
+  struct ClosedCacheTurns {
+    std::set<std::string, std::less<>> turns;
+    std::deque<std::string> order;
+    void insert(std::string const& turn) {
+      if(!turns.insert(turn).second) return;
+      order.push_back(turn);
+      if(order.size() > 256) {
+        turns.erase(order.front());
+        order.pop_front();
+      }
+    }
+  };
+  execution::OwnerCell<ClosedCacheTurns> closed_cache_turns_;
+  bool cache_turn_closed(std::string_view turn) {
+    return !turn.empty() && closed_cache_turns_.read([turn](auto const& guard) { return guard.turns.contains(turn); });
+  }
   struct DrainWaiter {
     HostNumber number;
     Task resume;
@@ -321,6 +346,37 @@ class ModelHostState {
       // Do not collect a generation while its Portal completion is on
       // the module callback stack.
       defer([this, batch = std::move(batch)]() mutable noexcept { advance(std::move(batch)); });
+    });
+  }
+
+  template <class Done> struct CacheRetirement {
+    RetireCacheTurn command;
+    std::vector<BoundService> services;
+    std::size_t index = 0;
+    std::uint64_t scopes = 0;
+    std::optional<Failure> error;
+    Done done;
+  };
+  template <class Done> void retire_next(std::shared_ptr<CacheRetirement<Done>> batch) {
+    if(batch->index == batch->services.size()) {
+      if(batch->error) batch->done(CacheRetireResult(std::move(*batch->error)));
+      else batch->done(CacheRetireResult(CacheTurnRetired{batch->scopes}));
+      return;
+    }
+    auto operation = batch->services[batch->index++].retire_cache_turn(batch->command);
+    invoke(std::move(operation), Extent::not_submitted, [this, batch = std::move(batch)](CacheRetireResult result) mutable noexcept {
+      if(auto* retired = std::get_if<CacheTurnRetired>(&result)) {
+        if(retired->scopes > std::numeric_limits<std::uint64_t>::max() - batch->scopes)
+          batch->error = host_failure(FailureKind::protocol, Extent::not_submitted, "native cache retirement extent");
+        else batch->scopes += retired->scopes;
+      } else if(!batch->error) batch->error = std::move(std::get<Failure>(result));
+      Task continuation{[this, batch]() mutable noexcept { retire_next(std::move(batch)); }};
+      if(ff_.try_dispatch_batch(&continuation, 1) != 1) {
+        // Turn admission is already fenced. Report a partial retirement
+        // explicitly; retrying the cold command is safe and idempotent.
+        if(batch->error) batch->done(CacheRetireResult(std::move(*batch->error)));
+        else batch->done(CacheRetireResult(host_failure(FailureKind::unavailable, Extent::not_submitted, "cache retirement continuation refused")));
+      }
     });
   }
 
@@ -491,6 +547,10 @@ public:
     return request;
   }
   template <class Done> void generate(HostGenerate input, Done done, ir::RequestRef retained = {}) {
+    if(input.cache_scope && cache_turn_closed(input.cache_scope->turn)) {
+      done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted, "native cache turn retired")));
+      return;
+    }
     // Mount and pin the resulting generation in one FF owner command.
     // Neither a replacement nor a credential change can enter this window.
     if(input.mount) {
@@ -540,7 +600,8 @@ public:
       done(HostGenerateResult(host_failure(FailureKind::invalid_request)));
       return;
     }
-    auto number = streams_.write([service, poll = input.poll](HostStreams& streams) mutable { return streams.prepare(std::move(service), poll); });
+    auto number = streams_.write([service, poll = input.poll, turn = input.cache_scope ? input.cache_scope->turn : std::string{}](
+                                     HostStreams& streams) mutable { return streams.prepare(std::move(service), poll, {}, {}, std::move(turn)); });
     if(!number) {
       done(HostGenerateResult(host_failure(FailureKind::unavailable)));
       return;
@@ -837,7 +898,27 @@ public:
       done(std::move(result));
     });
   }
-  template <class Done> void accept_stream(HostNumber number, Done done) { close(number, std::move(done), GenerationDisposition::accept); }
+  template <class Done> void accept_stream(HostNumber number, Done done) {
+    auto turn = streams_.read([number](HostStreams const& streams) { return streams.cache_turn(number); });
+    if(cache_turn_closed(turn)) {
+      done(CloseResult(host_failure(FailureKind::closed, Extent::unknown, "native cache acceptance turn retired")));
+      return;
+    }
+    close(number, std::move(done), GenerationDisposition::accept);
+  }
+  template <class Done> void retire_cache_turn(RetireCacheTurn input, Done done) {
+    if(input.turn.empty()) {
+      done(CacheRetireResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "empty cache turn retirement")));
+      return;
+    }
+    auto services = registry_.settlement_services();
+    if(!services) {
+      done(CacheRetireResult(host_failure(FailureKind::closed, Extent::not_submitted, "cache retirement registry unavailable")));
+      return;
+    }
+    closed_cache_turns_.write([&](auto& guard) { guard.insert(input.turn); });
+    retire_next(std::make_shared<CacheRetirement<Done>>(CacheRetirement<Done>{std::move(input), std::move(services.value), 0, 0, {}, std::move(done)}));
+  }
   template <class Done> void count(HostRequest input, Done done) {
     auto service = registry_.bind(std::move(input.endpoint));
     if(!service) {
@@ -1311,6 +1392,7 @@ public:
   HOST_OPERATION(cancel, HostNumber, CancelResult, unknown)
   HOST_OPERATION(close, HostNumber, CloseResult, unknown)
   HOST_OPERATION(accept_stream, HostNumber, CloseResult, unknown)
+  HOST_OPERATION(retire_cache_turn, RetireCacheTurn, CacheRetireResult, not_submitted)
   HOST_OPERATION(count, HostRequest, CountResult, not_submitted)
   HOST_OPERATION(compact, HostCompact, CompactResult, not_submitted)
 #undef HOST_OPERATION

@@ -47,6 +47,9 @@ public:
       return m::Joined{};
     });
   }
+  portal::invocation<m::CacheRetireResult> retire_cache_turn(m::RetireCacheTurn) override {
+    return call<m::CacheRetireResult>(context_, [](Context&) -> m::CacheRetireResult { return m::CacheTurnRetired{}; });
+  }
   portal::invocation<m::CompactResult> compact(m::Compact) override {
     return call<m::CompactResult>(context_, [](Context&) -> m::CompactResult { return invalid(); });
   }

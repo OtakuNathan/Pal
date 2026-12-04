@@ -154,6 +154,25 @@ int main(int argc, char** argv) {
     check(reused.incarnation != latest.incarnation && reused.sequence == 1);
     check(book.admit(latest) == ac::Settlement::stale);
     check(book.fail(reused) == ac::Settlement::accepted);
+    ac::Book turns(4, 50);
+    auto one = std::get<0>(turns.prepare({"one", "closing"}, "closing", options, index, 1)).ticket;
+    auto two = std::get<0>(turns.prepare({"two", "closing"}, "closing", options, index, 2)).ticket;
+    auto keep = std::get<0>(turns.prepare({"one", "stays"}, "stays", options, index, 3)).ticket;
+    auto unscoped = std::get<0>(turns.prepare({"unscoped", ""}, "", options, index, 4)).ticket;
+    check(turns.admit(one) == ac::Settlement::accepted && turns.join(one) == ac::Settlement::accepted);
+    check(turns.admit(two) == ac::Settlement::accepted);
+    check(turns.retire_turn("") == 0);
+    check(turns.retire_turn("closing") == 2 && turns.size() == 2);
+    check(turns.retire_turn("closing") == 0);
+    check(std::get<0>(turns.succeed(one, applied, 5)) == ac::Settlement::stale);
+    check(turns.join(two) == ac::Settlement::stale);
+    check(turns.admit(keep) == ac::Settlement::accepted);
+    check(turns.admit(unscoped) == ac::Settlement::accepted);
+    // A fresh incarnation cannot accept an old receipt, even after the
+    // cold host tombstone eventually ages out.
+    auto fresh = std::get<0>(turns.prepare({"one", "closing"}, "closing", options, index, 6)).ticket;
+    check(fresh.sequence == 1 && fresh.incarnation != one.incarnation);
+    check(turns.join(one) == ac::Settlement::stale);
     return 0;
   }
   auto raw = std::string(std::istreambuf_iterator<char>(std::cin), {});
