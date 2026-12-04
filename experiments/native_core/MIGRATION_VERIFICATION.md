@@ -6064,3 +6064,22 @@ installed-wheel verification continue independently. Proof:
 Human source review `daa42e3e` is a formatting-only child of `44622316`;
 all 265 changed paths were independently regenerated with the human
 formatter from the exact development commit and compared byte-for-byte.
+
+The exact automatic-affinity commit subsequently passed all eight full
+local batches: 9,551 native / 99 skipped and 8,624 portable / 1,026 skipped,
+zero failures. The privately installed CPython 3.12 wheel passed all 49
+selected affinity/scope/shape/default-resident tests (43 deselected).
+
+## Immutable upload subranges and insertions (6330c98f)
+
+The actual HTTP loopback driver now uploads and reuses multiple slices of
+one resident-created backing allocation, with prefix/tail fragments spliced
+at validated source coordinates. Nineteen loopback/TLS/upload cases passed;
+20 bridge-only cases were skipped in that driver-specific invocation.
+The no-exceptions pool driver checks pointer-identical backing subranges,
+nested/empty ranges, source lifetime, partial reads, stale source identity,
+invalid offsets, duplicate positions, and unsealed fragments. Unsuppressed
+Valgrind freed all 4,556 allocations and reported zero errors or leaks.
+All 42 exception-disabled CTests passed; actual HTTP-pool TLC passed six
+safe configurations and detected all 13 expected mutants. No new async
+state-machine topology was introduced. Proof: `/var/tmp/pal-upload-slice.0Xnm9W`.
