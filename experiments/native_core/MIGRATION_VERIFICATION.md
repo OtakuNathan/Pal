@@ -7337,3 +7337,53 @@ All four full local CI batches passed on ABI 47 business revision
 `bf503a0f`: core-a 3,266 passed/1 skipped, core-b 3,089/12, bunshin-a
 1,852/33, bunshin-b 1,704/143 (9,911 passed, 189 skipped, zero failures).
 Proof: `/var/tmp/pal-local-ci47.ArVLYA`; joined scratch was removed.
+
+## Immutable native catalog presentation and alias projection
+
+The final native catalog uses one typed domain representation on its
+presentation-enabled manifest; contradictory JSON, wrong membership,
+wrong counts, and colliding domain aliases refuse. The existing portable
+directory mapping, prompt suffix (including UTF-8 character rather than
+byte clipping), domain search and text projection compare exactly. Old
+generation views remain immutable after attachment/withdrawal. The final
+Portal tests compare 2,000 seeded mixed Unicode/ASCII/NUL/surrogate texts
+against the exact portable sequential regex oracle, including overlapping
+legacy spelling, ambiguous identities and replacement-produced prefixes.
+A separate implementation-level scratch differential compared 10,000
+texts before the no-replacement receipt refinement. Successful
+non-modifying projections retain the original Python string identity.
+
+The actual default private resident prompt fixture forbids both the
+portable alias-index rebuild and the native directory JSON/materialization
+path during prompt assembly. The complete adjacent execution, Bunshin,
+prompt, architecture and actual runtime regression passed 267 cases.
+All 43 native CTests passed; domain mypy passed 102 files and the focused
+strict comparison retained the same 47 existing diagnostics with zero
+new ones. Execution registry TLC verified its three safe configurations
+and detected all four expected mutants. No generated relation or
+model-image ABI was changed.
+
+The final exception-disabled catalog driver passed unsuppressed Valgrind:
+126 allocations and frees, zero loss, zero errors. The private default
+native SSE → decorated Facade → native result → shutdown case also passed
+under Memcheck, with the independently reproduced 2,664 definite bytes
+in 23 dependency/loader contexts, 1,264 possible bytes, zero indirect
+loss and no invalid accesses. Exit 99 remains visible.
+
+A synthetic immutable 512-tool/32-domain generation measured the actual
+Portal facade against the prior Python rebuild and legacy native-domain
+JSON read. Equal output was checked before each benchmark; nine
+alternating process-CPU samples were recorded without overlapping local
+regression/build processes.
+
+| Operation | Prior CPU median (μs) | Native CPU median (μs) |
+|---|---:|---:|
+| 4 KiB plain alias projection | 268.266 | 2.377 |
+| 4 KiB mixed alias projection | 462.868 | 6.826 |
+| Domain prompt suffix access | 68.813 | 0.025 |
+| Normalized domain alias lookup | 59.407 | 1.126 |
+
+The tiny prompt-suffix access measures the cached immutable generation
+value, not a whole prompt compile. These are microbenchmarks, not model
+inference or whole-resident timing. Proofs:
+`/var/tmp/pal-native-presentation.O6DpN6`.

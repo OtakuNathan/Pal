@@ -74,7 +74,11 @@ def _rank(records: dict[str, Any], words: set[str], *, domain: str) -> list[dict
 def search_domain(generation: Any, args: dict[str, Any], *, catalog: DiscoveryCatalogPort | None = None) -> dict[str, Any]:
     """An empty owner supports broad purpose fallback, without global browsing."""
     query = str(args.get("query") or "").strip().lower()
-    domain = resolve_search_domain(str(args.get("domain") or ""), catalog.domain_catalog() if catalog is not None else search_domain_catalog(generation.search_records))
+    authored_domain = str(args.get("domain") or "")
+    domain = catalog.resolve_domain(normalize_domain(authored_domain)) if catalog is not None else None
+    if domain is None:
+        domain = resolve_search_domain(authored_domain, catalog.domain_catalog() if catalog is not None
+                                       else search_domain_catalog(generation.search_records))
     namespace = str(args.get("namespace") or "").strip().lower()
     namespace = {"inspect": "introspection", "action": "operation"}.get(namespace, namespace)
     filters = {"namespace": namespace, "family": str(args.get("family") or "").strip().lower(),

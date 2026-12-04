@@ -16,7 +16,7 @@ from pal.execution.immutable_values import FrozenDict, FrozenList, _deep_freeze
 from pal.execution.discovery_catalog import CatalogFactory, DiscoveryCatalogPort
 from pal.execution.dispatch import DispatchFactory, DispatchPort, PythonDispatch
 from pal.execution.result_rules import PYTHON_RESULT_RULES, ResultRulesPort
-from pal.execution.discovery_terms import discovery_vocabulary, search_domain_catalog, tool_domain, validate_search_rules
+from pal.execution.discovery_terms import discovery_vocabulary, search_domain_catalog, render_search_domain_prompt, tool_domain, validate_search_rules
 from pal.execution.tool_presentation import compact_input_contract, native_input_contract
 from pal.execution.tool_facade import (
     EffectKind,
@@ -191,6 +191,13 @@ class ToolRegistryGeneration:
             return self.catalog.domain_catalog()
         return search_domain_catalog(self.search_records)
 
+    def domain_prompt(self) -> str:
+        if self.catalog is not None:
+            compiled = self.catalog.domain_prompt()
+            if compiled is not None:
+                return compiled
+        return render_search_domain_prompt(self.visible_domains())
+
     def record_for_alias(self, alias: str) -> CompiledToolRecord | None:
         normalized = str(alias or "").strip()
         return self.dispatch.select(normalized, None)[1]
@@ -206,8 +213,13 @@ class ToolRegistryGeneration:
         return hint
 
     def project_llm_text(self, value: object) -> str:
+        text = str(value or "")
+        if self.catalog is not None:
+            projected = self.catalog.project_text(text)
+            if projected is not None:
+                return projected
         translations = _unambiguous_alias_translations(self.capability_index.aliases)
-        return _project_llm_text(str(value or ""), translations, unknown="redact")
+        return _project_llm_text(text, translations, unknown="redact")
 
 
 def compile_registry_generation(
@@ -466,7 +478,7 @@ def compile_registry_generation(
     if catalog_factory is not None:
         contracts = {alias: tool_read_contract(record)
                      for alias, record in {**frozen_direct, **frozen_indirect}.items()}
-        catalog = catalog_factory(generation_id, search_records, provider_specs, contracts, domains)
+        catalog = catalog_factory(generation_id, search_records, provider_specs, contracts, domains, alias_to_canonical)
     frozen_specs = catalog.provider_specs if catalog is not None else _freeze_mapping(provider_specs)
     dispatch = factory(generation_id, frozen_direct, frozen_indirect, frozen_bindings, frozen_specs)
     return ToolRegistryGeneration(

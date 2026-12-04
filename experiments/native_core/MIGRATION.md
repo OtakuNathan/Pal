@@ -2092,3 +2092,40 @@ evidence, not another lifecycle machine or tool execution authority.
 
 The failure and error-completion DTOs changed, so model image ABI 47 and
 host soname 46 fence old images. No generated Jacquard relation changed.
+
+### Immutable native catalog presentation and alias projection
+
+The generation compiler now supplies typed domain summaries and exact
+authored alias/canonical identities to the native immutable discovery
+catalog. New presentation-enabled images admit a single typed domain
+authority, not a second opaque domain JSON representation. Scope names,
+tool counts, alias membership and collision guards are checked against the
+actual candidate generation before it can become visible.
+
+The owner compiles the domain prompt suffix and normalized domain alias
+lookup once. Prompt contributors receive only the authored presentation
+string at generation construction; successive prompt assemblies do not
+read, deserialize, or render the native domain directory again. Search
+still normalizes the authored query at the existing facade, but resolves
+the already-normalized domain against the native generation's exact alias
+index. Explicit directory introspection receives detached typed rows.
+The original opaque domain JSON contract remains available only on
+older/explicit legacy catalog manifests.
+
+Known tool references and unresolved canonical-reference redaction are
+now native generation-owned value transforms. Ordinary reserved ASCII
+canonical identities compile an exact word lookup, with the no-reference
+fast path; arbitrary legacy spellings and replacement-produced prefixes
+retain the exact ordered portable semantics. UTF-8 boundaries preserve
+Python's different ASCII known-reference and Unicode unknown-reference
+rules. The interpreter supplies its Unicode alphanumeric taxonomy at
+the value-conversion boundary, not Python regex or a Python callback.
+Unchanged text returns an explicit no-replacement receipt so the Python
+authoring facade retains its original string. Changed text reuses
+native scratch storage and crosses only as the final rendering.
+
+This changes no tool permissions, decorated capability contract, sidecar
+RPC, generation publication machine, model-image ABI, or fixed provider
+tool face. Cold authored registry compilation and explicit earlier-image
+compatibility remain separate. The capability is
+`EXECUTION_CATALOG_PRESENTATION_ENABLED`.

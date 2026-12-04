@@ -536,6 +536,15 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
         nonlocal assembling
         assembling += 1
         try:
+            if getattr(native_module, "EXECUTION_CATALOG_PRESENTATION_ENABLED", False):
+                from pal.execution.native_catalog import NativeDiscoveryCatalog
+                from pal.execution import tool_registry
+                def forbidden(*a, **k):
+                    pytest.fail("native prompt reconstructed catalog domain JSON or portable alias index")
+                with monkeypatch.context() as patch:
+                    patch.setattr(NativeDiscoveryCatalog, "domain_catalog", forbidden)
+                    patch.setattr(tool_registry, "_unambiguous_alias_translations", forbidden)
+                    return old_build(executor, *args, **kwargs)
             return old_build(executor, *args, **kwargs)
         finally:
             assembling -= 1

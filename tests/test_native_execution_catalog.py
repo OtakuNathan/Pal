@@ -313,3 +313,119 @@ def test_incomplete_provider_batch_never_publishes_cache(factory, native_module)
         assert len(generation.provider_contracts()) == 1
     finally:
         runtime.shutdown()
+
+
+def test_native_catalog_compiles_domain_prompt_and_lookup_once(factory, native_module, monkeypatch):
+    from pal.core.prompt import MinimalOperatingRulesPromptFragmentProvider
+    from pal.core.prompt_compiler import PromptCompiler
+    from pal.shared import PromptAssemblyContext
+    from pal.core.prompt_fragment_registry import PromptFragmentRegistry
+    from pal.execution import tool_registry
+    from tests.capability_fixture import unmount_test_capability
+
+    if not getattr(native_module, "EXECUTION_CATALOG_PRESENTATION_ENABLED", False):
+        pytest.skip("native catalog presentation required")
+    portable = ExecutionRuntime()
+    native = ExecutionRuntime(catalog_factory=factory, dispatch_factory=native_dispatch_factory(native_module))
+    try:
+        handles = []
+        for runtime in (portable, native):
+            one = mount_test_capability(runtime, alias="eye_observe", canonical_path="op_fixture_eye_observe",
+                InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, execution=DIRECT_NONE,
+                guidance=ToolGuidance(purpose="Inspect camera.", use_when="Read.", do_not_use_when="Modify.",
+                    search_domain="eye", search_domain_aliases=("camera lens", "sensor a", "sensor b", "sensor c", "sensor d"),
+                    search_domain_description="甲" * 100), handler=lambda _: {})
+            two = mount_test_capability(runtime, alias="eye_focus", canonical_path="op_fixture_eye_focus",
+                InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, execution=INDIRECT_NONE,
+                guidance=ToolGuidance(purpose="Inspect focus.", use_when="Read.", do_not_use_when="Modify.",
+                    search_domain="eye", search_domain_aliases=("sensor e", "sensor f", "sensor g", "sensor h", "sensor i"),
+                    search_domain_description="乙" * 100), handler=lambda _: {})
+            handles.append((one, two))
+        reference, previous = portable.registry_generation, native.registry_generation
+        assert reference.generation_hash == previous.generation_hash
+        expected_text = reference.domain_prompt()
+        assert previous.domain_prompt() == expected_text
+        assert "sensor h" not in expected_text  # prompt limit is eight, lookup is not.
+        assert previous.catalog.resolve_domain("sensor i") == "eye"
+        sample = "Call op_fixture_eye_observe. 你op_unknowné op_unknown 🙂op_fixture_eye_focus."
+        expected_projection = reference.project_llm_text(sample)
+        expected_search = ExecutionRuntime._search_generation(reference, {"domain": "sensor i"})
+        fragments = PromptFragmentRegistry()
+        fragments.register(MinimalOperatingRulesPromptFragmentProvider())
+        compiler = PromptCompiler(SimpleNamespace(prompt_fragment_registry=fragments, execution_runtime=native))
+        with monkeypatch.context() as patch:
+            def forbidden(*args, **kwargs):
+                pytest.fail("native catalog presentation reconstructed portable domain or alias data")
+            patch.setattr(NativeDiscoveryCatalog, "domain_catalog", forbidden)
+            patch.setattr(tool_registry, "_unambiguous_alias_translations", forbidden)
+            assert previous.project_llm_text(sample) == expected_projection
+            unchanged = "ordinary text " + "x" * 1000
+            assert previous.project_llm_text(unchanged) is unchanged
+            assert previous.domain_prompt() == expected_text
+            assert ExecutionRuntime._search_generation(previous, {"domain": "sensor i"}) == expected_search
+            for _ in range(3):
+                policy = next(f.content for f in compiler.collect_prompt_fragments(PromptAssemblyContext())
+                              if f.section == "tool_policy")
+                assert policy.endswith(expected_text)
+        unmount_test_capability(portable, handles[0][1])
+        unmount_test_capability(native, handles[1][1])
+        current = native.registry_generation
+        assert current.domain_prompt() == portable.registry_generation.domain_prompt()
+        assert current.domain_prompt() != expected_text
+        assert previous.domain_prompt() == expected_text
+        assert current.catalog.resolve_domain("sensor i") == "sensor i"
+        assert previous.catalog.resolve_domain("sensor i") == "eye"
+        assert current.project_llm_text("op_fixture_eye_focus") == "[unavailable tool reference]"
+        assert previous.project_llm_text("op_fixture_eye_focus") == "eye_focus"
+    finally:
+        native.shutdown()
+        portable.shutdown()
+
+
+def test_native_catalog_projection_matches_portable_word_boundaries(native_module):
+    import random
+    from pal.execution.tool_registry import _project_llm_text, _unambiguous_alias_translations
+
+    if not getattr(native_module, "EXECUTION_CATALOG_PRESENTATION_ENABLED", False):
+        pytest.skip("native catalog presentation required")
+    rng = random.Random(6406)
+    maps = [
+        {"alpha": "op_echo", "beta": "op_e", "gamma": "intro_a",
+         "one": "op_duplicate", "two": "op_duplicate", "a-b": "op_"},
+        {"alpha": "op_echo", "legacy": "a-b", "x-y": "é_foo",
+         "create-op_ab": "intro_c", "repair": "op_ab"},
+        {"left": "foo", "right": "left", "middle": "foo-bar", "fix": "op_missing"},
+        {},
+    ]
+    for aliases in maps:
+        rows = tuple((alias, alias.lower(), "", "", "", "", (), "{}", "", "{}") for alias in aliases)
+        owner = native_module.ExecutionCatalog((7, rows, "", ((), tuple(aliases.items()))))
+        assert owner.build_receipt() == (CatalogCode.OK, 7)
+        translations = _unambiguous_alias_translations(aliases)
+        tokens = [*aliases, *aliases.values(), "op_unknown", "intro_missing", "op_", "intro_", "op__",
+                  "op_unknowné", "你op_unknown", "op_unknown²", "_op_echo", "op_echo-"]
+        separators = ["", " ", ".", "!", "-", "_", "X", "你", "é", "🙂", "\0", "\n", "\u0301", "\ud800", "\udfff", "²"]
+        for n in range(500):
+            source = "".join(rng.choice(tokens) + rng.choice(separators) for _ in range(rng.randrange(1, 16)))
+            code, replacement = owner.project_text(source)
+            assert code == CatalogCode.OK
+            assert (source if replacement is None else replacement) == _project_llm_text(source, translations, unknown="redact"), n
+        assert owner.project_text("ordinary text") == (CatalogCode.OK, None)
+
+    row = ("a", "a", "fixture", "", "", "", (), "{}", "", "{}")
+    for manifest in (
+        ((("fixture", ("fixture",), "", 1),), (("a", "op_a"),)),  # duplicate owner alias
+        ((("wrong", (), "", 1),), (("a", "op_a"),)),              # domain mismatch
+        ((("fixture", (), "", 1),), (("other", "op_a"),)),        # alias mismatch
+    ):
+        rejected = native_module.ExecutionCatalog((8, (row,), "", manifest))
+        assert rejected.build_receipt() == (CatalogCode.INVALID_MANIFEST, 8)
+        assert rejected.domain_prompt() == (CatalogCode.INVALID_MANIFEST, "")
+        assert rejected.project_text("op_a") == (CatalogCode.INVALID_MANIFEST, None)
+    mismatched_count = ((("fixture", (), "", 2),), (("a", "op_a"),))
+    assert native_module.ExecutionCatalog((8, (row,), "", mismatched_count)).build_receipt()[0] == CatalogCode.INVALID_MANIFEST
+    valid = ((("fixture", (), "description", 1),), (("a", "op_a"),))
+    assert native_module.ExecutionCatalog((8, (row,), "{}", valid)).build_receipt()[0] == CatalogCode.INVALID_MANIFEST
+    owner = native_module.ExecutionCatalog((8, (row,), "", valid))
+    assert owner.domain_rows() == (CatalogCode.OK, (("fixture", (), "description", 1),))
+    assert owner.payload("", 4) == (CatalogCode.MISSING, "")

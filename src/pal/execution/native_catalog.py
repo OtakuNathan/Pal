@@ -18,7 +18,9 @@ from pal.execution.native_search_rank import NativeSearchRank, RankConstructor, 
 from pal.execution.search_rank_contract import SearchRankPort
 
 Row: TypeAlias = tuple[str, str, str, str, str, str, tuple[str, ...], str, str, str]
-Manifest: TypeAlias = tuple[int, tuple[Row, ...], str]
+DomainRow: TypeAlias = tuple[str, tuple[str, ...], str, int]
+Presentation: TypeAlias = tuple[tuple[DomainRow, ...], tuple[tuple[str, str], ...]]
+Manifest: TypeAlias = tuple[int, tuple[Row, ...], str] | tuple[int, tuple[Row, ...], str, Presentation]
 Query: TypeAlias = tuple[str, str, str, str, str, tuple[str, ...]]
 _TUPLE_FIELDS = INDEX_FIELDS - {"search_term_rules", "search_domain_description"}
 _LABEL_FIELDS = {"alias", "domain", "namespace", "family", "module_id", "tags", "purpose"}
@@ -50,10 +52,15 @@ class NativeCatalogBinding(Protocol):
     def select(self, facts: Query) -> tuple[int, tuple[str, ...], tuple[str, ...], str]: ...
     def payload(self, alias: str, kind: int) -> tuple[int, str]: ...
     def provider_batch(self) -> tuple[int, tuple[str, ...]]: ...
+    def domain_rows(self) -> tuple[int, tuple[DomainRow, ...]]: ...
+    def domain_prompt(self) -> tuple[int, str]: ...
+    def resolve_domain(self, value: str) -> tuple[int, str]: ...
+    def project_text(self, value: str) -> tuple[int, str | None]: ...
 
 
 class NativeCatalogModule(Protocol):
     EXECUTION_CATALOG_ENABLED: int
+    EXECUTION_CATALOG_PRESENTATION_ENABLED: int
     ExecutionCatalog: Callable[[Manifest], NativeCatalogBinding]
 
 
@@ -150,7 +157,8 @@ class _CatalogMapping(Mapping[str, Mapping[str, Any]]):
 class NativeDiscoveryCatalog:
     def __init__(self, constructor: Callable[[Manifest], NativeCatalogBinding], generation: int,
                  records: CatalogRecords, provider_specs: CatalogRecords, contracts: CatalogRecords,
-                 domains: CatalogRecords, rank_constructor: RankConstructor | None = None) -> None:
+                 domains: CatalogRecords, rank_constructor: RankConstructor | None = None, *,
+                 aliases_to_canonical: Mapping[str, str] | None = None, presentation: bool = False) -> None:
         aliases = tuple(sorted(records))
         if set(contracts) != set(aliases) or not set(provider_specs).issubset(aliases):
             raise CatalogError(CatalogCode.INVALID_MANIFEST)
@@ -161,11 +169,25 @@ class NativeDiscoveryCatalog:
              _encode(provider_specs[alias]) if alias in provider_specs else "", _encode(contracts[alias]))
             for alias in aliases for record in (records[alias],)
         )
-        self._native = constructor((generation, rows, _encode(domains)))
+        self._presentation = presentation and aliases_to_canonical is not None
+        manifest: Manifest
+        if self._presentation:
+            assert aliases_to_canonical is not None
+            authored: Presentation = (tuple((domain, tuple(entry["aliases"]), str(entry["description"]), int(entry["tool_count"]))
+                                            for domain, entry in domains.items()),
+                                       tuple(aliases_to_canonical.items()))
+            manifest = (generation, rows, "", authored)
+        else:
+            manifest = (generation, rows, _encode(domains))
+        self._native = constructor(manifest)
         status, accepted = self._native.build_receipt()
         _code(status)
         if accepted != generation:
             raise RuntimeError("native discovery catalog generation mismatch")
+        self._domain_prompt: str | None = None
+        if self._presentation:
+            code, self._domain_prompt = self._native.domain_prompt()
+            _code(code)
         self._ranker = NativeSearchRank(rank_constructor, generation, records) if rank_constructor is not None else None
         fields = _LABEL_FIELDS if self._ranker is not None else _LEXICAL_FIELDS
         self._lexical: CatalogRecords = MappingProxyType({
@@ -211,10 +233,37 @@ class NativeDiscoveryCatalog:
         return self._providers.provider_contracts()
 
     def domain_catalog(self) -> Mapping[str, Any]:
+        if self._presentation:
+            code, rows = self._native.domain_rows()
+            _code(code)
+            names = tuple(row[0] for row in rows)
+            if names != tuple(sorted(set(names))) or any(not name or count < 1 for name, _, _, count in rows):
+                raise RuntimeError("native domain catalog receipt is inconsistent")
+            return cast(Mapping[str, Any], _deep_freeze({
+                name: {"aliases": list(aliases), "description": description, "tool_count": count}
+                for name, aliases, description, count in rows
+            }))
         value = _payload(self._native, "", CatalogView.DOMAINS)
         if value is None:
             raise RuntimeError("native discovery domain catalog missing")
         return value
+
+    def domain_prompt(self) -> str | None:
+        return self._domain_prompt
+
+    def resolve_domain(self, normalized: str) -> str | None:
+        if not self._presentation:
+            return None
+        code, value = self._native.resolve_domain(normalized)
+        _code(code)
+        return value
+
+    def project_text(self, value: str) -> str | None:
+        if not self._presentation:
+            return None
+        code, projected = self._native.project_text(value)
+        _code(code)
+        return value if projected is None else projected
 
 
 def native_catalog_factory(module: object, *, rank: bool = False) -> CatalogFactory:
@@ -226,5 +275,13 @@ def native_catalog_factory(module: object, *, rank: bool = False) -> CatalogFact
     if enabled != 1 or not callable(constructor):
         raise RuntimeError("native catalog pilot requires a catalog-enabled extension")
     rank_constructor = native_rank_constructor(module) if rank else None
-    return lambda generation, records, specs, contracts, domains: NativeDiscoveryCatalog(
-        constructor, generation, records, specs, contracts, domains, rank_constructor)
+    try:
+        presentation = binding.EXECUTION_CATALOG_PRESENTATION_ENABLED == 1
+    except AttributeError:
+        presentation = False
+
+    def make(generation: int, records: CatalogRecords, specs: CatalogRecords, contracts: CatalogRecords,
+             domains: CatalogRecords, aliases: Mapping[str, str] | None = None, /) -> NativeDiscoveryCatalog:
+        return NativeDiscoveryCatalog(constructor, generation, records, specs, contracts, domains, rank_constructor,
+                                      aliases_to_canonical=aliases, presentation=presentation)
+    return make

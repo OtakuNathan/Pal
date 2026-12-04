@@ -1,5 +1,7 @@
 #pragma once
+#include "catalog_presentation.hpp"
 #include <algorithm>
+#include <optional>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -18,6 +20,7 @@ struct CatalogManifest {
   std::uint64_t generation;
   std::vector<CatalogRow> rows;
   std::string domains;
+  std::optional<CatalogPresentationManifest> presentation{};
 };
 struct CatalogBuild {
   CatalogCode code;
@@ -36,6 +39,18 @@ struct CatalogPayload {
   CatalogCode code;
   std::string value;
 };
+struct CatalogTextProjection {
+  CatalogCode code;
+  std::string value;
+};
+struct CatalogDomainBatch {
+  CatalogCode code;
+  std::vector<CatalogDomainSummary> rows;
+};
+struct CatalogProjectedText {
+  CatalogCode code;
+  std::optional<std::string> replacement;
+};
 struct CatalogBatch {
   CatalogCode code;
   std::vector<std::string> values;
@@ -45,12 +60,15 @@ class DiscoveryCatalog {
   std::vector<CatalogRow> rows_;
   std::string domains_json_;
   std::vector<std::string> domains_;
+  std::optional<CatalogPresentation> presentation_;
   CatalogCode code_ = CatalogCode::invalid_manifest;
   static bool bound(std::string const& filter, std::string const& value) noexcept { return filter.empty() || filter == value; }
 
 public:
   explicit DiscoveryCatalog(CatalogManifest manifest) : generation_(manifest.generation) {
-    if(manifest.domains.empty()) return;
+    // Typed presentation is the sole domain authority on new images.
+    // The opaque JSON field is reserved for the explicit legacy manifest.
+    if(manifest.presentation ? !manifest.domains.empty() : manifest.domains.empty()) return;
     std::sort(manifest.rows.begin(), manifest.rows.end(), [](auto const& a, auto const& b) { return a.alias < b.alias; });
     std::string previous;
     for(auto& row : manifest.rows) {
@@ -61,6 +79,19 @@ public:
       if(!row.domain.empty()) domains_.push_back(row.domain);
     }
     std::sort(domains_.begin(), domains_.end());
+    if(manifest.presentation) {
+      std::vector<CatalogDomainIdentity> identities;
+      for(auto const& domain : domains_) {
+        if(identities.empty() || identities.back().domain != domain) identities.push_back({domain, 1});
+        else ++identities.back().tool_count;
+      }
+      std::vector<std::string> aliases;
+      aliases.reserve(manifest.rows.size());
+      for(auto const& row : manifest.rows) aliases.push_back(row.alias);
+      CatalogPresentation compiled;
+      if(!compiled.compile(std::move(*manifest.presentation), std::move(identities), std::move(aliases))) return;
+      presentation_.emplace(std::move(compiled));
+    }
     domains_.erase(std::unique(domains_.begin(), domains_.end()), domains_.end());
     rows_ = std::move(manifest.rows);
     domains_json_ = std::move(manifest.domains);
@@ -84,13 +115,37 @@ public:
   CatalogPayload payload(std::string const& alias, int kind) const {
     if(code_ != CatalogCode::ok) return {code_, {}};
     auto view = static_cast<CatalogView>(kind);
-    if(view == CatalogView::domains) return alias.empty() ? CatalogPayload{code_, domains_json_} : CatalogPayload{CatalogCode::invalid_request, {}};
+    if(view == CatalogView::domains) {
+      if(!alias.empty()) return {CatalogCode::invalid_request, {}};
+      if(presentation_) return {CatalogCode::missing, {}};
+      return {code_, domains_json_};
+    }
     if(view != CatalogView::search && view != CatalogView::provider && view != CatalogView::contract) return {CatalogCode::invalid_request, {}};
     auto found = std::lower_bound(rows_.begin(), rows_.end(), alias, [](auto const& row, auto const& name) { return row.alias < name; });
     if(found == rows_.end() || found->alias != alias) return {CatalogCode::missing, {}};
     auto const& value = view == CatalogView::search ? found->search : view == CatalogView::provider ? found->provider : found->contract;
     if(value.empty()) return {CatalogCode::missing, {}};
     return {code_, value};
+  }
+  [[nodiscard]] CatalogDomainBatch domain_rows() const {
+    if(code_ != CatalogCode::ok) return {code_, {}};
+    if(!presentation_) return {CatalogCode::missing, {}};
+    return {code_, presentation_->domain_rows()};
+  }
+  [[nodiscard]] CatalogTextProjection domain_prompt() const {
+    if(code_ != CatalogCode::ok) return {code_, {}};
+    if(!presentation_) return {CatalogCode::missing, {}};
+    return {code_, presentation_->domain_prompt()};
+  }
+  [[nodiscard]] CatalogTextProjection resolve_domain(CatalogText text) const {
+    if(code_ != CatalogCode::ok) return {code_, {}};
+    if(!presentation_) return {CatalogCode::missing, {}};
+    return {code_, presentation_->resolve_domain(std::move(text.value))};
+  }
+  [[nodiscard]] CatalogProjectedText project_text(CatalogText text, CatalogWordAlnum alnum) const {
+    if(code_ != CatalogCode::ok) return {code_, {}};
+    if(!presentation_ || !alnum) return {CatalogCode::invalid_request, {}};
+    return {code_, presentation_->project(std::move(text.value), alnum)};
   }
   CatalogBatch provider_batch() const {
     CatalogBatch result{code_, {}};

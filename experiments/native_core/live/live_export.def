@@ -496,6 +496,18 @@ BEGIN_CLASS(pal_live, ExecutionCatalog)
     BEGIN_MEMBER_CALLABLE_GROUP(provider_batch)
         DECL_MEMBER_FUNCTION(::pal::native_v1::execution::CatalogBatch)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(domain_rows)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::CatalogDomainBatch)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(domain_prompt)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::CatalogTextProjection)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(resolve_domain)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::CatalogTextProjection, ::pal::native_v1::execution::CatalogText)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(project_text)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::CatalogProjectedText, ::pal::native_v1::execution::CatalogText)
+    END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
 // Frozen process-level model surface, independent of live registry mounts.

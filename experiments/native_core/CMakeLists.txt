@@ -202,7 +202,7 @@ if(PAL_NATIVE_BUILD_TESTS)
 
     add_executable(native_execution_catalog_driver
         ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/execution_catalog_driver.cpp)
-    target_include_directories(native_execution_catalog_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/execution)
+    target_include_directories(native_execution_catalog_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/execution ${CMAKE_CURRENT_SOURCE_DIR}/include)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(native_execution_catalog_driver PRIVATE -fno-exceptions)
         target_compile_definitions(native_execution_catalog_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
@@ -238,7 +238,7 @@ if(PAL_NATIVE_BUILD_TESTS)
 
     add_executable(native_execution_rank_driver
         ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/execution_rank_driver.cpp)
-    target_include_directories(native_execution_rank_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/execution)
+    target_include_directories(native_execution_rank_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/execution ${CMAKE_CURRENT_SOURCE_DIR}/include)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(native_execution_rank_driver PRIVATE -fno-exceptions)
         target_compile_definitions(native_execution_rank_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)

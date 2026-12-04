@@ -91,6 +91,20 @@ def search_domain_catalog(records: Mapping[str, Any]) -> dict[str, dict[str, Any
     return catalog
 
 
+def render_search_domain_prompt(catalog: Mapping[str, Any]) -> str:
+    if not catalog:
+        return ""
+    lines = ["Available search_tools domains (search filters, not plugin names):"]
+    for domain, entry in sorted(catalog.items()):
+        aliases = " (also: " + ", ".join(entry["aliases"][:8]) + ")" if entry["aliases"] else ""
+        description = ": " + entry["description"][:160] if entry["description"] else ""
+        lines.append(f"- {domain}{aliases}{description}")
+    lines.append("Choose the domain by the result the user wants. When the inputs are already given, "
+                 "start with its exposed tool or search_tools(domain=..., query=...). "
+                 "Use preliminary file or shell inspection only for missing information.")
+    return "\n".join(lines)
+
+
 def resolve_search_domain(value: str, catalog: Mapping[str, Any]) -> str:
     domain = normalize_domain(value)
     for owner, entry in catalog.items():

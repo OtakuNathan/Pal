@@ -67,17 +67,9 @@ class PromptCompiler:
             return fragments
         runtime = self.context.execution_runtime
         if runtime is not None:
-            catalog = runtime.registry_generation.visible_domains()
-            if catalog:
-                lines = ["Available search_tools domains (search filters, not plugin names):"]
-                for domain, entry in sorted(catalog.items()):
-                    aliases = " (also: " + ", ".join(entry["aliases"][:8]) + ")" if entry["aliases"] else ""
-                    description = ": " + entry["description"][:160] if entry["description"] else ""
-                    lines.append(f"- {domain}{aliases}{description}")
-                lines.append("Choose the domain by the result the user wants. When the inputs are already given, "
-                             "start with its exposed tool or search_tools(domain=..., query=...). "
-                             "Use preliminary file or shell inspection only for missing information.")
-                fragments = [replace(fragment, content=fragment.content + "\n" + "\n".join(lines))
+            guidance = runtime.registry_generation.domain_prompt()
+            if guidance:
+                fragments = [replace(fragment, content=fragment.content + "\n" + guidance)
                              if fragment.section == "tool_policy" else fragment for fragment in fragments]
         return fragments
 

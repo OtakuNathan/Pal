@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, Mapping, Protocol, TypeAlias
+from typing import Any, Mapping, Protocol, TypeAlias
 from pal.execution.search_rank_contract import SearchRankPort
 
 
@@ -45,8 +45,12 @@ class DiscoveryCatalogPort(Protocol):
     def read_tool(self, alias: str) -> dict[str, Any] | None: ...
     def provider_contracts(self) -> list[dict[str, Any]]: ...
     def domain_catalog(self) -> Mapping[str, Any]: ...
+    def domain_prompt(self) -> str | None: ...
+    def resolve_domain(self, normalized: str) -> str | None: ...
+    def project_text(self, value: str) -> str | None: ...
 
 
-CatalogFactory: TypeAlias = Callable[
-    [int, CatalogRecords, CatalogRecords, CatalogRecords, CatalogRecords], DiscoveryCatalogPort
-]
+class CatalogFactory(Protocol):
+    def __call__(self, generation: int, records: CatalogRecords, providers: CatalogRecords,
+                 contracts: CatalogRecords, domains: CatalogRecords,
+                 aliases: Mapping[str, str] | None = None, /) -> DiscoveryCatalogPort: ...
