@@ -7530,3 +7530,48 @@ Evidence directories:
 `/var/tmp/pal-projection-rebase-audit.Q8MVmH`.
 The final wheel is retained in the wheel proof directory's
 `wheels-final/`.
+
+### FF owner synchronization follow-up
+
+Development revision `9f72105ce4314b66e0e89ac6b4e6232c67ea999b`
+completes the direct mutex/CV removal in the Pal-owned production native
+business sources (kernel, transport, live, execution, history, model,
+persistence, prompt, IR and shared native headers). HTTP/WS ingress,
+foreground and physical-join settlement, user admission, timer admission,
+and the live notice mailbox now use owner-local state and FF transfer or
+one-shot credits. The mailbox uses a bounded startup-allocated SPSC queue
+and distinguishes transport admission from the actual business receipt.
+A source regression rejects direct standard mutex/CV and lock-guard types
+in these roots. This is not a proof of universal lock-free progress:
+third-party synchronization, Python/sidecar compatibility, synchronous
+external adapters, startup/join waits and harness/reference code are
+outside that claim.
+
+Local exception-disabled build and all 43 CTests passed; the final focused
+suite passed 83 tests, including a 64-burst, eight-attempt mailbox receipt
+test and timer facade dispatch from a worker. Four ordinary local CI
+batches passed 9,966 tests with 142 skips and no failures. A supplemental
+typed-IR run activated 32 of those skips and passed all 32. Remaining
+skips include opt-in TLC suites outside the changed relations, external
+provider/credential and pilot prerequisites, and profile-specific cases.
+Mypy passed 102 contract files and formal inventory passed. The actual
+generated-relation/TLC checks for the affected turn and timer programs
+passed 9 safe configurations and detected all 24 expected mutants.
+
+Standalone native user and timer lifecycle Memcheck runs at the respective
+ownership commits reported zero errors and all heap blocks freed.
+At the final revision, the live mailbox burst test and real private
+resident SSE/tool round passed with no invalid memory access or indirect
+loss. Unsuppressed whole-process Memcheck retained exit 99: the mailbox
+test reported 240 definite bytes (three Pydantic import contexts,
+independently reproduced by importing `pydantic_core` alone), and 1,696
+possible bytes; the real round reported 2,544 definite bytes (22
+dependency/loader contexts), and 1,384 possible bytes. No definite-loss
+stack was attributed to the Pal native mailbox. This is not a clean
+whole-process leak verdict. No new end-to-end performance measurement,
+live activation, service restart or push was performed.
+
+Evidence: `/var/tmp/pal-user-async-admission.oy9ypb`,
+`/var/tmp/pal-timer-async-admission.wQWm8D`,
+`/var/tmp/pal-live-spsc-mailbox.VIeBK1`, and
+`/var/tmp/pal-final-lockfree-ci.ZOCjkF`.
