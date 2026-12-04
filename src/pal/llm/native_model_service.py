@@ -949,6 +949,7 @@ class NativeModelModule(Protocol):
     MODEL_TRANSPORT_RETIREMENT_ENABLED: int
     MODEL_SECRET_STORE_ENABLED: int
     MODEL_SUBSCRIPTION_ACCESS_ENABLED: int
+    MODEL_VISION_PROJECTION_ENABLED: int
     MODEL_ANTHROPIC_SCOPE_RETIREMENT_ENABLED: int
     MODEL_ANTHROPIC_LEDGER_OBSERVATION_ENABLED: int
     MODEL_ANTHROPIC_KEEPALIVE_HOST_ENABLED: int
@@ -1053,6 +1054,10 @@ class NativeModelHost:
             self.supports_gemini_provider_evidence = binding_module.MODEL_GEMINI_PROVIDER_EVIDENCE_ENABLED == 1
         except AttributeError:
             self.supports_gemini_provider_evidence = False
+        try:
+            self.supports_vision_projection = binding_module.MODEL_VISION_PROJECTION_ENABLED == 1
+        except AttributeError:
+            self.supports_vision_projection = False
         try:
             self.supports_subscription_access = binding_module.MODEL_SUBSCRIPTION_ACCESS_ENABLED == 1
         except AttributeError:

@@ -1,3 +1,4 @@
+#include "image_wire.hpp"
 #include "replay_repair.hpp"
 #include "cache_affinity.hpp"
 #include "cache_marker.hpp"
@@ -9,7 +10,7 @@
 namespace pal::native_v1::model::shapes {
 struct ResponsesConverter {
   static constexpr char const* shape = "openai_response";
-  static constexpr SemanticFeatures features{true, true, true, true, true};
+  static constexpr SemanticFeatures features{true, true, true, true, true, false, true};
   static bool conditional_schema(ir::Json const& schema) {
     if(!schema.is_object()) return false;
     if(schema.contains("if") || schema.contains("then") || schema.contains("else")) return true;
@@ -49,7 +50,7 @@ struct ResponsesConverter {
     if(key == "cache_affinity") return cache_affinity_option(value);
     if(key == "cache_marker_policy") return parse_marker_policy(value).has_value();
     if(key == "compact_cache_marker_policy") return compact_marker_option(value);
-    if(key == "instructions_are_suffix") return value.is_boolean();
+    if(key == "vision" || key == "instructions_are_suffix") return value.is_boolean();
     if(key == "effort_updates" || key == "instructions" || key == "reasoning_context" || key == "send_store" || key == "send_include" ||
        key == "send_temperature")
       return value.is_boolean();
@@ -426,8 +427,10 @@ struct ResponsesConverter {
       } else {
         ir::Json content = ir::Json::array();
         for(auto const& part : message.parts) {
-          auto const& text = std::get<ir::Text>(part).text;
-          if(!text.empty()) content.push_back({{"type", "input_text"}, {"text", text}});
+          if(auto* text = std::get_if<ir::Text>(&part)) {
+            if(!text->text.empty()) content.push_back({{"type", "input_text"}, {"text", text->text}});
+          } else if(auto* image = std::get_if<ir::Image>(&part)) content.push_back(response_image(lease::access::make_ro(*image)));
+          else return unsupported_request("responses user content part");
         }
         if(auto marker = message.metadata.lookup("pal_effort_update"))
           if(auto error = append_user_effort(config, state, *marker, !content.empty())) return error;

@@ -568,3 +568,18 @@ and transaction settlement: 0 bytes in use, 0 errors. This is the native
 provider-access milestone, not the final cutover: Python-level generation,
 preflight, compaction and cache coordination, the Bunshin raw-wire broker,
 and the full end-to-end acceptance inventory remain open.
+
+Native vision projection milestone (ABI 63): endpoint-declared vision
+capability is an explicit bound authority. Each of the four independently
+loaded shapes renders user images from semantic IR; Responses/Completion
+retain the URI, Messages preserves URL versus base64 source and explicit
+media type, and Gemini handles base64, percent-encoded data and file URI
+media types. The native parser refuses malformed Gemini data URIs and
+unsupported image roles before submission. Unknown URI extensions omit
+media type rather than guessing; explicit media type is authoritative.
+Native frozen L and growing R retain the exact same wire as the portable
+codec. Actual production retained-history Responses tests with images in
+both L and R forbid Python encoding/materialization, compare explicit and
+hybrid marker evidence and verify shared wire reuse and keepalive behavior.
+
+Verification: 12 vision cases, 35 Responses route cases, 300 passed in 112.67s (0:01:52), CTest 47/47 and mypy 102 files.

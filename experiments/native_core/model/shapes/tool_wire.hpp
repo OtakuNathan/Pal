@@ -6,7 +6,8 @@ namespace pal::native_v1::model::shapes {
 // Keep sampling policy separate from the transport and from history encoding.
 enum class SamplingPolicy { standard, unsupported, requires_no_reasoning };
 inline bool generation_option(std::string_view key, ir::Json const& value, bool reasoning_temperature = false) {
-  if(key == "instructions" || key == "send_temperature" || (reasoning_temperature && key == "temperature_with_reasoning")) return value.is_boolean();
+  if(key == "vision" || key == "instructions" || key == "send_temperature" || (reasoning_temperature && key == "temperature_with_reasoning"))
+    return value.is_boolean();
   if(key == "sampling_policy") return value == "standard" || value == "unsupported" || value == "requires_no_reasoning";
   return false;
 }

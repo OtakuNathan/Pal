@@ -1,3 +1,4 @@
+#include "image_wire.hpp"
 #include "replay_repair.hpp"
 #include "cache_affinity.hpp"
 #include "tool_wire.hpp"
@@ -7,7 +8,7 @@
 namespace pal::native_v1::model::shapes {
 struct CompletionConverter {
   static constexpr char const* shape = "openai_completion";
-  static constexpr SemanticFeatures features{true, true, false, true};
+  static constexpr SemanticFeatures features{true, true, false, true, false, false, true};
   static bool validate_model_option(std::string_view key, ir::Json const& value) {
     if(key == "cache_affinity") return cache_affinity_option(value);
     if(key == "cache_marker_policy") {
@@ -86,6 +87,8 @@ struct CompletionConverter {
     for(auto const& p : m.parts) {
       if(auto* text = std::get_if<ir::Text>(&p)) {
         if(!text->text.empty()) blocks.push_back({{"type", "text"}, {"text", text->text}});
+      } else if(auto* image = std::get_if<ir::Image>(&p)) {
+        blocks.push_back(completion_image(lease::access::make_ro(*image)));
       } else if(auto* call = std::get_if<ir::ToolCall>(&p)) {
         auto encoded = call_wire(*call);
         if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);

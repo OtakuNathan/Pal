@@ -1,3 +1,4 @@
+#include "image_wire.hpp"
 #include "replay_repair.hpp"
 #include "cache_affinity.hpp"
 #include "tool_wire.hpp"
@@ -10,7 +11,7 @@ namespace pal::native_v1::model::shapes {
 struct AnthropicConverter {
   static constexpr char const* shape = "anthropic_messages";
   using CachePolicy = anthropic_cache::Economics;
-  static constexpr SemanticFeatures features{true, true, true, true, false, true};
+  static constexpr SemanticFeatures features{true, true, true, true, false, true, true};
   static bool valid_effort(ir::Json const& value) {
     return value == "off" || value == "minimal" || value == "low" || value == "medium" || value == "high" || value == "xhigh" || value == "max";
   }
@@ -211,8 +212,10 @@ struct AnthropicConverter {
         }
       } else {
         for(auto const& part : m.parts) {
-          auto const& t = std::get<ir::Text>(part).text;
-          if(!t.empty()) blocks.push_back({{"type", "text"}, {"text", t}});
+          if(auto* text = std::get_if<ir::Text>(&part)) {
+            if(!text->text.empty()) blocks.push_back({{"type", "text"}, {"text", text->text}});
+          } else if(auto* image = std::get_if<ir::Image>(&part)) blocks.push_back(anthropic_image(lease::access::make_ro(*image)));
+          else return unsupported_request("Messages user content part");
         }
       }
       if(auto marker = m.metadata.lookup("pal_effort_update")) {

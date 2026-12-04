@@ -18,7 +18,7 @@ from typing import Any, Callable, ContextManager, Generator
 from pal.foundation.fd_lease import FdCapability, FdCloseOutcome, FdLease
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint
 from pal.llm.ir import (
-    ContentPartIR, InstructionScopeIR, LLMMessageIR, LLMRequestIR, LLMResponseDeltaKind, LLMResponseIR,
+    ContentPartIR, ImagePartIR, InstructionScopeIR, LLMMessageIR, LLMRequestIR, LLMResponseDeltaKind, LLMResponseIR,
     LLMResponseItemKind, LLMResponseUpdate, MessageRole, MessageState, PromptRegionIR, NativeHistoryProjection, NativeProjectedMessages, NativeRightMessages, NativeAssistantDelta, NativeTerminalParts, NativePreviewParts, NativePreviewReceipt, NativePreviewMetadata, NativePresentationUpdate,
     ReasoningPartIR, TextPartIR, ThinkingLevel, WireShape,
 )
@@ -376,10 +376,11 @@ class NativeRouteAdmission:
                shape_policy: bool = False, anthropic_scope: bool = False, automatic_cache: bool = False,
                response_markers: bool = False, completion_markers: bool = False, anthropic_economics: bool = False,
                gemini_evidence: bool = False, generation_context: bool = False,
-               subscription_access: bool = False) -> NativeRouteReason:
+               subscription_access: bool = False, vision_projection: bool = False) -> NativeRouteReason:
         if not isinstance(binding, LLMEndpoint):
             return NativeRouteReason.ACCESS
         spec = binding.spec
+        vision = vision_projection and spec.supports_vision
         subscription = (subscription_access and shape_policy and native_subscription_account(binding) is not None
                         and _native_model_assembly(binding) == "chatgpt_assembly")
         if not subscription and (spec.transport != "http" or spec.auth_kind != "api_key_ref" or binding.auth.force_stream or (
@@ -469,10 +470,11 @@ class NativeRouteAdmission:
                     image, reasoning = facts
                     return not image and (not reasoning or replay is not None or unbound_reasoning_ok)
             return all(isinstance(part, (TextPartIR, ToolCallIR, ToolResultIR))
+                       or (vision and message.role is MessageRole.USER and isinstance(part, ImagePartIR))
                        or (isinstance(part, ReasoningPartIR) and (replay is not None or unbound_reasoning_ok)) for part in message.parts)
 
         def facts_ok(facts) -> bool:
-            return not (facts.has_image or (facts.unbound_reasoning and not unbound_reasoning_ok) or (facts.effort_update and not effort) or (facts.scoped_instruction and not scoped)
+            return not ((facts.has_image and not vision) or (facts.unbound_reasoning and not unbound_reasoning_ok) or (facts.effort_update and not effort) or (facts.scoped_instruction and not scoped)
                         or any(identity not in accepted for identity in facts.replay_bindings))
 
         recipe = request.native_history_projection
@@ -867,6 +869,8 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
         b"\0".join(value.encode() for value in (spec.endpoint_id, spec.base_url, key))
     ).hexdigest()
     options: dict[str, Any] = {}
+    if host.supports_vision_projection:
+        options["vision"] = bool(spec.supports_vision)
     if account is not None:
         options.update(access_account=account, generation_transport="websocket",
                        continuation_mode=bound.context.capabilities.get("continuation_mode", "auto"))

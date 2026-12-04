@@ -129,7 +129,8 @@ class ShapeEndpointInvoker:
                                                anthropic_economics=allow_marker_generation and self._native_anthropic_generation(self.native_model_host),
                                                gemini_evidence=self.native_model_host.supports_gemini_provider_evidence,
                                                generation_context=self.native_model_host.supports_generation_context,
-                                               subscription_access=self.native_direct_projection and native_subscription_available(self.native_model_host)) is NativeRouteReason.DIRECT
+                                               subscription_access=self.native_direct_projection and native_subscription_available(self.native_model_host),
+                                               vision_projection=self.native_model_host.supports_vision_projection) is NativeRouteReason.DIRECT
 
     def _native_marker_generation(self, host: NativeModelHost) -> bool:
         return (self.native_direct_projection and host.supports_marker_evidence and host.supports_wire_diagnostics
@@ -732,7 +733,8 @@ class ShapeEndpointInvoker:
                                                    anthropic_economics=self._native_anthropic_generation(native_host),
                                                    gemini_evidence=native_host.supports_gemini_provider_evidence,
                                                    generation_context=native_host.supports_generation_context,
-                                                   subscription_access=self.native_direct_projection and native_subscription_available(native_host))
+                                                   subscription_access=self.native_direct_projection and native_subscription_available(native_host),
+                                                   vision_projection=native_host.supports_vision_projection)
             if projection is not None and reason is NativeRouteReason.DIRECT:
                 reason = NativeRouteReason.WIRE_POLICY  # pinned compatibility plan
             if reason is not NativeRouteReason.DIRECT:

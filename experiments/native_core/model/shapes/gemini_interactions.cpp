@@ -1,3 +1,4 @@
+#include "image_wire.hpp"
 #include "replay_repair.hpp"
 #include "gemini_decoder.hpp"
 #include "tool_wire.hpp"
@@ -6,7 +7,7 @@
 namespace pal::native_v1::model::shapes {
 struct GeminiConverter {
   static constexpr char const* shape = "gemini_interactions";
-  static constexpr SemanticFeatures features{true, true, false, true};
+  static constexpr SemanticFeatures features{true, true, false, true, false, false, true};
   static bool validate_model_option(std::string_view key, ir::Json const& value) {
     return (key == "store" && value.is_boolean()) || generation_option(key, value, true);
   }
@@ -61,7 +62,14 @@ struct GeminiConverter {
         }
       } else {
         ir::Json content = ir::Json::array();
-        for(auto const& part : message.parts) content.push_back({{"type", "text"}, {"text", std::get<ir::Text>(part).text}});
+        for(auto const& part : message.parts) {
+          if(auto* text = std::get_if<ir::Text>(&part)) content.push_back({{"type", "text"}, {"text", text->text}});
+          else if(auto* image = std::get_if<ir::Image>(&part)) {
+            auto rendered = gemini_image(lease::access::make_ro(*image));
+            if(auto* error = std::get_if<Failure>(&rendered)) return std::move(*error);
+            content.push_back(std::move(std::get<ir::Json>(rendered)));
+          } else return unsupported_request("interaction user content part");
+        }
         steps.push_back({{"type", "user_input"}, {"content", std::move(content)}});
       }
       if(state.lineage) {

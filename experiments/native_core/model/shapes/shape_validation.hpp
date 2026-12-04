@@ -67,9 +67,11 @@ inline bool root_instructions_enabled(EndpointConfig const& config) {
 // Shape features select the supported semantic request contract before I/O.
 // Unknown policies and parts fail closed rather than becoming weaker requests.
 struct SemanticFeatures {
-  bool tools = false, reasoning = false, effort_updates = false, instructions = false, reasoning_context = false, scoped_instructions = false;
+  bool tools = false, reasoning = false, effort_updates = false, instructions = false, reasoning_context = false, scoped_instructions = false, vision = false;
 };
 inline std::optional<Failure> validate_messages(EndpointConfig const& config, ir::MessageRange messages, SemanticFeatures features) {
+  auto vision_option = config.model_options.find("vision");
+  bool vision = features.vision && vision_option != config.model_options.end() && *vision_option == true;
   for(auto const& m : messages) {
     switch(m.role) {
     case ir::Role::system:
@@ -110,6 +112,12 @@ inline std::optional<Failure> validate_messages(EndpointConfig const& config, ir
     std::set<std::string_view> calls;
     for(auto const& part : m.parts) {
       if(std::holds_alternative<ir::Text>(part) && m.role != ir::Role::tool) continue;
+      if(vision && m.role == ir::Role::user) {
+        if(auto* image = std::get_if<ir::Image>(&part)) {
+          if(blank(image->source)) return invalid_shape_request("empty image source");
+          continue;
+        }
+      }
       if(features.tools && m.role == ir::Role::assistant)
         if(auto* call = std::get_if<ir::ToolCall>(&part)) {
           if(blank(call->call_id) || blank(call->name) || !call->arguments.is_object() || !calls.insert(call->call_id).second)

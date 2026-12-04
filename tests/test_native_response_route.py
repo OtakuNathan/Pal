@@ -9,7 +9,7 @@ import pytest
 
 from pal.llm.contracts import collect_generation
 from pal.llm.endpoint import ShapeEndpointInvoker
-from pal.llm.ir import (GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, NativeHistoryProjection,
+from pal.llm.ir import (GenerationPolicyIR, ImagePartIR, LLMMessageIR, LLMRequestIR, MessageRole, NativeHistoryProjection,
                         NativeProjectedMessages, PromptRegionIR, TextPartIR, ThinkingLevel, WireShape)
 from pal.llm.native_model_invocation import NativeProjectionBridge
 from pal.llm.native_model_service import NativeModelHost
@@ -32,7 +32,8 @@ def message(identity, role, region, text=None):
 @pytest.mark.parametrize("mode", ["explicit", "hybrid"])
 @pytest.mark.parametrize("gateway", [False, True])
 @pytest.mark.parametrize("raw_replay", [False, True])
-def test_default_marker_route_with_retained_native_history(native_module, monkeypatch, mode, gateway, raw_replay):
+@pytest.mark.parametrize("vision", [False, True])
+def test_default_marker_route_with_retained_native_history(native_module, monkeypatch, mode, gateway, raw_replay, vision):
     if not getattr(native_module, "MODEL_WIRE_DIAGNOSTICS_ENABLED", False):
         pytest.skip("native wire description image required")
     seen = []
@@ -80,6 +81,10 @@ def test_default_marker_route_with_retained_native_history(native_module, monkey
         # Legacy inbound attribution belongs only to local history. It must
         # not reduce the provider feature set or alter frozen wire fingerprints.
         settled = (replace(settled[0], metadata={"from_user_id": "channel-user", "source_metadata": {"update": "opaque"}}), *settled[1:])
+        if vision:
+            if not host.supports_vision_projection:
+                pytest.skip("native vision capability required")
+            settled = (replace(settled[0], parts=(*settled[0].parts, ImagePartIR("data:image/png;base64,AAEC"))), *settled[1:])
         if raw_replay:
             if not host.shares_marker_aux_mount:
                 pytest.skip("image predates raw replay diagnostic parity")
@@ -89,6 +94,8 @@ def test_default_marker_route_with_retained_native_history(native_module, monkey
                     {"output": [{"type": "message", "id": "done", "role": "assistant", "status": "completed",
                         "content": [{"type": "output_text", "text": "done", "prompt_cache_breakpoint": {"mode": "explicit"}}]}]})))
         active = message("active", MessageRole.USER, PromptRegionIR.ACTIVE_INPUT)
+        if vision:
+            active = replace(active, parts=(*active.parts, ImagePartIR("https://fixture.invalid/image.jpg")))
         dynamic = replace(message("dynamic", MessageRole.DEVELOPER, PromptRegionIR.ACTIVE_DYNAMIC),
             semantic_kind="pal_prompt_context", metadata={"pal_authored": True, "scope_turn_id": "turn",
                 "context_key": "runtime:checklist", "context_kind": "state", "context_title": "Checklist",
