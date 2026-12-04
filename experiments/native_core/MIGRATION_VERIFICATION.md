@@ -7433,3 +7433,100 @@ The report-to-machine inventory is in
 This verifies the declared bounded state relations and safety models,
 not arbitrary C++ business guards. The final lookup-only Python change
 and app link edit do not change those native relations.
+
+## Final installed acceptance (ABI 47)
+
+The final business revision is
+`c4bf4a8d0cf71581fcd0de301f9717fceb07f144`. The earlier acceptance
+tables in this document are historical, not the final regression counts.
+All four full local batches joined successfully on this exact revision:
+
+| Batch | Passed | Skipped |
+|---|---:|---:|
+| core-a | 3,267 | 1 |
+| core-b | 3,092 | 12 |
+| bunshin-a | 1,852 | 33 |
+| bunshin-b | 1,704 | 143 |
+| Total | **9,915** | **189** |
+
+Zero failures; the 189 skips remain visible. The actual native Release
+build passed all 43 CTests. The generated-machine audit above is the final
+formal evidence (46 relations, 109 safe configurations, 271 required
+mutant counterexamples). The isolated observable differential matched all
+13 scenario/wire pairs within its stated projection. It is not a claim
+that internal traces, transport timing, or untested workloads are equal.
+
+The final Linux x86-64 CPython 3.13 wheel was built from an archived
+source tree whose 2,751 Git blob hashes were verified against that
+business revision. The wheel is 7.4 MiB, SHA-256
+`ab3881fabfe80a326d46e130d26b350e9bc1b8ccea6888df54d47ba76a75d337`.
+An installation outside the source tree passed 79 selected real-HTTP,
+execution-catalog, diagnostic, projection and round-boundary tests without
+a build-tree extension override. Both private restart sequences also
+passed: Python → native → Python (legacy journal); native → Python →
+native (mapped journal); three settled turns each.
+
+Unsuppressed installed-wheel Memcheck of the real SSE/decorated-tool
+round passed the behavioral assertion and reported the same baseline
+2,664 definite bytes in 23 dependency/loader contexts, 1,264 possible
+bytes, zero indirect loss and no invalid memory accesses under the default
+CPython allocator. Exit 99 is retained. A separate forced
+`PYTHONMALLOC=malloc` diagnostic also passed the assertion with no invalid
+access, but reported 4,626,884 definite, 64 indirect and 2,428,165 possible
+bytes across the process. Among its definite/indirect records, 163 with
+native-extension frames are initialization/registration stacks and one
+is a 60-byte CPython dictionary-key allocation through the notice
+conversion boundary. A native-module import-only run under that allocator
+already reported 165,197 definite bytes. These results are explicitly
+not a clean whole-process leak verdict; the raw logs and allocator modes
+remain separate. Native standalone driver checks are recorded above.
+
+### Whole-resident comparison
+
+Two sequential paired runs on the same workstation used the *installed*
+wheel in both modes, fresh private roots, a real persistent loopback SSE
+server and 12 measured messages after warm-up. Each pair compared the
+entire settled L1 message content and state, and both pairs matched.
+The native logs show the default native composition; the Python logs
+show actual httpx requests and the native logs do not. No local build,
+formal verification or regression jobs overlapped the benchmark. The
+existing user's live services were not stopped.
+
+| Metric | Python run 1 | Native run 1 | Python run 2 | Native run 2 |
+|---|---:|---:|---:|---:|
+| Resident CPU time (s) | 0.89 | 0.31 | 0.89 | 0.31 |
+| Settled PSS (KiB) | 198,047 | 179,477 | 203,946 | 179,855 |
+| Median response (ms) | 68.42 | 63.77 | 71.62 | 64.56 |
+| p95 response (ms) | 120.64 | 68.38 | 113.49 | 68.44 |
+
+Across the two pairs, the mean resident CPU consumption falls 65.2%,
+settled PSS 10.6%, median latency 8.4%, and p95 latency 41.6%.
+This small, local workload measures the entire resident process (not its
+sidecars, remote inference, or an isolated kernel microbenchmark).
+It is not a universal latency estimate. ARM/AArch64 deployment and
+instruction-cache measurements have not been certified by this x86-64 run.
+
+### Ownership and activation boundary
+
+The declared native profiles select the FF/libuv resident, typed history
+and frozen-wire authority, execution/result/catalog/snapshot authorities,
+four independent native shape images, generic native transport, and the
+native incremental encrypted journal where its storage profile admits it.
+Python authoring, decorated tool Facades, external extension effects,
+bootstrap/channel adapters, and explicit portable rollback remain.
+Unported custom provider hooks or wire policies still select compatibility
+before operation admission (including the DeepSeek normalizer); there is
+no claim that arbitrary extensions are native. The resident no longer
+requires an independent Python foreground scheduler and the tested direct
+profiles do not materialize native L/R to re-encode requests. Sidecar
+implementations and RPC contracts remain unchanged. No live activation,
+restart, push, or configuration migration was performed.
+
+Evidence directories:
+`/var/tmp/pal-final-local-ci.XhjoUK`,
+`/var/tmp/pal-final-native-wheel.kDdsiD`,
+`/var/tmp/pal-native-final-formal.grG8Kh`,
+`/var/tmp/pal-final-observable.XXGDII`, and
+`/var/tmp/pal-projection-rebase-audit.Q8MVmH`.
+The final wheel is retained in the wheel proof directory's
+`wheels-final/`.
