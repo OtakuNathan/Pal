@@ -98,6 +98,9 @@ BEGIN_CLASS(pal_live, LiveSession)
     BEGIN_MEMBER_CALLABLE_GROUP(transport_values_enabled)
         DECL_MEMBER_FUNCTION(bool)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(http_idle_timeout_enabled)
+        DECL_MEMBER_FUNCTION(bool)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(http_submit_value)
         DECL_MEMBER_FUNCTION(std::string, const std::string&, ::pal::native_v1::http::Request)
     END_MEMBER_CALLABLE_GROUP

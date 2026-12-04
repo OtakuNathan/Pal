@@ -24,6 +24,7 @@ void check(bool condition, std::source_location loc = std::source_location::curr
 struct Consumer final : Receiver {
   Pool& pool;
   flux_foundry::uv_executor& ff;
+  uv_loop_t& loop;
   RequestId id{0};
   std::string mode;
   unsigned status = 0, events = 0, activities = 0, completed = 0;
@@ -61,7 +62,7 @@ struct Consumer final : Receiver {
   bool ended = false;
   uv_timer_t cancel_timer{};
   bool timer_open = false;
-  Consumer(Pool& p, flux_foundry::uv_executor& e, std::string m) : pool(p), ff(e), mode(std::move(m)) {}
+  Consumer(Pool& p, flux_foundry::uv_executor& e, uv_loop_t& l, std::string m) : pool(p), ff(e), loop(l), mode(std::move(m)) {}
   void stop() noexcept {
     ended = true;
     if(timer_open) {
@@ -88,6 +89,13 @@ struct Consumer final : Receiver {
   void resume(Observation&& o) noexcept override {
     if(auto* h = std::get_if<Head>(&o)) {
       status = h->status;
+      if(mode == "idle_pause") {
+        check(uv_timer_init(&loop, &cancel_timer) == 0);
+        timer_open = true;
+        cancel_timer.data = this;
+        check(uv_timer_start(&cancel_timer, [](uv_timer_t* timer) noexcept { static_cast<Consumer*>(timer->data)->pull(); }, 900, 0) == 0);
+        return;
+      }
       if(mode == "echo" || mode == "error") {
         unsigned copies = 0;
         for(auto const& item : h->headers)
@@ -96,20 +104,23 @@ struct Consumer final : Receiver {
       }
     } else if(auto* c = std::get_if<Chunk>(&o)) bytes += c->bytes;
     else if(auto* s = std::get_if<SseEvent>(&o)) {
-      if(events == 0) check(s->event == "custom" && s->id == "abc" && s->retry_ms == 17 && s->data == "[DONE]");
+      if(mode == "idle_progress" || mode == "total_progress") check(s->data == "[DONE]");
+      else if(events == 0) check(s->event == "custom" && s->id == "abc" && s->retry_ms == 17 && s->data == "[DONE]");
       else if(events == 1) check(s->data == "not JSON\nsecond line");
       else check(false);
       ++events;
     } else if(std::holds_alternative<Activity>(o)) ++activities;
     else if(std::holds_alternative<End>(o)) {
-      check(mode != "cancel" && mode != "upload_cancel" && mode != "untrusted" && mode != "limit" && mode != "timeout");
+      check(mode != "cancel" && mode != "upload_cancel" && mode != "untrusted" && mode != "limit" && mode != "timeout" && mode != "idle_stall" &&
+            mode != "idle_before_head" && mode != "total_progress");
       check(status == (mode == "error" ? 418u : 200u));
       if(mode == "echo" || mode == "error" || mode == "tls" || mode == "reuse") check(bytes == std::string("\0\xff\x80", 3));
-      if(mode == "large") {
+      if(mode == "large" || mode == "idle_pause") {
         check(bytes.size() == 100000);
         for(std::size_t i = 0; i < bytes.size(); ++i) check(bytes[i] == static_cast<char>('0' + i % 10));
       }
       if(mode == "sse") check(events == 2);
+      if(mode == "idle_progress") check(events == 1 && activities > 0);
       if(mode == "upload_empty") check(bytes.empty());
       if(mode == "upload" || mode == "upload_reuse") {
         std::size_t offset = 0;
@@ -137,7 +148,9 @@ struct Consumer final : Receiver {
     } else if(auto* f = std::get_if<Failure>(&o)) {
       std::cerr << "failure " << static_cast<int>(f->kind) << " code " << f->transport_code << " status " << status << "\n";
       check((mode == "limit" && f->kind == FailureKind::limit) || (mode == "untrusted" && status == 0) ||
-            (mode == "timeout" && f->kind == FailureKind::timeout));
+            ((mode == "timeout" || mode == "idle_stall" || mode == "idle_before_head" || mode == "total_progress") && f->kind == FailureKind::timeout));
+      if(mode == "idle_stall" || mode == "total_progress") check(status == 200 && f->extent == SubmissionExtent::headers_received);
+      if(mode == "idle_before_head") check(status == 0 && f->extent == SubmissionExtent::unknown);
       stop();
       return;
     }
@@ -153,7 +166,7 @@ int main(int argc, char** argv) {
     auto created = Pool::create(loop, 2, argc >= 4 ? std::optional<std::string>(argv[3]) : std::nullopt, ProxyPolicy::direct);
     check(bool(created));
     auto pool = std::move(created.pool);
-    auto consumer = std::make_shared<Consumer>(*pool, ff, argv[2]);
+    auto consumer = std::make_shared<Consumer>(*pool, ff, loop, argv[2]);
     auto& c = *consumer;
     c.url = argv[1];
     ff.dispatch(flux_foundry::uv_executor::task_t([&]() noexcept {
@@ -178,6 +191,11 @@ int main(int argc, char** argv) {
         expect_invalid(std::move(head));
       }
       r.timeout_ms = c.mode == "timeout" ? 100 : 3000;
+      if(c.mode.starts_with("idle_")) {
+        r.timeout_mode = TimeoutMode::network_inactivity;
+        r.timeout_ms = 500;
+      }
+      if(c.mode == "total_progress") r.timeout_ms = 500;
       if(c.mode == "limit") r.max_response_bytes = 1;
       auto a = pool->submit(std::move(r));
       check(std::holds_alternative<RequestId>(a));

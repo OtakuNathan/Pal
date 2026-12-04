@@ -41,14 +41,16 @@ def handler():
             self.seen.append(self.client_address)
             if self.path not in {"/chat/completions", "/responses", "/v1/messages", "/interactions"}:
                 assert self.headers.get_all("X-Arbitrary") == ["one", "two"]
-            if self.path in {"/cancel", "/timeout"}:
+            if self.path in {"/cancel", "/timeout", "/idle_before_head"}:
                 release.wait(3)
             if self.path == "/sse":
                 data = (b"\xef\xbb\xbfid: abc\r\nevent: custom\nretry: 17\rdata: [DONE]\r\n\r\n"
                         b": heartbeat\ndata: not JSON\ndata: second line\n\n"
                         b"data: uncommitted")
                 media_type = "text/event-stream; charset=utf-8"
-            elif self.path == "/large":
+            elif self.path in {"/idle_progress", "/total_progress", "/idle_stall"}:
+                data, media_type = b": heartbeat\n\n" * 10 + b"data: [DONE]\n\n", "text/event-stream"
+            elif self.path in {"/large", "/idle_pause"}:
                 data, media_type = b"0123456789" * 10000, "application/octet-stream"
             elif self.path == "/chat/completions" and b'"stream":true' in body:
                 data, media_type = (b'data: {"model":"test"}\n\ndata: [DONE]\n\n'
@@ -67,6 +69,12 @@ def handler():
                     self.wfile.flush()
                     release.wait(3)
                     self.wfile.write(data)
+                elif self.path in {"/idle_progress", "/total_progress", "/idle_stall"}:
+                    for _ in range(10):
+                        self.wfile.write(b": heartbeat\n\n")
+                        self.wfile.flush()
+                        release.wait(2 if self.path == "/idle_stall" else .12)
+                    self.wfile.write(b"data: [DONE]\n\n")
                 elif self.path == "/sse":
                     # Split even BOM and CR/LF boundaries. Each flushed piece
                     # can arrive independently; the parser must retain state.
@@ -101,7 +109,7 @@ def run(driver, handler, mode, *, tls=None, ca=None, path=None):
         thread.join(2)
 
 
-@pytest.mark.parametrize("mode", ["echo", "error", "sse", "cancel", "limit", "reuse", "large", "timeout", "upload", "upload_empty", "upload_reuse", "upload_cancel"])
+@pytest.mark.parametrize("mode", ["echo", "error", "sse", "cancel", "limit", "reuse", "large", "timeout", "idle_progress", "total_progress", "idle_stall", "idle_before_head", "idle_pause", "upload", "upload_empty", "upload_reuse", "upload_cancel"])
 def test_loopback(driver, handler, mode):
     run(driver, handler, mode)
     if mode in {"reuse", "upload_reuse"}:
@@ -171,24 +179,33 @@ def live_session():
         sys.path.remove(build)
 
 
-@pytest.mark.parametrize("mode", ["echo", "sse", "cancel"])
+@pytest.mark.parametrize("mode", ["echo", "sse", "cancel", "idle_progress", "idle_stall"])
 def test_portal_compatibility_worker(live_session, handler, mode):
     from pal.foundation.fd_lease import FdCancellationControl, FdLeaseCancelledError
-    from pal.foundation.http_contracts import Framing, HttpChunk, HttpHead, HttpRequest, SseEvent
+    from pal.foundation.http_contracts import Framing, HttpChunk, HttpHead, HttpRequest, SseEvent, TimeoutMode, HttpTransportError, FailureExtent
     from pal.foundation.native_http import NativeHttpTransport
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     native = NativeHttpTransport(live_session, direct=True)
+    if mode.startswith("idle_") and not native._idle_timeout:
+        native.close()
+        server.shutdown(); server.server_close(); thread.join(2)
+        pytest.skip("native inactivity deadline contract required")
     pool = native.open_pool()
     control = FdCancellationControl()
     worker = None
     try:
         req = HttpRequest("POST", f"http://127.0.0.1:{server.server_port}/{mode}",
                           (("X-Arbitrary", b"one"), ("X-Arbitrary", b"two")),
-                          b"\0\xff\x80", Framing.AUTO_SSE, 3000, 1024)
-        if mode == "cancel":
+                          b"\0\xff\x80", Framing.AUTO_SSE, 500 if mode.startswith("idle_") else 3000, 1024,
+                          TimeoutMode.NETWORK_INACTIVITY if mode.startswith("idle_") else TimeoutMode.TOTAL)
+        if mode == "idle_stall":
+            with pytest.raises(HttpTransportError) as error:
+                list(pool.exchange(req))
+            assert error.value.reason == "timeout" and error.value.extent is FailureExtent.HEADERS_RECEIVED
+        elif mode == "cancel":
             results = []
 
             def consume():
@@ -209,6 +226,8 @@ def test_portal_compatibility_worker(live_session, handler, mode):
             assert isinstance(head, HttpHead) and head.status == 200
             if mode == "echo":
                 assert b"".join(x.data for x in body if isinstance(x, HttpChunk)) == req.body
+            elif mode == "idle_progress":
+                assert [x.data for x in body if isinstance(x, SseEvent)] == ["[DONE]"]
             else:
                 assert [x.data for x in body if isinstance(x, SseEvent)] == ["[DONE]", "not JSON\nsecond line"]
     finally:
@@ -348,3 +367,26 @@ def test_typed_portal_http_values_preserve_binary_and_refuse_invalid_envelope(li
         server.shutdown()
         server.server_close()
         thread.join(2)
+
+
+def test_earlier_http_image_refuses_unavailable_idle_contract():
+    from pal.foundation.http_contracts import TimeoutMode, Framing, HttpRequest, HttpTransportError, FailureExtent
+    from pal.foundation.native_http import NativeHttpTransport
+
+    class EarlierSession:
+        def http_enabled(self): return True
+        def transport_values_enabled(self): return True
+        def http_open_pool(self, direct, ca): return "1"
+        def http_retire(self, pool): return True
+        def http_submit_value(self, pool, request): pytest.fail("unsupported deadline reached admission")
+
+    transport = NativeHttpTransport(EarlierSession())
+    try:
+        pool = transport.open_pool()
+        req = HttpRequest("GET", "http://127.0.0.1:1/", (), None, Framing.BYTES, 1000, 1024,
+                          TimeoutMode.NETWORK_INACTIVITY)
+        with pytest.raises(HttpTransportError) as error:
+            list(pool.exchange(req))
+        assert error.value.extent is FailureExtent.NOT_CONNECTED
+    finally:
+        transport.close()

@@ -45,7 +45,7 @@ def main() -> int:
             ("premature_handle_join", r'/\ state="Closing" /\ handles<=1', r'/\ state="Closing"', "JoinedOnlyAfterHandles"),
             ("early_anchor_release", r""" /\ last'="handle_join" /\ UNCHANGED <<state,event,transfers,anchor>> """.strip(),
              r""" /\ last'="handle_join" /\ anchor'=FALSE /\ UNCHANGED <<state,event,transfers>> """.strip(), "AnchorUntilHandleJoin"),
-            ("incomplete_ready", r'/\ state="Creating" /\ handles=2 /\ Next', r'/\ state="Creating" /\ Next', "OpenHasBaseHandles"),
+            ("incomplete_ready", r'/\ state="Creating" /\ handles=3 /\ Next', r'/\ state="Creating" /\ Next', "OpenHasBaseHandles"),
         )),
         ("sse_line_phase.inc", "SseLinePhase", "Failed", "SseLineSafety", (
             ("double_crlf", r""" /\ lines'=lines /\ last'="ignored_lf" """.strip(), r""" /\ lines'=lines+1 /\ last'="ignored_lf" """.strip(), "CRLFSingleLine"),
@@ -74,6 +74,25 @@ def main() -> int:
                 (path / f"{safety_name}.cfg").write_text(
                     f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
                 check(module, name, support=topology, invariant=invariant)
+        idle = SPEC / "HttpIdleSafety.tla"
+        check(idle, idle.stem)
+        for name, before, after, invariant in (
+            ("idle_while_paused", r'Expire == /\ terminal="open" /\ ~paused /\ now-last>=Budget',
+             r'Expire == /\ terminal="open" /\ now-last>=Budget', "DeadlineCorrect"),
+            ("idle_early_timeout", r'Expire == /\ terminal="open" /\ ~paused /\ now-last>=Budget',
+             r'Expire == /\ terminal="open" /\ ~paused', "DeadlineCorrect"),
+            ("idle_resume_stale_clock", r"paused'=FALSE /\ last'=now",
+             r"paused'=FALSE /\ last'=last", "ResumeFresh"),
+        ):
+            mutant = work / name
+            mutant.mkdir()
+            source = idle.read_text()
+            if source.count(before) != 1:
+                raise AssertionError(f"mutant {name} did not match the idle guard")
+            module = mutant / idle.name
+            module.write_text(source.replace(before, after))
+            (mutant / "HttpIdleSafety.cfg").write_text((SPEC / "HttpIdleSafety.cfg").read_text())
+            check(module, name, invariant=invariant)
         receiver = SPEC / "HttpReceiverSafety.tla"
         check(receiver, receiver.stem)
         receiver_mutants = (

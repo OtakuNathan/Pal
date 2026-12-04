@@ -59,7 +59,7 @@ template <class Producer> PyObject* tagged(std::size_t tag, Producer payload) {
 template <> struct py_backend::converter<::pal::native_v1::http::Request> {
   static optional<::pal::native_v1::http::Request> from(context_t& ctx, PyObject* value) {
     using namespace transport_py_detail;
-    if(!tuple(value, 8)) return {};
+    if(!tuple(value, 8) && !tuple(value, 9)) return {};
     auto method = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 0));
     auto url = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
     auto headers = headers_from(ctx, PyTuple_GET_ITEM(value, 2));
@@ -83,6 +83,11 @@ template <> struct py_backend::converter<::pal::native_v1::http::Request> {
     result.timeout_ms = static_cast<std::uint32_t>(*timeout);
     result.max_response_bytes = static_cast<std::size_t>(*response);
     result.max_event_bytes = static_cast<std::size_t>(*event);
+    if(PyTuple_GET_SIZE(value) == 9) {
+      auto mode = history_py_detail::integer(PyTuple_GET_ITEM(value, 8));
+      if(!mode || *mode > 1) return {};
+      result.timeout_mode = *mode ? h::TimeoutMode::network_inactivity : h::TimeoutMode::total;
+    }
     return optional<h::Request>(std::move(result));
   }
 };

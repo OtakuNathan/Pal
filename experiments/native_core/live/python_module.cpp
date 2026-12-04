@@ -144,6 +144,7 @@ public:
   }
   bool http_enabled() const { return session_.http_enabled(); }
   bool transport_values_enabled() const noexcept { return session_.transport_values_enabled(); }
+  bool http_idle_timeout_enabled() const noexcept { return session_.http_enabled(); }
   std::string http_submit_value(std::string const& pool, ::pal::native_v1::http::Request value) {
     WithoutGil unlock;
     return session_.http_submit_value(pool, std::move(value));
@@ -622,9 +623,9 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MODEL_USAGE_PREFIX_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_COUNT_INPUT_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_BUDGET_COUNT_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HTTP_ENABLED", http_enabled) != 0 || PyModule_AddIntConstant(object, "WS_ENABLED", http_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_CUT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "HISTORY_RUN_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_PAYLOAD_ENABLED", payload_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "HTTP_IDLE_TIMEOUT_ENABLED", http_enabled) != 0 || PyModule_AddIntConstant(object, "HTTP_ENABLED", http_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "WS_ENABLED", http_enabled) != 0 || PyModule_AddIntConstant(object, "HISTORY_CUT_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "HISTORY_RUN_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "HISTORY_PAYLOAD_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_PROJECTION_FACTS_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_INITIAL_SNAPSHOT_REFERENCES_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_COMPACT_REFERENCES_ENABLED", payload_enabled) != 0 ||

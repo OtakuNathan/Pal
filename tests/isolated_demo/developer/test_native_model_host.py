@@ -1138,3 +1138,63 @@ def test_native_converter_accepts_only_bound_replay_aliases(native_module, shape
         server.shutdown()
         server.server_close()
         thread.join(2)
+
+
+@pytest.mark.parametrize("stalled", [False, True])
+def test_native_model_stream_uses_inactivity_not_total_timeout(native_module, stalled):
+    from pal.llm.ir import WireShape
+    from pal.llm.native_model_service import NativeModelHost, NativeEndpointConfig, NativeFailure, NativeComplete
+    from tests.isolated_demo.developer.test_native_model_service import stream_frames
+
+    if native_module.__dict__.get("HTTP_IDLE_TIMEOUT_ENABLED") != 1:
+        pytest.skip("native network inactivity contract required")
+    release = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_): pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            frames = [b": keepalive\n\n"] * 10 + stream_frames(False)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(sum(map(len, frames))))
+            self.end_headers()
+            try:
+                for frame in frames:
+                    self.wfile.write(frame)
+                    self.wfile.flush()
+                    if frame.startswith(b":"):
+                        release.wait(2 if stalled else .12)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host = NativeModelHost(native_module)
+    try:
+        config = NativeEndpointConfig("endpoint", "offline", f"http://127.0.0.1:{server.server_port}/v1",
+                                      WireShape.OPENAI_COMPLETION.value, "offline", ())
+        receipt = host.generate("endpoint", request(), "idle", stream=True, timeout_ms=500, config=config)
+        try:
+            for _ in range(100):
+                terminal = host.next(receipt.stream_id)
+                if isinstance(terminal, (NativeFailure, NativeComplete)):
+                    break
+            else:
+                pytest.fail("native stream did not produce a joined terminal")
+            if stalled:
+                assert isinstance(terminal, NativeFailure)
+                assert terminal.extent.name == "SUBMITTED"
+            else:
+                assert isinstance(terminal, NativeComplete)
+                assert terminal.response.message.text == "native 继续"
+        finally:
+            host.close_stream(receipt.stream_id)
+    finally:
+        host.close()
+        release.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)

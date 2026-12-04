@@ -173,6 +173,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       if(auto* failed = std::get_if<Failure>(&prepared)) return complete<GenerateResult>(done, std::move(*failed));
       auto request = std::move(std::get<http::Request>(prepared));
       request.timeout_ms = cmd.timeout_ms;
+      request.timeout_mode = http::TimeoutMode::network_inactivity;
       auto measured = wire_size(request);
       if(auto* error = std::get_if<Failure>(&measured)) return complete<GenerateResult>(done, std::move(*error));
       auto wire_bytes = std::get<0>(measured);
@@ -419,6 +420,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         if(auto* error = std::get_if<Failure>(&prepared)) return std::move(*error);
         auto request = std::move(std::get<0>(prepared));
         request.timeout_ms = cmd.timeout_ms;
+        request.timeout_mode = http::TimeoutMode::network_inactivity;
         return request;
       }
     }
@@ -451,6 +453,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         auto key = std::get<0>(digest);
         if(auto counted = count_cache.get(key)) return *counted;
         request.timeout_ms = cmd.timeout_ms;
+        request.timeout_mode = http::TimeoutMode::network_inactivity;
         request.max_response_bytes = 1024 * 1024;
         return PreparedCount{std::move(request), key};
       }

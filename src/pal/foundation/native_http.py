@@ -15,14 +15,19 @@ from typing import Any, Protocol
 from pal.foundation.fd_lease import FdCloseOutcome, FdLease
 from pal.foundation.http_contracts import (
     CancellationPort, FailureExtent, Framing, HttpActivity, HttpChunk, HttpHead,
-    HttpObservation, HttpRequest, HttpTransportError, ReceivedFraming, SseEvent,
+    HttpObservation, HttpRequest, HttpTransportError, ReceivedFraming, SseEvent, TimeoutMode,
 )
+
+
+_HttpWire = tuple[str, str, tuple[tuple[str, bytes], ...], bytes | None, int, int, int, int]
+_IdleHttpWire = tuple[str, str, tuple[tuple[str, bytes], ...], bytes | None, int, int, int, int, int]
 
 
 class NativeHttpSessionPort(Protocol):
     def http_enabled(self) -> bool: ...
     def transport_values_enabled(self) -> bool: ...
-    def http_submit_value(self, pool: str, request: tuple[str, str, tuple[tuple[str, bytes], ...], bytes | None, int, int, int, int]) -> str: ...
+    def http_idle_timeout_enabled(self) -> bool: ...
+    def http_submit_value(self, pool: str, request: _HttpWire | _IdleHttpWire) -> str: ...
     def http_next_value(self, request: str) -> tuple[int, Any]: ...
     def http_open_pool(self, direct: bool, ca: str) -> str: ...
     def http_submit(self, pool: str, request: str) -> str: ...
@@ -100,6 +105,10 @@ class NativeHttpTransport:
             self._typed = False  # original ABI-v2 transport
         else:
             self._typed = declaration()
+        try:
+            self._idle_timeout = self._typed and session.http_idle_timeout_enabled()
+        except AttributeError:
+            self._idle_timeout = False
         self._pools: set[NativeHttpPool] = set()
         self._lock = RLock()
         self._closed = False
@@ -151,17 +160,23 @@ class NativeHttpPool:
         typed = self._parent._typed
         port = self._parent._session
         max_event = min(request.max_response_bytes, 8 * 1024 * 1024)
+        if request.timeout_mode is TimeoutMode.NETWORK_INACTIVITY and not self._parent._idle_timeout:
+            raise HttpTransportError(FailureExtent.NOT_CONNECTED, "network inactivity deadline unsupported by native image")
         with self._lock:
             if self._closed:
                 raise HttpTransportError(FailureExtent.NOT_CONNECTED, "pool closed")
             if typed:
                 # Only the tiny admission identity is JSON. The owning
                 # request and every response observation are typed values.
-                receipt = port.http_submit_value(self._identity, (
+                wire_value: _HttpWire = (
                     request.method, request.url, request.headers, request.body,
                     {Framing.BYTES: 0, Framing.AUTO_SSE: 1}[request.framing],
                     request.timeout_ms, request.max_response_bytes, max_event,
-                ))
+                )
+                if request.timeout_mode is TimeoutMode.NETWORK_INACTIVITY:
+                    receipt = port.http_submit_value(self._identity, (*wire_value, 1))
+                else:
+                    receipt = port.http_submit_value(self._identity, wire_value)
             else:
                 wire = json.dumps({
                     "method": request.method, "url": request.url,

@@ -285,3 +285,23 @@ fails. Existing request/connection identities retain their close capability
 through observation conversion errors. The original JSON methods remain the
 explicit compatibility ABI for older wheels; current facade calls the
 declared value path without a speculative fallback.
+
+## Network inactivity deadline
+
+The generic HTTP contract distinguishes total duration and network
+inactivity. Total mode still uses the original libcurl absolute timeout.
+Inactivity mode uses an owner-loop libuv deadline, updated by header/body
+bytes and advancing upload progress, including SSE comments and incomplete
+frames. Consumer-induced libcurl pause is not counted as network
+inactivity; resuming a paused transfer starts a fresh idle interval.
+The timer is a pool-owned handle joined with the existing generated
+pool lifecycle. Expiry stages the same typed timeout terminal and
+preserves the transfer's submission extent. There is no provider policy
+in the HTTP service.
+
+The native model images select this mode for generation/count/compact.
+The Portal typed request supports a ninth mode field while the previous
+eight-field contract keeps total mode. An earlier binding cannot
+silently accept the new mode. The outer LLM wall deadline remains
+separate; progressing network traffic cannot extend that deadline.
+Model image ABI 20 and host soname 18 fence the new HTTP Request value.

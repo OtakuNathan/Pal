@@ -1522,3 +1522,22 @@ Turn-scoped instruction/effort-update protocols, provider hooks,
 OAuth and explicit cache marker dialects remain separately negotiated
 capabilities. Model image ABI 19 and host soname 17 fence earlier images;
 IR soname 17 is unchanged.
+
+## Native network inactivity owner (image ABI 20)
+
+The lower HTTP pool owns the real network inactivity deadline rather
+than using libcurl's total request duration for LLM streams. Keepalive
+bytes reset the native clock even when no semantic SSE event is emitted.
+The explicit total mode remains available to generic HTTP callers.
+Backpressure pause and resume are accounted for on the native owner
+loop, while expiry preserves the real submission extent and goes
+through the existing joined terminal protocol. This adds no business
+state-machine topology; the generated pool's guarded handle-lifetime
+model now includes its third base handle and an independent bounded
+time/paused-transfer safety model.
+
+Native shape generation, count and compact select inactivity mode.
+The Python LLM HTTP compatibility codec transports the same explicitly
+typed generic request policy, with no provider-specific logic in HTTP.
+The outer wall-clock limit remains independent. The old tuple contract
+retains total mode and does not silently claim inactivity support.

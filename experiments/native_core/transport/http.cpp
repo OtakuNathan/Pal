@@ -48,6 +48,8 @@ struct Pool::State : std::enable_shared_from_this<State> {
     std::optional<Observation> done;
     std::optional<FailureKind> callback_failure;
     unsigned status = 0;
+    std::uint64_t last_activity = 0;
+    curl_off_t uploaded = 0;
     std::vector<Header> incoming;
     std::size_t header_bytes = 0, seen = 0, offset = 0;
     ReceivedFraming framing = ReceivedFraming::bytes;
@@ -64,6 +66,8 @@ struct Pool::State : std::enable_shared_from_this<State> {
       if(easy) curl_easy_cleanup(easy);
       curl_slist_free_all(outgoing);
     }
+    bool watches_idle() const noexcept { return request.timeout_mode == TimeoutMode::network_inactivity && added && !paused && !done; }
+    void touch() noexcept { last_activity = uv_now(&owner.loop); }
     SubmissionExtent extent() const noexcept { return received_head ? SubmissionExtent::headers_received : SubmissionExtent::unknown; }
   };
   struct Poll {
@@ -77,7 +81,7 @@ struct Pool::State : std::enable_shared_from_this<State> {
   const std::optional<std::string> ca_bundle;
   const ProxyPolicy proxy;
   CURLM* multi = nullptr;
-  uv_timer_t timer{};
+  uv_timer_t timer{}, idle_timer{};
   uv_async_t wake{};
   std::shared_ptr<State> anchor;
   std::map<std::uint64_t, std::unique_ptr<Transfer>> transfers;
@@ -85,7 +89,7 @@ struct Pool::State : std::enable_shared_from_this<State> {
   std::uint64_t next_id = 1;
   std::size_t handles = 0;
   PoolMachine phase;
-  bool timer_ready = false, wake_ready = false;
+  bool timer_ready = false, idle_timer_ready = false, wake_ready = false;
   explicit State(uv_loop_t& l, std::size_t c, std::optional<std::string> ca, ProxyPolicy p) : loop(l), capacity(c), ca_bundle(std::move(ca)), proxy(p) {}
   ~State() {
     if(multi) curl_multi_cleanup(multi);
@@ -165,6 +169,39 @@ struct Pool::State : std::enable_shared_from_this<State> {
     return uv_timer_start(
         &s.timer, [](uv_timer_t* h) noexcept { static_cast<State*>(h->data)->action(CURL_SOCKET_TIMEOUT, 0); }, static_cast<std::uint64_t>(ms), 0);
   }
+  bool arm_idle() noexcept {
+    if(closing()) return true;
+    auto const now = uv_now(&loop);
+    std::optional<std::uint64_t> delay;
+    for(auto const& [id, transfer] : transfers) {
+      if(!transfer->watches_idle()) continue;
+      auto elapsed = now - transfer->last_activity;
+      auto remaining = elapsed >= transfer->request.timeout_ms ? 0 : transfer->request.timeout_ms - elapsed;
+      delay = delay ? std::min(*delay, remaining) : remaining;
+    }
+    if(!delay) return uv_timer_stop(&idle_timer) == 0;
+    return uv_timer_start(&idle_timer, [](uv_timer_t* h) noexcept { static_cast<State*>(h->data)->expire_idle(); }, *delay, 0) == 0;
+  }
+  void idle_timer_failure() noexcept {
+    retire();
+    for(auto& [id, transfer] : transfers)
+      if(transfer->request.timeout_mode == TimeoutMode::network_inactivity && transfer->added && !transfer->done)
+        finish(*transfer, Failure{FailureKind::internal, transfer->extent()});
+  }
+  void expire_idle() noexcept {
+    if(closing()) return;
+    auto const now = uv_now(&loop);
+    for(auto& [id, transfer] : transfers)
+      if(transfer->watches_idle() && now - transfer->last_activity >= transfer->request.timeout_ms)
+        finish(*transfer, Failure{FailureKind::timeout, transfer->extent(), CURLE_OPERATION_TIMEDOUT});
+    if(!arm_idle()) idle_timer_failure();
+  }
+  static int progress_cb(void* data, curl_off_t, curl_off_t, curl_off_t, curl_off_t uploaded) noexcept {
+    auto& t = *static_cast<Transfer*>(data);
+    if(uploaded > t.uploaded) t.touch();
+    t.uploaded = uploaded;
+    return 0;
+  }
   PoolInitStatus initialize() noexcept {
     auto fail = [&](PoolInitStatus status) {
       close_handles();
@@ -182,6 +219,10 @@ struct Pool::State : std::enable_shared_from_this<State> {
     if(auto error = uv_timer_init(&loop, &timer); error) return fail({PoolInitCode::timer, error});
     timer_ready = true;
     timer.data = this;
+    ++handles;
+    if(auto error = uv_timer_init(&loop, &idle_timer); error) return fail({PoolInitCode::timer, error});
+    idle_timer_ready = true;
+    idle_timer.data = this;
     ++handles;
     if(auto error = uv_async_init(&loop, &wake, [](uv_async_t* h) noexcept { static_cast<State*>(h->data)->pump(); }); error)
       return fail({PoolInitCode::wake, error});
@@ -203,6 +244,7 @@ struct Pool::State : std::enable_shared_from_this<State> {
     auto& t = *static_cast<Transfer*>(data);
     if(size && count > std::numeric_limits<size_t>::max() / size) return 0;
     size_t n = size * count;
+    if(n && t.request.timeout_mode == TimeoutMode::network_inactivity) t.touch();
     if(n > 65536 - t.header_bytes) {
       t.callback_failure = FailureKind::limit;
       return 0;
@@ -239,6 +281,7 @@ struct Pool::State : std::enable_shared_from_this<State> {
     auto& t = *static_cast<Transfer*>(data);
     if(size && count > std::numeric_limits<size_t>::max() / size) return 0;
     size_t n = size * count;
+    if(n && t.request.timeout_mode == TimeoutMode::network_inactivity) t.touch();
     if(!n) return 0;
     if(!t.raw.empty()) {
       t.paused = true;
@@ -277,9 +320,14 @@ struct Pool::State : std::enable_shared_from_this<State> {
     auto set = [&](CURLoption opt, auto v) { return curl_easy_setopt(t.easy, opt, v) == CURLE_OK; };
     if(!set(CURLOPT_URL, t.request.url.c_str()) || !set(CURLOPT_CUSTOMREQUEST, t.request.method.c_str()) || !set(CURLOPT_PROTOCOLS_STR, "http,https") ||
        !set(CURLOPT_FOLLOWLOCATION, 0L) || !set(CURLOPT_FAILONERROR, 0L) || !set(CURLOPT_SSL_VERIFYPEER, 1L) || !set(CURLOPT_SSL_VERIFYHOST, 2L) ||
-       !set(CURLOPT_NOSIGNAL, 1L) || !set(CURLOPT_TIMEOUT_MS, static_cast<long>(t.request.timeout_ms)) || !set(CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L) ||
-       !set(CURLOPT_HTTPHEADER, t.outgoing) || !set(CURLOPT_HEADERFUNCTION, header_cb) || !set(CURLOPT_HEADERDATA, &t) ||
-       !set(CURLOPT_WRITEFUNCTION, write_cb) || !set(CURLOPT_WRITEDATA, &t) || !set(CURLOPT_PRIVATE, &t))
+       !set(CURLOPT_NOSIGNAL, 1L) || !set(CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L) || !set(CURLOPT_HTTPHEADER, t.outgoing) ||
+       !set(CURLOPT_HEADERFUNCTION, header_cb) || !set(CURLOPT_HEADERDATA, &t) || !set(CURLOPT_WRITEFUNCTION, write_cb) || !set(CURLOPT_WRITEDATA, &t) ||
+       !set(CURLOPT_PRIVATE, &t))
+      return false;
+    if(t.request.timeout_mode == TimeoutMode::total) {
+      if(!set(CURLOPT_TIMEOUT_MS, static_cast<long>(t.request.timeout_ms))) return false;
+    } else if(!set(CURLOPT_CONNECTTIMEOUT_MS, static_cast<long>(t.request.timeout_ms)) || !set(CURLOPT_NOPROGRESS, 0L) ||
+              !set(CURLOPT_XFERINFOFUNCTION, progress_cb) || !set(CURLOPT_XFERINFODATA, &t))
       return false;
     if(ca_bundle && !set(CURLOPT_CAINFO, ca_bundle->c_str())) return false;
     if(proxy == ProxyPolicy::direct && !set(CURLOPT_PROXY, "")) return false;
@@ -296,6 +344,7 @@ struct Pool::State : std::enable_shared_from_this<State> {
     if(!on_owner() || phase.state() != PoolMachine::State::Open) return Failure{FailureKind::closed, SubmissionExtent::not_connected};
     if(transfers.size() >= capacity || next_id == 0) return Failure{FailureKind::unavailable, SubmissionExtent::not_connected};
     if(!token(r.method) || !valid_url(r.url) || !r.timeout_ms || !r.max_response_bytes || !r.max_event_bytes ||
+       (r.timeout_mode != TimeoutMode::total && r.timeout_mode != TimeoutMode::network_inactivity) ||
        (r.body && r.body->size() > static_cast<std::size_t>(std::numeric_limits<curl_off_t>::max())) ||
        (r.chunk_body && (r.body || same(r.method, "HEAD") ||
                          std::any_of(r.headers.begin(), r.headers.end(),
@@ -319,6 +368,15 @@ struct Pool::State : std::enable_shared_from_this<State> {
       return Failure{FailureKind::unavailable, SubmissionExtent::not_connected};
     }
     tr.added = true;
+    if(tr.request.timeout_mode == TimeoutMode::network_inactivity) {
+      tr.touch();
+      if(!arm_idle()) {
+        detach(tr);
+        transfers.erase(it);
+        idle_timer_failure();
+        return Failure{FailureKind::unavailable, SubmissionExtent::not_connected};
+      }
+    }
     return RequestId{id};
   }
   void detach(Transfer& t) noexcept {
@@ -421,13 +479,19 @@ struct Pool::State : std::enable_shared_from_this<State> {
       }
       it = transfers.upper_bound(id);
     }
+    bool resumed_idle = false;
     for(auto& [id, t] : transfers) {
       if(t->paused && t->raw.empty() && t->added) {
         t->paused = false;
+        if(t->request.timeout_mode == TimeoutMode::network_inactivity) {
+          t->touch();
+          resumed_idle = true;
+        }
         auto code = curl_easy_pause(t->easy, CURLPAUSE_CONT);
         if(code != CURLE_OK) finish(*t, Failure{FailureKind::network, t->extent(), static_cast<int>(code)});
       }
     }
+    if(resumed_idle && !arm_idle()) idle_timer_failure();
     if(stopping()) {
       for(auto it = transfers.begin(); it != transfers.end();) {
         if(it->second->waiting) {
@@ -450,6 +514,10 @@ struct Pool::State : std::enable_shared_from_this<State> {
     if(timer_ready) {
       (void)uv_timer_stop(&timer);
       uv_close(reinterpret_cast<uv_handle_t*>(&timer), handle_closed);
+    }
+    if(idle_timer_ready) {
+      (void)uv_timer_stop(&idle_timer);
+      uv_close(reinterpret_cast<uv_handle_t*>(&idle_timer), handle_closed);
     }
     if(wake_ready) uv_close(reinterpret_cast<uv_handle_t*>(&wake), handle_closed);
     if(!handles) {

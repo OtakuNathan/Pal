@@ -16,6 +16,11 @@ class Framing(StrEnum):
     AUTO_SSE = "auto_sse"  # decode only the standard text/event-stream media type
 
 
+class TimeoutMode(StrEnum):
+    TOTAL = "total"
+    NETWORK_INACTIVITY = "network_inactivity"
+
+
 class ReceivedFraming(StrEnum):
     BYTES = "bytes"
     SSE = "sse"
@@ -36,6 +41,7 @@ class HttpRequest:
     framing: Framing
     timeout_ms: int
     max_response_bytes: int
+    timeout_mode: TimeoutMode = TimeoutMode.TOTAL
 
 
 @dataclass(frozen=True)

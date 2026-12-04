@@ -25,7 +25,7 @@ from pal.llm.transport_contracts import (
 )
 from pal.shared.json_values import thaw_json
 from pal.foundation.http_contracts import (
-    FailureExtent, Framing, HttpActivity, HttpChunk, HttpHead, HttpPort, HttpConnectionPool, HttpRequest,
+    FailureExtent, Framing, HttpActivity, HttpChunk, HttpHead, HttpPort, HttpConnectionPool, HttpRequest, TimeoutMode,
     HttpTransportError, SseEvent,
 )
 
@@ -90,7 +90,7 @@ class _BaseCodec:
                                     tuple((name, value.encode()) for name,value in headers.items()),
                                     json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode(),
                                     Framing.AUTO_SSE if stream else Framing.BYTES,
-                                    round(request.timeout_seconds * 1000), 64 * 1024 * 1024),
+                                    round(request.timeout_seconds * 1000), 64 * 1024 * 1024, TimeoutMode.NETWORK_INACTIVITY),
                         previous_id, stores_prefix)
 
     def plan(self, request: AuthenticatedTransportRequest, *, allow_prefix: bool, known_parents: set[str]) -> HttpPlan:

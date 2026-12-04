@@ -21,6 +21,7 @@ struct Header {
   bool operator==(Header const&) const = default;
 };
 enum class Framing { bytes, auto_sse };
+enum class TimeoutMode { total, network_inactivity };
 enum class ProxyPolicy { environment, direct };
 enum class ReceivedFraming { bytes, sse };
 struct RequestId {
@@ -38,6 +39,7 @@ struct Request {
   // Optional fixed-length immutable source, mutually exclusive with body.
   // Only transfer-owned refs are reclaimed as libcurl consumes bytes.
   std::optional<ChunkBody> chunk_body = std::nullopt;
+  TimeoutMode timeout_mode = TimeoutMode::total;
 };
 struct Head {
   unsigned status;
