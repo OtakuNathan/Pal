@@ -2465,3 +2465,52 @@ def test_request_seed_pins_preserve_header_order_and_source_token(native_module,
     with pytest.raises(NativeTurnTableError) as stale:
         store.project_request_seed("summary", source, head)
     assert stale.value.code == TableCode.STALE
+
+
+def test_many_native_right_publications_remain_portably_identical(native_module, table_factory, monkeypatch):
+    """Repeated physical R extensions, old pins, refusals and rollback match Python."""
+    from uuid import UUID
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
+
+    if not getattr(native_module, "HISTORY_TOOL_MUTATION_ENABLED", False) or not getattr(native_module, "HISTORY_CONTEXT_MUTATION_ENABLED", False):
+        pytest.skip("native R mutations required")
+    direct = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)))
+    portable = MemoryService()
+    base = L1TurnIR.begin("r", user_text="prefix", metadata={"conversation_tracking": True})
+    for service in (direct, portable):
+        service.history.append(base)
+    monkeypatch.setattr("pal.memory.service.utc_now", lambda: "stamp")
+    old_records = [(direct.active_l1_record("r"), base)]
+    for index in range(32):
+        user = LLMMessageIR(MessageRole.USER, (TextPartIR(f"input {index}" + "x" * (index % 4) * 1024),), message_id=f"u{index}")
+        assert direct.publish_native_l1_user("r", user)
+        portable.append_l1_user("r", user)
+        response = LLMMessageIR(MessageRole.ASSISTANT, (
+            ToolCallIR(f"c{index}", "probe", {"n": index, "values": [True, None, {"雪": 1.5}]}),
+        ), message_id=f"a{index}")
+        for service in (direct, portable):
+            service.history.stream_assistant("r", response)
+        previous = portable.active_l1_turn("r")
+        assert direct.active_l1_turn("r") == previous
+        identity = UUID(int=1000 + index)
+        monkeypatch.setattr("pal.llm.ir.uuid4", lambda: identity)
+        monkeypatch.setattr("pal.memory.native_turn_storage.uuid4", lambda: identity)
+        result = ToolResultIR(f"c{index}", "probe", "done " + "y" * (index % 3) * 2048,
+                              structured={"value": index, "unicode": "检查"})
+        receipt = direct.publish_native_l1_tool_result("r", result, rollback=True)
+        assert receipt is not None
+        portable.append_l1_tool_result("r", result)
+        assert direct.active_l1_turn("r") == portable.active_l1_turn("r")
+        if index % 7 == 0:
+            old_records.append((direct.active_l1_record("r"), portable.active_l1_turn("r")))
+        if index % 5 == 0:
+            direct.rollback_native_l1_tool_result(receipt)
+            portable.rollback_l1_tool_result("r", previous=previous, call_id=result.call_id)
+            assert direct.active_l1_turn("r") == previous
+            assert direct.publish_native_l1_tool_result("r", result, rollback=False) is not None
+            portable.append_l1_tool_result("r", result)
+            assert direct.active_l1_turn("r") == portable.active_l1_turn("r")
+    for record, expected in old_records:
+        assert record.materialize() == expected

@@ -134,7 +134,7 @@ struct TableSeedProjection {
   ir::MessageBatch raw{};
 };
 struct VisibleMessages {
-  ir::MessageBatch base;
+  MessageSeries base;
   std::size_t prefix_count;
   std::optional<ir::Message> draft;
   std::uint64_t revision;
@@ -193,7 +193,7 @@ struct Turn {
   TurnState state;
   std::uint64_t revision;
   ir::Json metadata;
-  ir::MessageBatch messages;
+  MessageSeries messages;
 };
 // An exact detached rollback proof for one published tool-result append.
 // The table token is the authority; a later publication invalidates it.
@@ -435,6 +435,7 @@ struct DecodedTurn {
 using TurnResult = std::variant<DecodedTurn, TableOutcome>;
 [[nodiscard]] inline TurnResult validate_turn(Turn turn) {
   auto const& batch = turn.messages;
+  if(!batch) return TableOutcome{TableCode::schema, "missing history message series"};
   std::set<std::string_view> calls, results;
   submission_detail::ProtocolIndex protocol;
   protocol.complete_extent = batch->size();
@@ -535,9 +536,14 @@ inline TableIdRange read_frozen_ids(FrozenSpanPin pin) {
   return encode_turn_fields(turn.id, turn.state, turn.metadata, revision, std::move(messages));
 }
 [[nodiscard]] inline EncodedTurn encode_turn_value(Turn const& turn) {
-  auto messages = ir::encode_messages(turn.messages);
-  if(auto* e = std::get_if<ir::Error>(&messages)) return table_error(*e);
-  return encode_turn_fields(turn, turn.revision, std::move(std::get<ir::Json>(messages)));
+  auto messages = ir::Json::array();
+  messages.get_ref<ir::Json::array_t&>().reserve(turn.messages->size());
+  for(auto const& message : *turn.messages) {
+    auto encoded = ir::encode_message(message);
+    if(auto* error = std::get_if<ir::Error>(&encoded)) return table_error(*error);
+    messages.push_back(std::get<ir::Json>(std::move(encoded)));
+  }
+  return encode_turn_fields(turn, turn.revision, std::move(messages));
 }
 [[nodiscard]] inline TableRead encode_turn(Turn const& turn) {
   auto value = encode_turn_value(turn);
@@ -744,11 +750,12 @@ class TurnTable final {
   };
   std::optional<SettledChecklistCache> settled_checklist_;
   bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
-  using BatchResult = std::variant<ir::MessageBatch, TableOutcome>;
+  using SeriesResult = std::variant<MessageSeries, TableOutcome>;
   template <class F> static void visit_visible(Record const& record, F visit) {
     auto const& messages = *record.turn.messages;
     auto size = record.draft ? record.draft->prefix_count : messages.size();
-    for(std::size_t i = 0; i < size; ++i) visit(messages[i], i);
+    auto message = messages.begin();
+    for(std::size_t i = 0; i < size; ++i, ++message) visit(*message, i);
     if(record.draft) visit(record.draft->message, size);
   }
   static std::size_t base_extent(Record const& record) noexcept { return record.draft ? record.draft->prefix_count : record.turn.messages->size(); }
@@ -936,8 +943,8 @@ class TurnTable final {
     auto const& turn = record.turn;
     std::map<std::string_view, std::string_view, std::less<>> calls;
     record.has_retained_results = turn.metadata.contains("compact_retained_result_refs");
-    for(std::size_t m = 0; m < turn.messages->size(); ++m) {
-      auto const& message = (*turn.messages)[m];
+    std::size_t m = 0;
+    for(auto const& message : *turn.messages) {
       record.has_snapshot_references |= message.metadata.contains("result_snapshots");
       if(turn.state != TurnState::active) {
         record.has_effort_window |= message.replay && message.replay->payload.contains("_pal_compaction");
@@ -953,6 +960,7 @@ class TurnTable final {
           if(!alias.empty()) calls.emplace(call->call_id, alias);
         }
       }
+      ++m;
     }
     for(auto const& message : *turn.messages)
       for(auto const& part : message.parts) {
@@ -976,18 +984,15 @@ class TurnTable final {
     }
   }
 
-  [[nodiscard]] static BatchResult visible_batch(Record const& record) {
+  [[nodiscard]] static SeriesResult visible_series(Record const& record) {
     if(!record.draft) return record.turn.messages;
     auto& round = *record.draft;
     if(round.snapshot) return round.snapshot;
-    auto const& base = *record.turn.messages;
-    std::vector<ir::Message> messages;
-    messages.reserve(round.prefix_count + 1);
-    messages.insert(messages.end(), base.begin(), base.begin() + round.prefix_count);
-    messages.push_back(round.message);
-    auto sealed = ir::NativeValues::seal_messages(std::move(messages));
+    std::vector<ir::Message> tail;
+    tail.push_back(round.message);
+    auto sealed = record.turn.messages.append_to_prefix(round.prefix_count, std::move(tail));
     if(auto* error = std::get_if<ir::Error>(&sealed)) return table_error(*error);
-    round.snapshot = std::move(std::get<ir::MessageBatch>(sealed));
+    round.snapshot = std::get<MessageSeries>(std::move(sealed));
     return round.snapshot;
   }
   [[nodiscard]] static TableOutcome check_update(RoundDraft const& round, ir::Message const& message) {
@@ -1007,17 +1012,21 @@ class TurnTable final {
     auto const& messages = *base.messages;
     std::size_t prefix = messages.size();
     bool found = false;
-    for(std::size_t i = 0; i < messages.size(); ++i) {
-      if(messages[i].message_id != message.message_id) continue;
-      if(found || i + 1 != messages.size() || messages[i].role != ir::Role::assistant)
-        return TableOutcome{TableCode::schema, "cannot stream into frozen round or non-assistant record"};
-      found = true;
-      prefix = i;
+    std::size_t position = 0;
+    for(auto const& prior : messages) {
+      if(prior.message_id == message.message_id) {
+        if(found || position + 1 != messages.size() || prior.role != ir::Role::assistant)
+          return TableOutcome{TableCode::schema, "cannot stream into frozen round or non-assistant record"};
+        found = true;
+        prefix = position;
+      }
+      ++position;
     }
     RoundDraft draft{base_token, base.revision + 1, prefix, {}, std::move(message), {}};
     std::set<std::string_view> results;
-    for(std::size_t i = 0; i < prefix; ++i)
-      for(auto const& part : messages[i].parts) {
+    auto prior = messages.begin();
+    for(std::size_t i = 0; i < prefix; ++i, ++prior)
+      for(auto const& part : prior->parts) {
         if(auto* call = std::get_if<ir::ToolCall>(&part); call && !draft.calls.insert(call->call_id).second)
           return TableOutcome{TableCode::schema, "duplicate call in round prefix"};
         if(auto* result = std::get_if<ir::ToolResult>(&part); result && !results.insert(result->call_id).second)
@@ -1091,9 +1100,9 @@ class TurnTable final {
     } else {
       std::optional<Turn> reanchored;
       if(record.draft) {
-        auto batch = visible_batch(record);
+        auto batch = visible_series(record);
         if(auto* e = std::get_if<TableOutcome>(&batch)) return {*e, {}};
-        reanchored.emplace(Turn{record.turn.id, record.turn.state, record.draft->revision, record.turn.metadata, std::move(std::get<ir::MessageBatch>(batch))});
+        reanchored.emplace(Turn{record.turn.id, record.turn.state, record.draft->revision, record.turn.metadata, std::move(std::get<MessageSeries>(batch))});
       }
       auto prepared = prepare_round(reanchored ? *reanchored : record.turn, record.token, std::move(message));
       if(auto* e = std::get_if<TableOutcome>(&prepared)) return {*e, {}};
@@ -1415,11 +1424,11 @@ public:
   // Native consumers pin the immutable message batch directly. No JSON or
   // Python object is required, and replacing the table record cannot revoke
   // an already acquired immutable batch.
-  [[nodiscard]] std::variant<ir::MessageBatch, TableOutcome> read_messages(std::string const& id, TableNumber token) const {
+  [[nodiscard]] std::variant<MessageSeries, TableOutcome> read_messages(std::string const& id, TableNumber token) const {
     auto key = lookup(id);
     if(!key.outcome) return key.outcome;
     if(key.token.value != token.value) return TableOutcome{TableCode::stale, "turn record changed"};
-    return visible_batch(*current_.index.find(id)->second);
+    return visible_series(*current_.index.find(id)->second);
   }
   // Native projection can consume the stable base span plus the current R
   // message by value. No flattened prefix or compatibility JSON is built.
@@ -1586,12 +1595,11 @@ public:
   }
   [[nodiscard]] TableOutcome pin_active_record(Record& record) {
     if(record.selected_token == record.token && record.selected_raw.value) return {};
-    auto raw = visible_batch(record);
+    auto raw = visible_series(record);
     if(auto* error = std::get_if<TableOutcome>(&raw)) return *error;
     auto revision = record.draft ? record.draft->revision : record.turn.revision;
     record.selected_raw = {
-        std::make_shared<Turn const>(Turn{record.turn.id, record.turn.state, revision, record.turn.metadata, std::move(std::get<ir::MessageBatch>(raw))}),
-        owner_};
+        std::make_shared<Turn const>(Turn{record.turn.id, record.turn.state, revision, record.turn.metadata, std::move(std::get<MessageSeries>(raw))}), owner_};
     record.selected_token = record.token;
     return {};
   }
@@ -1862,7 +1870,8 @@ public:
       for(auto n = begin; n < end; ++n) {
         auto const& message = visible_at(record, n);
         if(span == proof.spans.size() || !submission_detail::admitted(message, accepted) ||
-           !submission_detail::message_equal(message, proof.spans[span].at(offset)))
+           (std::addressof(message) != std::addressof(proof.spans[span].at(offset)) &&
+            !submission_detail::message_equal(message, proof.spans[span].at(offset))))
           return {{}, false};
         if(++offset == proof.spans[span].size()) {
           ++span;
@@ -1984,9 +1993,9 @@ public:
       auto extent = visible_extent(*it);
       auto count = frozen.messages.size();
       if(frozen.turn_id != it->turn.id || count > extent || (i < cut.whole && count != extent) || !closed_at(*it, count)) return {{}, false};
-      // An unchanged sealed base already proves the entire selected prefix;
-      // verify only a detached draft or the prefix of a replaced base.
-      auto start = it->turn.messages == frozen.messages.base ? frozen.messages.end : 0;
+      // Shared sealed leaves prove their unchanged prefix. Verify only
+      // detached drafts and the suffix whose ownership has actually changed.
+      auto start = it->turn.messages.shared_prefix(frozen.messages.base, std::min(frozen.messages.end, base_extent(*it)));
       for(auto n = start; n < count; ++n)
         if(!submission_detail::frozen_message_equal(visible_at(*it, n), frozen.messages.at(n))) return {{}, false};
     }
@@ -2017,9 +2026,9 @@ public:
     if(key.token.value != token.value) return {{TableCode::stale, "turn record changed"}, {}};
     auto const& record = *current_.index.find(id)->second;
     if(!record.draft) return encode_turn(record.turn);
-    auto batch = visible_batch(record);
+    auto batch = visible_series(record);
     if(auto* e = std::get_if<TableOutcome>(&batch)) return {*e, {}};
-    return encode_turn(Turn{record.turn.id, record.turn.state, record.draft->revision, record.turn.metadata, std::move(std::get<ir::MessageBatch>(batch))});
+    return encode_turn(Turn{record.turn.id, record.turn.state, record.draft->revision, record.turn.metadata, std::move(std::get<MessageSeries>(batch))});
   }
   // The table owner exclusively refreshes derived reference caches. Only
   // detached values survive this call; no borrowed record crosses the lane.
@@ -2039,10 +2048,10 @@ public:
       if(modified || record.refs_token != record.token) {
         EncodedTurn encoded;
         if(record.draft) {
-          auto batch = visible_batch(record);
+          auto batch = visible_series(record);
           if(auto* err = std::get_if<TableOutcome>(&batch)) return {*err};
           encoded = encode_turn_value(
-              Turn{record.turn.id, record.turn.state, record.draft->revision, record.turn.metadata, std::move(std::get<ir::MessageBatch>(batch))});
+              Turn{record.turn.id, record.turn.state, record.draft->revision, record.turn.metadata, std::move(std::get<MessageSeries>(batch))});
         } else encoded = encode_turn_value(record.turn);
         if(auto* err = std::get_if<TableOutcome>(&encoded)) return {*err};
         auto value = std::move(std::get<ir::Json>(encoded));
@@ -2479,14 +2488,12 @@ private:
     if(!advance) return {{}, {}, key.token, false, {}};
     if(advance > std::numeric_limits<std::uint64_t>::max() - revision) return {{TableCode::exhausted, "turn revision exhausted"}};
     if(auto admitted = fragment_admission(record); !admitted) return {admitted};
-    std::vector<ir::Message> messages;
-    messages.reserve(base + additions.size());
-    visit_visible(record, [&](ir::Message const& message, std::size_t) { messages.push_back(message); });
-    for(auto& message : additions) messages.push_back(std::move(message));
-    auto sealed = ir::NativeValues::seal_messages(std::move(messages));
+    auto visible = visible_series(record);
+    if(auto* error = std::get_if<TableOutcome>(&visible)) return {*error};
+    auto sealed = std::get<MessageSeries>(visible).append_to_prefix(base, std::move(additions));
     if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
     auto prepared =
-        prepare_owned_value({id, TurnState::active, revision + advance, std::move(metadata), std::get<ir::MessageBatch>(std::move(sealed))}, {}, include_refs);
+        prepare_owned_value({id, TurnState::active, revision + advance, std::move(metadata), std::get<MessageSeries>(std::move(sealed))}, {}, include_refs);
     if(!prepared.outcome) return {prepared.outcome};
     return {{}, prepared.ticket, prepared.token, true, std::move(prepared.references)};
   }
@@ -2610,9 +2617,9 @@ public:
     ensure_active_view(record);
     if(record.active_view->code != visibility::Code::ok) return {{TableCode::schema, "invalid active visibility metadata"}};
     if(!record.prompt_index) record.prompt_index = prompt_context::active_index(*record.active_view);
-    auto raw = visible_batch(record);
+    auto raw = visible_series(record);
     if(auto* error = std::get_if<TableOutcome>(&raw)) return {*error};
-    auto messages = std::get<ir::MessageBatch>(std::move(raw));
+    auto messages = std::get<MessageSeries>(std::move(raw));
     auto pinned = input.request.epoch.empty() ? current_.preambles.end() : current_.preambles.find(input.request.epoch);
     if(input.legacy && pinned == current_.preambles.end()) {
       auto const& source = *input.legacy;
@@ -2703,8 +2710,8 @@ private:
     }
     return id;
   }
-  [[nodiscard]] static TableOutcome append_closure(std::vector<ir::Message>& messages) {
-    if(messages.empty() || messages.back().role != ir::Role::tool) return {};
+  [[nodiscard]] static TableOutcome append_closure(std::vector<ir::Message>& messages, bool required) {
+    if(!required) return {};
     auto id = closure_identity();
     if(auto* error = std::get_if<TableOutcome>(&id)) return *error;
     ir::Message message;
@@ -2743,19 +2750,18 @@ private:
     if(auto allowed = fragment_admission(record); !allowed) return {allowed};
     auto revision = record.draft ? record.draft->revision : record.turn.revision;
     if(revision == std::numeric_limits<std::uint64_t>::max()) return {{TableCode::exhausted, "turn revision exhausted"}};
-    ir::MessageBatch batch;
+    MessageSeries batch;
     if(record.draft && target == record.draft->prefix_count && target == record.turn.messages->size()) {
       // Revoking an appended live draft restores the already sealed base.
       batch = record.turn.messages;
     } else {
-      std::vector<ir::Message> messages;
-      messages.reserve(visible_extent(record) - 1);
-      visit_visible(record, [&](ir::Message const& message, std::size_t position) {
-        if(position != target) messages.push_back(message);
-      });
-      auto sealed = ir::NativeValues::seal_messages(std::move(messages));
-      if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
-      batch = std::get<ir::MessageBatch>(std::move(sealed));
+      auto visible = visible_series(record);
+      if(auto* error = std::get_if<TableOutcome>(&visible)) return {*error};
+      auto const& source = std::get<MessageSeries>(visible);
+      MessageSeries::Builder builder;
+      if(auto error = builder.append_range(source, 0, target)) return {table_error(*error)};
+      if(auto error = builder.append_range(source, target + 1, source->size())) return {table_error(*error)};
+      batch = std::move(builder).finish();
     }
     return prepare_record_value({record.turn.id, TurnState::active, revision + 1, record.turn.metadata, std::move(batch)}, {}, include_refs);
   }
@@ -2789,10 +2795,10 @@ private:
                        {"timestamp", std::move(action.timestamp)},
                        {"partial", action.partial},
                        {"text", std::move(action.text)}});
-    auto raw = visible_batch(record);
+    auto raw = visible_series(record);
     if(auto* error = std::get_if<TableOutcome>(&raw)) return {*error};
     // Metadata-only publication pins the existing immutable message batch.
-    return prepare_record_value({record.turn.id, TurnState::active, revision + 1, std::move(metadata), std::get<ir::MessageBatch>(std::move(raw))}, {},
+    return prepare_record_value({record.turn.id, TurnState::active, revision + 1, std::move(metadata), std::get<MessageSeries>(std::move(raw))}, {},
                                 include_refs);
   }
   [[nodiscard]] TableRecordPrepared prepare_close(Record const& record, CloseAction action, bool include_refs) {
@@ -2805,9 +2811,9 @@ private:
     auto revision = record.draft ? record.draft->revision : record.turn.revision;
     if(revision == std::numeric_limits<std::uint64_t>::max()) return {{TableCode::exhausted, "turn revision exhausted"}};
     if(settled && !closed_at(record, visible_extent(record))) return {{TableCode::schema, "cannot settle L1 turn with unresolved tool calls"}};
-    auto raw = visible_batch(record);
+    auto raw = visible_series(record);
     if(auto* error = std::get_if<TableOutcome>(&raw)) return {*error};
-    auto batch = std::get<ir::MessageBatch>(std::move(raw));
+    auto batch = std::get<MessageSeries>(std::move(raw));
     auto metadata = record.turn.metadata;
     RecordRollbackPin rollback;
     if(action.capture_rollback)
@@ -2820,17 +2826,25 @@ private:
                      (complete_extent(record) < batch->size() &&
                       std::any_of(batch->begin() + frozen, batch->end(), [](ir::Message const& message) { return message.state != ir::State::complete; }));
       if(rewrite) {
-        std::vector<ir::Message> messages;
-        messages.reserve(batch->size() + 1);
-        for(std::size_t i = 0; i < batch->size(); ++i) {
-          auto message = (*batch)[i];
-          if(i >= frozen) message.state = ir::State::complete;
-          messages.push_back(std::move(message));
+        MessageSeries::Builder builder;
+        builder.reserve(batch->leaf_count() + 1);
+        auto first = std::size_t{0};
+        for(auto i = frozen; i < batch->size(); ++i) {
+          auto const& old = (*batch)[i];
+          if(old.state == ir::State::complete) continue;
+          if(auto error = builder.append_range(batch, first, i)) return {table_error(*error)};
+          auto changed = old;
+          changed.state = ir::State::complete;
+          std::vector<ir::Message> one;
+          one.push_back(std::move(changed));
+          if(auto error = builder.append(std::move(one))) return {table_error(*error)};
+          first = i + 1;
         }
-        if(auto result = append_closure(messages); !result) return {result};
-        auto sealed = ir::NativeValues::seal_messages(std::move(messages));
-        if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
-        batch = std::get<ir::MessageBatch>(std::move(sealed));
+        if(auto error = builder.append_range(batch, first, batch->size())) return {table_error(*error)};
+        std::vector<ir::Message> closure;
+        if(auto result = append_closure(closure, !batch->empty() && batch->back().role == ir::Role::tool); !result) return {result};
+        if(auto error = builder.append(std::move(closure))) return {table_error(*error)};
+        batch = std::move(builder).finish();
       }
       return prepare_record_value({record.turn.id, TurnState::settled, revision + 1, std::move(metadata), std::move(batch)}, std::move(rollback), include_refs);
     }
@@ -2940,7 +2954,7 @@ private:
       message.state = ir::State::complete;
       closed.push_back(std::move(message));
     }
-    if(auto result = append_closure(closed); !result) return {result};
+    if(auto result = append_closure(closed, !closed.empty() && closed.back().role == ir::Role::tool); !result) return {result};
     if(!action.reason.empty()) metadata["settlement_reason"] = std::move(action.reason);
     auto sealed = ir::NativeValues::seal_messages(std::move(closed));
     if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
@@ -3027,19 +3041,15 @@ private:
         result.content.append(hint->body);
       }
     }
-    // Only the native active record is copied, not an external snapshot. If
-    // rollback is required the old immutable batch pins its exact visible cut.
+    // Preserve the exact visible predecessor and share its message leaves.
+    auto previous = visible_series(record);
+    if(auto* error = std::get_if<TableOutcome>(&previous)) return {*error};
+    auto const& source = std::get<MessageSeries>(previous);
     ToolRollbackPin rollback;
     if(capture_rollback) {
-      auto previous = visible_batch(record);
-      if(auto* error = std::get_if<TableOutcome>(&previous)) return {*error};
-      auto proof = ToolRollbackProof{
-          table_id_, next_token_, result.call_id, {id, TurnState::active, revision, record.turn.metadata, std::get<ir::MessageBatch>(std::move(previous))}};
+      auto proof = ToolRollbackProof{table_id_, next_token_, result.call_id, {id, TurnState::active, revision, record.turn.metadata, source}};
       rollback = {std::make_shared<ToolRollbackProof const>(std::move(proof)), owner_};
     }
-    std::vector<ir::Message> messages;
-    messages.reserve(visible_extent(record) + 1);
-    visit_visible(record, [&](ir::Message const& message, std::size_t) { messages.push_back(message); });
     ir::Message message;
     message.role = ir::Role::tool;
     message.message_id = std::move(message_id);
@@ -3047,10 +3057,11 @@ private:
     message.parts.emplace_back(std::move(result));
     auto tracking = record.turn.metadata.find("conversation_tracking");
     if(tracking != record.turn.metadata.end() && visibility::truthy(*tracking)) message.metadata["conversation_timestamp"] = std::move(timestamp);
-    messages.emplace_back(std::move(message));
-    auto sealed = ir::NativeValues::seal_messages(std::move(messages));
+    std::vector<ir::Message> added;
+    added.emplace_back(std::move(message));
+    auto sealed = source.append_to_prefix(source->size(), std::move(added));
     if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
-    return prepare_owned_value({id, TurnState::active, revision + 1, record.turn.metadata, std::get<ir::MessageBatch>(std::move(sealed))}, std::move(rollback),
+    return prepare_owned_value({id, TurnState::active, revision + 1, record.turn.metadata, std::get<MessageSeries>(std::move(sealed))}, std::move(rollback),
                                include_refs);
   }
 
@@ -3153,12 +3164,11 @@ public:
       auto begin = boundary ? static_cast<std::size_t>(cut.intra) : 0;
       auto extent = visible_extent(*it);
       if(begin > extent) return {{TableCode::stale, "compact suffix changed"}};
-      std::vector<ir::Message> suffix;
-      suffix.reserve(extent - begin);
-      for(auto n = begin; n < extent; ++n) suffix.push_back(visible_at(*it, n));
-      auto sealed = ir::NativeValues::seal_messages(std::move(suffix));
+      auto visible = visible_series(*it);
+      if(auto* error = std::get_if<TableOutcome>(&visible)) return {*error};
+      auto sealed = std::get<MessageSeries>(visible).slice(begin, extent);
       if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
-      auto value = validate_turn({it->turn.id, it->turn.state, revision + 1, it->turn.metadata, std::get<ir::MessageBatch>(std::move(sealed))});
+      auto value = validate_turn({it->turn.id, it->turn.state, revision + 1, it->turn.metadata, std::get<MessageSeries>(std::move(sealed))});
       if(auto* error = std::get_if<TableOutcome>(&value)) return {*error};
       if(auto result = add_new(std::get<DecodedTurn>(std::move(value))); !result) return {result};
     }

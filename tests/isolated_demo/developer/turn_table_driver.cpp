@@ -74,7 +74,7 @@ void delta_round_parity() {
   check(direct.stream_delta("t", "preview-id", {1}, committed, "stamp").outcome.code == TableCode::schema);
   expected.parts.emplace_back(ir::Text{"hello"});
   auto first = step(1, text);
-  auto old = std::get<ir::MessageBatch>(direct.read_messages("t", first));
+  auto old = std::get<MessageSeries>(direct.read_messages("t", first));
   check(direct.stream_delta("t", "preview-id", {1}, text, "stamp").outcome.code == TableCode::stale);
   check(direct.stream_delta("t", "preview-id", {2}, text, "wrong").outcome.code == TableCode::stale);
   check(direct.lookup("t").token.value == first.value);
@@ -230,6 +230,47 @@ void typed_tool_result_fields() {
   limit_value.content += 'x';
   error({std::move(limit_value), "{}", "{}"}, ir::ErrorKind::limit);
 }
+void message_series_contract() {
+  auto text = [](std::string id, std::string body) {
+    ir::Message message;
+    message.role = ir::Role::user;
+    message.message_id = std::move(id);
+    message.parts.emplace_back(ir::Text{std::move(body)});
+    return message;
+  };
+  auto leaf = std::get<ir::MessageBatch>(ir::NativeValues::seal_messages({text("one", std::string(65536, 'a')), text("two", "b")}));
+  auto identity = leaf.identity();
+  MessageSeries base(leaf);
+  auto next = std::get<MessageSeries>(base.append_to_prefix(2, {text("three", "c"), text("four", "d")}));
+  check(next->size() == 4 && next->leaf_count() == 2 && next.shared_prefix(base, 4) == 2);
+  check(std::addressof(next->front()) == std::addressof(base->front()));
+  check(std::addressof((*next)[1]) == std::addressof((*base)[1]));
+  check(next->end() - next->begin() == 4 && (next->begin() + 2)->message_id == "three");
+  check((next->end() - 1)->message_id == "four");
+  auto it = next->begin() + 2;
+  check((--it)->message_id == "two" && (++it)->message_id == "three");
+  std::vector<std::string> reverse;
+  for(auto i = next->rbegin(); i != next->rend(); ++i) reverse.push_back(i->message_id);
+  check(reverse == std::vector<std::string>{"four", "three", "two", "one"});
+  check(std::get<MessageSeries>(next.append_to_prefix(4, {})) == next);
+  check(std::get<MessageSeries>(next.slice(0, 4)) == next);
+  check(std::holds_alternative<ir::Error>(next.slice(3, 5)));
+  check(std::holds_alternative<ir::Error>(next.append_to_prefix(5, {})));
+  check(std::holds_alternative<ir::Error>(next.append_to_prefix(4, {ir::Message{}})));
+  auto suffix = std::get<MessageSeries>(next.slice(1, 4));
+  check(suffix->size() == 3 && suffix->leaf_count() == 2 && suffix.shared_prefix(next, 3) == 0);
+  // The surviving partial boundary has its own seal, so dropping the
+  // retired prefix cannot pin the large deleted message indefinitely.
+  check(std::addressof(suffix->front()) != std::addressof((*next)[1]));
+  check(std::addressof((*suffix)[1]) == std::addressof((*next)[2]));
+  check(std::addressof(suffix->back()) == std::addressof(next->back()));
+  check(suffix->front().message_id == "two" && suffix->back().message_id == "four");
+  leaf = {};
+  base = {};
+  next = {};
+  check(identity.expired());
+  check(std::get<ir::Text>(suffix->front().parts.front()).text == "b");
+}
 void tool_result_publication() {
   TurnTable table, other;
   auto payload = ir::Json::parse(turn("t", "active", 0, "prefix"), nullptr, false);
@@ -247,7 +288,7 @@ void tool_result_publication() {
   auto draft = table.stream_assistant("t", accepted);
   check(bool(draft.outcome) && table.open_round("t").token.value != 0);
   auto original = table.read("t", draft.token).payload;
-  auto original_pin = std::get<ir::MessageBatch>(table.read_messages("t", draft.token));
+  auto original_pin = std::get<MessageSeries>(table.read_messages("t", draft.token));
   ir::Message tool;
   tool.role = ir::Role::tool;
   tool.message_id = "result";
@@ -282,6 +323,11 @@ void tool_result_publication() {
   visible["messages"].push_back(hinted_json);
   check(ir::Json::parse(table.read("t", prepared.token).payload, nullptr, false) == visible);
   check(original_pin->size() == 2);
+  auto published_pin = std::get<MessageSeries>(table.read_messages("t", prepared.token));
+  check(published_pin->size() == 3 && published_pin->leaf_count() == original_pin->leaf_count() + 1);
+  check(published_pin.shared_prefix(original_pin, 3) == 2);
+  check(std::addressof(published_pin->front()) == std::addressof(original_pin->front()));
+  check(std::addressof((*published_pin)[1]) == std::addressof(original_pin->back()));
   check(table.prepare_tool_result("t", "duplicate", part.dump(), "time", false, false).outcome.code == TableCode::schema);
   check(other.prepare_tool_rollback("t", "c", prepared.rollback, true).outcome.code == TableCode::stale);
   check(table.prepare_tool_rollback("t", "d", prepared.rollback, true).outcome.code == TableCode::stale);
@@ -290,19 +336,24 @@ void tool_result_publication() {
   check(table.has_successful_tool("inspect").seen);
   check(bool(table.publish(undo.ticket)) && !table.has_successful_tool("inspect").seen);
   check(table.read("t", undo.token).payload == original && undo.token.value != draft.token.value);
+  check(std::get<MessageSeries>(table.read_messages("t", undo.token)) == original_pin);
+  check(published_pin->size() == 3 && published_pin->back().message_id == "result");
   check(table.prepare_tool_rollback("t", "c", prepared.rollback, false).outcome.code == TableCode::stale);
   auto again = table.prepare_tool_result("t", "result", part.dump(), "time", true, false, hint);
   auto wait = table.prepare_typed_tool_result("t", "result", {result, {}, {}}, "time", false, false, hint);
   check(bool(again.outcome) && bool(wait.outcome) && !wait.rollback.value && !wait.references.value);
   check(bool(table.publish(again.ticket)) && table.publish(wait.ticket).code == TableCode::stale);
   check(bool(table.abort(wait.ticket)));
-  auto active = std::get<ir::MessageBatch>(table.read_messages("t", again.token));
+  auto active = std::get<MessageSeries>(table.read_messages("t", again.token));
   check(std::get<ir::ToolResult>(active->back().parts.front()).content == result.content + separator + hint.body);
   auto d = part;
   d["call_id"] = "d";
   d["name"] = "other";
   auto later = table.prepare_tool_result("t", "second", d.dump(), "later", false, false);
   check(bool(later.outcome) && bool(table.publish(later.ticket)));
+  auto later_pin = std::get<MessageSeries>(table.read_messages("t", later.token));
+  check(later_pin.shared_prefix(active, later_pin->size()) == active->size());
+  check(std::addressof((*later_pin)[active->size() - 1]) == std::addressof(active->back()));
   check(table.prepare_tool_rollback("t", "c", again.rollback, false).outcome.code == TableCode::stale);
   check(table.has_successful_tool("other").seen);
   ir::Message another;
@@ -323,11 +374,17 @@ void tool_result_publication() {
   repeated_part["snapshot_refs"] = ir::Json::array();
   auto repeated = table.prepare_tool_result("t", "repeated", repeated_part.dump(), "time", false, false, hint);
   check(bool(repeated.outcome) && bool(table.publish(repeated.ticket)));
-  auto after = std::get<ir::MessageBatch>(table.read_messages("t", repeated.token));
+  auto after = std::get<MessageSeries>(table.read_messages("t", repeated.token));
   check(std::get<ir::ToolResult>(after->back().parts.front()).content == result.content);
   check(table.has_successful_tool("inspect").seen);
   std::thread foreign([&] { check(table.prepare_tool_result("t", "late", part.dump(), "now", false, false).outcome.code == TableCode::wrong_owner); });
   foreign.join();
+  auto before_close = std::get<MessageSeries>(table.read_messages("t", table.lookup("t").token));
+  auto closed = table.prepare_record_action("t", CloseAction{CloseKind::settle}, false);
+  check(closed.changed && bool(closed.outcome) && bool(table.publish(closed.ticket)));
+  auto final = std::get<MessageSeries>(table.read_messages("t", closed.token));
+  check(final.shared_prefix(before_close, final->size()) == before_close->size());
+  check(final->size() == before_close->size() + 1 && final->back().semantic_kind == "runtime_generated_closure");
 }
 void frozen_span_contract() {
   TurnTable direct, foreign;
@@ -369,7 +426,8 @@ void frozen_span_contract() {
   auto compact = project_frozen_compact(captured.pin, "[]", true, pal::native_v1::model::replay::window_schema);
   check(bool(compact.outcome) && compact.ids == std::vector<std::string>{"m", "L-a"});
   check(compact.wire && compact.wire == compact.raw && std::get<ir::Text>(compact.wire->slices().front().messages().front().parts.front()).text == "left");
-  auto const& base = captured.pin.value->turns.front().messages.base;
+  auto const& series = captured.pin.value->turns.front().messages.base;
+  auto base = series->locate(0).batch;
   check(compact.wire->count == 2 && compact.wire->slices().size() == 1 && &compact.wire->slices().front().messages().front().parts == &base->front().parts);
   check(std::holds_alternative<ir::Error>(ir::MessageSlice::select(base, base->size(), 1)));
   check(std::holds_alternative<ir::Error>(ir::MessageSlice::select(base, 1, std::numeric_limits<std::size_t>::max())));
@@ -417,7 +475,7 @@ void compact_install_contract() {
   auto proof = direct.capture_frozen_span({1, 1}, "stamp");
   check(bool(proof.outcome));
   auto retained_token = direct.lookup("R").token;
-  auto retained_messages = std::get<ir::MessageBatch>(direct.read_messages("R", retained_token));
+  auto retained_messages = std::get<MessageSeries>(direct.read_messages("R", retained_token));
   auto obsolete = direct.prepare_compact_install(proof.pin, {1, 1}, "stamp", seed, true);
   check(bool(obsolete.outcome));
   for(auto* table : {&direct, &legacy}) { check(bool(table->stream_assistant("A", fragment("draft", "mutable draft")).outcome)); }
@@ -432,7 +490,7 @@ void compact_install_contract() {
   check(direct.lookup("L").outcome.code == TableCode::missing);
   check(direct.lookup("seed").token.value == candidate.seed_token.value);
   check(direct.lookup("R").token.value == retained_token.value);
-  check(std::get<ir::MessageBatch>(direct.read_messages("R", retained_token)) == retained_messages);
+  check(std::get<MessageSeries>(direct.read_messages("R", retained_token)) == retained_messages);
   auto suffix = ir::Json::parse(legacy.read("A", legacy.lookup("A").token).payload, nullptr, false);
   suffix["messages"].erase(suffix["messages"].begin());
   suffix["revision"] = suffix["revision"].get<std::uint64_t>() + 1;
@@ -557,6 +615,8 @@ void context_publication_and_active_facts() {
   check(current.revision == 1 && current.raw_ids.size() == 2);
   check(current.raw.value->messages->back().metadata["conversation_timestamp"] == "stamp");
   check(original.raw.value->messages->size() == 1);
+  check(current.raw.value->messages.shared_prefix(original.raw.value->messages, 2) == 1);
+  check(std::addressof(current.raw.value->messages->front()) == std::addressof(original.raw.value->messages->front()));
   auto context = fragment("context", "new context", ir::Role::user);
   auto extra = fragment("extra", "new context", ir::Role::user);
   ContextAppend batch{ContextAppendKind::user_batch, {{context, context, extra}}, 1, "ext", "{\"states\":{}}", ""};
@@ -564,6 +624,8 @@ void context_publication_and_active_facts() {
   check(two.changed && bool(two.outcome) && !two.references.value && bool(table.publish(two.ticket)));
   auto header = table.active_record("ctx", two.token);
   check(header.revision == 4 && header.raw_ids.size() == 4);
+  check(header.raw.value->messages.shared_prefix(current.raw.value->messages, 4) == 2);
+  check(header.raw.value->messages->leaf_count() == current.raw.value->messages->leaf_count() + 1);
   check(table.prepare_context("ctx", batch, false).outcome.code == TableCode::stale);
   batch.expected_revision = 4;
   auto replay = table.prepare_context("ctx", batch, false);
@@ -631,7 +693,7 @@ void prompt_plan_publication() {
   check(current.revision == 2 && current.raw.value->messages->size() == 3);
   auto const& state = current.raw.value->metadata.at("prompt_context_state");
   check(state.at("sources").at("source").at("revision") == 1);
-  check(std::get<ir::Text>(current.raw.value->messages->at(1).parts[0]).text == "<pal_context name=\"A &amp; B\">\n");
+  check(std::get<ir::Text>((*current.raw.value->messages)[1].parts[0]).text == "<pal_context name=\"A &amp; B\">\n");
   auto conflict = request("two");
   conflict.request.candidates[0].source_revision = 1;
   check(table.prepare_prompt_plan("plan", std::move(conflict), false).outcome.code == TableCode::plan);
@@ -676,7 +738,7 @@ void record_actions() {
   check(close.changed && close.rollback.value && close.references.value && table.is_active("record").seen);
   check(bool(table.publish(close.ticket)) && !table.is_active("record").seen);
   auto closed = table.read_messages("record", close.token);
-  check(std::get<ir::MessageBatch>(closed) == third.raw.value->messages);
+  check(std::get<MessageSeries>(closed) == third.raw.value->messages);
   auto rollback = table.prepare_record_rollback("record", close.rollback, true);
   check(rollback.changed && rollback.references.value && bool(table.publish(rollback.ticket)));
   auto restored = table.active_record("record", rollback.token);
@@ -700,7 +762,7 @@ void record_actions() {
   auto early_before = table.active_record("early", table.lookup("early").token);
   auto aborted = table.prepare_record_action("early", CloseAction{CloseKind::abort, 0, "provider failed"}, false);
   check(aborted.changed && bool(table.publish(aborted.ticket)));
-  check(std::get<ir::MessageBatch>(table.read_messages("early", aborted.token)) == early_before.raw.value->messages);
+  check(std::get<MessageSeries>(table.read_messages("early", aborted.token)) == early_before.raw.value->messages);
 }
 void shape_repair_contract(std::string root) {
   namespace rr = replay_repair;
@@ -817,6 +879,7 @@ void interjection_publication() {
   check(bool(again.outcome) && !again.changed && !again.ticket.value);
 }
 int main(int argc, char** argv) {
+  message_series_contract();
   if(argc == 3 && std::string_view(argv[1]) == "--repair-root") {
     shape_repair_contract(argv[2]);
     return 0;
@@ -849,8 +912,8 @@ int main(int argc, char** argv) {
   auto key = table.lookup("L");
   check(key.outcome.code == TableCode::ok && key.token.value == a.tokens[0]);
   check(table.read("L", key.token).payload == turn("L", "settled", 0, "original"));
-  auto sealed = std::get<ir::MessageBatch>(table.read_messages("L", key.token));
-  check(bool(sealed) && sealed == std::get<ir::MessageBatch>(table.read_messages("L", key.token)));
+  auto sealed = std::get<MessageSeries>(table.read_messages("L", key.token));
+  check(bool(sealed) && sealed == std::get<MessageSeries>(table.read_messages("L", key.token)));
   SubmissionFence fence{"inc", "cut", 0, {0, 0}};
   auto submission = table.prepare_submission(fence, {{"m"}});
   check(bool(submission.outcome) && submission.pin.value->target == SubmissionPosition{1, 0});
@@ -914,7 +977,7 @@ int main(int argc, char** argv) {
   check(bool(active.batch.outcome) && active.batch.messages->size() == 1 && active.batch.messages->front().prompt_region == ir::Region::active_input);
   auto active_hit = table.cached_active_projection("R", base_token);
   check(active_hit && active_hit->batch.messages == active.batch.messages && active_hit->raw.value == active.raw.value);
-  auto prefix = std::get<ir::MessageBatch>(table.read_messages("R", base_token));
+  auto prefix = std::get<MessageSeries>(table.read_messages("R", base_token));
   auto before_draft = table.select_history("");
   auto one = table.stream_assistant("R", fragment("a", "first"));
   check(table.cached_selection("", before_draft.token)->unchanged);
@@ -933,7 +996,7 @@ int main(int argc, char** argv) {
   check(table.promotable({1, 1}, true).position == SubmissionPosition{1, 2});
   auto split = std::get<VisibleMessages>(table.project_messages("R", one.token));
   check(split.base == prefix && split.prefix_count == 1 && split.revision == 1 && split.draft->message_id == "a");
-  auto snapshot = std::get<ir::MessageBatch>(table.read_messages("R", one.token));
+  auto snapshot = std::get<MessageSeries>(table.read_messages("R", one.token));
   auto pending = table.prepare(TableChange::replace_all, {{turn("new")}});
   ir::Message typed;
   typed.role = ir::Role::assistant;
@@ -972,6 +1035,8 @@ int main(int argc, char** argv) {
   check(delta_value["changed"][0]["messages"].size() == 3);
   auto advanced = std::get<VisibleMessages>(table.project_messages("R", next_round.token));
   check(advanced.prefix_count == 2 && advanced.revision == 3 && advanced.base != prefix);
+  check(advanced.base.shared_prefix(prefix, 2) == prefix->size());
+  check(std::addressof(advanced.base->front()) == std::addressof(prefix->front()));
   check(table.stream_assistant("R", fragment("a", "late")).outcome.code == TableCode::schema);
   auto settled = table.prepare(TableChange::replace, {{turn("R", "settled", 4)}});
   check(bool(settled.outcome) && bool(table.publish(settled.ticket)));

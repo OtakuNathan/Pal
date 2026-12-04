@@ -98,7 +98,10 @@ public:
         auto sealed = ir::NativeValues::seal_messages(std::move(single));
         if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
         if(auto status = append(std::get<ir::MessageBatch>(sealed), 0); !status) return {status};
-      } else if(auto status = append(messages.base, messages.begin + i); !status) return {status};
+      } else {
+        auto where = messages.base->locate(messages.begin + i);
+        if(auto status = append(where.batch, where.index); !status) return {status};
+      }
     }
     return {};
   }

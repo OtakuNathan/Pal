@@ -1,5 +1,5 @@
 #pragma once
-#include "pal_native/prompt_ir.hpp"
+#include "message_series.hpp"
 #include <set>
 #define SM_DEF "round_phase.inc"
 #include "jacquard/machine.hpp"
@@ -25,7 +25,7 @@ struct RoundDraft {
   // The closed prefix's tool identities are indexed once at round start.
   std::set<std::string, std::less<>> calls;
   ir::Message message;
-  mutable ir::MessageBatch snapshot;
+  mutable MessageSeries snapshot;
   // Derived inventory for append-only native fragments of this exact draft.
   std::uint64_t delta_sequence = 0;
   std::set<std::string, std::less<>> delta_calls{};

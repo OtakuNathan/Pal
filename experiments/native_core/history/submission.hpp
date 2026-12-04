@@ -1,5 +1,5 @@
 #pragma once
-#include "pal_native/prompt_ir.hpp"
+#include "message_series.hpp"
 #include <cmath>
 #include <compare>
 #include <set>
@@ -22,7 +22,7 @@ struct SubmissionIds {
 // A detached slice of a sealed base plus, only if selected, the live draft.
 // No mutable Record or lease borrow escapes the owner's read operation.
 struct SubmissionSpan {
-  ir::MessageBatch base;
+  MessageSeries base;
   std::size_t begin = 0, end = 0;
   std::optional<ir::Message> draft;
   [[nodiscard]] std::size_t size() const noexcept { return end - begin + bool(draft); }

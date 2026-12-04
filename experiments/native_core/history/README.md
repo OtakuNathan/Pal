@@ -52,8 +52,9 @@ A failed validator must not leave a partially changed cut.
 
 With `PAL_NATIVE_HISTORY_PAYLOAD_PILOT=1` on the native resident, bootstrap
 selects both the native cut/run owner and the native `TurnTable` for L1
-base records. The table owns ordered typed turns, metadata and sealed
-core IR message batches. Python does not keep a second owning list or
+base records. The table owns ordered typed turns, metadata and an immutable series of
+sealed core IR message leaves. Ordinary appends retain whole prior leaves;
+only new messages and changed partial boundaries receive new seals. Python does not keep a second owning list or
 index of base turns: its compatibility adapter holds only weak immutable
 views keyed by nonrecycled native record tokens. A caller retaining a view
 observes consistent identity; after release, the next read materializes
@@ -63,8 +64,8 @@ does not imply that an open streaming draft has settled.
 
 The compatibility boundary serializes canonical IR per turn; malformed,
 lossy, duplicate and orphan/pending-on-closed records refuse explicitly.
-Typed native consumers can pin a sealed message batch without JSON or
-Python; the existing frozen-left Lease projection may consume these
+Typed native consumers can pin the exact immutable message series without
+JSON or Python; the existing frozen-left Lease projection may consume these
 batches in the next tranche.
 
 Each detached candidate has a generated `TurnPublication` machine

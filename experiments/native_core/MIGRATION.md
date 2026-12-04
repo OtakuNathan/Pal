@@ -568,10 +568,12 @@ transfer follows publication under the existing conservative-on-failure
 contract. Portable snapshot owners can explicitly read only reference
 facts, and noncanonical legacy metadata selects that cold reader. A
 legacy whole-turn listener selects compatibility before native admission.
-The mutable active record is still one immutable batch plus a round draft;
-tool append reserves one new vector and copies the native visible prefix.
-This tranche eliminates the cross-language reconstruction, not all
-native active-segment copying.
+The physical active record now holds an immutable series of sealed
+message leaves plus a round draft. Common tool and context appends share
+the entire previous visible prefix and seal only the new messages. Draft
+advance reuses the sealed prefix; exact rollback retains its predecessor
+series. See the physical R ownership follow-up below. Model-facing
+projection remains a separate contiguous batch in this image.
 
 ## Follow-up: native user/context publication and active-record facts
 
@@ -598,7 +600,8 @@ when necessary. Old preamble discovery remains a cold upgrade path.
 This removes the ordinary active-record Python materialization and native
 context-write round trip, not the entire prompt-context business planner:
 candidate revision/digest/coverage selection and checklist rendering are
-still Python, and native active batches still have contiguous copy costs.
+still Python; the model-facing active projection still has contiguous
+copy costs (physical native history appends now share their leaves).
 Those remain migration obligations.
 
 ## Follow-up: native Prompt Context planning
@@ -627,7 +630,7 @@ Python still converts newly authored plugin fragment values and preserves
 the original canonical semantic JSON spelling for the digest boundary.
 The portable planner remains the reference for differential checks and
 explicit compatibility selections. General prompt fragment composition,
-compatibility preamble views, contiguous native active-batch publication,
+compatibility preamble views, contiguous model-facing active projection,
 other TurnExecutor business logic and compact orchestration remain
 migration obligations.
 
@@ -1271,4 +1274,35 @@ Incompatible replay can require a compact without attempting generation
 or rereading the frozen transcript. Unsupported scoped/active records,
 anchored continuity, noncanonical projections and explicit Python model
 hooks still have their original compatibility reader. See
+[MIGRATION_VERIFICATION.md](MIGRATION_VERIFICATION.md).
+
+## Follow-up: physical R immutable message leaves
+
+The physical L1 turn owns a detached `MessageSeries` of exact sealed IR
+leaves rather than a second contiguous vector rebuilt at every publication.
+Tool result and user/tool/prompt context append share whole preceding
+leaves and seal only newly authored messages. The live round snapshot pins
+the immutable prefix and seals the current draft once for its revision.
+Advancing the round transfers those leaves into the new base. Metadata-only
+publication, no-op and exact rollback preserve the series identity.
+Preparing a new record still checks the same protocol, reference ownership
+and Jacquard publication guards; publication remains non-allocating.
+
+A partial boundary in discard/compact reseals just the surviving fragment
+of its leaf instead of retaining the removed prefix through a slice.
+Unchanged complete leaves, including terminal closure's untouched prefix,
+retain their exact native owners. A frozen submission/compact proof can
+reuse shared leaf identity before comparing any changed suffix, and compact
+wire projection consumes the original leaf ranges. Detached historical
+proofs remain immutable after replacement or owner retirement. Compatibility
+JSON and checkpoints encode the same ordered messages, without first
+flattening the record.
+
+The physical series' index is a compact immutable vector of leaf pins and
+prefix ends, not a mutable alias of the previous record. Growing it copies
+only these small descriptors; protocol/reference/visibility indexing still
+scans the admitted messages. Model-facing active projection is still a
+contiguous sealed batch, and interruption which rewrites semantic parts
+remains a separate transformation. No native model/IR shared-library ABI
+or Python tool facade changed. See measured parity and tail costs in
 [MIGRATION_VERIFICATION.md](MIGRATION_VERIFICATION.md).

@@ -1,4 +1,5 @@
 #pragma once
+#include "message_series.hpp"
 #include "visibility.hpp"
 #include "submission.hpp"
 #include "pal_native/utf8_whitespace.hpp"
@@ -264,7 +265,7 @@ struct ChecklistView {
     }
   }
 };
-inline std::string coverage(ir::MessageBatch const& active, Candidate const& item) {
+inline std::string coverage(MessageSeries const& active, Candidate const& item) {
   for(auto message = active->rbegin(); message != active->rend(); ++message)
     for(auto const& part : message->parts) {
       auto* result = std::get_if<ir::ToolResult>(&part);
@@ -324,7 +325,7 @@ inline bool valid_sources(ir::Json const& sources) noexcept { return sources.is_
 // the existing generated publication transaction only after the plan is
 // validated; no state/index is modified here.
 template <class ObserveSettled>
-PlanResult prepare(std::string_view turn_id, ir::Json const& old_metadata, ir::MessageBatch const& active, ActiveIndex const& visible, Request input,
+PlanResult prepare(std::string_view turn_id, ir::Json const& old_metadata, MessageSeries const& active, ActiveIndex const& visible, Request input,
                    ir::Json const* pinned_stable, ir::Json const* pinned_sources, ObserveSettled observe_settled) {
   auto const& previous = field(old_metadata, state_key);
   // In the same admitted epoch the planner can only edit the surrounding
