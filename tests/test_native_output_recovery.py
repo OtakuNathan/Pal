@@ -9,7 +9,7 @@ import threading
 import pytest
 
 from pal.llm.ir import GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, TextPartIR, WireShape
-from pal.llm.native_model_service import NativeComplete, NativeEndpointConfig, NativeFailure, NativeModelError, NativeModelHost
+from pal.llm.native_model_service import NativeComplete, NativeEndpointConfig, NativeFailure, NativeModelError, NativeModelHost, RecoveryAction
 from pal.llm.output_recovery import merge_responses, safe_truncated_response, recovery_policy_input, recovery_settings, has_committed_tool_calls
 from pal.llm.serde import response_to_payload
 from tests.test_native_live_bridge import native_module  # noqa: F401
@@ -89,6 +89,54 @@ def test_native_recovery_transform_preserves_exact_python_replay_and_usage(nativ
         assert response_to_payload(actual) == response_to_payload(expected)
         assert actual.message.native_response_pin is not None
         assert actual.message.has_certified_native_replay
+        preferences = (True, False, False, False, 128, 128, 256, 1)
+        transaction = host.recovery_transaction("recover", preferences, discarded, allow_discarded_retry=True)
+        action, ticket, _, upper = transaction.step()
+        assert action == RecoveryAction.PROBE_ESCALATION and upper == 256
+        assert transaction.budget(ticket-1, True)[0] == RecoveryAction.INVALID
+        assert transaction.step() == (action, ticket, 0, upper)
+        submit = transaction.budget(ticket, True)
+        assert submit[0] == RecoveryAction.SUBMIT_ESCALATION
+        assert transaction.budget(ticket, True)[0] == RecoveryAction.INVALID
+        assert transaction.accepted(submit[1], host.recovery_fragment(discarded))[0] == RecoveryAction.INVALID
+        sanitize = transaction.accepted(submit[1], host.recovery_fragment(first))
+        assert sanitize[0] == RecoveryAction.SANITIZE_FRAGMENT
+        command = transaction.transform(sanitize[1])
+        assert command is not None
+        transformed = host.transform_recovery_step(command)
+        with pytest.raises((TypeError, RuntimeError)):
+            host.transform_recovery_step(command)
+        assert response_to_payload(transformed) == response_to_payload(expected_first)
+        assert transaction.sanitized(sanitize[1], host.recovery_fragment(discarded))[0] == RecoveryAction.INVALID
+        probe = transaction.sanitized(sanitize[1], host.recovery_fragment(transformed))
+        assert (probe[0], probe[2]) == (RecoveryAction.PROBE_CONTINUATION, 1)
+        second = transaction.budget(probe[1], True)
+        assert (second[0], second[2]) == (RecoveryAction.SUBMIT_CONTINUATION, 1)
+        assert transaction.accepted(second[1], host.recovery_fragment(first))[0] == RecoveryAction.INVALID
+        merge = transaction.accepted(second[1], host.recovery_fragment(final))
+        assert merge[0] == RecoveryAction.MERGE_SUCCESS
+        result = host.transform_recovery_step(transaction.transform(merge[1]))
+        assert response_to_payload(result) == response_to_payload(expected)
+        assert transaction.merged(merge[1], host.recovery_fragment(result))[0] == RecoveryAction.COMPLETE
+
+        denied = host.recovery_transaction("recover", preferences, first, allow_discarded_retry=True)
+        sanitize = denied.budget(denied.step()[1], False)
+        assert sanitize[0] == RecoveryAction.SANITIZE_FRAGMENT
+        transformed = host.transform_recovery_step(denied.transform(sanitize[1]))
+        probe = denied.sanitized(sanitize[1], host.recovery_fragment(transformed))
+        merge = denied.budget(probe[1], False)
+        assert (merge[0], merge[2]) == (RecoveryAction.MERGE_EXHAUSTED, 0)
+        result = host.transform_recovery_step(denied.transform(merge[1]))
+        assert response_to_payload(result) == response_to_payload(merge_responses([expected_first]))
+        assert denied.merged(merge[1], host.recovery_fragment(result))[0] == RecoveryAction.COMPLETE
+
+        abandoned = host.recovery_transaction("recover", preferences, first, allow_discarded_retry=False)
+        ticket = abandoned.step()[1]
+        assert abandoned.abort(ticket-1)[0] == RecoveryAction.INVALID
+        stopped = abandoned.abort(ticket)
+        assert stopped[0] == RecoveryAction.ABORTED
+        assert abandoned.transform(stopped[1]) is None
+        assert abandoned.abort(stopped[1])[0] == RecoveryAction.INVALID
         assert len(seen)==3  # transformations never submit a provider request
         host.mount(replace(config,endpoint_id="other"))
         with pytest.raises(NativeModelError,match="protocol"):

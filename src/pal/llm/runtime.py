@@ -32,7 +32,7 @@ from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import _failure as native_failure_exception, NativeDelay, NativePull, NativeProgramItem, materialize_presentation
-from pal.llm.native_model_service import NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
+from pal.llm.native_model_service import RecoveryAction, NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import CacheTurnInvokerPort, KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort, SemanticRequestInvokerPort, SemanticCompactInvokerPort, SemanticRetryInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix, LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent, NativeSwitchPrompt
@@ -3197,6 +3197,83 @@ class LLMRuntime:
             program.close()
         raise RuntimeError("synchronous recovery produced a native async effect")
 
+    def _native_recover_length_program(
+        self, host: NativeModelHost, endpoint: LLMEndpointModel, request: LLMRequestIR, first: LLMResponseIR, *,
+        allow_discarded_retry: bool, poll_native: bool, stream_control: LLMStreamControl | None,
+        default_attempts: int,
+    ) -> Generator[NativePull, None, LLMResponseIR]:
+        transaction = host.recovery_transaction(
+            endpoint.endpoint_id, recovery_policy_input(endpoint, request, default_attempts=default_attempts),
+            first, allow_discarded_retry=allow_discarded_retry,
+        )
+        step = transaction.step()
+        current, current_request = first, request
+        candidate: LLMRequestIR | None = None
+        generation_input: NativeGenerationInput | None = None
+        stage = "continue"
+        try:
+            while True:
+                action = RecoveryAction(step[0])
+                _, ticket, attempt, upper = step
+                if action in (RecoveryAction.ORIGINAL, RecoveryAction.COMPLETE):
+                    return current
+                if action in (RecoveryAction.SANITIZE_ONLY, RecoveryAction.SANITIZE_FRAGMENT):
+                    current = host.transform_recovery_step(transaction.transform(ticket))
+                    step = transaction.sanitized(ticket, host.recovery_fragment(current))
+                    continue
+                if action in (RecoveryAction.PROBE_ESCALATION, RecoveryAction.PROBE_CONTINUATION):
+                    # Adapter of semantic request values; admission and next
+                    # effect selection are native, never inferred here.
+                    if action == RecoveryAction.PROBE_ESCALATION:
+                        candidate = with_recovery_stage(current_request, stage="escalate", attempt=attempt,
+                                                        max_output_tokens=upper)
+                    else:
+                        candidate = continuation_request(current_request, current, max_output_tokens=upper,
+                                                         attempt=attempt, sanitized_message=current.message)
+                    prepared = yield from self._budget_program(
+                        LLMEndpointSpec.from_value(endpoint), candidate, verify=True,
+                        control=stream_control, poll_native=poll_native, retain_for="generate",
+                    )
+                    generation_input = prepared.generation_input
+                    step = transaction.budget(ticket, not prepared.compact_required)
+                    continue
+                if action in (RecoveryAction.SUBMIT_ESCALATION, RecoveryAction.SUBMIT_CONTINUATION):
+                    if candidate is None:
+                        raise LLMRequestPreparationError("native output recovery omitted its admitted request")
+                    stage = "escalate" if action == RecoveryAction.SUBMIT_ESCALATION else "continue"
+                    self._emit("llm_output_limit_recovery_started", endpoint=endpoint, stage=stage,
+                               attempt=attempt, max_output_tokens=upper)
+                    current_request = candidate
+                    invoker = self._invoker()
+                    if not isinstance(invoker, ShapeEndpointInvoker):
+                        raise LLMRequestPreparationError("native output recovery lost its invoker")
+                    if poll_native:
+                        current = yield from invoker.native_response_program(
+                            endpoint, current_request, timeout_seconds=self._timeout_seconds(current_request),
+                            stream_control=stream_control, generation_input=generation_input,
+                        )
+                    else:
+                        current, _ = invoker.invoke(
+                            endpoint, current_request, stream=False, timeout_seconds=self._timeout_seconds(current_request),
+                            generation_input=generation_input,
+                        )
+                    step = transaction.accepted(ticket, host.recovery_fragment(current))
+                    continue
+                if action in (RecoveryAction.MERGE_SUCCESS, RecoveryAction.MERGE_COMMITTED, RecoveryAction.MERGE_EXHAUSTED):
+                    current = host.transform_recovery_step(transaction.transform(ticket))
+                    step = transaction.merged(ticket, host.recovery_fragment(current))
+                    if action == RecoveryAction.MERGE_SUCCESS:
+                        self._emit("llm_output_limit_recovery_succeeded", endpoint=endpoint, stage=stage,
+                                   attempt=attempt, max_output_tokens=upper)
+                    elif action == RecoveryAction.MERGE_EXHAUSTED:
+                        self._emit("llm_output_limit_recovery_exhausted", endpoint=endpoint, stage="continue",
+                                   attempt=attempt, max_output_tokens=upper)
+                    continue
+                raise LLMRequestPreparationError("native output recovery refused an exact effect receipt")
+        finally:
+            if RecoveryAction(step[0]) not in (RecoveryAction.COMPLETE, RecoveryAction.ORIGINAL, RecoveryAction.ABORTED):
+                transaction.abort(step[1])
+
     def _recover_length_program(
         self, endpoint: LLMEndpointModel, request: LLMRequestIR, first: LLMResponseIR, *,
         allow_discarded_retry: bool, poll_native: bool,
@@ -3205,39 +3282,14 @@ class LLMRuntime:
         if first.finish_reason != LLMFinishReason.LENGTH:
             return first
         invoker = self.endpoint_invoker
-        host = invoker.native_model_host if isinstance(invoker, ShapeEndpointInvoker) and self._native_direct_for(endpoint, request) else None
-        native_recovery = host is not None and host.owns_recovery_transform and host.owns_recovery_policy
-        if self._native_model_required() and not native_recovery:
-            raise LLMRequestPreparationError("native output recovery transform unavailable")
-
-        def sanitize(response: LLMResponseIR) -> LLMResponseIR:
-            if host is not None and native_recovery:
-                return host.recover_transform(endpoint.endpoint_id, (response,), sanitize=True)
-            return safe_truncated_response(response)
-
-        def merge(responses: list[LLMResponseIR], *, discarded: tuple[LLMResponseIR, ...]) -> LLMResponseIR:
-            if host is not None and native_recovery:
-                return host.recover_transform(endpoint.endpoint_id, tuple(responses), discarded=discarded)
-            return merge_responses(responses, discarded=discarded)
-        def committed(response: LLMResponseIR) -> bool:
-            if host is not None and native_recovery:
-                return host.recovery_committed_tools(response)
-            return has_committed_tool_calls(response)
-
-        def admit(candidate: LLMRequestIR) -> Generator[NativePull, None, tuple[bool, NativeGenerationInput | None]]:
-            if native_recovery:
-                prepared = yield from self._budget_program(
-                    LLMEndpointSpec.from_value(endpoint), candidate, verify=True,
-                    control=stream_control, poll_native=poll_native, retain_for="generate",
-                )
-                return not prepared.compact_required, prepared.generation_input
-            return not self._needs_compaction(endpoint, candidate), None
-
-        # A provider item boundary is a durable semantic commit.  Do not ask
-        # the model to regenerate a closed tool call: return it to the normal
-        # agent loop, which remains the sole execution path.
-        if committed(first):
-            return first
+        native_host = invoker.native_model_host if isinstance(invoker, ShapeEndpointInvoker) and self._native_direct_for(endpoint, request) else None
+        native = native_host is not None and native_host.owns_recovery_transaction
+        if not native:
+            if self._native_model_required():
+                raise LLMRequestPreparationError("native output recovery transaction unavailable")
+            # A committed provider item belongs to the normal tool loop.
+            if has_committed_tool_calls(first):
+                return first
         default_attempts = max(
             0,
             int(
@@ -3249,13 +3301,18 @@ class LLMRuntime:
                 or 0
             ),
         )
-        settings = (
-            host.recovery_settings(recovery_policy_input(endpoint, request, default_attempts=default_attempts))
-            if host is not None and native_recovery
-            else recovery_settings(endpoint, request, default_attempts=default_attempts)
+        if native_host is not None and native:
+            return (yield from self._native_recover_length_program(
+                native_host, endpoint, request, first, allow_discarded_retry=allow_discarded_retry,
+                poll_native=poll_native, stream_control=stream_control, default_attempts=default_attempts,
+            ))
+        settings = recovery_settings(
+            endpoint,
+            request,
+            default_attempts=default_attempts,
         )
         if not settings.enabled:
-            return sanitize(first)
+            return safe_truncated_response(first)
 
         discarded: tuple[LLMResponseIR, ...] = ()
         responses: list[LLMResponseIR] = []
@@ -3271,8 +3328,7 @@ class LLMRuntime:
                 attempt=0,
                 max_output_tokens=settings.upper_limit,
             )
-            allowed, generation_input = yield from admit(escalated)
-            if allowed:
+            if not self._needs_compaction(endpoint, escalated):
                 self._emit(
                     "llm_output_limit_recovery_started",
                     endpoint=endpoint,
@@ -3288,18 +3344,17 @@ class LLMRuntime:
                         raise RuntimeError("native recovery lost its invoker")
                     current = yield from invoker.native_response_program(
                         endpoint, current_request, timeout_seconds=self._timeout_seconds(current_request),
-                        stream_control=stream_control, generation_input=generation_input,
+                        stream_control=stream_control,
                     )
                 else:
                     current, _ = self._invoker().invoke(
                         endpoint, current_request, stream=False,
                         timeout_seconds=self._timeout_seconds(current_request),
-                        **({"generation_input": generation_input} if generation_input is not None else {}),
                     )
-                if committed(current):
-                    return merge([current], discarded=discarded)
+                if has_committed_tool_calls(current):
+                    return merge_responses([current], discarded=discarded)
                 if current.finish_reason != LLMFinishReason.LENGTH:
-                    recovered = merge([current], discarded=discarded)
+                    recovered = merge_responses([current], discarded=discarded)
                     self._emit(
                         "llm_output_limit_recovery_succeeded",
                         endpoint=endpoint,
@@ -3309,17 +3364,15 @@ class LLMRuntime:
                     )
                     return recovered
 
-        responses.append(sanitize(current))
+        responses.append(safe_truncated_response(current))
         for attempt in range(1, settings.max_continuations + 1):
             candidate = continuation_request(
                 current_request,
                 current,
                 max_output_tokens=settings.upper_limit,
                 attempt=attempt,
-                sanitized_message=responses[-1].message if native_recovery else None,
             )
-            allowed, generation_input = yield from admit(candidate)
-            if not allowed:
+            if self._needs_compaction(endpoint, candidate):
                 break
             self._emit(
                 "llm_output_limit_recovery_started",
@@ -3335,21 +3388,20 @@ class LLMRuntime:
                     raise RuntimeError("native recovery lost its invoker")
                 current = yield from invoker.native_response_program(
                     endpoint, current_request, timeout_seconds=self._timeout_seconds(current_request),
-                    stream_control=stream_control, generation_input=generation_input,
+                    stream_control=stream_control,
                 )
             else:
                 current, _ = self._invoker().invoke(
                     endpoint, current_request, stream=False,
                     timeout_seconds=self._timeout_seconds(current_request),
-                    **({"generation_input": generation_input} if generation_input is not None else {}),
                 )
-            if committed(current):
-                return merge(
+            if has_committed_tool_calls(current):
+                return merge_responses(
                     [*responses, current],
                     discarded=discarded,
                 )
             if current.finish_reason != LLMFinishReason.LENGTH:
-                recovered = merge(
+                recovered = merge_responses(
                     [*responses, current],
                     discarded=discarded,
                 )
@@ -3361,9 +3413,9 @@ class LLMRuntime:
                     max_output_tokens=settings.upper_limit,
                 )
                 return recovered
-            responses.append(sanitize(current))
+            responses.append(safe_truncated_response(current))
 
-        exhausted = merge(responses, discarded=discarded)
+        exhausted = merge_responses(responses, discarded=discarded)
         self._emit(
             "llm_output_limit_recovery_exhausted",
             endpoint=endpoint,

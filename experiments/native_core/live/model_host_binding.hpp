@@ -5,11 +5,40 @@
 #include "../model/request_policy.hpp"
 #include "../model/retry_policy.hpp"
 #include "../model/recovery_policy.hpp"
+#include "../model/recovery_transaction.hpp"
 #include <Python.h>
 namespace portal::pal_live {
 class CompactAdmission : public ::pal::native_v1::model::compact::Admission {
 public:
   using Admission::Admission;
+};
+// Detached pure transform capability. The Portal converter transfers it
+// once into the FF model-host operation; the producer never exposes pins
+// as Python response lists.
+struct RecoveryCommand {
+  std::optional<::pal::native_v1::model::HostRecoveryTransform> value;
+};
+class RecoveryTransaction {
+  using Step = ::pal::native_v1::model::recovery::Step;
+  using Ticket = ::pal::native_v1::model::recovery::Ticket;
+  using Fragment = ::pal::native_v1::model::RecoveryFragment;
+  std::string endpoint_;
+  ::pal::native_v1::model::recovery::Transaction value_;
+
+public:
+  RecoveryTransaction(std::string endpoint, ::pal::native_v1::model::recovery_policy::Input policy, Fragment first, bool discard)
+      : endpoint_(std::move(endpoint)), value_(policy, std::move(first), discard) {}
+  Step step() const noexcept { return value_.step(); }
+  Step budget(Ticket ticket, bool allowed) { return value_.budget(ticket.value, allowed); }
+  Step accepted(Ticket ticket, Fragment value) { return value_.accepted(ticket.value, std::move(value)); }
+  Step sanitized(Ticket ticket, Fragment value) { return value_.sanitized(ticket.value, std::move(value)); }
+  Step merged(Ticket ticket, Fragment value) { return value_.merged(ticket.value, std::move(value)); }
+  Step abort(Ticket ticket) noexcept { return value_.abort(ticket.value); }
+  RecoveryCommand transform(Ticket ticket) {
+    auto command = value_.transform(ticket.value);
+    if(!command || endpoint_.empty()) return {};
+    return RecoveryCommand{::pal::native_v1::model::HostRecoveryTransform{endpoint_, std::move(*command)}};
+  }
 };
 struct CompactEvidenceOpening {
   ::pal::native_v1::model::HostAuxResult result;

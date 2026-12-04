@@ -434,6 +434,40 @@ def main() -> int:
             module.write_text(source.replace(before, after, 1))
             module.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, extra_support=retry_phase)
+        recovery_phase = SPEC / "ModelRecoveryTransactionPhase.tla"
+        recovery_safety = SPEC / "ModelRecoveryTransactionSafety.tla"
+        recovery_emitter = work / recovery_phase.stem
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="recovery_transaction_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", recovery_emitter)
+        run(sys.executable, tool, "generate", "--emitter", recovery_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Completed", "Aborted"}')
+        check(recovery_phase, recovery_phase.stem)
+        check(recovery_safety, recovery_safety.stem, extra_support=recovery_phase)
+        recovery_mutants = (
+            ("recovery_stale_ticket", r"/\ receipt=ticket /\ lastReceipt'=receipt",
+             r"/\ lastReceipt'=receipt", "ExactReceipt"),
+            ("recovery_committed_sanitized", 'IF firstCommit THEN event\'="KeepOriginal"',
+             'IF FALSE THEN event\'="KeepOriginal"', "CommitNotSanitized"),
+            ("recovery_disabled_send", 'ELSE IF ~enabled THEN event\'="Disabled"',
+             'ELSE IF FALSE THEN event\'="Disabled"', "NoDisabledSend"),
+            ("recovery_over_offer", 'IF continuations<Limit THEN event\'="OfferContinuation"',
+             'IF continuations<=Limit THEN event\'="OfferContinuation"', "BoundedOffer"),
+            ("recovery_duplicate_send", "sends'=sends+1 /\\ escalated'=TRUE",
+             "sends'=sends+2 /\\ escalated'=TRUE", "BoundedSends"),
+            ("recovery_discard_twice", "discarded'=1", "discarded'=2", "DiscardOnlyEscalation"),
+            ("recovery_merge_without_fragment", 'ELSE event\'="Final" /\\ retained\'=retained+1',
+             'ELSE event\'="Final" /\\ retained\'=retained', "MergeHasFragment"),
+        )
+        for name, before, after, invariant in recovery_mutants:
+            path = work / name
+            path.mkdir()
+            source = recovery_safety.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match model")
+            module = path / recovery_safety.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=recovery_phase)
         access_phase = SPEC / "SubscriptionAccessPhase.tla"
         access_safety = SPEC / "SubscriptionAccessSafety.tla"
         access_emitter = work / access_phase.stem

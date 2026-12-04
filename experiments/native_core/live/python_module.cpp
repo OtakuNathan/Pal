@@ -762,6 +762,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::export_read_compact_marker_fields(*state->context, module, portal::pal_live::read_compact_marker_fields);
     portal::export_read_compact_marker_prefix(*state->context, module, portal::pal_live::read_compact_marker_prefix);
     portal::export_read_compact_output(*state->context, module, portal::pal_live::read_compact_output);
+    portal::exports::RecoveryTransaction::register_all(*state->context, module);
     portal::exports::CompactAdmission::register_all(*state->context, module);
     portal::export_prepare_replay_policy(*state->context, module, portal::pal_live::prepare_replay_policy);
     portal::export_prepare_model_mount(*state->context, module, portal::pal_live::prepare_model_mount);
@@ -824,6 +825,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MODEL_RETRY_DELAY_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_LOGICAL_RETRY_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_RECOVERY_TRANSFORM_ENABLED", model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_RECOVERY_TRANSACTION_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_SHAPE_POLICY_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_ANTHROPIC_SCOPE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_AUTOMATIC_CACHE_ENABLED", model_enabled) != 0 ||

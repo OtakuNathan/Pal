@@ -837,12 +837,42 @@ class NativeInputLayout(NamedTuple):
 AuxiliaryValue = tuple[RequestValue, int, int, int, MountWireValue | None, bool, tuple[str, str, int] | None]
 
 
+class RecoveryAction(IntEnum):
+    INVALID = 0
+    ORIGINAL = 1
+    SANITIZE_ONLY = 2
+    PROBE_ESCALATION = 3
+    SANITIZE_FRAGMENT = 4
+    PROBE_CONTINUATION = 5
+    SUBMIT_ESCALATION = 6
+    SUBMIT_CONTINUATION = 7
+    MERGE_SUCCESS = 8
+    MERGE_COMMITTED = 9
+    MERGE_EXHAUSTED = 10
+    COMPLETE = 11
+    ABORTED = 12
+
+
+RecoveryStep = tuple[int, int, int, int]
+RecoveryFragmentValue = tuple[object, tuple[str, ...]]
+
+
+class NativeRecoveryTransaction(Protocol):
+    def step(self) -> RecoveryStep: ...
+    def budget(self, ticket: int, allowed: bool) -> RecoveryStep: ...
+    def accepted(self, ticket: int, value: RecoveryFragmentValue) -> RecoveryStep: ...
+    def sanitized(self, ticket: int, value: RecoveryFragmentValue) -> RecoveryStep: ...
+    def merged(self, ticket: int, value: RecoveryFragmentValue) -> RecoveryStep: ...
+    def abort(self, ticket: int) -> RecoveryStep: ...
+    def transform(self, ticket: int) -> object | None: ...
+
+
 class NativeModelBinding(Protocol):
     def status(self) -> tuple[int, int]: ...
     def mount(self, value: MountWireValue) -> tuple[int, int, int, int]: ...
     def retire(self, endpoint: str) -> tuple[int, int]: ...
     def retain(self, endpoints: tuple[str, ...]) -> tuple[int, int]: ...
-    def recover_transform(self, value: tuple[str, int, tuple[tuple[object, tuple[str, ...]], ...], tuple[tuple[object, tuple[str, ...]], ...]]) -> Tagged: ...
+    def recover_transform(self, value: object) -> Tagged: ...
     def generate(self, value: tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue | None, GenerationContextWire] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue | None, GenerationContextWire, tuple[int, int]]) -> Tagged: ...
     def prepare_aux(self, value: AuxiliaryValue) -> Tagged: ...
     def prepare_generation(self, value: tuple[tuple[BudgetValue, NativeBudgetLimits], bool]) -> tuple[tuple[BudgetPlanValue, object | None], object | None]: ...
@@ -948,6 +978,8 @@ class NativeModelModule(Protocol):
     MODEL_RETRY_DELAY_ENABLED: int
     MODEL_LOGICAL_RETRY_ENABLED: int
     MODEL_RECOVERY_TRANSFORM_ENABLED: int
+    MODEL_RECOVERY_TRANSACTION_ENABLED: int
+    def RecoveryTransaction(self, endpoint: str, policy: RecoveryPolicyInput, first: RecoveryFragmentValue, discard: bool) -> NativeRecoveryTransaction: ...
     def compile_request_policy(self, value: RequestPolicyValue) -> RequestPolicyDecision: ...
     def compile_retained_request_policy(self, value: RequestPolicyValue) -> RetainedPolicyDecision: ...
     def CompactAdmission(self, window: int, maximum: int, standard: int, pending: bool, tail: bool) -> NativeCompactAdmission: ...
@@ -1238,6 +1270,10 @@ class NativeModelHost:
         except AttributeError:
             self.owns_recovery_transform = False
             self.owns_recovery_policy = False
+        try:
+            self.owns_recovery_transaction = self.owns_recovery_policy and binding_module.MODEL_RECOVERY_TRANSACTION_ENABLED == 1
+        except AttributeError:
+            self.owns_recovery_transaction = False
         self.compile_policy: Callable[[RequestPolicyValue], RequestPolicyDecision | RetainedPolicyDecision] | None
         try:
             self.compile_policy = binding_module.compile_retained_request_policy
@@ -1733,22 +1769,36 @@ class NativeModelHost:
             raise LLMTransportError("native recovery requires an immutable response pin")
         return self._binding_module.model_recovery_committed_tools(pin.handle)
 
-    def recover_transform(self, endpoint: str, retained: tuple[LLMResponseIR, ...], *,
-                          discarded: tuple[LLMResponseIR, ...] = (), sanitize: bool = False) -> LLMResponseIR:
-        if not self.owns_recovery_transform:
+    @staticmethod
+    def recovery_fragment(response: LLMResponseIR) -> RecoveryFragmentValue:
+        pin = response.message.native_response_pin
+        if pin is None or pin.kind is not NativeIRPinKind.RESPONSE:
+            raise LLMTransportError("native recovery requires an immutable response pin")
+        return pin.handle, response.attempt_ids
+
+    def recovery_transaction(self, endpoint: str, policy: RecoveryPolicyInput, first: LLMResponseIR, *,
+                             allow_discarded_retry: bool) -> NativeRecoveryTransaction:
+        if not self.owns_recovery_transaction:
+            raise LLMTransportError("native recovery transaction unavailable")
+        return self._binding_module.RecoveryTransaction(
+            endpoint, policy, self.recovery_fragment(first), allow_discarded_retry,
+        )
+
+    def transform_recovery_step(self, command: object | None) -> LLMResponseIR:
+        if not self.owns_recovery_transform or command is None:
             raise LLMTransportError("native output recovery transform unavailable")
-        def fragment(response: LLMResponseIR) -> tuple[object, tuple[str, ...]]:
-            pin = response.message.native_response_pin
-            if pin is None or pin.kind is not NativeIRPinKind.RESPONSE:
-                raise LLMTransportError("native recovery requires an immutable response pin")
-            return pin.handle, response.attempt_ids
-        value = self._observation(self._require().recover_transform((endpoint, 0 if sanitize else 1,
-            tuple(fragment(response) for response in retained), tuple(fragment(response) for response in discarded))))
+        value = self._observation(self._require().recover_transform(command))
         if isinstance(value, NativeFailure):
             raise NativeModelError(value)
         if not isinstance(value, NativeComplete):
             raise LLMTransportError("native recovery transform omitted its typed response")
         return value.response
+
+    def recover_transform(self, endpoint: str, retained: tuple[LLMResponseIR, ...], *,
+                          discarded: tuple[LLMResponseIR, ...] = (), sanitize: bool = False) -> LLMResponseIR:
+        return self.transform_recovery_step((endpoint, 0 if sanitize else 1,
+            tuple(self.recovery_fragment(response) for response in retained),
+            tuple(self.recovery_fragment(response) for response in discarded)))
 
     def generate(self, endpoint: str, request: LLMRequestIR, response_id: str, *, stream: bool, timeout_ms: int,
                  expected_wire: Mapping[str, Any] | None = None, config: EndpointConfiguration | None = None,

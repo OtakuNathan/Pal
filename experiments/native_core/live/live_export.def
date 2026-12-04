@@ -916,6 +916,30 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_compact_output)
     DECL_CALLABLE(std::string, ::pal::native_v1::model::replay::CompactOutputPin)
 END_CALLABLE_GROUP
+BEGIN_CLASS(pal_live, RecoveryTransaction)
+    DECL_CONSTRUCTOR(std::string, ::pal::native_v1::model::recovery_policy::Input, ::pal::native_v1::model::RecoveryFragment, bool)
+    BEGIN_MEMBER_CALLABLE_GROUP(step)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::recovery::Step)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(budget)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::recovery::Step, ::pal::native_v1::model::recovery::Ticket, bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(accepted)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::recovery::Step, ::pal::native_v1::model::recovery::Ticket, ::pal::native_v1::model::RecoveryFragment)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(sanitized)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::recovery::Step, ::pal::native_v1::model::recovery::Ticket, ::pal::native_v1::model::RecoveryFragment)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(merged)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::recovery::Step, ::pal::native_v1::model::recovery::Ticket, ::pal::native_v1::model::RecoveryFragment)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(abort)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::recovery::Step, ::pal::native_v1::model::recovery::Ticket)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(transform)
+        DECL_MEMBER_FUNCTION(::portal::pal_live::RecoveryCommand, ::pal::native_v1::model::recovery::Ticket)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
 BEGIN_CLASS(pal_live, CompactAdmission)
     DECL_CONSTRUCTOR(::pal::native_v1::model::compact::TokenCount, ::pal::native_v1::model::compact::TokenCount, ::pal::native_v1::model::compact::TokenCount, bool, bool)
     BEGIN_MEMBER_CALLABLE_GROUP(source)

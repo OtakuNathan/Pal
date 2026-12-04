@@ -1029,9 +1029,59 @@ template <> struct py_backend::converter<::pal::native_v1::model::RetryOptions> 
     return m::RetryOptions{static_cast<std::uint32_t>(*limit), static_cast<std::uint32_t>(*entropy)};
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::recovery::Ticket> {
+  static optional<::pal::native_v1::model::recovery::Ticket> from(context_t&, PyObject* value) {
+    auto number = history_py_detail::integer(value);
+    if(!number || !*number) return {};
+    return ::pal::native_v1::model::recovery::Ticket{*number};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::recovery::Step> {
+  static PyObject* to(context_t&, ::pal::native_v1::model::recovery::Step value) {
+    return history_py_detail::checked(Py_BuildValue("(iKKK)", static_cast<int>(value.action), static_cast<unsigned long long>(value.ticket),
+                                                    static_cast<unsigned long long>(value.attempt), static_cast<unsigned long long>(value.upper)));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::RecoveryFragment> {
+  static optional<::pal::native_v1::model::RecoveryFragment> from(context_t& ctx, PyObject* item) {
+    using namespace model_host_py_detail;
+    if(!tuple(item, 2)) return {};
+    auto pin = converter<ir::ResponseRef>::from(ctx, PyTuple_GET_ITEM(item, 0));
+    auto* raw_ids = PyTuple_GET_ITEM(item, 1);
+    if(!pin || !*pin || !PyTuple_CheckExact(raw_ids)) return {};
+    std::vector<std::string> ids;
+    ids.reserve(PyTuple_GET_SIZE(raw_ids));
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(raw_ids); ++i) {
+      auto id = converter<std::string>::from(ctx, PyTuple_GET_ITEM(raw_ids, i));
+      if(!id || id->empty()) return {};
+      ids.push_back(std::move(*id));
+    }
+    return m::RecoveryFragment{std::move(*pin), std::move(ids)};
+  }
+};
+inline constexpr char recovery_command_name[] = "pal_live.recovery_command.v1";
+inline pal_live::RecoveryCommand* recovery_command(PyObject* value) {
+  return static_cast<pal_live::RecoveryCommand*>(PyCapsule_GetPointer(value, recovery_command_name));
+}
+template <> struct py_backend::converter<pal_live::RecoveryCommand> {
+  static PyObject* to(context_t&, pal_live::RecoveryCommand value) {
+    if(!value.value) return Py_NewRef(Py_None);
+    auto owned = std::make_unique<pal_live::RecoveryCommand>(std::move(value));
+    auto* capsule = PyCapsule_New(owned.get(), recovery_command_name, [](PyObject* item) { delete recovery_command(item); });
+    if(capsule) (void)owned.release();
+    return capsule;
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryTransform> {
   static optional<::pal::native_v1::model::HostRecoveryTransform> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
+    if(PyCapsule_IsValid(value, recovery_command_name)) {
+      auto* command = recovery_command(value);
+      if(!command || !command->value) return {};
+      auto result = std::move(command->value);
+      command->value.reset();
+      return std::move(*result);
+    }
     if(!tuple(value, 4)) return {};
     auto endpoint = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 0));
     auto op = history_py_detail::integer(PyTuple_GET_ITEM(value, 1));
@@ -1041,19 +1091,9 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryTr
       std::vector<m::RecoveryFragment> fragments;
       fragments.reserve(PyTuple_GET_SIZE(raw));
       for(Py_ssize_t index = 0; index < PyTuple_GET_SIZE(raw); ++index) {
-        auto* item = PyTuple_GET_ITEM(raw, index);
-        if(!tuple(item, 2)) return {};
-        auto pin = converter<ir::ResponseRef>::from(ctx, PyTuple_GET_ITEM(item, 0));
-        auto* raw_ids = PyTuple_GET_ITEM(item, 1);
-        if(!pin || !*pin || !PyTuple_CheckExact(raw_ids)) return {};
-        std::vector<std::string> ids;
-        ids.reserve(PyTuple_GET_SIZE(raw_ids));
-        for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(raw_ids); ++i) {
-          auto id = converter<std::string>::from(ctx, PyTuple_GET_ITEM(raw_ids, i));
-          if(!id || id->empty()) return {};
-          ids.push_back(std::move(*id));
-        }
-        fragments.push_back(m::RecoveryFragment{std::move(*pin), std::move(ids)});
+        auto fragment = converter<m::RecoveryFragment>::from(ctx, PyTuple_GET_ITEM(raw, index));
+        if(!fragment) return {};
+        fragments.push_back(std::move(*fragment));
       }
       return fragments;
     };

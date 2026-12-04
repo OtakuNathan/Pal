@@ -860,3 +860,29 @@ runtime/reload/role/architecture regression passed 178/178, plus mypy
 102 modules, formal inventory and actual TLC (62 safe, 194 expected
 mutant counterexamples including the revised semantic-draft guard).
 Production not activated.
+
+### Native recovery transaction and exact effect receipts
+
+Jacquard now owns the complete recovery decision topology
+(Inspecting, sanitizing-only, escalation/continuation budget probes,
+awaiting the admitted response, repeated sanitization, merge, terminal
+or abort). The C++ value owns immutable response pins and accepted
+attempt identities, including discarded escalation accounting. It
+rejects stale phase tickets, repeated response pins/attempt IDs and
+mismatched sanitization receipts. Portal transfers a single-use opaque
+transform command into the FF model-host lane; the application effects
+adapter does not assemble response vectors or compute recovery decisions.
+The original Python decision loop remains the explicit portable oracle.
+The effects adapter still prepares semantic candidate requests and
+submits admitted effects; generation-affine native request ownership
+remains the next milestone.
+
+Verification: actual guarded TLA model and generated relation, with
+seven expected counterexamples for stale-ticket, committed-tool,
+disabled-send, bounded-offer, duplicate-send, discarded-count and
+missing-fragment mutations; complete registry TLC totals 64 safe and
+201 expected mutant counterexamples. Four real shape response fixtures
+checked exact transaction receipts, reused capsule refusal, duplicates,
+budget rejection, abort and Python-oracle replay/usage. 306 combined
+runtime/provider/role/contract regressions passed; CTest 48/48, mypy
+102 modules. No production activation.
