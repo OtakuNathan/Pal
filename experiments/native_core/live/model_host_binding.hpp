@@ -4,6 +4,7 @@
 #include "../model/compact_admission.hpp"
 #include "../model/request_policy.hpp"
 #include "../model/retry_policy.hpp"
+#include "../model/recovery_policy.hpp"
 #include <Python.h>
 namespace portal::pal_live {
 class CompactAdmission : public ::pal::native_v1::model::compact::Admission {
@@ -177,6 +178,10 @@ public:
   auto forget_left(::pal::native_v1::model::LeftAccess value) noexcept {
     Unlock unlock;
     return lane_->forget_left(std::move(value));
+  }
+  auto recover_transform(::pal::native_v1::model::HostRecoveryTransform value) noexcept {
+    Unlock unlock;
+    return lane_->recover_transform(std::move(value));
   }
   auto generate(::pal::native_v1::model::HostGenerate value) noexcept {
     Unlock unlock;

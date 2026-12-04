@@ -1,4 +1,5 @@
 #pragma once
+#include "output_recovery.hpp"
 #if defined(PAL_NATIVE_REQUIRE_MODEL_LANE_NOEXCEPT) && defined(__cpp_exceptions)
 #error "Native shape must compile with exceptions disabled"
 #endif
@@ -292,6 +293,9 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       if constexpr(requires { Converter::accept_attempt(generation_policy_owner, attempt, keepalive_authorized); })
         return Converter::accept_attempt(generation_policy_owner, attempt, keepalive_authorized);
       return std::optional<anthropic_cache::SettlementEvidence>{};
+    }
+    template <class Done> portal::async_submission execute(RecoveryTransform command, Done done) {
+      return complete<RecoveryResult>(done, recovery::transform<Converter>(std::move(command), config.endpoint_id, config.model_id));
     }
     template <class Done> portal::async_submission execute(Generate cmd, Done done) {
       if(cmd.authorization) return complete<GenerateResult>(done, unsupported_request("dynamic authorization is not bound for this HTTP backend"));

@@ -4,7 +4,7 @@ from pal.llm.context_budget import OUTPUT_LIMIT
 from pal.shared.tool_protocol import ToolCallIR
 
 from dataclasses import dataclass, replace
-from typing import Any, Mapping
+from typing import Any, Mapping, Protocol
 
 from pal.llm.ir import (
     LLMFinishReason,
@@ -34,6 +34,44 @@ class OutputRecoverySettings:
     enabled: bool
     upper_limit: int
     max_continuations: int
+
+
+# Values only, no policy decision: this facade translates configuration
+# and caller metadata into the typed native recovery compiler input.
+RecoveryPolicyInput = tuple[bool, bool, bool, bool, int, int, int, int]
+
+class RecoveryEndpoint(Protocol):
+    @property
+    def capabilities_blob(self) -> Mapping[str, Any] | None: ...
+    @property
+    def max_output_tokens(self) -> int | None: ...
+
+
+def recovery_policy_input(
+    endpoint: RecoveryEndpoint, request: LLMRequestIR, *, default_attempts: int,
+) -> RecoveryPolicyInput:
+    capabilities = dict(endpoint.capabilities_blob or {})
+    raw = capabilities.get("max_output_recovery")
+    recovery = dict(raw) if isinstance(raw, Mapping) else {}
+    enabled = bool(recovery.get("enabled", raw if isinstance(raw, bool) else False))
+    explicit = request.metadata.get("max_output_recovery_enabled")
+    endpoint_default = _positive_int(endpoint.max_output_tokens)
+    upper = _positive_int(recovery.get("upper_limit", capabilities.get("max_output_tokens_upper_limit")))
+    raw_continuations = recovery.get(
+        "max_continuations",
+        capabilities.get("max_output_recovery_attempts", default_attempts),
+    )
+    try:
+        continuations = max(0, int(raw_continuations))
+    except (TypeError, ValueError):
+        continuations = max(0, int(default_attempts))
+    # Limits above OUTPUT_LIMIT compare identically after the native
+    # compiler applies its protocol ceiling. Never truncate attempt counts.
+    return (
+        enabled, explicit is not None, bool(explicit), explicit is True,
+        request.policy.max_output_tokens, min(OUTPUT_LIMIT, endpoint_default or 0),
+        min(OUTPUT_LIMIT, upper or 0), continuations,
+    )
 
 
 def recovery_settings(
@@ -123,22 +161,19 @@ def continuation_request(
     *,
     max_output_tokens: int,
     attempt: int,
+    sanitized_message: LLMMessageIR | None = None,
 ) -> LLMRequestIR:
     metadata = dict(request.metadata)
     metadata.pop("prompt_budget_snapshot", None)
     candidate = replace(request, metadata=metadata)
-    candidate = replace(
-        candidate,
-        messages=(
-            *candidate.messages,
-            safe_truncated_message(truncated.message),
-            LLMMessageIR(
-                role=MessageRole.USER,
-                parts=(TextPartIR(OUTPUT_CONTINUATION_INSTRUCTION),),
-                semantic_kind="output_continuation",
-            ),
+    candidate = candidate.with_message_suffix((
+        sanitized_message if sanitized_message is not None else safe_truncated_message(truncated.message),
+        LLMMessageIR(
+            role=MessageRole.USER,
+            parts=(TextPartIR(OUTPUT_CONTINUATION_INSTRUCTION),),
+            semantic_kind="output_continuation",
         ),
-    )
+    ))
     return with_recovery_stage(
         candidate,
         stage="continue",

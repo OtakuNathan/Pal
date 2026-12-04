@@ -351,6 +351,10 @@ struct HostCacheScope {
   bool keepalive_requested = false;
   std::optional<HostNumber> compact_token{};
 };
+struct HostRecoveryTransform {
+  std::string endpoint;
+  RecoveryTransform command;
+};
 struct HostGenerate {
   HostRequest input;
   std::string response_id;

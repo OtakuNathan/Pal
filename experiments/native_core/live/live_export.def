@@ -880,6 +880,12 @@ END_CLASS
 BEGIN_CALLABLE_GROUP(compile_model_retry_policy)
     DECL_CALLABLE(::pal::native_v1::model::retry::Decision, ::pal::native_v1::model::retry::Input)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(compile_model_recovery_policy)
+    DECL_CALLABLE(::pal::native_v1::model::recovery_policy::Decision, ::pal::native_v1::model::recovery_policy::Input)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(model_recovery_committed_tools)
+    DECL_CALLABLE(bool, ::pal::native_v1::ir::ResponseRef)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(compile_retained_request_policy)
     DECL_CALLABLE(::pal::native_v1::model::policy::RetainedDecision, ::pal::native_v1::model::policy::Input)
 END_CALLABLE_GROUP
@@ -1037,6 +1043,9 @@ BEGIN_CLASS(pal_live, ModelHost)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(forget_left)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::LeftReceipt, ::pal::native_v1::model::LeftAccess)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(recover_transform)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::Observed, ::pal::native_v1::model::HostRecoveryTransform)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(generate)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostGenerateResult, ::pal::native_v1::model::HostGenerate)

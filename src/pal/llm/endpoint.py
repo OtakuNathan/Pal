@@ -695,14 +695,14 @@ class ShapeEndpointInvoker:
 
     def native_response_program(
         self, endpoint: LLMEndpointModel, request: LLMRequestIR, *, timeout_seconds: float,
-        stream_control: LLMStreamControl | None = None,
+        stream_control: LLMStreamControl | None = None, generation_input: NativeGenerationInput | None = None,
     ):
         if self.native_model_host is None:
             raise RuntimeError("native response program requires the model host")
         terminal = None
         with contextlib.closing(self._iterate(
             endpoint, request, stream=False, timeout_seconds=timeout_seconds,
-            stream_control=stream_control, poll_native=True,
+            stream_control=stream_control, poll_native=True, generation_input=generation_input,
         )) as updates:
             for value in updates:
                 if isinstance(value, NativePull):
@@ -1185,6 +1185,14 @@ class ShapeEndpointInvoker:
                     if native_host is None or replay is None or not replay.matches(
                             wire_shape=shape, endpoint_id=str(endpoint.endpoint_id), model_id=str(endpoint.model_id)):
                         raise ProviderResponseHookError("native accepted replay belongs to a different endpoint")
+                elif native_direct and self.native_model_required and response.message.state == MessageState.COMPLETE:
+                    # No Python replay repair/codec is authorized by a native
+                    # terminal. A missing replay is explicit; an uncertified
+                    # nonempty replay is a protocol failure, not a fallback.
+                    if response.message.native_response_pin is None:
+                        raise ProviderResponseHookError("native terminal omitted its response pin")
+                    if response.message.replay is not None and response.finish_reason not in {LLMFinishReason.ERROR, LLMFinishReason.CONTENT_FILTER}:
+                        raise ProviderResponseHookError("native terminal omitted accepted replay proof")
                 elif (response.message.state == MessageState.COMPLETE
                         and response.finish_reason not in {LLMFinishReason.ERROR, LLMFinishReason.CONTENT_FILTER}):
                     from pal.llm.replay_acceptance import bind_accepted_replay

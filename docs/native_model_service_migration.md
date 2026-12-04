@@ -822,3 +822,41 @@ the core. Untrusted-looking Python hook files were refused without
 executing their sentinel side effect. Read-only cold audit of the actual
 22 enabled endpoint configuration rows: 22/22 direct, 22/22 native
 codec and frame fences; no live secret store read or network request.
+
+### ABI 68: native output-limit recovery transforms and policy
+
+The erased model-service contract accepts a recovery transform over native
+immutable response pins and exact attempt identities. Each selected shape
+image owns replay surgery and replay joining, including raw-source
+preservation; no resident shape switch or Python provider replay adapter
+participates. Discarded attempts contribute usage and provider response
+counts, never visible parts. Usage presence, anomaly, raw counters and
+attempt-ID deduplication are explicit. The native policy computes enablement,
+output ceiling and continuation limit and reads the semantic tool-commit
+facts from the same immutable response. A strict terminal cannot authorize
+Python replay repair by omitting its native accepted-replay proof.
+
+The continuation request preserves the existing frozen L/R projection;
+its budget admission retains the resulting native generation input and may
+await a native counting effect rather than block the application loop.
+Length termination and a closed tool item are not contradictory: the
+semantic draft admits LENGTH with call parts; recovery checks the exact
+commit inventory and keeps already committed work. A non-LENGTH tool/finish
+contradiction is still rejected. The guarded semantic-draft model reflects
+that distinction.
+
+This slice does not yet remove the upper recovery transaction/effect
+orchestrator or pin the entire recovery transaction to one image generation.
+
+Verification: four real local HTTP shape transforms byte/semantic paired
+with the portable oracle, 126 recovery preference combinations, native
+disabled/escalate/continue/committed-tool runtime cases with Python replay
+and policy paths forbidden, exception-disabled build and CTest 48/48.
+The first broad integration run had 1,328 passing tests and nine failures
+(eight stale test-fixture class identities after reload, one new dynamic
+configuration probe). The fixture now binds current-generation contracts
+and configuration is a typed property contract; the post-fix focused
+runtime/reload/role/architecture regression passed 178/178, plus mypy
+102 modules, formal inventory and actual TLC (62 safe, 194 expected
+mutant counterexamples including the revised semantic-draft guard).
+Production not activated.

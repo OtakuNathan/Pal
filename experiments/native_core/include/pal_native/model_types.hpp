@@ -200,6 +200,18 @@ struct Completed {
   ProviderResponseEvidence evidence{};
   DiagnosticFramesPin diagnostic_frames{};
 };
+// Output recovery consumes only immutable accepted native fragments. The
+// shape image owns replay repair/join; the resident never names a wire key.
+struct RecoveryFragment {
+  ir::ResponseRef response;
+  std::vector<std::string> attempt_ids;
+};
+enum class RecoveryOperation : std::uint8_t { sanitize, merge };
+struct RecoveryTransform {
+  RecoveryOperation operation;
+  std::vector<RecoveryFragment> retained, discarded;
+};
+using RecoveryResult = std::variant<Completed, Failure>;
 struct KeepaliveCompleted {
   ProviderResponseEvidence evidence;
 };

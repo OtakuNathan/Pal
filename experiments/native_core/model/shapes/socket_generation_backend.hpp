@@ -1,4 +1,5 @@
 #pragma once
+#include "output_recovery.hpp"
 #include "basic_http_backend.hpp"
 #include "wire_lineage.hpp"
 #include "../socket_awaitable.hpp"
@@ -334,6 +335,9 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
       (void)terminal_failure(s, connection_failure(std::move(value), phase), std::move(done));
     }
 
+    template <class Done> portal::async_submission execute(RecoveryTransform command, Done done) {
+      return complete<RecoveryResult>(done, recovery::transform<Converter>(std::move(command), config.endpoint_id, config.model_id));
+    }
     template <class Done> portal::async_submission execute(Generate cmd, Done done) {
       if(cmd.response_message_id.empty() || !cmd.timeout_ms || !cmd.streaming || cmd.cache_scope || cmd.expected_wire)
         return complete<GenerateResult>(done, invalid_shape_request("invalid socket generation admission"));

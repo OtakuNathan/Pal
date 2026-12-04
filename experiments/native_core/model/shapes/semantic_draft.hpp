@@ -226,7 +226,10 @@ public:
                                           std::optional<ProviderIdentity> reporting = {}) && {
     if(phase_.state() != SemanticDraftMachine::State::Finished || !finish_ || response.message.parts.empty())
       return terminal_refusal(semantic_error("stream has no completed assistant parts"));
-    if(has_tools() != (*finish_ == ir::Finish::tool_calls)) return terminal_refusal(semantic_error("tool finish contradicts semantic parts"));
+    // LENGTH may contain closed or speculative calls. Their commitment
+    // evidence, not the stop reason, controls output recovery and exposure.
+    if(*finish_ != ir::Finish::length && has_tools() != (*finish_ == ir::Finish::tool_calls))
+      return terminal_refusal(semantic_error("tool finish contradicts semantic parts"));
     // Reporting identity may be normalized or supplied by a nested/outer
     // provider receipt. It is not the semantic stream identity guard.
     if(reporting) {

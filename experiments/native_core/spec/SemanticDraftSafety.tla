@@ -28,7 +28,7 @@ Mark ==
   /\ UNCHANGED <<parts,tools,emptyLength,published>>
 Seal ==
   /\ state="Finished" /\ Next /\ event'="Seal"
-  /\ parts /\ (tools = (reason="tools"))
+  /\ parts /\ (reason="length" \/ (tools = (reason="tools")))
   /\ published'=TRUE /\ emptyLength'=FALSE /\ last'="seal"
   /\ UNCHANGED <<parts,tools,reason,asked>>
 SealEmpty ==
@@ -46,6 +46,6 @@ Marked == state \in {"Finished","Sealed"} => reason \in Reasons
 FinishStable == reason=asked
 PublicationExact == published = (state="Sealed")
 SealContent == published => IF emptyLength THEN ~parts /\ reason="length"
-                                       ELSE parts /\ (tools = (reason="tools"))
+                                       ELSE parts /\ (reason="length" \/ (tools = (reason="tools")))
 TerminalQuiet == state \in {"Sealed","Refused"} => last \in {"seal","sealempty","refuse"}
 ====

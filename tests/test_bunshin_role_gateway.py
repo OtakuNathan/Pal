@@ -11,29 +11,19 @@ from unittest.mock import patch
 from pathlib import Path
 import subprocess
 
-from pal.bunshin.architecture_compilation import ArchitectureTemplateCompiler
-from pal.bunshin.contract_protocol import software_contract_projection
-from pal.bunshin.contracts import ActionEnvelope, AggregateType
-from pal.bunshin.graph_protocol import graph_ir_from_mapping
-from pal.bunshin.git_scope import scoped_role_git_read_plan
 from pal.execution.git_tool import GitTool, _run_git, classify_git_command
-from pal.bunshin.service import BunshinWorkflowService
-from pal.bunshin.submission_drafts import (
-    AUTHORING_CONTRACT_VERSION,
-    SubmissionDraftContext,
-    SubmissionDraftStore,
-)
-from pal.bunshin.role_gateway import (
-    RoleAssignmentGateway,
-    RoleGatewayArtifactStore,
-)
-from pal.bunshin.role_protocol import RoleAssignmentRequest
-from pal.bunshin.submission_errors import SubmissionValidationError
-from pal.bunshin.workflow_runtime import WorkflowCoordinator
 
 
 class BunshinRoleGatewayTests(unittest.TestCase):
     def setUp(self) -> None:
+        # Runtime activation can evict the reloadable package during this suite.
+        # Bind the fixture and method contracts to the current generation.
+        from pal.bunshin.contracts import ActionEnvelope, AggregateType
+        from pal.bunshin.role_gateway import RoleAssignmentGateway
+        from pal.bunshin.role_protocol import RoleAssignmentRequest
+        from pal.bunshin.service import BunshinWorkflowService
+        from pal.bunshin.submission_drafts import AUTHORING_CONTRACT_VERSION
+
         self.runtime_root = Path(tempfile.mkdtemp(prefix="pal-v2-worker-gateway-")).resolve()
         self.service = BunshinWorkflowService(self.runtime_root)
         self.gateway = RoleAssignmentGateway(self.service)
@@ -252,6 +242,8 @@ class BunshinRoleGatewayTests(unittest.TestCase):
     def _prepared_workspace_retry(self, *, drift: bool, artifact_style: bool = False,
                                   live_group: bool = False, lost_prelaunch: bool = False,
                                   colliding_name: bool = False, legacy_collision: bool = False) -> None:
+        from pal.bunshin.contracts import AggregateType
+
         import asyncio
         from dataclasses import replace
         from types import SimpleNamespace
@@ -507,6 +499,8 @@ class BunshinRoleGatewayTests(unittest.TestCase):
         self.assertEqual(status["submission_payload_hash"], receipt["submission_payload_hash"])
 
     def test_gateway_receipt_blocks_draft_race_before_projection(self) -> None:
+        from pal.bunshin.submission_drafts import SubmissionDraftContext, SubmissionDraftStore
+
         first = self.call("draft_read", context=self.context, seed={"checks": []})
         self.assertEqual(first["snapshot"]["version"], 0)
         original = self.service.repository.role_submissions.record_role_submission
@@ -552,6 +546,11 @@ class BunshinRoleGatewayTests(unittest.TestCase):
             )
 
     def test_verifier_rejection_before_receipt_keeps_same_attempt_retryable(self) -> None:
+        from pal.bunshin.contracts import ActionEnvelope, AggregateType
+        from pal.bunshin.role_protocol import RoleAssignmentRequest
+        from pal.bunshin.submission_drafts import AUTHORING_CONTRACT_VERSION, SubmissionDraftContext, SubmissionDraftStore
+        from pal.bunshin.submission_errors import SubmissionValidationError
+
         corpus = self.workspace / "tests" / "router" / "verifier"
         corpus.mkdir(parents=True)
         (corpus / "test_router.py").write_text(
@@ -805,6 +804,11 @@ class BunshinRoleGatewayTests(unittest.TestCase):
     def test_software_contract_submit_rejects_workspace_errors_before_receipt(
         self,
     ) -> None:
+        from pal.bunshin.architecture_compilation import ArchitectureTemplateCompiler
+        from pal.bunshin.contract_protocol import software_contract_projection
+        from pal.bunshin.submission_drafts import AUTHORING_CONTRACT_VERSION
+        from pal.bunshin.submission_errors import SubmissionValidationError
+
         binding_ref = self.service.catalog.publish_family_binding(
             "software_engineering.v2_architect"
         )
@@ -917,6 +921,11 @@ class BunshinRoleGatewayTests(unittest.TestCase):
         specialization_id: str,
         expect_build_authority: bool,
     ) -> None:
+        from pal.bunshin.architecture_compilation import ArchitectureTemplateCompiler
+        from pal.bunshin.graph_protocol import graph_ir_from_mapping
+        from pal.bunshin.submission_drafts import AUTHORING_CONTRACT_VERSION
+        from pal.bunshin.workflow_runtime import WorkflowCoordinator
+
         binding_ref = self.service.catalog.publish_family_binding(
             family_profile
         )
@@ -1052,6 +1061,8 @@ class BunshinRoleGatewayTests(unittest.TestCase):
         )
 
     def test_role_artifact_store_round_trips_gateway_artifact_ref(self) -> None:
+        from pal.bunshin.role_gateway import RoleGatewayArtifactStore
+
         owner = self
 
         class BoundGatewayClient:
@@ -1303,6 +1314,8 @@ class BunshinRoleGatewayTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "linux" and shutil.which("bwrap"), "requires bubblewrap")
     def test_manager_prechecks_every_repair_before_recording_a_receipt(self) -> None:
+        from pal.bunshin.submission_errors import SubmissionValidationError
+
         self._seed_git_files([])
         corpus = self.workspace / "verifier"
         corpus.mkdir()
@@ -1613,6 +1626,8 @@ class BunshinRoleGatewayTests(unittest.TestCase):
             self.call("git_read", cmd="status --short", cwd=str(outside))
 
     def test_git_read_fails_closed_without_authenticated_paths_or_with_bad_artifact(self) -> None:
+        from pal.bunshin.git_scope import scoped_role_git_read_plan
+
         policy = classify_git_command("status --short")
         with self.assertRaisesRegex(ValueError, "no Manager-authenticated"):
             scoped_role_git_read_plan(
@@ -1637,6 +1652,8 @@ class BunshinRoleGatewayTests(unittest.TestCase):
             )
 
     def test_git_read_uses_complete_candidate_for_read_only_repo_reviewer(self) -> None:
+        from pal.bunshin.git_scope import scoped_role_git_read_plan
+
         policy = classify_git_command("status --short")
         command = scoped_role_git_read_plan(
             prompt_pack={
@@ -1659,6 +1676,12 @@ class BunshinRoleGatewayTests(unittest.TestCase):
     ) -> tuple[str, str, str, int, str]:
         # Mirror the real Manager hand-off: a software Architect starts from a
         # pinned Git base plus immutable workspace/task snapshot references.
+        from pal.bunshin.architecture_compilation import ArchitectureTemplateCompiler
+        from pal.bunshin.contract_protocol import software_contract_projection
+        from pal.bunshin.contracts import ActionEnvelope, AggregateType
+        from pal.bunshin.role_protocol import RoleAssignmentRequest
+        from pal.bunshin.submission_drafts import AUTHORING_CONTRACT_VERSION
+
         software_example = software_contract_projection(
             ArchitectureTemplateCompiler().compile(
                 "software_engineering.v1"

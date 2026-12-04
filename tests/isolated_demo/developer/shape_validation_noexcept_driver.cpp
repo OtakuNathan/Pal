@@ -846,6 +846,15 @@ int main(int argc, char** argv) {
     check(!draft.mark_result(ir::Finish::stop));
     check(std::holds_alternative<ir::Error>(std::move(draft).seal_result(config, ir::Json::object(), {})));
   }
+  {
+    s::SemanticDraftCore draft("length-tool");
+    check(std::holds_alternative<m::ToolDelta>(draft.call_result({"call", "test", ir::Json::object()})));
+    check(std::holds_alternative<m::ItemCommitted>(draft.commit_result("item", m::ItemKind::tool_call, "call")));
+    check(!draft.mark_result(ir::Finish::length));
+    auto result = std::move(draft).seal_result(config, ir::Json::object(), {});
+    auto* value = std::get_if<ir::ResponseRef>(&result);
+    check(value && (*value)->finish_reason == ir::Finish::length && (*value)->message.parts.size() == 1);
+  }
   // Actual Completion decoder, compiled with exceptions disabled. Its JSON
   // values are admitted only through the guarded parser/field contracts.
   auto parse = [](std::string_view wire) {

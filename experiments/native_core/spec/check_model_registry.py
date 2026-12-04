@@ -809,7 +809,7 @@ def main() -> int:
             ("semantic_write_after_finish", r""" /\ state="Open" /\ Next /\ event'="Write" """.strip(),
              r""" /\ state \in {"Open","Finished"} /\ state'=state /\ event'="Write" """.strip(), "WriteOpen"),
             ("semantic_changed_finish", r'/\ reason \in {"none",r}', r'/\ TRUE', "FinishStable"),
-            ("semantic_seal_wrong_parts", r'/\ parts /\ (tools = (reason="tools"))',
+            ("semantic_seal_wrong_parts", r'/\ parts /\ (reason="length" \/ (tools = (reason="tools")))',
              r'/\ TRUE', "SealContent"),
             ("semantic_empty_wrong_reason", r'/\ ~parts /\ reason="length"', r'/\ ~parts', "SealContent"),
         ):

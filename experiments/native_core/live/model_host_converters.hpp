@@ -53,6 +53,33 @@ template <> struct py_backend::converter<::pal::native_v1::model::retry::Decisio
         Py_BuildValue("(iOOI)", static_cast<int>(value.reason), value.provider_started ? Py_True : Py_False, value.retry ? Py_True : Py_False, value.delay_ms));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::recovery_policy::Input> {
+  using Input = ::pal::native_v1::model::recovery_policy::Input;
+  static optional<Input> from(context_t&, PyObject* value) {
+    if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 8) return {};
+    for(int index = 0; index < 4; ++index)
+      if(!PyBool_Check(PyTuple_GET_ITEM(value, index))) return {};
+    auto read = [value](int index) { return history_py_detail::integer(PyTuple_GET_ITEM(value, index)); };
+    auto requested = read(4), endpoint_default = read(5), upper = read(6), continuations = read(7);
+    if(!requested || !endpoint_default || !upper || !continuations) return {};
+    Input input{PyTuple_GET_ITEM(value, 0) == Py_True,
+                PyTuple_GET_ITEM(value, 1) == Py_True,
+                PyTuple_GET_ITEM(value, 2) == Py_True,
+                PyTuple_GET_ITEM(value, 3) == Py_True,
+                *requested,
+                *endpoint_default,
+                *upper,
+                *continuations};
+    if((input.explicit_true && !input.explicit_truthy) || (input.explicit_truthy && !input.explicit_present)) return {};
+    return input;
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::recovery_policy::Decision> {
+  static PyObject* to(context_t&, ::pal::native_v1::model::recovery_policy::Decision value) {
+    return history_py_detail::checked(Py_BuildValue("(OKK)", value.enabled ? Py_True : Py_False, static_cast<unsigned long long>(value.upper),
+                                                    static_cast<unsigned long long>(value.continuations)));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::policy::Input> {
   using Input = ::pal::native_v1::model::policy::Input;
   static optional<Input> from(context_t&, PyObject* value) {
@@ -1000,6 +1027,39 @@ template <> struct py_backend::converter<::pal::native_v1::model::RetryOptions> 
     auto entropy = history_py_detail::integer(PyTuple_GET_ITEM(value, 1));
     if(!limit || !*limit || *limit > 0xffffffffu || !entropy || *entropy > 1000000) return {};
     return m::RetryOptions{static_cast<std::uint32_t>(*limit), static_cast<std::uint32_t>(*entropy)};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryTransform> {
+  static optional<::pal::native_v1::model::HostRecoveryTransform> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 4)) return {};
+    auto endpoint = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 0));
+    auto op = history_py_detail::integer(PyTuple_GET_ITEM(value, 1));
+    if(!endpoint || endpoint->empty() || !op || *op > 1) return {};
+    auto read = [&](PyObject* raw) -> optional<std::vector<m::RecoveryFragment>> {
+      if(!PyTuple_CheckExact(raw)) return {};
+      std::vector<m::RecoveryFragment> fragments;
+      fragments.reserve(PyTuple_GET_SIZE(raw));
+      for(Py_ssize_t index = 0; index < PyTuple_GET_SIZE(raw); ++index) {
+        auto* item = PyTuple_GET_ITEM(raw, index);
+        if(!tuple(item, 2)) return {};
+        auto pin = converter<ir::ResponseRef>::from(ctx, PyTuple_GET_ITEM(item, 0));
+        auto* raw_ids = PyTuple_GET_ITEM(item, 1);
+        if(!pin || !*pin || !PyTuple_CheckExact(raw_ids)) return {};
+        std::vector<std::string> ids;
+        ids.reserve(PyTuple_GET_SIZE(raw_ids));
+        for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(raw_ids); ++i) {
+          auto id = converter<std::string>::from(ctx, PyTuple_GET_ITEM(raw_ids, i));
+          if(!id || id->empty()) return {};
+          ids.push_back(std::move(*id));
+        }
+        fragments.push_back(m::RecoveryFragment{std::move(*pin), std::move(ids)});
+      }
+      return fragments;
+    };
+    auto retained = read(PyTuple_GET_ITEM(value, 2)), discarded = read(PyTuple_GET_ITEM(value, 3));
+    if(!retained || !discarded || retained->empty()) return {};
+    return m::HostRecoveryTransform{std::move(*endpoint), {static_cast<m::RecoveryOperation>(*op), std::move(*retained), std::move(*discarded)}};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::HostGenerate> {

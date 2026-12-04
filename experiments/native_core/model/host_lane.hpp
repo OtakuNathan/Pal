@@ -698,6 +698,17 @@ public:
     }
     return request;
   }
+  template <class Done> void recover_transform(HostRecoveryTransform input, Done done) {
+    auto service = registry_.bind(std::move(input.endpoint));
+    if(!service) {
+      done(Observed(host_failure(FailureKind::closed, Extent::not_submitted, "native recovery binding is unavailable")));
+      return;
+    }
+    invoke(service.recover_transform(std::move(input.command)), Extent::not_submitted, [done = std::move(done)](RecoveryResult value) mutable noexcept {
+      if(auto* error = std::get_if<Failure>(&value)) done(Observed(std::move(*error)));
+      else done(Observed(HostObservation(std::move(std::get<Completed>(value)))));
+    });
+  }
   template <class Done> void generate(HostGenerate input, Done done, ir::RequestRef retained = {}) {
     if(!input.retry.limit || input.retry.entropy > 1000000 ||
        (input.retry.limit > 1 && (!input.poll || !input.expected_wire.empty() || (input.cache_scope && input.cache_scope->compact_token)))) {
@@ -1941,6 +1952,7 @@ private:
 
 public:
   HostObservation next(HostNumber number) noexcept { return next_observed(number).raw(); }
+  HOST_OPERATION(recover_transform, HostRecoveryTransform, Observed, not_submitted)
   HOST_OPERATION(next_observed, HostNumber, Observed, unknown)
   HOST_OPERATION(cancel, HostNumber, CancelResult, unknown)
   HOST_OPERATION(close, HostNumber, CloseResult, unknown)
