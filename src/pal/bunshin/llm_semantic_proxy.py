@@ -10,7 +10,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -49,12 +49,14 @@ class NativeSemanticBroker:
     invoker: ShapeEndpointInvoker
     usage: LLMUsageLedger = field(default_factory=lambda: LLMUsageLedger(scope="bunshin_manager_semantic"))
     _replay: dict[str, set[str]] = field(default_factory=dict, init=False, repr=False)
-    _requests: set[str] = field(default_factory=set, init=False, repr=False)
+    _requests: dict[str, str] = field(default_factory=dict, init=False, repr=False)
+    _seeded: set[str] = field(default_factory=set, init=False, repr=False)
+    _proof_count: int = field(default=0, init=False, repr=False)
     _active: dict[str, LLMStreamControl] = field(default_factory=dict, init=False, repr=False)
     _closed: bool = field(default=False, init=False, repr=False)
     _idle: asyncio.Event = field(default_factory=asyncio.Event, init=False, repr=False)
-    # This in-memory scope book is deliberately not yet checkpoint authority.
-    # Production negotiation is gated until durable replay handoff is joined.
+    # Scope books are seeded only from the exact Manager-selected restart
+    # snapshot. No worker-supplied replay metadata can authorize itself.
     _receipt_limit: int = 32768
 
     def __post_init__(self) -> None:
@@ -65,6 +67,30 @@ class NativeSemanticBroker:
             raise RuntimeError("semantic broker requires native credential ownership")
         self.invoker.configure_attempt_sink(self.usage.record_attempt)
         self._idle.set()
+
+    def has_seeded_scope(self, scope: str) -> bool:
+        return scope in self._seeded
+
+    def seed_scope(self, scope: str, messages: Iterable[LLMMessageIR]) -> None:
+        if scope in self._seeded:
+            raise LLMProxyError("semantic checkpoint scope was already seeded")
+        proofs = {proof for message in messages if (proof := _replay_digest(message)) is not None}
+        accepted = self._replay.setdefault(scope, set())
+        new = proofs - accepted
+        if self._proof_count + len(new) > self._receipt_limit:
+            raise LLMProxyError("semantic replay receipt capacity exhausted")
+        accepted.update(new)
+        self._proof_count += len(new)
+        self._seeded.add(scope)
+
+    def retain_scopes(self, scopes: set[str]) -> None:
+        # Active streams retain their scope until their exact join.
+        retained = scopes | {self._requests[identity] for identity in self._active}
+        for scope in tuple(self._replay):
+            if scope not in retained:
+                self._proof_count -= len(self._replay.pop(scope))
+        self._seeded.intersection_update(retained)
+        self._requests = {identity: scope for identity, scope in self._requests.items() if scope in retained}
 
     def _prepare(self, command: RoleSemanticRequest) -> LLMRequestIR:
         request = command.request
@@ -97,16 +123,21 @@ class NativeSemanticBroker:
             return
         proof = _replay_digest(response.message)
         if proof is not None:
-            self._replay.setdefault(scope, set()).add(proof)
+            accepted = self._replay.setdefault(scope, set())
+            if proof not in accepted:
+                if self._proof_count >= self._receipt_limit:
+                    raise LLMProxyError("semantic replay receipt capacity exhausted", provider_started=True, kind="local_state")
+                accepted.add(proof)
+                self._proof_count += 1
 
     def _reserve(self, command: RoleSemanticRequest) -> LLMStreamControl:
         if self._closed:
             raise LLMProxyError("semantic broker is closed")
         if command.request_id in self._requests:
             raise LLMProxyError("semantic RPC request identity already used", kind="request_replay")
-        if len(self._requests) >= self._receipt_limit or sum(len(receipts) for receipts in self._replay.values()) >= self._receipt_limit:
+        if len(self._requests) >= self._receipt_limit or self._proof_count >= self._receipt_limit:
             raise LLMProxyError("semantic RPC receipt capacity exhausted")
-        self._requests.add(command.request_id)
+        self._requests[command.request_id] = command.request.logical_scope_id
         control = LLMStreamControl()
         self._idle.clear()
         self._active[command.request_id] = control
@@ -211,3 +242,5 @@ class NativeSemanticBroker:
         self.invoker.close()
         self._replay.clear()
         self._requests.clear()
+        self._seeded.clear()
+        self._proof_count = 0

@@ -78,9 +78,17 @@ def test_semantic_broker_native_generation_receipts_and_scope(native_module, mon
         with pytest.raises(LLMProxyError, match="already used"):
             asyncio.run(run(command(base, "first")))
         assert len(fixture.requests) == 2
+        # Only Manager-selected restart authority can seed a new attempt.
+        restored = command(request, "restored", attempt="different")
+        broker.seed_scope(restored.request.logical_scope_id, (response.message,))
+        assert asyncio.run(run(restored))[-1]["response"]["message"]["parts"] == first[-1]["response"]["message"]["parts"]
+        broker.retain_scopes({restored.request.logical_scope_id})
+        assert broker._proof_count == 2  # restored proof and new accepted reply
+        assert not broker.has_seeded_scope(command(base, "unused").request.logical_scope_id)
+        assert len(fixture.requests) == 3
         usage = broker.usage.snapshot()
-        assert usage["successful_request_count"] == 2
-        assert usage["provider_response_count"] == 2
+        assert usage["successful_request_count"] == 3
+        assert usage["provider_response_count"] == 3
     finally:
         if broker is not None:
             broker.close()

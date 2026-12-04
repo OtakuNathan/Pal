@@ -224,6 +224,10 @@ class RoleSemanticRequest:
     compact_target: int = 0
 
 
+def semantic_role_scope(run_id: str, attempt_id: str) -> str:
+    return "bunshin:" + hashlib.sha256(json.dumps([run_id, attempt_id], separators=(",", ":")).encode()).hexdigest()
+
+
 def authorize_role_semantic_request(
     pack_metadata: Mapping[str, Any],
     params: Mapping[str, Any],
@@ -288,7 +292,7 @@ def authorize_role_semantic_request(
         raise LLMProxyError("semantic output budget exceeds assignment authority")
     # Run scope comes solely from the authenticated broker assignment and
     # is never an arbitrary caller-supplied lineage/cache key.
-    scope = "bunshin:" + hashlib.sha256(json.dumps([run_id, attempt_id], separators=(",", ":")).encode()).hexdigest()
+    scope = semantic_role_scope(run_id, attempt_id)
     metadata = dict(request.metadata)
     for field in ("cache_policy_selection", "cache_policy_snapshot", "prompt_cache_scope_id", "projection_scope_id",
                   "keepalive_compact_epoch", "_pal_replay_compatible_bindings", "preferred_endpoint_id",

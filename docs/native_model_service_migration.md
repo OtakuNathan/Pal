@@ -654,3 +654,18 @@ yet enabled: checkpoint-seeded replay, durable scope retirement,
 standalone compact transaction/successor validation, typed failures and
 cold production selection remain open. Verification: 134 focused
 native/worker/portable/architecture regressions and mypy 102 files.
+
+Semantic role restart authority: Manager freezes the digest of the exact
+encrypted continuation-input safe point in the attempt pack. A new native
+semantic attempt seeds replay only by verifying those bytes, authenticating
+the existing checkpoint envelope, and checking the logical session,
+workflow and stage before reading its L1 records. A worker cannot choose
+the checkpoint or add its own replay authority. No full history checkpoint
+is reopened during subsequent rounds. Active attempts retain bounded exact
+receipt books; terminal/retired scopes are reclaimed without evicting an
+in-flight scope. Native loopback proves new-attempt replay refusal without
+the seed and successful continuation with the Manager-owned seed.
+Nine encrypted checkpoint/digest/identity tampering cases and 115 focused
+checkpoint, role gateway, native and portable regressions pass; mypy 102.
+Standalone semantic compact transaction and production mode selection
+remain open.

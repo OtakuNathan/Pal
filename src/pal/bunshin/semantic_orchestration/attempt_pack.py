@@ -1,6 +1,7 @@
 from __future__ import annotations
 from pal.bunshin.semantic_orchestration.runtime_settings import RoleRuntimeSettings
 from dataclasses import dataclass
+import hashlib
 from pathlib import Path
 from pal.bunshin.paths import invocation_root
 from pal.bunshin.submission_drafts import AUTHORING_CONTRACT_VERSION
@@ -136,6 +137,7 @@ class AttemptPack:
             "durable_tool_interactions": True,
             "checkpoint_initialization_required": stage_harness_binding.pal_checkpoint_capable,
             "continuation_input_path": str(continuation_input_path or ""),
+            "continuation_input_sha256": hashlib.sha256(continuation_input_path.read_bytes()).hexdigest() if continuation_input_path is not None else "",
             "continuation_output_path": str(continuation_output_path),
         }
         # Debug logging is runtime policy rather than durable role truth.

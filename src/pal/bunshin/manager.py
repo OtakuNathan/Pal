@@ -23,8 +23,9 @@ from pal.bunshin.producer_tool_diagnostics import (
     MAX_PRODUCER_TOOL_DIAGNOSTICS, ProducerToolDiagnostic, is_producer_pack,
 )
 from pal.bunshin.catalog import BunshinCatalogService
-from pal.bunshin.llm_admission import authorize_role_request, authorize_role_semantic_request
+from pal.bunshin.llm_admission import authorize_role_request, authorize_role_semantic_request, semantic_role_scope
 from pal.bunshin.llm_semantic_proxy import NativeSemanticBroker
+from pal.bunshin.llm_replay_authority import selected_checkpoint_replays
 from pal.bunshin.llm_proxy import LLMProxy, serve_llm_stream
 from pal.bunshin.run_ledger import BunshinRunState, ProcessStatusView, RunLedger
 from pal.bunshin.config import effective_bunshin_runtime_config
@@ -1167,6 +1168,12 @@ class BunshinManager:
             raise ValueError("native semantic LLM broker is not configured")
         accepted = authorize_role_semantic_request(state.pack.metadata, params,
             run_id=state.run_id, attempt_id=state.attempt_id)
+        broker.retain_scopes({semantic_role_scope(row.run_id, row.attempt_id)
+                             for row in self.runs.values() if row.active and row.attempt_id})
+        scope = accepted.request.logical_scope_id
+        if not broker.has_seeded_scope(scope):
+            messages = selected_checkpoint_replays(self.runtime_root, state.bunshin_id, state.pack.metadata)
+            broker.seed_scope(scope, messages)
         async with contextlib.aclosing(broker.stream(accepted)) as stream:
             async for update in stream:
                 yield update
