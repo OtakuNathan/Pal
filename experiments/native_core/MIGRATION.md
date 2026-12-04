@@ -1854,3 +1854,33 @@ share an epoch. No new provider operation or hot-path RPC is needed.
 
 The remaining explicit Anthropic default-route gate is the independent
 native keepalive carrier and exact compaction-prefix proof.
+
+## Anthropic native heartbeat wire carrier
+
+The native shape now optionally builds the resident generation and
+heartbeat manifests in one pass over the same authored wire. The generic
+wire writer isolates the numeric budget field, Messages array endpoint
+and optional transport streaming field; all other immutable upload
+chunks are shared by the two manifests. Direct Anthropic changes the
+output budget to zero, gateway changes it to one and appends exactly
+the portable PING row. The heartbeat opens its own ordinary native
+shape stream, uses total timeout and provider-only terminal evidence,
+and never enters an economic Book or constructs an assistant response.
+
+An explicit accepted Book receipt can publish a carrier only for the
+latest authorized resident capture epoch. A new resident capture
+invalidates the previous carrier, while unrelated nonresident
+generation does not. Retiring the original turn does not retire the
+independent carrier. A stale or rejected generation cannot publish
+one; an exact drop invalidates even a prepared heartbeat before its
+first pull. The shape retains the accepted original marked manifest
+as native pins for the upcoming compact-prefix proof.
+
+ABI 41 supplies the lower typed prepare/drop and keepalive completion
+operations. This is intentionally not yet default endpoint activation:
+the host must bind the offer to the exact current endpoint generation,
+carry the independent lease through the cold keepalive port, and
+prove/consume the compact claim against the retained native wire before
+admitting the next generation. The existing Python affordability and
+provider-renewal observer must consume only bounded evidence and never
+reconstruct the native carrier.

@@ -40,7 +40,8 @@ def main() -> int:
             for topology in modules:
                 command += ["--support-module", topology]
         if extra_support is not None:
-            command += ["--support-module", extra_support]
+            for module_path in extra_support if isinstance(extra_support, tuple) else (extra_support,):
+                command += ["--support-module", module_path]
         if invariant is not None:
             command += ["--kind", "mutant", "--expect-invariant", invariant]
         run(*command)
@@ -254,6 +255,24 @@ def main() -> int:
             "--check", "--terminals", '{"Joined"}')
         check(shape, shape.stem)
         check(shape_safety, shape_safety.stem, extra_support=shape)
+        carrier = SPEC / "AnthropicKeepaliveCarrierSafety.tla"
+        check(carrier, carrier.stem, extra_support=(cache_phase, shape))
+        carrier_source = carrier.read_text()
+        carrier_mutants = (
+            ("anthropic_carrier_preaccept", r"epoch'=1 /\ carrier'=0", r"epoch'=1 /\ carrier'=1", "AcceptedCarrier"),
+            ("anthropic_carrier_superseded", "carrier'=IF epoch=1 THEN 1 ELSE carrier", "carrier'=1", "LatestCarrier"),
+            ("anthropic_carrier_stale_submit", r" /\ heartbeat=carrier", "", "ExactHeartbeatSubmit"),
+        )
+        for name, before, after, invariant in carrier_mutants:
+            path = work / name
+            path.mkdir()
+            if before not in carrier_source:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / carrier.name
+            module.write_text(carrier_source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION Spec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=(cache_phase, shape))
+
         shape_mutants = (
             ("submit_unauthorized", r'/\ state="Prepared" /\ authorized /\ prepared',
              r'/\ state="Prepared" /\ prepared', "AuthorizedSubmit"),

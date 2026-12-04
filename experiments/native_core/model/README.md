@@ -1313,3 +1313,21 @@ receipt contains the post-commit track state; a stale receipt has the
 original ticket and no observation of another scope. The read-only
 Book lookup checks incarnation and sequence. No additional lifecycle
 state machine or independent economic decision path is introduced.
+
+### Native Anthropic heartbeat wire carrier
+
+ABI 41 extends the common service with typed prepare/drop keepalive
+commands and a provider-only terminal observation. The Anthropic
+converter constructs both immutable manifests during the exact
+generation prepare. Root numeric and array-end edit coordinates are
+isolated by the wire writer rather than found by rescanning serialized
+history. The heartbeat reuses every byte pin and does not touch the
+economic Book, even after the original turn retires. The accepted
+current capture epoch publishes one carrier; a prepared heartbeat
+rechecks its exact carrier at the existing generated stream's Submit
+transition. The composed `AnthropicKeepaliveCarrierSafety` model
+uses the generated Book and stream relations for those guards.
+
+The shape-side authority is opt-in until host endpoint-generation
+binding, compact proof and native endpoint keepalive admission are
+connected.

@@ -379,6 +379,16 @@ public:
     auto result = std::move(*this).finish_result(config);
     return response_observation(std::move(result), ReplayProof::exact, std::move(evidence));
   }
+  static Observation decode_keepalive(ir::Json value) {
+    AnthropicDecoder decoder("keepalive");
+    auto reporting = decoder.report_json(value);
+    if(!value.is_object()) return decoder.failed(invalid_shape_response("invalid Anthropic keepalive response"), reporting);
+    auto type = value.find("type"), status = value.find("status");
+    if(present(value, "error") || (type != value.end() && *type == "error") || (status != value.end() && (*status == "failed" || *status == "cancelled")))
+      return decoder.failed(provider_failure(std::move(value)), reporting);
+    if(reporting) return decoder.failed(ir_protocol_failure(*reporting));
+    return KeepaliveCompleted{std::move(decoder.evidence)};
+  }
   static Observation decode(EndpointConfig const& config, ir::Json value, std::string id) {
     AnthropicDecoder decoder(std::move(id));
     auto reporting = decoder.report_json(value);

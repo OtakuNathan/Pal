@@ -115,20 +115,22 @@ template <class R> R run(uv_loop_t& loop, m::BoundInvocation<R> call) {
   check(result.has_value());
   return std::move(*result);
 }
-void join(uv_loop_t& loop, m::BoundService const& service, m::StreamId id, bool expect_failure = false, bool accept = false, bool cancel_joined = false) {
+m::Joined join(uv_loop_t& loop, m::BoundService const& service, m::StreamId id, bool expect_failure = false, bool accept = false, bool cancel_joined = false) {
   for(unsigned i = 0; i < 1000; ++i) {
     auto next = run(loop, service.next({id}));
     if(std::holds_alternative<m::Completed>(next) || std::holds_alternative<m::Failure>(next)) {
       check(std::holds_alternative<m::Failure>(next) == expect_failure);
       if(cancel_joined) check(std::holds_alternative<m::CancelSignalled>(run(loop, service.cancel({id}))));
       auto disposition = accept && !expect_failure && !cancel_joined ? m::GenerationDisposition::accept : m::GenerationDisposition::discard;
-      check(std::holds_alternative<m::Joined>(run(loop, service.close({id, disposition}))));
+      auto closed = run(loop, service.close({id, disposition}));
+      check(std::holds_alternative<m::Joined>(closed));
       if(disposition == m::GenerationDisposition::accept) check(std::holds_alternative<m::Failure>(run(loop, service.close({id, disposition}))));
-      return;
+      return std::move(std::get<m::Joined>(closed));
     }
     check(!std::holds_alternative<m::Failure>(next) && !std::holds_alternative<m::Cancelled>(next));
   }
   check(false);
+  return {};
 }
 ir::LeftStamp stamp(ir::Json const& value) {
   return {value.at("incarnation").get<std::string>(), value.at("cut").get<std::string>(), value.at("revision").get<std::uint64_t>(),
@@ -140,7 +142,7 @@ int main(int argc, char** argv) {
   if(argc == 5)
     check(option == "instructions" || option == "marker-explicit" || option == "marker-hybrid" || option == "marker-gateway-explicit" ||
           option == "marker-gateway-hybrid" || option == "anthropic-economic" || option == "anthropic-economic-gateway" ||
-          option == "anthropic-economic-scoped");
+          option == "anthropic-economic-scoped" || option == "anthropic-economic-keepalive" || option == "anthropic-economic-keepalive-gateway");
   std::string input(std::istreambuf_iterator<char>(std::cin), {});
   auto steps = ir_test::take(ir::parse_json(input));
   check(steps.is_array());
@@ -175,6 +177,7 @@ int main(int argc, char** argv) {
       config.model_options["anthropic_cache_policy"] = {{"gateway", gateway}, {"minimum", 1024},    {"threshold", 0},
                                                         {"read", .1},         {"anchor_write", 2.}, {"frontier_write", 1.25}};
       if(gateway) config.model_options["cache_affinity"] = {{"kind", "session"}, {"profile", ""}};
+      if(option.find("keepalive") != std::string_view::npos) config.model_options["anthropic_keepalive"] = true;
     }
     check(bool(registry.publish(argv[1], config, {http, nullptr, storage})));
     auto service = registry.bind("endpoint");
@@ -255,9 +258,77 @@ int main(int argc, char** argv) {
     };
     std::vector<Pending> pending;
     ir::WireDescriptionRef prior_description;
+    std::optional<m::anthropic_cache::Ticket> last_candidate, offered;
     for(auto& step : steps) {
       http->reset();
       auto action = step.at("action").get<std::string>();
+      if(action == "join_pending") {
+        check(pending.size() == 1 && economic);
+        auto item = std::move(pending.front());
+        pending.clear();
+        while(!*item.first) uv_run(&loop, UV_RUN_ONCE);
+        check(std::holds_alternative<m::Activity>(**item.first));
+        auto joined = join(loop, service, item.id, false, true);
+        check(joined.anthropic && joined.anthropic->kind == m::anthropic_cache::SettlementKind::credited);
+        auto row = http->metrics();
+        row["keepalive_offered"] = joined.anthropic->keepalive_available;
+        metrics.push_back(std::move(row));
+        continue;
+      }
+      if(action == "retire_cache_turn") {
+        auto retired = run(loop, service.retire_cache_turn({step.at("turn").get<std::string>()}));
+        auto row = http->metrics();
+        row["retired"] = std::get<m::CacheTurnRetired>(retired).scopes;
+        metrics.push_back(std::move(row));
+        continue;
+      }
+      if(action == "keepalive" || action == "keepalive_refused" || action == "keepalive_drop_prepared") {
+        auto const& ticket = step.value("candidate", false) ? last_candidate : offered;
+        check(bool(ticket));
+        auto opened = run(loop, service.prepare_keepalive({*ticket, 3000}));
+        if(action == "keepalive_refused") {
+          auto* error = std::get_if<m::Failure>(&opened);
+          check(error && error->kind == m::FailureKind::closed && error->extent == m::Extent::not_submitted);
+          metrics.push_back(http->metrics());
+          continue;
+        }
+        auto* stream = std::get_if<m::StreamOpened>(&opened);
+        check(stream && !stream->evidence.anthropic);
+        if(action == "keepalive_drop_prepared") {
+          check(std::holds_alternative<m::Joined>(run(loop, service.drop_keepalive({*ticket}))));
+          auto next = run(loop, service.next({stream->id}));
+          auto* error = std::get_if<m::Failure>(&next);
+          check(error && error->kind == m::FailureKind::closed && error->extent == m::Extent::not_submitted);
+          check(std::holds_alternative<m::Joined>(run(loop, service.close({stream->id}))));
+          metrics.push_back(http->metrics());
+          continue;
+        }
+        bool ended = false;
+        ir::Json usage;
+        for(unsigned i = 0; i < 1000; ++i) {
+          auto current = run(loop, service.next({stream->id}));
+          if(auto* done = std::get_if<m::KeepaliveCompleted>(&current)) {
+            check(bool(done->evidence.usage));
+            usage = ir::encode_usage_facts(*done->evidence.usage);
+            ended = true;
+            break;
+          }
+          if(auto* error = std::get_if<m::Failure>(&current)) {
+            check(step.value("fail_join", false));
+            usage = ir::Json{{"failure", static_cast<unsigned>(error->kind)}};
+            ended = true;
+            break;
+          }
+          check(std::holds_alternative<m::Activity>(current));
+        }
+        check(ended);
+        auto closed = run(loop, service.close({stream->id}));
+        check(std::holds_alternative<m::Joined>(closed) && !std::get<m::Joined>(closed).anthropic);
+        auto row = http->metrics();
+        row["keepalive_usage"] = std::move(usage);
+        metrics.push_back(std::move(row));
+        continue;
+      }
       if(previous_input) check(previous_input->expired());
       auto source = left;
       if(action == "seal" || action == "extend" || action == "invalid_extend" || action == "invalid_seal" || action == "bad_projection" ||
@@ -316,6 +387,7 @@ int main(int argc, char** argv) {
       auto bound = ir_test::take(ir::NativeValues::seal_request(std::move(request)));
       std::uint64_t prepare_wall_ns = 0, prepare_cpu_ns = 0;
       ir::Json markers = nullptr, description = nullptr, anthropic = nullptr;
+      bool offered_this = false;
       if(action == "count_refused") {
         auto counted = run(loop, service.count({bound, 3000}));
         check(std::get<m::Failure>(counted).kind == m::FailureKind::unsupported);
@@ -326,7 +398,9 @@ int main(int argc, char** argv) {
         auto wall_start = std::chrono::steady_clock::now();
         auto cpu_start = std::clock();
         std::optional<m::GenerationCacheScope> scope;
-        if(economic) scope.emplace(m::GenerationCacheScope{step.value("cache_turn", std::string{}), step.value("frontier_turn", std::string{})});
+        if(economic)
+          scope.emplace(m::GenerationCacheScope{step.value("cache_turn", std::string{}), step.value("frontier_turn", std::string{}),
+                                                step.value("capture_keepalive", false)});
         auto generated = run(loop, service.generate({bound, "projection", step.value("streaming", false), 3000, {}, std::move(scope)}));
         prepare_wall_ns =
             static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - wall_start).count());
@@ -340,8 +414,17 @@ int main(int argc, char** argv) {
           else check(failure->kind == m::FailureKind::unsupported);
         } else {
           auto* opened = std::get_if<m::StreamOpened>(&generated);
+          if(!opened) {
+            auto const& error = std::get<m::Failure>(generated);
+            std::cerr << "generation refused: " << error.diagnostic << "\n";
+          }
           check(opened);
           if(auto const& e = opened->evidence.anthropic) {
+            last_candidate = e->plan.ticket;
+            if(step.value("probe_keepalive_before_accept", false)) {
+              auto refused = run(loop, service.prepare_keepalive({*last_candidate, 3000}));
+              check(std::get<m::Failure>(refused).kind == m::FailureKind::closed);
+            }
             auto plan = anthropic_test::plan_json(e->plan);
             ir::Json facts = ir::Json::array();
             for(auto const& point : e->plan.points) {
@@ -419,14 +502,20 @@ int main(int argc, char** argv) {
               first->emplace(std::move(result).value());
             });
             pending.push_back({opened->id, std::move(first)});
-          } else
-            join(loop, service, opened->id, step.value("fail_join", false), economic && !step.value("reject_response", false),
-                 step.value("cancel_joined", false));
+          } else {
+            auto joined = join(loop, service, opened->id, step.value("fail_join", false), economic && !step.value("reject_response", false),
+                               step.value("cancel_joined", false));
+            if(joined.anthropic && joined.anthropic->keepalive_available) {
+              offered = joined.anthropic->ticket;
+              offered_this = true;
+            }
+          }
         }
       }
       auto row = http->metrics();
       row["prepare_wall_ns"] = prepare_wall_ns;
       row["prepare_cpu_ns"] = prepare_cpu_ns;
+      if(step.value("capture_keepalive", false)) row["keepalive_offered"] = offered_this;
       if(!anthropic.is_null()) row["anthropic"] = std::move(anthropic);
       if(!markers.is_null()) row["markers"] = std::move(markers);
       if(!description.is_null()) row["description"] = std::move(description);

@@ -237,20 +237,26 @@ class NativeAnthropicSettlement:
     sequence: int
     kind: AnthropicSettlementKind
     observation: NativeAnthropicLedgerObservation | None
+    keepalive_available: bool = False
 
     @classmethod
     def read(cls, value: Any) -> NativeAnthropicSettlement:
         try:
-            scope, turn, incarnation, sequence, kind, observation = _row(value, 6)
+            if type(value) is not tuple or len(value) not in (6, 7):
+                raise ValueError("economic settlement extent")
+            scope, turn, incarnation, sequence, kind, observation = value[:6]
+            keepalive = value[6] if len(value) == 7 else False
+            if type(keepalive) is not bool:
+                raise ValueError("economic keepalive offer")
             if (not isinstance(scope, str) or not scope or not isinstance(turn, str)
                     or not _uint(incarnation) or not incarnation or not _uint(sequence) or not sequence):
                 raise ValueError("economic settlement identity")
             kind = _enum(AnthropicSettlementKind, kind)
             ledger = NativeAnthropicLedgerObservation.read(observation, sequence=sequence) if observation is not None else None
             if (kind is AnthropicSettlementKind.CREDITED and (ledger is None or ledger.last_success != sequence)
-                    or kind is AnthropicSettlementKind.STALE and ledger is not None):
+                    or kind is AnthropicSettlementKind.STALE and (ledger is not None or keepalive)):
                 raise ValueError("economic settlement observation")
-            return cls(scope, turn, incarnation, sequence, kind, ledger)
+            return cls(scope, turn, incarnation, sequence, kind, ledger, keepalive)
         except (TypeError, ValueError, OverflowError) as exc:
             raise LLMTransportError("invalid native Anthropic settlement evidence") from exc
 

@@ -50,6 +50,12 @@ public:
   portal::invocation<m::CacheRetireResult> retire_cache_turn(m::RetireCacheTurn) override {
     return call<m::CacheRetireResult>(context_, [](Context&) -> m::CacheRetireResult { return m::CacheTurnRetired{}; });
   }
+  portal::invocation<m::GenerateResult> prepare_keepalive(m::PrepareKeepalive) override {
+    return call<m::GenerateResult>(context_, [](Context&) -> m::GenerateResult { return invalid(); });
+  }
+  portal::invocation<m::CloseResult> drop_keepalive(m::DropKeepalive) override {
+    return call<m::CloseResult>(context_, [](Context&) -> m::CloseResult { return m::Joined{}; });
+  }
   portal::invocation<m::CompactResult> compact(m::Compact) override {
     return call<m::CompactResult>(context_, [](Context&) -> m::CompactResult { return invalid(); });
   }

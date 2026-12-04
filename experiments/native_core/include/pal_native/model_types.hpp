@@ -13,6 +13,7 @@ struct StreamId {
 };
 struct GenerationCacheScope {
   std::string turn, frontier_turn;
+  bool keepalive_requested = false;
 };
 struct Generate {
   ir::RequestRef request;
@@ -41,6 +42,14 @@ struct RetireCacheTurn {
 };
 struct CacheTurnRetired {
   std::uint64_t scopes = 0;
+};
+// Exact accepted shape carrier; auxiliary work never replans the turn.
+struct PrepareKeepalive {
+  anthropic_cache::Ticket ticket;
+  std::uint32_t timeout_ms = 30000;
+};
+struct DropKeepalive {
+  anthropic_cache::Ticket ticket;
 };
 struct Compact {
   ir::RequestRef request;
@@ -165,6 +174,9 @@ struct Completed {
   ReplayProof replay = ReplayProof::unproven;
   ProviderResponseEvidence evidence{};
 };
+struct KeepaliveCompleted {
+  ProviderResponseEvidence evidence;
+};
 struct Cancelled {};
 // A compact proposal is a value, not L1 installation authority.
 struct CompactionProposal {
@@ -188,7 +200,8 @@ struct CompactionEvidence {
 };
 using DescribeCompactResult = std::variant<CompactionEvidence, Failure>;
 using AuxPrepareResult = std::variant<StreamOpened, Counted, Failure, CompactionEvidence>;
-using Observation = std::variant<Activity, TextDelta, ReasoningDelta, ToolDelta, ItemCommitted, Completed, Cancelled, Failure, Counted, CompactionProposal>;
+using Observation =
+    std::variant<Activity, TextDelta, ReasoningDelta, ToolDelta, ItemCommitted, Completed, Cancelled, Failure, Counted, CompactionProposal, KeepaliveCompleted>;
 struct CancelSignalled {};
 using CancelResult = std::variant<CancelSignalled, Failure>;
 struct Joined {

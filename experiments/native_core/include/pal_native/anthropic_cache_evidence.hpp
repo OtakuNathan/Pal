@@ -107,6 +107,7 @@ struct SettlementEvidence {
   Ticket ticket;
   SettlementKind kind;
   std::optional<LedgerObservation> observation;
+  bool keepalive_available = false;
 };
 // Request-local evidence from the exact shape-authored raw prefix and
 // the physical marked upload. A receipt does not grant L1 acceptance.

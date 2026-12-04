@@ -678,6 +678,11 @@ class NativeComplete:
 
 
 @dataclass(frozen=True, slots=True)
+class NativeKeepaliveCompleted:
+    evidence: NativeProviderEvidence
+
+
+@dataclass(frozen=True, slots=True)
 class NativeCancelled:
     pass
 
@@ -709,7 +714,7 @@ def read_native_preview_commits(pin: NativeIRPin) -> tuple[Mapping[str, Any], ..
     return tuple(items)
 
 
-NativeObservation = NativeActivity | NativeText | NativeReasoning | NativeTool | NativeItem | NativeComplete | NativeCancelled | NativeFailure | NativeCounted | NativeSourceTier | NativeCompactCount | NativeCompactionProposal
+NativeObservation = NativeActivity | NativeText | NativeReasoning | NativeTool | NativeItem | NativeComplete | NativeCancelled | NativeFailure | NativeCounted | NativeSourceTier | NativeCompactCount | NativeCompactionProposal | NativeKeepaliveCompleted
 
 CompactSlot = tuple[int, str, object]
 InlineEnvelope = str | tuple[str, tuple[CompactSlot, ...]] | tuple[str, tuple[CompactSlot, ...], object]
@@ -1850,6 +1855,8 @@ class NativeModelHost:
             fields = json.loads(payload)
             evidence = NativeProviderEvidence.read(fields.pop("provider_evidence")) if "provider_evidence" in fields else None
             return NativeComplete(response_from_payload(fields), evidence)
+        if kind == 21:
+            return NativeKeepaliveCompleted(NativeProviderEvidence.read(json.loads(payload)))
         if kind == 6:
             return NativeCancelled()
         if kind == 7:

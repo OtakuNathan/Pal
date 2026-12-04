@@ -4,6 +4,7 @@
 #include "anthropic_decoder.hpp"
 #include "anthropic_wire_sites.hpp"
 #include "anthropic_wire_diagnostics.hpp"
+#include "anthropic_keepalive.hpp"
 #include <chrono>
 namespace pal::native_v1::model::shapes {
 struct AnthropicConverter {
@@ -40,6 +41,7 @@ struct AnthropicConverter {
   static bool stateful_generation(EndpointConfig const& config) noexcept { return config.model_options.contains("anthropic_cache_policy"); }
   static bool validate_model_option(std::string_view key, ir::Json const& value) {
     if(key == "cache_affinity") return cache_affinity_option(value);
+    if(key == "anthropic_keepalive") return value.is_boolean();
     if(key == "anthropic_cache_binding") return value.is_string() && !value.get_ref<std::string const&>().empty();
     if(key == "anthropic_cache_policy") return bool(economic_policy(value));
     if(key == "turn_scoped_instructions" || key == "effort_updates") return value.is_boolean();
@@ -340,12 +342,27 @@ struct AnthropicConverter {
   struct GenerationState {
     anthropic_cache::Book book;
     std::unique_ptr<ProjectionCache<DiagnosticConverter>> diagnostics;
+    std::optional<anthropic_cache::KeepaliveCarrier> keepalive;
+    std::uint64_t keepalive_epoch = 0;
   };
   struct GenerationAttempt {
     std::optional<anthropic_cache::Ticket> ticket;
     std::array<std::string, 4> applied;
     std::size_t count = 0;
+    std::uint64_t capture_epoch = 0;
+    std::optional<anthropic_cache::KeepaliveCarrier> keepalive;
   };
+  static bool keepalive_current(GenerationState const& state, anthropic_cache::Ticket const& ticket) noexcept {
+    return state.keepalive && state.keepalive->ticket == ticket;
+  }
+  static ShapeResult<http::Request> prepare_keepalive(GenerationState const& state, anthropic_cache::Ticket const& ticket) {
+    if(!keepalive_current(state, ticket)) return failure(FailureKind::closed, Extent::not_submitted, "Anthropic keepalive carrier retired");
+    return state.keepalive->heartbeat;
+  }
+  static void drop_keepalive(GenerationState& state, anthropic_cache::Ticket const& ticket) noexcept {
+    if(state.keepalive && state.keepalive->ticket == ticket) state.keepalive.reset();
+  }
+  static Observation decode_keepalive(ir::Json value) { return AnthropicDecoder::decode_keepalive(std::move(value)); }
   static std::uint64_t cache_now() noexcept {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
   }
@@ -353,6 +370,7 @@ struct AnthropicConverter {
   static void discard_attempt(GenerationState& state, GenerationAttempt& attempt) noexcept {
     if(attempt.ticket) (void)state.book.fail(*attempt.ticket);
     attempt.ticket.reset();
+    attempt.keepalive.reset();
   }
   static ShapeStatus admit_attempt(GenerationState& state, GenerationAttempt& attempt) noexcept {
     if(!attempt.ticket) return {};
@@ -381,10 +399,15 @@ struct AnthropicConverter {
       return invalid_shape_request("Anthropic marker settlement receipt");
     auto observation = kind == anthropic_cache::Settlement::accepted ? state.book.observe(*attempt.ticket, now) : std::nullopt;
     if(kind == anthropic_cache::Settlement::accepted && !observation) return invalid_shape_request("Anthropic accepted economic observation unavailable");
+    bool available = false;
+    if(kind == anthropic_cache::Settlement::accepted && attempt.capture_epoch && attempt.capture_epoch == state.keepalive_epoch) {
+      state.keepalive = std::move(attempt.keepalive);
+      available = bool(state.keepalive);
+    }
     auto receipt = anthropic_cache::SettlementEvidence{std::move(*attempt.ticket),
                                                        kind == anthropic_cache::Settlement::accepted ? anthropic_cache::SettlementKind::credited
                                                                                                      : anthropic_cache::SettlementKind::stale,
-                                                       std::move(observation)};
+                                                       std::move(observation), available};
     attempt.ticket.reset();
     return std::optional<anthropic_cache::SettlementEvidence>(std::move(receipt));
   }
@@ -410,6 +433,11 @@ struct AnthropicConverter {
                                                      std::shared_ptr<WireStorage> const& storage, GenerationState& owner, GenerationAttempt& attempt,
                                                      GenerationEvidence& evidence) {
     auto policy = economic_policy(config.model_options.at("anthropic_cache_policy"));
+    if(scope && scope->keepalive_requested && request.logical_scope_id == "pal:resident" && model_boolean(config, "anthropic_keepalive")) {
+      if(owner.keepalive_epoch == std::numeric_limits<std::uint64_t>::max()) return failure(FailureKind::unavailable);
+      attempt.capture_epoch = ++owner.keepalive_epoch;
+      owner.keepalive.reset();
+    }
     if(!policy) return invalid_shape_request("invalid Anthropic cache policy");
     auto description = describe_raw(config, request, storage, owner);
     if(auto* error = std::get_if<Failure>(&description)) return std::move(*error);
@@ -447,7 +475,18 @@ struct AnthropicConverter {
       if(policy->gateway != body.contains("session_id") || body.contains("prompt_cache_key"))
         return invalid_shape_request("Anthropic marker affinity mismatch");
       auto lower = prepare_http(config, body, streaming);
-      if(request.has_prefix()) {
+      if(attempt.capture_epoch && attempt.count && anthropic_cache::keepalive_eligible(body)) {
+        if(!storage) return unsupported_request("Anthropic keepalive requires resident sealed wire storage");
+        auto splices = projection_splices(std::move(state));
+        auto pair = anthropic_cache::assemble_keepalive_pair(body, splices, *storage, policy->gateway);
+        if(auto* error = std::get_if<Failure>(&pair)) return std::move(*error);
+        auto manifests = std::move(std::get<0>(pair));
+        auto heartbeat = prepare_http(config, body, false);
+        heartbeat.chunk_body = std::move(manifests.heartbeat);
+        // Copy only immutable chunk pins, not a single byte of the original wire.
+        attempt.keepalive.emplace(anthropic_cache::KeepaliveCarrier{*attempt.ticket, std::move(heartbeat), manifests.generation});
+        lower.chunk_body = std::move(manifests.generation);
+      } else if(request.has_prefix()) {
         auto splices = projection_splices(std::move(state));
         auto manifest = assemble_wire(body, splices, *storage);
         if(auto* error = std::get_if<Failure>(&manifest)) return std::move(*error);

@@ -6849,3 +6849,44 @@ reported invalid accesses. Proofs:
 
 The independent native keepalive/compact-prefix carrier and default
 route verification remain outstanding. No push or live restart.
+
+## Anthropic native heartbeat wire carrier (lower contract)
+
+The exception-disabled ABI 41 build passed. Fourteen lower carrier
+cases exercise the actual loaded Messages image and libcurl path:
+direct/gateway, contiguous/frozen, JSON/SSE generation, zero-output
+heartbeat response, provider refusal, explicit turn retirement,
+prepared heartbeat invalidation, accepted/rejected generation,
+manual thinking, forced tool selection, insufficient marker extent,
+and overlapping accepted turns. Every uploaded generation and
+heartbeat body matches the portable codec/injector/heartbeat oracle.
+Repeated heartbeat requests reuse every submitted byte pin and seal
+zero new bytes. On the large frozen-row fixture the warm generation
+reuses more than 1 MB of its upload and seals under 20 KB including
+the heartbeat edits. Replacing the projection for a nonresident
+request leaves the accepted resident carrier exact. The heartbeat
+does not reopen a retired Book. An older accepted, physically joined
+generation from another turn cannot replace the newer carrier.
+
+The full projection/model/host/cache and architecture regression
+passed 423 tests and eight intentional non-Responses Compact skips,
+including incompatible older same-mode image refusal. The final
+expanded carrier assertions passed all 14 cases. All 43 CTests and
+domain mypy (102 files) passed; the typed receipt module also passed.
+Four actual native driver subprocesses (direct contiguous,
+gateway retained streaming and delayed acceptance variants) ran
+under strict unsuppressed Memcheck: every heap block freed and zero
+errors in each process.
+
+Complete native registry TLC verification checked 39 safe
+configurations and detected all 127 expected mutants. The new
+carrier model composes two generated Book relations with the
+generated shape-stream relation; it detects preaccept publication,
+superseded publication, and stale first-pull admission. Runtime
+wire-edit and profile guards are independently tested, not claimed
+by the topology. Proofs: `/var/tmp/pal-anthropic-carrier.XSdBLu`.
+
+The lower carrier is not yet a default runtime keepalive route:
+the exact host-generation binding, cold lifecycle/renewal observer
+and compact-prefix proof still need to be connected and verified.
+No push or live restart.

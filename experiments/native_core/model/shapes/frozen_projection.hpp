@@ -42,6 +42,15 @@ inline ShapeResult<http::UploadChunk> seal_bytes(WireStorage& storage, std::stri
   return sealed;
 }
 
+// Optional root edit coordinates. The writer isolates just these small
+// boundaries while sealing ordinary fields once. Coordinates refer to
+// the immutable manifest returned by finish, never to mutable JSON.
+struct RootWireEdits {
+  std::string_view number_field, array_field, omit_field;
+  std::optional<std::size_t> number_chunk, array_end_chunk, omitted_chunk;
+  bool array_nonempty = false;
+};
+
 // A synchronous, request-local builder. The first refusal is retained and
 // explicitly returned by finish; no partial manifest can be published.
 class WireWriter {
@@ -148,13 +157,19 @@ public:
     }
     return preceding;
   }
-  void array_value(ir::Json const& tail, std::vector<http::UploadChunk> const& prefix, ItemSeam const* seam = nullptr, WireHead const* head = nullptr) {
+  void array_value(ir::Json const& tail, std::vector<http::UploadChunk> const& prefix, ItemSeam const* seam = nullptr, WireHead const* head = nullptr,
+                   RootWireEdits* edit = nullptr) {
     text("[");
     bool preceding = head && array_items(head->tail, head->prefix, head->first_item ? &*head->first_item : nullptr, false);
-    array_items(tail, prefix, seam, preceding);
+    preceding = array_items(tail, prefix, seam, preceding);
+    if(edit) {
+      flush();
+      edit->array_end_chunk = chunks_.size();
+      edit->array_nonempty = preceding;
+    }
     text("]");
   }
-  void root(ir::Json const& value, std::span<WireSplice const> splices) {
+  void root(ir::Json const& value, std::span<WireSplice const> splices, RootWireEdits* edit = nullptr) {
     if(!value.is_object()) {
       reject(invalid_shape_request("wire root must be object"));
       return;
@@ -167,14 +182,41 @@ public:
     text("{");
     bool first = true;
     for(auto it = value.begin(); it != value.end() && !failed_; ++it) {
+      bool omit = edit && it.key() == edit->omit_field;
+      if(omit) {
+        if(first) {
+          reject(invalid_shape_request("wire edit cannot omit first root field"));
+          return;
+        }
+        flush();
+        edit->omitted_chunk = chunks_.size();
+      }
       if(!first) text(",");
       first = false;
       key(it.key());
       auto found = std::find_if(splices.begin(), splices.end(), [&](auto const& s) { return s.field == it.key(); });
-      if(found == splices.end() || (found->prefix.empty() && !found->first_item && !found->head)) json(*it);
+      if(edit && it.key() == edit->number_field) {
+        if(!it->is_number_integer() || found != splices.end()) {
+          reject(invalid_shape_request("wire numeric edit field"));
+          return;
+        }
+        flush();
+        edit->number_chunk = chunks_.size();
+        json(*it);
+        flush();
+      } else if(edit && it.key() == edit->array_field) {
+        if(found == splices.end()) array_value(*it, {}, nullptr, nullptr, edit);
+        else if(found->kind == SpliceKind::array)
+          array_value(*it, found->prefix, found->first_item ? &*found->first_item : nullptr, found->head ? &*found->head : nullptr, edit);
+        else {
+          reject(invalid_shape_request("wire array edit field"));
+          return;
+        }
+      } else if(found == splices.end() || (found->prefix.empty() && !found->first_item && !found->head)) json(*it);
       else if(found->kind == SpliceKind::array)
         array_value(*it, found->prefix, found->first_item ? &*found->first_item : nullptr, found->head ? &*found->head : nullptr);
       else string_value(*it, found->prefix);
+      if(omit) flush();
     }
     text("}");
   }

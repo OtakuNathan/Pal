@@ -6,7 +6,7 @@
 namespace pal::native_v1::model::shapes {
 inline bool semantic_terminal(Observation const& o) noexcept {
   return std::holds_alternative<Completed>(o) || std::holds_alternative<Failure>(o) || std::holds_alternative<Cancelled>(o) ||
-         std::holds_alternative<Counted>(o) || std::holds_alternative<CompactionProposal>(o);
+         std::holds_alternative<Counted>(o) || std::holds_alternative<CompactionProposal>(o) || std::holds_alternative<KeepaliveCompleted>(o);
 }
 
 // Most wire events produce a single observation. Allocate the tail only

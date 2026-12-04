@@ -63,7 +63,7 @@ def build():
     return Path(root).resolve()
 
 
-def exchange(build, shape, steps, *, instructions=False, marker=False, fail_at=(), real_sse=False):
+def exchange(build, shape, steps, *, instructions=False, marker=False, fail_at=(), real_sse=False, heartbeat_response=False):
     seen = []
     lock = threading.Lock()
 
@@ -83,6 +83,10 @@ def exchange(build, shape, steps, *, instructions=False, marker=False, fail_at=(
             data = json.dumps({"type": "error", "error": {"type": "overloaded_error", "message": "fixture"}}
                               if failed else {"input_tokens": 41}
                               if self.path.endswith(("/input_tokens", "/count_tokens")) else response(shape)).encode()
+            if heartbeat_response and not failed and json.loads(raw).get("max_tokens") in (0, 1):
+                data = json.dumps({"id": "heartbeat", "type": "message", "role": "assistant",
+                    "content": [], "usage": {"input_tokens": 12, "output_tokens": 0,
+                    "cache_read_input_tokens": 4000, "cache_creation_input_tokens": 0}}).encode()
             content_type = "application/json"
             if real_sse and not failed and json.loads(raw).get("stream"):
                 from tests.isolated_demo.developer.test_native_model_service import stream_frames

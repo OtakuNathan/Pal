@@ -870,11 +870,17 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Decisi
 template <> struct py_backend::converter<::pal::native_v1::model::GenerationCacheScope> {
   static optional<::pal::native_v1::model::GenerationCacheScope> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
-    if(!tuple(value, 2)) return {};
+    if(!tuple(value, 2) && !tuple(value, 3)) return {};
     auto turn = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 0));
     auto frontier = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
     if(!turn || !frontier) return {};
-    return m::GenerationCacheScope{std::move(*turn), std::move(*frontier)};
+    bool requested = false;
+    if(tuple(value, 3)) {
+      auto* flag = PyTuple_GET_ITEM(value, 2);
+      if(!PyBool_Check(flag)) return {};
+      requested = flag == Py_True;
+    }
+    return m::GenerationCacheScope{std::move(*turn), std::move(*frontier), requested};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::HostGenerate> {
@@ -1006,9 +1012,10 @@ inline PyObject* economic_observation(ac::LedgerObservation const& value) {
                                                   economic_track_observation(value.frontier)));
 }
 inline PyObject* economic_settlement(py_backend::context_t& ctx, ac::SettlementEvidence const& value) {
-  return history_py_detail::checked(Py_BuildValue("(NNNNiN)", text(ctx, value.ticket.scope.logical_scope), text(ctx, value.ticket.scope.turn),
+  return history_py_detail::checked(Py_BuildValue("(NNNNiNO)", text(ctx, value.ticket.scope.logical_scope), text(ctx, value.ticket.scope.turn),
                                                   number(value.ticket.incarnation), number(value.ticket.sequence), static_cast<int>(value.kind),
-                                                  value.observation ? economic_observation(*value.observation) : Py_NewRef(Py_None)));
+                                                  value.observation ? economic_observation(*value.observation) : Py_NewRef(Py_None),
+                                                  value.keepalive_available ? Py_True : Py_False));
 }
 inline PyObject* economic_evidence(py_backend::context_t& ctx, ac::Evidence const& value) {
   auto const& plan = value.plan;
@@ -1354,6 +1361,8 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostObservatio
             return delta_tag(ctx, 13, value,
                              history_py_detail::checked(
                                  Py_BuildValue("(NiNN)", text(ctx, item.item_id), static_cast<int>(item.kind), identity.release(), linked.release())));
+          } else if constexpr(std::is_same_v<T, m::KeepaliveCompleted>) {
+            return tagged(21, text(ctx, provider_evidence(item.evidence).dump()));
           } else if constexpr(std::is_same_v<T, m::Completed>) {
             if(!item.response) return tagged(7, failure(ctx, m::host_failure(m::FailureKind::protocol, m::Extent::submitted)));
             if(item.replay != m::ReplayProof::exact || !item.response->message.replay) {

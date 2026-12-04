@@ -80,7 +80,10 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
     CountDigest digest;
   };
   struct CompactOp {};
-  using Operation = std::variant<GenerateOp, CountOp, CompactOp>;
+  struct KeepaliveOp {
+    anthropic_cache::Ticket ticket;
+  };
+  using Operation = std::variant<GenerateOp, CountOp, CompactOp, KeepaliveOp>;
   struct Stream {
     ShapeStreamMachine phase;
     Operation operation;
@@ -166,6 +169,10 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       return bytes;
     }
     Observation decode_body(Stream& stream, ir::Json value) {
+      if(std::holds_alternative<KeepaliveOp>(stream.operation)) {
+        if constexpr(requires { Converter::decode_keepalive(std::move(value)); }) return Converter::decode_keepalive(std::move(value));
+        else return failure(FailureKind::unsupported, Extent::submitted, "shape keepalive decoder unavailable");
+      }
       if(std::holds_alternative<CountOp>(stream.operation)) {
         if constexpr(supports_count) {
           auto counted = Converter::decode_count(std::move(value));
@@ -280,6 +287,28 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       ++next_id;
       return complete<GenerateResult>(done, StreamOpened{{id}, wire_bytes, std::move(evidence)});
     }
+    template <class Done> portal::async_submission execute(PrepareKeepalive cmd, Done done) {
+      if constexpr(requires { Converter::prepare_keepalive(generation_policy_owner, cmd.ticket); }) {
+        if(!cmd.timeout_ms) return complete<GenerateResult>(done, invalid_shape_request("invalid keepalive timeout"));
+        if(!next_id || streams.size() + auxiliaries.size() >= 8) return complete<GenerateResult>(done, failure(FailureKind::unavailable));
+        auto prepared = Converter::prepare_keepalive(generation_policy_owner, cmd.ticket);
+        if(auto* error = std::get_if<Failure>(&prepared)) return complete<GenerateResult>(done, std::move(*error));
+        auto request = std::move(std::get<0>(prepared));
+        request.timeout_ms = cmd.timeout_ms;
+        request.timeout_mode = http::TimeoutMode::total;
+        auto size = wire_size(request);
+        if(auto* error = std::get_if<Failure>(&size)) return complete<GenerateResult>(done, std::move(*error));
+        auto id = next_id;
+        if(!streams.try_emplace(id, std::move(request), Operation(KeepaliveOp{std::move(cmd.ticket)})).second)
+          return complete<GenerateResult>(done, failure(FailureKind::unavailable));
+        ++next_id;
+        return complete<GenerateResult>(done, StreamOpened{{id}, std::get<0>(size)});
+      } else return complete<GenerateResult>(done, unsupported_request("shape keepalive unavailable"));
+    }
+    template <class Done> portal::async_submission execute(DropKeepalive cmd, Done done) {
+      if constexpr(requires { Converter::drop_keepalive(generation_policy_owner, cmd.ticket); }) Converter::drop_keepalive(generation_policy_owner, cmd.ticket);
+      return complete<CloseResult>(done, Joined{});
+    }
     template <class Done> portal::async_submission execute(Next cmd, Done done) {
       auto it = streams.find(cmd.id.value);
       if(it == streams.end()) return complete<Observation>(done, failure(FailureKind::closed));
@@ -294,6 +323,16 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       }
       if(s.phase.state() == ShapeStreamMachine::State::Prepared) {
         if(!s.prepared) shape_stream_invariant();
+        if(auto* heartbeat = std::get_if<KeepaliveOp>(&s.operation)) {
+          bool current = false;
+          if constexpr(requires { Converter::keepalive_current(generation_policy_owner, heartbeat->ticket); })
+            current = Converter::keepalive_current(generation_policy_owner, heartbeat->ticket);
+          if(!current) {
+            if(!s.phase.template dispatch<ShapeStreamMachine::Event::Refuse>()) shape_stream_invariant();
+            streams.erase(it);
+            return complete<Observation>(done, failure(FailureKind::closed, Extent::not_submitted, "retired keepalive carrier"));
+          }
+        }
         if(auto error = admit_policy(s.policy_attempt)) {
           discard_policy(s.policy_attempt);
           if(!s.phase.template dispatch<ShapeStreamMachine::Event::Refuse>()) shape_stream_invariant();
