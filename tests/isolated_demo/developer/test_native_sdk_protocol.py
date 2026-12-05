@@ -124,6 +124,9 @@ def assert_anthropic(result, reference, *, truncated=False):
 
 
 def test_official_fixture_provenance_and_vocabulary():
+    from scripts.check_native_shape_disposition import check
+
+    assert check() == (403, 945)
     for case in MANIFEST["cases"]:
         assert hashlib.sha256((CORPUS / case["path"]).read_bytes()).hexdigest() == case["sha256"]
     assert {p: MANIFEST["sources"][p]["commit"] for p in ("openai", "anthropic", "google")} == REFERENCE["source_commits"]

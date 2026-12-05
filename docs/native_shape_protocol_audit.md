@@ -259,3 +259,26 @@ receipt. Generated vocabulary now covers 403 names across 36 families.
 The exception-disabled shape driver and 150 offline differential and
 negative-combination tests passed locally. These additions have not
 been activated in the resident Pal process.
+
+The direct-profile disposition ledger now enumerates all 403 names and
+945 variant-field tuples in the 36 reviewed finite families, including
+requiredness. The audit fails if a name, field tuple, or requiredness
+changes without explicit review. It distinguishes semantic authority,
+retained metadata, ignored request/diagnostic echoes, direct provider
+failures, advisory events, and non-enabled profile or beta inventory.
+It does not claim recursive validation of every opaque diagnostic or
+request echo against all 1,337 declarations.
+
+Responses output-text delta/done log probabilities are now retained
+and validated against terminal replay, with the documented distinction
+between event log-probability records and terminal token bytes. Messages
+stop_sequence is a nullable string, not an array, and repeated or
+contradictory stop metadata is rejected. Documented context-window and
+pause-turn stops produce provider failures rather than invented
+successful retries. The exception-disabled shape driver and 161
+offline differential/negative tests passed. Regeneration checks
+against all pinned official source inputs and the independent SDK
+oracles passed. The complete native generated-model registry,
+including actual TLC and its expected mutant counterexamples, ran
+successfully (not only inventory). Full release build/regression is
+still a separate gate.
