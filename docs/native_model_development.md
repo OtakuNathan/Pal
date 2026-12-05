@@ -339,3 +339,34 @@ Valgrind 运行独立 native driver（从 `ctest --show-only=json-v1` 获取准�
 - 测试不通过？先区分 grammar、guard、binding、projection、transport、generation/lifecycle、fixture 环境；诚实拒绝，不隐藏错误或自动重发。
 
 **最终目标：核心稳定、model 与 shape 可独立演化，边界类型安全，错误诚实，冻结的东西不重复做，所有生命周期与状态转换都有证据。**
+
+## Thinking settings and history transitions
+
+The endpoint assembly is the policy authority. Its cold binding description
+returns an optional documented `effort_allowed_levels` vocabulary and a
+desired-level → allowable-root-level `effort_append_from` relation. The typed
+host validates those facts and separates them from the shape's wire options.
+Control only validates and commits the requested setting. The history owner
+uses the relation to append an effort event or retain the old root until a
+successful Compact; it must not choose a provider policy or rewrite frozen L.
+The effective root and chronological update are independent durable facts.
+Neither an OAuth token nor a provider request is needed for selecting a level.
+
+Provider review (2026-12-05; documented wire behavior, not a claim of an
+authenticated live provider test):
+
+| Route | Model families | Pal's policy and evidence |
+|---|---|---|
+| OpenAI Responses | GPT-6.2 Astra/Sol, GPT-6 Astra/Sol/Luna, GPT-6.1 Sol/Terra | Verified standard-mode routes use chronological configuration items before the next user input; root unchanged. GPT-6.2 rejects off/minimal. [Reasoning guide](https://developers.openai.com/api/docs/guides/reasoning), [prefix guide](https://developers.openai.com/api/docs/guides/keep-prefix-unchanged), [GPT-6.2 models](https://developers.openai.com/api/docs/guides/latest-model). |
+| Anthropic Messages | Fable/Mythos 5.1/5.2, Opus 5/5.5, Sonnet 5.5, Haiku 5.5 | Chronological system-message output configuration with the required beta; on/off remains a Compact boundary. [Per-message effort](https://platform.claude.com/docs/en/build-with-claude/effort-per-message), [effort levels](https://platform.claude.com/docs/en/build-with-claude/effort). |
+| OpenRouter | OpenAI GPT-6-family Responses; Claude Opus 5.5 Messages | Gateway supports model-specific updates; admit only independently verified route/shape combinations (currently GPT-6.2 Sol Responses and Claude Opus 5.5 Messages). Do not infer support for every model or pro-mode variant. [Gateway reasoning contract](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens#changing-effort-mid-conversation). |
+| DeepSeek | Flash and V4/V4.1 Pro, Completion/Messages/Responses shapes | Root effort / thinking mode, Compact boundary. Preserve original tool-call reasoning according to the bound shape. [Thinking guide](https://api-docs.deepseek.com/guides/thinking_mode/), [Messages compatibility](https://api-docs.deepseek.com/guides/anthropic_api/), [model discovery](https://api-docs.deepseek.com/api/list-models/). |
+| Z.AI / BigModel | GLM-5.3 Flash, GLM-5.4 | Root-only low/high/max; off is not a valid API setting. Compact boundary. [Z.AI thinking](https://docs.z.ai/guides/capabilities/thinking), [BigModel thinking](https://docs.bigmodel.cn/cn/guide/capabilities/thinking). |
+| Gemini Interactions | 4 Carbon (low/medium/high); 4 Neon/Hydrogen (also xhigh) | Root generation config, Compact boundary; retain thought signatures and continuation authority. [Thinking levels](https://ai.google.dev/gemini-api/docs/thinking), [Interactions](https://ai.google.dev/gemini-api/docs/interactions). |
+| ChatGPT subscription | GPT-6 Luna, GPT-6.2 Astra/Sol | Subscription assembly owns OAuth and transport. No chronological effort support is inferred from public Responses: root changes await Compact until that access route has an explicit verified contract. Existing subscription loopback tests remain required. |
+
+Keep the Python runtime as the differential oracle for valid configured
+levels. Unsupported declarations are explicit configuration failures rather
+than silently mapped into another effort. Any new chronological route must
+have documented placement, root preservation, replay and mode constraints,
+native/portable wire comparisons, and a multi-turn private client dogfood.

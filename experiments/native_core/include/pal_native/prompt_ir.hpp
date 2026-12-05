@@ -127,7 +127,11 @@ inline bool adapted_tool_inventory(Message const& message) noexcept {
 // Tool-authored user contexts carry arbitrary plugin satellites. Their
 // exact call-derived identity separates them from provider control fields.
 inline bool authored_tool_context(Message const& message) noexcept {
-  if(message.role != Role::user || message.semantic_kind != "reference" || message.replay) return false;
+  if(message.role != Role::user || message.replay) return false;
+  if(message.semantic_kind != "reference") {
+    auto flag = message.metadata.find("pal_authored");
+    if(message.semantic_kind != "runtime_context_skill" || flag == message.metadata.end() || !flag->is_boolean() || !flag->get<bool>()) return false;
+  }
   auto call = message.metadata.find("source_tool_call_id"), name = message.metadata.find("source_tool_name");
   if(call == message.metadata.end() || name == message.metadata.end() || !call->is_string() || !name->is_string()) return false;
   auto source = std::string_view(call->get_ref<std::string const&>());
@@ -155,9 +159,27 @@ inline bool runtime_artifact_field(std::string_view key) noexcept {
   return key == "delivery_failed" || key == "event_id" || key == "event_kind" || key == "origin_turn" || key == "session_id" || key == "source" ||
          key == "observation_id" || key == "source_revision" || key == "opening_turn_id";
 }
+enum class SummaryLocal { none, text, native_window };
+inline SummaryLocal summary_local_kind(Message const& message) noexcept {
+  if(message.role != Role::assistant || message.semantic_kind != "runtime_context_summary") return SummaryLocal::none;
+  if(message.replay) return message.replay->payload.contains("_pal_compaction") ? SummaryLocal::native_window : SummaryLocal::none;
+  auto schema = message.metadata.find("schema"), kind = message.metadata.find("kind");
+  if(schema == message.metadata.end() || !schema->is_string() || *schema != "pal.compaction.continuity.v1" || kind == message.metadata.end() ||
+     !kind->is_string() || (*kind != "pal" && *kind != "bunshin"))
+    return SummaryLocal::none;
+  return SummaryLocal::text;
+}
+inline bool summary_local_field(SummaryLocal kind, std::string_view key) noexcept {
+  if(kind == SummaryLocal::text)
+    return key == "schema" || key == "kind" || key == "summary" || key == "continuity" || key == "memory_candidates" || key == "compaction_diagnostics" ||
+           key == "conversation_history";
+  if(kind == SummaryLocal::native_window) return key == "compact_source_ids" || key == "retained_result_refs" || key == "conversation_history";
+  return false;
+}
 inline bool model_local_field(Message const& message, std::string_view key) noexcept {
   return authored_tool_context(message) || history_local_field(key) || (authored_context_field(key) && authored_prompt_context(message)) ||
-         (runtime_artifact_field(key) && authored_runtime_artifact(message)) || (key == "protocol_tool_inventory_adapted" && adapted_tool_inventory(message));
+         (runtime_artifact_field(key) && authored_runtime_artifact(message)) || summary_local_field(summary_local_kind(message), key) ||
+         (key == "protocol_tool_inventory_adapted" && adapted_tool_inventory(message));
 }
 // A sealed batch owns its bytes and exactly one cross-owner read lineage.
 // The shared lifetime pin is independent of Lease's access authority.
@@ -221,10 +243,11 @@ class MetadataView {
   MetadataSelection selection_;
   bool authored_ = false, adapted_ = false, tool_context_ = false, runtime_artifact_ = false;
   friend struct MessageView;
+  SummaryLocal summary_ = SummaryLocal::none;
   bool visible(std::string_view key) const noexcept {
     return selection_ == MetadataSelection::all ||
            (!tool_context_ && !history_local_field(key) && !(authored_ && authored_context_field(key)) && !(runtime_artifact_ && runtime_artifact_field(key)) &&
-            !(adapted_ && key == "protocol_tool_inventory_adapted"));
+            !(adapted_ && key == "protocol_tool_inventory_adapted") && !summary_local_field(summary_, key));
   }
   template <class F> auto read_message(F fn) const -> std::invoke_result_t<F, Message const&> {
     using R = std::invoke_result_t<F, Message const&>;
@@ -244,6 +267,7 @@ class MetadataView {
       adapted_ = adapted_tool_inventory(message);
       tool_context_ = authored_tool_context(message);
       runtime_artifact_ = authored_runtime_artifact(message);
+      summary_ = summary_local_kind(message);
     });
   }
 

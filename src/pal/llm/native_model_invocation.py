@@ -58,6 +58,9 @@ _AUTHORED_LOCAL_MESSAGE = frozenset({"pal_authored", "scope_turn_id", "context_k
 # metadata and replay-bearing messages must still fail admission.
 _ARTIFACT_LOCAL_MESSAGE = frozenset({"delivery_failed", "event_id", "event_kind", "origin_turn",
     "session_id", "source", "observation_id", "source_revision", "opening_turn_id"})
+_TEXT_SUMMARY_LOCAL_MESSAGE = frozenset({"schema", "kind", "summary", "continuity",
+    "memory_candidates", "compaction_diagnostics", "conversation_history"})
+_NATIVE_SUMMARY_LOCAL_MESSAGE = frozenset({"compact_source_ids", "retained_result_refs", "conversation_history"})
 _AUTH = {
     WireShape.OPENAI_COMPLETION: ("Authorization", "Bearer "),
     WireShape.OPENAI_RESPONSE: ("Authorization", "Bearer "),
@@ -75,6 +78,12 @@ def _unsupported(reason: str) -> NativeModelError:
 
 
 def _local_message_fields(message: LLMMessageIR) -> frozenset[str]:
+    if message.role is MessageRole.ASSISTANT and message.semantic_kind == "runtime_context_summary":
+        if (message.replay is None and message.metadata.get("schema") == "pal.compaction.continuity.v1"
+                and message.metadata.get("kind") in ("pal", "bunshin")):
+            return _LOCAL_MESSAGE | _TEXT_SUMMARY_LOCAL_MESSAGE
+        if message.replay is not None and "_pal_compaction" in message.replay.payload:
+            return _LOCAL_MESSAGE | _NATIVE_SUMMARY_LOCAL_MESSAGE
     if (message.role is MessageRole.USER and message.semantic_kind == "runtime_context_artifact"
             and message.replay is None):
         return _LOCAL_MESSAGE | _ARTIFACT_LOCAL_MESSAGE
@@ -433,7 +442,8 @@ class NativeRouteAdmission:
         effort_route = (bool(native_binding.wire_options.get("effort_updates")) if native_binding is not None else
                         supports_effort_updates(context.wire_shape,spec.model_id,spec.base_url,spec.capabilities_blob))
         scoped = anthropic_scope and scoped_route
-        effort = responses or (anthropic_scope and context.wire_shape == WireShape.ANTHROPIC_MESSAGES and effort_route)
+        effort = ((responses and (native_binding is None or effort_route))
+                  or (anthropic_scope and context.wire_shape == WireShape.ANTHROPIC_MESSAGES and effort_route))
         if ((scoped_route and not scoped)
                 or (not responses and ((not shape_policy and any(level != "off" for level in spec.thinking_levels_blob))
                     or (effort_route and not effort)))):

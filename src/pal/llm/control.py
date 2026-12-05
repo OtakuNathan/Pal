@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from pal.control import interactions
-from pal.control.contracts import ControlAction
+from pal.control.contracts import ControlAction, ControlRoute
 from pal.control.runtime_contracts import CORE_CONTROL, ControlBusyError, ControlRuntimePort, NativeSwitchPromptOwner
 from pal.core.contracts import PendingControlRequest
 from pal.core.control_action_registry import ControlActionSpec
@@ -170,12 +170,20 @@ class LLMControl:
         if previous is not None and previous.payload.get("stage") == "executing":
             await self._host.reply(action, "A model switch is already executing.")
             return
-        request.expired_delivery = interactions.terminal_delivery_for_interaction(
-            request.route, interaction_id=interactions.control_panel_interaction_id(request.route),
-            interaction_kind="control_panel", text="This model selection expired.",
-            delivery_kind="interactive_expire")
+        self._bind_model_selection_reply(request, action.route)
         scope.put(request)
         await self._render_model_switch_async(request, status)
+
+    @staticmethod
+    def _bind_model_selection_reply(request: PendingControlRequest, route: ControlRoute) -> None:
+        # The request identity and control scope remain fixed. The next
+        # validated human step carries its own reply handle (socket request ID,
+        # Telegram callback, etc.); never respond to a previously completed step.
+        request.route = route
+        request.expired_delivery = interactions.terminal_delivery_for_interaction(
+            route, interaction_id=interactions.control_panel_interaction_id(route),
+            interaction_kind="control_panel", text="This model selection expired.",
+            delivery_kind="interactive_expire")
 
     async def _render_model_switch_async(
         self, request: PendingControlRequest, status: dict[str, Any] | None = None,
@@ -247,6 +255,7 @@ class LLMControl:
             await self._complete_model_switch_reply_async(action, request, "Model configuration changed. Use /model again.")
             return
         if operation == "confirm" and request.payload["stage"] == "confirm":
+            self._bind_model_selection_reply(request, action.route)
             request.payload.update(stage="think", compact_confirmed=True)
             await self._render_model_switch_async(request)
             return
@@ -262,6 +271,7 @@ class LLMControl:
                 action, request, "Invalid thinking level for the target model.", preserve_panel=True,
             )
             return
+        self._bind_model_selection_reply(request, action.route)
         try:
             lease = await self._host.begin_context_change("model_switch")
         except ControlBusyError as exc:

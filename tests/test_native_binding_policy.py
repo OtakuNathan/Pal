@@ -61,8 +61,16 @@ def test_native_binding_policy_parity(native_module,provider,model,shape,url,cac
             assert options["reasoning_context"]==request_parameter_supported(context,"reasoning.context")
             assert options["send_store"]==request_parameter_supported(context,"store")
             assert options["send_include"]==request_parameter_supported(context,"include")
-        if shape in ("openai_response","anthropic_messages"):
-            assert options["effort_updates"]==supports_effort_updates(shape,model,url,caps)
+        expected_effort = supports_effort_updates(shape,model,url,caps)
+        assert options.get("effort_updates", False) == expected_effort
+        assert value.supports_effort_updates == expected_effort
+        from pal.llm.effort_updates import can_append
+        levels = value.effort_allowed_levels or ("off", "minimal", "low", "medium", "high", "xhigh", "max")
+        facts = {"thinking_levels": levels, "supports_effort_updates": expected_effort}
+        native_facts = {**facts, "effort_append_from": value.effort_append_from}
+        for base in levels:
+            for desired in levels:
+                assert can_append(native_facts, base, desired) == can_append(facts, base, desired)
         if shape=="anthropic_messages":
             assert options["turn_scoped_instructions"]==supports_turn_scoped_instructions(shape,model,url,caps)
         if context.capabilities.get("sampling_policy") is not None:
@@ -172,3 +180,57 @@ def test_runtime_applies_selected_assembly_auxiliary_route(native_module, monkey
         assert runtime._target_input_budget(spec, 1024) == 1000
     finally:
         runtime.close()
+
+
+# Reviewed model families currently deployed by Pal. Keep this table independent
+# of the runtime DB; it is a reproducible, credential-free contract fixture.
+_FIVE = ("low", "medium", "high", "xhigh", "max")
+_GLM = ("low", "high", "max")
+_CURRENT_THINK_ROUTES = [
+    ("openai", model, "openai_response", "https://api.openai.com/v1", "default_assembly", _FIVE)
+    for model in ("gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol")
+] + [
+    ("chatgpt", model, "openai_response", "https://chatgpt.com/backend-api/codex", "chatgpt_assembly", _FIVE)
+    for model in ("gpt-6-luna", "gpt-6.2-astra", "gpt-6.2-sol")
+] + [
+    ("openrouter", "openai/" + model, "openai_response", "https://openrouter.ai/api/v1", "default_assembly",
+     ("off", *_FIVE) if model in ("gpt-6-luna", "gpt-6-sol", "gpt-6.1-terra") else _FIVE)
+    for model in ("gpt-6-luna", "gpt-6-sol", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol")
+] + [
+    ("openrouter", "anthropic/claude-opus-5.5", "anthropic_messages", "https://openrouter.ai/api", "default_assembly", _FIVE),
+    ("deepseek", "deepseek-flash", "anthropic_messages", "https://api.deepseek.com/anthropic", "deepseek_assembly", ("off", *_GLM)),
+    ("deepseek", "deepseek-v4.1-pro", "anthropic_messages", "https://api.deepseek.com/anthropic", "deepseek_assembly", _GLM),
+    ("bigmodel", "glm-5.3-flash", "openai_completion", "https://open.bigmodel.cn/api/paas/v4", "default_assembly", _GLM),
+    ("bigmodel", "glm-5.4", "anthropic_messages", "https://open.bigmodel.cn/api/anthropic", "default_assembly", _GLM),
+    ("zai", "glm-5.3-flash", "openai_completion", "https://api.z.ai/api/paas/v4", "default_assembly", _GLM),
+    ("zai", "glm-5.4", "openai_completion", "https://api.z.ai/api/paas/v4", "default_assembly", _GLM),
+] + [
+    ("google", model, "gemini_interactions", "https://generativelanguage.googleapis.com/v1beta", "gemini_assembly",
+     ("low", "medium", "high") if model.endswith("carbon") else ("low", "medium", "high", "xhigh"))
+    for model in ("gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon")
+]
+
+
+@pytest.mark.parametrize("provider,model,shape,url,assembly,levels", _CURRENT_THINK_ROUTES)
+def test_current_model_thinking_policy_against_portable_oracle(native_module, provider, model, shape, url, assembly, levels):
+    from pal.llm.effort_updates import can_append
+
+    host = NativeModelHost(native_module)
+    try:
+        caps = {"prompt_cache": {"enabled": False}}
+        if provider == "chatgpt":
+            caps["access_profile"] = "chatgpt_subscription"
+        value = host.binding_policy(assembly, provider=provider, model=model, shape=shape, url=url,
+            capabilities=caps, minimum=1024, threshold=1024,
+            auth="oauth" if provider == "chatgpt" else "api_key_ref",
+            transport="websocket" if provider == "chatgpt" else "http")
+        assert value.effort_allowed_levels is not None and set(levels) <= set(value.effort_allowed_levels)
+        portable = {"thinking_levels": levels, "supports_effort_updates": supports_effort_updates(shape, model, url, caps)}
+        native = {**portable, "supports_effort_updates": value.supports_effort_updates,
+                  "effort_append_from": value.effort_append_from}
+        assert native["supports_effort_updates"] == portable["supports_effort_updates"]
+        for base in levels:
+            for wanted in levels:
+                assert can_append(native, base, wanted) == can_append(portable, base, wanted)
+    finally:
+        host.close()

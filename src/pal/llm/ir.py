@@ -832,7 +832,11 @@ class LLMMessageIR:
 
 
 def authored_tool_context(message: LLMMessageIR) -> bool:
-    if message.role is not MessageRole.USER or message.semantic_kind != "reference" or message.replay is not None:
+    if message.role is not MessageRole.USER or message.replay is not None:
+        return False
+    if message.semantic_kind != "reference" and not (
+        message.semantic_kind == "runtime_context_skill" and message.metadata.get("pal_authored") is True
+    ):
         return False
     call = message.metadata.get("source_tool_call_id")
     name = message.metadata.get("source_tool_name")

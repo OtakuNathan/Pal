@@ -387,6 +387,7 @@ class LLMMetadata:
     route_origin: str | None = None
     replay_compatible_bindings: list[list[str]] | None = None
     supports_effort_updates: bool = False
+    effort_append_from: dict[str, tuple[str, ...]] | None = None
     supports_suffix_instructions: bool = False
     supports_response_instructions: bool = False
     supports_request_instructions: bool = False
@@ -395,7 +396,10 @@ class LLMMetadata:
 
     def to_payload(self) -> dict[str, Any]:
         from dataclasses import asdict
-        return asdict(self)
+        result = asdict(self)
+        if self.effort_append_from is None:
+            result.pop("effort_append_from")
+        return result
 
 
 @dataclass(frozen=True)

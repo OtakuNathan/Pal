@@ -1,0 +1,282 @@
+"""Human control smoke over the real private socket and native provider path.
+
+The fake provider is local, but the model image receives real endpoint identity
+and its normal strategy policy. Only the final transport destination is
+redirected; no production credentials or network calls are used.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import signal
+import sys
+import threading
+from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from uuid import uuid4
+
+import pytest
+
+from pal.bootstrap import compose_runtime
+from pal.channel.endpoints.socket_protocol import read_socket_message
+from pal.llm import LLMEndpointRepository, RuntimeSettingRepository
+from pal.llm.continuity_compaction import CONTINUITY_FIELDS
+from pal.llm.native_model_service import NativeModelHost
+from pal.runtime_app import PalRuntimeApp
+from pal.tty.session import SocketSession
+from pal.wizard import WizardService
+from tests.test_native_live_bridge import native_module  # noqa: F401
+
+
+class OperatorProvider:
+    def __init__(self):
+        self.requests: list[tuple[str, dict]] = []
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                owner.requests.append((self.path, request))
+                number = len(owner.requests)
+                model = request.get("model", "")
+                raw = json.dumps(request, ensure_ascii=False)
+                compact = ("<compact_source" in raw or "The final visible JSON checkpoint" in raw)
+                text = json.dumps({"schema": "pal.compaction.continuity.v1", "kind": "pal",
+                    "summary": {"summary": "fixture continuity after model handoff"},
+                    "continuity": {field: [] for field in CONTINUITY_FIELDS}, "memory_candidates": []}) if compact else f"fixture reply {number}"
+                usage = {"input_tokens": 120, "output_tokens": 15}
+                if self.path.endswith(("/input_tokens", "/count_tokens", ":countTokens")):
+                    response = {"input_tokens": 120, "total_tokens": 120, "totalTokens": 120}
+                elif self.path.endswith("/responses"):
+                    response = {"id": f"resp_{number}", "object": "response", "model": model, "status": "completed",
+                        "output": [{"type": "message", "id": f"msg_{number}", "role": "assistant", "status": "completed",
+                                    "content": [{"type": "output_text", "text": text, "annotations": []}]}], "usage": usage}
+                elif self.path.endswith("/messages"):
+                    response = {"id": f"msg_{number}", "type": "message", "model": model, "role": "assistant",
+                        "content": [{"type": "text", "text": text}], "stop_reason": "end_turn", "usage": usage}
+                elif self.path.endswith("/chat/completions"):
+                    response = {"id": f"chat_{number}", "object": "chat.completion", "model": model,
+                        "choices": [{"index": 0, "message": {"role": "assistant", "content": text,
+                                      "reasoning_content": "fixture reasoning"}, "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 120, "completion_tokens": 15}}
+                elif self.path.endswith("/interactions"):
+                    response = {"id": f"interaction_{number}", "model": model, "status": "completed",
+                        "steps": [{"type": "model_output", "content": [{"type": "text", "text": text}]}],
+                        "usage": {"total_input_tokens": 120, "total_output_tokens": 15}}
+                else:
+                    self.send_error(400, "unexpected fixture operation")
+                    return
+                wire = json.dumps(response).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(wire)))
+                self.end_headers()
+                self.wfile.write(wire)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{self.server.server_port}/v1"
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
+
+
+@pytest.mark.parametrize("native_core", [False, True], ids=["python-oracle", "native"])
+def test_private_native_operator_think_and_model_switch(native_module, tmp_path, monkeypatch, native_core):
+    from pal.core.native_profile import _PILOTS
+    for variable in _PILOTS.values():
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv("PAL_OPERATOR_FIXTURE_KEY", "synthetic-local-key")
+    fixture = OperatorProvider()
+    root = tmp_path / "runtime"
+    prepare = NativeModelHost.prepare_endpoint_plan
+
+    def redirect(self, config):
+        assert config.base_url.startswith("https://")
+        return prepare(self, replace(config, base_url=fixture.url))
+
+    monkeypatch.setattr(NativeModelHost, "prepare_endpoint_plan", redirect)
+    from pal.llm.http_transport import SDKJSONTransport
+    frames = SDKJSONTransport.frames
+    def redirect_sdk(self, request):
+        assert not native_core, "strict native path entered portable SDK"
+        assert request.base_url.startswith("https://")
+        return frames(self, replace(request, base_url=fixture.url))
+    monkeypatch.setattr(SDKJSONTransport, "frames", redirect_sdk)
+
+    async def run():
+        wizard = WizardService()
+        provisioned = wizard.provision_stub_runtime(root)
+        repository = LLMEndpointRepository()
+        stub = repository.get("stub-stub-model")
+        stub.enabled = False
+        stub.save()
+        # Real routing identities and real strategy, only I/O is loopback.
+        settings = RuntimeSettingRepository()
+        sources = [
+            ("openai", "gpt-6.2-sol", "openai_response", "https://api.openai.com/v1"),
+            ("anthropic", "claude-opus-5.5", "anthropic_messages", "https://api.anthropic.com"),
+            ("zai", "glm-5.4", "openai_completion", "https://api.z.ai/api/paas/v4"),
+            ("google", "gemini-4-carbon", "gemini_interactions", "https://generativelanguage.googleapis.com/v1beta"),
+        ]
+        for provider, model, shape, url in sources:
+            levels = ["low", "high", "max"] if provider == "zai" else ["low", "medium", "high"]
+            caps = {"prompt_cache": {"enabled": False}}
+            if provider == "google":
+                caps["continuation_mode"] = "full"
+            repository.upsert(endpoint_id=f"{provider}-{model}", provider=provider, model_id=model,
+                display_name=model, wire_shape=shape, transport="http", base_url=url,
+                auth_kind="api_key_ref", credential_ref="PAL_OPERATOR_FIXTURE_KEY", context_window=200_000,
+                max_output_tokens=8192, thinking_levels_blob=levels,
+                default_thinking_level="low", supports_tools=True, supports_streaming=False,
+                supports_vision=False, input_modalities_blob=["text"], output_modalities_blob=["text"],
+                priority=0, enabled=True, capabilities_blob=caps)
+        settings.set_active_llm_endpoint_id("openai-gpt-6.2-sol")
+        handle = compose_runtime(wizard=wizard, registration=provisioned.registration,
+                                 database=provisioned.database, native_core=native_core)
+        assert handle.native_profile.model_required == native_core
+        app = PalRuntimeApp(handle)
+        task = asyncio.create_task(app.run(), name="private.native.operator")
+        session = None
+        completed = False
+
+        async def idle():
+            async with asyncio.timeout(15):
+                while True:
+                    if task.done():
+                        task.result()
+                    if native_core:
+                        view = handle.core.bridge.snapshot()
+                        if (handle.core._started and view["serving"] and view["phase"] == "idle"
+                                and not view["pending_users"] and not view["owner_work_active"]
+                                and not view["source_scan_pending"]):
+                            return
+                    elif not handle.core.inspect_core_snapshot().active_turns:
+                        return
+                    await asyncio.sleep(.02)
+
+        async def cli(text):
+            proc = await asyncio.create_subprocess_exec(sys.executable, "-m", "pal.main", "client",
+                "--runtime-root", str(root), "--message", text,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=os.environ.copy())
+            try:
+                out, err = await asyncio.wait_for(proc.communicate(), 20)
+            except BaseException:
+                proc.kill()
+                await proc.wait()
+                raise
+            assert proc.returncode == 0, (out, err)
+            assert b"[llm-error]" not in err and b"[error]" not in err, (out, err)
+            await idle()
+            return out.decode()
+
+        async def socket_command(text):
+            request = await session.send(text)
+            async with asyncio.timeout(30):
+                frames = [value async for value in session.stream_response(request)]
+            assert not any(frame.get("type") in {"error", "llm_error"} for frame in frames), frames
+            await idle()
+            return frames
+
+        try:
+            async with asyncio.timeout(15):
+                while not (root / "pal.sock").is_socket() or (native_core and not handle.core._started):
+                    if task.done():
+                        task.result()
+                    await asyncio.sleep(.02)
+            assert "fixture reply" in await cli("Please greet me.")
+            before = len(fixture.requests)
+            assert "updated to high" in await cli("/think high")
+            assert len(fixture.requests) == before
+            assert "fixture reply" in await cli("Now follow up with a second answer.")
+            requests = [value for path, value in fixture.requests if path.endswith("/responses")]
+            assert len(requests) >= 2
+            assert requests[-1]["reasoning"]["effort"] == requests[0]["reasoning"]["effort"] == "low"
+            assert {"type": "configuration_update", "reasoning": {"effort": "high"}} in requests[-1]["input"]
+            assert "updated to medium" in await cli("/think medium")
+            assert "fixture reply" in await cli("And another follow-up.")
+            requests = [value for path, value in fixture.requests if path.endswith("/responses")]
+            updates = [x for x in requests[-1]["input"] if x.get("type") == "configuration_update"]
+            assert updates == [{"type": "configuration_update", "reasoning": {"effort": "high"}},
+                               {"type": "configuration_update", "reasoning": {"effort": "medium"}}]
+
+            reader, writer = await asyncio.open_unix_connection(str(root / "pal.sock"))
+            session = SocketSession(reader, writer, read_message=read_socket_message, request_id_factory=uuid4)
+            async def switch(target):
+                frames = await socket_command(f"/model {target}")
+                panel = json.dumps(frames)
+                token = re.search(r"model_[0-9a-f]{12}", panel)
+                assert token, panel
+                frames = await socket_command(f"/model confirm {token[0]}")
+                assert "/model think" in json.dumps(frames)
+                frames = await socket_command(f"/model think {token[0]} low")
+                assert settings.get_active_llm_endpoint_id() == target, frames
+                assert "fixture reply" in await cli(f"Say hello after switching to {target}.")
+
+            def latest(model, path_suffix):
+                return [body for path, body in fixture.requests
+                        if path.endswith(path_suffix) and body.get("model") == model][-1]
+
+            await switch("anthropic-claude-opus-5.5")
+            assert latest("claude-opus-5.5", "/messages")["output_config"]["effort"] == "low"
+            assert "updated to high" in await cli("/think high")
+            assert "fixture reply" in await cli("Follow up on Claude.")
+            claude = latest("claude-opus-5.5", "/messages")
+            assert claude["output_config"]["effort"] == "low"
+            assert any(m.get("role") == "system" and m.get("output_config", {}).get("effort") == "high"
+                       for m in claude["messages"])
+
+            await switch("zai-glm-5.4")
+            assert latest("glm-5.4", "/chat/completions")["reasoning_effort"] == "low"
+            assert "after the next successful compact" in await cli("/think high")
+            assert "fixture reply" in await cli("Follow up before compaction.")
+            assert latest("glm-5.4", "/chat/completions")["reasoning_effort"] == "low"
+            compact = await cli("/compact")
+            assert "did not complete" not in compact and "failed" not in compact.lower(), compact
+            assert "fixture reply" in await cli("Follow up after compaction.")
+            assert latest("glm-5.4", "/chat/completions")["reasoning_effort"] == "high"
+
+            await switch("google-gemini-4-carbon")
+            assert latest("gemini-4-carbon", "/interactions")["generation_config"]["thinking_level"] == "low"
+            assert "after the next successful compact" in await cli("/think high")
+            assert "fixture reply" in await cli("Follow up before Gemini compaction.")
+            assert latest("gemini-4-carbon", "/interactions")["generation_config"]["thinking_level"] == "low"
+            compact = await cli("/compact")
+            assert "did not complete" not in compact and "failed" not in compact.lower(), compact
+            assert "fixture reply" in await cli("Follow up after Gemini compaction.")
+            assert latest("gemini-4-carbon", "/interactions")["generation_config"]["thinking_level"] == "high"
+            completed = True
+        finally:
+            if session is not None:
+                await session.aclose()
+            if not task.done():
+                if completed:
+                    # The private runtime uses the actual installed process
+                    # shutdown handler. Do not cancel the Python scheduler in
+                    # the middle of its final source dispatch.
+                    os.kill(os.getpid(), signal.SIGTERM)
+                else:
+                    task.cancel()
+            try:
+                await asyncio.wait_for(asyncio.shield(task), 45)
+            except asyncio.CancelledError:
+                pass
+        assert app.last_checkpoint_status == "l1_saved", app.last_checkpoint_error
+        if native_core:
+            assert handle.core._closed
+
+    try:
+        asyncio.run(run())
+    finally:
+        fixture.close()

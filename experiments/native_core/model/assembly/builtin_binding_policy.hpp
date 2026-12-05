@@ -199,6 +199,39 @@ inline J shape_options(BindingPolicyQuery query) {
                                                                      "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-haiku-5-5"})) ||
          (url == "https://openrouter.ai/api" && model.starts_with("anthropic/") && canonical == "claude-opus-5-5"));
   }
+  // Model vocabulary and chronological transitions are independent of the
+  // shape. Only reviewed model identities constrain the configured enum.
+  // Unknown models retain their explicit endpoint declaration and never
+  // acquire chronological support by shape alone.
+  auto five = J::array({"low", "medium", "high", "xhigh", "max"});
+  auto with_off = five;
+  with_off.insert(with_off.begin(), "off");
+  auto openai = model.starts_with("openai/") ? model.substr(7) : model;
+  auto anthropic = claude(model);
+  J allowed = nullptr;
+  if(responses && model_in(openai, {"gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol"})) allowed = five;
+  if(responses && model_in(openai, {"gpt-6-sol", "gpt-6-luna", "gpt-6.1-terra"})) allowed = with_off;
+  if(messages && model_in(anthropic, {"claude-fable-5-2", "claude-fable-5-1", "claude-mythos-5-2", "claude-mythos-5-1"})) allowed = five;
+  if(messages && model_in(anthropic, {"claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-haiku-5-5"})) allowed = with_off;
+  if(gemini && model_in(model, {"gemini-4-carbon", "gemini-4-argon"})) allowed = J::array({"low", "medium", "high"});
+  if(gemini && model_in(model, {"gemini-4-hydrogen", "gemini-4-neon"})) allowed = J::array({"low", "medium", "high", "xhigh"});
+  if((completion || messages) && model_in(model, {"glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx"})) allowed = J::array({"low", "high", "max"});
+  if((completion || messages || responses) && model_in(model, {"deepseek-flash", "deepseek-v4-pro", "deepseek-v4.1-pro"}))
+    allowed = J::array({"off", "minimal", "low", "medium", "high", "xhigh", "max"});
+  if(!allowed.is_null()) out["effort_allowed_levels"] = allowed;
+  // History applies this desired->allowed-root relation, but does not decide
+  // which mode transitions or model levels can be encoded.
+  J effort_append_from = J::object();
+  if(out.contains("effort_updates") && out["effort_updates"] == true) {
+    auto non_off = allowed.is_null() ? J::array({"minimal", "low", "medium", "high", "xhigh", "max"}) : allowed;
+    for(auto it = non_off.begin(); it != non_off.end(); ++it)
+      if(*it == "off") {
+        non_off.erase(it);
+        break;
+      }
+    for(auto const& level : non_off) effort_append_from[level.get<std::string>()] = non_off;
+  }
+  out["effort_append_from"] = std::move(effort_append_from);
   if(messages || gemini) out["temperature_with_reasoning"] = caps.contains("supports_temperature") && caps.at("supports_temperature") == true;
   if(gemini) out["store"] = string_field(caps, "continuation_mode") != "full";
   auto sampling = string_field(caps, "sampling_policy");

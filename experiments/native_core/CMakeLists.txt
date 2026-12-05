@@ -416,7 +416,7 @@ if(PAL_NATIVE_BUILD_TESTS)
         add_test(NAME native_live_core_host
             COMMAND ${CMAKE_COMMAND} -E env
                 PAL_NATIVE_LIVE_DIR=$<TARGET_FILE_DIR:_pal_native_resident>
-                ${Python3_EXECUTABLE} -m pytest -q tests/test_native_core_host.py tests/test_native_runtime_app.py)
+                ${Python3_EXECUTABLE} -m pytest -q tests/test_native_core_host.py tests/test_native_runtime_app.py tests/test_native_operator_dogfood.py)
         set_tests_properties(native_live_core_host PROPERTIES
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../..)
     endif()

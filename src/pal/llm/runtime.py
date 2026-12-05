@@ -1244,7 +1244,13 @@ class LLMRuntime:
             # refreshing the same ID while its old route is still resident.
             from pal.llm.effort_updates import effort_route_changed
             previous_by_id = {ep.endpoint_id: ep for ep in previous_endpoints}
-            if any(ep.endpoint_id in previous_by_id and effort_route_changed(previous_by_id[ep.endpoint_id], ep)
+            def changed(source, target):
+                if self._native_model_required() and not _is_stub_endpoint(source) and not _is_stub_endpoint(target):
+                    return (native_origin(source) != native_origin(target)
+                            or self._effort_policy_facts(source) != self._effort_policy_facts(target)
+                            or not set(source.thinking_levels_blob or ()) <= set(target.thinking_levels_blob or ()))
+                return effort_route_changed(source, target)
+            if any(ep.endpoint_id in previous_by_id and changed(previous_by_id[ep.endpoint_id], ep)
                    for ep in self.endpoint_resolver.endpoints):
                 raise ValueError("Replay-affecting endpoint changes require an offline replacement after history handoff")
             adapters = self._bind_model_adapters(self.endpoint_resolver.endpoints, model_hooks, response_hooks)
@@ -1458,15 +1464,23 @@ class LLMRuntime:
         if callable(close):
             close()
 
+    def _effort_policy_facts(self, endpoint: LLMEndpointModel) -> dict[str, Any]:
+        if self._native_model_required() and not _is_stub_endpoint(endpoint):
+            assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
+            strategy = self.endpoint_invoker.model_binding_policy(endpoint, {})
+            return {"supports_effort_updates": strategy.supports_effort_updates,
+                    "effort_append_from": dict(strategy.effort_append_from)}
+        from pal.llm.cache_capabilities import supports_effort_updates
+        return {"supports_effort_updates": supports_effort_updates(
+            endpoint.wire_shape, endpoint.model_id, endpoint.base_url, endpoint.capabilities_blob)}
+
     def thinking_status(self, endpoint_id: str | None = None) -> dict[str, Any]:
         endpoint = self._endpoint_by_id(endpoint_id) if endpoint_id else self.active_endpoint()
         if endpoint is None:
             return {"available": False, "endpoint_id": None, "model_id": None, "current": None, "choices": []}
         levels = self._thinking_levels(endpoint)
-        from pal.llm.cache_capabilities import supports_effort_updates
         return {
-            "effort_update_mode": "append" if supports_effort_updates(
-                endpoint.wire_shape, endpoint.model_id, endpoint.base_url, endpoint.capabilities_blob) else "compact",
+            "effort_update_mode": "append" if self._effort_policy_facts(endpoint)["supports_effort_updates"] else "compact",
             "available": bool(levels),
             "endpoint_id": endpoint.endpoint_id,
             "model_id": endpoint.model_id,
@@ -1489,6 +1503,9 @@ class LLMRuntime:
         levels = self._thinking_levels(endpoint)
         if normalized not in levels:
             raise ValueError(f"invalid think level for {endpoint.endpoint_id}; available: {', '.join(levels)}")
+        # Consult the selected model image before publishing the setting.
+        # This is a cold policy lookup; it performs no generation/auth I/O.
+        self._effort_policy_facts(endpoint)
         self.settings_repository.set_think_level(endpoint.endpoint_id, normalized)
         if endpoint.endpoint_id == self.active_endpoint_id:
             self.think_level = normalized
@@ -1580,10 +1597,10 @@ class LLMRuntime:
                 "thinking_levels": [],
                 "default_thinking_level": None,
             }
-        from pal.llm.cache_capabilities import supports_request_instructions, supports_response_instructions, supports_suffix_instructions, supports_turn_scoped_instructions, supports_interaction_instructions, supports_effort_updates
+        from pal.llm.cache_capabilities import supports_request_instructions, supports_response_instructions, supports_suffix_instructions, supports_turn_scoped_instructions, supports_interaction_instructions
         return {
             "route_origin": native_origin(endpoint),
-            "supports_effort_updates": supports_effort_updates(endpoint.wire_shape, endpoint.model_id, endpoint.base_url, endpoint.capabilities_blob),
+            **self._effort_policy_facts(endpoint),
             "supports_request_instructions": supports_request_instructions(endpoint.wire_shape, endpoint.model_id, endpoint.base_url, endpoint.capabilities_blob),
             "supports_response_instructions": supports_response_instructions(endpoint.wire_shape, endpoint.capabilities_blob),
             "supports_suffix_instructions": endpoint.capabilities_blob.get("request_instruction_mode") != "chronological" and supports_suffix_instructions(endpoint.wire_shape, endpoint.model_id, endpoint.base_url),
@@ -2908,6 +2925,7 @@ class LLMRuntime:
         compiler: Callable[[RequestPolicyValue], RequestPolicyDecision | RetainedPolicyDecision], *, check_replay: bool,
     ) -> GenerationPolicyIR:
         levels, contexts = _POLICY_LEVELS, _POLICY_CONTEXTS
+        self._thinking_levels(endpoint)
         turn_levels = request.metadata.get("think_levels")
         snapshot = isinstance(turn_levels, Mapping) and endpoint.endpoint_id in turn_levels
         effective = turn_levels[endpoint.endpoint_id] if snapshot else None
@@ -3308,9 +3326,14 @@ class LLMRuntime:
             self.settings_repository.set_think_level(endpoint.endpoint_id, effective)
         return effective
 
-    @staticmethod
-    def _thinking_levels(endpoint: LLMEndpointModel) -> tuple[str, ...]:
-        return LLMEndpointSpec.from_value(endpoint).thinking_levels_blob
+    def _thinking_levels(self, endpoint: LLMEndpointModel) -> tuple[str, ...]:
+        declared = LLMEndpointSpec.from_value(endpoint).thinking_levels_blob
+        if self._native_model_required() and not _is_stub_endpoint(endpoint):
+            assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
+            allowed = self.endpoint_invoker.model_binding_policy(endpoint, {}).effort_allowed_levels
+            if allowed is not None and any(level not in allowed for level in declared):
+                raise ValueError(f"endpoint {endpoint.endpoint_id} declares unsupported thinking levels; allowed: {', '.join(allowed)}")
+        return declared
 
     def _endpoint_by_id(self, endpoint_id: str | None) -> LLMEndpointModel | None:
         normalized = str(endpoint_id or "").strip()

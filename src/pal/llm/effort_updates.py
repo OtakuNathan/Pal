@@ -89,7 +89,11 @@ def incompatible_effort_update(message: LLMMessageIR, facts: Mapping[str, Any]) 
 
 
 def can_append(facts: Mapping[str, Any], base: str, desired: str) -> bool:
-    # Off changes the thinking/sampling mode, not just the effort field.
+    if "effort_append_from" in facts:
+        relation = facts["effort_append_from"]
+        return (isinstance(relation, Mapping) and base in relation.get(desired, ())
+                and base in facts.get("thinking_levels", ()) and desired in facts.get("thinking_levels", ()))
+    # Portable Python oracle. Off changes the thinking/sampling mode, not just the effort field.
     # Until those transitions are verified, they use the compact boundary.
     return (bool(facts.get("supports_effort_updates"))
             and base != ThinkingLevel.OFF and desired != ThinkingLevel.OFF

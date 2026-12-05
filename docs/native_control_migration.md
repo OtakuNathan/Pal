@@ -95,3 +95,31 @@ TLC; `HumanControlRegistrySafety` verifies atomic membership and exact pin
 dispatch, and the deliberate stale-dispatch mutant violates NoStaleDispatch.
 The catalog projections and native event-envelope ownership remain further
 migration work.
+
+## Operator regression gate
+
+The December 5 strict-route failure was reproduced against a read-only
+checkpoint: one of 16 restored turns could not produce a retained native
+batch because an authenticated Skill context carried owner-local metadata.
+The materialized route also refused the text-checkpoint metadata. After
+scoping those satellites to their actual IR message contracts, all 16 turns
+and all 104 individual messages passed offline strict admission. No live
+history modification, authentication, or provider request was performed.
+
+Effort settings now obtain their allowed vocabulary and chronological
+transition relation from the selected model image. The history mechanism
+does not infer policy from provider or shape. The real socket dogfood in
+`test_native_operator_dogfood.py` runs both native and portable residents
+with identical loopback provider traffic: ordinary generation; multiple
+Responses effort changes; three cross-shape model switches (semantic Compact
+and confirmation); Anthropic chronological effort; GLM/Gemini deferred root
+changes and post-Compact generation; graceful checkpoint/shutdown. Verified
+2/2 (33.84 seconds); the strict runtime never enters the portable SDK.
+A model-selection follow-up now rebinds only the validated human step's
+reply handle, preserving the scope and draft identity. This catches a real
+socket dead response from the old request ID that the old tests missed.
+
+The binding-policy matrix covers all 22 currently configured model identities
+with provider-documentation references in native_model_development.md.
+Focused control, history, model and policy tests: 645 passed. Release and
+complete migration gates remain separate.

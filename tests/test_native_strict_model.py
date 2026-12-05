@@ -282,3 +282,62 @@ def test_staged_bunshin_manager_inherits_native_model_profile(native_module, tmp
         asyncio.run(run())
     finally:
         provisioned.database.close()
+
+
+@pytest.mark.parametrize("shape", list(WireShape))
+def test_native_skill_and_compact_owner_metadata_do_not_refuse_history(native_module, tmp_path, monkeypatch, shape):
+    from pal.llm.native_model_invocation import NativeRouteReason
+    from pal.memory.native_turn_storage import native_turn_table_factory
+    from pal.memory.turn_ir import L1TurnIR, L1TurnState, L1TurnStore
+    from pal.llm.ir import PromptRegionIR, authored_tool_context
+
+    fixture = LocalImageProvider(shape)
+    host = NativeModelHost(native_module)
+    monkeypatch.setenv("PAL_STRICT_HISTORY_FIXTURE", "synthetic-key")
+    host.configure_secrets(tmp_path)
+    invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=lambda _: "unused"),
+        native_model_host=host, native_model_auto=True, native_model_required=True,
+        native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    provider = {WireShape.ANTHROPIC_MESSAGES: "anthropic", WireShape.GEMINI_INTERACTIONS: "google"}.get(shape, "openai")
+    spec = endpoint("strict-history", "vision", provider=provider, wire_shape=shape.value, transport="http",
+                    base_url=fixture.url, credential_ref="PAL_STRICT_HISTORY_FIXTURE",
+                    supports_streaming=False, capabilities_blob={"prompt_cache": {"enabled": False}})
+    runtime = LLMRuntime(EndpointResolver(endpoints=(spec,)), Settings(active=spec.endpoint_id),
+                         endpoint_invoker=invoker)
+    skill = LLMMessageIR(MessageRole.USER, (TextPartIR("skill manual"),), message_id="tool-context:call-fixture:0",
+        semantic_kind="runtime_context_skill", metadata={"pal_authored": True, "skill_id": "fixture", "title": "manual",
+        "source_tool_call_id": "call-fixture", "source_tool_name": "read_skill",
+        "pal_effort_update": {"not_a_provider_marker": True}}, prompt_region=PromptRegionIR.SETTLED_HISTORY)
+    summary = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("compact continuity"),), semantic_kind="runtime_context_summary",
+        message_id="summary", metadata={"schema": "pal.compaction.continuity.v1", "kind": "pal", "summary": {"summary": "continuity"},
+        "continuity": {}, "conversation_history": {}, "memory_candidates": [], "result_snapshots": []},
+        prompt_region=PromptRegionIR.SETTLED_HISTORY)
+    user = LLMMessageIR(MessageRole.USER, (TextPartIR("follow-up"),))
+    assert authored_tool_context(skill)
+    request = LLMRequestIR((summary, skill, user), (), GenerationPolicyIR(128))
+    try:
+        store = L1TurnStore(table_factory=native_turn_table_factory(native_module))
+        turn = L1TurnIR("skill-context", (skill,), L1TurnState.SETTLED)
+        store.append(turn)
+        batch = store.native_projection_batch(turn)
+        assert batch is not None and batch.facts is not None and not batch.facts.effort_update
+        assert store.get(turn.turn_id).messages[0].metadata == skill.metadata
+        assert invoker.native_model_route(spec, request) is NativeRouteReason.DIRECT
+        assert not fixture.requests
+        asyncio.run(runtime.preflight(LLMPreflightRequest(request)))
+        assert not fixture.requests
+        outcome = asyncio.run(collect_generation(runtime.generate(request)))
+        assert outcome.response.text == "ok"
+        import json
+        body = json.dumps(fixture.requests[-1])
+        assert "skill manual" in body and "compact continuity" in body
+        for field in ("pal_authored", "skill_id", "source_tool_call_id", "source_tool_name", "pal_effort_update",
+                      "memory_candidates", "conversation_history", "result_snapshots", "pal.compaction.continuity.v1"):
+            assert f'"{field}"' not in body
+        forged = replace(skill, message_id="not-a-tool-context")
+        wrong_summary = replace(summary, metadata={**summary.metadata, "unknown_provider_data": 1})
+        for bad in (forged, wrong_summary):
+            assert invoker.native_model_route(spec, replace(request, messages=(bad, user))) is NativeRouteReason.HISTORY
+    finally:
+        runtime.close()
+        fixture.close()
