@@ -48,9 +48,9 @@ public:
 
 // JSON/Portal exception policy is part of the dynamic-image contract.
 #if defined(JSON_NOEXCEPTION)
-inline constexpr std::uint32_t module_abi = 68 | (1u << 16) | (LSE_ACCESS_CHECKING ? (1u << 17) : 0u);
+inline constexpr std::uint32_t module_abi = 69 | (1u << 16) | (LSE_ACCESS_CHECKING ? (1u << 17) : 0u);
 #else
-inline constexpr std::uint32_t module_abi = 68 | (LSE_ACCESS_CHECKING ? (1u << 17) : 0u);
+inline constexpr std::uint32_t module_abi = 69 | (LSE_ACCESS_CHECKING ? (1u << 17) : 0u);
 #endif
 struct ModuleV1 {
   std::uint32_t version;

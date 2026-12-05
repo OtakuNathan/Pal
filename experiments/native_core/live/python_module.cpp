@@ -305,6 +305,29 @@ PyObject* verify_ir_pin(PyObject*, PyObject* args) {
 #endif
   return PyBool_FromLong(0);
 }
+// A model-generation lifetime pin is not an fd or stream handle. The
+// exact capsule is an owner-issued, single-use detached receipt.
+PyObject* verify_recovery_binding(PyObject*, PyObject* value) {
+#ifdef PAL_NATIVE_MODEL_SERVICE
+  if(PyCapsule_IsValid(value, portal::recovery_binding_name)) {
+    auto* pin = portal::recovery_binding(value);
+    return PyBool_FromLong(pin && bool(*pin));
+  }
+#endif
+  return PyBool_FromLong(0);
+}
+PyObject* release_recovery_binding(PyObject*, PyObject* value) {
+#ifdef PAL_NATIVE_MODEL_SERVICE
+  if(PyCapsule_IsValid(value, portal::recovery_binding_name)) {
+    auto* pin = portal::recovery_binding(value);
+    if(pin) {
+      pin->reset();
+      Py_RETURN_TRUE;
+    }
+  }
+#endif
+  Py_RETURN_FALSE;
+}
 PyObject* compare_wire_diagnostics(PyObject*, PyObject* args) {
   PyObject* before = nullptr;
   PyObject* after = nullptr;
@@ -700,6 +723,8 @@ PyMethodDef module_methods[] = {{"make_foreground", make_foreground, METH_NOARGS
                                 {"drive_foreground", foreground_action<true>, METH_O, nullptr},
                                 {"withdraw_foreground", foreground_action<false>, METH_O, nullptr},
                                 {"verify_ir_pin", verify_ir_pin, METH_VARARGS, nullptr},
+                                {"verify_recovery_binding", verify_recovery_binding, METH_O, nullptr},
+                                {"release_recovery_binding", release_recovery_binding, METH_O, nullptr},
                                 {"compare_wire_diagnostics", compare_wire_diagnostics, METH_VARARGS, nullptr},
                                 {"read_wire_diagnostics", read_wire_diagnostics, METH_O, nullptr},
                                 {"seal_wire_diagnostics", seal_wire_diagnostics, METH_VARARGS, nullptr},
@@ -826,6 +851,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MODEL_LOGICAL_RETRY_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_RECOVERY_TRANSFORM_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_RECOVERY_TRANSACTION_ENABLED", model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_RECOVERY_BINDING_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_SHAPE_POLICY_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_ANTHROPIC_SCOPE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_AUTOMATIC_CACHE_ENABLED", model_enabled) != 0 ||

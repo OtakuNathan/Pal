@@ -6,6 +6,7 @@
 
 namespace pal::native_v1::model {
 class Generation;
+class ModelHostState;
 namespace retry {
 class Attempt;
 }
@@ -64,10 +65,12 @@ public:
 class BoundService {
   friend class Registry;
   friend class retry::Attempt;
+  friend class ModelHostState;
   // Only the owner-pinned logical attempt can mint a continuation. Public
   // generate remains new-work admission and refuses retired generations.
   bool admits_new() const noexcept;
   BoundInvocation<GenerateResult> continue_generation(Generate value) const;
+  BoundInvocation<RecoveryResult> continue_recovery_transform(RecoveryTransform value) const;
   explicit BoundService(RegistryStatus status) : status_(status) {}
   explicit BoundService(std::shared_ptr<Generation> generation) : generation_(std::move(generation)), status_{} {}
 

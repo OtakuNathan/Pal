@@ -3202,6 +3202,8 @@ class LLMRuntime:
         allow_discarded_retry: bool, poll_native: bool, stream_control: LLMStreamControl | None,
         default_attempts: int,
     ) -> Generator[NativePull, None, LLMResponseIR]:
+        if self._native_model_required() and (not host.owns_recovery_binding or first.native_recovery_binding is None):
+            raise LLMRequestPreparationError("native output recovery omitted its retained generation binding")
         transaction = host.recovery_transaction(
             endpoint.endpoint_id, recovery_policy_input(endpoint, request, default_attempts=default_attempts),
             first, allow_discarded_retry=allow_discarded_retry,
@@ -3216,7 +3218,7 @@ class LLMRuntime:
                 action = RecoveryAction(step[0])
                 _, ticket, attempt, upper = step
                 if action in (RecoveryAction.ORIGINAL, RecoveryAction.COMPLETE):
-                    return current
+                    return replace(current, native_recovery_binding=None)
                 if action in (RecoveryAction.SANITIZE_ONLY, RecoveryAction.SANITIZE_FRAGMENT):
                     current = host.transform_recovery_step(transaction.transform(ticket))
                     step = transaction.sanitized(ticket, host.recovery_fragment(current))
@@ -3240,6 +3242,9 @@ class LLMRuntime:
                 if action in (RecoveryAction.SUBMIT_ESCALATION, RecoveryAction.SUBMIT_CONTINUATION):
                     if candidate is None:
                         raise LLMRequestPreparationError("native output recovery omitted its admitted request")
+                    permit = transaction.permit(ticket)
+                    if first.native_recovery_binding is not None and permit is None:
+                        raise LLMRequestPreparationError("native output recovery omitted its exact submission permit")
                     stage = "escalate" if action == RecoveryAction.SUBMIT_ESCALATION else "continue"
                     self._emit("llm_output_limit_recovery_started", endpoint=endpoint, stage=stage,
                                attempt=attempt, max_output_tokens=upper)
@@ -3250,12 +3255,12 @@ class LLMRuntime:
                     if poll_native:
                         current = yield from invoker.native_response_program(
                             endpoint, current_request, timeout_seconds=self._timeout_seconds(current_request),
-                            stream_control=stream_control, generation_input=generation_input,
+                            stream_control=stream_control, generation_input=generation_input, recovery_permit=permit,
                         )
                     else:
                         current, _ = invoker.invoke(
                             endpoint, current_request, stream=False, timeout_seconds=self._timeout_seconds(current_request),
-                            generation_input=generation_input,
+                            generation_input=generation_input, recovery_permit=permit,
                         )
                     step = transaction.accepted(ticket, host.recovery_fragment(current))
                     continue
@@ -3282,30 +3287,45 @@ class LLMRuntime:
         if first.finish_reason != LLMFinishReason.LENGTH:
             return first
         invoker = self.endpoint_invoker
-        native_host = invoker.native_model_host if isinstance(invoker, ShapeEndpointInvoker) and self._native_direct_for(endpoint, request) else None
+        binding = first.native_recovery_binding
+        native_host = invoker.native_model_host if isinstance(invoker, ShapeEndpointInvoker) and (
+            binding is not None or self._native_direct_for(endpoint, request)
+        ) else None
         native = native_host is not None and native_host.owns_recovery_transaction
         if not native:
+            if binding is not None:
+                binding.release()
+                raise LLMRequestPreparationError("native output recovery lost its retained owner")
             if self._native_model_required():
                 raise LLMRequestPreparationError("native output recovery transaction unavailable")
             # A committed provider item belongs to the normal tool loop.
             if has_committed_tool_calls(first):
                 return first
-        default_attempts = max(
-            0,
-            int(
-                getattr(
-                    self.config,
-                    "llm_max_output_recovery_attempts",
-                    3,
-                )
-                or 0
-            ),
-        )
+        try:
+            default_attempts = max(
+                0,
+                int(
+                    getattr(
+                        self.config,
+                        "llm_max_output_recovery_attempts",
+                        3,
+                    )
+                    or 0
+                ),
+            )
+        except (TypeError, ValueError, OverflowError):
+            if binding is not None:
+                binding.release()
+            raise
         if native_host is not None and native:
-            return (yield from self._native_recover_length_program(
-                native_host, endpoint, request, first, allow_discarded_retry=allow_discarded_retry,
-                poll_native=poll_native, stream_control=stream_control, default_attempts=default_attempts,
-            ))
+            try:
+                return (yield from self._native_recover_length_program(
+                    native_host, endpoint, request, first, allow_discarded_retry=allow_discarded_retry,
+                    poll_native=poll_native, stream_control=stream_control, default_attempts=default_attempts,
+                ))
+            finally:
+                if binding is not None:
+                    binding.release()
         settings = recovery_settings(
             endpoint,
             request,

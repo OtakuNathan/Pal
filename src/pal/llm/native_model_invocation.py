@@ -1330,6 +1330,7 @@ def iterate_native_model(
     on_failure_frames: Callable[[NativeDiagnosticFrames | None], None] | None = None,
     retry_limit: int = 1, retry_entropy: int = 0,
     on_retry_opened: Callable[[str, NativePreparedEvidence], None] | None = None,
+    retain_recovery_binding: bool = False, recovery_permit: object | None = None,
 ) -> Iterator[NativeUpdate]:
     if retry_limit > 1 and (on_retry_opened is None or not poll or encoded is not None or compact_token is not None):
         raise LLMTransportError("native logical retry requires a prepared semantic observer")
@@ -1379,6 +1380,7 @@ def iterate_native_model(
                                     expected_wire=proof, config=_native_config(host, bound, request, anthropic_policy=anthropic_policy), poll=poll, left=left,
                                     generation_input=generation_input, layout=layout, context=context,
                                     retry_limit=retry_limit, retry_entropy=retry_entropy,
+                                    retain_recovery_binding=retain_recovery_binding, recovery_permit=recovery_permit,
                                     cache_scope=NativeGenerationCacheScope(str(request.metadata.get("turn_id") or request.metadata.get("artifact_turn_id") or ""),
                                             str(request.metadata.get("turn_id", "")), keepalive_requested, compact_token) if anthropic_policy is not None else None)
         except NativeModelError as exc:

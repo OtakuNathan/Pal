@@ -6,6 +6,7 @@
 #include "../model/retry_policy.hpp"
 #include "../model/recovery_policy.hpp"
 #include "../model/recovery_transaction.hpp"
+#include "../model/recovery_binding.hpp"
 #include <Python.h>
 namespace portal::pal_live {
 class CompactAdmission : public ::pal::native_v1::model::compact::Admission {
@@ -15,29 +16,69 @@ public:
 // Detached pure transform capability. The Portal converter transfers it
 // once into the FF model-host operation; the producer never exposes pins
 // as Python response lists.
+using RecoveryWeakBinding = std::weak_ptr<::pal::native_v1::model::RecoveryBinding const>;
 struct RecoveryCommand {
   std::optional<::pal::native_v1::model::HostRecoveryTransform> value;
+  RecoveryWeakBinding binding;
+  bool bound = false;
+};
+struct RecoveryGenerationCommand {
+  struct Payload {
+    RecoveryWeakBinding binding;
+    std::uint64_t ticket, attempt, upper;
+    ::pal::native_v1::ir::ResponseRef previous;
+  };
+  std::optional<Payload> value;
 };
 class RecoveryTransaction {
+  using Binding = ::pal::native_v1::model::RecoveryBindingRef;
+  using Action = ::pal::native_v1::model::recovery::Action;
   using Step = ::pal::native_v1::model::recovery::Step;
   using Ticket = ::pal::native_v1::model::recovery::Ticket;
   using Fragment = ::pal::native_v1::model::RecoveryFragment;
   std::string endpoint_;
+  Binding binding_;
   ::pal::native_v1::model::recovery::Transaction value_;
+  std::uint64_t issued_ = 0;
+  Step settle(Step step) noexcept {
+    if(step.action == Action::complete || step.action == Action::original || step.action == Action::aborted) binding_.reset();
+    return step;
+  }
+  static Fragment bound_first(Binding binding, std::string_view endpoint, Fragment first) {
+    if(binding && (binding->endpoint() != endpoint || !binding->root_matches(first.response))) return {};
+    return first;
+  }
 
 public:
-  RecoveryTransaction(std::string endpoint, ::pal::native_v1::model::recovery_policy::Input policy, Fragment first, bool discard)
-      : endpoint_(std::move(endpoint)), value_(policy, std::move(first), discard) {}
+  RecoveryTransaction(std::string endpoint, ::pal::native_v1::model::recovery_policy::Input policy, Fragment first, bool discard, Binding binding)
+      : endpoint_(std::move(endpoint)), binding_(std::move(binding)), value_(policy, bound_first(binding_, endpoint_, std::move(first)), discard) {
+    (void)settle(value_.step());
+  }
   Step step() const noexcept { return value_.step(); }
   Step budget(Ticket ticket, bool allowed) { return value_.budget(ticket.value, allowed); }
-  Step accepted(Ticket ticket, Fragment value) { return value_.accepted(ticket.value, std::move(value)); }
-  Step sanitized(Ticket ticket, Fragment value) { return value_.sanitized(ticket.value, std::move(value)); }
-  Step merged(Ticket ticket, Fragment value) { return value_.merged(ticket.value, std::move(value)); }
-  Step abort(Ticket ticket) noexcept { return value_.abort(ticket.value); }
+  Step accepted(Ticket ticket, Fragment value) {
+    if(binding_ && issued_ != ticket.value) {
+      auto step = value_.step();
+      step.action = Action::invalid;
+      return step;
+    }
+    return value_.accepted(ticket.value, std::move(value));
+  }
+  Step sanitized(Ticket ticket, Fragment value) { return settle(value_.sanitized(ticket.value, std::move(value))); }
+  Step merged(Ticket ticket, Fragment value) { return settle(value_.merged(ticket.value, std::move(value))); }
+  Step abort(Ticket ticket) noexcept { return settle(value_.abort(ticket.value)); }
   RecoveryCommand transform(Ticket ticket) {
     auto command = value_.transform(ticket.value);
     if(!command || endpoint_.empty()) return {};
-    return RecoveryCommand{::pal::native_v1::model::HostRecoveryTransform{endpoint_, std::move(*command)}};
+    return RecoveryCommand{::pal::native_v1::model::HostRecoveryTransform{endpoint_, std::move(*command), {}}, binding_, bool(binding_)};
+  }
+  RecoveryGenerationCommand permit(Ticket ticket) {
+    auto step = value_.step();
+    if(!binding_ || step.ticket != ticket.value || issued_ == ticket.value ||
+       (step.action != Action::submit_escalation && step.action != Action::submit_continuation))
+      return {};
+    issued_ = ticket.value;
+    return RecoveryGenerationCommand{RecoveryGenerationCommand::Payload{binding_, step.ticket, step.attempt, step.upper, value_.current_response()}};
   }
 };
 struct CompactEvidenceOpening {

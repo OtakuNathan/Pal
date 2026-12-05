@@ -15,7 +15,7 @@ import re
 import weakref
 from typing import Any, Callable, Iterable, Iterator, Mapping, NamedTuple, NewType, Protocol, cast
 
-from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
+from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind, NativeRecoveryBindingPin
 from pal.llm.compaction import native_origin
 from pal.llm.native_message_envelope import NativeMessageEnvelopeError, native_message_shell
 from pal.llm.endpoint_spec import LLMEndpointSpec
@@ -855,6 +855,7 @@ class RecoveryAction(IntEnum):
 
 RecoveryStep = tuple[int, int, int, int]
 RecoveryFragmentValue = tuple[object, tuple[str, ...]]
+RecoveryOptionsWire = tuple[bool, object | None]
 
 
 class NativeRecoveryTransaction(Protocol):
@@ -865,6 +866,7 @@ class NativeRecoveryTransaction(Protocol):
     def merged(self, ticket: int, value: RecoveryFragmentValue) -> RecoveryStep: ...
     def abort(self, ticket: int) -> RecoveryStep: ...
     def transform(self, ticket: int) -> object | None: ...
+    def permit(self, ticket: int) -> object | None: ...
 
 
 class NativeModelBinding(Protocol):
@@ -873,7 +875,7 @@ class NativeModelBinding(Protocol):
     def retire(self, endpoint: str) -> tuple[int, int]: ...
     def retain(self, endpoints: tuple[str, ...]) -> tuple[int, int]: ...
     def recover_transform(self, value: object) -> Tagged: ...
-    def generate(self, value: tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue | None, GenerationContextWire] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue | None, GenerationContextWire, tuple[int, int]]) -> Tagged: ...
+    def generate(self, value: tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue | None, GenerationContextWire] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue | None, GenerationContextWire, tuple[int, int]] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue | None, GenerationContextWire, tuple[int, int], RecoveryOptionsWire]) -> Tagged: ...
     def prepare_aux(self, value: AuxiliaryValue) -> Tagged: ...
     def prepare_generation(self, value: tuple[tuple[BudgetValue, NativeBudgetLimits], bool]) -> tuple[tuple[BudgetPlanValue, object | None], object | None]: ...
     def prepare_compact_generation(self, value: tuple[tuple[BudgetValue, NativeBudgetLimits], bool, bool] |
@@ -888,7 +890,7 @@ class NativeModelBinding(Protocol):
     def finish_compact(self, value: tuple[int, bool]) -> bool: ...
     def open_source_price(self, value: OpeningValue) -> Tagged: ...
     def prepare_retained_aux(self, value: tuple[OpeningValue, int, int, int]) -> Tagged: ...
-    def generate_retained(self, value: tuple[OpeningValue, str, bool] | tuple[OpeningValue, str, bool, CacheScopeWireValue] | tuple[OpeningValue, str, bool, CacheScopeWireValue | None, GenerationContextWire] | tuple[OpeningValue, str, bool, CacheScopeWireValue | None, GenerationContextWire, tuple[int, int]]) -> Tagged: ...
+    def generate_retained(self, value: tuple[OpeningValue, str, bool] | tuple[OpeningValue, str, bool, CacheScopeWireValue] | tuple[OpeningValue, str, bool, CacheScopeWireValue | None, GenerationContextWire] | tuple[OpeningValue, str, bool, CacheScopeWireValue | None, GenerationContextWire, tuple[int, int]] | tuple[OpeningValue, str, bool, CacheScopeWireValue | None, GenerationContextWire, tuple[int, int], RecoveryOptionsWire]) -> Tagged: ...
     def open_retained_count(self, value: OpeningValue) -> Tagged: ...
     def prepare_budget_count(self, value: tuple[AuxiliaryValue, object]) -> Tagged: ...
     def prepare_left(self, value: tuple[tuple[str, str, int], bool, str | tuple[str, tuple[MessageSlot, ...]]]) -> tuple[int, str, int, int]: ...
@@ -979,7 +981,8 @@ class NativeModelModule(Protocol):
     MODEL_LOGICAL_RETRY_ENABLED: int
     MODEL_RECOVERY_TRANSFORM_ENABLED: int
     MODEL_RECOVERY_TRANSACTION_ENABLED: int
-    def RecoveryTransaction(self, endpoint: str, policy: RecoveryPolicyInput, first: RecoveryFragmentValue, discard: bool) -> NativeRecoveryTransaction: ...
+    MODEL_RECOVERY_BINDING_ENABLED: int
+    def RecoveryTransaction(self, endpoint: str, policy: RecoveryPolicyInput, first: RecoveryFragmentValue, discard: bool, binding: object | None) -> NativeRecoveryTransaction: ...
     def compile_request_policy(self, value: RequestPolicyValue) -> RequestPolicyDecision: ...
     def compile_retained_request_policy(self, value: RequestPolicyValue) -> RetainedPolicyDecision: ...
     def CompactAdmission(self, window: int, maximum: int, standard: int, pending: bool, tail: bool) -> NativeCompactAdmission: ...
@@ -1274,6 +1277,10 @@ class NativeModelHost:
             self.owns_recovery_transaction = self.owns_recovery_policy and binding_module.MODEL_RECOVERY_TRANSACTION_ENABLED == 1
         except AttributeError:
             self.owns_recovery_transaction = False
+        try:
+            self.owns_recovery_binding = self.owns_recovery_transaction and binding_module.MODEL_RECOVERY_BINDING_ENABLED == 1
+        except AttributeError:
+            self.owns_recovery_binding = False
         self.compile_policy: Callable[[RequestPolicyValue], RequestPolicyDecision | RetainedPolicyDecision] | None
         try:
             self.compile_policy = binding_module.compile_retained_request_policy
@@ -1782,6 +1789,7 @@ class NativeModelHost:
             raise LLMTransportError("native recovery transaction unavailable")
         return self._binding_module.RecoveryTransaction(
             endpoint, policy, self.recovery_fragment(first), allow_discarded_retry,
+            first.native_recovery_binding.handle if first.native_recovery_binding is not None else None,
         )
 
     def transform_recovery_step(self, command: object | None) -> LLMResponseIR:
@@ -1805,7 +1813,13 @@ class NativeModelHost:
                  poll: bool = False, left: NativeLeftToken | None = None,
                  generation_input: NativeGenerationInput | None = None, layout: NativeInputLayout = NativeInputLayout(),
                  cache_scope: NativeGenerationCacheScope | None = None,
-                 context: NativeGenerationContext | None = None, retry_limit: int = 1, retry_entropy: int = 0) -> NativeStreamReceipt:
+                 context: NativeGenerationContext | None = None, retry_limit: int = 1, retry_entropy: int = 0,
+                 retain_recovery_binding: bool = False, recovery_permit: object | None = None) -> NativeStreamReceipt:
+        if (retain_recovery_binding or recovery_permit is not None) and not self.owns_recovery_binding:
+            raise LLMTransportError("native recovery generation binding unavailable")
+        if retain_recovery_binding and recovery_permit is not None:
+            raise LLMTransportError("recovery continuation cannot mint another binding")
+        recovery = (retain_recovery_binding, recovery_permit)
         if type(retry_limit) is not int or not 1 <= retry_limit <= 0xffffffff or type(retry_entropy) is not int or not 0 <= retry_entropy <= 1_000_000:
             raise LLMTransportError("invalid native logical retry policy")
         if retry_limit > 1 and (not self.owns_logical_retry or not poll or expected_wire is not None):
@@ -1823,7 +1837,11 @@ class NativeModelHost:
                 raise NativeModelError(NativeFailure(FailureKind.INVALID_REQUEST, SubmissionExtent.NOT_SUBMITTED,
                                                      "retained generation cannot take a wire override"))
             opening = self._measured_opening(endpoint, request, generation_input, config, timeout_ms, poll, left, layout)
-            if retry_limit > 1:
+            if retain_recovery_binding or recovery_permit is not None:
+                tagged = self._require().generate_retained((opening, response_id, stream,
+                    cache_scope.wire() if cache_scope is not None else None, (context or NativeGenerationContext()).wire(),
+                    (retry_limit, retry_entropy), recovery))
+            elif retry_limit > 1:
                 tagged = self._require().generate_retained((opening, response_id, stream,
                     cache_scope.wire() if cache_scope is not None else None, (context or NativeGenerationContext()).wire(), (retry_limit, retry_entropy)))
             elif context is not None:
@@ -1838,7 +1856,10 @@ class NativeModelHost:
             access = left.access if left is not None else None
             proof = "" if expected_wire is None else json.dumps(dict(expected_wire), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
             command = (self._request(endpoint, request, timeout_ms), response_id, stream, proof, mount, poll, access)
-            if retry_limit > 1:
+            if retain_recovery_binding or recovery_permit is not None:
+                tagged = self._require().generate((*command, cache_scope.wire() if cache_scope is not None else None,
+                    (context or NativeGenerationContext()).wire(), (retry_limit, retry_entropy), recovery))
+            elif retry_limit > 1:
                 tagged = self._require().generate((*command, cache_scope.wire() if cache_scope is not None else None,
                     (context or NativeGenerationContext()).wire(), (retry_limit, retry_entropy)))
             elif context is not None:
@@ -2101,6 +2122,13 @@ class NativeModelHost:
     @staticmethod
     def _observation(value: Tagged) -> NativeObservation:
         kind, payload = value
+        if kind == 25:
+            if type(payload) is not tuple or len(payload) != 2 or payload[1] is None:
+                raise LLMTransportError("invalid native recovery binding receipt")
+            result = NativeModelHost._observation(payload[0])
+            if not isinstance(result, NativeComplete) or result.response.finish_reason.value != "length":
+                raise LLMTransportError("native recovery binding does not name a length response")
+            return replace(result, response=replace(result.response, native_recovery_binding=NativeRecoveryBindingPin(payload[1])))
         if kind == 23:
             if type(payload) is not tuple or len(payload) != 5:
                 raise LLMTransportError("invalid rejected attempt receipt")

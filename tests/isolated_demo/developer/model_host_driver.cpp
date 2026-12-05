@@ -132,6 +132,62 @@ int main(int argc, char** argv) {
     check(bool(host.shutdown()));
     return 0;
   }
+  if(argc == 4 && std::string_view(argv[1]) == "--recovery") {
+    std::string request(std::istreambuf_iterator<char>(std::cin), {});
+    m::ModelHostLane host(4);
+    check(bool(host.status()));
+    check(bool(host.mount(mount(argv[2], std::string(argv[3]) + "/original/v1")).status));
+    m::HostGenerate input{{"endpoint", request, 3000}, "first", false};
+    input.recovery.capture = true;
+    auto opening = host.generate(std::move(input));
+    check(std::holds_alternative<m::HostOpened>(opening));
+    auto initial = std::get<m::HostOpened>(opening).id;
+    auto terminal = [&](m::HostNumber id) {
+      for(unsigned i = 0; i < 1000; ++i) {
+        auto value = host.next(id);
+        if(std::holds_alternative<m::Completed>(value.value)) return value;
+        check(std::holds_alternative<m::Activity>(value.value));
+      }
+      std::abort();
+    };
+    auto first = terminal(initial);
+    auto root = std::get<m::Completed>(first.value).response;
+    auto binding = std::move(first.recovery);
+    check(binding && root->finish_reason == ir::Finish::length);
+    auto sanitize = [&] { return host.recover_transform({"endpoint", {m::RecoveryOperation::sanitize, {{root, {"first"}}}, {}}, binding}); };
+    check(std::holds_alternative<m::Failure>(std::get<m::HostObservation>(sanitize()).value));
+    check(std::holds_alternative<m::Joined>(host.close(initial)));
+    check(bool(host.mount(mount(argv[2], std::string(argv[3]) + "/replacement/v1")).status));
+    auto safe = sanitize();
+    check(std::holds_alternative<m::HostObservation>(safe));
+    auto sanitized = std::get<m::Completed>(std::get<m::HostObservation>(safe).value).response;
+    auto parsed = ir::parse_json(request);
+    check(std::holds_alternative<ir::Json>(parsed));
+    auto candidate = std::move(std::get<ir::Json>(parsed));
+    candidate["policy"]["max_output_tokens"] = 256;
+    m::HostGenerate continuation{{"endpoint", candidate.dump(), 3000}, "second", false};
+    continuation.recovery.continuation = m::RecoveryPermit{binding, 3, 1, 256, sanitized};
+    auto next_open = host.generate(std::move(continuation));
+    check(std::holds_alternative<m::HostOpened>(next_open));
+    auto next = std::get<m::HostOpened>(next_open).id;
+    auto second = terminal(next);
+    auto final = std::get<m::Completed>(second.value).response;
+    check(final->finish_reason == ir::Finish::stop);
+    auto merge = [&] {
+      return host.recover_transform({"endpoint", {m::RecoveryOperation::merge, {{sanitized, {"first"}}, {final, {"second"}}}, {}}, binding});
+    };
+    check(std::holds_alternative<m::Failure>(std::get<m::HostObservation>(merge()).value));
+    check(std::holds_alternative<m::Joined>(host.close(next)));
+    auto combined = merge();
+    check(std::holds_alternative<m::HostObservation>(combined));
+    auto merged = std::get<m::Completed>(std::get<m::HostObservation>(combined).value).response;
+    check(merged->provider_response_count == 2 && merged->attempt_ids.size() == 2);
+    binding.reset();
+    auto replacement = opened(host, candidate.dump(), "replacement");
+    check(finish(host, replacement).at("finish_reason") == "stop");
+    check(bool(host.shutdown()));
+    return 0;
+  }
   if(argc == 7 && std::string_view(argv[1]) == "--api-key") {
     std::string request(std::istreambuf_iterator<char>(std::cin), {});
     m::ModelHostLane host(8);

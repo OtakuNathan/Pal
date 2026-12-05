@@ -24,6 +24,30 @@ class NativeIRPinKind(IntEnum):
 
 
 @dataclass(frozen=True, slots=True, eq=False)
+class NativeRecoveryBindingPin:
+    """A detached model-generation pin, never an fd or live stream handle.
+
+    Only the originating native host can consume the exact once-issued
+    receipt to create a recovery transaction. It cannot expose an fd.
+    """
+
+    handle: object = field(repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if not self.is_detached():
+            raise ValueError("invalid native recovery generation pin")
+
+    def is_detached(self) -> bool:
+        import _pal_native_resident
+        return _pal_native_resident.verify_recovery_binding(self.handle) is True
+
+    def release(self) -> None:
+        import _pal_native_resident
+        if _pal_native_resident.release_recovery_binding(self.handle) is not True:
+            raise ValueError("invalid native recovery generation release")
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class NativeIRPin:
     """An opaque owning native value, checked by the exact native ABI kind.
 

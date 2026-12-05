@@ -246,3 +246,129 @@ def test_native_recovery_policy_exact_portable_oracle(native_module, capabilitie
                 assert actual == recovery_settings(endpoint, request, default_attempts=3)
     finally:
         host.close()
+
+def test_recovery_binding_pins_retired_generation_and_requires_physical_join(native_module):
+    seen: list[tuple[str, dict]] = []
+    servers = []
+    workers = []
+
+    def server_for(label):
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                seen.append((label, request))
+                length = label == "old" and request["max_output_tokens"] == 128
+                body = json.dumps(response_for(WireShape.OPENAI_RESPONSE, label, length, len(seen))).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        servers.append(server)
+        workers.append(thread)
+        return f"http://127.0.0.1:{server.server_port}/v1"
+
+    old_url, new_url = server_for("old"), server_for("new")
+    host = NativeModelHost(native_module)
+    old = NativeEndpointConfig("recover", "vision", old_url, WireShape.OPENAI_RESPONSE.value, "scope", direct=True)
+    new = replace(old, base_url=new_url)
+    request = LLMRequestIR((LLMMessageIR(MessageRole.USER, (TextPartIR("fixture"),)),), (), GenerationPolicyIR(128))
+    escalated = replace(request, policy=replace(request.policy, max_output_tokens=256))
+    preferences = (True, False, False, False, 128, 128, 256, 0)
+
+    def terminal(opened, attempt):
+        for _ in range(100):
+            value = host.next(opened.stream_id)
+            if isinstance(value, NativeComplete):
+                return replace(value.response, attempt_ids=(attempt,))
+            assert not isinstance(value, NativeFailure), value
+        pytest.fail("fixture has no semantic terminal")
+
+    def seed(name):
+        opened = host.generate("recover", request, name, stream=False, timeout_ms=3000, retain_recovery_binding=True)
+        result = terminal(opened, name)
+        assert result.native_recovery_binding is not None
+        return opened, result
+
+    try:
+        host.mount(old)
+        opened, first = seed("unjoined")
+        refused = host.recovery_transaction("recover", preferences, first, allow_discarded_retry=True)
+        with pytest.raises((TypeError, RuntimeError)):
+            host.recovery_transaction("recover", preferences, first, allow_discarded_retry=True)
+        submit = refused.budget(refused.step()[1], True)
+        permit = refused.permit(submit[1])
+        assert permit is not None and refused.permit(submit[1]) is None
+        with pytest.raises(NativeModelError):
+            host.generate("recover", escalated, "too-early", stream=False, timeout_ms=3000, recovery_permit=permit)
+        assert len(seen) == 1
+        assert refused.abort(submit[1])[0] == RecoveryAction.ABORTED
+        host.close_stream(opened.stream_id)
+        del refused, permit, first
+
+        opened, first = seed("abandoned")
+        host.close_stream(opened.stream_id)
+        abandoned = host.recovery_transaction("recover", preferences, first, allow_discarded_retry=True)
+        submit = abandoned.budget(abandoned.step()[1], True)
+        unspent = abandoned.permit(submit[1])
+        assert abandoned.abort(submit[1])[0] == RecoveryAction.ABORTED
+        with pytest.raises((TypeError, RuntimeError)):
+            host.generate("recover", escalated, "abandoned-permit", stream=False, timeout_ms=3000, recovery_permit=unspent)
+        # The still-live aborted transaction and its stale command cannot pin
+        # the generation or be reused by a different owner.
+        foreign = NativeModelHost(native_module)
+        try:
+            foreign.mount(new)
+            opened, first = seed("foreign")
+            host.close_stream(opened.stream_id)
+            foreign_tx = host.recovery_transaction("recover", preferences, first, allow_discarded_retry=True)
+            submit = foreign_tx.budget(foreign_tx.step()[1], True)
+            foreign_permit = foreign_tx.permit(submit[1])
+            with pytest.raises(NativeModelError):
+                foreign.generate("recover", escalated, "foreign-permit", stream=False, timeout_ms=3000, recovery_permit=foreign_permit)
+            assert foreign_tx.abort(submit[1])[0] == RecoveryAction.ABORTED
+        finally:
+            foreign.close()
+
+        opened, first = seed("joined")
+        host.close_stream(opened.stream_id)
+        transaction = host.recovery_transaction("recover", preferences, first, allow_discarded_retry=True)
+        host.mount(new)
+        submit = transaction.budget(transaction.step()[1], True)
+        permit = transaction.permit(submit[1])
+        opened = host.generate("recover", escalated, "continuation", stream=False, timeout_ms=3000,
+                               config=new, recovery_permit=permit)
+        result = terminal(opened, "continuation")
+        with pytest.raises((TypeError, RuntimeError)):
+            host.generate("recover", escalated, "duplicate", stream=False, timeout_ms=3000, recovery_permit=permit)
+        merge = transaction.accepted(submit[1], host.recovery_fragment(result))
+        assert merge[0] == RecoveryAction.MERGE_SUCCESS
+        with pytest.raises(NativeModelError):
+            host.transform_recovery_step(transaction.transform(merge[1]))
+        host.close_stream(opened.stream_id)
+        combined = host.transform_recovery_step(transaction.transform(merge[1]))
+        assert combined.text == "old" and combined.provider_response_count == 2
+        assert transaction.merged(merge[1], host.recovery_fragment(combined))[0] == RecoveryAction.COMPLETE
+        replacement = host.generate("recover", escalated, "replacement", stream=False, timeout_ms=3000)
+        assert terminal(replacement, "replacement").text == "new"
+        host.close_stream(replacement.stream_id)
+        assert [label for label, _ in seen] == ["old", "old", "old", "old", "old", "new"]
+        assert seen[4][1]["max_output_tokens"] == 256
+        assert seen[4][1]["input"] == seen[3][1]["input"]
+        # Native ownership was explicitly released on completion/abort even
+        # though these application-side receipt objects remain alive.
+        assert host.shutdown()
+    finally:
+        host.close()
+        for server in servers:
+            server.shutdown()
+            server.server_close()
+        for worker in workers:
+            worker.join(2)

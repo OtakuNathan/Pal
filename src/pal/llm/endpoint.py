@@ -565,11 +565,12 @@ class ShapeEndpointInvoker:
         generation_input: NativeGenerationInput | None = None,
         native_sink: Callable[["NativeCandidate"], None] | None = None,
         submission_sink: Callable[[RequestSubmission], None] | None = None,
+        recovery_permit: object | None = None,
     ) -> tuple[LLMResponseIR, tuple[LLMResponseUpdate, ...]]:
         updates = tuple(self._sync_updates(self._iterate(endpoint, request, stream=stream,
                                       timeout_seconds=timeout_seconds,
                                       projection=projection, generation_input=generation_input,
-                                      native_sink=native_sink, submission_sink=submission_sink)))
+                                      native_sink=native_sink, submission_sink=submission_sink, recovery_permit=recovery_permit)))
         return updates[-1].response, updates
 
     def invoke_updates(
@@ -696,13 +697,14 @@ class ShapeEndpointInvoker:
     def native_response_program(
         self, endpoint: LLMEndpointModel, request: LLMRequestIR, *, timeout_seconds: float,
         stream_control: LLMStreamControl | None = None, generation_input: NativeGenerationInput | None = None,
+        recovery_permit: object | None = None,
     ):
         if self.native_model_host is None:
             raise RuntimeError("native response program requires the model host")
         terminal = None
         with contextlib.closing(self._iterate(
             endpoint, request, stream=False, timeout_seconds=timeout_seconds,
-            stream_control=stream_control, poll_native=True, generation_input=generation_input,
+            stream_control=stream_control, poll_native=True, generation_input=generation_input, recovery_permit=recovery_permit,
         )) as updates:
             for value in updates:
                 if isinstance(value, NativePull):
@@ -752,6 +754,7 @@ class ShapeEndpointInvoker:
         poll_native: bool = False,
         presentation: bool = False,
         retry_limit: int = 1,
+        recovery_permit: object | None = None,
     ) -> Iterator[NativeUpdate]:
         binding = self._binding(endpoint)
         if isinstance(binding, LLMEndpoint):
@@ -787,6 +790,8 @@ class ShapeEndpointInvoker:
             # compatibility worker from a prepared owner-loop program.
             raise LLMEndpointSpecStaleError("native route no longer admitted")
         native_direct = self.native_direct_projection and native_host is not None
+        if recovery_permit is not None and (not native_direct or native_host is None or not native_host.owns_recovery_binding):
+            raise LLMTransportError("native recovery cannot enter compatibility invocation")
         if retry_limit > 1 and (not native_direct or native_host is None or not native_host.owns_logical_retry or not poll_native):
             raise LLMTransportError("native logical retry cannot enter compatibility invocation")
         shape = binding.context.wire_shape
@@ -1134,6 +1139,8 @@ class ShapeEndpointInvoker:
                     keepalive_requested=keepalive_requested, compact_token=compact_token,
                     retry_limit=retry_limit, retry_entropy=random.randrange(1_000_001) if retry_limit > 1 else 0,
                     on_retry_opened=retry_opened if retry_limit > 1 else None,
+                    retain_recovery_binding=native_direct and self.native_model_required and recovery_permit is None,
+                    recovery_permit=recovery_permit,
                 )
             else:
                 hook_context = ProviderResponseHookContext(

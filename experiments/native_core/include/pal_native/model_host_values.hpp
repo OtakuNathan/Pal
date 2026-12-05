@@ -10,6 +10,17 @@
 #include <string_view>
 
 namespace pal::native_v1::model {
+class RecoveryBinding;
+using RecoveryBindingRef = std::shared_ptr<RecoveryBinding const>;
+struct RecoveryPermit {
+  RecoveryBindingRef binding;
+  std::uint64_t ticket, attempt, upper;
+  ir::ResponseRef previous;
+};
+struct RecoveryOptions {
+  bool capture = false;
+  std::optional<RecoveryPermit> continuation;
+};
 struct LeftKey {
   std::string endpoint, scope;
   auto operator<=>(LeftKey const&) const = default;
@@ -64,6 +75,7 @@ struct HostObservation {
   ir::AssistantPreviewRef preview{};
   std::size_t committed_count = 0;
   ir::AssistantDeltaRef linked_call{};
+  RecoveryBindingRef recovery{};
   HostObservation(Observation v, ir::AssistantDeltaRef d = {}, ir::AssistantPreviewRef p = {}, std::size_t commits = 0,
                   ir::AssistantDeltaRef call = {}) noexcept
       : value(std::move(v)), delta(std::move(d)), preview(std::move(p)), committed_count(commits), linked_call(std::move(call)) {}
@@ -354,6 +366,7 @@ struct HostCacheScope {
 struct HostRecoveryTransform {
   std::string endpoint;
   RecoveryTransform command;
+  RecoveryBindingRef binding{};
 };
 struct HostGenerate {
   HostRequest input;
@@ -366,6 +379,7 @@ struct HostGenerate {
   std::optional<HostCacheScope> cache_scope{};
   GenerationContext context{};
   RetryOptions retry{};
+  RecoveryOptions recovery{};
 };
 struct HostAux {
   HostRequest input;
@@ -412,6 +426,7 @@ struct RetainedGenerate {
   std::optional<HostCacheScope> cache_scope{};
   GenerationContext context{};
   RetryOptions retry{};
+  RecoveryOptions recovery{};
 };
 struct RetainedAux {
   GenerateOpening opening;

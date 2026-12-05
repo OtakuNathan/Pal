@@ -14,7 +14,7 @@ from types import MappingProxyType
 from typing import Any, Awaitable, Callable, Generic, TypeVar
 from uuid import UUID, uuid4
 
-from pal.foundation.native_ir_pin import NativeIRPin
+from pal.foundation.native_ir_pin import NativeIRPin, NativeRecoveryBindingPin
 
 
 T = TypeVar("T")
@@ -1126,6 +1126,10 @@ def _require_detached_value(
     if type(value) is NativeIRPin:
         if id(value.handle) in forbidden_ids or not value.is_detached():
             raise FdLeaseInvariantError("fd capability result has an invalid native IR pin")
+        return
+    if type(value) is NativeRecoveryBindingPin:
+        if id(value.handle) in forbidden_ids or not value.is_detached():
+            raise FdLeaseInvariantError("fd capability result has an invalid model generation pin")
         return
     seen = _seen if _seen is not None else set()
     identity = id(value)

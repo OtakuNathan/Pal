@@ -1072,6 +1072,57 @@ template <> struct py_backend::converter<pal_live::RecoveryCommand> {
     return capsule;
   }
 };
+inline constexpr char recovery_binding_name[] = "pal_live.recovery_binding.v1";
+inline ::pal::native_v1::model::RecoveryBindingRef* recovery_binding(PyObject* value) {
+  return static_cast<::pal::native_v1::model::RecoveryBindingRef*>(PyCapsule_GetPointer(value, recovery_binding_name));
+}
+template <> struct py_backend::converter<::pal::native_v1::model::RecoveryBindingRef> {
+  using Binding = ::pal::native_v1::model::RecoveryBindingRef;
+  static optional<Binding> from(context_t&, PyObject* value) {
+    if(value == Py_None) return Binding{};
+    if(!PyCapsule_IsValid(value, recovery_binding_name)) return {};
+    auto* pin = recovery_binding(value);
+    if(!pin || !*pin) return {};
+    return std::exchange(*pin, Binding{});
+  }
+  static PyObject* to(context_t&, Binding value) {
+    if(!value) return Py_NewRef(Py_None);
+    auto owned = std::make_unique<Binding>(std::move(value));
+    auto* capsule = PyCapsule_New(owned.get(), recovery_binding_name, [](PyObject* item) { delete recovery_binding(item); });
+    if(capsule) (void)owned.release();
+    return capsule;
+  }
+};
+inline constexpr char recovery_generation_name[] = "pal_live.recovery_generation.v1";
+inline pal_live::RecoveryGenerationCommand* recovery_generation(PyObject* value) {
+  return static_cast<pal_live::RecoveryGenerationCommand*>(PyCapsule_GetPointer(value, recovery_generation_name));
+}
+template <> struct py_backend::converter<pal_live::RecoveryGenerationCommand> {
+  static PyObject* to(context_t&, pal_live::RecoveryGenerationCommand value) {
+    if(!value.value) return Py_NewRef(Py_None);
+    auto owned = std::make_unique<pal_live::RecoveryGenerationCommand>(std::move(value));
+    auto* capsule = PyCapsule_New(owned.get(), recovery_generation_name, [](PyObject* item) { delete recovery_generation(item); });
+    if(capsule) (void)owned.release();
+    return capsule;
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::RecoveryOptions> {
+  static optional<::pal::native_v1::model::RecoveryOptions> from(context_t&, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 2) || !PyBool_Check(PyTuple_GET_ITEM(value, 0))) return {};
+    bool capture = PyTuple_GET_ITEM(value, 0) == Py_True;
+    auto* raw = PyTuple_GET_ITEM(value, 1);
+    if(raw == Py_None) return m::RecoveryOptions{capture, {}};
+    if(capture || !PyCapsule_IsValid(raw, recovery_generation_name)) return {};
+    auto* command = recovery_generation(raw);
+    if(!command || !command->value) return {};
+    auto permit = std::move(command->value);
+    command->value.reset();
+    auto binding = permit->binding.lock();
+    if(!binding) return {};
+    return m::RecoveryOptions{false, m::RecoveryPermit{std::move(binding), permit->ticket, permit->attempt, permit->upper, std::move(permit->previous)}};
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryTransform> {
   static optional<::pal::native_v1::model::HostRecoveryTransform> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
@@ -1080,6 +1131,10 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryTr
       if(!command || !command->value) return {};
       auto result = std::move(command->value);
       command->value.reset();
+      if(command->bound) {
+        result->binding = command->binding.lock();
+        if(!result->binding) return {};
+      }
       return std::move(*result);
     }
     if(!tuple(value, 4)) return {};
@@ -1105,7 +1160,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryTr
 template <> struct py_backend::converter<::pal::native_v1::model::HostGenerate> {
   static optional<::pal::native_v1::model::HostGenerate> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
-    if(!tuple(value, 7) && !tuple(value, 8) && !tuple(value, 9) && !tuple(value, 10)) return {};
+    if(!tuple(value, 7) && !tuple(value, 8) && !tuple(value, 9) && !tuple(value, 10) && !tuple(value, 11)) return {};
     auto request = converter<m::HostRequest>::from(ctx, PyTuple_GET_ITEM(value, 0));
     auto response = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
     auto* stream = PyTuple_GET_ITEM(value, 2);
@@ -1140,13 +1195,20 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostGenerate> 
       generation = std::move(*parsed);
     }
     m::RetryOptions retry;
-    if(tuple(value, 10)) {
+    if(PyTuple_GET_SIZE(value) >= 10) {
       auto parsed = converter<m::RetryOptions>::from(ctx, PyTuple_GET_ITEM(value, 9));
       if(!parsed) return {};
       retry = *parsed;
     }
+    m::RecoveryOptions recovery;
+    if(tuple(value, 11)) {
+      auto parsed = converter<m::RecoveryOptions>::from(ctx, PyTuple_GET_ITEM(value, 10));
+      if(!parsed) return {};
+      recovery = std::move(*parsed);
+    }
     return m::HostGenerate{std::move(*request), std::move(*response), stream == Py_True, std::move(*expected),  std::move(mount),
-                           poll == Py_True,     std::move(left),      std::move(scope),  std::move(generation), retry};
+                           poll == Py_True,     std::move(left),      std::move(scope),  std::move(generation), retry,
+                           std::move(recovery)};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::HostAux> {
@@ -1493,7 +1555,8 @@ template <> struct py_backend::converter<::pal::native_v1::model::RetainedAux> {
 template <> struct py_backend::converter<::pal::native_v1::model::RetainedGenerate> {
   static optional<::pal::native_v1::model::RetainedGenerate> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
-    if((!tuple(value, 3) && !tuple(value, 4) && !tuple(value, 5) && !tuple(value, 6)) || !PyBool_Check(PyTuple_GET_ITEM(value, 2))) return {};
+    if((!tuple(value, 3) && !tuple(value, 4) && !tuple(value, 5) && !tuple(value, 6) && !tuple(value, 7)) || !PyBool_Check(PyTuple_GET_ITEM(value, 2)))
+      return {};
     auto opening = read_opening<m::GenerateOpening>(ctx, PyTuple_GET_ITEM(value, 0), generation_seed);
     auto id = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
     if(!opening || !id) return {};
@@ -1510,12 +1573,19 @@ template <> struct py_backend::converter<::pal::native_v1::model::RetainedGenera
       generation = std::move(*parsed);
     }
     m::RetryOptions retry;
-    if(tuple(value, 6)) {
+    if(PyTuple_GET_SIZE(value) >= 6) {
       auto parsed = converter<m::RetryOptions>::from(ctx, PyTuple_GET_ITEM(value, 5));
       if(!parsed) return {};
       retry = *parsed;
     }
-    return m::RetainedGenerate{std::move(*opening), std::move(*id), PyTuple_GET_ITEM(value, 2) == Py_True, std::move(scope), std::move(generation), retry};
+    m::RecoveryOptions recovery;
+    if(tuple(value, 7)) {
+      auto parsed = converter<m::RecoveryOptions>::from(ctx, PyTuple_GET_ITEM(value, 6));
+      if(!parsed) return {};
+      recovery = std::move(*parsed);
+    }
+    return m::RetainedGenerate{std::move(*opening), std::move(*id), PyTuple_GET_ITEM(value, 2) == Py_True, std::move(scope), std::move(generation), retry,
+                               std::move(recovery)};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::HostBudgetCount> {
@@ -1671,9 +1741,16 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostObservatio
           else return tagged(7, failure(ctx, item));
         },
         value.value);
-    if(!capture) return encoded;
-    py_backend::object_ref payload(history_py_detail::checked(encoded), py_backend::ref_policy::owned);
-    return tagged(22, history_py_detail::checked(Py_BuildValue("(NN)", payload.release(), diagnostic_frames(*capture))));
+    if(capture) {
+      py_backend::object_ref payload(history_py_detail::checked(encoded), py_backend::ref_policy::owned);
+      encoded = tagged(22, history_py_detail::checked(Py_BuildValue("(NN)", payload.release(), diagnostic_frames(*capture))));
+    }
+    if(value.recovery) {
+      py_backend::object_ref payload(history_py_detail::checked(encoded), py_backend::ref_policy::owned);
+      encoded = tagged(
+          25, history_py_detail::checked(Py_BuildValue("(NN)", payload.release(), converter<m::RecoveryBindingRef>::to(ctx, std::move(value.recovery)))));
+    }
+    return encoded;
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::PollKey> {

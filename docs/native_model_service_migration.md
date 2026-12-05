@@ -886,3 +886,41 @@ checked exact transaction receipts, reused capsule refusal, duplicates,
 budget rejection, abort and Python-oracle replay/usage. 306 combined
 runtime/provider/role/contract regressions passed; CTest 48/48, mypy
 102 modules. No production activation.
+
+### ABI 69: generation-affine native recovery effects
+
+A strict native generation may mint a single-use detached recovery
+binding only on a LENGTH terminal. The binding retains the original
+native request and exact erased image generation, not the endpoint
+index's later replacement. Its owner-local physical join guard prevents
+transforms or continuation sends before the initial carrier closes.
+Each committed continuation permit is exact and single-use; the model
+host validates its originating host, endpoint, output reservation,
+previous recognized response pin and monotonically ordered ticket.
+A subsequent carrier must also physically join before another send or
+transform. The selected image validates and transforms only recognized
+native response pins. Replacement does not redirect its generation or
+replay transform. Unspent commands carry weak lifetime references; native
+transaction completion/abort explicitly releases the generation even
+if the application receipt survives. The detached binding is a narrow
+validated native value at the fd boundary, not an fd or live stream
+capability. The response serializer does not persist it.
+
+The current application effect adapter still constructs the semantic
+continuation request and invokes its budget preparation/count; these are
+not yet owned by the retained generation. This stage proves the native
+generation and replay transform binding, not the final recovery/preflight
+cutover.
+
+Verification: exception-disabled build; 327 combined runtime, role,
+provider and fd/architecture regressions, CTest 48/48 and mypy 102.
+Actual guarded TLC (65 safe checks and 208 expected counterexamples);
+new counterexamples cover root physical join, replacement generation,
+foreign host, unknown prior pin, overlapping carrier/transform and
+reused permit. The local two-image HTTP fixture verifies old/old/new
+physical routing, refusal before each physical close, one-use receipts,
+foreign host refusal and explicit abort/complete release while stale
+application receipt objects remain alive. Standalone native C++ recovery
+driver under unsuppressed Valgrind observed three expected requests,
+6,828 allocations and 6,828 frees, zero retained bytes and zero errors.
+No live activation.

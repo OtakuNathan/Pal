@@ -468,6 +468,32 @@ def main() -> int:
             module.write_text(source.replace(before, after, 1))
             module.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, extra_support=recovery_phase)
+        recovery_binding = SPEC / "ModelRecoveryBindingSafety.tla"
+        check(recovery_binding, recovery_binding.stem, extra_support=recovery_phase)
+        binding_mutants = (
+            ("recovery_binding_before_root_join", r"/\ rootJoined /\ outstanding=0 /\ ~transforming",
+             r"/\ outstanding=0 /\ ~transforming", "PhysicalBeforeEffect"),
+            ("recovery_binding_replacement", "actualPin'=pinned /\\ spent'=TRUE",
+             "actualPin'=published /\\ spent'=TRUE", "PinnedGeneration"),
+            ("recovery_binding_foreign_owner", r"/\ owner=1 /\ known", r"/\ known", "ExactOwner"),
+            ("recovery_binding_unknown_prior", r"/\ owner=1 /\ known", r"/\ owner=1", "RecognizedPrior"),
+            ("recovery_binding_overlapping_carrier", r"/\ rootJoined /\ outstanding=0 /\ ~transforming",
+             r"/\ rootJoined /\ ~transforming", "OnePhysicalCarrier"),
+            ("recovery_binding_overlapping_transform", r"BeginTransform == /\ rootJoined /\ outstanding=0",
+             r"BeginTransform == /\ rootJoined", "NoOverlappingTransform"),
+            ("recovery_binding_reused_permit", r"/\ state \in Awaiting /\ issued /\ ~spent",
+             r"/\ state \in Awaiting /\ issued", "OneUsePerTicket"),
+        )
+        for name, before, after, invariant in binding_mutants:
+            path = work / name
+            path.mkdir()
+            source = recovery_binding.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match model")
+            module = path / recovery_binding.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=recovery_phase)
         access_phase = SPEC / "SubscriptionAccessPhase.tla"
         access_safety = SPEC / "SubscriptionAccessSafety.tla"
         access_emitter = work / access_phase.stem

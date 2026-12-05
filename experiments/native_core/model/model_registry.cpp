@@ -239,6 +239,10 @@ BoundInvocation<GenerateResult> BoundService::continue_generation(Generate value
   return prepare<GenerateResult, Generate, &Service::generate>(generation_, status(), std::move(value), false);
 }
 
+BoundInvocation<RecoveryResult> BoundService::continue_recovery_transform(RecoveryTransform value) const {
+  return prepare<RecoveryResult, RecoveryTransform, &Service::recover_transform>(generation_, status(), std::move(value), false);
+}
+
 struct Registry::State {
   const std::thread::id owner = std::this_thread::get_id();
   execution::OwnerCell<RegistryData> data;

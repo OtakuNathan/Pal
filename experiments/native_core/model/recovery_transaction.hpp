@@ -163,6 +163,7 @@ public:
     discarded_.clear();
     return advance<Event::Abort>(Action::aborted);
   }
+  ir::ResponseRef current_response() const noexcept { return current_.response; }
   bool escalated() const noexcept { return escalation_submitted_; }
 };
 }

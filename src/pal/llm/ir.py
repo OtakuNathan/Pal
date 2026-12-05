@@ -11,7 +11,7 @@ from uuid import uuid4
 if TYPE_CHECKING:
     from pal.llm.contracts import LLMGenerationResult
 
-from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
+from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind, NativeRecoveryBindingPin
 from pal.shared.enums import LLMFinishReason
 from pal.shared.json_values import freeze_json_mapping
 from pal.shared.tool_protocol import (
@@ -1563,6 +1563,9 @@ class LLMResponseIR:
     service_tier: str = ""
     attempt_ids: tuple[str, ...] = ()
     reasoning_context: str = ""
+    # Ephemeral native logical generation authority; never serialized or
+    # installed into the durable conversation message.
+    native_recovery_binding: NativeRecoveryBindingPin | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(
