@@ -383,7 +383,10 @@ def _anthropic_evidence_source(case):
                        "cost": .0002, "total_cost": .0003},
              "prompt_cache_diagnostics": {"type": "prefix", "reason": "fixture", "private": "discard"}}
     if case.startswith("json"):
-        if case == "json_nested":
+        if case == "json_tier":
+            final["service_tier"] = "auto"
+            final["usage"]["service_tier"] = "priority"
+        elif case == "json_nested":
             final["response"] = {"id": "nested-id", "usage": {"output_tokens": 15}, "prompt_cache_diagnostics": {"reason": "nested"}}
         elif case == "json_empty":
             final["usage"] = {}
@@ -425,12 +428,16 @@ def _anthropic_evidence_source(case):
         if case == "sse_outer":
             frames[-3].update(content=None, id=" outer-id ", model="outer-model", provider="outer-provider",
                 service_tier="outer-tier", response={"id": "nested-id", "usage": {"input_tokens": 45}})
+    if case == "sse_tier":
+        start["message"]["service_tier"] = "auto"
+        start["message"]["usage"]["service_tier"] = "priority"
+        frames[-3].update(content=None, service_tier="auto")
     return frames
 
 
 @pytest.mark.parametrize("case", [
-    "json_aliases", "json_nested", "json_empty", "json_absent", "json_partial", "json_anomaly", "json_error", "json_protocol",
-    "sse_aliases", "sse_partial", "sse_stop", "sse_outer", "sse_error", "sse_protocol", "sse_truncated",
+    "json_aliases", "json_nested", "json_empty", "json_absent", "json_partial", "json_anomaly", "json_error", "json_protocol", "json_tier",
+    "sse_aliases", "sse_partial", "sse_stop", "sse_outer", "sse_error", "sse_protocol", "sse_truncated", "sse_tier",
 ])
 def test_anthropic_provider_receipts_preserve_portable_attempt_settlement(native_module, monkeypatch, case, tmp_path):
     from pal.llm.endpoint import ShapeEndpointInvoker

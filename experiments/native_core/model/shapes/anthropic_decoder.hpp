@@ -150,6 +150,7 @@ class AnthropicDecoder final {
   ProviderResponseEvidence evidence;
   std::int64_t provider_sequence = -1;
   bool emit_evidence = false;
+  bool usage_tier_reported = false;
   ir::Json blocks = ir::Json::array();
   std::string tool_input;
   std::uint64_t unknown_activity_count = 0;
@@ -180,10 +181,21 @@ class AnthropicDecoder final {
     identity_fact(id.generation, evidence.generation_id);
     identity_fact(id.model, evidence.returned_model);
     identity_fact(id.provider, evidence.actual_provider);
-    identity_fact(id.tier, evidence.service_tier);
+    if(!usage_tier_reported) identity_fact(id.tier, evidence.service_tier);
   }
   ir::Status report(ir::Json const& counters, ir::Json const& diagnostics, bool final) {
     if(usage.observe(counters, final)) {
+      // Anthropic documents the effective tier under Message.usage, not
+      // the response root. Prefer that actual receipt over gateway echoes,
+      // and do not erase it when later partial usage omits the field.
+      if(auto tier = counters.find("service_tier"); tier != counters.end() && !tier->is_null()) {
+        ANTHROPIC_REQUIRE(tier->is_string(), "invalid messages usage service tier");
+        auto const& value = tier->get_ref<std::string const&>();
+        if(!blank(value)) {
+          identity_fact(value, evidence.service_tier);
+          usage_tier_reported = true;
+        }
+      }
       ANTHROPIC_TRY(snapshot, usage.exclusive_snapshot());
       evidence.usage = std::move(snapshot);
       emit_evidence = true;
@@ -206,7 +218,7 @@ class AnthropicDecoder final {
       read("id", evidence.generation_id);
       read("model", evidence.returned_model);
       read("provider", evidence.actual_provider);
-      read("service_tier", evidence.service_tier);
+      if(!usage_tier_reported) read("service_tier", evidence.service_tier);
     }
     auto counters = object.find("usage"), diagnostics = object.find("prompt_cache_diagnostics");
     static const ir::Json absent;

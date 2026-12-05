@@ -101,6 +101,7 @@ class WireResponseEvidence:
     output_reasoning_ids: tuple[str, ...] = ()
     last_sequence: int = -1
     last_provider_sequence: int = -1
+    _anthropic_usage_tier_reported: bool = False
 
     def observe_native(self, facts: NativeProviderEvidence) -> None:
         if (self.wire_shape not in {WireShape.OPENAI_RESPONSE, WireShape.OPENAI_COMPLETION, WireShape.ANTHROPIC_MESSAGES, WireShape.GEMINI_INTERACTIONS}
@@ -185,11 +186,18 @@ class WireResponseEvidence:
             if identity_object:
                 for wire_key, attr in (("id", "provider_generation_id"), ("model", "returned_model"),
                                        ("provider", "actual_provider"), ("service_tier", "service_tier")):
+                    if wire_key == "service_tier" and self._anthropic_usage_tier_reported:
+                        continue
                     value = source.get(wire_key)
                     if isinstance(value, str) and value.strip():
                         setattr(self, attr, value.strip())
             usage = source.get("usage")
             if isinstance(usage, Mapping):
+                if self.wire_shape == WireShape.ANTHROPIC_MESSAGES:
+                    tier = usage.get("service_tier")
+                    if isinstance(tier, str) and tier.strip():
+                        self.service_tier = tier.strip()
+                        self._anthropic_usage_tier_reported = True
                 accounting = "exclusive_cache" if self.wire_shape == WireShape.ANTHROPIC_MESSAGES else "inclusive_cache"
                 self.usage = merge_usage(self.usage, usage_from_mapping(
                     usage, input_accounting=accounting, final=final,

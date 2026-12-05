@@ -87,6 +87,14 @@ using AnthropicDelta = NameDfa<Known,
     Name<"text_delta", Known::name>,
     Name<"thinking_delta", Known::name>>;
 
+using AnthropicDeltaUsageFields = NameDfa<Known,
+    Name<"cache_creation_input_tokens", Known::name>,
+    Name<"cache_read_input_tokens", Known::name>,
+    Name<"input_tokens", Known::name>,
+    Name<"output_tokens", Known::name>,
+    Name<"output_tokens_details", Known::name>,
+    Name<"server_tool_use", Known::name>>;
+
 using AnthropicEvent = NameDfa<Known,
     Name<"content_block_delta", Known::name>,
     Name<"content_block_start", Known::name>,
@@ -124,6 +132,23 @@ using AnthropicStop = NameDfa<Known,
     Name<"refusal", Known::name>,
     Name<"stop_sequence", Known::name>,
     Name<"tool_use", Known::name>>;
+
+using AnthropicUsageFields = NameDfa<Known,
+    Name<"cache_creation", Known::name>,
+    Name<"cache_creation_input_tokens", Known::name>,
+    Name<"cache_read_input_tokens", Known::name>,
+    Name<"inference_geo", Known::name>,
+    Name<"input_tokens", Known::name>,
+    Name<"output_tokens", Known::name>,
+    Name<"output_tokens_details", Known::name>,
+    Name<"server_tool_use", Known::name>,
+    Name<"service_tier", Known::name>,
+    Name<"speed", Known::name>>;
+
+using AnthropicUsageServiceTier = NameDfa<Known,
+    Name<"batch", Known::name>,
+    Name<"priority", Known::name>,
+    Name<"standard", Known::name>>;
 
 using CompletionChoiceFields = NameDfa<Known,
     Name<"delta", Known::name>,
@@ -563,6 +588,14 @@ static_assert(AnthropicDelta::match("text_delta") == Known::name);
 static_assert(AnthropicDelta::match("thinking_delta") == Known::name);
 static_assert(!AnthropicDelta::match(""));
 static_assert(!AnthropicDelta::match("__pal_undefined_official_name__"));
+static_assert(AnthropicDeltaUsageFields::match("cache_creation_input_tokens") == Known::name);
+static_assert(AnthropicDeltaUsageFields::match("cache_read_input_tokens") == Known::name);
+static_assert(AnthropicDeltaUsageFields::match("input_tokens") == Known::name);
+static_assert(AnthropicDeltaUsageFields::match("output_tokens") == Known::name);
+static_assert(AnthropicDeltaUsageFields::match("output_tokens_details") == Known::name);
+static_assert(AnthropicDeltaUsageFields::match("server_tool_use") == Known::name);
+static_assert(!AnthropicDeltaUsageFields::match(""));
+static_assert(!AnthropicDeltaUsageFields::match("__pal_undefined_official_name__"));
 static_assert(AnthropicEvent::match("content_block_delta") == Known::name);
 static_assert(AnthropicEvent::match("content_block_start") == Known::name);
 static_assert(AnthropicEvent::match("content_block_stop") == Known::name);
@@ -601,6 +634,23 @@ static_assert(AnthropicStop::match("stop_sequence") == Known::name);
 static_assert(AnthropicStop::match("tool_use") == Known::name);
 static_assert(!AnthropicStop::match(""));
 static_assert(!AnthropicStop::match("__pal_undefined_official_name__"));
+static_assert(AnthropicUsageFields::match("cache_creation") == Known::name);
+static_assert(AnthropicUsageFields::match("cache_creation_input_tokens") == Known::name);
+static_assert(AnthropicUsageFields::match("cache_read_input_tokens") == Known::name);
+static_assert(AnthropicUsageFields::match("inference_geo") == Known::name);
+static_assert(AnthropicUsageFields::match("input_tokens") == Known::name);
+static_assert(AnthropicUsageFields::match("output_tokens") == Known::name);
+static_assert(AnthropicUsageFields::match("output_tokens_details") == Known::name);
+static_assert(AnthropicUsageFields::match("server_tool_use") == Known::name);
+static_assert(AnthropicUsageFields::match("service_tier") == Known::name);
+static_assert(AnthropicUsageFields::match("speed") == Known::name);
+static_assert(!AnthropicUsageFields::match(""));
+static_assert(!AnthropicUsageFields::match("__pal_undefined_official_name__"));
+static_assert(AnthropicUsageServiceTier::match("batch") == Known::name);
+static_assert(AnthropicUsageServiceTier::match("priority") == Known::name);
+static_assert(AnthropicUsageServiceTier::match("standard") == Known::name);
+static_assert(!AnthropicUsageServiceTier::match(""));
+static_assert(!AnthropicUsageServiceTier::match("__pal_undefined_official_name__"));
 static_assert(CompletionChoiceFields::match("delta") == Known::name);
 static_assert(CompletionChoiceFields::match("finish_reason") == Known::name);
 static_assert(CompletionChoiceFields::match("index") == Known::name);

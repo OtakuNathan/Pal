@@ -324,3 +324,18 @@ privately offline before and after the fix; the new decoder completed
 with exact terminal output and effective tier. The checked-in
 regression is synthetic and contains no user/provider capture content.
 No original request was retransmitted.
+
+### Cross-shape reporting-field audit
+
+The official Chat Completions stream permits a final usage-only chunk;
+the actual tier can be resolved there even after a choice has finished.
+The Gemini reference similarly puts final usage and effective tier in
+the interaction-completed receipt. Added positive and negative cases
+for both, preserving stable generation/model/provider checks. The
+official Anthropic SDK fixtures exposed an accounting/diagnostic gap:
+the actual tier is reported as Message.usage.service_tier and was not
+read by the native or portable reporting layer. It now takes precedence
+over root-level gateway echoes and survives later partial counters.
+The direct-profile vocabulary includes the official standard Message
+usage and message-delta usage field families and the tier enum. No
+state topology changed; reporting fields remain non-authoritative.

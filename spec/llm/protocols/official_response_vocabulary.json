@@ -747,6 +747,26 @@
         "schema": "thinking_delta.ThinkingDelta"
       }
     },
+    "AnthropicDeltaUsageFields": {
+      "cache_creation_input_tokens": {
+        "required": false
+      },
+      "cache_read_input_tokens": {
+        "required": false
+      },
+      "input_tokens": {
+        "required": false
+      },
+      "output_tokens": {
+        "required": true
+      },
+      "output_tokens_details": {
+        "required": false
+      },
+      "server_tool_use": {
+        "required": false
+      }
+    },
     "AnthropicEvent": {
       "content_block_delta": {
         "fields": [
@@ -896,6 +916,43 @@
       "refusal": {},
       "stop_sequence": {},
       "tool_use": {}
+    },
+    "AnthropicUsageFields": {
+      "cache_creation": {
+        "required": false
+      },
+      "cache_creation_input_tokens": {
+        "required": false
+      },
+      "cache_read_input_tokens": {
+        "required": false
+      },
+      "inference_geo": {
+        "required": false
+      },
+      "input_tokens": {
+        "required": true
+      },
+      "output_tokens": {
+        "required": true
+      },
+      "output_tokens_details": {
+        "required": false
+      },
+      "server_tool_use": {
+        "required": false
+      },
+      "service_tier": {
+        "required": false
+      },
+      "speed": {
+        "required": false
+      }
+    },
+    "AnthropicUsageServiceTier": {
+      "batch": {},
+      "priority": {},
+      "standard": {}
     },
     "CompletionChoiceFields": {
       "delta": {

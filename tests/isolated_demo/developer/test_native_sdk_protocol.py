@@ -110,6 +110,8 @@ def assert_anthropic(result, reference, *, truncated=False):
                      for c in content if c["type"] == "tool_use"]
     usage = message["usage"]
     actual_usage = response["usage"]
+    if usage.get("service_tier") is not None:
+        assert response["service_tier"] == usage["service_tier"]
     if "input_tokens" in usage:
         assert actual_usage["uncached_input_tokens"] == usage["input_tokens"]
         assert actual_usage["input_tokens"] == (usage["input_tokens"]
@@ -126,7 +128,7 @@ def assert_anthropic(result, reference, *, truncated=False):
 def test_official_fixture_provenance_and_vocabulary():
     from scripts.check_native_shape_disposition import check
 
-    assert check() == (403, 945)
+    assert check() == (422, 945)
     for case in MANIFEST["cases"]:
         assert hashlib.sha256((CORPUS / case["path"]).read_bytes()).hexdigest() == case["sha256"]
     assert {p: MANIFEST["sources"][p]["commit"] for p in ("openai", "anthropic", "google")} == REFERENCE["source_commits"]
@@ -577,3 +579,69 @@ def test_responses_effective_service_tier_is_not_stream_identity(driver, mutatio
         assert result["status"] == "failed"
         assert result["extent"] == 2
         assert result["diagnostic"] == diagnostic
+
+
+@pytest.mark.parametrize("mutation", [None, "id", "model", "provider", "tier_type"])
+def test_completion_effective_tier_on_usage_only_chunk(driver, mutation):
+    base = {"id": "generation", "model": "fixture", "provider": "fixture", "service_tier": "auto"}
+    events = [
+        {**base, "choices": [{"index": 0, "delta": {"role": "assistant", "content": "fixture"}}]},
+        {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+        {**base, "service_tier": "priority", "choices": [],
+         "usage": {"prompt_tokens": 10, "completion_tokens": 2}},
+    ]
+    if mutation:
+        events[-1]["service_tier" if mutation == "tier_type" else mutation] = 7 if mutation == "tier_type" else "different"
+    frames = response_frames(events) + [{"event": "", "data": "[DONE]"}]
+    result = run(driver, "openai_completion", frames)
+    if mutation is None:
+        assert result["status"] == "completed", result.get("diagnostic")
+        assert result["response"]["service_tier"] == "priority"
+        assert result["response"]["usage"]["output_tokens"] == 2
+    else:
+        assert result["status"] == "failed"
+        assert result["extent"] == 2
+
+
+@pytest.mark.parametrize("mutation", [None, "id", "model", "provider", "tier_type"])
+def test_gemini_effective_tier_and_final_usage(driver, mutation):
+    from copy import deepcopy
+
+    events = [deepcopy(f["payload"]) for f in GEMINI_CASES[0]["frames"]]
+    for event in events:
+        if "interaction" in event:
+            event["interaction"]["provider"] = "fixture"
+            event["interaction"]["service_tier"] = "standard" if event["event_type"] == "interaction.completed" else "auto"
+    if mutation:
+        events[-1]["interaction"]["service_tier" if mutation == "tier_type" else mutation] = 7 if mutation == "tier_type" else "different"
+    result = run(driver, "gemini_interactions",
+                 [{"event": e["event_type"], "data": json.dumps(e)} for e in events])
+    if mutation is None:
+        assert result["status"] == "completed", result.get("diagnostic")
+        assert result["response"]["service_tier"] == "standard"
+        assert result["response"]["usage"]["output_tokens"] == 90
+    else:
+        assert result["status"] == "failed"
+        assert result["extent"] == 2
+
+
+@pytest.mark.parametrize("usage_tier, expected", [("priority", "priority"), (None, "auto"), (17, None)])
+def test_messages_usage_tier_takes_precedence_over_root_echo(driver, usage_tier, expected):
+    raw = [
+        {"type": "message_start", "message": {"role": "assistant", "content": [], "id": "fixture",
+         "type": "message", "service_tier": "auto", "usage": {"input_tokens": 5, "service_tier": usage_tier}}},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "fixture"}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 2}},
+        {"type": "message_stop"},
+    ]
+    result = run(driver, "anthropic_messages", response_frames(raw))
+    if expected is None:
+        assert result["status"] == "failed"
+        assert result["diagnostic"] == "invalid messages usage service tier"
+    else:
+        assert result["status"] == "completed", result.get("diagnostic")
+        assert result["response"]["service_tier"] == expected
+        assert result["response"]["usage"]["input_tokens"] == 5
+        assert result["response"]["usage"]["output_tokens"] == 2

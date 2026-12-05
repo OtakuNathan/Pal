@@ -426,6 +426,16 @@
         "thinking_delta.type"
       ]
     },
+    "AnthropicDeltaUsageFields": {
+      "names": {
+        "echo": "server_tool_use",
+        "metadata": "cache_creation_input_tokens cache_read_input_tokens input_tokens output_tokens output_tokens_details"
+      },
+      "official_fields": [],
+      "required_fields": [
+        "output_tokens"
+      ]
+    },
     "AnthropicEvent": {
       "admitted_fields": {
         "metadata": "usage",
@@ -504,6 +514,24 @@
       "names": {
         "provider_failure": "model_context_window_exceeded pause_turn",
         "semantic": "end_turn max_tokens refusal stop_sequence tool_use"
+      },
+      "official_fields": [],
+      "required_fields": []
+    },
+    "AnthropicUsageFields": {
+      "names": {
+        "echo": "cache_creation inference_geo server_tool_use speed",
+        "metadata": "cache_creation_input_tokens cache_read_input_tokens input_tokens output_tokens output_tokens_details service_tier"
+      },
+      "official_fields": [],
+      "required_fields": [
+        "input_tokens",
+        "output_tokens"
+      ]
+    },
+    "AnthropicUsageServiceTier": {
+      "names": {
+        "metadata": "standard priority batch"
       },
       "official_fields": [],
       "required_fields": []

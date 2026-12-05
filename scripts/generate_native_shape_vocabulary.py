@@ -141,6 +141,11 @@ def inventory(snapshot: dict) -> dict:
         "AnthropicMessageFields": {name: {"required": f["required"]} for name, f in a["message.Message"]["fields"].items()},
         "AnthropicMessageDeltaFields": {name: {"required": f["required"]}
                                           for name, f in a["raw_message_delta_event.Delta"]["fields"].items()},
+        "AnthropicUsageFields": {name: {"required": f["required"]}
+                                  for name, f in a["usage.Usage"]["fields"].items()},
+        "AnthropicDeltaUsageFields": {name: {"required": f["required"]}
+                                       for name, f in a["message_delta_usage.MessageDeltaUsage"]["fields"].items()},
+        "AnthropicUsageServiceTier": enum_record(sdk_literals(a["usage.Usage"]["fields"]["service_tier"]["type"])),
         "GeminiEvent": records(g, "InteractionSseEvent", "event_type"),
         "GeminiStep": records(g, "Step", "type"),
         "GeminiDelta": records(g, "StepDeltaData", "type"),
