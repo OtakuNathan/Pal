@@ -2385,8 +2385,9 @@ public:
 
 private:
   static bool same_model_fields(ir::Json const& a, ir::Json const& b) {
-    if(ir::MetadataView(a, ir::MetadataSelection::model).continuity_start() != ir::MetadataView(b, ir::MetadataSelection::model).continuity_start())
-      return false;
+    const bool left_continuity = ir::MetadataView(a, ir::MetadataSelection::model).continuity_start();
+    const bool right_continuity = ir::MetadataView(b, ir::MetadataSelection::model).continuity_start();
+    if(left_continuity != right_continuity) return false;
     auto left = a.begin(), right = b.begin();
     for(;;) {
       while(left != a.end() && ir::history_local_field(left.key())) ++left;

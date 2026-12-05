@@ -115,23 +115,24 @@ inline ir::Result<std::uint64_t> json_bytes(ir::Json const& value, std::size_t d
 inline ir::Result<Size> measure_message(ir::MessageView message) noexcept {
   Size result;
   result.image = std::any_of(message.parts.begin(), message.parts.end(), [](auto const& part) { return std::holds_alternative<ir::Image>(part); });
-  if(message.replay) {
-    auto const& payload = message.replay->payload;
-    if(auto marker = payload.find("_pal_compaction"); marker != payload.end()) {
-      result.native_window = true;
-      if(!marker->is_object()) return schema("invalid budget compact marker");
-      auto bound = marker->find("input_token_upper_bound");
-      if(bound == marker->end()) return result;
-      if(bound->is_number_unsigned()) result.native_tokens = bound->get<std::uint64_t>();
-      else if(bound->is_number_integer() && bound->get<std::int64_t>() >= 0) result.native_tokens = static_cast<std::uint64_t>(bound->get<std::int64_t>());
-      else return schema("invalid compact input token bound");
+  if(message.replay)
+    return message.read_replay([&](ir::Replay const& replay) -> ir::Result<Size> {
+      auto const& payload = replay.payload;
+      if(auto marker = payload.find("_pal_compaction"); marker != payload.end()) {
+        result.native_window = true;
+        if(!marker->is_object()) return schema("invalid budget compact marker");
+        auto bound = marker->find("input_token_upper_bound");
+        if(bound == marker->end()) return result;
+        if(bound->is_number_unsigned()) result.native_tokens = bound->get<std::uint64_t>();
+        else if(bound->is_number_integer() && bound->get<std::int64_t>() >= 0) result.native_tokens = static_cast<std::uint64_t>(bound->get<std::int64_t>());
+        else return schema("invalid compact input token bound");
+        return result;
+      }
+      auto chars = json_bytes(payload);
+      if(auto* error = std::get_if<ir::Error>(&chars)) return *error;
+      result.chars = std::get<0>(chars);
       return result;
-    }
-    auto chars = json_bytes(payload);
-    if(auto* error = std::get_if<ir::Error>(&chars)) return *error;
-    result.chars = std::get<0>(chars);
-    return result;
-  }
+    });
   result.chars = 16;
   for(auto const& part : message.parts) {
     if(auto* text = std::get_if<ir::Text>(&part)) {

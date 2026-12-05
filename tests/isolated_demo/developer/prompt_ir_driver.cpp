@@ -114,16 +114,14 @@ int main(int argc, char** argv) {
     auto changed = *selected->slices().begin();
     auto retained = *reselected->slices().begin();
     auto view = retained.messages();
-    if(std::addressof(view[0].parts) != std::addressof((*batch)[1].parts) || initial.identity().matches(changed) || !changed.identity().matches(retained) ||
+    if(view[0].parts.data() != (*batch)[1].parts.data() || initial.identity().matches(changed) || !changed.identity().matches(retained) ||
        view[0].metadata.contains("conversation_timestamp"))
       return reject({ErrorKind::schema, "range did not retain its original owner and projection"});
     DRIVER_TRY(first, MessageSlice::select(batch, 1, 2));
     // Overlapping logical and model ranges borrow one sealed lineage.
-    auto root = batch.read_access();
     auto raw_view = original.view().messages();
     auto projected_view = first.view(MetadataSelection::model).messages();
-    if(root.read([](MessageBatch::Values const& values) { return values.size(); }) != 3 ||
-       std::addressof(raw_view[1].parts) != std::addressof(projected_view[0].parts))
+    if(batch.read([](MessageBatch::Values const& values) { return values.size(); }) != 3 || raw_view[1].parts.data() != projected_view[0].parts.data())
       return reject({ErrorKind::schema, "overlapping range changed sealed storage"});
     // A returned range independently retains the seal, not the source
     // stack slice. Reclamation is possible after its final real pin.
@@ -141,6 +139,17 @@ int main(int argc, char** argv) {
         return reject({ErrorKind::schema, "range did not retain seal after source slice retirement"});
     }
     if(!retired->expired()) return reject({ErrorKind::schema, "range seal retained after retirement"});
+    {
+      auto message = [&] {
+        auto result = NativeValues::seal_messages({(*batch)[0]});
+        auto own = std::get<MessageBatch>(std::move(result));
+        retired.emplace(own.identity());
+        return MessageRange(own)[0];
+      }();
+      if(retired->expired() || message.message_id != (*batch)[0].message_id || !message.metadata.is_object())
+        return reject({ErrorKind::schema, "message projection lost seal after range retirement"});
+    }
+    if(!retired->expired()) return reject({ErrorKind::schema, "message projection retained seal after retirement"});
     if(first.view(MetadataSelection::model).identity().matches(changed)) return reject({ErrorKind::schema, "region overlay omitted from cache identity"});
     DRIVER_TRY(active, NativeValues::as_active_input(reselected));
     DRIVER_TRY(combined, NativeValues::append_active(raw, active));

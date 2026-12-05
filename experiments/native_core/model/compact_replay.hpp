@@ -46,22 +46,24 @@ inline MarkerResult seal_evidence(CompactionEvidence source, std::optional<Compa
 }
 inline bool matches_replay(ir::MessageView message, replay::CompactMarkerPin const& marker, replay::CompactOutputPin const& output) {
   if(!marker.value || !marker.value->prefix || !output.value || message.role != ir::Role::assistant || message.semantic_kind != "conversation_continuity" ||
-     !message.parts.empty() || !message.replay || message.replay->source_payload)
+     !message.parts.empty() || !message.replay)
     return false;
-  auto const& replay = *message.replay;
-  auto const& expected = *marker.value;
-  if(replay.shape.value != "openai_response" || replay.endpoint_id != expected.endpoint || replay.model_id != expected.model || !replay.payload.is_object() ||
-     replay.payload.size() != 2)
-    return false;
-  auto fields = replay.payload.find("_pal_compaction"), body = replay.payload.find("output");
-  if(fields == replay.payload.end() || !fields->is_object() || fields->size() != expected.fields.size() || body == replay.payload.end() ||
-     *body != *output.value)
-    return false;
-  for(auto it = expected.fields.begin(); it != expected.fields.end(); ++it) {
-    auto found = fields->find(it.key());
-    if(found == fields->end() || *found != (it.key() == "covered_prefix" ? *expected.prefix : it.value())) return false;
-  }
-  return true;
+  return message.read_replay([&](ir::Replay const& replay) {
+    if(replay.source_payload) return false;
+    auto const& expected = *marker.value;
+    if(replay.shape.value != "openai_response" || replay.endpoint_id != expected.endpoint || replay.model_id != expected.model || !replay.payload.is_object() ||
+       replay.payload.size() != 2)
+      return false;
+    auto fields = replay.payload.find("_pal_compaction"), body = replay.payload.find("output");
+    if(fields == replay.payload.end() || !fields->is_object() || fields->size() != expected.fields.size() || body == replay.payload.end() ||
+       *body != *output.value)
+      return false;
+    for(auto it = expected.fields.begin(); it != expected.fields.end(); ++it) {
+      auto found = fields->find(it.key());
+      if(found == fields->end() || *found != (it.key() == "covered_prefix" ? *expected.prefix : it.value())) return false;
+    }
+    return true;
+  });
 }
 inline bool matches_successor(ir::RequestRef const& request, replay::CompactMarkerPin const& marker, replay::CompactOutputPin const& output) {
   if(!request || !request->messages) return false;

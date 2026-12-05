@@ -67,7 +67,8 @@ class MarkerIndex {
   }
   void remember(MarkerPath path, ir::MessageView message, std::uint64_t position, bool continuity_only) {
     auto found = std::find_if(owners_.begin(), owners_.end(), [&](auto const& owner) { return owner.path == path; });
-    MarkerOwner owner{path, message.message_id, position, message.role != ir::Role::system && message.role != ir::Role::developer, continuity_only};
+    MarkerOwner owner{path, std::string(message.message_id), position, message.role != ir::Role::system && message.role != ir::Role::developer,
+                      continuity_only};
     if(found == owners_.end()) owners_.push_back(std::move(owner));
     else *found = std::move(owner);
   }

@@ -100,7 +100,9 @@ inline std::optional<Failure> validate_messages(EndpointConfig const& config, ir
     if(m.role == ir::Role::assistant && m.metadata.is_true("protocol_tool_inventory_adapted")) --fields;
     if(m.metadata.contains("preserve_replay_for_output_recovery")) {
       if(!config.response_hooks || !m.metadata.is_true("preserve_replay_for_output_recovery") || m.role != ir::Role::assistant || !m.replay ||
-         m.replay->endpoint_id != config.endpoint_id || m.replay->model_id != config.model_id || m.replay->shape.value != config.shape.value ||
+         !m.read_replay([&](ir::Replay const& replay) {
+           return replay.endpoint_id == config.endpoint_id && replay.model_id == config.model_id && replay.shape.value == config.shape.value;
+         }) ||
          m.prompt_region == ir::Region::stable_system || m.prompt_region == ir::Region::settled_history)
         return invalid_shape_request("invalid private recovery replay");
       --fields;
@@ -111,7 +113,7 @@ inline std::optional<Failure> validate_messages(EndpointConfig const& config, ir
       if(fields != 1 || !((m.role == ir::Role::assistant && committed) || (features.effort_updates && m.role == ir::Role::user && effort)))
         return failure(FailureKind::unsupported, Extent::not_submitted, "native converter metadata feature not yet implemented");
     }
-    if(m.replay && (m.role != ir::Role::assistant || !replay_identity(*m.replay, config)))
+    if(m.replay && (m.role != ir::Role::assistant || !m.read_replay([&](ir::Replay const& replay) { return replay_identity(replay, config); })))
       return failure(FailureKind::unsupported, Extent::not_submitted, "native converter replay lineage not supported");
     std::set<std::string_view> calls;
     for(auto const& part : m.parts) {

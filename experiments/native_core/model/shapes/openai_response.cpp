@@ -350,47 +350,51 @@ struct ResponsesConverter {
       }
       std::optional<MarkerPath> last;
       if(message.replay) {
-        auto const& payload = message.replay->payload;
-        if(payload.is_object() && payload.contains("_pal_compaction")) {
-          if(state.lineage) return unsupported_request("socket continuation requires semantic checkpoint history");
-          bool preserves_spans = true;
-          if(auto error = append_native_window(config, state, payload, first, preserves_spans)) return error;
-          if(state.markers) {
-            auto& index = state.markers->index();
-            if(!preserves_spans) index.invalidate_spans();
-            if(message.state == ir::State::complete && state.marker_region.value_or(message.prompt_region) != ir::Region::active_dynamic)
-              index.window(preserves_spans);
-          }
-          observe_marker(state, message, first);
-          continue;
-        }
-        if(!payload.is_object() || payload.size() != 1 || !payload.contains("output") || !payload.at("output").is_array())
-          return unsupported_request("responses replay envelope");
-        SemanticDraftCore replay(message.message_id);
-        for(auto const& item : payload.at("output")) {
-          auto emitted = item;
-          clean_replay(config, state, emitted);
-          // The raw Count/ordinary Compact schema preserves replay control
-          // fields. Semantic validation ignores only those protocol-owned
-          // controls, without accepting arbitrary unknown response fields.
-          auto decoded = [&] {
-            if((state.raw_auxiliary() || !owns_cache_affinity(config)) && !state.compact_markers() &&
-               (protocol_control_count(emitted, "prompt_cache_breakpoint") || protocol_control_count(emitted, "cache_control"))) {
-              auto semantic = emitted;
-              strip_cache_envelope(config, semantic, true);
-              return read_response_item(config, replay, semantic, input.size(), false);
-            }
-            return read_response_item(config, replay, emitted, input.size(), false);
-          }();
-          if(auto* error = std::get_if<ir::Error>(&decoded)) return request_ir_failure(*error);
-          if(auto error = push(config, state, std::move(emitted), {}, lease::access::make_ro(static_cast<ir::Json const&>(item)))) return error;
-        }
-        auto matched = replay.matches_result(message.parts);
-        if(auto* error = std::get_if<ir::Error>(&matched)) return request_ir_failure(*error);
-        if(!std::get<0>(matched)) return unsupported_request("responses replay semantics");
-        if(state.lineage && !message.replay->source_payload && first < state.lineage->items)
-          if(auto error = state.lineage->mark(message.message_id)) return error;
-        observe_marker(state, message, first);
+        if(auto error = message.read_replay([&](ir::Replay const& wire_replay) -> ShapeStatus {
+             auto const& payload = wire_replay.payload;
+             if(payload.is_object() && payload.contains("_pal_compaction")) {
+               if(state.lineage) return unsupported_request("socket continuation requires semantic checkpoint history");
+               bool preserves_spans = true;
+               if(auto error = append_native_window(config, state, payload, first, preserves_spans)) return error;
+               if(state.markers) {
+                 auto& index = state.markers->index();
+                 if(!preserves_spans) index.invalidate_spans();
+                 if(message.state == ir::State::complete && state.marker_region.value_or(message.prompt_region) != ir::Region::active_dynamic)
+                   index.window(preserves_spans);
+               }
+               observe_marker(state, message, first);
+               return {};
+             }
+             if(!payload.is_object() || payload.size() != 1 || !payload.contains("output") || !payload.at("output").is_array())
+               return unsupported_request("responses replay envelope");
+             SemanticDraftCore replay(std::string(message.message_id));
+             for(auto const& item : payload.at("output")) {
+               auto emitted = item;
+               clean_replay(config, state, emitted);
+               // The raw Count/ordinary Compact schema preserves replay control
+               // fields. Semantic validation ignores only those protocol-owned
+               // controls, without accepting arbitrary unknown response fields.
+               auto decoded = [&] {
+                 if((state.raw_auxiliary() || !owns_cache_affinity(config)) && !state.compact_markers() &&
+                    (protocol_control_count(emitted, "prompt_cache_breakpoint") || protocol_control_count(emitted, "cache_control"))) {
+                   auto semantic = emitted;
+                   strip_cache_envelope(config, semantic, true);
+                   return read_response_item(config, replay, semantic, input.size(), false);
+                 }
+                 return read_response_item(config, replay, emitted, input.size(), false);
+               }();
+               if(auto* error = std::get_if<ir::Error>(&decoded)) return request_ir_failure(*error);
+               if(auto error = push(config, state, std::move(emitted), {}, lease::access::make_ro(static_cast<ir::Json const&>(item)))) return error;
+             }
+             auto matched = replay.matches_result(message.parts);
+             if(auto* error = std::get_if<ir::Error>(&matched)) return request_ir_failure(*error);
+             if(!std::get<0>(matched)) return unsupported_request("responses replay semantics");
+             if(state.lineage && !wire_replay.source_payload && first < state.lineage->items)
+               if(auto error = state.lineage->mark(std::string(message.message_id))) return error;
+             observe_marker(state, message, first);
+             return {};
+           }))
+          return error;
         continue;
       }
       if(message.role == ir::Role::assistant) {

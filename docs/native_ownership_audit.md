@@ -317,3 +317,31 @@ Checked native CTest 55/55 and 479 IR/history/provider/shape regressions
 passed; the range-composition fixture checks overlapping raw/model
 selections preserve storage, and verifies the range survives retirement
 of its originating slice and releases its final seal pin.
+
+## Message and metadata projection authority
+
+MessageView no longer stores references to its parts, ID, semantic kind
+or replay; MetadataView no longer stores a JSON reference. Sealed message
+projections retain their batch and index, and metadata and replay access
+is performed inside the already-established batch read lineage. Local
+unsealed values instead use a scoped owner-local read Lease; those views
+must not outlive their local value. Parts and text remain bounded STL
+views under the retained message projection. They are not independently
+owning, and must not escape the projection's lifetime.
+
+The range's transform functor now retains the seal itself without a
+second copy of its Lease handle. A detached message projection carries
+a real lifetime pin, so it can outlive its originating range. This costs
+a seal pin copy, not a new access root or per-message allocation. In
+particular, replay reads produce detached status/scalar/owned results;
+only provider policies deliberately requiring an owning recovery proof
+copy the selected replay/parts. Raw/model storage identity checks compare
+addresses inside pinned scopes without publishing those addresses.
+No new state-machine topology was introduced.
+
+Exact checked build: native CTest 55/55, IR/history/provider/shape
+regressions 479/479. Range-composition tests verify overlapping
+projections, retirement of the original slice and range, and final
+reclamation. Valgrind of the checked range-composition driver reported
+zero errors and zero definitely/indirectly/possibly lost bytes
+(200 bytes still reachable at process exit).

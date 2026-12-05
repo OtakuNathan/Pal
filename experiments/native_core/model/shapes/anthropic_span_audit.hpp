@@ -79,7 +79,13 @@ class SpanAudit {
   ShapeStatus observe(ir::MessageView message, std::optional<Path> target, std::variant<std::monostate, std::uint64_t, CacheDigest> prefix,
                       Parent parent = Parent::unknown) {
     if(position_ == std::numeric_limits<std::uint64_t>::max()) return invalid_shape_request("Anthropic span position extent");
-    Draft fact{message.message_id, message.prompt_region, message.state == ir::State::complete, position_++, std::move(target), std::move(prefix), parent};
+    Draft fact{std::string(message.message_id),
+               message.prompt_region,
+               message.state == ir::State::complete,
+               position_++,
+               std::move(target),
+               std::move(prefix),
+               parent};
     if(fact.target && !std::holds_alternative<std::monostate>(fact.prefix)) {
       if(auto slot = region_slot(fact.region); slot && (*slot != 2 || fact.complete)) latest_[*slot] = fact;
     }

@@ -459,7 +459,8 @@ void frozen_span_contract() {
   check(compact.wire && compact.wire == compact.raw && std::get<ir::Text>(compact.wire->slices().front().messages().front().parts.front()).text == "left");
   auto const& series = captured.pin.value->turns.front().messages.base;
   auto base = series->locate(0).batch;
-  check(compact.wire->count == 2 && compact.wire->slices().size() == 1 && &compact.wire->slices().front().messages().front().parts == &base->front().parts);
+  check(compact.wire->count == 2 && compact.wire->slices().size() == 1 &&
+        compact.wire->slices().front().messages().front().parts.data() == base->front().parts.data());
   check(std::holds_alternative<ir::Error>(ir::MessageSlice::select(base, base->size(), 1)));
   check(std::holds_alternative<ir::Error>(ir::MessageSlice::select(base, 1, std::numeric_limits<std::size_t>::max())));
   check(std::holds_alternative<ir::Error>(ir::MessageSlice::select({}, 0, 0)));
@@ -480,7 +481,7 @@ void frozen_span_contract() {
   check(!model_range.identity().matches(raw_range));
   auto selected = model_range.messages(), logical = raw_range.messages();
   check(selected.size() == 2 && selected[0].metadata.size() == 0 && logical[0].metadata.size() == 2);
-  for(std::size_t i = 0; i < selected.size(); ++i) check(&selected[i].parts == &logical[i].parts && &selected[i].replay == &logical[i].replay);
+  for(std::size_t i = 0; i < selected.size(); ++i) check(selected[i].parts.data() == logical[i].parts.data() && selected[i].same_replay_storage(logical[i]));
   check(selected[1].metadata.same_visible_field(logical[1].metadata, "committed_items"));
   check(!selected[1].metadata.contains("conversation_origin") && logical[1].metadata.contains("conversation_origin"));
   auto wire_json = ir::encode_message(selected[1]);
@@ -974,10 +975,11 @@ void pinned_history_range_contract() {
   check(bool(composed.range_raw) && bool(composed.range_wire));
   auto r = (*composed.raw->slices().begin()).messages();
   auto w = (*composed.wire->slices().begin()).messages();
-  check(&r[0].parts == &w[0].parts && &r[0].replay == &w[0].replay);
+  check(r[0].parts.data() == w[0].parts.data() && r[0].same_replay_storage(w[0]));
   check(r[0].metadata.contains("conversation_timestamp") && !w[0].metadata.contains("conversation_timestamp"));
   check(r[0].prompt_region == ir::Region::active_history && same_range_message(r[0], w[0]));
-  check(std::get<ir::Text>(w[0].parts[0]).text.size() == 1024 * 1024 && w[0].replay->payload == owner->message.replay->payload);
+  check(std::get<ir::Text>(w[0].parts[0]).text.size() == 1024 * 1024 &&
+        w[0].read_replay([&](ir::Replay const& replay) { return replay.payload == owner->message.replay->payload; }));
   namespace replay = pal::native_v1::model::replay;
   auto slots = std::vector<replay::MessageSlot>{{0, "response", {owner, owner}}};
   auto batch = replay::decode_message_slots(ir::Json::array({wire}), slots);

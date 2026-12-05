@@ -42,10 +42,10 @@ inline bool equivalent_json(ir::Json const& left, ir::Json const& right) {
   }
   return left == right;
 }
-inline ir::Result<bool> equal_parts_result(std::vector<ir::Part> const& left, std::vector<ir::Part> const& right) {
+inline ir::Result<bool> equal_parts_result(std::span<ir::Part const> left, std::span<ir::Part const> right) {
   // Only ordinary assistant semantics are supported here. Normalize
   // adjacent text/reasoning segments but never reorder a tool call.
-  auto normalize = [](std::vector<ir::Part> const& source) -> ir::Result<std::vector<ir::Part>> {
+  auto normalize = [](std::span<ir::Part const> source) -> ir::Result<std::vector<ir::Part>> {
     std::vector<ir::Part> out;
     out.reserve(source.size());
     for(auto const& p : source) {
@@ -127,7 +127,7 @@ public:
   // A detached raw inventory for a model's rare recovery-replay proof.
   // The ordinary replay match does not copy the draft.
   std::vector<ir::Part> recovery_parts() const { return response.message.parts; }
-  ir::Result<bool> matches_result(std::vector<ir::Part> const& parts) const { return equal_parts_result(response.message.parts, parts); }
+  ir::Result<bool> matches_result(std::span<ir::Part const> parts) const { return equal_parts_result(response.message.parts, parts); }
   ir::Result<bool> matches_result(SemanticDraftCore const& other) const { return matches_result(other.response.message.parts); }
   std::optional<ir::Finish> finish_reason() const noexcept { return finish_; }
   ir::Result<Observation> append_result(std::string delta) {

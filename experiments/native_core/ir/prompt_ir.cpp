@@ -174,7 +174,7 @@ Result<std::string> text(Json& v) {
   return std::move(v.get_ref<std::string&>());
 }
 Result<std::string> text(Json& j, char const* k) { return text(field(j, k)); }
-Status identifier(std::string const& value) {
+Status identifier(std::string_view value) {
   IR_REQUIRE(value.find_first_not_of(" \t\r\n\v\f") != value.npos, "empty IR identity");
   return {};
 }
@@ -369,11 +369,14 @@ Status validate_message(MessageView m) {
   IR_STATUS(valid_enum(m.prompt_region, Region_names));
   IR_REQUIRE(!m.replay || m.role == Role::assistant, "replay requires assistant role");
   if(m.replay) {
-    IR_STATUS(identifier(m.replay->shape.value));
-    IR_STATUS(identifier(m.replay->endpoint_id));
-    IR_STATUS(identifier(m.replay->model_id));
-    IR_STATUS(object(m.replay->payload));
-    if(m.replay->source_payload) IR_STATUS(object(*m.replay->source_payload));
+    IR_STATUS(m.read_replay([](Replay const& replay) -> Status {
+      IR_STATUS(identifier(replay.shape.value));
+      IR_STATUS(identifier(replay.endpoint_id));
+      IR_STATUS(identifier(replay.model_id));
+      IR_STATUS(object(replay.payload));
+      if(replay.source_payload) IR_STATUS(object(*replay.source_payload));
+      return {};
+    }));
   }
   if(m.instruction_scope == Scope::next_user_message)
     IR_REQUIRE((m.role == Role::system || m.role == Role::developer) && !m.parts.empty() &&
@@ -630,11 +633,13 @@ Json encode_validated_message(MessageView m, ReplayEncoding replay_encoding, Par
     for(auto const& p : m.parts) parts.push_back(encode_part(p));
   Json replay = nullptr;
   if(replay_encoding == ReplayEncoding::full && m.replay)
-    replay = {{"wire_shape", m.replay->shape.value},
-              {"endpoint_id", m.replay->endpoint_id},
-              {"model_id", m.replay->model_id},
-              {"payload", m.replay->payload},
-              {"source_payload", nullable(m.replay->source_payload)}};
+    replay = m.read_replay([](Replay const& value) -> Json {
+      return {{"wire_shape", value.shape.value},
+              {"endpoint_id", value.endpoint_id},
+              {"model_id", value.model_id},
+              {"payload", value.payload},
+              {"source_payload", nullable(value.source_payload)}};
+    });
   Json v = {{"role", *name(m.role, Role_names)}, {"parts", std::move(parts)},
             {"message_id", m.message_id},        {"state", *name(m.state, State_names)},
             {"semantic_kind", m.semantic_kind},  {"prompt_region", *name(m.prompt_region, Region_names)},

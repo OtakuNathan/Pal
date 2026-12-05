@@ -62,7 +62,7 @@ public:
       ranges.push_back(std::get<ir::MessageSlice>(std::move(range)));
     }
     if(out.leading == out.ids.size() && (message.role == ir::Role::system || message.role == ir::Role::developer)) ++out.leading;
-    out.ids.push_back(message.message_id);
+    out.ids.emplace_back(message.message_id);
     return {};
   }
   template <class CheckWindow> TableOutcome append_turn(ir::Json const& meta, SubmissionSpan const& messages, CompactSide side, CheckWindow check_window) {
@@ -291,10 +291,13 @@ inline bool same_range_message(ir::MessageView a, ir::MessageView b) noexcept {
   if(a.message_id != b.message_id || a.role != b.role || a.state != b.state || a.semantic_kind != b.semantic_kind || a.prompt_region != b.prompt_region ||
      a.instruction_scope != b.instruction_scope)
     return false;
-  if(std::addressof(a.replay) != std::addressof(b.replay) &&
-     !optional_equal(a.replay, b.replay, [](auto const& x, auto const& y) { return replay_equal_with(x, y, frozen_json_equal); }))
+  if(a.replay != b.replay) return false;
+  if(a.replay && !a.same_replay_storage(b) && !a.read_replay([&](ir::Replay const& left) {
+       return b.read_replay([&](ir::Replay const& right) { return replay_equal_with(left, right, frozen_json_equal); });
+     }))
     return false;
-  if(std::addressof(a.parts) == std::addressof(b.parts)) return true;
+  if(a.parts.size() != b.parts.size()) return false;
+  if(a.parts.data() == b.parts.data()) return true;
   return a.parts.size() == b.parts.size() &&
          std::equal(a.parts.begin(), a.parts.end(), b.parts.begin(), [](auto const& x, auto const& y) { return part_equal_with(x, y, frozen_json_equal); });
 }
@@ -403,13 +406,14 @@ inline FrozenCompactInput compose_history_ranges(HistoryRanges selected) {
       if(message.state != ir::State::complete || !seen.insert(message.message_id).second)
         return {{TableCode::invalid, "history range contains unclosed or duplicate message"}};
       if(out.leading == out.ids.size() && (message.role == ir::Role::system || message.role == ir::Role::developer)) ++out.leading;
-      out.ids.push_back(message.message_id);
+      out.ids.emplace_back(message.message_id);
       out.facts.effort_update |= !message.metadata.tool_context() && message.metadata.contains("pal_effort_update");
       out.facts.scoped_instruction |= message.instruction_scope == ir::Scope::next_user_message;
-      if(message.replay) {
-        out.facts.replay_bindings.insert({message.replay->shape.value, message.replay->endpoint_id, message.replay->model_id});
-        out.facts.native_window |= message.replay->payload.contains("_pal_compaction");
-      }
+      if(message.replay)
+        message.read_replay([&](ir::Replay const& replay) {
+          out.facts.replay_bindings.insert({replay.shape.value, replay.endpoint_id, replay.model_id});
+          out.facts.native_window |= replay.payload.contains("_pal_compaction");
+        });
       for(auto const& part : message.parts) {
         out.facts.image |= std::holds_alternative<ir::Image>(part);
         out.facts.unbound_reasoning |= std::holds_alternative<ir::Reasoning>(part) && !message.replay;
@@ -450,7 +454,7 @@ inline TableIdRange compact_input_conversation_ids(CompactInputView view) {
   TableIdRange result;
   result.outcome = visit_compact_input(view, [&](auto messages) -> TableOutcome {
     for(auto const& m : messages)
-      if(m.role != ir::Role::developer && m.role != ir::Role::system) result.ids.push_back(m.message_id);
+      if(m.role != ir::Role::developer && m.role != ir::Role::system) result.ids.emplace_back(m.message_id);
     return {};
   });
   result.total = result.ids.size();

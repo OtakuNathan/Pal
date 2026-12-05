@@ -159,82 +159,6 @@ inline bool model_local_field(Message const& message, std::string_view key) noex
   return authored_tool_context(message) || history_local_field(key) || (authored_context_field(key) && authored_prompt_context(message)) ||
          (runtime_artifact_field(key) && authored_runtime_artifact(message)) || (key == "protocol_tool_inventory_adapted" && adapted_tool_inventory(message));
 }
-// Borrows only while the enclosing immutable batch is pinned. Unknown fields
-// remain visible so a shape can apply its own contract or return a refusal.
-class MetadataView {
-  Json const& fields_;
-  MetadataSelection selection_;
-  bool authored_ = false, adapted_ = false, tool_context_ = false, runtime_artifact_ = false;
-  bool visible(std::string_view key) const noexcept {
-    return selection_ == MetadataSelection::all ||
-           (!tool_context_ && !history_local_field(key) && !(authored_ && authored_context_field(key)) && !(runtime_artifact_ && runtime_artifact_field(key)) &&
-            !(adapted_ && key == "protocol_tool_inventory_adapted"));
-  }
-
-public:
-  MetadataView(Json const& fields, MetadataSelection selection) noexcept : fields_(fields), selection_(selection) {}
-  MetadataView(Json&&, MetadataSelection) = delete;
-  MetadataView(Message const& message, MetadataSelection selection) noexcept
-      : fields_(message.metadata), selection_(selection), authored_(authored_prompt_context(message)), adapted_(adapted_tool_inventory(message)),
-        tool_context_(authored_tool_context(message)), runtime_artifact_(authored_runtime_artifact(message)) {}
-  MetadataView(Message&&, MetadataSelection) = delete;
-  bool is_object() const noexcept { return fields_.is_object(); }
-  bool tool_context() const noexcept { return tool_context_; }
-  std::size_t size() const {
-    if(selection_ == MetadataSelection::all) return fields_.size();
-    std::size_t count = 0;
-    for(auto it = fields_.begin(); it != fields_.end(); ++it) count += visible(it.key());
-    return count;
-  }
-  // This is local projection evidence, not a provider JSON field. It remains
-  // available even when the view filters the record's ordinary metadata.
-  [[nodiscard]] bool continuity_start() const noexcept {
-    if(tool_context_) return false;
-    auto value = fields_.find("continuity_part_index");
-    return value != fields_.end() && ((value->is_number() && *value == 0) || (value->is_boolean() && !value->get<bool>()));
-  }
-  [[nodiscard]] bool contains(std::string_view key) const { return visible(key) && fields_.contains(key); }
-  // Identity comparison is a scalar fact, not an escaping field address.
-  [[nodiscard]] bool same_visible_field(MetadataView other, std::string_view key) const {
-    if(!visible(key) || !other.visible(key)) return false;
-    auto a = fields_.find(key), b = other.fields_.find(key);
-    return a != fields_.end() && b != other.fields_.end() && std::addressof(*a) == std::addressof(*b);
-  }
-  // No JSON pointer or iterator may escape this projection. The enclosing
-  // immutable message pin proves lifetime; Lease scopes the field access.
-  template <class R, class F> [[nodiscard]] R read_field(std::string_view key, R absent, F fn) const {
-    static_assert(!std::is_pointer_v<R> && !std::is_reference_v<R> && !std::ranges::borrowed_range<R>);
-    if(!visible(key)) return absent;
-    auto it = fields_.find(key);
-    if(it == fields_.end()) return absent;
-    return lease::access::make_ro(static_cast<Json const&>(*it)).read(std::move(fn));
-  }
-  [[nodiscard]] bool is_true(std::string_view key) const {
-    return read_field(key, false, [](Json const& value) { return value.is_boolean() && value.get<bool>(); });
-  }
-  Json materialize() const {
-    if(selection_ == MetadataSelection::all) return fields_;
-    Json out = Json::object();
-    for(auto it = fields_.begin(); it != fields_.end(); ++it)
-      if(visible(it.key())) out[it.key()] = it.value();
-    return out;
-  }
-};
-struct MessageView {
-  Role role;
-  std::vector<Part> const& parts;
-  std::string const& message_id;
-  State state;
-  std::string const& semantic_kind;
-  Region prompt_region;
-  std::optional<Replay> const& replay;
-  MetadataView metadata;
-  Scope instruction_scope;
-  MessageView(Message const& m, MetadataSelection selection = MetadataSelection::all, std::optional<Region> region = {}) noexcept
-      : role(m.role), parts(m.parts), message_id(m.message_id), state(m.state), semantic_kind(m.semantic_kind), prompt_region(region.value_or(m.prompt_region)),
-        replay(m.replay), metadata(m, selection), instruction_scope(m.instruction_scope) {}
-  MessageView(Message&&, MetadataSelection = MetadataSelection::all, std::optional<Region> = {}) = delete;
-};
 // A sealed batch owns its bytes and exactly one cross-owner read lineage.
 // The shared lifetime pin is independent of Lease's access authority.
 class MessageBatch {
@@ -275,28 +199,186 @@ public:
   // Existing local immutable STL views, retained for migration callers.
   Values const& operator*() const noexcept { return seal_->values; }
   Values const* operator->() const noexcept { return &seal_->values; }
-  [[nodiscard]] Read read_access() const noexcept { return seal_->authority; }
+  template <class F> auto read(F fn) const {
+    using R = std::invoke_result_t<F, Values const&>;
+    static_assert(!std::is_reference_v<R> && !std::is_pointer_v<R> && !std::ranges::borrowed_range<R>);
+    return seal_->authority.read(std::move(fn));
+  }
   friend bool operator==(MessageBatch const&, MessageBatch const&) = default;
+};
+// Immutable field projection. Sealed sources retain the actual owner and
+// read through its one established lineage; a local unsealed message
+// owns a scoped read Lease. No JSON reference is stored or exported.
+class MetadataView {
+  using JsonRead = lease::access::shared_access<Json const>;
+  using LocalRead = lease::access::shared_access<Message const>;
+  struct BatchSource {
+    MessageBatch batch;
+    std::size_t index;
+  };
+  using Source = std::variant<JsonRead, LocalRead, BatchSource>;
+  Source source_;
+  MetadataSelection selection_;
+  bool authored_ = false, adapted_ = false, tool_context_ = false, runtime_artifact_ = false;
+  friend struct MessageView;
+  bool visible(std::string_view key) const noexcept {
+    return selection_ == MetadataSelection::all ||
+           (!tool_context_ && !history_local_field(key) && !(authored_ && authored_context_field(key)) && !(runtime_artifact_ && runtime_artifact_field(key)) &&
+            !(adapted_ && key == "protocol_tool_inventory_adapted"));
+  }
+  template <class F> auto read_message(F fn) const -> std::invoke_result_t<F, Message const&> {
+    using R = std::invoke_result_t<F, Message const&>;
+    if(auto* local = std::get_if<LocalRead>(&source_)) return local->read(std::move(fn));
+    if(auto* sealed = std::get_if<BatchSource>(&source_))
+      return sealed->batch.read([index = sealed->index, fn = std::move(fn)](MessageBatch::Values const& values) mutable -> R { return fn(values[index]); });
+    std::terminate(); // a standalone JSON projection has no enclosing message
+  }
+  template <class F> auto read_fields(F fn) const {
+    using R = std::invoke_result_t<F, Json const&>;
+    if(auto* json = std::get_if<JsonRead>(&source_)) return json->read(std::move(fn));
+    return read_message([fn = std::move(fn)](Message const& m) mutable -> R { return fn(m.metadata); });
+  }
+  void classify() noexcept {
+    read_message([this](Message const& message) {
+      authored_ = authored_prompt_context(message);
+      adapted_ = adapted_tool_inventory(message);
+      tool_context_ = authored_tool_context(message);
+      runtime_artifact_ = authored_runtime_artifact(message);
+    });
+  }
+
+public:
+  MetadataView(Json const& fields, MetadataSelection selection) noexcept : source_(lease::access::make_ro(fields)), selection_(selection) {}
+  MetadataView(Json&&, MetadataSelection) = delete;
+  MetadataView(Message const& message, MetadataSelection selection) noexcept : source_(lease::access::make_ro(message)), selection_(selection) { classify(); }
+  MetadataView(Message&&, MetadataSelection) = delete;
+
+private:
+  MetadataView(MessageBatch batch, std::size_t index, MetadataSelection selection) noexcept
+      : source_(BatchSource{std::move(batch), index}), selection_(selection) {
+    classify();
+  }
+
+public:
+  bool is_object() const noexcept {
+    return read_fields([](Json const& fields) { return fields.is_object(); });
+  }
+  bool tool_context() const noexcept { return tool_context_; }
+  std::size_t size() const {
+    return read_fields([this](Json const& fields) {
+      if(selection_ == MetadataSelection::all) return fields.size();
+      std::size_t count = 0;
+      for(auto it = fields.begin(); it != fields.end(); ++it) count += visible(it.key());
+      return count;
+    });
+  }
+  [[nodiscard]] bool continuity_start() const noexcept {
+    if(tool_context_) return false;
+    return read_fields([](Json const& fields) {
+      auto value = fields.find("continuity_part_index");
+      return value != fields.end() && ((value->is_number() && *value == 0) || (value->is_boolean() && !value->get<bool>()));
+    });
+  }
+  [[nodiscard]] bool contains(std::string_view key) const {
+    return visible(key) && read_fields([key](Json const& fields) { return fields.contains(key); });
+  }
+  [[nodiscard]] bool same_visible_field(MetadataView other, std::string_view key) const {
+    if(!visible(key) || !other.visible(key)) return false;
+    return read_fields([key, other = std::move(other)](Json const& fields) {
+      auto a = fields.find(key);
+      if(a == fields.end()) return false;
+      return other.read_fields([key, address = std::addressof(*a)](Json const& right) {
+        auto b = right.find(key);
+        return b != right.end() && address == std::addressof(*b);
+      });
+    });
+  }
+  template <class R, class F> [[nodiscard]] R read_field(std::string_view key, R absent, F fn) const {
+    static_assert(!std::is_pointer_v<R> && !std::is_reference_v<R> && !std::ranges::borrowed_range<R>);
+    if(!visible(key)) return absent;
+    return read_fields([key, absent = std::move(absent), fn = std::move(fn)](Json const& fields) mutable -> R {
+      auto it = fields.find(key);
+      if(it == fields.end()) return std::move(absent);
+      return fn(*it);
+    });
+  }
+  [[nodiscard]] bool is_true(std::string_view key) const {
+    return read_field(key, false, [](Json const& value) { return value.is_boolean() && value.get<bool>(); });
+  }
+  Json materialize() const {
+    return read_fields([this](Json const& fields) {
+      if(selection_ == MetadataSelection::all) return fields;
+      Json out = Json::object();
+      for(auto it = fields.begin(); it != fields.end(); ++it)
+        if(visible(it.key())) out[it.key()] = it.value();
+      return out;
+    });
+  }
+};
+struct MessageView {
+  Role role;
+  std::span<Part const> const parts;
+  std::string_view const message_id;
+  State state;
+  std::string_view const semantic_kind;
+  Region prompt_region;
+  bool const replay;
+  Scope instruction_scope;
+  // The metadata projection retains the shared seal or a scoped local
+  // message authority. Span/string views above are bounded by this pin.
+  MetadataView const metadata;
+  MessageView(Message const& m, MetadataSelection selection = MetadataSelection::all, std::optional<Region> region = {}) noexcept
+      : role(m.role), parts(m.parts), message_id(m.message_id), state(m.state), semantic_kind(m.semantic_kind), prompt_region(region.value_or(m.prompt_region)),
+        replay(bool(m.replay)), instruction_scope(m.instruction_scope), metadata(m, selection) {}
+  MessageView(Message&&, MetadataSelection = MetadataSelection::all, std::optional<Region> = {}) = delete;
+  template <class F> auto read_optional_replay(F fn) const {
+    using R = std::invoke_result_t<F, std::optional<Replay> const&>;
+    static_assert(!std::is_reference_v<R> && !std::is_pointer_v<R> && !std::ranges::borrowed_range<R>);
+    return metadata.read_message([fn = std::move(fn)](Message const& m) mutable -> R { return fn(m.replay); });
+  }
+  template <class F> auto read_replay(F fn) const {
+    return read_optional_replay([fn = std::move(fn)](std::optional<Replay> const& value) mutable {
+      if(!value) std::terminate(); // callers must first test replay presence
+      return fn(*value);
+    });
+  }
+  [[nodiscard]] bool same_replay_storage(MessageView other) const noexcept {
+    return read_optional_replay([&](std::optional<Replay> const& left) {
+      return other.read_optional_replay([&](std::optional<Replay> const& right) { return std::addressof(left) == std::addressof(right); });
+    });
+  }
+
+private:
+  friend struct ReadMessage;
+  MessageView(MessageBatch batch, std::size_t index, MetadataSelection selection, std::optional<Region> region = {}) noexcept
+      : role((*batch)[index].role), parts((*batch)[index].parts), message_id((*batch)[index].message_id), state((*batch)[index].state),
+        semantic_kind((*batch)[index].semantic_kind), prompt_region(region.value_or((*batch)[index].prompt_region)), replay(bool((*batch)[index].replay)),
+        instruction_scope((*batch)[index].instruction_scope), metadata(std::move(batch), index, selection) {}
 };
 struct ReadMessage {
   MetadataSelection selection;
   std::optional<Region> region;
-  MessageView operator()(Message const& m) const noexcept { return {m, selection, region}; }
+  MessageBatch batch;
+  MessageView operator()(Message const& m) const noexcept {
+    if(!batch) return {m, selection, region};
+    auto index = batch.read([address = std::addressof(m)](MessageBatch::Values const& values) { return static_cast<std::size_t>(address - values.data()); });
+    return MessageView(batch, index, selection, region);
+  }
 };
 class MessageRange : private std::ranges::transform_view<std::span<Message const>, ReadMessage> {
   using View = std::ranges::transform_view<std::span<Message const>, ReadMessage>;
-  // Sealed ranges transfer their real lifetime pin and one read Lease.
-  // The standard transform iterator borrows the range locally.
-  MessageBatch batch_;
-  std::optional<MessageBatch::Read> authority_;
+  // The transform functor pins the seal and its existing read lineage.
+  // Standard iterators borrow the range locally.
+
+  friend class MessageSlice;
+  MessageRange(MessageBatch batch, std::size_t first, std::size_t count, MetadataSelection selection = MetadataSelection::all,
+               std::optional<Region> region = {}) noexcept
+      : View(batch.span(first, count), ReadMessage{selection, region, batch}) {}
 
 public:
-  MessageRange(MessageBatch batch, std::size_t first = 0, std::size_t count = std::dynamic_extent, MetadataSelection selection = MetadataSelection::all,
-               std::optional<Region> region = {}) noexcept
-      : View(batch.span(first, count), ReadMessage{selection, region}), batch_(std::move(batch)),
-        authority_(batch_ ? std::optional<MessageBatch::Read>(batch_.read_access()) : std::nullopt) {}
+  MessageRange(MessageBatch batch) noexcept : MessageRange(std::move(batch), 0, std::dynamic_extent) {}
   MessageRange(std::span<Message const> values, MetadataSelection selection = MetadataSelection::all, std::optional<Region> region = {}) noexcept
-      : View(values, ReadMessage{selection, region}) {}
+      : View(values, ReadMessage{selection, region, {}}) {}
   MessageRange(std::vector<Message> const& values) noexcept : MessageRange(std::span<Message const>(values)) {}
   MessageRange(std::vector<Message>&&) = delete;
   // Transform iterators borrow the range as well as its pinned messages.

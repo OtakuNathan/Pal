@@ -68,7 +68,7 @@ inline bool contains_opaque(ir::Json const& value) {
 inline bool has_opaque(ir::MessageView message) {
   for(auto const& part : message.parts)
     if(auto* reasoning = std::get_if<ir::Reasoning>(&part); reasoning && !reasoning->text.empty()) return true;
-  return message.replay && contains_opaque(message.replay->payload);
+  return message.replay && message.read_replay([](ir::Replay const& value) { return contains_opaque(value.payload); });
 }
 inline bool window_output(ir::Json const& output) {
   if(!output.is_array() || output.empty()) return false;
@@ -87,72 +87,73 @@ inline bool window_schema(ir::Replay const& replay) {
 // The shape payload is accepted solely as replay evidence. No historical
 // raw call gets execution authority. Compare its ordered semantic inventory.
 template <class Equal> bool payload_valid(ir::MessageView message, Equal equal) {
-  auto const& replay = *message.replay;
-  auto const& value = replay.payload;
-  auto shape = replay.shape.value;
-  auto semantic = message.parts.begin();
-  auto next_call = [&]() -> ir::ToolCall const* {
-    while(semantic != message.parts.end()) {
-      auto* call = std::get_if<ir::ToolCall>(&*semantic++);
-      if(call) return call;
-    }
-    return nullptr;
-  };
-  if(value.contains("_pal_compaction")) return window_schema(replay) && !next_call();
-  auto accept_call = [&](ir::Json const& object, char const* id_key, ir::Json const& function, char const* argument_key, bool string_arguments) {
-    if(!object.is_object() || !function.is_object() || !has_text(object, id_key) || !has_text(function, "name")) return false;
-    auto* call = next_call();
-    if(!call || text(object, id_key) != call->call_id || text(function, "name") != call->name) return false;
-    auto arguments = function.find(argument_key);
-    if(arguments == function.end()) return false;
-    if(!string_arguments) return arguments->is_object() && equal(*arguments, call->arguments);
-    if(!arguments->is_string()) return false;
-    auto parsed = ir::parse_json(arguments->get_ref<std::string const&>());
-    auto* parsed_value = std::get_if<ir::Json>(&parsed);
-    return parsed_value && parsed_value->is_object() && equal(*parsed_value, call->arguments);
-  };
-  if(shape == "openai_completion") {
-    auto validate_message = [&](ir::Json const& item) {
-      if(!item.is_object()) return false;
-      auto calls = item.find("tool_calls");
-      if(calls == item.end() || calls->is_null()) return true;
-      if(!calls->is_array()) return false;
-      for(auto const& call : *calls)
-        if(!call.is_object() || !call.contains("function") || !accept_call(call, "id", call.at("function"), "arguments", true)) return false;
-      return true;
-    };
-    if(auto messages = value.find("messages"); messages != value.end()) {
-      if(!messages->is_array()) return false;
-      for(auto const& item : *messages)
-        if(!validate_message(item)) return false;
-    } else if(!value.contains("message") || !validate_message(value.at("message"))) return false;
-  } else if(shape == "openai_response" || shape == "anthropic_messages" || shape == "gemini_interactions") {
-    auto key = shape == "openai_response" ? "output" : shape == "anthropic_messages" ? "content" : "steps";
-    auto items = value.find(key);
-    if(items == value.end() || !items->is_array() || (shape == "gemini_interactions" && items->empty())) return false;
-    for(auto const& item : *items) {
-      if(!item.is_object()) return false;
-      auto kind = text(item, "type");
-      if(shape == "openai_response") {
-        if(kind == "reasoning") {
-          if(!has_text(item, "encrypted_content")) return false;
-        } else if(kind == "function_call") {
-          if(!accept_call(item, "call_id", item, "arguments", true)) return false;
-        } else if(kind != "message" && kind != "summary") return false;
-      } else if(shape == "anthropic_messages") {
-        if(kind == "thinking") {
-          if(!has_text(item, "signature")) return false;
-        } else if(kind == "tool_use") {
-          if(!accept_call(item, "id", item, "input", false)) return false;
-        } else if(kind != "redacted_thinking" && kind != "text") return false;
-      } else {
-        if(kind == "function_call") {
-          if(!accept_call(item, "id", item, "arguments", false)) return false;
-        } else if(kind != "thought" && kind != "model_output") return false;
+  return message.read_replay([&](ir::Replay const& replay) {
+    auto const& value = replay.payload;
+    auto shape = replay.shape.value;
+    auto semantic = message.parts.begin();
+    auto next_call = [&]() -> ir::ToolCall const* {
+      while(semantic != message.parts.end()) {
+        auto* call = std::get_if<ir::ToolCall>(&*semantic++);
+        if(call) return call;
       }
-    }
-  } else return false;
-  return !next_call();
+      return nullptr;
+    };
+    if(value.contains("_pal_compaction")) return window_schema(replay) && !next_call();
+    auto accept_call = [&](ir::Json const& object, char const* id_key, ir::Json const& function, char const* argument_key, bool string_arguments) {
+      if(!object.is_object() || !function.is_object() || !has_text(object, id_key) || !has_text(function, "name")) return false;
+      auto* call = next_call();
+      if(!call || text(object, id_key) != call->call_id || text(function, "name") != call->name) return false;
+      auto arguments = function.find(argument_key);
+      if(arguments == function.end()) return false;
+      if(!string_arguments) return arguments->is_object() && equal(*arguments, call->arguments);
+      if(!arguments->is_string()) return false;
+      auto parsed = ir::parse_json(arguments->get_ref<std::string const&>());
+      auto* parsed_value = std::get_if<ir::Json>(&parsed);
+      return parsed_value && parsed_value->is_object() && equal(*parsed_value, call->arguments);
+    };
+    if(shape == "openai_completion") {
+      auto validate_message = [&](ir::Json const& item) {
+        if(!item.is_object()) return false;
+        auto calls = item.find("tool_calls");
+        if(calls == item.end() || calls->is_null()) return true;
+        if(!calls->is_array()) return false;
+        for(auto const& call : *calls)
+          if(!call.is_object() || !call.contains("function") || !accept_call(call, "id", call.at("function"), "arguments", true)) return false;
+        return true;
+      };
+      if(auto messages = value.find("messages"); messages != value.end()) {
+        if(!messages->is_array()) return false;
+        for(auto const& item : *messages)
+          if(!validate_message(item)) return false;
+      } else if(!value.contains("message") || !validate_message(value.at("message"))) return false;
+    } else if(shape == "openai_response" || shape == "anthropic_messages" || shape == "gemini_interactions") {
+      auto key = shape == "openai_response" ? "output" : shape == "anthropic_messages" ? "content" : "steps";
+      auto items = value.find(key);
+      if(items == value.end() || !items->is_array() || (shape == "gemini_interactions" && items->empty())) return false;
+      for(auto const& item : *items) {
+        if(!item.is_object()) return false;
+        auto kind = text(item, "type");
+        if(shape == "openai_response") {
+          if(kind == "reasoning") {
+            if(!has_text(item, "encrypted_content")) return false;
+          } else if(kind == "function_call") {
+            if(!accept_call(item, "call_id", item, "arguments", true)) return false;
+          } else if(kind != "message" && kind != "summary") return false;
+        } else if(shape == "anthropic_messages") {
+          if(kind == "thinking") {
+            if(!has_text(item, "signature")) return false;
+          } else if(kind == "tool_use") {
+            if(!accept_call(item, "id", item, "input", false)) return false;
+          } else if(kind != "redacted_thinking" && kind != "text") return false;
+        } else {
+          if(kind == "function_call") {
+            if(!accept_call(item, "id", item, "arguments", false)) return false;
+          } else if(kind != "thought" && kind != "model_output") return false;
+        }
+      }
+    } else return false;
+    return !next_call();
+  });
 }
 struct Summary {
   std::set<Effort> efforts;
@@ -175,17 +176,18 @@ struct Summary {
         return true;
       });
     if(!message.replay) return;
-    auto const& replay = *message.replay;
-    bool window = replay.payload.contains("_pal_compaction"), opaque = has_opaque(message);
-    if(!window && !opaque) return;
-    RouteFact fact{{replay.shape.value, replay.endpoint_id, replay.model_id}, {}, window, true, opaque};
-    if(window) {
-      fact.valid_window = window_schema(replay);
-      if(fact.valid_window) fact.window_origin = text(replay.payload.at("_pal_compaction"), "origin");
-    }
-    if(opaque && window && !fact.valid_window) invalid_payload_window = true;
-    if(std::find(routes.begin(), routes.end(), fact) == routes.end()) routes.push_back(std::move(fact));
-    if(opaque && valid_payload && !payload_valid(message, equal)) valid_payload = false;
+    message.read_replay([&](ir::Replay const& replay) {
+      bool window = replay.payload.contains("_pal_compaction"), opaque = has_opaque(message);
+      if(!window && !opaque) return;
+      RouteFact fact{{replay.shape.value, replay.endpoint_id, replay.model_id}, {}, window, true, opaque};
+      if(window) {
+        fact.valid_window = window_schema(replay);
+        if(fact.valid_window) fact.window_origin = text(replay.payload.at("_pal_compaction"), "origin");
+      }
+      if(opaque && window && !fact.valid_window) invalid_payload_window = true;
+      if(std::find(routes.begin(), routes.end(), fact) == routes.end()) routes.push_back(std::move(fact));
+      if(opaque && valid_payload && !payload_valid(message, equal)) valid_payload = false;
+    });
   }
   Issue effort_issue(Policy const& policy) const {
     for(auto const& mark : efforts) {

@@ -31,18 +31,22 @@ struct GeminiConverter {
           if(auto error = state.lineage->append_system(text)) return error;
         state.system.append(text);
       } else if(message.replay) {
-        auto const& replay = message.replay->payload;
-        if(!replay.is_object() || replay.size() != 1 || !replay.contains("steps") || !replay.at("steps").is_array())
-          return unsupported_request("interaction replay envelope");
-        SemanticDraftCore semantic(message.message_id);
-        for(auto const& step : replay.at("steps")) {
-          auto decoded = read_gemini_step(semantic, step, steps.size(), false);
-          if(auto* error = std::get_if<ir::Error>(&decoded)) return request_ir_failure(*error);
-          steps.push_back(step);
-        }
-        auto matched = semantic.matches_result(message.parts);
-        if(auto* error = std::get_if<ir::Error>(&matched)) return request_ir_failure(*error);
-        if(!std::get<0>(matched)) return unsupported_request("interaction replay semantics");
+        if(auto error = message.read_replay([&](ir::Replay const& value) -> ShapeStatus {
+             auto const& replay = value.payload;
+             if(!replay.is_object() || replay.size() != 1 || !replay.contains("steps") || !replay.at("steps").is_array())
+               return unsupported_request("interaction replay envelope");
+             SemanticDraftCore semantic(std::string(message.message_id));
+             for(auto const& step : replay.at("steps")) {
+               auto decoded = read_gemini_step(semantic, step, steps.size(), false);
+               if(auto* error = std::get_if<ir::Error>(&decoded)) return request_ir_failure(*error);
+               steps.push_back(step);
+             }
+             auto matched = semantic.matches_result(message.parts);
+             if(auto* error = std::get_if<ir::Error>(&matched)) return request_ir_failure(*error);
+             if(!std::get<0>(matched)) return unsupported_request("interaction replay semantics");
+             return {};
+           }))
+          return error;
       } else if(message.role == ir::Role::assistant) {
         for(auto const& part : message.parts) {
           if(auto* text = std::get_if<ir::Text>(&part))
@@ -75,8 +79,8 @@ struct GeminiConverter {
       if(state.lineage) {
         for(auto i = first; i < steps.size(); ++i)
           if(auto error = state.lineage->step(lease::access::make_ro(static_cast<ir::Json const&>(steps[i])))) return error;
-        if(message.replay && !message.replay->source_payload && first < steps.size())
-          if(auto error = state.lineage->mark(message.message_id)) return error;
+        if(message.replay && message.read_replay([](ir::Replay const& replay) { return !replay.source_payload; }) && first < steps.size())
+          if(auto error = state.lineage->mark(std::string(message.message_id))) return error;
       }
     }
     return {};

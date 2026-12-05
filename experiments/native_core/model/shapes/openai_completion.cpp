@@ -61,28 +61,29 @@ struct CompletionConverter {
     default:
       return unsupported_request("invalid completion role");
     }
-    if(m.replay) {
-      auto const& payload = m.replay->payload;
-      if(!payload.is_object() || payload.size() != 1) return unsupported_request("completion replay envelope");
-      SemanticDraftCore replay(m.message_id);
-      auto emit_replay = [&](ir::Json const& raw) -> ShapeStatus {
-        auto emitted = raw;
-        strip_cache_envelope(config, emitted);
-        if(auto error = read_completion_message(replay, emitted)) return request_ir_failure(*error);
-        if constexpr(requires { emit(std::move(emitted), false, &raw); }) return emit(std::move(emitted), false, &raw);
-        else return emit(std::move(emitted), false);
-      };
-      if(auto batch = payload.find("messages"); batch != payload.end() && batch->is_array() && !batch->empty()) {
-        for(auto const& message : *batch)
-          if(auto error = emit_replay(message)) return error;
-      } else if(auto message = payload.find("message"); message != payload.end()) {
-        if(auto error = emit_replay(*message)) return error;
-      } else return unsupported_request("completion replay envelope");
-      auto matched = replay.matches_result(m.parts);
-      if(auto* error = std::get_if<ir::Error>(&matched)) return request_ir_failure(*error);
-      if(!std::get<0>(matched)) return unsupported_request("completion replay semantics");
-      return {};
-    }
+    if(m.replay)
+      return m.read_replay([&](ir::Replay const& wire_replay) -> ShapeStatus {
+        auto const& payload = wire_replay.payload;
+        if(!payload.is_object() || payload.size() != 1) return unsupported_request("completion replay envelope");
+        SemanticDraftCore replay(std::string(m.message_id));
+        auto emit_replay = [&](ir::Json const& raw) -> ShapeStatus {
+          auto emitted = raw;
+          strip_cache_envelope(config, emitted);
+          if(auto error = read_completion_message(replay, emitted)) return request_ir_failure(*error);
+          if constexpr(requires { emit(std::move(emitted), false, &raw); }) return emit(std::move(emitted), false, &raw);
+          else return emit(std::move(emitted), false);
+        };
+        if(auto batch = payload.find("messages"); batch != payload.end() && batch->is_array() && !batch->empty()) {
+          for(auto const& message : *batch)
+            if(auto error = emit_replay(message)) return error;
+        } else if(auto message = payload.find("message"); message != payload.end()) {
+          if(auto error = emit_replay(*message)) return error;
+        } else return unsupported_request("completion replay envelope");
+        auto matched = replay.matches_result(m.parts);
+        if(auto* error = std::get_if<ir::Error>(&matched)) return request_ir_failure(*error);
+        if(!std::get<0>(matched)) return unsupported_request("completion replay semantics");
+        return {};
+      });
     ir::Json blocks = ir::Json::array(), calls = ir::Json::array();
     for(auto const& p : m.parts) {
       if(auto* text = std::get_if<ir::Text>(&p)) {

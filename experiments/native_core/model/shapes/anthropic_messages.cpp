@@ -136,69 +136,73 @@ struct AnthropicConverter {
       }
       std::string role = m.role == ir::Role::assistant ? "assistant" : "user";
       if(m.replay) {
-        auto const& payload = m.replay->payload;
-        if(!payload.is_object() || payload.size() != 1 || !payload.contains("content") || !payload.at("content").is_array())
-          return unsupported_request("messages replay envelope");
-        blocks = payload.at("content");
-        if(owns_cache_affinity(config) && !stateful_generation(config))
-          for(auto& block : blocks) strip_cache_control(block);
-        SemanticDraftCore replay(m.message_id);
-        for(std::size_t i = 0; i < blocks.size(); ++i) {
-          auto decoded = [&] {
-            if(stateful_generation(config) && (blocks[i].contains("cache_control") || blocks[i].contains("prompt_cache_breakpoint"))) {
-              auto semantic = blocks[i];
-              strip_cache_control(semantic);
-              return read_anthropic_block(config, replay, semantic, i, false);
-            }
-            return read_anthropic_block(config, replay, blocks[i], i, false);
-          }();
-          if(auto* error = std::get_if<ir::Error>(&decoded)) return request_ir_failure(*error);
-        }
-        if(hidden_fragment) {
-          if(!state.recovery.bound()) return invalid_shape_request("private replay without model review");
-          auto reviewed = state.recovery.consume(
-              {m.role, m.prompt_region, false, true,
-               m.replay->endpoint_id == config.endpoint_id && m.replay->model_id == config.model_id && m.replay->shape.value == config.shape.value,
-               m.message_id, replay.recovery_parts(), m.parts});
-          if(reviewed) return request_ir_failure(*reviewed);
-        } else {
-          auto matched = replay.matches_result(m.parts);
-          if(auto* error = std::get_if<ir::Error>(&matched)) return request_ir_failure(*error);
-          if(!std::get<0>(matched) || (config.response_hooks && m.replay->source_payload)) {
-            if(!config.response_hooks) return unsupported_request("messages replay semantics");
-            AcceptedReplayInput proof{m.replay->endpoint_id == config.endpoint_id && m.replay->model_id == config.model_id &&
-                                          m.replay->shape.value == config.shape.value,
-                                      m.message_id,
-                                      *m.replay,
-                                      replay.recovery_parts(),
-                                      m.parts,
-                                      {},
-                                      false};
-            if(m.replay->source_payload) {
-              auto source = *m.replay->source_payload;
-              std::vector<ir::Json> attempts;
-              if(source.is_object() && source.size() == 1 && source.contains("attempts") && source.at("attempts").is_array()) {
-                proof.merged_source = true;
-                for(auto& attempt : source.at("attempts")) attempts.push_back(std::move(attempt));
-                if(attempts.size() < 2) return invalid_shape_request("invalid merged replay source");
-              } else attempts.push_back(std::move(source));
-              for(auto& attempt : attempts) {
-                if(!attempt.is_object() || attempt.size() != 1 || !attempt.contains("content") || !attempt.at("content").is_array())
-                  return invalid_shape_request("invalid Messages replay source");
-                SemanticDraftCore source_draft(m.message_id);
-                auto const& source_blocks = attempt.at("content");
-                for(std::size_t i = 0; i < source_blocks.size(); ++i) {
-                  auto semantic = source_blocks[i];
-                  if(owns_cache_affinity(config) || stateful_generation(config)) strip_cache_control(semantic);
-                  auto decoded = read_anthropic_block(config, source_draft, semantic, i, false);
-                  if(auto* error = std::get_if<ir::Error>(&decoded)) return request_ir_failure(*error);
-                }
-                proof.source.push_back({std::move(attempt), source_draft.recovery_parts()});
-              }
-            }
-            if(auto error = (*config.response_hooks)->verify_accepted_replay(std::move(proof))) return request_ir_failure(*error);
-          }
-        }
+        if(auto error = m.read_replay([&](ir::Replay const& wire_replay) -> ShapeStatus {
+             auto const& payload = wire_replay.payload;
+             if(!payload.is_object() || payload.size() != 1 || !payload.contains("content") || !payload.at("content").is_array())
+               return unsupported_request("messages replay envelope");
+             blocks = payload.at("content");
+             if(owns_cache_affinity(config) && !stateful_generation(config))
+               for(auto& block : blocks) strip_cache_control(block);
+             SemanticDraftCore replay(std::string(m.message_id));
+             for(std::size_t i = 0; i < blocks.size(); ++i) {
+               auto decoded = [&] {
+                 if(stateful_generation(config) && (blocks[i].contains("cache_control") || blocks[i].contains("prompt_cache_breakpoint"))) {
+                   auto semantic = blocks[i];
+                   strip_cache_control(semantic);
+                   return read_anthropic_block(config, replay, semantic, i, false);
+                 }
+                 return read_anthropic_block(config, replay, blocks[i], i, false);
+               }();
+               if(auto* error = std::get_if<ir::Error>(&decoded)) return request_ir_failure(*error);
+             }
+             if(hidden_fragment) {
+               if(!state.recovery.bound()) return invalid_shape_request("private replay without model review");
+               auto reviewed = state.recovery.consume(
+                   {m.role, m.prompt_region, false, true,
+                    wire_replay.endpoint_id == config.endpoint_id && wire_replay.model_id == config.model_id && wire_replay.shape.value == config.shape.value,
+                    std::string(m.message_id), replay.recovery_parts(), std::vector<ir::Part>(m.parts.begin(), m.parts.end())});
+               if(reviewed) return request_ir_failure(*reviewed);
+             } else {
+               auto matched = replay.matches_result(m.parts);
+               if(auto* error = std::get_if<ir::Error>(&matched)) return request_ir_failure(*error);
+               if(!std::get<0>(matched) || (config.response_hooks && wire_replay.source_payload)) {
+                 if(!config.response_hooks) return unsupported_request("messages replay semantics");
+                 AcceptedReplayInput proof{wire_replay.endpoint_id == config.endpoint_id && wire_replay.model_id == config.model_id &&
+                                               wire_replay.shape.value == config.shape.value,
+                                           std::string(m.message_id),
+                                           wire_replay,
+                                           replay.recovery_parts(),
+                                           std::vector<ir::Part>(m.parts.begin(), m.parts.end()),
+                                           {},
+                                           false};
+                 if(wire_replay.source_payload) {
+                   auto source = *wire_replay.source_payload;
+                   std::vector<ir::Json> attempts;
+                   if(source.is_object() && source.size() == 1 && source.contains("attempts") && source.at("attempts").is_array()) {
+                     proof.merged_source = true;
+                     for(auto& attempt : source.at("attempts")) attempts.push_back(std::move(attempt));
+                     if(attempts.size() < 2) return invalid_shape_request("invalid merged replay source");
+                   } else attempts.push_back(std::move(source));
+                   for(auto& attempt : attempts) {
+                     if(!attempt.is_object() || attempt.size() != 1 || !attempt.contains("content") || !attempt.at("content").is_array())
+                       return invalid_shape_request("invalid Messages replay source");
+                     SemanticDraftCore source_draft(std::string(m.message_id));
+                     auto const& source_blocks = attempt.at("content");
+                     for(std::size_t i = 0; i < source_blocks.size(); ++i) {
+                       auto semantic = source_blocks[i];
+                       if(owns_cache_affinity(config) || stateful_generation(config)) strip_cache_control(semantic);
+                       auto decoded = read_anthropic_block(config, source_draft, semantic, i, false);
+                       if(auto* error = std::get_if<ir::Error>(&decoded)) return request_ir_failure(*error);
+                     }
+                     proof.source.push_back({std::move(attempt), source_draft.recovery_parts()});
+                   }
+                 }
+                 if(auto error = (*config.response_hooks)->verify_accepted_replay(std::move(proof))) return request_ir_failure(*error);
+               }
+             }
+             return {};
+           }))
+          return error;
       } else if(role == "assistant") {
         if(!text.empty()) blocks.push_back({{"type", "text"}, {"text", std::move(text)}});
         for(auto const& part : m.parts)
