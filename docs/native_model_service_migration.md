@@ -1076,3 +1076,29 @@ safety model and three expected mutants passed (stale L, stale image,
 wrong compact prefix). Standalone native carrier/heartbeat HTTP
 Valgrind: 7,410 allocations and frees, zero outstanding bytes/errors,
 exact original/PING input verified. No production activation.
+
+### ABI 73: model-image cache lifetime policy and native reminder book
+
+Model assemblies expose a typed, value-returning cache lifetime
+descriptor. Built-in images own the exact route/model pricing/reminder
+rules; a replacement assembly may return different terms without
+rebuilding the resident or shape. The host validates the local image
+ABI, calls its descriptor on the FF owner and returns only detached
+policy values. The strict application observer no longer executes the
+portable pricing/reminder selection. The FF reminder book owns bounded
+scope/epoch records, stale and duplicate observation rejection,
+recency eviction, token-source distinction, renewal and expiry.
+Its estimated reminders never imply actual provider cache evidence.
+Real paid renewal remains the separate verified account and retained
+carrier.
+
+Verification: 66 exact portable/native profile cases over built-in
+images and TTL/override combinations, independent model-image
+descriptor replacement, and stale/duplicate/eviction reminder parity.
+160 focused native profile/carrier tests and 155 runtime/role/contract
+regressions passed, CTest 49/49, mypy 102. The strict Responses
+loopback forbids portable keepalive pricing and reminder TTL policy.
+Native book/descriptor Valgrind: 29/29 and 1,385/1,385 allocations/frees,
+zero outstanding bytes and errors. No new state topology; actual full
+registry through ABI 72 completed 70 safe checks and 222 expected
+counterexamples. No production activation.

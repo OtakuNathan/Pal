@@ -29,14 +29,14 @@ from pal.llm.response_evidence import NativeProviderEvidence
 from pal.llm.native_diagnostic_values import NativeDiagnosticFrames
 from pal.llm.cache_policy import NativeAnthropicPolicy
 from pal.llm.native_anthropic_evidence import NativeAnthropicSettlement, NativeKeepaliveToken
-from pal.llm.native_model_service import NativeCarrierSettlement
+from pal.llm.native_model_service import NativeCarrierSettlement, NativeCacheLifetime
 from pal.llm.native_model_service import (
     AccessPauseReceipt, BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAttemptOpened, NativeAttemptRejected, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeComplete, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeEndpointConfig, EndpointConfiguration, NativeLeftToken,
     NativeFailure, NativeInputLayout, NativeItem, NativeKeepaliveCompleted, NativeModelError, NativeModelHost, NativeStreamReceipt, NativeObservation, NativePollError, NativeDelayTicket, NativeDelayOutcome, PollCode,
     NativeReasoning, NativeText, NativeTool, SubmissionExtent, read_native_preview, read_native_preview_commits, NativeCacheMarkerEvidence, NativeWireDescription, NativeAnthropicEvidence, NativeGenerationCacheScope, NativeGenerationContext,
 )
 from pal.llm.request_contracts import NATIVE_LOCAL_REQUEST_FIELDS, NativeGenerationInput
-from pal.llm.shapes.base import EncodedRequest
+from pal.llm.shapes.base import EncodedRequest, ShapeContext
 from pal.llm.serde import message_to_payload
 from pal.llm.transport_contracts import (
     LLMHTTPTransportError, LLMProviderStartedError, LLMStreamCancelledError, LLMTransportError,
@@ -937,18 +937,33 @@ def _sampling_option(value: object) -> str:
     return value
 
 
-def anthropic_keepalive_supported(host: NativeModelHost, binding: EndpointCodec) -> bool:
+def native_cache_lifetime(host: NativeModelHost, binding: EndpointCodec, context: ShapeContext,
+                          requested_ttls: tuple[str, ...]) -> NativeCacheLifetime:
+    spec = binding.spec
+    options = context.capabilities.get("prompt_cache") or {}
+    return host.cache_lifetime(_native_model_assembly(binding) or "default_assembly",
+        provider=context.provider_id, model=context.model_id, shape=context.wire_shape.value,
+        url=spec.base_url, auth=spec.auth_kind, transport=spec.transport, requested_ttls=requested_ttls,
+        reminder_ttl=options.get("reminder_ttl_seconds"), general=options.get("protocol") == "general")
+
+
+def native_paid_keepalive_supported(host: NativeModelHost, binding: EndpointCodec, ttls: tuple[str, ...]) -> bool:
+    if host.owns_cache_lifetime:
+        return native_cache_lifetime(host,binding,binding.context,ttls).paid is not None
     from pal.llm.cache_capabilities import keepalive_profile
+    return keepalive_profile(binding.spec,ttls) is not None
+
+
+def anthropic_keepalive_supported(host: NativeModelHost, binding: EndpointCodec) -> bool:
     return (binding.context.wire_shape is WireShape.ANTHROPIC_MESSAGES
             and host.supports_anthropic_keepalive_host and host.supports_anthropic_compact_claim
-            and keepalive_profile(binding.spec, ("1h",)) is not None)
+            and native_paid_keepalive_supported(host,binding,("1h",)))
 
 
 def marker_keepalive_supported(host: NativeModelHost, binding: EndpointCodec) -> bool:
-    from pal.llm.cache_capabilities import keepalive_profile
     return (host.supports_retained_marker_keepalive and host.secret_store_configured
             and isinstance(binding, LLMEndpoint) and binding.context.wire_shape is WireShape.OPENAI_RESPONSE
-            and keepalive_profile(binding.spec, ("30m",)) is not None)
+            and native_paid_keepalive_supported(host,binding,("30m",)))
 
 
 def invoke_native_anthropic_keepalive(

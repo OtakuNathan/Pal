@@ -25,7 +25,7 @@ from pal.llm.ir import (
     WireShape,
 )
 from pal.llm.attempts import LLMAttemptResult
-from pal.llm.cache_capabilities import keepalive_profile
+from pal.llm.cache_capabilities import KeepaliveProfile, keepalive_profile
 from pal.llm.cache_keepalive import CacheKeepalive, NativeCacheKeepalive, NativeKeepaliveMaterial, NativeAnthropicKeepaliveMaterial, KeepaliveMaterial
 from pal.llm.native_anthropic_evidence import NativeKeepaliveToken
 from pal.llm.decode_diagnostics import DecodeFailureCapture
@@ -33,10 +33,10 @@ from pal.llm.native_diagnostic_values import NativeDiagnosticFrames
 from pal.llm.response_evidence import WireResponseEvidence
 from pal.llm.models import LLMEndpointModel
 from pal.llm.model_hooks import ModelHookRegistry
-from pal.llm.native_model_service import NativeCarrierSettlement
+from pal.llm.native_model_service import NativeCarrierSettlement, NativeCacheLifetime
 from pal.llm.native_model_service import NativeAttemptRejected, NativeAuxKind, NativeBudgetPlan, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeModelHost, NativeModelError, NativeFailure, FailureKind, SubmissionExtent
 from pal.llm.request_contracts import NativeGenerationInput
-from pal.llm.native_model_invocation import marker_keepalive_supported
+from pal.llm.native_model_invocation import marker_keepalive_supported, native_cache_lifetime
 from pal.llm.native_model_invocation import _failure as native_failure_exception, native_subscription_account, native_subscription_available, resume_native_subscription, NativePreparedEvidence, NativeGenerationSettlement, NativeProjectionBridge, NativePull, NativeRouteAdmission, NativeRouteReason, NativeRetainedPrefix, NativeUpdate, anthropic_keepalive_supported, invoke_native_anthropic_keepalive, iterate_native_auxiliary, iterate_native_model
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint, compile_endpoint_codec
 from pal.llm.endpoint_spec import LLMEndpointSpec, endpoint_spec_fingerprint
@@ -159,9 +159,10 @@ class ShapeEndpointInvoker:
             host = self.native_model_host
             if (not self.native_model_auto or not self.native_direct_projection or host is None
                     or not host.secret_store_configured or not host.supports_api_key_access
-                    or not host.supports_subscription_access or not host.supports_retained_marker_keepalive):
+                    or not host.supports_subscription_access or not host.supports_retained_marker_keepalive or not host.owns_cache_lifetime):
                 raise RuntimeError("native-only model composition is missing its direct access capabilities")
             self.keepalive = NativeCacheKeepalive(host)
+            self.prompt_cache.use_native_reminders(host)
             self.response_hooks = self.response_hooks.native_only()
             if self.model_hooks.hooks:
                 raise RuntimeError("native-only model composition refuses Python model hooks")
@@ -832,6 +833,11 @@ class ShapeEndpointInvoker:
         request_id = f"llm_{uuid4().hex}"
         started_at = time.monotonic()
         evidence = WireResponseEvidence(shape)
+        lifetime_resolver = None
+        if native_direct and self.native_model_required:
+            def lifetime_resolver(ttls: tuple[str, ...]) -> NativeCacheLifetime:
+                assert native_host is not None
+                return native_cache_lifetime(native_host,binding,context,ttls)
         if native_direct:
             if projection is not None:
                 raise ValueError("legacy encoded projection cannot enter the native direct path")
@@ -840,7 +846,8 @@ class ShapeEndpointInvoker:
                 completion_marker_evidence=native_host is not None and native_host.supports_completion_wire_diagnostics
                     and native_host.supports_completion_provider_evidence,
                 anthropic_evidence=native_host is not None and native_host.supports_anthropic_wire_diagnostics
-                    and native_host.supports_anthropic_provider_evidence and native_host.supports_anthropic_acceptance)
+                    and native_host.supports_anthropic_provider_evidence and native_host.supports_anthropic_acceptance,
+                native_lifetime=lifetime_resolver)
             encoded = None
         else:
             raw_encoded = projection if projection is not None else codec.encode(request, context)
@@ -1042,7 +1049,8 @@ class ShapeEndpointInvoker:
                 completion_marker_evidence=native_host is not None and native_host.supports_completion_wire_diagnostics
                     and native_host.supports_completion_provider_evidence,
                 anthropic_evidence=native_host is not None and native_host.supports_anthropic_wire_diagnostics
-                    and native_host.supports_anthropic_provider_evidence and native_host.supports_anthropic_acceptance)
+                    and native_host.supports_anthropic_provider_evidence and native_host.supports_anthropic_acceptance,
+                native_lifetime=lifetime_resolver)
             submitted = False
             prepared_receipt = None
             failure_capture = DecodeFailureCapture()
@@ -1329,7 +1337,16 @@ class ShapeEndpointInvoker:
                                     and (encoded is not None and encoded.applied_cache_breakpoint_message_ids
                                          or plan.native_markers is not None and plan.native_markers.points or offered_token is not None)):
                                 try:
-                                    profile = keepalive_profile(binding.spec, tuple(p.ttl for p in plan.breakpoints))
+                                    ttls = tuple(p.ttl for p in plan.breakpoints)
+                                    if lifetime_resolver is not None:
+                                        lifetime = lifetime_resolver(ttls)
+                                        if lifetime.paid is None:
+                                            profile = None
+                                        else:
+                                            read, write, output, price, ttl, output_limit = lifetime.paid
+                                            profile = KeepaliveProfile(read, write, output, ttl, output_limit, price)
+                                    else:
+                                        profile = keepalive_profile(binding.spec, ttls)
                                     if profile is not None and plan.reminder.ttl_seconds < profile.ttl_seconds:
                                         profile = replace(profile, ttl_seconds=plan.reminder.ttl_seconds)
                                     if profile is not None:

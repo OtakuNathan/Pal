@@ -1,6 +1,8 @@
 #pragma once
 #include "pal_native/model_types.hpp"
 #include "pal_native/keepalive_account_values.hpp"
+#include "pal_native/cache_reminder_values.hpp"
+#include "pal_native/model_cache_lifetime.hpp"
 #include "pal_native/batch_series.hpp"
 #include "pal_native/compact_admission_values.hpp"
 #include "pal_native/compact_request.hpp"
@@ -11,6 +13,11 @@
 #include <string_view>
 
 namespace pal::native_v1::model {
+struct HostCacheLifetimeQuery {
+  std::string image;
+  CacheLifetimeQuery query;
+};
+using HostCacheLifetimeReply = RegistryValue<CacheLifetime>;
 class RecoveryBinding;
 using RecoveryBindingRef = std::shared_ptr<RecoveryBinding const>;
 struct RecoveryPermit {

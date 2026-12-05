@@ -8,11 +8,14 @@ from collections import OrderedDict
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from types import MappingProxyType
-from typing import Any, Mapping
+from typing import Any, Mapping, TYPE_CHECKING
 from uuid import uuid4
 
 from pal.llm.ir import LLMRequestIR, LLMUsageIR
 from pal.llm.shapes.base import EncodedRequest, ShapeContext
+
+if TYPE_CHECKING:
+    from pal.llm.native_model_service import NativeModelHost, NativeCacheLifetime
 
 
 # These are scheduling estimates. Providers may evict earlier; none of these
@@ -84,14 +87,18 @@ def reminder_basis(request: LLMRequestIR, context: ShapeContext, encoded: Encode
 
 def reminder_basis_from_estimate(request: LLMRequestIR, context: ShapeContext, *, mode: str,
                                  estimated_context_tokens: int,
-                                 requested_ttls: tuple[str, ...] = ()) -> CacheReminderBasis | None:
+                                 requested_ttls: tuple[str, ...] = (),
+                                 native_lifetime: NativeCacheLifetime | None = None) -> CacheReminderBasis | None:
     if mode == "disabled" or not request.logical_scope_id:
         return None
     options = context.capabilities.get("prompt_cache") or {}
-    ttl, source = reminder_ttl(
-        context.provider_id, context.model_id, requested_ttls=requested_ttls,
-        ttl_seconds=options.get("reminder_ttl_seconds"), general=options.get("protocol") == "general",
-    )
+    if native_lifetime is not None:
+        ttl, source = native_lifetime.ttl_seconds, native_lifetime.ttl_source
+    else:
+        ttl, source = reminder_ttl(
+            context.provider_id, context.model_id, requested_ttls=requested_ttls,
+            ttl_seconds=options.get("reminder_ttl_seconds"), general=options.get("protocol") == "general",
+        )
     return CacheReminderBasis(
         logical_scope_id=request.logical_scope_id,
         binding=reminder_binding(endpoint_id=context.endpoint_id, model_id=context.model_id,
@@ -160,3 +167,33 @@ class CacheReminderTracker:
             "endpoint_id": basis.endpoint_id, "model_id": basis.model_id, "provider_id": basis.provider_id,
             "response_returned_at": response.returned_at_utc,
         }
+
+class NativeCacheReminderTracker(CacheReminderTracker):
+    """Only detached wall-clock and usage facts cross to the FF reminder book."""
+
+    def __init__(self, host: NativeModelHost) -> None:
+        self.host = host
+
+    def record_success(self, basis: CacheReminderBasis | None, usage: LLMUsageIR, *, maximum: int) -> None:
+        if basis is not None:
+            self.host.cache_reminder((0, basis.logical_scope_id, basis.binding, basis.observation_id,
+                basis.endpoint_id, basis.model_id, basis.provider_id, basis.ttl_source,
+                basis.ttl_seconds, basis.estimated_context_tokens, basis.planned_at, time.monotonic(),
+                datetime.now(timezone.utc).isoformat(), usage.has("input_tokens"), max(0,int(usage.input_tokens)), maximum))
+
+    def renew(self, epoch: str, *, started_at: float) -> None:
+        self.host.cache_reminder((1, "", "", epoch, "", "", "", "", 0, 0, 0., started_at, "", False, 0, 0))
+
+    def snapshot(self, *, logical_scope_id: str, binding: str) -> dict[str, Any]:
+        if not logical_scope_id or not binding:
+            return {"eligible": False, "estimated": True, "reason": "no_successful_response"}
+        value = self.host.cache_reminder((2, logical_scope_id, binding, "", "", "", "", "", 0, 0,
+            0., time.monotonic(), "", False, 0, 0))
+        _, present, eligible, provider_tokens, epoch, endpoint, model, provider, ttl, source, tokens, remaining, utc = value
+        if not present:
+            return {"eligible": False, "estimated": True, "reason": "no_successful_response"}
+        return {"eligible": eligible, "estimated": True,
+                "reason": "estimated_response_lifetime" if eligible else "estimated_lifetime_elapsed",
+                "anchor_epoch": epoch, "anchor_ttl_seconds": ttl, "anchor_remaining_ttl_seconds": remaining,
+                "context_tokens": tokens, "prefix_tokens": tokens, "tokens_source": "provider_usage" if provider_tokens else "local_estimate",
+                "ttl_source": source, "endpoint_id": endpoint, "model_id": model, "provider_id": provider, "response_returned_at": utc}

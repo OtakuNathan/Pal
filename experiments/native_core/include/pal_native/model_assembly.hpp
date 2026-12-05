@@ -1,6 +1,7 @@
 #pragma once
 #include "pal_native/model_service.hpp"
 #include "pal_native/model_registry_status.hpp"
+#include "pal_native/model_cache_lifetime.hpp"
 
 namespace pal::native_v1::model {
 // A component returns an owned service. The enclosing registry generation
@@ -24,6 +25,9 @@ public:
 class ModelAssembler {
 public:
   virtual ServiceBinding bind(EndpointConfig, IoPorts, std::unique_ptr<ShapeFactory>, StrategyAccess) noexcept = 0;
+  // Generic fallback is explicit; model images may override the typed
+  // descriptor with their route-specific cache lifetime and billing terms.
+  virtual CacheLifetime describe_cache(CacheLifetimeQuery query) const noexcept { return reminder_lifetime(std::move(query)); }
   virtual ~ModelAssembler() = default;
 };
 

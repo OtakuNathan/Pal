@@ -26,12 +26,12 @@ from pal.llm.ir import (
     WireShape,
 )
 from pal.llm.cache_diagnostics import describe_request, compare_requests
-from pal.llm.cache_reminder import CacheReminderBasis, CacheReminderTracker, reminder_basis, reminder_basis_from_estimate
+from pal.llm.cache_reminder import CacheReminderBasis, CacheReminderTracker, NativeCacheReminderTracker, reminder_basis, reminder_basis_from_estimate
 from pal.llm.shapes.base import EncodedMessageSpan, EncodedRequest, ShapeContext
 from pal.shared.json_values import thaw_json
 
 if TYPE_CHECKING:
-    from pal.llm.native_model_service import NativeCacheMarkerEvidence, NativeWireDescription
+    from pal.llm.native_model_service import NativeCacheMarkerEvidence, NativeWireDescription, NativeModelHost, NativeCacheLifetime
     from pal.llm.native_anthropic_evidence import NativeAnthropicEvidence, NativeAnthropicTrack, NativeAnthropicLedgerObservation, NativeAnthropicTrackObservation, NativeAnthropicSettlement
 
 logger = logging.getLogger(__name__)
@@ -95,6 +95,7 @@ class PromptCachePlan:
     native_markers: NativeCacheMarkerEvidence | None = field(default=None, repr=False, compare=False)
     native_anthropic_policy: NativeAnthropicPolicy | None = field(default=None, repr=False, compare=False)
     native_anthropic: NativeAnthropicEvidence | None = field(default=None, repr=False, compare=False)
+    native_lifetime: Callable[[tuple[str, ...]], NativeCacheLifetime] | None = field(default=None, repr=False, compare=False)
     lookup_limit: int = 4
     turn_id: str = ""
     scope_identity: object | None = field(default=None, repr=False, compare=False)
@@ -290,6 +291,9 @@ class PromptCacheCoordinator:
         repr=False,
     )
     _lock: RLock = field(default_factory=RLock, init=False, repr=False)
+
+    def use_native_reminders(self, host: NativeModelHost) -> None:
+        self._reminders = NativeCacheReminderTracker(host)
 
     def plan(
         self,
@@ -662,6 +666,7 @@ class PromptCacheCoordinator:
     def prepare_native_attempt(
         self, request: LLMRequestIR, context: ShapeContext, request_id: str,
         *, marker_evidence: bool = False, completion_marker_evidence: bool = False, anthropic_evidence: bool = False,
+        native_lifetime: Callable[[tuple[str, ...]], NativeCacheLifetime] | None = None,
     ) -> tuple[PromptCachePlan, dict[str, Any]]:
         """Reserve a native-owned encode attempt; bind marker facts only from its receipt.
 
@@ -708,6 +713,7 @@ class PromptCacheCoordinator:
             strategy=(POLICY if mode == "explicit" and economic is None else
                       "fixed_anchors" if mode == "hybrid" else profile.strategy if profile else ""),
             native_marker_policy=marker_policy, native_anthropic_policy=economic,
+            native_lifetime=native_lifetime,
             lookup_limit=marker_policy.lookup_limit if marker_policy is not None else 4,
             turn_id=turn_id if deferred else "",
             scope_identity=identity if deferred else None,
@@ -1506,9 +1512,10 @@ class PromptCacheCoordinator:
             return replace(plan, reminder=None)
         native_evidence = plan.native_markers or plan.native_anthropic
         if context is not None and native_evidence is not None:
+            ttls = tuple(point.ttl for point in plan.breakpoints)
             plan = replace(plan, reminder=reminder_basis_from_estimate(
                 request, context, mode=plan.mode, estimated_context_tokens=native_evidence.estimated_context_tokens,
-                requested_ttls=tuple(point.ttl for point in plan.breakpoints),
+                requested_ttls=ttls, native_lifetime=plan.native_lifetime(ttls) if plan.native_lifetime is not None else None,
             ))
         elif context is not None and encoded is not None:
             plan = replace(plan, reminder=reminder_basis(

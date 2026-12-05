@@ -212,6 +212,8 @@ def test_strict_responses_retained_carrier_never_recompiles(native_module, monke
         bridge.prepare(ep.endpoint_id, changed)
 
     try:
+        monkeypatch.setattr("pal.llm.endpoint.keepalive_profile", forbidden)
+        monkeypatch.setattr("pal.llm.cache_reminder.reminder_ttl", forbidden)
         assert invoker.invoke(ep, req)[0].text == "PING"
         anchor = invoker.keepalive.anchor
         assert anchor is not None and isinstance(anchor.native, NativeRetainedKeepaliveMaterial)

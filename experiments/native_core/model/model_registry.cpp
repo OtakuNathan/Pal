@@ -3,6 +3,7 @@
 #endif
 #include "pal_native/model_registry.hpp"
 #include "../execution/owner_cell.hpp"
+#include <cmath>
 #include <dlfcn.h>
 #include <algorithm>
 #include <cstdio>
@@ -299,6 +300,37 @@ RegistryStatus Registry::publish_impl(std::filesystem::path assembly, std::files
     old->second = std::move(candidate->second);
     return {};
   });
+}
+RegistryValue<CacheLifetime> Registry::describe_cache(std::filesystem::path image, CacheLifetimeQuery query) const noexcept {
+  if(!state_->on_owner()) return {{RegistryCode::wrong_owner}};
+  if(!state_->data.read([](RegistryData const& d) { return d.phase.state() == RegistryMachine::State::Open; })) return {{RegistryCode::closed}};
+  std::error_code error;
+  if(!image.is_absolute() || !std::filesystem::is_regular_file(image, error)) return {{RegistryCode::invalid_path, error}};
+  struct Image {
+    void* library;
+    ~Image() {
+      if(library && ::dlclose(library) != 0) std::fputs("Pal model cache descriptor loader close failed\n", stderr);
+    }
+  } handle{::dlopen(image.c_str(), RTLD_NOW | RTLD_LOCAL)};
+  if(!handle.library) return {{RegistryCode::open_failed}};
+  ::dlerror();
+  auto entry = reinterpret_cast<AssemblyEntry>(::dlsym(handle.library, "pal_model_assembly_v1"));
+  if(::dlerror() || !entry) return {{RegistryCode::entry_missing}};
+  auto* model = entry();
+  if(!model || model->version != module_abi || model->size != sizeof(ModelAssemblyV1) || !model->identity || !*model->identity || !model->create ||
+     !model->destroy)
+    return {{RegistryCode::abi_mismatch}};
+  auto owner = std::unique_ptr<ModelAssembler, void (*)(ModelAssembler*) noexcept>(model->create(), model->destroy);
+  if(!owner) return {{RegistryCode::bind_refused}};
+  auto value = owner->describe_cache(std::move(query));
+  if(!value.ttl || static_cast<unsigned>(value.source) > static_cast<unsigned>(CacheLifetimeSource::request)) return {{RegistryCode::bind_refused}};
+  if(value.paid) {
+    auto terms = *value.paid;
+    if(!std::isfinite(terms.read) || terms.read <= 0 || !std::isfinite(terms.write) || terms.write <= 0 || !std::isfinite(terms.output) || terms.output < 0 ||
+       !std::isfinite(terms.price) || terms.price < 0 || !terms.ttl)
+      return {{RegistryCode::bind_refused}};
+  }
+  return {{}, std::move(value)};
 }
 BoundService Registry::bind(std::string id) const noexcept {
   if(!state_->on_owner()) return BoundService(RegistryStatus{RegistryCode::wrong_owner});

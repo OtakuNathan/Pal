@@ -1,5 +1,94 @@
 #pragma once
 namespace portal {
+template <> struct py_backend::converter<::pal::native_v1::model::HostCacheLifetimeQuery> {
+  using Input = ::pal::native_v1::model::HostCacheLifetimeQuery;
+  static optional<Input> from(context_t& ctx, PyObject* value) {
+    if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 10) return {};
+    auto item = [value](int n) { return PyTuple_GET_ITEM(value, n); };
+    std::array<std::string, 7> strings;
+    for(int n = 0; n < 7; ++n) {
+      auto text = converter<std::string>::from(ctx, item(n));
+      if(!text) return {};
+      strings[n] = std::move(*text);
+    }
+    auto* ttls = item(7);
+    if(!PyTuple_CheckExact(ttls) || PyTuple_GET_SIZE(ttls) > 52 || !PyBool_Check(item(9))) return {};
+    std::vector<std::string> requested;
+    for(Py_ssize_t n = 0; n < PyTuple_GET_SIZE(ttls); ++n) {
+      auto ttl = converter<std::string>::from(ctx, PyTuple_GET_ITEM(ttls, n));
+      if(!ttl) return {};
+      requested.push_back(std::move(*ttl));
+    }
+    std::optional<std::uint64_t> override;
+    if(item(8) != Py_None) {
+      auto number = history_py_detail::integer(item(8));
+      if(!number || !*number) return {};
+      override = *number;
+    }
+    return Input{std::move(strings[0]),
+                 {std::move(strings[1]), std::move(strings[2]), std::move(strings[3]), std::move(strings[4]), std::move(strings[5]), std::move(strings[6]),
+                  std::move(requested), override, item(9) == Py_True}};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostCacheLifetimeReply> {
+  static PyObject* to(context_t&, ::pal::native_v1::model::HostCacheLifetimeReply value) {
+    auto n = [](std::uint64_t v) { return static_cast<unsigned long long>(v); };
+    PyObject* terms = Py_NewRef(Py_None);
+    if(value.value.paid) {
+      Py_DECREF(terms);
+      auto t = *value.value.paid;
+      terms = history_py_detail::checked(Py_BuildValue("(ddddKK)", t.read, t.write, t.output, t.price, n(t.ttl), n(t.output_limit)));
+    }
+    return history_py_detail::checked(Py_BuildValue("(iiKiN)", static_cast<int>(value.status.code), value.status.system.value(), n(value.value.ttl),
+                                                    static_cast<int>(value.value.source), terms));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::reminder::Command> {
+  using Input = ::pal::native_v1::model::reminder::Command;
+  static optional<Input> from(context_t& ctx, PyObject* value) {
+    namespace r = ::pal::native_v1::model::reminder;
+    if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 16) return {};
+    auto item = [value](int n) { return PyTuple_GET_ITEM(value, n); };
+    auto number = [](PyObject* v) { return history_py_detail::integer(v); };
+    auto real = [](PyObject* v) -> std::optional<double> {
+      if(!PyFloat_CheckExact(v) && !PyLong_CheckExact(v)) return {};
+      auto x = PyFloat_AsDouble(v);
+      if(PyErr_Occurred() || !std::isfinite(x)) return {};
+      return x;
+    };
+    auto action = number(item(0)), ttl = number(item(8)), estimate = number(item(9)), input = number(item(14)), maximum = number(item(15));
+    auto planned = real(item(10)), now = real(item(11));
+    auto utc = converter<std::string>::from(ctx, item(12));
+    if(!action || *action > static_cast<unsigned>(r::Action::snapshot) || !ttl || !estimate || !input || !maximum || !planned || !now || !utc ||
+       !PyBool_Check(item(13)))
+      return {};
+    std::array<std::string, 7> strings;
+    for(int n = 0; n < 7; ++n) {
+      auto text = converter<std::string>::from(ctx, item(n + 1));
+      if(!text) return {};
+      strings[n] = std::move(*text);
+    }
+    return Input{static_cast<r::Action>(*action),
+                 {std::move(strings[0]), std::move(strings[1]), std::move(strings[2]), std::move(strings[3]), std::move(strings[4]), std::move(strings[5]),
+                  std::move(strings[6]), *ttl, *estimate, *planned},
+                 *now,
+                 std::move(*utc),
+                 item(13) == Py_True,
+                 *input,
+                 *maximum};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::reminder::Receipt> {
+  static PyObject* to(context_t&, ::pal::native_v1::model::reminder::Receipt value) {
+    auto b = [](bool v) { return v ? Py_True : Py_False; };
+    auto n = [](std::uint64_t v) { return static_cast<unsigned long long>(v); };
+    auto basis = std::move(value.basis);
+    return history_py_detail::checked(Py_BuildValue("(iOOOssssKsKds)", static_cast<int>(value.code), b(value.present), b(value.eligible),
+                                                    b(value.provider_tokens), basis.epoch.c_str(), basis.endpoint.c_str(), basis.model.c_str(),
+                                                    basis.provider.c_str(), n(basis.ttl), basis.source.c_str(), n(value.context_tokens), value.remaining,
+                                                    value.utc.c_str()));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::keepalive::Command> {
   using Command = ::pal::native_v1::model::keepalive::Command;
   static optional<Command> from(context_t& ctx, PyObject* value) {

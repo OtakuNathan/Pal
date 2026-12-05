@@ -1,3 +1,4 @@
+#include "builtin_cache_lifetime.hpp"
 #include "pal_native/model_assembly.hpp"
 #include "api_key_access.hpp"
 #include "deepseek/body.hpp"
@@ -539,6 +540,8 @@ public:
 };
 class DeepSeekAssembler final : public ModelAssembler {
 public:
+  CacheLifetime describe_cache(CacheLifetimeQuery query) const noexcept override { return assembly::builtin_cache_lifetime(std::move(query)); }
+
   ServiceBinding bind(EndpointConfig config, IoPorts ports, std::unique_ptr<ShapeFactory> shape, StrategyAccess strategy) noexcept override {
     if(!shape || config.model_id.empty() || config.base_url.empty()) return {{RegistryCode::invalid_identity}};
     // This model image currently certifies the Messages raw tool grammar.

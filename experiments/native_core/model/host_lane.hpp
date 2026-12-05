@@ -19,6 +19,7 @@
 #include "async_observation.hpp"
 #include "delay_book.hpp"
 #include "keepalive_account.hpp"
+#include "cache_reminder_book.hpp"
 #include "retry_attempt.hpp"
 #include "recovery_binding.hpp"
 #include "left_table.hpp"
@@ -354,6 +355,7 @@ class ModelHostState {
   Executor& ff_;
   DelayBook delays_;
   keepalive::Book keepalive_account_;
+  reminder::Book reminders_;
 
   std::shared_ptr<HostWireStorage> storage_ = std::make_shared<HostWireStorage>();
   std::shared_ptr<HostSocketPool> socket_pool_;
@@ -577,6 +579,10 @@ public:
   ModelHostState(uv_loop_t& loop, Executor& ff, std::size_t capacity)
       : loop_(loop), ff_(ff), delays_(&loop, capacity), socket_pool_(std::make_shared<HostSocketPool>(&loop, capacity)), streams_(capacity, recovery_owner_),
         lefts_(capacity * 4), budgets_(256), capacity_(capacity) {}
+  HostCacheLifetimeReply cache_lifetime(HostCacheLifetimeQuery value) noexcept {
+    return registry_.describe_cache(std::move(value.image), std::move(value.query));
+  }
+  reminder::Receipt cache_reminder(reminder::Command value) noexcept { return reminders_.apply(std::move(value)); }
   keepalive::Receipt keepalive_account(keepalive::Command value) noexcept { return keepalive_account_.apply(std::move(value)); }
   DelayOpened begin_delay(DelayMilliseconds value) {
     if(registry_.bind("").status().code != RegistryCode::missing) return {{PollCode::unavailable}};
@@ -1993,6 +1999,14 @@ public:
   }
   PollStatus cancel_delay(HostNumber id) noexcept {
     return wait<PollStatus>([id](ModelHostState& state, auto done) { done(state.cancel_delay(id)); }, {PollCode::unavailable}, {PollCode::busy});
+  }
+  HostCacheLifetimeReply cache_lifetime(HostCacheLifetimeQuery value) noexcept {
+    return wait<HostCacheLifetimeReply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.cache_lifetime(std::move(value))); },
+                                        {{RegistryCode::closed}}, {{RegistryCode::capacity}});
+  }
+  reminder::Receipt cache_reminder(reminder::Command value) noexcept {
+    return wait<reminder::Receipt>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.cache_reminder(std::move(value))); },
+                                   {reminder::Code::closed}, {reminder::Code::capacity});
   }
   keepalive::Receipt keepalive_account(keepalive::Command value) noexcept {
     return wait<keepalive::Receipt>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.keepalive_account(std::move(value))); },

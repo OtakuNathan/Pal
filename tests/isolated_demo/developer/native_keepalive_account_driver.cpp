@@ -1,4 +1,5 @@
 #include "keepalive_account.hpp"
+#include "cache_reminder_book.hpp"
 #include <cstdlib>
 #include <cstdio>
 
@@ -58,4 +59,36 @@ int main() {
   REQUIRE(!book.apply(command(k::Action::consume, id, "wrong", now)).accepted);
   REQUIRE(book.apply(command(k::Action::consume, id, "new", now)).accepted);
   REQUIRE(!book.apply(command(k::Action::consume, id, "new", now)).accepted);
+
+  namespace r = pal::native_v1::model::reminder;
+  r::Book reminders;
+  auto observation = [](std::string scope, std::string epoch, double now, bool reported) {
+    return r::Command{r::Action::success,
+                      {std::move(scope), "binding", std::move(epoch), "endpoint", "model", "provider", "request_cache_ttl", 1800, 51, now},
+                      now,
+                      "2026-12-05T00:00:00+00:00",
+                      reported,
+                      40000,
+                      2};
+  };
+  auto snapshot = [&](std::string scope, double now) {
+    r::Command query{r::Action::snapshot};
+    query.basis.scope = std::move(scope);
+    query.basis.binding = "binding";
+    query.now = now;
+    return reminders.apply(std::move(query));
+  };
+  REQUIRE(reminders.apply(observation("a", "one", 100., true)).code == r::Code::ok);
+  auto seen = snapshot("a", 101.);
+  REQUIRE(seen.present && seen.eligible && seen.context_tokens == 40000 && seen.provider_tokens);
+  REQUIRE(reminders.apply(observation("a", "older", 99., false)).code == r::Code::ok);
+  REQUIRE(snapshot("a", 110.).basis.epoch == "one");
+  REQUIRE(reminders.apply(observation("b", "two", 110., false)).code == r::Code::ok);
+  r::Command renewal{r::Action::renew};
+  renewal.basis.epoch = "one";
+  renewal.now = 200.;
+  REQUIRE(reminders.apply(std::move(renewal)).code == r::Code::ok);
+  REQUIRE(snapshot("a", 1950.).eligible && !snapshot("b", 1950.).eligible);
+  REQUIRE(reminders.apply(observation("c", "three", 1950., false)).code == r::Code::ok);
+  REQUIRE(!snapshot("a", 1950.).present && snapshot("c", 1950.).context_tokens == 51);
 }

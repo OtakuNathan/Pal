@@ -57,3 +57,6 @@ PAL_HOST_CALL(generate_retained, HostGenerateResult, RetainedGenerate)
 PAL_HOST_CALL(prepare_retained_aux, HostAuxResult, RetainedAux)
 
 PAL_HOST_CALL(keepalive_account, keepalive::Receipt, keepalive::Command)
+
+PAL_HOST_CALL(cache_lifetime, HostCacheLifetimeReply, HostCacheLifetimeQuery)
+PAL_HOST_CALL(cache_reminder, reminder::Receipt, reminder::Command)

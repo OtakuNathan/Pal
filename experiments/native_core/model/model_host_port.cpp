@@ -29,6 +29,8 @@ template <class T> T no_lane() noexcept {
   else if constexpr(std::is_same_v<T, compact::Step>) return {compact::Action::refused, 0, "native compact owner unavailable"};
   else if constexpr(std::is_same_v<T, compact::FailureDisposition>) return compact::FailureDisposition::invalid;
   else if constexpr(std::is_same_v<T, keepalive::Receipt>) return {keepalive::Code::closed};
+  else if constexpr(std::is_same_v<T, reminder::Receipt>) return {reminder::Code::closed};
+  else if constexpr(std::is_same_v<T, HostCacheLifetimeReply>) return {{RegistryCode::closed}};
   else if constexpr(std::is_same_v<T, PollStatus>) return {PollCode::unavailable};
   else if constexpr(std::is_same_v<T, PollAdmission> || std::is_same_v<T, PollTaken> || std::is_same_v<T, ObservedPoll> || std::is_same_v<T, DelayOpened> ||
                     std::is_same_v<T, DelayTaken>)

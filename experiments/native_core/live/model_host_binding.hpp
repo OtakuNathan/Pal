@@ -160,6 +160,14 @@ public:
     lane_.reset();
   }
   auto status() const noexcept { return lane_->status(); }
+  auto cache_lifetime(::pal::native_v1::model::HostCacheLifetimeQuery value) noexcept {
+    Unlock unlock;
+    return lane_->cache_lifetime(std::move(value));
+  }
+  auto cache_reminder(::pal::native_v1::model::reminder::Command value) noexcept {
+    Unlock unlock;
+    return lane_->cache_reminder(std::move(value));
+  }
   auto keepalive_account(::pal::native_v1::model::keepalive::Command value) noexcept {
     Unlock unlock;
     return lane_->keepalive_account(std::move(value));

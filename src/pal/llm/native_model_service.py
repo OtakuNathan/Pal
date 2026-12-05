@@ -903,6 +903,17 @@ KeepaliveTermsValue = tuple[float, float, float, float, int, int]
 KeepaliveUsageValue = tuple[int, int, int, int, int, bool, bool, bool, bool, bool, float]
 KeepaliveAccountCommand = tuple[int, int, str, str, float, float, KeepaliveTermsValue, KeepaliveUsageValue, bool, str, str]
 KeepaliveAccountValue = tuple[int, bool, int, int, int, int, int, int, float, float, float, KeepaliveTermsValue, int, str, bool, bool, bool]
+CacheLifetimeCommand = tuple[str, str, str, str, str, str, str, tuple[str, ...], int | None, bool]
+CacheLifetimeValue = tuple[int, int, int, int, KeepaliveTermsValue | None]
+CacheReminderCommand = tuple[int, str, str, str, str, str, str, str, int, int, float, float, str, bool, int, int]
+CacheReminderValue = tuple[int, bool, bool, bool, str, str, str, str, int, str, int, float, str]
+
+
+@dataclass(frozen=True, slots=True)
+class NativeCacheLifetime:
+    ttl_seconds: int
+    ttl_source: str
+    paid: KeepaliveTermsValue | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -913,6 +924,8 @@ class NativeCarrierSettlement:
 class NativeModelBinding(Protocol):
     def status(self) -> tuple[int, int]: ...
     def keepalive_account(self, command: KeepaliveAccountCommand) -> KeepaliveAccountValue: ...
+    def cache_lifetime(self, command: CacheLifetimeCommand) -> CacheLifetimeValue: ...
+    def cache_reminder(self, command: CacheReminderCommand) -> CacheReminderValue: ...
     def mount(self, value: MountWireValue) -> tuple[int, int, int, int]: ...
     def retire(self, endpoint: str) -> tuple[int, int]: ...
     def retain(self, endpoints: tuple[str, ...]) -> tuple[int, int]: ...
@@ -1230,6 +1243,7 @@ class NativeModelHost:
         self._image_root = (image_root or Path(binding_module.__file__).parent).resolve()
         self._binding: NativeModelBinding | None = binding_module.ModelHost(capacity)
         self._endpoint_plans: dict[str, _EndpointPlanCache] = {}
+        self._cache_lifetimes: dict[CacheLifetimeCommand, NativeCacheLifetime] = {}
         self._replay_policies: dict[str, _ReplayPolicyCache] = {}
         try:
             self._prepare_replay_policy = binding_module.prepare_replay_policy if binding_module.MODEL_REPLAY_GUARD_PIN_ENABLED == 1 else None
@@ -1306,6 +1320,10 @@ class NativeModelHost:
             self.compile_retry_policy = binding_module.compile_model_retry_policy if binding_module.MODEL_RETRY_POLICY_ENABLED == 1 else None
         except AttributeError:
             self.compile_retry_policy = None
+        try:
+            self.owns_cache_lifetime = binding_module.MODEL_CACHE_LIFETIME_ENABLED == 1
+        except AttributeError:
+            self.owns_cache_lifetime = False
         try:
             self.supports_retained_marker_keepalive = binding_module.MODEL_RETAINED_MARKER_KEEPALIVE_ENABLED == 1
         except AttributeError:
@@ -1519,6 +1537,7 @@ class NativeModelHost:
         self.credential_generation += 1
         self._endpoint_plans.clear()
         self._replay_policies.clear()
+        self._cache_lifetimes.clear()
 
     @staticmethod
     def _mount_receipt(receipt: tuple[int, int, int, int]) -> None:
@@ -1883,6 +1902,34 @@ class NativeModelHost:
             raise LLMTransportError("invalid native recovery budget facts")
         return NativeRecoveryBudgetReceipt(ticket, admitted, estimate, target, high, premium,
             RecoveryBudgetSource(source), _failure(failure) if failure is not None else None, instruction_id)
+
+    def cache_lifetime(self, assembly: str, *, provider: str, model: str, shape: str, url: str, auth: str,
+                       transport: str, requested_ttls: tuple[str, ...], reminder_ttl: int | None, general: bool) -> NativeCacheLifetime:
+        if not self.owns_cache_lifetime:
+            raise RuntimeError("native model cache lifetime descriptor unavailable")
+        key: CacheLifetimeCommand = (str(self._image(assembly)), provider, model, shape, url, auth, transport,
+            tuple(sorted(set(requested_ttls))), reminder_ttl, general)
+        cached = self._cache_lifetimes.get(key)
+        if cached is not None:
+            return cached
+        code, system, ttl, source, terms = self._require().cache_lifetime(key)
+        if code != RegistryCode.OK:
+            raise NativeModelMountError(RegistryCode(code), system)
+        if not ttl or not 0 <= source <= 4:
+            raise LLMTransportError("invalid model cache lifetime descriptor")
+        profile = NativeCacheLifetime(ttl, ("fallback_policy", "provider_policy", "model_policy", "endpoint_policy", "request_cache_ttl")[source], terms)
+        if len(self._cache_lifetimes) >= 256:
+            self._cache_lifetimes.clear()
+        self._cache_lifetimes[key] = profile
+        return profile
+
+    def cache_reminder(self, command: CacheReminderCommand) -> CacheReminderValue:
+        if not self.owns_cache_lifetime:
+            raise RuntimeError("native cache reminder owner unavailable")
+        value = self._require().cache_reminder(command)
+        if value[0] != 0:
+            raise RuntimeError(f"native cache reminder refused: {value[0]}")
+        return value
 
     def keepalive_account(self, command: KeepaliveAccountCommand) -> KeepaliveAccountValue:
         if not self.owns_keepalive_account:

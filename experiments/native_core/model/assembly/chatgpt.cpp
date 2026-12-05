@@ -1,3 +1,4 @@
+#include "builtin_cache_lifetime.hpp"
 #include "pal_native/model_assembly.hpp"
 #include "../strategy/parent_book.hpp"
 #include "chatgpt/access_service.hpp"
@@ -48,6 +49,8 @@ public:
 };
 class SubscriptionAssembler final : public ModelAssembler {
 public:
+  CacheLifetime describe_cache(CacheLifetimeQuery query) const noexcept override { return assembly::builtin_cache_lifetime(std::move(query)); }
+
   ServiceBinding bind(EndpointConfig config, IoPorts io, std::unique_ptr<ShapeFactory> shape, StrategyAccess strategy) noexcept override {
     if(!shape || config.shape.value != "openai_response" || config.model_id.empty() || config.base_url.empty()) return {{RegistryCode::bind_refused}};
     // Subscription's public profile has semantic checkpoint only and no

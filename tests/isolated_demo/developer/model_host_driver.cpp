@@ -67,6 +67,18 @@ int main(int argc, char** argv) {
     }
     return 0;
   }
+
+  if(argc == 4 && std::string_view(argv[1]) == "--cache-profile") {
+    m::ModelHostLane host(4);
+    check(bool(host.status()));
+    m::CacheLifetimeQuery query{"openai", "gpt-6.2-sol", "openai_response", "https://api.openai.com/v1", "api_key_ref", "http", {"30m"}, {}, false};
+    auto original = host.cache_lifetime({argv[2], query});
+    auto replacement = host.cache_lifetime({argv[3], query});
+    check(bool(original) && original.value.ttl == 1800 && original.value.paid && original.value.paid->read == .05);
+    check(bool(replacement) && replacement.value.ttl == 77 && replacement.value.paid && replacement.value.paid->read == .125);
+    check(bool(host.shutdown()));
+    return 0;
+  }
   if(argc == 5 && std::string_view(argv[1]) == "--retry") {
     std::string request(std::istreambuf_iterator<char>(std::cin), {});
     std::string mode = argv[4];
