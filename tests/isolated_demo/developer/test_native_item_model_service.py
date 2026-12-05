@@ -89,6 +89,45 @@ def add_response_phases(frames, *, final_only=False):
             value["phase"] = phases[index]
 
 
+
+def apply_response_refusal(frames):
+    """A refusal is visible text, but its replay discriminator stays refusal."""
+    def convert(block):
+        return {"type": "refusal", "refusal": block["text"]}
+
+    for frame in frames:
+        if frame.get("output_index") == 1:
+            if "part" in frame:
+                frame["part"] = convert(frame["part"])
+            if frame.get("type") == "response.output_text.delta":
+                frame["type"] = "response.refusal.delta"
+            elif frame.get("type") == "response.output_text.done":
+                frame["type"] = "response.refusal.done"
+                frame["refusal"] = frame.pop("text")
+            if frame.get("item", {}).get("content"):
+                frame["item"]["content"] = [convert(x) for x in frame["item"]["content"]]
+        output = frame.get("response", frame).get("output", ())
+        if len(output) > 1:
+            output[1]["content"] = [convert(x) for x in output[1]["content"]]
+
+
+def add_response_text_metadata(frames):
+    # Known non-executable metadata remains exact raw replay envelope evidence.
+    def decorate(part):
+        part["annotations"] = [{"type": "url_citation", "url": "https://example.invalid/source",
+                                "title": "fixture", "start_index": 0, "end_index": 1}]
+        part["logprobs"] = [{"token": "n", "bytes": [110], "logprob": -0.1, "top_logprobs": []}]
+
+    for frame in frames:
+        if frame.get("type") == "response.content_part.done" and frame["output_index"] == 0:
+            decorate(frame["part"])
+        if frame.get("output_index") == 0 and frame.get("item", {}).get("content"):
+            decorate(frame["item"]["content"][0])
+        output = frame.get("response", frame).get("output", ())
+        if output:
+            decorate(output[0]["content"][0])
+
+
 def remove_item_ids(frames, gemini):
     for frame in frames:
         frame.pop("item_id", None)
@@ -132,7 +171,7 @@ ITEM_CASES = (
          "progress_flat", "progress_id_malformed", "progress_status_malformed", "progress_ambiguous_malformed",
      )),
      *(pytest.param(False, case, id=f"{case}-responses") for case in (
-         "phase", "phase_final_only", "phase_malformed", "phase_type_malformed", "phase_conflict_malformed",
+         "phase", "phase_final_only", "phase_malformed", "phase_type_malformed", "phase_conflict_malformed", "refusal", "refusal_kind_malformed", "text_metadata",
      ))])
 def test_native_items(build, gemini, case):
     seen = []
@@ -155,6 +194,10 @@ def test_native_items(build, gemini, case):
                 value = envelope(gemini)
                 if case in {"phase", "phase_final_only"}:
                     add_response_phases([value])
+                if case == "refusal":
+                    apply_response_refusal([value])
+                if case == "text_metadata":
+                    add_response_text_metadata([value])
                 if case == "json_error":
                     value = {"status": "failed", "error": {"code": "offline_limit"}}
                 data = json.dumps(value, ensure_ascii=False).encode()
@@ -209,6 +252,12 @@ def test_native_items(build, gemini, case):
                 elif case == "progress_ambiguous_malformed":
                     progress["interaction"] = {"id": "foreign"}
                 frames.insert(1, progress)
+            elif case.startswith("refusal"):
+                apply_response_refusal(frames)
+                if case == "refusal_kind_malformed":
+                    next(f for f in frames if f.get("type") == "response.refusal.delta")["type"] = "response.output_text.delta"
+            elif case == "text_metadata":
+                add_response_text_metadata(frames)
             elif case.startswith("phase"):
                 add_response_phases(frames, final_only=case == "phase_final_only")
                 if case == "phase_malformed":
@@ -250,7 +299,7 @@ def test_native_items(build, gemini, case):
         expected = codec_for_shape(shape).encode(request(), ShapeContext(shape, "endpoint", "offline")).payload
         expected["stream"] = True
         assert seen[0] == expected
-        if case not in {"success", "terminal_only", "raw_sse", "no_final_items", "length", "json", "empty_length", "no_ids", "phase", "phase_final_only", "progress_flat"}:
+        if case not in {"success", "terminal_only", "raw_sse", "no_final_items", "length", "json", "empty_length", "no_ids", "phase", "phase_final_only", "progress_flat", "refusal", "text_metadata"}:
             assert not rows and len(seen) == 1
             return
         assert len(rows) == 1 and len(seen) == 2
@@ -276,6 +325,10 @@ def test_native_items(build, gemini, case):
         expected_envelope = envelope(gemini)
         if case in {"phase", "phase_final_only"}:
             add_response_phases([expected_envelope])
+        if case == "refusal":
+            apply_response_refusal([expected_envelope])
+        if case == "text_metadata":
+            add_response_text_metadata([expected_envelope])
         expected_items = expected_envelope["steps" if gemini else "output"]
         ids = ("item-a", "item-b")
         if case == "no_ids":
@@ -304,6 +357,10 @@ def test_native_items(build, gemini, case):
             add_response_phases(frames, final_only=case == "phase_final_only")
         if case == "progress_flat":
             frames.insert(1, {"event_type": "interaction.status_update", "interaction_id": "generation", "status": "in_progress"})
+        if case == "refusal":
+            apply_response_refusal(frames)
+        if case == "text_metadata":
+            add_response_text_metadata(frames)
         updates = list(codec_for_shape(shape).decode(
             [_JSONFrame(i, frame) for i, frame in enumerate(frames)], ShapeContext(shape, "endpoint", "offline")))
         reference = response_to_payload(updates[-1].response)

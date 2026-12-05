@@ -24,6 +24,7 @@ enum class Field : std::uint8_t {
   summary,
   delta,
   text,
+  refusal,
   arguments,
   response,
   item,
@@ -45,10 +46,10 @@ template <Field... Fields> inline constexpr Mask fields = (Mask{0} | ... | bit(F
 using FieldDfa =
     NameDfa<Field, Name<"type", Field::type>, Name<"sequence_number", Field::sequence>, Name<"output_index", Field::output>, Name<"item_id", Field::item_id>,
             Name<"content_index", Field::content>, Name<"summary_index", Field::summary>, Name<"delta", Field::delta>, Name<"text", Field::text>,
-            Name<"arguments", Field::arguments>, Name<"response", Field::response>, Name<"item", Field::item>, Name<"part", Field::part>,
-            Name<"reasoning", Field::reasoning>, Name<"input_transformations", Field::transformations>, Name<"prompt_cache_diagnostics", Field::diagnostics>,
-            Name<"usage", Field::usage>, Name<"output", Field::output_items>, Name<"id", Field::provider_id>, Name<"model", Field::model>,
-            Name<"provider", Field::provider>, Name<"service_tier", Field::service_tier>>;
+            Name<"refusal", Field::refusal>, Name<"arguments", Field::arguments>, Name<"response", Field::response>, Name<"item", Field::item>,
+            Name<"part", Field::part>, Name<"reasoning", Field::reasoning>, Name<"input_transformations", Field::transformations>,
+            Name<"prompt_cache_diagnostics", Field::diagnostics>, Name<"usage", Field::usage>, Name<"output", Field::output_items>,
+            Name<"id", Field::provider_id>, Name<"model", Field::model>, Name<"provider", Field::provider>, Name<"service_tier", Field::service_tier>>;
 constexpr std::string_view evidence_key(Field field) noexcept {
   switch(field) {
   case Field::reasoning:
@@ -93,6 +94,8 @@ enum class Kind {
   summary_done_part,
   arguments_delta,
   arguments_done,
+  refusal_delta,
+  refusal_done,
   bare
 };
 // One declaration generates the name matcher and the corresponding required
@@ -137,7 +140,9 @@ using Events = Schema<EventSpec<"response.created", Kind::created, Field::respon
                       EventSpec<"response.content_part.done", Kind::content_done, Field::output, Field::content, Field::part>,
                       EventSpec<"response.reasoning_summary_part.done", Kind::summary_done_part, Field::output, Field::summary, Field::part>,
                       EventSpec<"response.function_call_arguments.delta", Kind::arguments_delta, Field::output, Field::delta>,
-                      EventSpec<"response.function_call_arguments.done", Kind::arguments_done, Field::output, Field::arguments>>;
+                      EventSpec<"response.function_call_arguments.done", Kind::arguments_done, Field::output, Field::arguments>,
+                      EventSpec<"response.refusal.delta", Kind::refusal_delta, Field::output, Field::content, Field::delta>,
+                      EventSpec<"response.refusal.done", Kind::refusal_done, Field::output, Field::content, Field::refusal>>;
 static_assert(FieldDfa::match("output_index") == Field::output);
 static_assert(!FieldDfa::match("output_ind"));
 static_assert(Events::find("response.output_text.delta")->kind == Kind::text_delta);
@@ -152,7 +157,7 @@ struct Event {
   std::optional<std::int64_t> sequence;
   std::optional<std::string> item_id;
   std::int64_t output = 0, content = 0, summary = 0;
-  std::string delta, text, arguments;
+  std::string delta, text, refusal, arguments;
   ir::Json payload;  // response, item or part, depending on event contract
   ir::Json evidence; // only selected outer reporting subtrees; null for ordinary deltas
 };
@@ -328,6 +333,9 @@ public:
       break;
     case Field::text:
       event_.text = std::move(value);
+      break;
+    case Field::refusal:
+      event_.refusal = std::move(value);
       break;
     case Field::arguments:
       event_.arguments = std::move(value);

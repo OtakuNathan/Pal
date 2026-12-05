@@ -24,8 +24,17 @@ inline bool responses_evidence(ir::Json const& value, char const* name) {
   return it != value.end() && !it->is_null() && !it->empty();
 }
 inline ir::Result<std::string> response_block_text(ir::Json const& block, bool reasoning = false) {
-  RESP_STATUS(require_fields_result(block, {"type", "text"}));
-  RESP_REQUIRE(block.contains("type") && block.at("type") == (reasoning ? "summary_text" : "output_text"), "unsupported responses block");
+  RESP_TRY(type, required_text(block, "type"));
+  if(!reasoning && type == "refusal") {
+    RESP_STATUS(require_fields_result(block, {"type", "refusal"}));
+    return required_text(block, "refusal");
+  }
+  RESP_REQUIRE(type == (reasoning ? "summary_text" : "output_text"), "unsupported responses block");
+  if(reasoning) RESP_STATUS(require_fields_result(block, {"type", "text"}));
+  else {
+    RESP_STATUS(require_fields_result(block, {"type", "text", "annotations", "logprobs"}));
+    for(auto name : {"annotations", "logprobs"}) RESP_REQUIRE(!present(block, name) || block.at(name).is_array(), "invalid responses text metadata");
+  }
   return required_text(block, "text");
 }
 inline ir::Status response_header(ir::Json const& item, bool active = false) {
@@ -151,7 +160,7 @@ inline ir::Result<bool> same_response_content(EndpointConfig const& config, ir::
   for(std::size_t i = 0; i < n; ++i) {
     RESP_TRY(a, response_block_text(left.at(key)[i], reasoning));
     RESP_TRY(b, response_block_text(right.at(key)[i], reasoning));
-    if(a != b) return false;
+    if(left.at(key)[i].at("type") != right.at(key)[i].at("type") || a != b) return false;
   }
   if(reasoning && responses_evidence(left, "encrypted_content") &&
      (!present(right, "encrypted_content") || left.at("encrypted_content") != right.at("encrypted_content")))
@@ -404,22 +413,27 @@ class ResponsesDecoder final {
       transition<Phase::Event::OpenBlock>();
       return ObservationBatchCore(std::move(observed));
     }
-    if(kind == text_delta || kind == summary_delta) {
+    if(kind == text_delta || kind == summary_delta || kind == refusal_delta) {
       bool reasoning = kind == summary_delta;
       RESP_STATUS(block_check(event, reasoning));
       RESP_REQUIRE(phase.state() == Phase::State::BlockOpen, "responses text after block finish");
       auto& part = (*active)[reasoning ? "summary" : "content"].back();
-      part.at("text").get_ref<std::string&>() += event.delta;
+      auto refusal = kind == refusal_delta;
+      RESP_REQUIRE((part.at("type") == "refusal") == refusal, "responses delta block type mismatch");
+      part.at(refusal ? "refusal" : "text").get_ref<std::string&>() += event.delta;
       RESP_TRY(observed, reasoning ? draft.reason_result(std::move(event.delta)) : draft.append_result(std::move(event.delta)));
       transition<Phase::Event::TextDelta>();
       return ObservationBatchCore(std::move(observed));
     }
-    if(kind == text_done || kind == summary_done) {
+    if(kind == text_done || kind == summary_done || kind == refusal_done) {
       bool reasoning = kind == summary_done;
       RESP_STATUS(block_check(event, reasoning));
       RESP_REQUIRE(phase.state() == Phase::State::BlockOpen, "responses repeated block finish");
-      RESP_TRY(expected, response_block_text(active->at(reasoning ? "summary" : "content").back(), reasoning));
-      RESP_REQUIRE(expected == event.text, "responses final block text mismatch");
+      auto const& part = active->at(reasoning ? "summary" : "content").back();
+      auto refusal = kind == refusal_done;
+      RESP_REQUIRE((part.at("type") == "refusal") == refusal, "responses done block type mismatch");
+      RESP_TRY(expected, response_block_text(part, reasoning));
+      RESP_REQUIRE(expected == (refusal ? event.refusal : event.text), "responses final block text mismatch");
       transition<Phase::Event::TextDone>();
       return ObservationBatchCore(Activity{});
     }
@@ -429,7 +443,7 @@ class ResponsesDecoder final {
       auto& part = (*active)[reasoning ? "summary" : "content"].back();
       RESP_TRY(a, response_block_text(part, reasoning));
       RESP_TRY(b, response_block_text(event.payload, reasoning));
-      RESP_REQUIRE(a == b, "responses block content mismatch");
+      RESP_REQUIRE(part.at("type") == event.payload.at("type") && a == b, "responses block content mismatch");
       part = std::move(event.payload);
       transition<Phase::Event::CloseBlock>();
       return ObservationBatchCore(Activity{});
