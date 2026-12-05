@@ -51,10 +51,11 @@ struct Bridge::State : transport_detail::OwnerIngress<BridgePhase::State> {
     bool retired() const noexcept { return phase.state() == PoolPhase::State::Retired; }
   };
   struct Exchange final : Receiver {
-    // The registry and lower continuation retain the exchange lifetime.
-    // All exchange mutation is on the owner loop; callers own only their
-    // private blocking compatibility receipts.
-    std::weak_ptr<State> owner;
+    // The owner registry is the sole storage owner. The lower transport
+    // temporarily holds its exclusive one-shot receiver credit; the
+    // generated pull phase prevents registry retirement before join.
+    uv_async_t* wake; // stable libuv ABI handle until every pull joins
+    bool lower_credit = false;
     PoolId pool;
     ExchangePhase lifecycle;
     PullPhase pull;
@@ -62,9 +63,20 @@ struct Bridge::State : transport_detail::OwnerIngress<BridgePhase::State> {
     std::optional<Request> request;
     std::optional<RequestId> native;
     std::optional<Observation> result;
-    std::shared_ptr<Receipt<Observation>> next_receipt;
-    std::vector<std::shared_ptr<Receipt<bool>>> close_receipts;
-    Exchange(std::weak_ptr<State> s, PoolId p, Request r) : owner(std::move(s)), pool(p), request(std::move(r)) {}
+    std::optional<Ticket> next_receipt;
+    std::vector<Ticket> close_receipts;
+    Exchange(uv_async_t* w, PoolId p, Request r) : wake(w), pool(p), request(std::move(r)) {}
+    ~Exchange() override {
+      if(lower_credit || borrowed()) std::terminate();
+    }
+    void retain() noexcept {
+      if(lower_credit || borrowed()) std::terminate();
+      lower_credit = true;
+    }
+    void release() noexcept {
+      if(!lower_credit || borrowed()) std::terminate();
+      lower_credit = false;
+    }
     bool settled() const noexcept { return lifecycle.state() == ExchangeState::Settled; }
     bool staged() const noexcept { return lifecycle.state() == ExchangeState::Staged; }
     bool waiter() const noexcept { return pull.state() == Pull::Waiting || pull.state() == Pull::Pulling || pull.state() == Pull::Ready; }
@@ -88,12 +100,10 @@ struct Bridge::State : transport_detail::OwnerIngress<BridgePhase::State> {
       pull.advance<PullEvent::Publish>();
     }
     void resume(Observation&& v) noexcept override {
-      auto bridge = owner.lock();
-      if(!bridge) return; // no remaining registry/caller owner
-      if(!borrowed() || lifecycle.state() != ExchangeState::Active || result) std::terminate();
+      if(!lower_credit || !borrowed() || lifecycle.state() != ExchangeState::Active || result) std::terminate();
       if(cancellation.state() != Cancel::None && !terminal(v)) pull.advance<PullEvent::Suppress>();
       else publish(std::move(v));
-      bridge->signal();
+      if(uv_async_send(wake)) std::terminate();
     }
   };
   struct Terminal {
@@ -108,12 +118,12 @@ struct Bridge::State : transport_detail::OwnerIngress<BridgePhase::State> {
   uv_async_t wake{};
   std::thread::id owner;
   std::map<std::uint64_t, PoolEntry> pools;
-  std::map<std::uint64_t, std::shared_ptr<Exchange>> exchanges;
+  std::map<std::uint64_t, std::unique_ptr<Exchange>> exchanges;
   const std::size_t max_pools, max_exchanges;
   std::uint64_t next_pool = 1, next_exchange = 1;
   BridgePhase phase;
   std::shared_ptr<State> wake_anchor;
-  State(std::size_t p, std::size_t e) : max_pools(p), max_exchanges(e) {}
+  State(std::size_t p, std::size_t e) : OwnerIngress(e), max_pools(p), max_exchanges(e) {}
   ~State() {
     if(phase.state() != Phase::Fresh && phase.state() != Phase::Joined) std::terminate();
   }
@@ -143,11 +153,12 @@ struct Bridge::State : transport_detail::OwnerIngress<BridgePhase::State> {
         x.result.reset();
         x.pull.advance<PullEvent::Take>();
         consumed = terminal(value);
-        auto reply = std::move(x.next_receipt);
-        reply->deliver(std::move(value));
+        auto reply = *x.next_receipt;
+        x.next_receipt.reset();
+        deliver(reply, std::move(value));
       }
       if(x.settled() && !x.close_receipts.empty()) {
-        for(auto& reply : x.close_receipts) reply->deliver(true);
+        for(auto reply : x.close_receipts) deliver(reply, true);
         x.close_receipts.clear();
         consumed = true;
       }
@@ -227,7 +238,7 @@ struct Bridge::State : transport_detail::OwnerIngress<BridgePhase::State> {
         x.cancellation.advance<CancelEvent::Send>();
       }
       if(!x.borrowed() && !x.result && (x.waiter() || x.cancellation.state() != Cancel::None)) {
-        auto a = p.native->next(*x.native, ReceiverPin(xp));
+        auto a = p.native->next(*x.native, ReceiverPin::retain_intrusive(x));
         if(a == NextAdmission::queued) x.pull.advance<PullEvent::Borrow>();
         else if(a == NextAdmission::unknown) settle(x, Failure{FailureKind::internal, SubmissionExtent::unknown});
         else std::terminate(); // physical owner and credit are exclusive here
@@ -268,11 +279,11 @@ struct Bridge::State : transport_detail::OwnerIngress<BridgePhase::State> {
     ++next_pool;
     return PoolId{id};
   }
-  Admission submit(std::shared_ptr<State> keep, PoolId pool, Request r) noexcept {
+  Admission submit(PoolId pool, Request r) noexcept {
     auto p = pools.find(pool.value);
     if(phase.state() != Phase::Open || p == pools.end() || p->second.retired()) return unavailable(FailureKind::closed);
     if(exchanges.size() >= max_exchanges || !next_exchange) return unavailable();
-    auto exchange = std::shared_ptr<Exchange>(new(std::nothrow) Exchange(std::move(keep), pool, std::move(r)));
+    auto exchange = std::unique_ptr<Exchange>(new(std::nothrow) Exchange(&wake, pool, std::move(r)));
     if(!exchange) return unavailable(FailureKind::internal);
     auto id = next_exchange;
     if(!exchanges.emplace(id, std::move(exchange)).second) return unavailable(FailureKind::internal);
@@ -280,14 +291,14 @@ struct Bridge::State : transport_detail::OwnerIngress<BridgePhase::State> {
     signal();
     return RequestId{id};
   }
-  void next(RequestId id, std::shared_ptr<Receipt<Observation>> reply) noexcept {
+  void next(RequestId id, Ticket reply) noexcept {
     if(finalized.load(std::memory_order_acquire)) {
-      reply->deliver(terminal_take(id));
+      deliver(reply, terminal_take(id));
       return;
     }
     auto i = exchanges.find(id.value);
     if(i == exchanges.end() || i->second->waiter()) {
-      reply->deliver(unavailable(FailureKind::closed));
+      deliver(reply, Observation(unavailable(FailureKind::closed)));
       return;
     }
     auto& x = *i->second;
@@ -307,14 +318,14 @@ struct Bridge::State : transport_detail::OwnerIngress<BridgePhase::State> {
     signal();
     return true;
   }
-  void close_request(RequestId id, std::shared_ptr<Receipt<bool>> reply) noexcept {
+  void close_request(RequestId id, Ticket reply) noexcept {
     if(finalized.load(std::memory_order_acquire)) {
-      reply->deliver(terminal_close(id));
+      deliver(reply, terminal_close(id));
       return;
     }
     auto it = exchanges.find(id.value);
     if(it == exchanges.end()) {
-      reply->deliver(true);
+      deliver(reply, true);
       return;
     }
     it->second->request_cancel();
@@ -339,7 +350,7 @@ bool Bridge::attach(uv_loop_s& loop) noexcept {
   if(s.phase.state() != State::Phase::Fresh) return false;
   s.owner = std::this_thread::get_id();
   s.loop = &loop;
-  if(!s.max_pools || !s.max_exchanges || s.ready_read < 0 ||
+  if(!s.max_pools || !s.max_exchanges || !s.replies || s.ready_read < 0 ||
      uv_async_init(&loop, &s.wake, [](uv_async_t* h) noexcept { static_cast<State*>(h->data)->process(); })) {
     s.phase.advance<State::Event::Refuse>();
     s.loop = nullptr;
@@ -390,18 +401,18 @@ std::optional<PoolId> Bridge::open_pool(ProxyPolicy proxy, std::optional<std::st
   auto s = state_;
   if(s->status.load(std::memory_order_acquire) != State::Phase::Open) return {};
   if(s->on_owner()) return s->open_pool(proxy, std::move(ca));
-  auto reply = s->enqueue<std::optional<PoolId>>(
-      s, [proxy, ca = std::move(ca)](State& owner, auto result) mutable noexcept { result->deliver(owner.open_pool(proxy, std::move(ca))); });
-  return reply ? reply->take() : std::nullopt;
+  auto reply =
+      s->enqueue(s, [proxy, ca = std::move(ca)](State& owner, auto result) mutable noexcept { owner.deliver(result, owner.open_pool(proxy, std::move(ca))); });
+  return reply ? s->take<std::optional<PoolId>>(*reply) : std::nullopt;
 }
 Admission Bridge::submit(PoolId pool, Request r) noexcept {
   auto s = state_;
   if(s->status.load(std::memory_order_acquire) != State::Phase::Open) return unavailable(FailureKind::closed);
-  if(s->on_owner()) return s->submit(s, pool, std::move(r));
-  auto reply = s->enqueue<Admission>(s, [keep = s, pool, request = std::move(r)](State& owner, auto result) mutable noexcept {
-    result->deliver(owner.submit(std::move(keep), pool, std::move(request)));
-  });
-  return reply ? reply->take() : unavailable(s->status.load(std::memory_order_acquire) == State::Phase::Open ? FailureKind::unavailable : FailureKind::closed);
+  if(s->on_owner()) return s->submit(pool, std::move(r));
+  auto reply = s->enqueue(
+      s, [pool, request = std::move(r)](State& owner, auto result) mutable noexcept { owner.deliver(result, owner.submit(pool, std::move(request))); });
+  return reply ? s->take<Admission>(*reply)
+               : unavailable(s->status.load(std::memory_order_acquire) == State::Phase::Open ? FailureKind::unavailable : FailureKind::closed);
 }
 Observation Bridge::next(RequestId id) noexcept {
   auto s = state_;
@@ -409,8 +420,8 @@ Observation Bridge::next(RequestId id) noexcept {
   auto status = s->status.load(std::memory_order_acquire);
   if(status == State::Phase::Joined) return s->finalized.load(std::memory_order_acquire) ? s->terminal_take(id) : unavailable(FailureKind::closed);
   if(status == State::Phase::Fresh || s->on_owner()) return unavailable(FailureKind::closed);
-  auto reply = s->enqueue<Observation>(s, [id](State& owner, auto result) noexcept { owner.next(id, std::move(result)); });
-  if(reply) return reply->take();
+  auto reply = s->enqueue(s, [id](State& owner, auto result) noexcept { owner.next(id, std::move(result)); });
+  if(reply) return s->take<Observation>(*reply);
   if(s->status.load(std::memory_order_acquire) != State::Phase::Open) {
     s->finalized.wait(false, std::memory_order_acquire);
     return s->terminal_take(id);
@@ -425,8 +436,8 @@ bool Bridge::cancel(RequestId id) noexcept {
   }
   if(s->status.load(std::memory_order_acquire) == State::Phase::Fresh) return false;
   if(s->on_owner()) return s->cancel(id);
-  auto reply = s->enqueue<bool>(s, [id](State& owner, auto result) noexcept { result->deliver(owner.cancel(id)); });
-  if(reply) return reply->take();
+  auto reply = s->enqueue(s, [id](State& owner, auto result) noexcept { owner.deliver(result, owner.cancel(id)); });
+  if(reply) return s->take<bool>(*reply);
   if(s->finalized.load(std::memory_order_acquire)) {
     auto i = s->terminal_index.find(id.value);
     return i != s->terminal_index.end() && !i->second->claimed.load(std::memory_order_acquire);
@@ -446,8 +457,8 @@ bool Bridge::close_request(RequestId id) noexcept {
     s->exchanges.erase(it);
     return true;
   }
-  auto reply = s->enqueue<bool>(s, [id](State& owner, auto result) noexcept { owner.close_request(id, std::move(result)); });
-  if(reply) return reply->take();
+  auto reply = s->enqueue(s, [id](State& owner, auto result) noexcept { owner.close_request(id, std::move(result)); });
+  if(reply) return s->take<bool>(*reply);
   if(s->status.load(std::memory_order_acquire) != State::Phase::Open) {
     s->finalized.wait(false, std::memory_order_acquire);
     return s->terminal_close(id);
@@ -458,7 +469,7 @@ bool Bridge::retire(PoolId id) noexcept {
   auto s = state_;
   if(s->status.load(std::memory_order_acquire) != State::Phase::Open) return false;
   if(s->on_owner()) return s->retire(id);
-  auto reply = s->enqueue<bool>(s, [id](State& owner, auto result) noexcept { result->deliver(owner.retire(id)); });
-  return reply && reply->take();
+  auto reply = s->enqueue(s, [id](State& owner, auto result) noexcept { owner.deliver(result, owner.retire(id)); });
+  return reply && s->take<bool>(*reply);
 }
 }

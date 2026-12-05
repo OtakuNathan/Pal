@@ -172,3 +172,20 @@ Jacquard transitions remain unchanged.
 35 API-key/access/model regressions passed against the final direct
 receiver build. Actual TLC ApiKeyAccessSafety exhausted 72 distinct
 states without error.
+
+## Seventh completed batch
+
+The HTTP and WebSocket compatibility bridges now use the same ticketed
+FF boundary reply pool as execution, resident admission, and model host.
+Their owner-held entries contain exact value tickets (including multiple
+close waiters), not shared result objects. The registry exclusively owns
+each exchange/connection entry; lower delivery holds its one-shot
+receiver credit. The generated pull/operation phase fences retirement
+while the receiver is outstanding, and the physical credit must return
+before entry destruction. The wake handle remains pinned until every
+entry joins. Shared bridge **state** still legitimately pins the queued
+ingress tasks and the wake-close callback across wrapper destruction.
+
+79 HTTP/WebSocket regressions passed (2 skipped), and native CTest 55/55.
+The generated bridge-relation and TLC safety/mutant suites passed for
+both transports.

@@ -4,6 +4,8 @@
 #else
 #include <executor/uv_executor.h>
 #endif
+#include "../detail/blocking_replies.hpp"
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -11,7 +13,6 @@
 #include <memory>
 #include <optional>
 #include <poll.h>
-#include <semaphore>
 #include <unistd.h>
 #include <utility>
 
@@ -21,25 +22,18 @@ namespace pal::native_v1::transport_detail {
 template <class Phase> struct OwnerIngress {
   using Executor = flux_foundry::uv_executor;
   using Task = flux_foundry::task_wrapper_sbo;
-  template <class T> struct Receipt {
-    std::binary_semaphore done{0};
-    std::optional<T> value;
-    void deliver(T result) noexcept {
-      value.emplace(std::move(result));
-      done.release();
-    }
-    T take() noexcept {
-      done.acquire();
-      return std::move(*value);
-    }
-  };
+  using Replies = ::pal::native_v1::detail::BlockingReplies<4096, 512>;
+  using Ticket = Replies::Ticket;
+  Replies replies;
+  template <class T> void deliver(Ticket ticket, T value) noexcept { replies.complete(ticket, std::move(value)); }
+  template <class T> T take(Ticket ticket) noexcept { return replies.template take<T>(ticket); }
   std::optional<Executor> executor;
   // This is a published projection of the generated owner phase, not a
   // second lifecycle machine. The terminal handoff is release-published.
   std::atomic<Phase> status{Phase::Fresh};
   std::atomic<bool> finalized{false};
   int ready_read = -1, ready_write = -1;
-  OwnerIngress() {
+  explicit OwnerIngress(std::size_t capacity) : replies(64 + 2 * std::min<std::size_t>(2016, capacity)) {
     int ends[2];
     if(::pipe(ends) == 0) {
       ready_read = ends[0];
@@ -73,13 +67,17 @@ template <class Phase> struct OwnerIngress {
     }
     return status.load(std::memory_order_acquire) == Phase::Open;
   }
-  template <class T, class State, class F> std::shared_ptr<Receipt<T>> enqueue(std::shared_ptr<State> keep, F fn) noexcept {
+  template <class State, class F> std::optional<Ticket> enqueue(std::shared_ptr<State> keep, F fn) noexcept {
     auto current = status.load(std::memory_order_acquire);
     if(current != Phase::Open && current != Phase::Closing) return {};
-    auto reply = std::make_shared<Receipt<T>>();
-    Task task{[keep = std::move(keep), reply, fn = std::move(fn)]() mutable noexcept { fn(*keep, std::move(reply)); }};
-    if(executor->try_dispatch_batch(&task, 1) != 1) return {};
-    return reply;
+    auto ticket = replies.try_reserve();
+    if(!ticket) return {};
+    Task task{[keep = std::move(keep), ticket = *ticket, fn = std::move(fn)]() mutable noexcept { fn(*keep, ticket); }};
+    if(executor->try_dispatch_batch(&task, 1) != 1) {
+      replies.refuse(*ticket);
+      return {};
+    }
+    return ticket;
   }
 };
 }

@@ -35,18 +35,30 @@ struct Bridge::State : transport_detail::OwnerIngress<BridgePhase::State> {
   using Phase = BridgePhase::State;
   using Event = BridgePhase::Event;
   struct Entry final : Receiver {
-    // Registry and lower ReceiverPin retain lifetime; only the FF owner
-    // mutates Entry. Compatibility callers hold their own receipts.
-    std::weak_ptr<State> owner;
+    // The single owner registry retains this entry through the exact
+    // lower operation join. The receiver holds only the one-shot credit.
+    uv_async_t* wake; // remains open until every operation joins
+    bool lower_credit = false;
     BridgeOperation operation;
     BridgeEntry lifecycle;
     std::optional<Connect> config;
     std::unique_ptr<Connection> socket;
     std::optional<Action> action;
     std::optional<Result> result;
-    std::shared_ptr<Receipt<Result>> operation_receipt;
-    std::vector<std::shared_ptr<Receipt<bool>>> close_receipts;
-    Entry(std::weak_ptr<State> s, Connect c) : owner(std::move(s)), config(std::move(c)) {}
+    std::optional<Ticket> operation_receipt;
+    std::vector<Ticket> close_receipts;
+    Entry(uv_async_t* w, Connect c) : wake(w), config(std::move(c)) {}
+    ~Entry() override {
+      if(lower_credit || operation.state() == OpState::Lower) std::terminate();
+    }
+    void retain() noexcept {
+      if(lower_credit || operation.state() != OpState::Queued) std::terminate();
+      lower_credit = true;
+    }
+    void release() noexcept {
+      if(!lower_credit || operation.state() == OpState::Lower) std::terminate();
+      lower_credit = false;
+    }
     void cancelled() noexcept { lifecycle.advance<EntryEvent::Cancel>(); }
     void complete_queued(Result value) noexcept {
       if(operation.state() != OpState::Queued || result) std::terminate();
@@ -55,12 +67,10 @@ struct Bridge::State : transport_detail::OwnerIngress<BridgePhase::State> {
       operation.advance<OpEvent::CompleteQueued>();
     }
     void resume(Result&& value) noexcept override {
-      auto bridge = owner.lock();
-      if(!bridge) return; // no caller or registry owner remains
-      if(operation.state() != OpState::Lower || action || result) std::terminate();
+      if(!lower_credit || operation.state() != OpState::Lower || action || result) std::terminate();
       result.emplace(std::move(value));
       operation.advance<OpEvent::CompleteLower>();
-      bridge->signal();
+      if(uv_async_send(wake)) std::terminate();
     }
   };
   const std::size_t capacity;
@@ -70,14 +80,14 @@ struct Bridge::State : transport_detail::OwnerIngress<BridgePhase::State> {
     std::atomic<bool> claimed{false};
   };
   std::map<std::uint64_t, std::unique_ptr<Closed>> closed_ids;
-  std::map<std::uint64_t, std::shared_ptr<Entry>> entries;
+  std::map<std::uint64_t, std::unique_ptr<Entry>> entries;
   std::uint64_t next_id = 1;
   uv_loop_t* loop = nullptr; // libuv owner ABI, valid until wake close joins
   uv_async_t wake{};
   std::thread::id thread;
   BridgePhase phase;
   std::shared_ptr<State> wake_anchor;
-  explicit State(std::size_t n) : capacity(n) {}
+  explicit State(std::size_t n) : OwnerIngress(n), capacity(n) {}
   ~State() {
     if(phase.state() != Phase::Fresh && phase.state() != Phase::Joined) std::terminate();
   }
@@ -104,11 +114,12 @@ struct Bridge::State : transport_detail::OwnerIngress<BridgePhase::State> {
         auto result = std::move(*e.result);
         e.result.reset();
         e.operation.advance<OpEvent::Take>();
-        auto reply = std::move(e.operation_receipt);
-        reply->deliver(std::move(result));
+        auto reply = *e.operation_receipt;
+        e.operation_receipt.reset();
+        deliver(reply, std::move(result));
       }
       if(e.lifecycle.state() == EntryState::Detached && e.operation.state() == OpState::Idle && !e.close_receipts.empty()) {
-        for(auto& reply : e.close_receipts) reply->deliver(true);
+        for(auto reply : e.close_receipts) deliver(reply, true);
         it = entries.erase(it);
       } else ++it;
     }
@@ -171,7 +182,7 @@ struct Bridge::State : transport_detail::OwnerIngress<BridgePhase::State> {
         }
         e.socket = std::move(std::get<std::unique_ptr<Connection>>(created));
       }
-      auto status = e.socket->submit(std::move(action), ReceiverPin(pin));
+      auto status = e.socket->submit(std::move(action), ReceiverPin::retain_intrusive(e));
       if(status == Admission::queued) e.operation.advance<OpEvent::Borrow>();
       else { e.complete_queued(unavailable(http::FailureKind::internal)); }
     }
@@ -184,28 +195,28 @@ struct Bridge::State : transport_detail::OwnerIngress<BridgePhase::State> {
     s.publish_phase();
     auto keep = std::move(s.wake_anchor);
   }
-  std::optional<ConnectionId> stage(std::shared_ptr<State> keep, Connect config) noexcept {
+  std::optional<ConnectionId> stage(Connect config) noexcept {
     if(phase.state() != Phase::Open || entries.size() >= capacity || !next_id) return {};
-    auto entry = std::shared_ptr<Entry>(new(std::nothrow) Entry(std::move(keep), std::move(config)));
+    auto entry = std::unique_ptr<Entry>(new(std::nothrow) Entry(&wake, std::move(config)));
     if(!entry) return {};
     auto id = next_id;
     if(!entries.emplace(id, std::move(entry)).second) return {};
     ++next_id;
     return ConnectionId{id};
   }
-  void perform(ConnectionId id, Action action, std::shared_ptr<Receipt<Result>> reply) noexcept {
+  void perform(ConnectionId id, Action action, Ticket reply) noexcept {
     if(finalized.load(std::memory_order_acquire)) {
-      reply->deliver(closed_exists(id) ? Result(Cancelled{}) : Result(unavailable()));
+      deliver(reply, closed_exists(id) ? Result(Cancelled{}) : Result(unavailable()));
       return;
     }
     auto it = entries.find(id.value);
     if(it == entries.end() || it->second->operation.state() != OpState::Idle) {
-      reply->deliver(unavailable());
+      deliver(reply, Result(unavailable()));
       return;
     }
     auto& e = *it->second;
     if(e.lifecycle.state() != EntryState::Open || phase.state() != Phase::Open) {
-      reply->deliver(Cancelled{});
+      deliver(reply, Result(Cancelled{}));
       return;
     }
     e.action.emplace(std::move(action));
@@ -221,14 +232,14 @@ struct Bridge::State : transport_detail::OwnerIngress<BridgePhase::State> {
     signal();
     return true;
   }
-  void close(ConnectionId id, std::shared_ptr<Receipt<bool>> reply) noexcept {
+  void close(ConnectionId id, Ticket reply) noexcept {
     if(finalized.load(std::memory_order_acquire)) {
-      reply->deliver(closed_close(id));
+      deliver(reply, closed_close(id));
       return;
     }
     auto it = entries.find(id.value);
     if(it == entries.end()) {
-      reply->deliver(true);
+      deliver(reply, true);
       return;
     }
     it->second->cancelled();
@@ -246,7 +257,7 @@ bool Bridge::attach(uv_loop_s& loop) noexcept {
   if(s.phase.state() != State::Phase::Fresh) return false;
   s.loop = &loop;
   s.thread = std::this_thread::get_id();
-  if(!s.capacity || s.ready_read < 0 || uv_async_init(&loop, &s.wake, [](uv_async_t* h) noexcept { static_cast<State*>(h->data)->process(); })) {
+  if(!s.capacity || !s.replies || s.ready_read < 0 || uv_async_init(&loop, &s.wake, [](uv_async_t* h) noexcept { static_cast<State*>(h->data)->process(); })) {
     s.phase.advance<State::Event::Refuse>();
     s.loop = nullptr;
     s.finish();
@@ -289,10 +300,9 @@ bool Bridge::await_ready() noexcept { return state_->await_ready(); }
 std::optional<ConnectionId> Bridge::stage(Connect config) noexcept {
   auto s = state_;
   if(s->status.load(std::memory_order_acquire) != State::Phase::Open) return {};
-  if(s->on_owner()) return s->stage(s, std::move(config));
-  auto reply = s->enqueue<std::optional<ConnectionId>>(
-      s, [keep = s, c = std::move(config)](State& owner, auto result) mutable noexcept { result->deliver(owner.stage(std::move(keep), std::move(c))); });
-  return reply ? reply->take() : std::nullopt;
+  if(s->on_owner()) return s->stage(std::move(config));
+  auto reply = s->enqueue(s, [c = std::move(config)](State& owner, auto result) mutable noexcept { owner.deliver(result, owner.stage(std::move(c))); });
+  return reply ? s->take<std::optional<ConnectionId>>(*reply) : std::nullopt;
 }
 Result Bridge::perform(ConnectionId id, Action action) noexcept {
   auto s = state_;
@@ -300,9 +310,9 @@ Result Bridge::perform(ConnectionId id, Action action) noexcept {
   auto status = s->status.load(std::memory_order_acquire);
   if(status == State::Phase::Joined) return s->finalized.load(std::memory_order_acquire) && s->closed_exists(id) ? Result(Cancelled{}) : Result(unavailable());
   if(status == State::Phase::Fresh || s->on_owner()) return unavailable();
-  auto reply = s->enqueue<Result>(
-      s, [id, action = std::move(action)](State& owner, auto result) mutable noexcept { owner.perform(id, std::move(action), std::move(result)); });
-  if(reply) return reply->take();
+  auto reply =
+      s->enqueue(s, [id, action = std::move(action)](State& owner, auto result) mutable noexcept { owner.perform(id, std::move(action), std::move(result)); });
+  if(reply) return s->take<Result>(*reply);
   if(s->status.load(std::memory_order_acquire) != State::Phase::Open) {
     s->finalized.wait(false, std::memory_order_acquire);
     return s->closed_exists(id) ? Result(Cancelled{}) : Result(unavailable());
@@ -314,8 +324,8 @@ bool Bridge::cancel(ConnectionId id) noexcept {
   if(s->finalized.load(std::memory_order_acquire)) return s->closed_exists(id);
   if(s->status.load(std::memory_order_acquire) == State::Phase::Fresh) return false;
   if(s->on_owner()) return s->cancel(id);
-  auto reply = s->enqueue<bool>(s, [id](State& owner, auto result) noexcept { result->deliver(owner.cancel(id)); });
-  if(reply) return reply->take();
+  auto reply = s->enqueue(s, [id](State& owner, auto result) noexcept { owner.deliver(result, owner.cancel(id)); });
+  if(reply) return s->take<bool>(*reply);
   return s->finalized.load(std::memory_order_acquire) && s->closed_exists(id);
 }
 bool Bridge::close(ConnectionId id) noexcept {
@@ -331,8 +341,8 @@ bool Bridge::close(ConnectionId id) noexcept {
     s->entries.erase(it);
     return true;
   }
-  auto reply = s->enqueue<bool>(s, [id](State& owner, auto result) noexcept { owner.close(id, std::move(result)); });
-  if(reply) return reply->take();
+  auto reply = s->enqueue(s, [id](State& owner, auto result) noexcept { owner.close(id, std::move(result)); });
+  if(reply) return s->take<bool>(*reply);
   if(s->status.load(std::memory_order_acquire) != State::Phase::Open) {
     s->finalized.wait(false, std::memory_order_acquire);
     return s->closed_close(id);
