@@ -4,6 +4,7 @@
 #include "pal_native/model_registry.hpp"
 #include "pal_native/static_flow.hpp"
 #include "../execution/owner_cell.hpp"
+#include "../detail/blocking_replies.hpp"
 #include <portal/extensions/flux_foundry/async.h>
 #if __has_include(<flux_foundry/executor/uv_executor.h>)
 #include <flux_foundry/executor/uv_executor.h>
@@ -1948,6 +1949,7 @@ class ModelHostLane {
   std::optional<Executor> ff_;
   std::unique_ptr<ModelHostState> state_;
   std::size_t capacity_;
+  ::pal::native_v1::detail::BlockingReplies<> replies_;
   HostInit init_{};
   bool started_ = false;
   std::atomic<bool> accepting_{true};
@@ -1991,25 +1993,21 @@ class ModelHostLane {
   }
   template <class R, class F> R wait(F fn, R unavailable, R full, bool drain = false) noexcept {
     if(!init_ || (!drain && !accepting_.load(std::memory_order_acquire))) return unavailable;
-    struct Receipt {
-      std::binary_semaphore done{0};
-      std::optional<R> result;
-    };
-    auto receipt = std::make_shared<Receipt>();
-    Task task{[this, receipt, fn = std::move(fn)]() mutable noexcept {
+    auto ticket = replies_.try_reserve();
+    if(!ticket) return full;
+    Task task{[this, ticket = *ticket, fn = std::move(fn)]() mutable noexcept {
       state_->collect();
-      fn(*state_, [receipt](R value) mutable noexcept {
-        receipt->result.emplace(std::move(value));
-        receipt->done.release();
-      });
+      fn(*state_, [this, ticket](R value) noexcept { replies_.complete(ticket, std::move(value)); });
     }};
-    if(ff_->try_dispatch_batch(&task, 1) != 1) return full;
-    receipt->done.acquire();
-    return std::move(*receipt->result);
+    if(ff_->try_dispatch_batch(&task, 1) != 1) {
+      replies_.refuse(*ticket);
+      return full;
+    }
+    return replies_.template take<R>(*ticket);
   }
 
 public:
-  explicit ModelHostLane(std::size_t capacity = 16) : capacity_(capacity) {
+  explicit ModelHostLane(std::size_t capacity = 16) : capacity_(capacity), replies_(capacity && capacity <= 128 ? capacity + 2 : 0) {
     if(!capacity_ || capacity_ > 128) {
       init_ = {HostInitCode::executor, UV_EINVAL};
       return;

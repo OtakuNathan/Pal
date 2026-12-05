@@ -493,6 +493,16 @@ if(PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS)
     add_test(NAME native_ws_phase_test COMMAND native_ws_phase_driver)
 endif()
 
+if(PAL_NATIVE_BUILD_TESTS AND PAL_NATIVE_FF_INCLUDE_DIR AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    add_executable(native_blocking_replies_driver
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/blocking_replies_driver.cpp)
+    target_include_directories(native_blocking_replies_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/detail ${PAL_NATIVE_FF_INCLUDE_DIR})
+    target_compile_options(native_blocking_replies_driver PRIVATE -fno-exceptions)
+    target_link_libraries(native_blocking_replies_driver PRIVATE pthread)
+    add_test(NAME native_blocking_replies_test COMMAND native_blocking_replies_driver)
+    set_tests_properties(native_blocking_replies_test PROPERTIES TIMEOUT 30)
+endif()
+
 if(PAL_NATIVE_BUILD_TESTS AND PAL_NATIVE_FF_INCLUDE_DIR AND PAL_NATIVE_JACQUARD_INCLUDE_DIR AND PAL_NATIVE_LIBUV_LIBRARY
         AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     add_executable(native_resident_noexcept_driver

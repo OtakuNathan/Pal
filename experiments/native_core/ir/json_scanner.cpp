@@ -142,7 +142,7 @@ struct NumericLocale {
 template <class Cursor> class Scanner {
   std::string_view input_;
   Cursor cursor_;
-  JsonTokenSink& sink_; // synchronous token callback authority
+  lease::access::exclusive_access<JsonTokenSink> sink_; // synchronous token callback authority
   std::size_t pos_ = 0, nodes_ = 0;
   Status failure_;
   bool fail(ErrorKind kind, std::string_view why) noexcept {
@@ -285,11 +285,11 @@ template <class Cursor> class Scanner {
       if(negative) {
         std::int64_t value = 0;
         auto result = std::from_chars(text.data(), end, value);
-        if(result.ec == std::errc{} && result.ptr == end) return sink_.number_integer(value);
+        if(result.ec == std::errc{} && result.ptr == end) return sink_->number_integer(value);
       } else {
         std::uint64_t value = 0;
         auto result = std::from_chars(text.data(), end, value);
-        if(result.ec == std::errc{} && result.ptr == end) return sink_.number_unsigned(value);
+        if(result.ec == std::errc{} && result.ptr == end) return sink_->number_unsigned(value);
       }
       // Like the reference lexer, an integer outside the native integer
       // range is a float lexical token; typed sinks refuse its integer form.
@@ -307,36 +307,36 @@ template <class Cursor> class Scanner {
     if(parsed.ec != std::errc{} || parsed.ptr != end) return invalid();
 #endif
     if(!std::isfinite(value)) return invalid();
-    return sink_.number_float(value, lexical);
+    return sink_->number_float(value, lexical);
   }
   bool object(unsigned depth) {
     if(depth >= 128) return fail(ErrorKind::limit, "IR JSON depth limit");
     ++pos_;
-    if(!sink_.start_object(std::numeric_limits<std::size_t>::max())) return false;
+    if(!sink_->start_object(std::numeric_limits<std::size_t>::max())) return false;
     space();
-    if(consume('}')) return sink_.end_object();
+    if(consume('}')) return sink_->end_object();
     do {
       space();
       std::string key;
-      if(!read_string(key) || !sink_.key(key)) return false;
+      if(!read_string(key) || !sink_->key(key)) return false;
       space();
       if(!consume(':')) return invalid();
       if(!value(depth + 1)) return false;
       space();
-      if(consume('}')) return sink_.end_object();
+      if(consume('}')) return sink_->end_object();
     } while(consume(','));
     return invalid();
   }
   bool array(unsigned depth) {
     if(depth >= 128) return fail(ErrorKind::limit, "IR JSON depth limit");
     ++pos_;
-    if(!sink_.start_array(std::numeric_limits<std::size_t>::max())) return false;
+    if(!sink_->start_array(std::numeric_limits<std::size_t>::max())) return false;
     space();
-    if(consume(']')) return sink_.end_array();
+    if(consume(']')) return sink_->end_array();
     do {
       if(!value(depth + 1)) return false;
       space();
-      if(consume(']')) return sink_.end_array();
+      if(consume(']')) return sink_->end_array();
     } while(consume(','));
     return invalid();
   }
@@ -350,27 +350,27 @@ template <class Cursor> class Scanner {
       return array(depth);
     case '"': {
       std::string token;
-      return read_string(token) && sink_.string(token);
+      return read_string(token) && sink_->string(token);
     }
     case 't':
-      return literal("true") && sink_.boolean(true);
+      return literal("true") && sink_->boolean(true);
     case 'f':
-      return literal("false") && sink_.boolean(false);
+      return literal("false") && sink_->boolean(false);
     case 'n':
-      return literal("null") && sink_.null();
+      return literal("null") && sink_->null();
     default:
       return number();
     }
   }
 
 public:
-  Scanner(std::string_view input, JsonTokenSink& sink) : input_(input), cursor_{input}, sink_(sink) {}
+  Scanner(std::string_view input, lease::access::exclusive_access<JsonTokenSink> sink) : input_(input), cursor_{input}, sink_(std::move(sink)) {}
   Status run() {
     if(input_.starts_with("\xef\xbb\xbf")) pos_ = 3;
-    if(!value(0)) return failure_.value_or(sink_.error().value_or(Error{ErrorKind::syntax, "invalid canonical IR JSON"}));
+    if(!value(0)) return failure_.value_or(sink_->error().value_or(Error{ErrorKind::syntax, "invalid canonical IR JSON"}));
     space();
     if(has()) return Error{ErrorKind::syntax, "invalid canonical IR JSON"};
-    return sink_.error();
+    return sink_->error();
   }
 };
 }
@@ -396,14 +396,14 @@ Status scan_json(std::string_view input, JsonTokenSink& sink, JsonScanMode mode)
   if(!json_scan_available(mode)) return Error{ErrorKind::schema, "requested JSON scanner is unavailable"};
   switch(mode) {
   case JsonScanMode::scalar:
-    return Scanner<DirectCursor>(input, sink).run();
+    return Scanner<DirectCursor>(input, lease::access::make_rw(sink)).run();
   case JsonScanMode::scalar_batch:
-    return Scanner<BatchCursor<classify_scalar>>(input, sink).run();
+    return Scanner<BatchCursor<classify_scalar>>(input, lease::access::make_rw(sink)).run();
 #if PAL_JSON_X86_SIMD
   case JsonScanMode::avx2:
-    return Scanner<BatchCursor<classify_avx2>>(input, sink).run();
+    return Scanner<BatchCursor<classify_avx2>>(input, lease::access::make_rw(sink)).run();
   case JsonScanMode::avx512:
-    return Scanner<BatchCursor<classify_avx512>>(input, sink).run();
+    return Scanner<BatchCursor<classify_avx512>>(input, lease::access::make_rw(sink)).run();
 #endif
   default:
     return Error{ErrorKind::schema, "invalid JSON scanner selection"};

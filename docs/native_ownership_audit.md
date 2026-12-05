@@ -54,3 +54,33 @@ pinned offline corpus.
 
 The sweep is ongoing; this document is not a claim of repository-wide
 ownership completion.
+
+## Second completed batch
+
+- Canonical JSON scalar/SIMD and reference SAX lexer carry exclusive bare
+  sink authority rather than a stored reference. Their public synchronous
+  scanner ABI and the required foreign SAX callbacks retain their existing
+  signatures; no token or callback escapes.
+- The execution session transaction owns a Lease to the map; read probes
+  return detached facts, and commit callbacks consume preallocated map
+  nodes. No session reference or map iterator escapes.
+- The synchronous model host boundary now uses a fixed-capacity owner-owned
+  reply pool. An FF MPMC queue transfers available slot credits; the owner
+  uses a one-shot incarnation permit and FF SPSC queue to move a typed
+  inline result. The caller returns the credit after taking the result.
+  No shared_ptr reference count, per-call result allocation, raw caller
+  stack borrow, or blocking operation on an FF owner is introduced.
+  The synchronous compatibility caller alone waits on a lane-lifetime
+  semaphore. Native BP/Portal continuations continue to suspend and resume
+  without using this boundary wait.
+- The reply pool reports non-admission if a slot is unavailable, including
+  queue contention. It never silently falls back, reuses an exhausted
+  incarnation, or authorizes a stale callback.
+
+The independent reply-slot driver validates capacity, rejection/reuse,
+move-only results, and 12,000 transfers with four callers. Actual TLC
+`BlockingReplyOwnership` exhausted 1,936 distinct states with no error,
+checking exclusive ownership, publication authority, and no early credit
+return. This models the FF queue/permit resource protocol, not a new
+business state machine. The full native CTest suite and 393 related
+pytest checks passed on the coherent development build.

@@ -42,20 +42,23 @@ namespace {
 // The common IR library owns exactly one scalar lexer instantiation. The
 // shape compiler and ordinary DOM builder consume the same token contract.
 struct ScalarLexer final : nlohmann::json_sax<Json> {
-  JsonTokenSink& sink; // synchronous, non-escaping
-  explicit ScalarLexer(JsonTokenSink& consumer) : sink(consumer) {}
-  bool null() override { return sink.null(); }
-  bool boolean(bool value) override { return sink.boolean(value); }
-  bool number_integer(number_integer_t value) override { return sink.number_integer(value); }
-  bool number_unsigned(number_unsigned_t value) override { return sink.number_unsigned(value); }
-  bool number_float(number_float_t value, string_t const& lexical) override { return sink.number_float(value, lexical); }
-  bool string(string_t& value) override { return sink.string(value); }
+  lease::access::exclusive_access<JsonTokenSink> sink;
+  explicit ScalarLexer(lease::access::exclusive_access<JsonTokenSink> consumer) : sink(std::move(consumer)) {}
+  bool null() override { return sink->null(); }
+  bool boolean(bool value) override { return sink->boolean(value); }
+  bool number_integer(number_integer_t value) override { return sink->number_integer(value); }
+  bool number_unsigned(number_unsigned_t value) override { return sink->number_unsigned(value); }
+  bool number_float(number_float_t value, string_t const& lexical) override { return sink->number_float(value, lexical); }
+  bool string(string_t& value) override { return sink->string(value); }
   bool binary(binary_t&) override { return false; }
-  bool start_object(std::size_t size) override { return sink.start_object(size); }
-  bool key(string_t& value) override { return sink.key(value); }
-  bool end_object() override { return sink.end_object(); }
-  bool start_array(std::size_t size) override { return sink.start_array(size); }
-  bool end_array() override { return sink.end_array(); }
+  bool start_object(std::size_t size) override { return sink->start_object(size); }
+  bool key(string_t& value) override { return sink->key(value); }
+  bool end_object() override { return sink->end_object(); }
+  bool start_array(std::size_t size) override { return sink->start_array(size); }
+  bool end_array() override { return sink->end_array(); }
+  Status error() const noexcept {
+    return sink.borrow_ro().read([](auto const& value) { return value.error(); });
+  }
   bool parse_error(std::size_t, std::string const&, nlohmann::detail::exception const&) override { return false; }
 };
 struct Builder final : JsonTokenSink {
@@ -468,9 +471,9 @@ Status scan_json(std::string_view input, JsonTokenSink& sink) {
   // The scalar text lexer treats raw NUL as end of input. Refuse a truncated
   // prefix before scanning, including for schema-specific consumers.
   if(input.find('\0') != input.npos) return Error{ErrorKind::syntax, "raw NUL in JSON input"};
-  ScalarLexer lexer(sink);
-  if(!Json::sax_parse(input.begin(), input.end(), &lexer)) return sink.error().value_or(Error{ErrorKind::syntax, "invalid canonical IR JSON"});
-  return sink.error();
+  ScalarLexer lexer(lease::access::make_rw(sink));
+  if(!Json::sax_parse(input.begin(), input.end(), &lexer)) return lexer.error().value_or(Error{ErrorKind::syntax, "invalid canonical IR JSON"});
+  return lexer.error();
 }
 
 Result<Json> parse_json(std::string_view input, JsonScanMode mode) {
