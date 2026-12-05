@@ -491,6 +491,7 @@ public:
   [[nodiscard]] static Result<FrozenInput> compose_input(std::vector<InputRange>);
   [[nodiscard]] static Result<ActiveInput> seal_active_input(std::vector<MessageSlice>);
   [[nodiscard]] static Result<ActiveInput> as_active_input(FrozenInput);
+  [[nodiscard]] static Result<ActiveInput> join_active_input(ActiveInput, ActiveInput);
   [[nodiscard]] static Result<FrozenInput> append_active(FrozenInput const&, ActiveInput const&);
   [[nodiscard]] static Result<FrozenInput> insert_input(FrozenInput const&, std::size_t, MessageBatch);
   [[nodiscard]] static Result<FrozenInput> splice_input(FrozenInput const&, std::size_t, MessageBatch);

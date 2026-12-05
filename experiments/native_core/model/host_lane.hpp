@@ -752,6 +752,25 @@ public:
       }
     });
   }
+  template <class Done> void generate_recovery(HostRecoveryGenerate input, Done done) {
+    auto binding = input.permit.binding;
+    if(!binding || !input.timeout_ms || input.response_id.empty() || !binding->belongs(recovery_owner_, binding->endpoint())) {
+      done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid native recovery request authority")));
+      return;
+    }
+    auto candidate = binding->candidate(input.permit.ticket, input.permit.attempt, input.permit.upper, input.permit.previous);
+    if(auto* error = std::get_if<ir::Error>(&candidate)) {
+      done(HostGenerateResult(request_failure(*error)));
+      return;
+    }
+    auto prepared = std::move(std::get<recovery::Candidate>(candidate));
+    HostGenerate command{{std::string(binding->endpoint()), {}, input.timeout_ms}, std::move(input.response_id), input.stream};
+    command.poll = input.poll;
+    command.cache_scope = std::move(input.cache_scope);
+    command.context = std::move(input.context);
+    command.recovery.continuation = std::move(input.permit);
+    generate(std::move(command), std::move(done), std::move(prepared.request));
+  }
   template <class Done> void generate(HostGenerate input, Done done, ir::RequestRef retained = {}) {
     if(!input.retry.limit || input.retry.entropy > 1000000 ||
        (input.retry.limit > 1 && (!input.poll || !input.expected_wire.empty() || (input.cache_scope && input.cache_scope->compact_token)))) {
@@ -895,7 +914,7 @@ public:
       done(HostGenerateResult(host_failure(FailureKind::unavailable)));
       return;
     }
-    if(continuation && !continuation->binding->begin(continuation->ticket, continuation->previous))
+    if(continuation && !continuation->binding->begin(continuation->ticket, continuation->previous, command.request))
       host_invariant("native recovery opening lost its exact permit");
     if(capture)
       keepalive_.write([number, claim](KeepaliveState& value) {
@@ -1875,6 +1894,10 @@ public:
       }
     }
     return result;
+  }
+  HostGenerateResult generate_recovery(HostRecoveryGenerate value) noexcept {
+    return open_stream<HostGenerateResult>(
+        std::move(value), [](ModelHostState& state, HostRecoveryGenerate input, auto done) { state.generate_recovery(std::move(input), std::move(done)); });
   }
   HostGenerateResult generate(HostGenerate value) noexcept {
     return open_stream<HostGenerateResult>(std::move(value),

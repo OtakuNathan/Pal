@@ -165,9 +165,8 @@ int main(int argc, char** argv) {
     check(std::holds_alternative<ir::Json>(parsed));
     auto candidate = std::move(std::get<ir::Json>(parsed));
     candidate["policy"]["max_output_tokens"] = 256;
-    m::HostGenerate continuation{{"endpoint", candidate.dump(), 3000}, "second", false};
-    continuation.recovery.continuation = m::RecoveryPermit{binding, 3, 1, 256, sanitized};
-    auto next_open = host.generate(std::move(continuation));
+    m::HostRecoveryGenerate continuation{m::RecoveryPermit{binding, 3, 1, 256, sanitized}, "second", 3000, false, false};
+    auto next_open = host.generate_recovery(std::move(continuation));
     check(std::holds_alternative<m::HostOpened>(next_open));
     auto next = std::get<m::HostOpened>(next_open).id;
     auto second = terminal(next);

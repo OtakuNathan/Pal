@@ -1157,6 +1157,30 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryTr
     return m::HostRecoveryTransform{std::move(*endpoint), {static_cast<m::RecoveryOperation>(*op), std::move(*retained), std::move(*discarded)}};
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryGenerate> {
+  static optional<::pal::native_v1::model::HostRecoveryGenerate> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 7) || !PyBool_Check(PyTuple_GET_ITEM(value, 2)) || !PyBool_Check(PyTuple_GET_ITEM(value, 4))) return {};
+    auto permit = converter<m::RecoveryOptions>::from(ctx, PyTuple_GET_ITEM(value, 0));
+    auto id = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
+    auto timeout = history_py_detail::integer(PyTuple_GET_ITEM(value, 3));
+    std::optional<m::HostCacheScope> scope;
+    if(PyTuple_GET_ITEM(value, 5) != Py_None) {
+      auto converted = converter<m::HostCacheScope>::from(ctx, PyTuple_GET_ITEM(value, 5));
+      if(!converted) return {};
+      scope = std::move(*converted);
+    }
+    auto generation = converter<m::GenerationContext>::from(ctx, PyTuple_GET_ITEM(value, 6));
+    if(!permit || permit->capture || !permit->continuation || !id || id->empty() || !timeout || !*timeout || *timeout > 0xffffffffu || !generation) return {};
+    return m::HostRecoveryGenerate{std::move(*permit->continuation),
+                                   std::move(*id),
+                                   static_cast<std::uint32_t>(*timeout),
+                                   PyTuple_GET_ITEM(value, 2) == Py_True,
+                                   PyTuple_GET_ITEM(value, 4) == Py_True,
+                                   std::move(scope),
+                                   std::move(*generation)};
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::HostGenerate> {
   static optional<::pal::native_v1::model::HostGenerate> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;

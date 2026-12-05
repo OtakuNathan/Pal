@@ -195,6 +195,11 @@ def test_strict_runtime_length_recovery_uses_native_transform_and_preserves_orac
         native_model_host=host,native_model_auto=True,native_model_required=True,native_projection_bridge=NativeProjectionBridge(host,direct=True))
     runtime=LLMRuntime(EndpointResolver(endpoints=(spec,)),Settings("recovery"),endpoint_invoker=invoker)
     try:
+        original_generate = host.generate
+        def external_generate(*args, **kwargs):
+            assert kwargs.get("recovery_permit") is None, "native recovery must not pass Python request data to generation"
+            return original_generate(*args, **kwargs)
+        monkeypatch.setattr(host, "generate", external_generate)
         monkeypatch.setattr("pal.llm.runtime.recovery_settings",forbidden)
         monkeypatch.setattr("pal.llm.runtime.has_committed_tool_calls",forbidden)
         monkeypatch.setattr("pal.llm.runtime.safe_truncated_response",forbidden)
@@ -372,3 +377,131 @@ def test_recovery_binding_pins_retired_generation_and_requires_physical_join(nat
             server.server_close()
         for worker in workers:
             worker.join(2)
+
+
+@pytest.mark.parametrize("shape,scoped", [(shape, False) for shape in WireShape] + [(WireShape.ANTHROPIC_MESSAGES, True)])
+@pytest.mark.parametrize("frozen", [False, True])
+def test_native_owned_recovery_request_exact_wire(native_module, shape, scoped, frozen):
+    from pal.llm.ir import InstructionScopeIR, PromptRegionIR
+    from pal.llm.output_recovery import continuation_request
+    from pal.llm.shapes import codec_for_shape
+    from pal.llm.shapes.base import ShapeContext
+    from pal.shared.json_values import thaw_json
+
+    seen = []
+    native_bytes, oracle_bytes = [], []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            raw = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path.startswith("/oracle/"):
+                oracle_bytes.append(raw)
+                body = json.dumps(response_for(shape, "oracle", False, 100)).encode()
+            else:
+                native_bytes.append(raw)
+                seen.append(json.loads(raw))
+                serial = len(seen)
+                body = json.dumps(response_for(shape, f"part-{serial}", serial < 3, serial)).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host = NativeModelHost(native_module)
+    oracle_host = NativeModelHost(native_module)
+    full = LLMRequestIR((
+        LLMMessageIR(MessageRole.SYSTEM, (TextPartIR("stable"),), message_id="sys", prompt_region=PromptRegionIR.STABLE_SYSTEM),
+        LLMMessageIR(MessageRole.USER, (TextPartIR("earlier"),), message_id="u1", prompt_region=PromptRegionIR.SETTLED_HISTORY),
+        LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("earlier answer"),), message_id="a1", prompt_region=PromptRegionIR.SETTLED_HISTORY),
+        LLMMessageIR(MessageRole.USER, (TextPartIR("current"),), message_id="u2", prompt_region=PromptRegionIR.ACTIVE_INPUT),
+        *((LLMMessageIR(MessageRole.DEVELOPER, (TextPartIR("transient scoped instruction"),), message_id="d2",
+                       instruction_scope=InstructionScopeIR.NEXT_USER_MESSAGE, prompt_region=PromptRegionIR.ACTIVE_DYNAMIC),)
+           if scoped else ()),
+    ), (), GenerationPolicyIR(128), logical_scope_id="recovery-fixture")
+    url = f"http://127.0.0.1:{server.server_port}/v1"
+    model_id = "claude-opus-5-5" if scoped else "vision"
+    config = NativeEndpointConfig("recover", model_id, url, shape.value, "scope", direct=True,
+                                  options={"turn_scoped_instructions": True} if scoped else {})
+    context = ShapeContext(shape, "recover", model_id, base_url="https://api.anthropic.com" if scoped else url)
+    codec = codec_for_shape(shape)
+
+    def expected(request):
+        encoded = codec.encode(request, context)
+        payload = {**thaw_json(encoded.payload), **thaw_json(encoded.extra_body)}
+        if payload.get("stream") is False:
+            payload.pop("stream")
+        return payload
+
+    def terminal(opened, identity):
+        try:
+            for _ in range(100):
+                value = host.next(opened.stream_id)
+                if isinstance(value, NativeComplete):
+                    return replace(value.response, attempt_ids=(identity,))
+                assert not isinstance(value, NativeFailure), value
+            pytest.fail("native recovery fixture has no terminal")
+        finally:
+            host.close_stream(opened.stream_id)
+
+    tx = None
+    try:
+        host.mount(config)
+        oracle_host.mount(replace(config, base_url=f"http://127.0.0.1:{server.server_port}/oracle/v1"))
+        left = host.prepare_left("recover", full.logical_scope_id, full.messages[:3]) if frozen else None
+        source = replace(full, messages=full.messages[3:]) if frozen else full
+        first = terminal(host.generate("recover", source, "first", stream=False, timeout_ms=3000,
+                                       left=left, retain_recovery_binding=True), "first")
+        assert seen[0] == expected(full)
+        if scoped:
+            assert b"transient scoped instruction" in native_bytes[0] and b"clear_at" in native_bytes[0]
+        tx = host.recovery_transaction("recover", (True, False, False, False, 128, 128, 256, 2),
+                                       first, allow_discarded_retry=False)
+        oracle, current = full, first
+        step = tx.step()
+        for index in (1, 2):
+            assert step[0] == RecoveryAction.SANITIZE_FRAGMENT
+            safe = host.transform_recovery_step(tx.transform(step[1]))
+            probe = tx.sanitized(step[1], host.recovery_fragment(safe))
+            assert (probe[0], probe[2]) == (RecoveryAction.PROBE_CONTINUATION, index)
+            submit = tx.budget(probe[1], True)
+            permit = tx.permit(submit[1])
+            oracle = continuation_request(oracle, current, max_output_tokens=256, attempt=index)
+            current = terminal(host.generate_recovery(permit, f"next-{index}", stream=False, timeout_ms=3000),
+                               f"next-{index}")
+            assert seen[-1] == expected(oracle)
+            if scoped:
+                # The provider owns the visibility boundary, so the prior
+                # clear_at row stays in the exact cacheable wire prefix.
+                assert b"transient scoped instruction" in native_bytes[-1] and b"clear_at" in native_bytes[-1]
+            legacy = oracle_host.generate("recover", replace(oracle, metadata={}), f"oracle-{index}", stream=False, timeout_ms=3000)
+            try:
+                for _ in range(100):
+                    value = oracle_host.next(legacy.stream_id)
+                    if isinstance(value, NativeComplete):
+                        break
+                    assert not isinstance(value, NativeFailure), value
+                assert isinstance(value, NativeComplete)
+            finally:
+                oracle_host.close_stream(legacy.stream_id)
+            assert native_bytes[-1] == oracle_bytes[-1]
+            step = tx.accepted(submit[1], host.recovery_fragment(current))
+        assert step[0] == RecoveryAction.MERGE_SUCCESS
+        result = host.transform_recovery_step(tx.transform(step[1]))
+        assert result.text == "part-1part-2part-3"
+        assert tx.merged(step[1], host.recovery_fragment(result))[0] == RecoveryAction.COMPLETE
+        assert host.shutdown() and oracle_host.shutdown()
+    finally:
+        if tx is not None and tx.step()[0] not in (RecoveryAction.COMPLETE, RecoveryAction.ORIGINAL, RecoveryAction.ABORTED):
+            tx.abort(tx.step()[1])
+        host.close()
+        oracle_host.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)

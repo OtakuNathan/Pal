@@ -253,6 +253,10 @@ public:
     Unlock unlock;
     return lane_->recover_transform(std::move(value));
   }
+  auto generate_recovery(::pal::native_v1::model::HostRecoveryGenerate value) noexcept {
+    Unlock unlock;
+    return lane_->generate_recovery(std::move(value));
+  }
   auto generate(::pal::native_v1::model::HostGenerate value) noexcept {
     Unlock unlock;
     return lane_->generate(std::move(value));

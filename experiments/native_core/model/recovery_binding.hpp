@@ -1,5 +1,6 @@
 #pragma once
 #include "pal_native/model_registry.hpp"
+#include "recovery_request.hpp"
 
 namespace pal::native_v1::model {
 // Identity is a lifetime seal, not an address supplied by the facade.
@@ -16,6 +17,7 @@ class RecoveryBinding final {
   std::string endpoint_;
   Generate origin_;
   ir::ResponseRef root_;
+  mutable ir::RequestRef current_;
   // Only the originating FF lane marks or reads this payload guard. The
   // interpreter may compare the immutable root but never read join state.
   mutable bool physically_joined_ = false, transforming_ = false;
@@ -28,7 +30,8 @@ class RecoveryBinding final {
 
 public:
   RecoveryBinding(RecoveryOwnerPin owner, BoundService service, std::string endpoint, Generate origin, ir::ResponseRef root)
-      : owner_(std::move(owner)), service_(std::move(service)), endpoint_(std::move(endpoint)), origin_(std::move(origin)), root_(std::move(root)) {}
+      : owner_(std::move(owner)), service_(std::move(service)), endpoint_(std::move(endpoint)), origin_(std::move(origin)), root_(std::move(root)),
+        current_(origin_.request) {}
   bool belongs(RecoveryOwnerPin owner, std::string_view endpoint) const noexcept {
     return owner_ == owner && endpoint_ == endpoint && bool(service_) && bool(root_) && physically_joined_;
   }
@@ -36,10 +39,15 @@ public:
   bool can_start(std::uint64_t ticket, ir::ResponseRef previous) const noexcept {
     return physically_joined_ && !active_ticket_ && !transforming_ && ticket > latest_ticket_ && recognizes(std::move(previous));
   }
-  bool begin(std::uint64_t ticket, ir::ResponseRef previous) const noexcept {
-    if(!can_start(ticket, std::move(previous))) return false;
+  bool begin(std::uint64_t ticket, ir::ResponseRef previous, ir::RequestRef request) const noexcept {
+    if(!request || !can_start(ticket, std::move(previous))) return false;
     active_ticket_ = latest_ticket_ = ticket;
+    current_ = std::move(request);
     return true;
+  }
+  ir::Result<recovery::Candidate> candidate(std::uint64_t ticket, std::uint64_t attempt, std::uint64_t upper, ir::ResponseRef previous) const {
+    if(!can_start(ticket, previous)) return ir::Error{ir::ErrorKind::schema, "native recovery candidate authority refused"};
+    return recovery::compile_candidate(current_, std::move(previous), attempt != 0, upper, attempt);
   }
   bool accept(std::uint64_t ticket, ir::ResponseRef value) const {
     if(!value || !active_ticket_ || ticket != active_ticket_) return false;

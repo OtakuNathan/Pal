@@ -3202,7 +3202,7 @@ class LLMRuntime:
         allow_discarded_retry: bool, poll_native: bool, stream_control: LLMStreamControl | None,
         default_attempts: int,
     ) -> Generator[NativePull, None, LLMResponseIR]:
-        if self._native_model_required() and (not host.owns_recovery_binding or first.native_recovery_binding is None):
+        if self._native_model_required() and (not host.owns_recovery_requests or first.native_recovery_binding is None):
             raise LLMRequestPreparationError("native output recovery omitted its retained generation binding")
         transaction = host.recovery_transaction(
             endpoint.endpoint_id, recovery_policy_input(endpoint, request, default_attempts=default_attempts),

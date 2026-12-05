@@ -1375,14 +1375,20 @@ def iterate_native_model(
         context = NativeGenerationContext.from_request(request) if spec.supports_response_continuation else None
         if context == NativeGenerationContext():
             context = None
+        scope = NativeGenerationCacheScope(str(request.metadata.get("turn_id") or request.metadata.get("artifact_turn_id") or ""),
+            str(request.metadata.get("turn_id", "")), keepalive_requested, compact_token) if anthropic_policy is not None else None
         try:
-            receipt = host.generate(spec.endpoint_id, native_request, response_id, stream=stream, timeout_ms=int(timeout_seconds * 1000),
-                                    expected_wire=proof, config=_native_config(host, bound, request, anthropic_policy=anthropic_policy), poll=poll, left=left,
-                                    generation_input=generation_input, layout=layout, context=context,
-                                    retry_limit=retry_limit, retry_entropy=retry_entropy,
-                                    retain_recovery_binding=retain_recovery_binding, recovery_permit=recovery_permit,
-                                    cache_scope=NativeGenerationCacheScope(str(request.metadata.get("turn_id") or request.metadata.get("artifact_turn_id") or ""),
-                                            str(request.metadata.get("turn_id", "")), keepalive_requested, compact_token) if anthropic_policy is not None else None)
+            if recovery_permit is not None:
+                if not host.owns_recovery_requests or proof is not None or compact_token is not None:
+                    raise _unsupported("native retained recovery request authority")
+                receipt = host.generate_recovery(recovery_permit, response_id, stream=stream,
+                    timeout_ms=int(timeout_seconds * 1000), poll=poll, cache_scope=scope, context=context)
+            else:
+                receipt = host.generate(spec.endpoint_id, native_request, response_id, stream=stream, timeout_ms=int(timeout_seconds * 1000),
+                                        expected_wire=proof, config=_native_config(host, bound, request, anthropic_policy=anthropic_policy), poll=poll, left=left,
+                                        generation_input=generation_input, layout=layout, context=context,
+                                        retry_limit=retry_limit, retry_entropy=retry_entropy,
+                                        retain_recovery_binding=retain_recovery_binding, cache_scope=scope)
         except NativeModelError as exc:
             if exc.failure.access is not None:
                 raise _failure(exc.failure) from exc

@@ -834,6 +834,14 @@ Result<ActiveInput> NativeValues::as_active_input(FrozenInput input) {
     for(auto message : slice.messages()) IR_REQUIRE(message.state == State::complete, "active input requires complete messages");
   return ActiveInput(std::move(input));
 }
+Result<ActiveInput> NativeValues::join_active_input(ActiveInput left, ActiveInput right) {
+  if(!left || !right) return Error{ErrorKind::schema, "missing active input join"};
+  auto combined = append_active(left.pin(), right);
+  if(auto* error = std::get_if<Error>(&combined)) return *error;
+  // Both operands already carry the complete-message seal. Rechecking
+  // every previously admitted active range would defeat incremental R.
+  return ActiveInput(std::move(std::get<FrozenInput>(combined)));
+}
 Result<FrozenInput> NativeValues::append_active(FrozenInput const& prefix, ActiveInput const& active) {
   IR_REQUIRE(prefix && active, "missing native active input");
   if(active->count > std::numeric_limits<std::size_t>::max() - prefix->count) return Error{ErrorKind::limit, "frozen active input size overflow"};

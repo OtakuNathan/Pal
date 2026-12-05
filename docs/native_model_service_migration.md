@@ -924,3 +924,30 @@ application receipt objects remain alive. Standalone native C++ recovery
 driver under unsuppressed Valgrind observed three expected requests,
 6,828 allocations and 6,828 frees, zero retained bytes and zero errors.
 No live activation.
+
+### Retained native recovery request construction
+
+The model host now composes each continuation from the exact original
+native RequestRef and the latest recognized sanitized ResponseRef.
+Escalation changes only the output reservation; a continuation seals
+only the new assistant/instruction suffix and joins the previously
+sealed active input ranges without revalidating or copying them. L,
+detached input and tools stay pinned. The strict generation adapter
+submits a single-use permit, response identity and transport control
+facts, not the application's reconstructed request. A separate
+application budget candidate still exists for now; its count/effect
+admission is the remaining owner migration.
+
+Verification: ten shape/frozen-surface cases (two consecutive
+continuations each), all four shapes plus the admitted Anthropic
+scoped-instruction contract. Exact portable codec JSON parity and
+byte-for-byte comparison with the legacy externally assembled
+semantic request passed; the Anthropic clear_at row remains in the
+cacheable prefix. The strict runtime fixture refuses any recovery
+continuation through the external-request generation method. 315
+corrected combined regressions passed, CTest 48/48 and mypy 102.
+Standalone native recovery-request construction under unsuppressed
+Valgrind: 6,819 allocations and frees, zero retained bytes/errors;
+physical old/old/replacement URL sequence and continuation instruction
+verified. No new state topology; existing verified recovery/physical
+binding guards remain authoritative. No production activation.

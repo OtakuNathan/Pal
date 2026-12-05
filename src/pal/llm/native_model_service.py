@@ -875,6 +875,7 @@ class NativeModelBinding(Protocol):
     def retire(self, endpoint: str) -> tuple[int, int]: ...
     def retain(self, endpoints: tuple[str, ...]) -> tuple[int, int]: ...
     def recover_transform(self, value: object) -> Tagged: ...
+    def generate_recovery(self, value: tuple[RecoveryOptionsWire, str, bool, int, bool, CacheScopeWireValue | None, GenerationContextWire]) -> Tagged: ...
     def generate(self, value: tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue | None, GenerationContextWire] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue | None, GenerationContextWire, tuple[int, int]] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue | None, GenerationContextWire, tuple[int, int], RecoveryOptionsWire]) -> Tagged: ...
     def prepare_aux(self, value: AuxiliaryValue) -> Tagged: ...
     def prepare_generation(self, value: tuple[tuple[BudgetValue, NativeBudgetLimits], bool]) -> tuple[tuple[BudgetPlanValue, object | None], object | None]: ...
@@ -982,6 +983,7 @@ class NativeModelModule(Protocol):
     MODEL_RECOVERY_TRANSFORM_ENABLED: int
     MODEL_RECOVERY_TRANSACTION_ENABLED: int
     MODEL_RECOVERY_BINDING_ENABLED: int
+    MODEL_RECOVERY_REQUEST_ENABLED: int
     def RecoveryTransaction(self, endpoint: str, policy: RecoveryPolicyInput, first: RecoveryFragmentValue, discard: bool, binding: object | None) -> NativeRecoveryTransaction: ...
     def compile_request_policy(self, value: RequestPolicyValue) -> RequestPolicyDecision: ...
     def compile_retained_request_policy(self, value: RequestPolicyValue) -> RetainedPolicyDecision: ...
@@ -1281,6 +1283,10 @@ class NativeModelHost:
             self.owns_recovery_binding = self.owns_recovery_transaction and binding_module.MODEL_RECOVERY_BINDING_ENABLED == 1
         except AttributeError:
             self.owns_recovery_binding = False
+        try:
+            self.owns_recovery_requests = self.owns_recovery_binding and binding_module.MODEL_RECOVERY_REQUEST_ENABLED == 1
+        except AttributeError:
+            self.owns_recovery_requests = False
         self.compile_policy: Callable[[RequestPolicyValue], RequestPolicyDecision | RetainedPolicyDecision] | None
         try:
             self.compile_policy = binding_module.compile_retained_request_policy
@@ -1807,6 +1813,17 @@ class NativeModelHost:
         return self.transform_recovery_step((endpoint, 0 if sanitize else 1,
             tuple(self.recovery_fragment(response) for response in retained),
             tuple(self.recovery_fragment(response) for response in discarded)))
+
+    def generate_recovery(self, permit: object, response_id: str, *, stream: bool, timeout_ms: int,
+                          poll: bool = False, cache_scope: NativeGenerationCacheScope | None = None,
+                          context: NativeGenerationContext | None = None) -> NativeStreamReceipt:
+        if not self.owns_recovery_requests or permit is None:
+            raise LLMTransportError("native retained recovery request unavailable")
+        if type(timeout_ms) is not int or not 0 < timeout_ms <= 0xffffffff or not response_id:
+            raise LLMTransportError("invalid native recovery generation identity")
+        tagged = self._require().generate_recovery(((False, permit), response_id, stream, timeout_ms, poll,
+            cache_scope.wire() if cache_scope is not None else None, (context or NativeGenerationContext()).wire()))
+        return self._opened_receipt(_tagged(tagged), poll)
 
     def generate(self, endpoint: str, request: LLMRequestIR, response_id: str, *, stream: bool, timeout_ms: int,
                  expected_wire: Mapping[str, Any] | None = None, config: EndpointConfiguration | None = None,

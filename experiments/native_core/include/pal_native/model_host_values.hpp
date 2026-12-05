@@ -381,6 +381,14 @@ struct HostGenerate {
   RetryOptions retry{};
   RecoveryOptions recovery{};
 };
+struct HostRecoveryGenerate {
+  RecoveryPermit permit;
+  std::string response_id;
+  std::uint32_t timeout_ms;
+  bool stream, poll;
+  std::optional<HostCacheScope> cache_scope{};
+  GenerationContext context{};
+};
 struct HostAux {
   HostRequest input;
   AuxKind kind;
