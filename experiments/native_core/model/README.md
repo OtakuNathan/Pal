@@ -7,7 +7,7 @@ Close, Compact and Count methods. A new shape supplies a Portal backend and
 its IR converter, plus bound endpoint/model configuration. The resident
 never dispatches a model name or shape through a central switch.
 
-Current composed model ABI (70) mounts an explicit model assembly image,
+Current composed model ABI (71) mounts an explicit model assembly image,
 shape image and common-strategy image. Their C descriptors are validated
 before the detached candidate binds; exception and Lease-checking mode
 bits must match. The registry pins all three executable images in one

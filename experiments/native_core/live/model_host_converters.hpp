@@ -1,5 +1,61 @@
 #pragma once
 namespace portal {
+template <> struct py_backend::converter<::pal::native_v1::model::keepalive::Command> {
+  using Command = ::pal::native_v1::model::keepalive::Command;
+  static optional<Command> from(context_t& ctx, PyObject* value) {
+    namespace k = ::pal::native_v1::model::keepalive;
+    if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 11) return {};
+    auto item = [value](int i) { return PyTuple_GET_ITEM(value, i); };
+    auto integer = [](PyObject* v) { return history_py_detail::integer(v); };
+    auto real = [](PyObject* v) -> std::optional<double> {
+      if(!PyFloat_CheckExact(v) && !PyLong_CheckExact(v)) return {};
+      auto number = PyFloat_AsDouble(v);
+      if(PyErr_Occurred() || !std::isfinite(number)) return {};
+      return number;
+    };
+    auto action = integer(item(0)), id = integer(item(1));
+    auto epoch = py_backend::converter<std::string>::from(ctx, item(2)), binding = py_backend::converter<std::string>::from(ctx, item(3));
+    auto now = real(item(4)), started = real(item(5));
+    auto provider = py_backend::converter<std::string>::from(ctx, item(9)), rejection = py_backend::converter<std::string>::from(ctx, item(10));
+    auto* terms = item(6);
+    auto* usage = item(7);
+    if(!action || *action > static_cast<unsigned>(k::Action::retire) || !id || !epoch || !binding || !now || !started || !provider || !rejection ||
+       !PyBool_Check(item(8)) || !PyTuple_CheckExact(terms) || PyTuple_GET_SIZE(terms) != 6 || !PyTuple_CheckExact(usage) || PyTuple_GET_SIZE(usage) != 11)
+      return {};
+    auto read = real(PyTuple_GET_ITEM(terms, 0)), write = real(PyTuple_GET_ITEM(terms, 1)), output = real(PyTuple_GET_ITEM(terms, 2)),
+         price = real(PyTuple_GET_ITEM(terms, 3));
+    auto ttl = integer(PyTuple_GET_ITEM(terms, 4)), limit = integer(PyTuple_GET_ITEM(terms, 5));
+    auto in = integer(PyTuple_GET_ITEM(usage, 0)), uncached = integer(PyTuple_GET_ITEM(usage, 1)), cached = integer(PyTuple_GET_ITEM(usage, 2)),
+         written = integer(PyTuple_GET_ITEM(usage, 3)), out = integer(PyTuple_GET_ITEM(usage, 4));
+    auto cost = real(PyTuple_GET_ITEM(usage, 10));
+    if(!read || !write || !output || !price || !ttl || !limit || !in || !uncached || !cached || !written || !out || !cost) return {};
+    for(int n = 5; n < 10; ++n)
+      if(!PyBool_Check(PyTuple_GET_ITEM(usage, n))) return {};
+    auto b = [usage](int n) { return PyTuple_GET_ITEM(usage, n) == Py_True; };
+    return Command{static_cast<k::Action>(*action),
+                   *id,
+                   std::move(*epoch),
+                   std::move(*binding),
+                   *now,
+                   *started,
+                   {*read, *write, *output, *price, *ttl, *limit},
+                   {*in, *uncached, *cached, *written, *out, b(5), b(6), b(7), b(8), b(9), *cost},
+                   item(8) == Py_True,
+                   std::move(*provider),
+                   std::move(*rejection)};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::keepalive::Receipt> {
+  static PyObject* to(context_t&, ::pal::native_v1::model::keepalive::Receipt value) {
+    auto n = [](std::uint64_t v) { return static_cast<unsigned long long>(v); };
+    auto b = [](bool v) { return v ? Py_True : Py_False; };
+    auto t = value.terms;
+    return history_py_detail::checked(Py_BuildValue(
+        "(iOKKKKKKddd(ddddKK)isOOO)", static_cast<int>(value.code), b(value.accepted), n(value.id), n(value.attempts), n(value.renewals), n(value.budget),
+        n(value.target), n(value.uncached), value.expires, value.spent, value.last_cost, t.read, t.write, t.output, t.price, n(t.ttl), n(t.output_limit),
+        static_cast<int>(value.decision), value.stopped.c_str(), b(value.in_flight), b(value.claimed), b(value.release_carrier)));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::DelayMilliseconds> {
   static optional<::pal::native_v1::model::DelayMilliseconds> from(context_t&, PyObject* value) {
     auto number = history_py_detail::integer(value);

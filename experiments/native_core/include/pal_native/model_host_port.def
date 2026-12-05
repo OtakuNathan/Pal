@@ -55,3 +55,5 @@ PAL_HOST_CALL(prepare_compact_generation, PreparedCompact, PrepareCompactGenerat
 PAL_HOST_CALL(prepare_generation, budget::PreparedGeneration, budget::PrepareGeneration)
 PAL_HOST_CALL(generate_retained, HostGenerateResult, RetainedGenerate)
 PAL_HOST_CALL(prepare_retained_aux, HostAuxResult, RetainedAux)
+
+PAL_HOST_CALL(keepalive_account, keepalive::Receipt, keepalive::Command)

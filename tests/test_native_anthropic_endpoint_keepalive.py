@@ -28,9 +28,11 @@ from tests.test_prompt_cache_policy import _active_tool_request, _request
 
 @pytest.mark.parametrize("gateway", [False, True])
 @pytest.mark.parametrize("retained", [False, True])
-@pytest.mark.parametrize("case", ["compact", "changed", "renew_rejected", "provider_failure",
-                                  "cancelled", "cancel_after_prepare", "expired", "clear", "refresh", "usage_missing", "sink_rejected", "superseded"])
-def test_native_endpoint_keepalive_lifecycle(native_module, monkeypatch, gateway, retained, case):
+@pytest.mark.parametrize("case,strict", [(case, False) for case in (
+    "compact", "changed", "renew_rejected", "provider_failure", "cancelled", "cancel_after_prepare", "expired", "clear",
+    "refresh", "usage_missing", "sink_rejected", "superseded")] + [(case, True) for case in (
+    "renew_rejected", "provider_failure", "cancelled", "cancel_after_prepare", "clear", "usage_missing", "sink_rejected", "superseded")])
+def test_native_endpoint_keepalive_lifecycle(native_module, monkeypatch, tmp_path, gateway, retained, case, strict):
     host = NativeModelHost(native_module)
     if not host.supports_anthropic_compact_claim:
         host.close()
@@ -87,9 +89,12 @@ def test_native_endpoint_keepalive_lifecycle(native_module, monkeypatch, gateway
             capabilities_blob={"prompt_cache": {"mode": "explicit", "minimum_tokens": 1024}},
             supports_response_continuation=False, supports_streaming=False)
         coordinator = PromptCacheCoordinator(rolling_net_threshold_tokens=0)
-        transport = DirectEndpointTransport(credential_resolver=lambda _: "offline")
+        if strict:
+            host.configure_secrets(tmp_path)
+            monkeypatch.setenv("SHARED_TEST_KEY", "synthetic")
+        transport = DirectEndpointTransport(credential_resolver=lambda _: pytest.fail("portable credentials") if strict else "offline")
         invoker = ShapeEndpointInvoker(transport=transport, native_model_host=host,
-            native_projection_bridge=NativeProjectionBridge(host, direct=True), native_model_auto=True,
+            native_projection_bridge=NativeProjectionBridge(host, direct=True), native_model_auto=True, native_model_required=strict,
             prompt_cache=coordinator, attempt_sink=lambda a: (attempts.append(a), case != "sink_rejected")[1])
         runtime = None
         if case == "compact" and retained:

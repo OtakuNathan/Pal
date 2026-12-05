@@ -686,6 +686,12 @@ if(PAL_NATIVE_BUILD_IR)
             target_compile_definitions(native_budget_book_noexcept_driver PRIVATE PAL_NATIVE_REQUIRE_LEASE_CHECKS=1)
         endif()
         add_test(NAME native_budget_book_noexcept_test COMMAND native_budget_book_noexcept_driver)
+        add_executable(native_keepalive_account_noexcept_driver
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/native_keepalive_account_driver.cpp)
+        target_include_directories(native_keepalive_account_noexcept_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
+            ${CMAKE_CURRENT_SOURCE_DIR}/model ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+        target_compile_options(native_keepalive_account_noexcept_driver PRIVATE -fno-exceptions)
+        add_test(NAME native_keepalive_account_noexcept_test COMMAND native_keepalive_account_noexcept_driver)
         add_executable(native_budget_noexcept_driver ${PAL_NATIVE_IR_SOURCES}
             ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/native_budget_driver.cpp)
         target_include_directories(native_budget_noexcept_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -835,7 +841,7 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_LIVE)
     add_library(pal_native_model_host SHARED model/model_host_port.cpp model/compact_admission.cpp model/request_policy.cpp)
     target_include_directories(pal_native_model_host PRIVATE ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/model ${CMAKE_CURRENT_SOURCE_DIR}/security)
     target_link_libraries(pal_native_model_host PRIVATE pal_native_model_registry pal_native_http pthread)
-    set_target_properties(pal_native_model_host PROPERTIES SOVERSION 70 CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
+    set_target_properties(pal_native_model_host PROPERTIES SOVERSION 71 CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         target_compile_options(pal_native_model_host PRIVATE -fno-gnu-unique)
     endif()

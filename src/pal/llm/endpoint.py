@@ -26,7 +26,7 @@ from pal.llm.ir import (
 )
 from pal.llm.attempts import LLMAttemptResult
 from pal.llm.cache_capabilities import keepalive_profile
-from pal.llm.cache_keepalive import CacheKeepalive, NativeKeepaliveMaterial, NativeAnthropicKeepaliveMaterial, KeepaliveMaterial
+from pal.llm.cache_keepalive import CacheKeepalive, NativeCacheKeepalive, NativeKeepaliveMaterial, NativeAnthropicKeepaliveMaterial, KeepaliveMaterial
 from pal.llm.native_anthropic_evidence import NativeKeepaliveToken
 from pal.llm.decode_diagnostics import DecodeFailureCapture
 from pal.llm.native_diagnostic_values import NativeDiagnosticFrames
@@ -159,6 +159,7 @@ class ShapeEndpointInvoker:
                     or not host.secret_store_configured or not host.supports_api_key_access
                     or not host.supports_subscription_access):
                 raise RuntimeError("native-only model composition is missing its direct access capabilities")
+            self.keepalive = NativeCacheKeepalive(host)
             self.response_hooks = self.response_hooks.native_only()
             if self.model_hooks.hooks:
                 raise RuntimeError("native-only model composition refuses Python model hooks")

@@ -984,6 +984,9 @@ BEGIN_CLASS(pal_live, ModelHost)
     BEGIN_MEMBER_CALLABLE_GROUP(status)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostInit)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(keepalive_account)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::keepalive::Receipt, ::pal::native_v1::model::keepalive::Command)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(begin_delay)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::DelayOpened, ::pal::native_v1::model::DelayMilliseconds)
     END_MEMBER_CALLABLE_GROUP

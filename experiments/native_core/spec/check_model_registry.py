@@ -525,6 +525,41 @@ def main() -> int:
             module.write_text(source.replace(before, after, 1))
             module.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, extra_support=recovery_budget_phase)
+        keepalive_phase = SPEC / "ModelKeepaliveAccountPhase.tla"
+        keepalive_safety = SPEC / "ModelKeepaliveAccountSafety.tla"
+        keepalive_emitter = work / keepalive_phase.stem
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="keepalive_account_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", keepalive_emitter)
+        run(sys.executable, tool, "generate", "--emitter", keepalive_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Stopped", "Consumed"}')
+        check(keepalive_phase, keepalive_phase.stem)
+        check(keepalive_safety, keepalive_safety.stem, extra_support=keepalive_phase)
+        keepalive_mutants = (
+            ("keepalive_account_unaffordable", r'/\ current /\ warm /\ affordable /\ exact /\ ~pending',
+             r'/\ current /\ warm /\ exact /\ ~pending', "PaidAdmission"),
+            ("keepalive_account_missing_usage", r'/\ pending /\ receiptExact /\ validUsage /\ fresh',
+             r'/\ pending /\ receiptExact /\ fresh', "RenewalExact"),
+            ("keepalive_account_wrong_receipt", r'/\ pending /\ receiptExact /\ validUsage /\ fresh',
+             r'/\ pending /\ validUsage /\ fresh', "RenewalExact"),
+            ("keepalive_account_cold_claim", r'/\ ~affordable /\ renewals>0 /\ exact',
+             r'/\ ~affordable /\ exact', "HotClaim"),
+            ("keepalive_account_cold_consume", r'/\ claimed /\ current /\ warm /\ exact',
+             r'/\ claimed /\ current /\ exact', "ExactConsume"),
+            ("keepalive_account_detached_credit", r"""event'="JoinDetached" /\ pending /\ ~current /\ receiptExact
+                /\ pending'=FALSE /\ credit'=FALSE""",
+             r"""event'="JoinDetached" /\ pending /\ ~current /\ receiptExact
+                /\ pending'=FALSE /\ credit'=TRUE""", "NoDetachedCredit"),
+        )
+        for name, before, after, invariant in keepalive_mutants:
+            path = work / name
+            path.mkdir()
+            source = keepalive_safety.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / keepalive_safety.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=keepalive_phase)
         access_phase = SPEC / "SubscriptionAccessPhase.tla"
         access_safety = SPEC / "SubscriptionAccessSafety.tla"
         access_emitter = work / access_phase.stem

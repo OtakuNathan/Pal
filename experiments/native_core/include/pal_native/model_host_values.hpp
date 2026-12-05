@@ -1,5 +1,6 @@
 #pragma once
 #include "pal_native/model_types.hpp"
+#include "pal_native/keepalive_account_values.hpp"
 #include "pal_native/batch_series.hpp"
 #include "pal_native/compact_admission_values.hpp"
 #include "pal_native/compact_request.hpp"

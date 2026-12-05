@@ -10,7 +10,7 @@ import time
 from pal.llm.cache_capabilities import KeepaliveProfile
 from pal.llm.ir import LLMMessageIR, LLMRequestIR, LLMUsageIR, MessageRole, PromptRegionIR, TextPartIR, WireShape
 from pal.llm.native_anthropic_evidence import NativeKeepaliveToken
-from pal.llm.native_model_service import MarkerMode, NativeCacheMarkerEvidence, NativeLeftToken
+from pal.llm.native_model_service import KeepaliveAccountValue, MarkerMode, NativeCacheMarkerEvidence, NativeLeftToken, NativeModelHost
 from pal.llm.shapes.base import EncodedRequest, ShapeContext, request_parameter_supported
 from pal.shared.json_values import freeze_json_mapping, thaw_json
 
@@ -103,6 +103,7 @@ class KeepaliveAnchor:
     in_flight: bool = False
     compact_claimed: bool = False
     native: KeepaliveMaterial | None = None
+    account_id: int = 0
 
     @property
     def budget(self) -> int:
@@ -306,3 +307,150 @@ class CacheKeepalive:
                 return False
             self.anchor = None
             return True
+
+
+class NativeCacheKeepalive(CacheKeepalive):
+    """Native FF account owns the paid actions; Python retains carrier/UI values only."""
+
+    def __init__(self, host: NativeModelHost) -> None:
+        super().__init__()
+        if not host.owns_keepalive_account:
+            raise RuntimeError("native-only model requires the native keepalive account")
+        self.host = host
+
+    def _apply(self, action: int, *, anchor: KeepaliveAnchor | None = None, epoch: str = "", binding: str = "",
+               now: float | None = None, started_at: float = 0., profile: KeepaliveProfile | None = None,
+               usage: LLMUsageIR | None = None, accepted: bool = False, provider: str = "", rejection: str = "") -> KeepaliveAccountValue:
+        terms = (profile.read_multiplier, profile.write_multiplier, profile.output_multiplier, profile.input_price,
+                 profile.ttl_seconds, profile.output_limit) if profile else (0., 0., 0., 0., 0, 0)
+        facts = usage or LLMUsageIR()
+        return self.host.keepalive_account((action, anchor.account_id if anchor else 0,
+            anchor.epoch if anchor else epoch, anchor.binding if anchor else binding,
+            time.monotonic() if now is None else now, started_at, terms,
+            (facts.input_tokens, facts.uncached_input_tokens, facts.cached_input_tokens, facts.cache_write_input_tokens,
+             facts.output_tokens, facts.final, facts.cache_partition_reported, facts.has("output_tokens"),
+             bool(facts.usage_anomaly), facts.cost_reported, facts.cost),
+            accepted, provider, rejection))
+
+    @staticmethod
+    def _sync(anchor: KeepaliveAnchor, value: KeepaliveAccountValue) -> None:
+        if value[2] != anchor.account_id:
+            raise RuntimeError("native keepalive receipt identity changed")
+        _, _, _, anchor.attempts, anchor.renewals, _, anchor.target, anchor.uncached_tail, anchor.expires_at, anchor.spent, anchor.last_cost, terms, _, anchor.stopped, anchor.in_flight, anchor.compact_claimed, _ = value
+        read, write, output, price, ttl, output_limit = terms
+        anchor.profile = KeepaliveProfile(read, write, output, ttl, output_limit, price)
+
+    def capture(self, *, epoch: str, endpoint_id: str, binding: str, scope_key: str,
+                turn_id: str, encoded: EncodedRequest | None = None, plan_sequence: int = 0,
+                profile: KeepaliveProfile, usage: LLMUsageIR, started_at: float,
+                provider: str, native: KeepaliveMaterial | None = None) -> bool:
+        if encoded is not None or native is None:
+            raise ValueError("native keepalive requires a native carrier")
+        with self.lock:
+            value = self._apply(0, epoch=epoch, binding=binding, started_at=started_at,
+                                profile=profile, usage=usage, provider=provider)
+            self.anchor = None
+            if not value[1]:
+                return False
+            anchor = KeepaliveAnchor(epoch, endpoint_id, binding, scope_key, plan_sequence, turn_id,
+                None, profile, value[6], value[7], value[8], provider, native=native, account_id=value[2])
+            self._sync(anchor, value)
+            self.anchor = anchor
+            return True
+
+    def clear(self) -> KeepaliveAnchor | None:
+        with self.lock:
+            previous = self.anchor
+            if previous is not None:
+                self._apply(1)
+                self.anchor = None
+            return previous
+
+    def retire_inactive_anthropic(self) -> NativeKeepaliveToken | None:
+        with self.lock:
+            anchor = self.anchor
+            if anchor is None or not isinstance(anchor.native, NativeAnthropicKeepaliveMaterial):
+                return None
+            value = self._apply(9, anchor=anchor)
+            self._sync(anchor, value)
+            if not value[-1]:
+                return None
+            material, anchor.native = anchor.native, None
+            return material.token
+
+    def snapshot(self, binding: str) -> dict[str, Any]:
+        with self.lock:
+            anchor = self.anchor
+            now = time.monotonic()
+            value = self._apply(2, binding=binding, now=now) if anchor is not None else None
+            if anchor is None or value is None or not value[1]:
+                return {"eligible": False, "reason": "no_matching_keepalive_anchor"}
+            self._sync(anchor, value)
+            decision = ("stop", "keepalive", "compact")[value[12]]
+            return {"eligible": decision != "stop", "anchor_epoch": anchor.epoch, "endpoint_id": anchor.endpoint_id,
+                    "turn_id": anchor.turn_id, "anchor_ttl_seconds": anchor.profile.ttl_seconds,
+                    "anchor_remaining_ttl_seconds": max(0., anchor.expires_at - now), "prefix_tokens": anchor.target,
+                    "context_tokens": anchor.target, "attempts": anchor.attempts, "renewals": anchor.renewals,
+                    "max_actions": value[5], "estimated_cost": anchor.spent * anchor.profile.input_price / 1_000_000,
+                    "decision": decision, "reason": anchor.stopped or decision}
+
+    def begin(self, epoch: str, binding: str) -> KeepaliveAnchor | None:
+        with self.lock:
+            anchor = self.anchor
+            if anchor is None:
+                return None
+            value = self._apply(3, epoch=epoch, binding=binding)
+            if not value[1]:
+                return None
+            self._sync(anchor, value)
+            return anchor
+
+    def current_heartbeat(self, anchor: KeepaliveAnchor) -> bool:
+        with self.lock:
+            return self._apply(4, anchor=anchor)[1]
+
+    def settle(self, a: KeepaliveAnchor, usage: LLMUsageIR, *, started_at: float,
+               accepted: bool, provider: str, rejection_reason: str = "") -> bool:
+        with self.lock:
+            value = self._apply(5, anchor=a, started_at=started_at, usage=usage,
+                                accepted=accepted, provider=provider, rejection=rejection_reason)
+            self._sync(a, value)
+            return value[1]
+
+    def claim_compact(self, epoch: str, binding: str) -> bool:
+        with self.lock:
+            value = self._apply(6, epoch=epoch, binding=binding)
+            if value[1] and self.anchor is not None:
+                self._sync(self.anchor, value)
+            return value[1]
+
+    def compact_valid(self, epoch: str, binding: str) -> bool:
+        with self.lock:
+            return self._apply(7, epoch=epoch, binding=binding)[1]
+
+    def consume_anthropic_compact(self, epoch: str, binding: str, token: NativeKeepaliveToken) -> bool:
+        with self.lock:
+            if self.anthropic_compact_token(epoch, binding) != token:
+                return False
+            if not self._apply(8, epoch=epoch, binding=binding)[1]:
+                return False
+            self.anchor = None
+            return True
+
+    def discard_anthropic_compact(self, token: NativeKeepaliveToken) -> None:
+        with self.lock:
+            a = self.anchor
+            if a is not None and isinstance(a.native, NativeAnthropicKeepaliveMaterial) and a.native.token == token:
+                self.clear()
+
+    def consume_native_compact(self, epoch: str, binding: str, evidence: NativeCacheMarkerEvidence | None) -> bool:
+        with self.lock:
+            if not self.prove_native_compact(epoch, binding, evidence):
+                return False
+            if not self._apply(8, epoch=epoch, binding=binding)[1]:
+                return False
+            self.anchor = None
+            return True
+
+    def prove_compact(self, epoch: str, binding: str, encoded: EncodedRequest) -> bool:
+        raise RuntimeError("native keepalive refuses a portable compact carrier")

@@ -18,6 +18,7 @@
 #include <set>
 #include "async_observation.hpp"
 #include "delay_book.hpp"
+#include "keepalive_account.hpp"
 #include "retry_attempt.hpp"
 #include "recovery_binding.hpp"
 #include "left_table.hpp"
@@ -346,6 +347,8 @@ class ModelHostState {
   uv_loop_t& loop_; // owner-local libuv lifetime, no caller borrow
   Executor& ff_;
   DelayBook delays_;
+  keepalive::Book keepalive_account_;
+
   std::shared_ptr<HostWireStorage> storage_ = std::make_shared<HostWireStorage>();
   std::shared_ptr<HostSocketPool> socket_pool_;
   std::shared_ptr<security::HostSecretPort> secrets_;
@@ -564,6 +567,7 @@ public:
   ModelHostState(uv_loop_t& loop, Executor& ff, std::size_t capacity)
       : loop_(loop), ff_(ff), delays_(&loop, capacity), socket_pool_(std::make_shared<HostSocketPool>(&loop, capacity)), streams_(capacity, recovery_owner_),
         lefts_(capacity * 4), budgets_(256), capacity_(capacity) {}
+  keepalive::Receipt keepalive_account(keepalive::Command value) noexcept { return keepalive_account_.apply(std::move(value)); }
   DelayOpened begin_delay(DelayMilliseconds value) {
     if(registry_.bind("").status().code != RegistryCode::missing) return {{PollCode::unavailable}};
     return delays_.begin(value);
@@ -1973,6 +1977,10 @@ public:
   }
   PollStatus cancel_delay(HostNumber id) noexcept {
     return wait<PollStatus>([id](ModelHostState& state, auto done) { done(state.cancel_delay(id)); }, {PollCode::unavailable}, {PollCode::busy});
+  }
+  keepalive::Receipt keepalive_account(keepalive::Command value) noexcept {
+    return wait<keepalive::Receipt>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.keepalive_account(std::move(value))); },
+                                    {keepalive::Code::closed}, {keepalive::Code::capacity});
   }
   RegistryJoin shutdown() noexcept {
     return wait<RegistryJoin>([](ModelHostState& state, auto done) { done(state.shutdown()); }, {{RegistryCode::closed}}, {{RegistryCode::capacity}});

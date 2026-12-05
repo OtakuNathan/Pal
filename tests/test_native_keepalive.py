@@ -23,9 +23,10 @@ def message(identity, role, region):
     return LLMMessageIR(role, (TextPartIR(identity * 20),), message_id=identity, prompt_region=region)
 
 
+@pytest.mark.parametrize("strict", [False, True])
 @pytest.mark.parametrize("source", ["effective", "table"])
 @pytest.mark.parametrize("case", ["renew", "removed", "stale_left", "changed_marker"])
-def test_native_heartbeat_wire_replay_and_refusal(native_module, monkeypatch, case, source):
+def test_native_heartbeat_wire_replay_and_refusal(native_module, monkeypatch, tmp_path, case, source, strict):
     if not getattr(native_module, "MODEL_RESPONSE_PROVIDER_EVIDENCE_ENABLED", False):
         pytest.skip("native provider evidence image required")
     sent = []
@@ -57,11 +58,14 @@ def test_native_heartbeat_wire_replay_and_refusal(native_module, monkeypatch, ca
         ep = endpoint("marker", "gpt-6.2-sol", provider="openai", transport="http", wire_shape="openai_response",
             base_url="https://api.openai.com/v1", capabilities_blob={"prompt_cache": {"mode": "explicit"}},
             thinking_levels_blob=["high"], default_thinking_level="high", supports_response_continuation=False)
-        transport = DirectEndpointTransport(credential_resolver=lambda _: "offline")
+        if strict:
+            host.configure_secrets(tmp_path)
+            monkeypatch.setenv("SHARED_TEST_KEY", "synthetic")
+        transport = DirectEndpointTransport(credential_resolver=lambda _: pytest.fail("portable credentials") if strict else "offline")
         attempts = []
         bridge = NativeProjectionBridge(host, direct=True)
         invoker = ShapeEndpointInvoker(transport=transport, native_model_host=host, native_projection_bridge=bridge,
-                                       native_model_auto=True, attempt_sink=attempts.append)
+                                       native_model_auto=True, native_model_required=strict, attempt_sink=attempts.append)
         binding = invoker._binding(ep)
         prepare = host.prepare_endpoint_plan
         monkeypatch.setattr(host, "prepare_endpoint_plan", lambda config: prepare(replace(config, base_url=f"http://127.0.0.1:{server.server_port}/v1")))
@@ -134,6 +138,13 @@ def test_native_heartbeat_wire_replay_and_refusal(native_module, monkeypatch, ca
                 assert anchor is not None
                 anchor.spent = anchor.target * profile.write_multiplier
                 fingerprint = endpoint_spec_fingerprint(binding.spec)
+                if strict:
+                    # A mutable observer is not payment or claim authority.
+                    assert not invoker.keepalive.claim_compact("epoch", fingerprint)
+                    for _ in range(20):
+                        if invoker.keepalive_snapshot(ep)["decision"] == "compact":
+                            break
+                        assert invoker.invoke_keepalive(ep, "epoch", LLMStreamControl())
                 assert invoker.keepalive.claim_compact("epoch", fingerprint)
                 assert not invoker.keepalive.prove_native_compact("epoch", fingerprint, replace(markers, cache_key="wrong"))
                 assert invoker.keepalive.consume_native_compact("epoch", fingerprint, markers)

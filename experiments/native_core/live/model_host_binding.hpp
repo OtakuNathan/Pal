@@ -160,6 +160,10 @@ public:
     lane_.reset();
   }
   auto status() const noexcept { return lane_->status(); }
+  auto keepalive_account(::pal::native_v1::model::keepalive::Command value) noexcept {
+    Unlock unlock;
+    return lane_->keepalive_account(std::move(value));
+  }
   auto begin_delay(::pal::native_v1::model::DelayMilliseconds value) noexcept {
     Unlock unlock;
     return lane_->begin_delay(value);

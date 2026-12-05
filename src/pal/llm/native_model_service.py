@@ -899,8 +899,15 @@ class NativeRecoveryTransaction(Protocol):
     def finish_probe(self, ticket: int) -> object | None: ...
 
 
+KeepaliveTermsValue = tuple[float, float, float, float, int, int]
+KeepaliveUsageValue = tuple[int, int, int, int, int, bool, bool, bool, bool, bool, float]
+KeepaliveAccountCommand = tuple[int, int, str, str, float, float, KeepaliveTermsValue, KeepaliveUsageValue, bool, str, str]
+KeepaliveAccountValue = tuple[int, bool, int, int, int, int, int, int, float, float, float, KeepaliveTermsValue, int, str, bool, bool, bool]
+
+
 class NativeModelBinding(Protocol):
     def status(self) -> tuple[int, int]: ...
+    def keepalive_account(self, command: KeepaliveAccountCommand) -> KeepaliveAccountValue: ...
     def mount(self, value: MountWireValue) -> tuple[int, int, int, int]: ...
     def retire(self, endpoint: str) -> tuple[int, int]: ...
     def retain(self, endpoints: tuple[str, ...]) -> tuple[int, int]: ...
@@ -1294,6 +1301,10 @@ class NativeModelHost:
             self.compile_retry_policy = binding_module.compile_model_retry_policy if binding_module.MODEL_RETRY_POLICY_ENABLED == 1 else None
         except AttributeError:
             self.compile_retry_policy = None
+        try:
+            self.owns_keepalive_account = binding_module.MODEL_KEEPALIVE_ACCOUNT_ENABLED == 1
+        except AttributeError:
+            self.owns_keepalive_account = False
         try:
             self.supports_retry_delay = binding_module.MODEL_RETRY_DELAY_ENABLED == 1
         except AttributeError:
@@ -1863,6 +1874,14 @@ class NativeModelHost:
             raise LLMTransportError("invalid native recovery budget facts")
         return NativeRecoveryBudgetReceipt(ticket, admitted, estimate, target, high, premium,
             RecoveryBudgetSource(source), _failure(failure) if failure is not None else None, instruction_id)
+
+    def keepalive_account(self, command: KeepaliveAccountCommand) -> KeepaliveAccountValue:
+        if not self.owns_keepalive_account:
+            raise RuntimeError("native keepalive account unavailable")
+        value = self._require().keepalive_account(command)
+        if value[0] != 0:
+            raise RuntimeError(f"native keepalive account refused: {value[0]}")
+        return value
 
     def prepare_recovery_budget(self, command: object | None, *, timeout_ms: int, poll: bool) -> NativeRecoveryBudgetReceipt | NativeStreamReceipt:
         if not self.owns_recovery_budget or command is None or type(timeout_ms) is not int or not 0 < timeout_ms <= 0xffffffff:

@@ -1024,3 +1024,28 @@ preflight, role reservation above resident preference, continuation,
 discarded escalation capped at assignment, disabled recovery and
 compact-required without provider submission, with portable worker
 compiler, budget, recovery, key resolution and codec forbidden.
+
+### ABI 71: native paid keepalive account
+
+The strict model service no longer lets an application KeepaliveAnchor
+authorize a paid action or decide renewal, cost, expiry, or hot-only
+compaction. A single FF-owned account retains the billing facts and
+exact epoch/binding/account identity. Its Jacquard topology covers
+renewal admission, success/failure, claim, one-time consume and detached
+settlement. Replacing an in-flight anchor detaches its receipt (still
+charged exactly once) without giving it credit over the new anchor.
+The Python object mirrors detached UI values and retains a carrier
+adapter only; mutating its spent field cannot authorize compact.
+The cost/profile selection and Responses retained wire carrier still
+need migration, as do reminder observations.
+
+Verification: 28 native-vs-portable billing/state parity cases, 124
+native carrier/account tests (actual strict direct/gateway Responses
+and Messages HTTP cases), 77 retry/recovery/role/cache regressions,
+237 cache/Memory/checkpoint/compact/runtime regressions, CTest 49/49,
+mypy 102 and formal inventory. The native account phase and guarded
+TLC model passed, with six expected counterexamples (unaffordable
+send, missing usage, wrong settlement identity, unrenewed claim,
+expired consumption and detached credit). Standalone account driver
+under unsuppressed Valgrind: 2 allocations/frees, zero bytes/errors.
+No production activation.
