@@ -206,6 +206,7 @@ def authorize_role_request(
 
 class SemanticOperation(StrEnum):
     GENERATE = "generate"
+    PREFLIGHT = "preflight"
     COUNT = "input_tokens"
     COMPACT = "compact"
     COMPACT_TRANSACTION = "compact_transaction"

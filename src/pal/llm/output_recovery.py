@@ -49,6 +49,7 @@ class RecoveryEndpoint(Protocol):
 
 def recovery_policy_input(
     endpoint: RecoveryEndpoint, request: LLMRequestIR, *, default_attempts: int,
+    authorized_output_ceiling: int | None = None,
 ) -> RecoveryPolicyInput:
     capabilities = dict(endpoint.capabilities_blob or {})
     raw = capabilities.get("max_output_recovery")
@@ -57,6 +58,11 @@ def recovery_policy_input(
     explicit = request.metadata.get("max_output_recovery_enabled")
     endpoint_default = _positive_int(endpoint.max_output_tokens)
     upper = _positive_int(recovery.get("upper_limit", capabilities.get("max_output_tokens_upper_limit")))
+    if authorized_output_ceiling is not None:
+        # The authenticated role reservation is an additional hard ceiling,
+        # not a model setting a worker may extend.
+        endpoint_default = authorized_output_ceiling
+        upper = min(upper or request.policy.max_output_tokens, authorized_output_ceiling)
     raw_continuations = recovery.get(
         "max_continuations",
         capabilities.get("max_output_recovery_attempts", default_attempts),

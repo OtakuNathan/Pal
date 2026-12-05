@@ -11,6 +11,7 @@ import contextlib
 import hashlib
 import json
 from collections.abc import AsyncGenerator, Iterable
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -18,7 +19,9 @@ from typing import Any
 from pal.bunshin.llm_admission import RoleSemanticRequest, SemanticOperation
 from pal.bunshin.llm_proxy import LLMProxyError
 from pal.llm.endpoint import ShapeEndpointInvoker
-from pal.llm.ir import LLMFinishReason, LLMMessageIR, LLMRequestIR, LLMResponseDeltaKind, LLMResponseIR, MessageRole, MessageState, ReplayEnvelope
+from pal.llm.attempts import LLMAttemptResult
+from pal.llm.output_recovery import stream_recovery_updates
+from pal.llm.ir import LLMFinishReason, LLMMessageIR, LLMRequestIR, LLMResponseDeltaKind, LLMResponseIR, LLMResponseUpdate, MessageRole, MessageState, ReplayEnvelope
 from pal.llm.models import LLMEndpointModel
 from pal.llm.native_model_invocation import NativePull
 from pal.llm.native_model_service import NativeAttemptRejected, NativeAuxKind, NativeCompactionProposal, NativeCountMode, NativeCounted
@@ -33,6 +36,27 @@ from pal.shared.json_values import thaw_json
 
 _ROLE_LOCAL_REQUEST = frozenset({"bunshin_run_id", "max_output_tokens_source", "prompt_observation_tag"})
 _ROLE_LOCAL_MESSAGE = frozenset({"_pal_input_id", "recovery_of", "retry_note"})
+_ATTEMPT_RECEIPTS: ContextVar[list[LLMAttemptResult] | None] = ContextVar("semantic_attempt_receipts", default=None)
+
+
+def _receive_next(program, receipts):
+    # The sidecar may advance a generator in different asyncio tasks.
+    # Bind the observation sink only for one synchronous owner step.
+    token = _ATTEMPT_RECEIPTS.set(receipts)
+    try:
+        return next(program)
+    finally:
+        _ATTEMPT_RECEIPTS.reset(token)
+
+
+def _attempt_value(attempt: LLMAttemptResult) -> dict[str, Any]:
+    usage = asdict(attempt.usage)
+    usage["reported_fields"] = list(usage["reported_fields"])
+    usage["raw_counters"] = [list(item) for item in usage["raw_counters"]]
+    return {"event": "semantic_attempt", "attempt_id": attempt.attempt_id, "status": attempt.status,
+            "usage": usage, "provider_generation_id": attempt.provider_generation_id,
+            "returned_model": attempt.returned_model, "actual_provider": attempt.actual_provider,
+            "service_tier": attempt.service_tier, "error_type": attempt.error_type}
 
 
 def _replay_digest(message: LLMMessageIR) -> str | None:
@@ -142,8 +166,14 @@ class NativeSemanticBroker:
         if self.runtime is not None and (self.runtime.endpoint_invoker is not self.invoker
                 or self.runtime.usage_ledger is not self.usage or not self.invoker.native_model_required or not host.owns_logical_retry):
             raise RuntimeError("semantic compact runtime must own the same native invoker and usage")
-        self.invoker.configure_attempt_sink(self.usage.record_attempt)
+        self.invoker.configure_attempt_sink(self._record_attempt)
         self._idle.set()
+
+    def _record_attempt(self, attempt: LLMAttemptResult) -> bool:
+        accepted = self.usage.record_attempt(attempt)
+        if accepted and (receipts := _ATTEMPT_RECEIPTS.get()) is not None:
+            receipts.append(attempt)
+        return accepted
 
     def has_seeded_scope(self, scope: str) -> bool:
         return scope in self._seeded
@@ -198,7 +228,14 @@ class NativeSemanticBroker:
         return replace(request, messages=tuple(messages), metadata=metadata)
 
     def _remember(self, scope: str, response: LLMResponseIR) -> None:
-        if response.finish_reason not in {LLMFinishReason.STOP, LLMFinishReason.TOOL_CALLS} or response.message.state is not MessageState.COMPLETE:
+        normal = (response.finish_reason in {LLMFinishReason.STOP, LLMFinishReason.TOOL_CALLS}
+                  and response.message.state is MessageState.COMPLETE)
+        # Strict native recovery has already authenticated the exact final
+        # replay fragment even when LENGTH remains (e.g. a committed tool).
+        # Never authorize a raw partial response from an unowned fixture.
+        certified_length = (self.runtime is not None and response.finish_reason is LLMFinishReason.LENGTH
+                            and response.message.native_response_pin is not None and response.native_recovery_binding is None)
+        if not (normal or certified_length):
             return
         proof = _replay_digest(response.message)
         if proof is not None:
@@ -234,7 +271,8 @@ class NativeSemanticBroker:
             if not self.invoker.native_direct_for(endpoint, admission_request):
                 raise LLMProxyError("semantic broker native route is not admitted", kind="native_route")
             if command.operation is SemanticOperation.GENERATE:
-                async with contextlib.aclosing(self._generate(command, endpoint, request, control)) as updates:
+                receipts: list[LLMAttemptResult] = []
+                async with contextlib.aclosing(self._generate(command, endpoint, request, control, receipts)) as updates:
                     async for update in updates:
                         yield update
             else:
@@ -251,20 +289,48 @@ class NativeSemanticBroker:
             if not self._active:
                 self._idle.set()
 
-    async def _generate(self, command, endpoint, request, control) -> AsyncGenerator[dict[str, Any], None]:
+    async def _generate(self, command, endpoint, request, control, receipts: list[LLMAttemptResult]) -> AsyncGenerator[dict[str, Any], None]:
         sequence = 0
         provider_announced = False
         terminal: LLMResponseIR | None = None
         # Trusted Manager settings bound retries. A role cannot submit a
         # provider-specific retry limit or resend the same logical request.
-        owned = self.runtime is not None
-        retry_limit = self.runtime.endpoint_retry_attempts if owned and not request.metadata.get("single_compaction_attempt") else 1
+        runtime = self.runtime
+        owned = runtime is not None
+        prepared = None
+        if runtime is not None:
+            # Count and preparation bind the same native request as Generate.
+            # The trusted role cap may exceed the resident output preference,
+            # but cannot change the mounted image or go beyond the assignment.
+            compile_program = runtime._compile_request_program(endpoint, request, retain_for="generate",
+                poll_native=True, stream_control=control, authorized_output_ceiling=command.endpoint.max_output_tokens)
+            with contextlib.closing(compile_program):
+                while True:
+                    try:
+                        effect = next(compile_program)
+                    except StopIteration as settled:
+                        prepared = settled.value
+                        break
+                    await effect.execute()
+            if prepared.compact_required:
+                result = runtime._compact_required_result(endpoint, prepared.request)
+                yield {"event": "semantic_preflight", "target_input_budget": prepared.target_input_budget,
+                       "reserved_output_tokens": result.reserved_output_tokens, "response": response_to_payload(result.response)}
+                return
+            request = prepared.request
+        retry_limit = runtime.endpoint_retry_attempts if runtime is not None and not request.metadata.get("single_compaction_attempt") else 1
         submitted: list[RequestSubmission] = []
+        rejected: set[str] = set()
         program = self.invoker.native_update_program(endpoint, request, timeout_seconds=command.timeout_seconds,
             stream_control=control, stream=command.stream, retry_limit=retry_limit,
+            generation_input=prepared.generation_input if prepared is not None else None,
             submission_sink=submitted.append if owned else None)
         with contextlib.closing(program):
-            for effect in program:
+            while True:
+                try:
+                    effect = _receive_next(program, receipts)
+                except StopIteration:
+                    break
                 if isinstance(effect, NativePull):
                     await effect.execute()
                     continue
@@ -278,6 +344,7 @@ class NativeSemanticBroker:
                         usage["raw_counters"] = [list(item) for item in usage["raw_counters"]]
                     # Never put provider bodies, credentials or raw frame
                     # captures on the role socket.
+                    rejected.add(effect.response_id)
                     yield {"event": "semantic_retry", "attempt_id": effect.response_id, "index": effect.index,
                            "delay_ms": effect.delay_ms, "reason_code": effect.reason_code, "usage": usage}
                     continue
@@ -305,6 +372,36 @@ class NativeSemanticBroker:
         # A terminal cannot outrun native stream join/attempt settlement.
         if terminal is None:
             raise LLMProxyError("native semantic stream omitted terminal", provider_started=control.provider_started)
+        if runtime is not None and terminal.finish_reason is LLMFinishReason.LENGTH:
+            initial = terminal
+            recovery = runtime._recover_length_program(endpoint, request, initial,
+                allow_discarded_retry=not command.stream, poll_native=True, stream_control=control,
+                authorized_output_ceiling=command.endpoint.max_output_tokens)
+            with contextlib.closing(recovery):
+                while True:
+                    try:
+                        effect = _receive_next(recovery, receipts)
+                    except StopIteration as settled:
+                        terminal = settled.value
+                        break
+                    await effect.execute()
+            if command.stream:
+                for effect in stream_recovery_updates(initial, terminal):
+                    if effect.delta_kind is LLMResponseDeltaKind.STATE:
+                        continue
+                    yield {"event": "semantic_update", "sequence": sequence, "delta_kind": effect.delta_kind.value,
+                           "text_delta": effect.text_delta, "tool_call": part_to_payload(effect.tool_call) if effect.tool_call else None,
+                           "item_id": effect.item_id, "item_kind": effect.item_kind.value if effect.item_kind else None,
+                           "response": response_to_payload(effect.response)}
+                    sequence += 1
+        if runtime is not None:
+            assert prepared is not None
+            # Manager records physical attempts in the native invoker.
+            # Transfer detached attempt facts to the worker without raw wire.
+            for receipt in receipts:
+                if receipt.attempt_id not in rejected and receipt.operation == "generate":
+                    yield _attempt_value(receipt)
+            runtime._remember_usage(endpoint, request, terminal, prepared.usage_prefix)
         if terminal.finish_reason is not LLMFinishReason.ERROR:
             self._remember(request.logical_scope_id, terminal)
             self.usage.record_success(endpoint_id=endpoint.endpoint_id, model_id=endpoint.model_id,
@@ -314,6 +411,20 @@ class NativeSemanticBroker:
                "tool_call": None, "item_id": "", "item_kind": None, "response": response_to_payload(terminal)}
 
     async def _auxiliary(self, command, endpoint, request, control) -> dict[str, Any]:
+        if command.operation is SemanticOperation.PREFLIGHT:
+            if self.runtime is None:
+                raise LLMProxyError("semantic preflight owner is not configured")
+            program = self.runtime._compile_request_program(endpoint, request, poll_native=True,
+                stream_control=control, authorized_output_ceiling=command.endpoint.max_output_tokens)
+            with contextlib.closing(program):
+                while True:
+                    try:
+                        effect = next(program)
+                    except StopIteration as settled:
+                        advice = self.runtime._preflight_advice(settled.value)
+                        break
+                    await effect.execute()
+            return {"event": "semantic_preflight_advice", "advice": asdict(advice)}
         if command.operation is SemanticOperation.COMPACT_TRANSACTION:
             if self.runtime is None:
                 raise LLMProxyError("semantic compact transaction owner is not configured")

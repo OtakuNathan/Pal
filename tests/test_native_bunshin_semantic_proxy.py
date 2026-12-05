@@ -524,3 +524,126 @@ def test_semantic_worker_complete_compact_transaction_and_successor(native_modul
         provider.shutdown()
         provider.server_close()
         thread.join(2)
+
+
+@pytest.mark.parametrize("mode", ["continue", "escalate", "budget", "disabled"])
+def test_role_native_owner_admits_and_recovers_one_semantic_rpc(native_module, monkeypatch, tmp_path, mode):
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from pal.bunshin.ipc import ROLE_GATEWAY_TOKEN_ENV, start_role_gateway_server, cleanup_role_gateway_endpoint
+    from pal.bunshin.llm_semantic_client import ManagerSemanticInvoker
+    from pal.bunshin.llm_semantic_proxy import NativeSemanticBroker
+    from pal.bunshin.llm_output_budget import BunshinEndpointResolver
+    from pal.bunshin.manager import BunshinRunState
+    from pal.core.runtime_config import RuntimeConfig
+    from pal.llm.contracts import LLMPreflightRequest, collect_generation
+    from pal.llm.endpoint_spec import LLMEndpointSpec
+    from pal.llm.repository import LLMEndpointRepository, RuntimeSettingRepository
+    from pal.llm.runtime import EndpointResolver, LLMRuntime
+    from pal.llm.ir import LLMFinishReason
+    from pal.shared import BunshinInvocationPack
+    from tests.test_bunshin_llm_transport import _manager
+    from tests.test_native_output_recovery import response_for
+
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            value = response_for(WireShape.OPENAI_RESPONSE, "first" if len(seen) == 1 else " second", len(seen) == 1, len(seen))
+            body = json.dumps(value).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    provider = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=provider.serve_forever, daemon=True)
+    thread.start()
+    database, manager = _manager(tmp_path)
+    host = NativeModelHost(native_module)
+    host.configure_secrets(tmp_path)
+    monkeypatch.setenv("PAL_NATIVE_ROLE_RECOVERY_KEY", "synthetic")
+    caps = {"prompt_cache": {"enabled": False}, "max_output_recovery": {
+        "enabled": mode != "disabled", "upper_limit": 512, "max_continuations": 1,
+    }}
+    configured = LLMEndpointRepository().upsert(**LLMEndpointSpec.from_value(endpoint(
+        "openai-vision", "vision", transport="http", base_url=f"http://127.0.0.1:{provider.server_port}/v1",
+        credential_ref="PAL_NATIVE_ROLE_RECOVERY_KEY", supports_streaming=False, context_window=2048 if mode == "budget" else 100000,
+        max_output_tokens=128, capabilities_blob=caps)).to_payload())
+    RuntimeSettingRepository().set_active_llm_endpoint_id(configured.endpoint_id)
+    manager.runs["run"] = BunshinRunState("session", "run", BunshinInvocationPack(invocation_id="session",
+        metadata={"preferred_endpoint_id": configured.endpoint_id, "max_output_tokens": 256}),
+        assignment_id="assignment", attempt_id="attempt")
+    monkeypatch.setattr(manager.role_gateway, "authorize", lambda token: {"assignment": {"session_id": "session"}, "attempt_id": "attempt"})
+    monkeypatch.setenv(ROLE_GATEWAY_TOKEN_ENV, "synthetic-token")
+
+    def forbidden(*_, **__):
+        pytest.fail("semantic worker cannot compile, count, recover, or invoke a portable provider")
+
+    invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden),
+        native_model_host=host, native_model_auto=True, native_model_required=True,
+        native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    native_runtime = LLMRuntime(EndpointResolver(repository=LLMEndpointRepository()), RuntimeSettingRepository(),
+        endpoint_invoker=invoker, config=RuntimeConfig(runtime_root=tmp_path), usage_ledger=manager.llm_proxy.usage)
+    worker = ManagerSemanticInvoker(tmp_path, "run")
+    worker_runtime = LLMRuntime(BunshinEndpointResolver(repository=LLMEndpointRepository(), max_output_tokens_override=256),
+        RuntimeSettingRepository(), endpoint_invoker=worker, config=RuntimeConfig(runtime_root=tmp_path))
+    monkeypatch.setattr(worker_runtime, "_compile_generation_policy", forbidden)
+    monkeypatch.setattr(worker_runtime, "_budget_program", forbidden)
+    monkeypatch.setattr(worker_runtime, "_recover_length_program", forbidden)
+    monkeypatch.setattr(type(codec_for_shape(WireShape.OPENAI_RESPONSE)), "encode", forbidden)
+    monkeypatch.setattr(invoker.transport, "frames", forbidden)
+    request = LLMRequestIR((LLMMessageIR(MessageRole.USER, (TextPartIR("question" * (4000 if mode == "budget" else 1)),)),),
+        (), GenerationPolicyIR(128 if mode == "escalate" else 256),
+        metadata={"max_output_recovery_enabled": True} if mode != "disabled" else {})
+
+    async def run():
+        manager.native_semantic_broker = NativeSemanticBroker(invoker, usage=manager.llm_proxy.usage, runtime=native_runtime)
+        server, _ = await start_role_gateway_server(tmp_path, manager._handle_role_client)
+        try:
+            advice = await worker_runtime.preflight(LLMPreflightRequest(request))
+            assert advice.status == ("compact_required" if mode == "budget" else "ready")
+            assert advice.reserved_output_tokens == (128 if mode == "escalate" else 256)
+            assert seen == []
+            result = await collect_generation(worker_runtime.generate(request))
+            if mode == "budget":
+                assert result.finish_reason is LLMFinishReason.COMPACT_REQUIRED
+                assert result.target_input_budget > 0 and result.reserved_output_tokens == 256
+                assert seen == []
+                assert worker_runtime.usage_ledger.snapshot()["successful_request_count"] == 0
+                return
+            assert result.response.finish_reason is (LLMFinishReason.LENGTH if mode == "disabled" else LLMFinishReason.STOP)
+            assert result.text == ("first" if mode == "disabled" else " second" if mode == "escalate" else "first second")
+            count = 1 if mode == "disabled" else 2
+            assert len(seen) == count and len(result.response.attempt_ids) == count
+            assert seen[0]["max_output_tokens"] == (128 if mode == "escalate" else 256)
+            assert all(wire["max_output_tokens"] <= 256 for wire in seen)
+            if mode == "continue":
+                assert "Output limit reached" in json.dumps(seen[1])
+            for ledger in (manager.llm_proxy.usage, worker_runtime.usage_ledger):
+                snapshot = ledger.snapshot()
+                assert snapshot["provider_response_count"] == count
+                assert snapshot["successful_request_count"] == 1
+                assert snapshot["input_tokens"] == (11 if count == 1 else 23)
+        finally:
+            worker_runtime.close()
+            server.close()
+            await server.wait_closed()
+            await cleanup_role_gateway_endpoint(tmp_path)
+            await manager.native_semantic_broker.aclose()
+            manager.native_semantic_broker = None
+
+    try:
+        asyncio.run(run())
+    finally:
+        invoker.close()
+        database.close()
+        provider.shutdown()
+        provider.server_close()
+        thread.join(2)

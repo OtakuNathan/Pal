@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterable, Iterator
 from typing import Any, Protocol, runtime_checkable
 
 from pal.llm.attempts import LLMAttemptResult
+from pal.llm.contracts import LLMPreflightAdvice
 from pal.llm.ir import LLMRequestIR, LLMResponseIR, LLMResponseUpdate, ReplayEnvelope
 from pal.llm.models import LLMEndpointModel
 from pal.llm.model_hooks import ModelHookRegistry
@@ -98,6 +99,15 @@ class SemanticRetryInvokerPort(Protocol):
     """The remote native owner has sole logical retry authority."""
     @property
     def owns_logical_retry(self) -> bool: ...
+
+
+@runtime_checkable
+class SemanticGenerationInvokerPort(Protocol):
+    """The remote native owner compiles, admits and recovers the logical generation."""
+    @property
+    def owns_logical_generation(self) -> bool: ...
+    def preflight_request(self, endpoint: LLMEndpointModel, request: LLMRequestIR, *,
+                          timeout_seconds: float = 180.0, stream_control: LLMStreamControl | None = None) -> LLMPreflightAdvice: ...
 
 
 @runtime_checkable

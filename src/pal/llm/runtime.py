@@ -33,7 +33,7 @@ from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import _failure as native_failure_exception, NativeDelay, NativePull, NativeProgramItem, materialize_presentation, join_native_recovery_count
 from pal.llm.native_model_service import RecoveryAction, NativeRecoveryBudgetReceipt, NativeStreamReceipt, NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
-from pal.llm.invocation_contracts import CacheTurnInvokerPort, KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort, SemanticRequestInvokerPort, SemanticCompactInvokerPort, SemanticRetryInvokerPort
+from pal.llm.invocation_contracts import CacheTurnInvokerPort, KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort, SemanticRequestInvokerPort, SemanticCompactInvokerPort, SemanticRetryInvokerPort, SemanticGenerationInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix, LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent, NativeSwitchPrompt
 from pal.llm.ir import (
@@ -1468,10 +1468,18 @@ class LLMRuntime:
 
     def _preflight_response(self, request: LLMPreflightRequest, *, stream_control: LLMStreamControl | None = None) -> LLMPreflightAdvice:
         endpoint = self._preflight_endpoint(request)
+        invoker = self.endpoint_invoker
+        if isinstance(invoker, SemanticGenerationInvokerPort) and invoker.owns_logical_generation:
+            return invoker.preflight_request(endpoint, request.request, stream_control=stream_control)
         return self._preflight_advice(self._compile_request(endpoint, request.request, stream_control=stream_control))
 
     async def preflight(self, request: LLMPreflightRequest) -> LLMPreflightAdvice:
         endpoint = self._preflight_endpoint(request)
+        invoker = self.endpoint_invoker
+        if isinstance(invoker, SemanticGenerationInvokerPort) and invoker.owns_logical_generation:
+            control = LLMStreamControl()
+            portable = self._portable_worker_request(request.request)
+            return await self._await_native_job(lambda: invoker.preflight_request(endpoint, portable, stream_control=control), control)
         if self._native_model_required() or self._native_direct_for(endpoint, request.request):
             prepared = await _run_native_async(self._compile_request_program(
                 endpoint, request.request, stream_control=LLMStreamControl(), poll_native=True,
@@ -1711,8 +1719,13 @@ class LLMRuntime:
                         if response is None:
                             raise RuntimeError("native generation produced no response")
                     else:
-                        response, _ = invoker.invoke(endpoint, effective, **invoke_kwargs)
-                    if response.finish_reason == LLMFinishReason.LENGTH:
+                        response, updates = invoker.invoke(endpoint, effective, **invoke_kwargs)
+                    if response.finish_reason == LLMFinishReason.COMPACT_REQUIRED and self._semantic_generation_owner():
+                        completion = updates[-1].completion
+                        if completion is None:
+                            raise LLMRequestPreparationError("semantic generation omitted its compact advice")
+                        return completion
+                    if response.finish_reason == LLMFinishReason.LENGTH and not self._semantic_generation_owner():
                         response = self._recover_length(endpoint, effective, response)
                     if response.finish_reason == LLMFinishReason.ERROR:
                         raise _accounted_response_error(endpoint, response)
@@ -1727,7 +1740,8 @@ class LLMRuntime:
                         self.last_projection_receipt = receipt
                         if (facts := _CALL_FACTS.get()) is not None:
                             facts["projection_receipt"] = receipt
-                    self._remember_usage(endpoint, effective, response, prepared.usage_prefix)
+                    if not self._semantic_generation_owner():
+                        self._remember_usage(endpoint, effective, response, prepared.usage_prefix)
                     return self._success(endpoint, response, projection_receipt=receipt)
                 except LLMEndpointSpecStaleError as exc:
                     if allow_stale_refresh and not effective.metadata.get("single_compaction_attempt"):
@@ -2020,7 +2034,7 @@ class LLMRuntime:
                             if (
                                 update.delta_kind == LLMResponseDeltaKind.STATE
                                 and update.response.finish_reason
-                                == LLMFinishReason.LENGTH
+                                == LLMFinishReason.LENGTH and not self._semantic_generation_owner()
                             ):
                                 continue
                             yield update
@@ -2029,7 +2043,11 @@ class LLMRuntime:
                             updates.close()
                     completed = (materialize_presentation(last_update) if isinstance(last_update, NativePresentationUpdate)
                                  else last_update.response if last_update is not None else _text_response("", LLMFinishReason.ERROR))
-                    if completed.finish_reason == LLMFinishReason.LENGTH:
+                    if completed.finish_reason == LLMFinishReason.COMPACT_REQUIRED and self._semantic_generation_owner():
+                        if not isinstance(last_update, LLMResponseUpdate) or last_update.completion is None:
+                            raise LLMRequestPreparationError("semantic generation omitted its compact advice")
+                        return  # the exact remote completion was already yielded
+                    if completed.finish_reason == LLMFinishReason.LENGTH and not self._semantic_generation_owner():
                         recovered = yield from self._recover_length_program(
                             endpoint, effective, completed,
                             allow_discarded_retry=False, poll_native=poll_native,
@@ -2055,7 +2073,8 @@ class LLMRuntime:
                         self.last_projection_receipt = receipt
                         if (facts := _CALL_FACTS.get()) is not None:
                             facts["projection_receipt"] = receipt
-                    self._remember_usage(endpoint, effective, completed, prepared.usage_prefix)
+                    if not self._semantic_generation_owner():
+                        self._remember_usage(endpoint, effective, completed, prepared.usage_prefix)
                     self._record_success(endpoint, completed)
                     self.last_endpoint_id = endpoint.endpoint_id
                     if (facts := _CALL_FACTS.get()) is not None:
@@ -2647,11 +2666,17 @@ class LLMRuntime:
         count_native: bool = True, stream_control: LLMStreamControl | None = None, poll_native: bool, retain_for: Literal["generate", "auxiliary"] | None = None,
         compact_preparation: NativeCompactPreparation | None = None,
         switch_advice_host: NativeModelHost | None = None,
+        authorized_output_ceiling: int | None = None,
     ) -> Generator[NativePull, None, PreparedLLMRequest]:
         if switch_advice_host is not None and (check_replay or retain_for is not None or poll_native or compact_preparation is not None):
             raise LLMRequestPreparationError("Native switch advice cannot submit or retain generation")
         endpoint = LLMEndpointSpec.from_value(endpoint)
         endpoint_request = replace(request, model_hint=endpoint.model_id)
+        if retain_for == "generate" and self._semantic_generation_owner():
+            # The immutable role assignment and trusted Manager own the
+            # actual preparation. Never perform provider-dependent work or
+            # a second count before its semantic RPC.
+            return PreparedLLMRequest(endpoint, endpoint_request, 0, 0)
         hooked = (
             endpoint_request
             if self._native_policy_owner() or bool(request.metadata.get("model_hooks_already_applied"))
@@ -2680,7 +2705,9 @@ class LLMRuntime:
             from pal.llm.cache_capabilities import supports_request_instructions
             if not supports_request_instructions(endpoint.wire_shape, endpoint.model_id, endpoint.base_url, endpoint.capabilities_blob):
                 raise LLMRequestPreparationError("Endpoint does not support request-scoped instructions")
-        policy = self._compile_generation_policy(endpoint, hooked.policy, request, check_replay=check_replay)
+        policy_endpoint = (replace(endpoint, max_output_tokens=authorized_output_ceiling)
+                           if authorized_output_ceiling is not None else endpoint)
+        policy = self._compile_generation_policy(policy_endpoint, hooked.policy, request, check_replay=check_replay)
         replay_bindings = compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints)
         prepared = replace(hooked, policy=policy, model_hint=endpoint.model_id, metadata={
             **dict(hooked.metadata), REPLAY_BINDINGS_KEY: replay_bindings,
@@ -2888,6 +2915,10 @@ class LLMRuntime:
 
     def _native_model_required(self) -> bool:
         return isinstance(self.endpoint_invoker, ShapeEndpointInvoker) and self.endpoint_invoker.native_model_required
+
+    def _semantic_generation_owner(self) -> bool:
+        invoker = self.endpoint_invoker
+        return isinstance(invoker, SemanticGenerationInvokerPort) and invoker.owns_logical_generation
 
     def _native_policy_owner(self) -> bool:
         invoker = self.endpoint_invoker
@@ -3232,13 +3263,14 @@ class LLMRuntime:
     def _native_recover_length_program(
         self, host: NativeModelHost, endpoint: LLMEndpointModel, request: LLMRequestIR, first: LLMResponseIR, *,
         allow_discarded_retry: bool, poll_native: bool, stream_control: LLMStreamControl | None,
-        default_attempts: int,
+        default_attempts: int, authorized_output_ceiling: int | None = None,
     ) -> Generator[NativePull, None, LLMResponseIR]:
         owned_budget = host.owns_recovery_budget and first.native_recovery_binding is not None
         if self._native_model_required() and not owned_budget:
             raise LLMRequestPreparationError("native output recovery omitted its retained generation binding")
         transaction = host.recovery_transaction(
-            endpoint.endpoint_id, recovery_policy_input(endpoint, request, default_attempts=default_attempts),
+            endpoint.endpoint_id, recovery_policy_input(endpoint, request, default_attempts=default_attempts,
+                authorized_output_ceiling=authorized_output_ceiling),
             first, allow_discarded_retry=allow_discarded_retry,
         )
         step = transaction.step()
@@ -3342,6 +3374,7 @@ class LLMRuntime:
         self, endpoint: LLMEndpointModel, request: LLMRequestIR, first: LLMResponseIR, *,
         allow_discarded_retry: bool, poll_native: bool,
         stream_control: LLMStreamControl | None = None,
+        authorized_output_ceiling: int | None = None,
     ) -> Generator[NativePull, None, LLMResponseIR]:
         if first.finish_reason != LLMFinishReason.LENGTH:
             return first
@@ -3381,6 +3414,7 @@ class LLMRuntime:
                 return (yield from self._native_recover_length_program(
                     native_host, endpoint, request, first, allow_discarded_retry=allow_discarded_retry,
                     poll_native=poll_native, stream_control=stream_control, default_attempts=default_attempts,
+                    authorized_output_ceiling=authorized_output_ceiling,
                 ))
             finally:
                 if binding is not None:

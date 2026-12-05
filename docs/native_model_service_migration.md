@@ -998,3 +998,29 @@ Verification: 59 native retry/recovery/architecture regressions and
 modules. Local HTTP rejection fixtures prove one logical admission with
 two or three byte-identical physical invocations; the tests forbid
 portable invocation, retry classification and timer re-entry.
+
+### Manager-owned semantic generation and preflight
+
+The authorized role's semantic RPC now invokes the shared native
+preflight/retained generation before sending. The assignment output cap
+is an explicit trusted input to compilation and recovery (it may exceed
+the resident default, but recovery may not exceed the assignment). The
+worker does not compile generation policy, perform a redundant preflight
+count, reconstruct a LENGTH fragment or issue another logical request
+for recovery. The separate advisory preflight RPC also calls Manager's
+native preparation. An exact compact-required receipt has no provider
+acceptance or usage; its selected budget is retained as completion facts.
+Physical success/recovery attempt receipts carry bounded detached usage
+and exact identities, never raw provider envelopes, credentials or
+diagnostic captures. The Manager's and worker's independent ledgers agree
+on the underlying physical attempts, not just the merged terminal usage.
+The observer is bound only while synchronously advancing one effect,
+because the sidecar is allowed to resume the generator in different tasks.
+
+Verification: 79 native role/recovery/replay/architecture regressions
+and 140 transport, ownership, runtime, retry and failure regressions
+passed; mypy 102. Four real role-gateway HTTP cases verify independent
+preflight, role reservation above resident preference, continuation,
+discarded escalation capped at assignment, disabled recovery and
+compact-required without provider submission, with portable worker
+compiler, budget, recovery, key resolution and codec forbidden.

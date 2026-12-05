@@ -13,6 +13,7 @@ from pal.bunshin.ipc import BunshinManagerClient, BunshinRoleGatewayClient, LLM_
 from pal.foundation.fd_lease import FdCloseOutcome, FdLease
 from pal.foundation.sidecar import SidecarRpcError
 from pal.llm.attempts import LLMAttemptResult
+from pal.llm.contracts import LLMGenerationResult, LLMPreflightAdvice
 from pal.llm.endpoint_spec import endpoint_spec_fingerprint
 from pal.llm.ir import LLMFinishReason, LLMRequestIR, LLMResponseDeltaKind, LLMResponseIR, LLMResponseUpdate, LLMUsageIR, ReplayEnvelope, WireShape
 from pal.llm.models import LLMEndpointModel
@@ -70,6 +71,10 @@ class ManagerSemanticInvoker:
     @property
     def owns_logical_retry(self) -> bool:
         return True  # native v3 Manager, not a provider-frame client
+
+    @property
+    def owns_logical_generation(self) -> bool:
+        return True  # semantic requests enter the Manager's retained native service
 
     def _client(self, timeout: float):
         token = str(os.environ.get(ROLE_GATEWAY_TOKEN_ENV) or "").strip()
@@ -197,6 +202,8 @@ class ManagerSemanticInvoker:
         terminal = None
         retry_origin = ""
         retry_index = 0
+        accepted_id = ""
+        observed_attempts: set[str] = set()
         events = self._events(endpoint, request, operation="generate", stream=stream, timeout=timeout,
                               control=control, request_id=request_id)
         try:
@@ -229,8 +236,44 @@ class ManagerSemanticInvoker:
                     if (not isinstance(identity, str) or not identity
                             or retry_origin and identity != f"{retry_origin}-retry-{retry_index}"):
                         raise LLMTransportError("semantic provider acceptance has wrong attempt identity")
+                    accepted_id = identity
                     if submission_sink is not None:
                         submission_sink(RequestSubmission(identity, str(endpoint.endpoint_id), str(endpoint.model_id), request.message_ids()))
+                    continue
+                if event.get("event") == "semantic_preflight":
+                    if (set(event) != {"event", "target_input_budget", "reserved_output_tokens", "response"}
+                            or terminal is not None or control.provider_started or sequence or retry_index
+                            or not isinstance(event["response"], Mapping)
+                            or type(event["target_input_budget"]) is not int or event["target_input_budget"] <= 0
+                            or type(event["reserved_output_tokens"]) is not int or event["reserved_output_tokens"] <= 0):
+                        raise LLMTransportError("invalid semantic compact advice")
+                    response = response_from_payload(event["response"])
+                    if response.finish_reason is not LLMFinishReason.COMPACT_REQUIRED or response.attempt_ids:
+                        raise LLMTransportError("semantic compact advice contains provider settlement")
+                    terminal = LLMResponseUpdate(response, LLMResponseDeltaKind.STATE, completion=LLMGenerationResult(
+                        response=response, target_input_budget=event["target_input_budget"], reserved_output_tokens=event["reserved_output_tokens"],
+                        preferred_endpoint_id=str(endpoint.endpoint_id), preferred_model_id=str(endpoint.model_id)))
+                    continue
+                if event.get("event") == "semantic_attempt":
+                    keys = {"event", "attempt_id", "status", "usage", "provider_generation_id", "returned_model",
+                            "actual_provider", "service_tier", "error_type"}
+                    identity = event.get("attempt_id")
+                    if (set(event) != keys or terminal is not None or not accepted_id or type(identity) is not str
+                            or not 1 <= len(identity) <= 128 or identity in observed_attempts
+                            or any(not (char.isascii() and (char.isalnum() or char in "_-")) for char in identity)
+                            or (not observed_attempts and identity != accepted_id)
+                            or event["status"] not in {"success", "failed"}
+                            or any(type(event[key]) is not str for key in keys - {"event", "usage"})):
+                        raise LLMTransportError("invalid semantic physical attempt receipt")
+                    usage = NativeProviderEvidence.read({"usage": event["usage"]}).usage
+                    if usage is None:
+                        raise LLMTransportError("semantic physical attempt omitted usage facts")
+                    observed_attempts.add(identity)
+                    if self._attempt_sink is not None:
+                        self._attempt_sink(LLMAttemptResult(identity, str(endpoint.endpoint_id), str(endpoint.model_id),
+                            str(endpoint.provider), event["status"], usage, provider_generation_id=event["provider_generation_id"],
+                            returned_model=event["returned_model"], actual_provider=event["actual_provider"],
+                            service_tier=event["service_tier"], error_type=event["error_type"]))
                     continue
                 if (terminal is not None or event.get("event") != "semantic_update"
                         or type(event.get("sequence")) is not int or event["sequence"] != sequence):
@@ -253,7 +296,9 @@ class ManagerSemanticInvoker:
             if terminal is None:
                 raise LLMTransportError("semantic broker omitted terminal response")
             response = terminal.response
-            if self._attempt_sink is not None and response.attempt_ids:
+            if observed_attempts and not set(response.attempt_ids).issubset(observed_attempts):
+                raise LLMTransportError("semantic terminal attempt identities do not match receipts")
+            if self._attempt_sink is not None and response.attempt_ids and not observed_attempts:
                 self._attempt_sink(LLMAttemptResult(
                     attempt_id=response.attempt_ids[-1], endpoint_id=str(endpoint.endpoint_id), model_id=str(endpoint.model_id),
                     provider=str(endpoint.provider), status="failed" if response.finish_reason is LLMFinishReason.ERROR else "success",
@@ -292,6 +337,23 @@ class ManagerSemanticInvoker:
             return receipt
         finally:
             events.close()
+
+    def preflight_request(self, endpoint: LLMEndpointModel, request: LLMRequestIR, *,
+                          timeout_seconds: float = 180.0, stream_control: LLMStreamControl | None = None) -> LLMPreflightAdvice:
+        receipt = self._auxiliary(endpoint, request, "preflight", timeout_seconds=timeout_seconds, stream_control=stream_control)
+        advice = receipt.get("advice")
+        if (set(receipt) != {"event", "advice"} or receipt["event"] != "semantic_preflight_advice"
+                or not isinstance(advice, Mapping)
+                or set(advice) != {"status", "active_model", "fallback_chain", "target_input_budget", "reserved_output_tokens", "breakdown"}
+                or advice["status"] not in {"ready", "compact_required"} or advice["active_model"] != endpoint.model_id
+                or advice["fallback_chain"] != [] or type(advice["target_input_budget"]) is not int or advice["target_input_budget"] < 0
+                or type(advice["reserved_output_tokens"]) is not int or advice["reserved_output_tokens"] <= 0
+                or not isinstance(advice["breakdown"], Mapping)
+                or any(type(value) not in {str, int, bool, type(None)} for value in advice["breakdown"].values())):
+            raise LLMTransportError("invalid semantic preflight receipt")
+        return LLMPreflightAdvice(status=advice["status"], active_model=advice["active_model"],
+            target_input_budget=advice["target_input_budget"], reserved_output_tokens=advice["reserved_output_tokens"],
+            breakdown=dict(advice["breakdown"]))
 
     def count_request(self, endpoint: LLMEndpointModel, request: LLMRequestIR, *, compact_source: bool = False,
                       timeout_seconds: float = 180.0, stream_control: LLMStreamControl | None = None) -> int:
