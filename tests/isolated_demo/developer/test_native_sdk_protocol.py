@@ -473,3 +473,75 @@ def test_responses_incomplete_reason_has_exact_recovery_authority(driver, reason
         assert result["status"] == "failed"
         assert result["extent"] == 2
         assert result["kind"] == (5 if expected == "provider" else 6)
+
+
+@pytest.mark.parametrize("variant", ["valid", "wrong_type", "wrong_token", "wrong_final", "bad_byte"])
+def test_responses_logprobs_stream_and_terminal_different_schema(driver, variant):
+    from copy import deepcopy
+
+    events, expected = documented_responses_reasoning_and_annotations()
+    events = deepcopy(events)
+    stream = {"token": "answer", "logprob": -0.5, "top_logprobs": [{"token": "answer", "logprob": -0.5}]}
+    terminal = {**stream, "bytes": [97], "top_logprobs": [{**stream["top_logprobs"][0], "bytes": [97]}]}
+    delta = next(e for e in events if e["type"] == "response.output_text.delta")
+    done = next(e for e in events if e["type"] == "response.output_text.done")
+    delta["logprobs"] = "not an array" if variant == "wrong_type" else [stream]
+    done["logprobs"] = [{**stream, "token": "different"}] if variant == "wrong_token" else [stream]
+    if variant == "wrong_final":
+        terminal["logprob"] = -0.75
+    if variant == "bad_byte":
+        terminal["bytes"] = [256]
+    for e in events:
+        if e["type"] == "response.content_part.done" and e["output_index"] == 1:
+            e["part"]["logprobs"] = [terminal]
+        if e["type"] == "response.output_item.done" and e["output_index"] == 1:
+            e["item"]["content"][0]["logprobs"] = [terminal]
+        if e["type"] == "response.completed":
+            e["response"]["output"][1]["content"][0]["logprobs"] = [terminal]
+    result = run(driver, "openai_response", response_frames(events))
+    if variant == "valid":
+        assert result["status"] == "completed", result.get("diagnostic")
+        assert result["response"]["message"]["replay"]["payload"]["output"][1]["content"][0]["logprobs"] == [terminal]
+    else:
+        assert result["status"] == "failed"
+        assert result["extent"] == 2
+
+
+@pytest.mark.parametrize("reason", ["model_context_window_exceeded", "pause_turn"])
+def test_messages_documented_terminal_provider_failure(driver, reason):
+    raw = [
+        {"type": "message_start", "message": {"role": "assistant", "content": [], "id": "fixture", "type": "message"}},
+        {"type": "message_delta", "delta": {"stop_reason": reason}, "usage": {"output_tokens": 3}},
+        {"type": "message_stop"},
+    ]
+    result = run(driver, "anthropic_messages", response_frames(raw))
+    assert result["status"] == "failed"
+    assert result["kind"] == 5
+    assert result["extent"] == 2
+
+
+@pytest.mark.parametrize("variant", ["correct", "wrong_reason", "wrong_type", "contradictory_refusal"])
+def test_messages_documented_stop_metadata_combinations(driver, variant):
+    raw = [
+        {"type": "message_start", "message": {"role": "assistant", "id": "fixture", "content": [], "type": "message"}},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "fixture"}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": "stop_sequence", "stop_sequence": "END"}, "usage": {"output_tokens": 3}},
+        {"type": "message_stop"},
+    ]
+    delta = raw[-2]["delta"]
+    if variant == "wrong_reason":
+        delta["stop_reason"] = "end_turn"
+    elif variant == "wrong_type":
+        delta["stop_sequence"] = []
+    elif variant == "contradictory_refusal":
+        delta["stop_details"] = {"type": "refusal"}
+    result = run(driver, "anthropic_messages", response_frames(raw))
+    if variant == "correct":
+        assert result["status"] == "completed", result.get("diagnostic")
+        assert result["response"]["finish_reason"] == "stop"
+        assert result["response"]["message"]["parts"][0]["text"] == "fixture"
+    else:
+        assert result["status"] == "failed"
+        assert result["extent"] == 2

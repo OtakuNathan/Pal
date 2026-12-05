@@ -153,6 +153,8 @@ class AnthropicDecoder final {
   ir::Json blocks = ir::Json::array();
   std::string tool_input;
   std::uint64_t unknown_activity_count = 0;
+  bool refusal_details_seen = false;
+  std::optional<std::string> stop_sequence, raw_stop_reason;
   template <Phase::Event E> void transition() noexcept {
     if(!phase.dispatch<E>()) {
       std::fputs("native anthropic block phase invariant\n", stderr);
@@ -271,7 +273,8 @@ class AnthropicDecoder final {
                         "unsupported message start");
       ANTHROPIC_STATUS(draft.identity_result(msg));
       if(present(msg, "container")) ANTHROPIC_STATUS(anthropic_terminal_metadata(draft, msg.at("container"), false));
-      if(present(msg, "stop_details")) return semantic_error("messages start has terminal refusal details");
+      if(present(msg, "stop_details") || present(msg, "stop_reason") || present(msg, "stop_sequence"))
+        return semantic_error("messages start has terminal metadata");
       transition<Phase::Event::Start>();
       return ObservationBatchCore(Activity{});
     }
@@ -373,6 +376,10 @@ class AnthropicDecoder final {
       return observations;
     }
     if(wire.kind == message_delta) {
+      if(wire.stop_reason && (*wire.stop_reason == "model_context_window_exceeded" || *wire.stop_reason == "pause_turn")) {
+        ANTHROPIC_TRY(raw, ir::parse_json(event.data));
+        return ObservationBatchCore(failed(provider_failure(std::move(raw))));
+      }
       if(phase.state() == Phase::State::BlockOpen) {
         // The official max-token fixture may end during partial tool JSON.
         // Only this explicit terminal may abandon a speculative tool draft.
@@ -383,9 +390,19 @@ class AnthropicDecoder final {
         transition<Phase::Event::Abandon>();
       }
       ANTHROPIC_REQUIRE(phase.state() == Phase::State::BetweenBlocks, "message delta before block stop");
+      refusal_details_seen |= !wire.stop_details.is_null();
+      if(wire.stop_sequence) {
+        ANTHROPIC_REQUIRE(!stop_sequence || *wire.stop_sequence == *stop_sequence, "messages stop sequence changed");
+        stop_sequence = std::move(wire.stop_sequence);
+        draft.remember_provider_metadata("stop_sequence", *stop_sequence);
+      }
       ANTHROPIC_STATUS(anthropic_terminal_metadata(draft, std::move(wire.stop_details), true));
       ANTHROPIC_STATUS(anthropic_terminal_metadata(draft, std::move(wire.container), false));
       if(wire.stop_reason) {
+        ANTHROPIC_REQUIRE(!raw_stop_reason || *raw_stop_reason == *wire.stop_reason, "messages stop reason changed");
+        raw_stop_reason = *wire.stop_reason;
+        ANTHROPIC_REQUIRE(!refusal_details_seen || *wire.stop_reason == "refusal", "messages refusal details contradict stop reason");
+        ANTHROPIC_REQUIRE(!stop_sequence || *wire.stop_reason == "stop_sequence", "messages stop sequence contradicts stop reason");
         ANTHROPIC_TRY(reason, anthropic_finish(*wire.stop_reason, draft.has_tools()));
         ANTHROPIC_STATUS(draft.mark_result(reason));
       }
@@ -401,6 +418,8 @@ class AnthropicDecoder final {
   }
   ir::Result<ir::ResponseRef> finish_result(EndpointConfig const& config) && {
     ANTHROPIC_REQUIRE(phase.state() == Phase::State::Stopped, "missing message stop");
+    ANTHROPIC_REQUIRE(!refusal_details_seen || (raw_stop_reason && *raw_stop_reason == "refusal"), "messages refusal details contradict stop reason");
+    ANTHROPIC_REQUIRE(!stop_sequence || (raw_stop_reason && *raw_stop_reason == "stop_sequence"), "messages stop sequence contradicts stop reason");
     SemanticDraftCore replay(draft.message_id());
     for(std::size_t i = 0; i < blocks.size(); ++i) {
       auto result = read_anthropic_block(config, replay, blocks[i], i, false);
@@ -425,6 +444,11 @@ class AnthropicDecoder final {
     if(present(value, "stop_details")) ANTHROPIC_STATUS(anthropic_terminal_metadata(draft, value.at("stop_details"), true));
     if(present(value, "container")) ANTHROPIC_STATUS(anthropic_terminal_metadata(draft, value.at("container"), false));
     ANTHROPIC_TRY(raw, required_text(value, "stop_reason"));
+    ANTHROPIC_REQUIRE(!present(value, "stop_details") || raw == "refusal", "messages refusal details contradict stop reason");
+    if(present(value, "stop_sequence")) {
+      ANTHROPIC_REQUIRE(value.at("stop_sequence").is_string() && raw == "stop_sequence", "invalid messages stop sequence");
+      draft.remember_provider_metadata("stop_sequence", value.at("stop_sequence"));
+    }
     ANTHROPIC_TRY(reason, anthropic_finish(raw, draft.has_tools()));
     ANTHROPIC_STATUS(draft.mark_result(reason));
     auto accounting = evidence.usage.value_or(ir::Usage{});
@@ -484,7 +508,9 @@ public:
   static Observation decode(EndpointConfig const& config, ir::Json value, std::string id) {
     AnthropicDecoder decoder(std::move(id));
     auto reporting = decoder.report_json(value);
-    if(present(value, "error") || (present(value, "type") && value.at("type") == "error")) return decoder.failed(provider_failure(std::move(value)), reporting);
+    if(present(value, "error") || (present(value, "type") && value.at("type") == "error") ||
+       (present(value, "stop_reason") && (value.at("stop_reason") == "model_context_window_exceeded" || value.at("stop_reason") == "pause_turn")))
+      return decoder.failed(provider_failure(std::move(value)), reporting);
     if(reporting) return decoder.failed(ir_protocol_failure(*reporting));
     auto result = decoder.decode_result(config, std::move(value));
     return response_observation(std::move(result), ReplayProof::exact, std::move(decoder.evidence));

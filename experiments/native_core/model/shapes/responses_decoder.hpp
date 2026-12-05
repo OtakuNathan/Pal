@@ -28,12 +28,55 @@ inline ir::Status response_annotation(ir::Json const& annotation) {
   RESP_REQUIRE(official_wire::ResponsesAnnotation::match(type), "unknown responses annotation type");
   return {};
 }
+inline ir::Status response_logprob(ir::Json const& value, bool top = false) {
+  RESP_REQUIRE(value.is_object() && value.contains("token") && value.at("token").is_string() && value.contains("logprob") && value.at("logprob").is_number(),
+               "invalid responses log probability");
+  if(value.contains("bytes")) {
+    auto const& bytes = value.at("bytes");
+    RESP_REQUIRE(bytes.is_array(), "invalid responses log probability bytes");
+    for(auto const& byte : bytes) RESP_REQUIRE(byte.is_number_integer() && byte >= 0 && byte <= 255, "invalid responses log probability byte");
+  }
+  if(value.contains("top_logprobs")) {
+    RESP_REQUIRE(!top && value.at("top_logprobs").is_array(), "invalid responses top log probabilities");
+    for(auto const& entry : value.at("top_logprobs")) RESP_STATUS(response_logprob(entry, true));
+  }
+  return {};
+}
+inline ir::Status response_logprobs(ir::Json const& list) {
+  RESP_REQUIRE(list.is_array(), "invalid responses log probabilities");
+  for(auto const& entry : list) RESP_STATUS(response_logprob(entry));
+  return {};
+}
+// Event ResponseLogProb and terminal LogProb differ: the final object can
+// additionally carry token bytes. Compare observed evidence, never demand
+// that the stream invented fields it did not contain.
+inline bool response_logprob_matches(ir::Json const& left, ir::Json const& right) {
+  if(!right.is_object()) return false;
+  for(auto field : {"token", "logprob", "bytes"})
+    if(left.contains(field) && (!right.contains(field) || left.at(field) != right.at(field))) return false;
+  if(left.contains("top_logprobs")) {
+    if(!right.contains("top_logprobs") || !right.at("top_logprobs").is_array() || left.at("top_logprobs").size() != right.at("top_logprobs").size())
+      return false;
+    for(std::size_t i = 0; i < left.at("top_logprobs").size(); ++i)
+      if(!response_logprob_matches(left.at("top_logprobs")[i], right.at("top_logprobs")[i])) return false;
+  }
+  return true;
+}
+inline bool response_logprob_prefix(ir::Json const& left, ir::Json const& right) {
+  if(!right.is_array() || right.size() < left.size()) return false;
+  for(std::size_t i = 0; i < left.size(); ++i)
+    if(!response_logprob_matches(left[i], right[i])) return false;
+  return true;
+}
 inline bool response_metadata_prefix(ir::Json const& left, ir::Json const& right) {
   for(auto name : {"annotations", "logprobs"}) {
     if(!present(left, name) || left.at(name).empty()) continue;
     if(!present(right, name) || !right.at(name).is_array() || right.at(name).size() < left.at(name).size()) return false;
-    for(std::size_t i = 0; i < left.at(name).size(); ++i)
-      if(left.at(name)[i] != right.at(name)[i]) return false;
+    if(std::string_view(name) == "logprobs") {
+      if(!response_logprob_prefix(left.at(name), right.at(name))) return false;
+    } else
+      for(std::size_t i = 0; i < left.at(name).size(); ++i)
+        if(left.at(name)[i] != right.at(name)[i]) return false;
   }
   return true;
 }
@@ -48,6 +91,7 @@ inline ir::Result<std::string> response_block_text(ir::Json const& block, bool r
   else {
     RESP_STATUS(require_fields_result(block, {"type", "text", "annotations", "logprobs"}));
     for(auto name : {"annotations", "logprobs"}) RESP_REQUIRE(!present(block, name) || block.at(name).is_array(), "invalid responses text metadata");
+    if(present(block, "logprobs")) RESP_STATUS(response_logprobs(block.at("logprobs")));
     if(present(block, "annotations"))
       for(auto const& annotation : block.at("annotations")) RESP_STATUS(response_annotation(annotation));
   }
@@ -509,6 +553,14 @@ class ResponsesDecoder final {
       auto& part = (*active)[summary ? "summary" : "content"].back();
       auto refusal = kind == refusal_delta;
       RESP_REQUIRE((part.at("type") == "refusal") == refusal, "responses delta block type mismatch");
+      if(!event.logprobs.is_null()) {
+        RESP_STATUS(response_logprobs(event.logprobs));
+        if(!event.logprobs.empty()) {
+          auto& list = part["logprobs"];
+          if(list.is_null()) list = ir::Json::array();
+          for(auto& entry : event.logprobs) list.push_back(std::move(entry));
+        }
+      }
       part.at(refusal ? "refusal" : "text").get_ref<std::string&>() += event.delta;
       RESP_TRY(observed, reasoning ? draft.reason_result(std::move(event.delta)) : draft.append_result(std::move(event.delta)));
       transition<Phase::Event::TextDelta>();
@@ -519,11 +571,16 @@ class ResponsesDecoder final {
       bool reasoning = summary || kind == reasoning_text_done;
       RESP_STATUS(block_check(event, summary, reasoning));
       RESP_REQUIRE(phase.state() == Phase::State::BlockOpen, "responses repeated block finish");
-      auto const& part = active->at(summary ? "summary" : "content").back();
+      auto& part = active->at(summary ? "summary" : "content").back();
       auto refusal = kind == refusal_done;
       RESP_REQUIRE((part.at("type") == "refusal") == refusal, "responses done block type mismatch");
       RESP_TRY(expected, response_block_text(part, reasoning, reasoning && !summary));
       RESP_REQUIRE(expected == (refusal ? event.refusal : event.text), "responses final block text mismatch");
+      if(!event.logprobs.is_null()) {
+        RESP_STATUS(response_logprobs(event.logprobs));
+        RESP_REQUIRE(!present(part, "logprobs") || response_logprob_prefix(part.at("logprobs"), event.logprobs), "responses final log probabilities mismatch");
+        part["logprobs"] = std::move(event.logprobs);
+      }
       transition<Phase::Event::TextDone>();
       return ObservationBatchCore(Activity{});
     }

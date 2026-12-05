@@ -70,7 +70,7 @@ struct Event {
   std::optional<std::int64_t> sequence;
   std::optional<DeltaKind> delta_kind;
   std::string text;
-  std::optional<std::string> stop_reason;
+  std::optional<std::string> stop_reason, stop_sequence;
 };
 inline ir::Result<Event> parse(std::string_view input, ir::JsonScanMode mode = ir::JsonScanMode::automatic) {
   auto projected = sw::parse<Traits>(input, mode);
@@ -162,6 +162,11 @@ inline ir::Result<Event> parse(std::string_view input, ir::JsonScanMode mode = i
       if(slot.present() && slot.type != sw::Type::object) return sw::schema("invalid messages terminal metadata");
       if(field == Delta::stop_details) event.stop_details = std::move(slot.retained);
       else event.container = std::move(slot.retained);
+    }
+    auto& stop_sequence = delta.get(Delta::stop_sequence);
+    if(stop_sequence.present()) {
+      if(stop_sequence.type != sw::Type::string) return sw::schema("invalid messages stop sequence");
+      event.stop_sequence = std::move(stop_sequence.text);
     }
     auto& stop = delta.get(Delta::stop_reason);
     if(stop.present()) {

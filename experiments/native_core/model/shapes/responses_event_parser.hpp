@@ -32,6 +32,7 @@ enum class Field : std::uint8_t {
   part,
   annotation,
   annotation_index,
+  logprobs,
   reasoning,
   transformations,
   diagnostics,
@@ -51,9 +52,9 @@ using FieldDfa =
             Name<"content_index", Field::content>, Name<"summary_index", Field::summary>, Name<"delta", Field::delta>, Name<"text", Field::text>,
             Name<"refusal", Field::refusal>, Name<"arguments", Field::arguments>, Name<"response", Field::response>, Name<"item", Field::item>,
             Name<"part", Field::part>, Name<"annotation", Field::annotation>, Name<"annotation_index", Field::annotation_index>,
-            Name<"reasoning", Field::reasoning>, Name<"input_transformations", Field::transformations>, Name<"prompt_cache_diagnostics", Field::diagnostics>,
-            Name<"usage", Field::usage>, Name<"output", Field::output_items>, Name<"id", Field::provider_id>, Name<"model", Field::model>,
-            Name<"provider", Field::provider>, Name<"service_tier", Field::service_tier>>;
+            Name<"logprobs", Field::logprobs>, Name<"reasoning", Field::reasoning>, Name<"input_transformations", Field::transformations>,
+            Name<"prompt_cache_diagnostics", Field::diagnostics>, Name<"usage", Field::usage>, Name<"output", Field::output_items>,
+            Name<"id", Field::provider_id>, Name<"model", Field::model>, Name<"provider", Field::provider>, Name<"service_tier", Field::service_tier>>;
 constexpr std::string_view evidence_key(Field field) noexcept {
   switch(field) {
   case Field::reasoning:
@@ -171,6 +172,7 @@ struct Event {
   std::optional<std::string> item_id;
   std::int64_t output = 0, content = 0, summary = 0, annotation_index = 0;
   std::string delta, text, refusal, arguments;
+  ir::Json logprobs; // output-text only; retained for terminal evidence
   ir::Json payload;  // response, item or part, depending on event contract
   ir::Json evidence; // only selected outer reporting subtrees; null for ordinary deltas
 };
@@ -211,6 +213,11 @@ class Sink final : public ir::JsonTokenSink {
       mark(false, true);
       if(auto key = evidence_key(field_); !key.empty()) {
         if(value.is_object() || value.is_array()) event_.evidence[std::string(key)] = std::move(value);
+        return true;
+      }
+      if(field_ == Field::logprobs && value.is_array()) {
+        event_.logprobs = std::move(value);
+        good_ |= bit(field_);
         return true;
       }
       if(value.is_object()) {
@@ -302,6 +309,7 @@ class Sink final : public ir::JsonTokenSink {
     if(!node()) return false;
     const bool retained = nested_.empty()
                               ? ((field_ == Field::response || field_ == Field::item || field_ == Field::part || field_ == Field::annotation) && object) ||
+                                    (field_ == Field::logprobs && !object) ||
                                     (!evidence_key(field_).empty() && (field_ == Field::reasoning || field_ == Field::diagnostics || field_ == Field::usage ||
                                                                        field_ == Field::transformations || field_ == Field::output_items))
                               : nested_.back().value.has_value();
@@ -413,6 +421,9 @@ public:
     if((good_ & contract->required) != contract->required) return schema("missing or invalid responses event field");
     if((contract->required & bit(Field::output)) && contract->kind != Kind::item_added && (nonnull_ & bit(Field::item_id) & ~good_))
       return schema("invalid responses event item identity");
+    if(contract->kind == Kind::text_delta || contract->kind == Kind::text_done) {
+      if((seen_ & bit(Field::logprobs)) && !(good_ & bit(Field::logprobs))) return schema("invalid responses logprobs");
+    } else if(nonnull_ & bit(Field::logprobs)) return schema("responses logprobs outside output text");
     event_.kind = contract->kind;
     event_.name = contract->name;
     if(contract->required & bit(Field::response)) event_.payload = std::move(response_);

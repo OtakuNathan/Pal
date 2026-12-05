@@ -119,7 +119,7 @@ void three_parser_contract() {
       R"({"delta":{"text":"hi \uD83C\uDF31","type":"text_delta","empty":[],"null":null},"index":7,"extension":{"k":[1,{"x":2}]},"t\u0079pe":"content_block_delta"})");
   auto* a = std::get_if<aw::Event>(&anthropic);
   check(a && a->kind == aw::Kind::block_delta && a->delta_kind == aw::DeltaKind::text && a->index == 7 && a->text == "hi 🌱");
-  auto metadata = aw::parse(R"({"type":"message_delta","delta":{"stop_reason":null,"stop_sequence":[],"future":{}},"usage":{"output_tokens":3}})");
+  auto metadata = aw::parse(R"({"type":"message_delta","delta":{"stop_reason":null,"stop_sequence":null,"future":{}},"usage":{"output_tokens":3}})");
   auto* am = std::get_if<aw::Event>(&metadata);
   check(am && !am->stop_reason && am->usage.at("output_tokens") == 3);
   auto evidence = aw::parse(R"({"type":"message_delta","delta":{},"content":null,"id":"outer","sequence_number":3,
