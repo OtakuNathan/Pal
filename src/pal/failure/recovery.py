@@ -124,7 +124,8 @@ class FailureRecovery:
             )
         if signal.subsystem == "llm":
             subscription_guidance = str(signal.evidence.get("user_guidance") or "")
-            decode_failure = signal.failure_kind == "decode_error"
+            native_protocol_failure = signal.evidence.get("native_failure_kind") == "protocol"
+            decode_failure = signal.failure_kind == "decode_error" or native_protocol_failure
             verification = VerificationResult(
                 status=FAILURE_VERIFICATION_FAILED,
                 reason=(
@@ -145,6 +146,9 @@ class FailureRecovery:
                     "impact": "LLM-backed reasoning is unavailable for the current turn.",
                     "recommended_next_step": (
                         subscription_guidance if subscription_guidance else
+                        "Inspect the native LLM decode diagnostic in the service logs. "
+                        "Do not automatically resend a request whose submission is not proven absent."
+                        if native_protocol_failure else
                         "Inspect the LLM decode diagnostic in the service logs; retry the request, "
                         "or use another endpoint if the error persists."
                         if decode_failure else

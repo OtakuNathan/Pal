@@ -131,6 +131,35 @@ class FailureFlowTests(unittest.TestCase):
         self.assertNotIn("credential", result.user_feedback.next_step)
         self.assertNotIn("fallback was exhausted", result.verification.reason)
 
+    def test_native_submitted_protocol_failure_preserves_extent_and_guidance(self) -> None:
+        from pal.llm.native_model_service import FailureKind, NativeFailure, NativeModelError, SubmissionExtent
+        from pal.llm.runtime import _failure_metadata, _retryable_error_kind
+
+        failure = NativeModelError(NativeFailure(
+            FailureKind.PROTOCOL, SubmissionExtent.SUBMITTED, "invalid responses message phase",
+        ))
+        metadata = _failure_metadata(failure)
+        self.assertEqual(metadata["failure_kind"], "provider_started")
+        self.assertFalse(_retryable_error_kind(metadata["failure_kind"]))
+        self.assertEqual(metadata["failure_evidence"]["native_submission_extent"], "submitted")
+
+        core = _core_with_failure_runtime()
+        llm = _RecordingFailureLLM()
+        core.context.port_registry["llm:llm"] = llm
+        result = asyncio.run(core.handle_failure_async(
+            FailureSignal(
+                subsystem="llm", component="openai-gpt-6.2-sol", severity="high",
+                failure_kind=metadata["failure_kind"],
+                primary_blocker="invalid responses message phase",
+                evidence=metadata["failure_evidence"],
+            ),
+            origin="llm_request",
+        ))
+        self.assertEqual(llm.requests, [])
+        self.assertIn("native LLM decode diagnostic", result.user_feedback.next_step)
+        self.assertIn("Do not automatically resend", result.user_feedback.next_step)
+        self.assertNotIn("credential", result.user_feedback.next_step)
+
     def test_expected_lifecycle_delivery_failure_does_not_enter_safe_mode(self) -> None:
         core = _RecordingFailureCore()
         handler = FailureEventHandler(core=core)

@@ -3820,6 +3820,12 @@ def _log_decode_failure(exc: Exception | None, endpoint_id: str) -> None:
 def _failure_metadata(exc: Exception | None, *, error_kind: str | None = None) -> dict[str, Any]:
     error_kind = error_kind if error_kind is not None else (_classify_retry_error(exc) if exc is not None else "unknown")
     subscription = exception_error(exc) if exc is not None else None
+    native = next((item for item in _exception_chain(exc) if isinstance(item, NativeModelError)), None) if exc is not None else None
+    native_evidence = (
+        {"native_failure_kind": native.failure.kind.name.lower(),
+         "native_submission_extent": native.failure.extent.name.lower()}
+        if native is not None else {}
+    )
     return {
         **({"chatgpt_failure": subscription.to_dict(), "user_guidance": subscription.user_message}
            if subscription is not None else {}),
@@ -3828,7 +3834,7 @@ def _failure_metadata(exc: Exception | None, *, error_kind: str | None = None) -
         ),
         "failure_kind": error_kind,
         "error_type": type(exc).__name__ if exc is not None else "UnknownError",
-        "failure_evidence": {"failure_kind": error_kind, "error_type": type(exc).__name__ if exc is not None else "UnknownError"},
+        "failure_evidence": {"failure_kind": error_kind, "error_type": type(exc).__name__ if exc is not None else "UnknownError", **native_evidence},
         **({"error_diagnostic": exception_report(exc)} if exc is not None else {}),
     }
 
