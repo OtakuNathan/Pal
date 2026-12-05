@@ -149,7 +149,7 @@ def test_native_recovery_transform_preserves_exact_python_replay_and_usage(nativ
         thread.join(2)
 
 
-@pytest.mark.parametrize("mode", ["disabled", "escalate", "continue", "committed"])
+@pytest.mark.parametrize("mode", ["disabled", "escalate", "continue", "committed", "empty", "partial_tool"])
 def test_strict_runtime_length_recovery_uses_native_transform_and_preserves_oracle_behavior(native_module, monkeypatch, tmp_path, mode):
     import asyncio
     from pal.llm.contracts import collect_generation
@@ -171,6 +171,11 @@ def test_strict_runtime_length_recovery_uses_native_transform_and_preserves_orac
             if mode == "committed" and len(seen) == 1:
                 value["output"].append({"type":"function_call","id":"item-tool","call_id":"call-tool",
                                         "name":"fixture","arguments":"{}","status":"completed"})
+            if mode in ("empty", "partial_tool") and len(seen) == 1:
+                value["output"] = [] if mode == "empty" else [{
+                    "type": "function_call", "id": "item-partial", "call_id": "call-partial",
+                    "name": "fixture", "arguments": '{"partial":', "status": "incomplete",
+                }]
             body = json.dumps(value).encode()
             self.send_response(200)
             self.send_header("Content-Type","application/json")
@@ -228,7 +233,7 @@ def test_strict_runtime_length_recovery_uses_native_transform_and_preserves_orac
                 assert [call.name for call in result.tool_calls] == ["fixture"]
         else:
             assert result.finish_reason.value=="stop"
-            assert result.text==(" second" if mode=="escalate" else "first second")
+            assert result.text==(" second" if mode in ("escalate", "empty", "partial_tool") else "first second")
             assert result.usage.input_tokens==23
             assert result.provider_response_count==2
             assert len(result.attempt_ids)==2
@@ -237,6 +242,11 @@ def test_strict_runtime_length_recovery_uses_native_transform_and_preserves_orac
                 assert seen[1]["max_output_tokens"]==256
             else:
                 assert "Output limit reached" in json.dumps(seen[1])
+            if mode in ("empty", "partial_tool"):
+                assert not result.tool_calls
+                assert not host.recovery_committed_tools(result)
+                assert "call-partial" not in json.dumps(seen[1])
+                assert "item-partial" not in json.dumps(seen[1])
     finally:
         runtime.close()
         server.shutdown()
