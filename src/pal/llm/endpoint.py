@@ -125,10 +125,14 @@ class ShapeEndpointInvoker:
 
     def native_model_for(self, endpoint: LLMEndpointModel, request: LLMRequestIR | None = None, *,
                          allow_marker_generation: bool = True) -> bool:
+        return self.native_model_route(endpoint, request, allow_marker_generation=allow_marker_generation) is NativeRouteReason.DIRECT
+
+    def native_model_route(self, endpoint: LLMEndpointModel, request: LLMRequestIR | None = None, *,
+                           allow_marker_generation: bool = True) -> NativeRouteReason:
         if self.native_model_host is None:
-            return False
+            return NativeRouteReason.ACCESS
         if not self.native_model_auto:
-            return True
+            return NativeRouteReason.DIRECT
         with self._binding_lock:
             binding=self._binding(endpoint)
             policy=None
@@ -138,7 +142,7 @@ class ShapeEndpointInvoker:
                     policy=native_binding_policy(self.native_model_host,binding,request.metadata if request is not None else {},
                         minimum=self.prompt_cache.minimum_prefix_tokens,threshold=self.prompt_cache.rolling_net_threshold_tokens)
                 except CacheProfileError:
-                    return False
+                    return NativeRouteReason.WIRE_POLICY
             return NativeRouteAdmission.select(binding, request,
                                                root_instructions=self.native_model_host.supports_root_instructions,
                                                shape_policy=self.native_model_host.supports_shape_policy,
@@ -151,7 +155,7 @@ class ShapeEndpointInvoker:
                                                generation_context=self.native_model_host.supports_generation_context,
                                                subscription_access=self.native_direct_projection and native_subscription_available(self.native_model_host),
                                                vision_projection=self.native_model_host.supports_vision_projection,
-                                               native_binding=policy) is NativeRouteReason.DIRECT
+                                               native_binding=policy)
 
     def _native_marker_generation(self, host: NativeModelHost) -> bool:
         return (self.native_direct_projection and host.supports_marker_evidence and host.supports_wire_diagnostics

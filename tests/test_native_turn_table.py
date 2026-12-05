@@ -2969,11 +2969,17 @@ def test_local_channel_and_context_metadata_keep_native_active_projection(native
         message_id="fact", semantic_kind="pal_prompt_context", metadata={"pal_authored": True,
         "history_fact": "checklist", "scope_turn_id": "turn", "context_kind": "fact",
         "checklist_active": True, "remaining": ["step"], "remaining_count": 1})
+    artifact = LLMMessageIR(MessageRole.USER, (TextPartIR("background observation"),),
+        message_id="observation:1", semantic_kind="runtime_context_artifact",
+        metadata={"source": "background", "session_id": 42, "event_id": "observation:1",
+                  "origin_turn": "prior", "event_kind": "terminal", "delivery_failed": False,
+                  "result_snapshots": [], "observation_id": "observation:1", "source_revision": 1,
+                  "opening_turn_id": "prior"})
     store = L1TurnStore(table_factory=table_factory)
-    turn = L1TurnIR("turn", (user, context, checklist))
+    turn = L1TurnIR("turn", (user, context, checklist, artifact))
     store.append(turn)
     selected = store.native_active_projection(turn)
-    assert selected is not None and selected.batch.message_ids == ("u", "c", "fact")
+    assert selected is not None and selected.batch.message_ids == ("u", "c", "fact", "observation:1")
     assert tuple(m.metadata for m in selected.projected_right()) == tuple(m.metadata for m in turn.messages)
     assert not selected.batch.facts.compact_scope_clean
     from pal.llm.ir import NativeRightMessages, LLMRequestIR, GenerationPolicyIR
@@ -2984,5 +2990,23 @@ def test_local_channel_and_context_metadata_keep_native_active_projection(native
     settled = replace(turn, revision=1, state=L1TurnState.SETTLED)
     store.replace(settled)
     batch = store.native_projection_batch(settled)
-    assert batch is not None and batch.message_ids == ("u", "fact")
+    assert batch is not None and batch.message_ids == ("u", "fact", "observation:1")
     assert store.get("turn").messages == turn.messages
+
+
+@pytest.mark.parametrize("change", ["ordinary_user", "assistant", "unknown"])
+def test_artifact_provenance_does_not_widen_native_metadata_admission(table_factory, change):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.turn_ir import L1TurnIR, L1TurnStore
+    artifact = LLMMessageIR(MessageRole.USER, (TextPartIR("observation"),),
+        message_id="observation", semantic_kind="runtime_context_artifact", metadata={"source": "background"})
+    if change == "ordinary_user":
+        artifact = replace(artifact, semantic_kind="user_request")
+    elif change == "assistant":
+        artifact = replace(artifact, role=MessageRole.ASSISTANT)
+    else:
+        artifact = replace(artifact, metadata={"source": "background", "unreviewed_wire_field": True})
+    store = L1TurnStore(table_factory=table_factory)
+    turn = L1TurnIR("turn", (artifact,))
+    store.append(turn)
+    assert store.native_active_projection(turn) is None

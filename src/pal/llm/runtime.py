@@ -2760,7 +2760,9 @@ class LLMRuntime:
         })
         if not _is_stub_endpoint(endpoint) and not self._native_direct_for(endpoint, prepared):
             if self._native_model_required():
-                raise LLMRequestPreparationError("native-only request route is not admitted")
+                assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
+                reason = self.endpoint_invoker.native_model_route(endpoint, prepared)
+                raise LLMRequestPreparationError(f"native-only request route is not admitted ({reason.value})")
             if (poll_native and isinstance(self.endpoint_invoker, ShapeEndpointInvoker) and self.endpoint_invoker.native_model_auto):
                 raise LLMEndpointSpecStaleError("native request route changed during compilation")
         native_host = switch_advice_host or self._native_budget_host(endpoint, prepared)

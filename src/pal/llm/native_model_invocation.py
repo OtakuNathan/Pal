@@ -53,6 +53,11 @@ _WIRE_MESSAGE = frozenset({"committed_items", "pal_effort_update", "preserve_rep
 _AUTHORED_LOCAL_MESSAGE = frozenset({"pal_authored", "scope_turn_id", "context_key", "context_kind",
     "context_title", "context_action", "source_revision", "withdrawn", "event_id", "replaces_revision", "history_fact",
     "checklist_active", "remaining", "remaining_count"})
+# Background observations have ordinary user text plus owner-only delivery
+# evidence. Keep these fields scoped to artifact messages; unknown provider
+# metadata and replay-bearing messages must still fail admission.
+_ARTIFACT_LOCAL_MESSAGE = frozenset({"delivery_failed", "event_id", "event_kind", "origin_turn",
+    "session_id", "source", "observation_id", "source_revision", "opening_turn_id"})
 _AUTH = {
     WireShape.OPENAI_COMPLETION: ("Authorization", "Bearer "),
     WireShape.OPENAI_RESPONSE: ("Authorization", "Bearer "),
@@ -70,6 +75,9 @@ def _unsupported(reason: str) -> NativeModelError:
 
 
 def _local_message_fields(message: LLMMessageIR) -> frozenset[str]:
+    if (message.role is MessageRole.USER and message.semantic_kind == "runtime_context_artifact"
+            and message.replay is None):
+        return _LOCAL_MESSAGE | _ARTIFACT_LOCAL_MESSAGE
     if message.role is MessageRole.ASSISTANT and message.metadata.get("protocol_tool_inventory_adapted") is True:
         return _LOCAL_MESSAGE | {"protocol_tool_inventory_adapted"}
     if (message.role in {MessageRole.USER, MessageRole.DEVELOPER}

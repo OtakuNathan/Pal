@@ -145,19 +145,30 @@ inline bool authored_tool_context(Message const& message) noexcept {
     if(c < '0' || c > '9') return false;
   return true;
 }
+// Background observations preserve delivery provenance in the history
+// owner, not in the provider payload. Do not classify arbitrary metadata
+// or replay-bearing messages as local just because a plugin supplied it.
+inline bool authored_runtime_artifact(Message const& message) noexcept {
+  return message.role == Role::user && message.semantic_kind == "runtime_context_artifact" && !message.replay;
+}
+inline bool runtime_artifact_field(std::string_view key) noexcept {
+  return key == "delivery_failed" || key == "event_id" || key == "event_kind" || key == "origin_turn" || key == "session_id" || key == "source" ||
+         key == "observation_id" || key == "source_revision" || key == "opening_turn_id";
+}
 inline bool model_local_field(Message const& message, std::string_view key) noexcept {
   return authored_tool_context(message) || history_local_field(key) || (authored_context_field(key) && authored_prompt_context(message)) ||
-         (key == "protocol_tool_inventory_adapted" && adapted_tool_inventory(message));
+         (runtime_artifact_field(key) && authored_runtime_artifact(message)) || (key == "protocol_tool_inventory_adapted" && adapted_tool_inventory(message));
 }
 // Borrows only while the enclosing immutable batch is pinned. Unknown fields
 // remain visible so a shape can apply its own contract or return a refusal.
 class MetadataView {
   Json const& fields_;
   MetadataSelection selection_;
-  bool authored_ = false, adapted_ = false, tool_context_ = false;
+  bool authored_ = false, adapted_ = false, tool_context_ = false, runtime_artifact_ = false;
   bool visible(std::string_view key) const noexcept {
-    return selection_ == MetadataSelection::all || (!tool_context_ && !history_local_field(key) && !(authored_ && authored_context_field(key)) &&
-                                                    !(adapted_ && key == "protocol_tool_inventory_adapted"));
+    return selection_ == MetadataSelection::all ||
+           (!tool_context_ && !history_local_field(key) && !(authored_ && authored_context_field(key)) && !(runtime_artifact_ && runtime_artifact_field(key)) &&
+            !(adapted_ && key == "protocol_tool_inventory_adapted"));
   }
 
 public:
@@ -165,7 +176,7 @@ public:
   MetadataView(Json&&, MetadataSelection) = delete;
   MetadataView(Message const& message, MetadataSelection selection) noexcept
       : fields_(message.metadata), selection_(selection), authored_(authored_prompt_context(message)), adapted_(adapted_tool_inventory(message)),
-        tool_context_(authored_tool_context(message)) {}
+        tool_context_(authored_tool_context(message)), runtime_artifact_(authored_runtime_artifact(message)) {}
   MetadataView(Message&&, MetadataSelection) = delete;
   bool is_object() const noexcept { return fields_.is_object(); }
   bool tool_context() const noexcept { return tool_context_; }

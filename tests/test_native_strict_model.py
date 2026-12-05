@@ -83,14 +83,37 @@ def test_native_only_generation_compiles_then_admits_or_explicitly_refuses(nativ
         body = dumps(fixture.requests[-1])
         assert "tool reference" in body and "other_plugin_data" not in body and "pal_effort_update" not in body
         assert authored.metadata["continuity_part_index"] == 0
+        # Background delivery satellites belong to history, not the wire.
+        # Reproduce a later preflight after an ordinary observation arrives.
+        artifact = LLMMessageIR(MessageRole.USER, (TextPartIR("background observation"),),
+            message_id="observation:1", semantic_kind="runtime_context_artifact",
+            metadata={"event_id": "observation:1", "event_kind": "terminal", "source": "background",
+                "origin_turn": "prior", "session_id": 42, "delivery_failed": False, "result_snapshots": [],
+                "observation_id": "observation:1", "source_revision": 1, "opening_turn_id": "prior"})
+        artifact_request = replace(request, messages=(*request.messages, artifact))
+        before = len(fixture.requests)
+        asyncio.run(runtime.preflight(LLMPreflightRequest(artifact_request)))
+        assert len(fixture.requests) == before
+        result = asyncio.run(collect_generation(runtime.generate(artifact_request)))
+        assert result.response.text == "ok"
+        assert len(fixture.requests) == before + 1
+        wire = dumps(fixture.requests[-1])
+        assert "background observation" in wire
+        assert not any(key in wire for key in artifact.metadata)
+        assert artifact.metadata["session_id"] == 42
+        for invalid in (replace(artifact, semantic_kind="user_request"),
+                        replace(artifact, role=MessageRole.ASSISTANT),
+                        replace(artifact, metadata={**artifact.metadata, "unreviewed_wire_field": True})):
+            with pytest.raises(LLMRequestPreparationError, match="history_features"):
+                asyncio.run(runtime.preflight(LLMPreflightRequest(replace(request, messages=(invalid,)))))
         malformed = replace(authored, message_id="tool-context:other:0")
         mismatch = asyncio.run(collect_generation(runtime.generate(replace(request, messages=(malformed,)))))
         assert mismatch.response.finish_reason is LLMFinishReason.ERROR
         bad = replace(request, metadata={"unported_provider_feature": True})
         refused = asyncio.run(collect_generation(runtime.generate(bad)))
         assert refused.response.finish_reason is LLMFinishReason.ERROR
-        assert len(fixture.requests) == 2
-        with pytest.raises(LLMRequestPreparationError, match="native-only"):
+        assert len(fixture.requests) == 3
+        with pytest.raises(LLMRequestPreparationError, match="request_features"):
             asyncio.run(runtime.preflight(LLMPreflightRequest(bad)))
         with pytest.raises(NativeModelError) as error:
             invoker.encode_request(spec, request)
