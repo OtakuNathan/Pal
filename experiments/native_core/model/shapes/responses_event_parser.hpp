@@ -1,6 +1,7 @@
 #pragma once
 #include "pal_native/json_tokens.hpp"
 #include "wire_dfa.hpp"
+#include "official_wire_vocabulary.inc"
 #include <array>
 #include <cmath>
 #include <limits>
@@ -380,7 +381,8 @@ public:
     if(!(nonnull_ & bit(Field::type))) return std::move(event_); // explicit bare-terminal compatibility
     if(!(good_ & bit(Field::type))) return schema("invalid responses event type");
     auto contract = Events::find(type_);
-    if(!contract) return schema("unsupported responses event");
+    if(!contract)
+      return schema(official_wire::ResponsesEvent::match(type_) ? "documented responses event is outside the admitted profile" : "unknown responses event");
     if((good_ & contract->required) != contract->required) return schema("missing or invalid responses event field");
     if((contract->required & bit(Field::output)) && contract->kind != Kind::item_added && (nonnull_ & bit(Field::item_id) & ~good_))
       return schema("invalid responses event item identity");

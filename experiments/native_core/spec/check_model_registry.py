@@ -955,7 +955,7 @@ def main() -> int:
             ("semantic_write_after_finish", r""" /\ state="Open" /\ Next /\ event'="Write" """.strip(),
              r""" /\ state \in {"Open","Finished"} /\ state'=state /\ event'="Write" """.strip(), "WriteOpen"),
             ("semantic_changed_finish", r'/\ reason \in {"none",r}', r'/\ TRUE', "FinishStable"),
-            ("semantic_seal_wrong_parts", r'/\ parts /\ (reason="length" \/ (tools = (reason="tools")))',
+            ("semantic_seal_wrong_parts", r'/\ (parts \/ reason="filter") /\ (reason="length" \/ (tools = (reason="tools")))',
              r'/\ TRUE', "SealContent"),
             ("semantic_empty_wrong_reason", r'/\ ~parts /\ reason="length"', r'/\ ~parts', "SealContent"),
         ):
@@ -985,6 +985,9 @@ def main() -> int:
             ("anthropic_wrong_delta_kind", r"/\ k=kind", r"/\ TRUE", "DeltaExact", "Delta =="),
             ("anthropic_close_without_signature", r'/\ (kind#"thinking" \/ signature)', r"/\ TRUE", "CommitExact", "Close =="),
             ("anthropic_wrong_close_index", r"/\ i=openIndex", r"/\ TRUE", "CommitExact", "Close =="),
+            ("anthropic_abandon_wrong_kind", r'/\ kind="tool"', r"/\ TRUE", "AbandonExact", "Abandon =="),
+            ("anthropic_abandon_commits", r"/\ committed'=committed", r"/\ committed'=committed+1", "AbandonExact", "Abandon =="),
+            ("anthropic_abandon_not_finished", r"/\ finished'=TRUE", r"/\ finished'=FALSE", "AbandonExact", "Abandon =="),
         ):
             path = work / name
             path.mkdir()

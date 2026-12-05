@@ -1,5 +1,6 @@
 #pragma once
 #include "wire_dfa.hpp"
+#include "official_wire_vocabulary.inc"
 #include "selective_event.hpp"
 #include "wire_identity.hpp"
 
@@ -74,7 +75,9 @@ inline ir::Result<Event> parse(std::string_view input, ir::JsonScanMode mode = i
   if(!name.present()) return Event{};
   if(name.type != sw::Type::string) return sw::schema("missing or invalid provider text field");
   auto kind = KindDfa::match(name.text);
-  if(!kind) return sw::schema("unsupported interaction event");
+  if(!kind)
+    return sw::schema(official_wire::GeminiEvent::match(name.text) ? "documented interaction event is outside the admitted profile"
+                                                                   : "unknown interaction event");
   Event event{};
   event.kind = *kind;
   event.name = std::move(name.text);
@@ -103,9 +106,7 @@ inline ir::Result<Event> parse(std::string_view input, ir::JsonScanMode mode = i
     // authority to contradict the documented interaction identity.
     if(id.type != sw::Type::absent || status.type != sw::Type::absent) {
       if(id.type != sw::Type::string || id.text.empty() || status.type != sw::Type::string) return sw::schema("invalid interaction status update");
-      if(status.text != "in_progress" && status.text != "requires_action" && status.text != "completed" && status.text != "failed" &&
-         status.text != "cancelled" && status.text != "incomplete" && status.text != "requires_continuation")
-        return sw::schema("unknown interaction status update");
+      if(!official_wire::GeminiStatus::match(status.text)) return sw::schema("unknown interaction status update");
       if(nested.type != sw::Type::absent) return sw::schema("ambiguous interaction status update");
       event.payload = {{"id", std::move(id.text)}, {"status", std::move(status.text)}};
     } else {
@@ -127,7 +128,9 @@ inline ir::Result<Event> parse(std::string_view input, ir::JsonScanMode mode = i
       auto& subtype = delta.get(Delta::type);
       if(subtype.type != sw::Type::string) return sw::schema("missing or invalid provider text field");
       event.delta_kind = DeltaKindDfa::match(subtype.text);
-      if(!event.delta_kind) return sw::schema("unsupported interaction delta");
+      if(!event.delta_kind)
+        return sw::schema(official_wire::GeminiDelta::match(subtype.text) ? "documented interaction delta is outside the admitted profile"
+                                                                          : "unknown interaction delta");
       auto field = *event.delta_kind == DeltaKind::text        ? Delta::text
                    : *event.delta_kind == DeltaKind::summary   ? Delta::content
                    : *event.delta_kind == DeltaKind::signature ? Delta::signature

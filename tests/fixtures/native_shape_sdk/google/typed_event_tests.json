@@ -1,0 +1,315 @@
+[
+  {
+    "event_names": [
+      "interaction.status_update"
+    ],
+    "test": "google/genai/tests/interactions/test_automatic_continuation.py::test_stream_automatic_continuation_terminal_event_without_token_clears_checkpoint"
+  },
+  {
+    "event_names": [
+      "interaction.status_update"
+    ],
+    "test": "google/genai/tests/interactions/test_automatic_continuation.py::test_stream_automatic_continuation_resumes_on_dead_connection_with_last_token"
+  },
+  {
+    "event_names": [
+      "interaction.status_update"
+    ],
+    "test": "google/genai/tests/interactions/test_automatic_continuation.py::test_async_stream_automatic_continuation_resumes_on_dead_connection_with_last_token"
+  },
+  {
+    "event_names": [
+      "interaction.completed",
+      "interaction.created",
+      "step.delta"
+    ],
+    "test": "google/genai/tests/interactions/test_automatic_continuation.py::test_stream_timeout_expiry_mid_hop_raises_interrupted_with_checkpoint"
+  },
+  {
+    "event_names": [
+      "interaction.connect",
+      "interaction.connected",
+      "interaction.disconnect",
+      "step.delta",
+      "step.start",
+      "step.stop"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_live_interaction_is_available_under_aio"
+  },
+  {
+    "event_names": [
+      "interaction.connect",
+      "interaction.disconnect"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_live_interaction_auth_token_api_key_header_and_authorization_stripping"
+  },
+  {
+    "event_names": [
+      "interaction.connect",
+      "interaction.disconnect"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_live_interaction_transport_args_reach_ws_connect"
+  },
+  {
+    "event_names": [
+      "interaction.connected"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_live_interaction_ssl_kwarg_applies_only_to_wss"
+  },
+  {
+    "event_names": [
+      "interaction.connect",
+      "interaction.connected",
+      "interaction.disconnect",
+      "step.delta",
+      "step.start",
+      "step.stop"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_live_interaction_send_forms_and_audio_frames_are_ordered"
+  },
+  {
+    "event_names": [
+      "interaction.complete",
+      "interaction.completed",
+      "interaction.connect",
+      "interaction.connected",
+      "step.delta",
+      "step.start",
+      "step.stop"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_live_interaction_audio_session"
+  },
+  {
+    "event_names": [
+      "interaction.completed",
+      "step.delta"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_live_interaction_unvalidated_server_events_pass_through"
+  },
+  {
+    "event_names": [
+      "interaction.completed",
+      "step.delta"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_live_interaction_close_after_terminal_ack_is_clean"
+  },
+  {
+    "event_names": [
+      "interaction.connect",
+      "interaction.disconnect"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_live_interaction_detach_sends_disconnect_frame"
+  },
+  {
+    "event_names": [
+      "interaction.complete",
+      "interaction.completed",
+      "interaction.connect"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_live_interaction_detach_after_terminal_skips_disconnect_frame"
+  },
+  {
+    "event_names": [
+      "interaction.completed",
+      "step.completed",
+      "step.start",
+      "step.stop"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_live_interaction_receive_streams_continuously_until_completed"
+  },
+  {
+    "event_names": [
+      "step.start",
+      "step.stop"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_live_interaction_receive_streams_until_detach_and_clears_buffer"
+  },
+  {
+    "event_names": [
+      "interaction.completed",
+      "step.delta",
+      "step.start",
+      "step.stop"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_live_interaction_step_events_without_valid_index_are_permissive"
+  },
+  {
+    "event_names": [
+      "interaction.completed"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_live_interaction_error_event_is_yielded_not_raised"
+  },
+  {
+    "event_names": [
+      "interaction.connect",
+      "interaction.disconnect"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_live_interaction_context_does_not_complete_on_user_exception"
+  },
+  {
+    "event_names": [
+      "interaction.connect",
+      "interaction.connected",
+      "interaction.disconnect",
+      "step.start",
+      "step.stop"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_live_interaction_can_resume_after_close"
+  },
+  {
+    "event_names": [
+      "interaction.connected",
+      "step.delta",
+      "step.start",
+      "step.stop"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_live_interaction_receives_batched_and_unknown_events"
+  },
+  {
+    "event_names": [
+      "interaction.cancel",
+      "interaction.completed",
+      "interaction.connect",
+      "interaction.connected"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_live_interaction_cancel_frame"
+  },
+  {
+    "event_names": [
+      "interaction.cancel",
+      "interaction.complete",
+      "interaction.connect",
+      "interaction.disconnect"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_shared_live_event_contract"
+  },
+  {
+    "event_names": [
+      "interaction.completed",
+      "step.start",
+      "step.stop"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_receive_retains_pending_events_after_caller_break"
+  },
+  {
+    "event_names": [
+      "interaction.completed",
+      "interaction.connect",
+      "interaction.connected"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_connect_returns_without_waiting_for_ack_and_preserves_id"
+  },
+  {
+    "event_names": [
+      "interaction.completed"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_empty_event_batches_are_ignored"
+  },
+  {
+    "event_names": [
+      "step.start"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_server_events_without_event_type_raise_and_detach"
+  },
+  {
+    "event_names": [
+      "interaction.completed",
+      "interaction.connected"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_interaction_connected_events_do_not_replace_connection_id"
+  },
+  {
+    "event_names": [
+      "interaction.cancel"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_send_cancel_event_single_and_batch_marks_terminal"
+  },
+  {
+    "event_names": [
+      "interaction.cancel",
+      "step.start"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_cancel_or_send_cancel_ends_active_waiting_receive_without_close"
+  },
+  {
+    "event_names": [
+      "interaction.cancel",
+      "step.delta",
+      "step.start",
+      "step.stop"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_cancel_or_send_cancel_drains_buffered_events_and_terminates_receive"
+  },
+  {
+    "event_names": [
+      "interaction.cancelled"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_live_interaction_receive_parses_cancelled_event"
+  },
+  {
+    "event_names": [
+      "interaction.canceled",
+      "interaction.cancelled",
+      "interaction.completed",
+      "step.start"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_received_terminal_events_mark_session_terminal"
+  },
+  {
+    "event_names": [
+      "interaction.requires_reconnection",
+      "step.start"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_requires_reconnection_then_normal_close_ends_cleanly"
+  },
+  {
+    "event_names": [
+      "interaction.requires_reconnection",
+      "step.start"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_requires_reconnection_keeps_socket_open_for_grace_period"
+  },
+  {
+    "event_names": [
+      "interaction.disconnect",
+      "interaction.requires_reconnection"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_requires_reconnection_allows_proactive_detach_during_grace_period"
+  },
+  {
+    "event_names": [
+      "interaction.requires_reconnection"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_requires_reconnection_send_on_normal_close_raises_terminal_error"
+  },
+  {
+    "event_names": [
+      "interaction.requires_reconnection"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_requires_reconnection_abnormal_close_raises_websocket_error"
+  },
+  {
+    "event_names": [
+      "step.start"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_normal_close_without_requires_reconnection_raises_websocket_error"
+  },
+  {
+    "event_names": [
+      "interaction.connected"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_malformed_established_event_detaches_after_valid_prefix"
+  },
+  {
+    "event_names": [
+      "interaction.completed"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_terminal_receive_is_exhausted_without_reading_the_socket_again"
+  },
+  {
+    "event_names": [
+      "interaction.completed"
+    ],
+    "test": "google/genai/tests/interactions/test_live_interactions.py::test_concurrent_receive_calls_are_rejected"
+  }
+]

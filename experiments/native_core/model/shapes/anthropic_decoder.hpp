@@ -20,7 +20,14 @@ namespace pal::native_v1::model::shapes {
   auto name = std::move(std::get<0>(name##_result))
 
 inline ir::Result<ir::ToolCall> anthropic_call(EndpointConfig const& config, ir::Json const& block) {
-  ANTHROPIC_STATUS(require_fields_result(block, {"type", "id", "name", "input"}));
+  ANTHROPIC_STATUS(require_fields_result(block, {"type", "id", "name", "input", "caller", "toolset_name"}));
+  if(present(block, "caller")) {
+    auto const& caller = block.at("caller");
+    ANTHROPIC_STATUS(require_fields_result(caller, {"type"}));
+    ANTHROPIC_REQUIRE(caller.contains("type") && caller.at("type") == "direct", "messages tool caller has no direct client authority");
+  }
+  ANTHROPIC_REQUIRE(!present(block, "toolset_name") || (block.at("toolset_name").is_string() && block.at("toolset_name").get_ref<std::string const&>().empty()),
+                    "messages toolset is not bound to the client tool surface");
   ANTHROPIC_REQUIRE(block.contains("type") && block.at("type") == "tool_use" && block.contains("input"), "invalid tool block");
   ANTHROPIC_TRY(id, required_text(block, "id"));
   ANTHROPIC_TRY(name, required_text(block, "name"));
@@ -46,6 +53,34 @@ inline ir::Status anthropic_redacted(ir::Json const& block) {
   ANTHROPIC_REQUIRE(!blank(data), "empty redacted thinking");
   return {};
 }
+inline ir::Status anthropic_citation(ir::Json const& citation) {
+  ANTHROPIC_TRY(type, required_text(citation, "type"));
+  ANTHROPIC_REQUIRE(official_wire::AnthropicCitation::match(type), "unknown messages citation type");
+  return {};
+}
+inline ir::Status anthropic_text_block(ir::Json const& block) {
+  ANTHROPIC_STATUS(require_fields_result(block, {"type", "text", "citations"}));
+  if(present(block, "citations")) {
+    ANTHROPIC_REQUIRE(block.at("citations").is_array(), "invalid messages citations");
+    for(auto const& citation : block.at("citations")) ANTHROPIC_STATUS(anthropic_citation(citation));
+  }
+  return {};
+}
+inline ir::Status anthropic_terminal_metadata(SemanticDraftCore& draft, ir::Json value, bool stop_details) {
+  if(value.is_null()) return {};
+  ANTHROPIC_REQUIRE(value.is_object(), "invalid messages terminal metadata");
+  if(stop_details) {
+    ANTHROPIC_REQUIRE(value.contains("type") && value.at("type") == "refusal", "unknown messages stop details");
+    for(auto name : {"category", "explanation"}) ANTHROPIC_REQUIRE(!present(value, name) || value.at(name).is_string(), "invalid messages refusal details");
+    draft.remember_provider_metadata("stop_details", std::move(value));
+  } else {
+    ANTHROPIC_TRY(id, required_text(value, "id"));
+    ANTHROPIC_TRY(expires, required_text(value, "expires_at"));
+    ANTHROPIC_REQUIRE(!id.empty() && !expires.empty(), "invalid messages container identity");
+    draft.remember_provider_metadata("container", std::move(value));
+  }
+  return {};
+}
 inline ir::Result<ObservationBatchCore> read_anthropic_block(EndpointConfig const& config, SemanticDraftCore& draft, ir::Json const& block, std::size_t index,
                                                              bool commit = true) {
   ANTHROPIC_TRY(type, required_text(block, "type"));
@@ -53,7 +88,7 @@ inline ir::Result<ObservationBatchCore> read_anthropic_block(EndpointConfig cons
   ItemKind kind;
   std::optional<std::string> call_id;
   if(type == "text") {
-    ANTHROPIC_STATUS(require_fields_result(block, {"type", "text"}));
+    ANTHROPIC_STATUS(anthropic_text_block(block));
     ANTHROPIC_TRY(text, required_text(block, "text"));
     ANTHROPIC_TRY(observed, draft.append_result(std::move(text)));
     ANTHROPIC_STATUS(observations.add_result(std::move(observed)));
@@ -74,7 +109,10 @@ inline ir::Result<ObservationBatchCore> read_anthropic_block(EndpointConfig cons
     ANTHROPIC_TRY(observed, draft.call_result(std::move(call)));
     ANTHROPIC_STATUS(observations.add_result(std::move(observed)));
     kind = ItemKind::tool_call;
-  } else return semantic_error("unsupported messages response block");
+  } else
+    return semantic_error((official_wire::AnthropicContent::match(type) || official_wire::AnthropicBetaContent::match(type))
+                              ? "documented messages block is outside the admitted profile"
+                              : "unknown messages response block");
   if(commit) {
     std::string id;
     if(call_id) id = *call_id;
@@ -91,7 +129,10 @@ inline ir::Result<ir::Finish> anthropic_finish(std::string const& value, bool ha
   if(value == "end_turn" || value == "stop_sequence" || value == "tool_use")
     return value == "tool_use" || has_tools ? ir::Finish::tool_calls : ir::Finish::stop;
   if(value == "max_tokens") return ir::Finish::length;
-  return semantic_error("unsupported message finish");
+  if(value == "refusal") return ir::Finish::content_filter;
+  return semantic_error((official_wire::AnthropicStop::match(value) || official_wire::AnthropicBetaStop::match(value))
+                            ? "documented messages stop is outside the admitted profile"
+                            : "unknown messages finish");
 }
 struct AnthropicBlockMachine final : jacquard::AnthropicBlockPhase::Machine<AnthropicBlockMachine> {
   struct Rules {
@@ -111,6 +152,7 @@ class AnthropicDecoder final {
   bool emit_evidence = false;
   ir::Json blocks = ir::Json::array();
   std::string tool_input;
+  std::uint64_t unknown_activity_count = 0;
   template <Phase::Event E> void transition() noexcept {
     if(!phase.dispatch<E>()) {
       std::fputs("native anthropic block phase invariant\n", stderr);
@@ -217,6 +259,10 @@ class AnthropicDecoder final {
       return ObservationBatchCore(failed(provider_failure(std::move(value))));
     }
     if(wire.kind == ping) return ObservationBatchCore(Activity{});
+    if(wire.kind == unknown_activity) {
+      draft.remember_provider_metadata("unknown_activity_count", ++unknown_activity_count);
+      return ObservationBatchCore(Activity{});
+    }
     if(wire.kind == message_start) {
       ANTHROPIC_REQUIRE(phase.state() == Phase::State::WaitingStart, "invalid message start");
       auto const& msg = wire.payload;
@@ -224,6 +270,8 @@ class AnthropicDecoder final {
                             msg.at("content").empty(),
                         "unsupported message start");
       ANTHROPIC_STATUS(draft.identity_result(msg));
+      if(present(msg, "container")) ANTHROPIC_STATUS(anthropic_terminal_metadata(draft, msg.at("container"), false));
+      if(present(msg, "stop_details")) return semantic_error("messages start has terminal refusal details");
       transition<Phase::Event::Start>();
       return ObservationBatchCore(Activity{});
     }
@@ -235,7 +283,7 @@ class AnthropicDecoder final {
       ANTHROPIC_TRY(kind, required_text(block, "type"));
       ObservationBatchCore observations;
       if(kind == "text") {
-        ANTHROPIC_STATUS(require_fields_result(block, {"type", "text"}));
+        ANTHROPIC_STATUS(anthropic_text_block(block));
         ANTHROPIC_REQUIRE(block.contains("text") && block.at("text").is_string() && block.at("text").get_ref<std::string const&>().empty(),
                           "unsupported text start");
       } else if(kind == "thinking") {
@@ -249,7 +297,10 @@ class AnthropicDecoder final {
         auto parsed = anthropic_call(config, block);
         if(auto* error = std::get_if<ir::Error>(&parsed)) return *error;
         tool_input.clear();
-      } else return semantic_error("unsupported block start");
+      } else
+        return semantic_error((official_wire::AnthropicContent::match(kind) || official_wire::AnthropicBetaContent::match(kind))
+                                  ? "documented messages block is outside the admitted profile"
+                                  : "unknown messages response block");
       blocks.push_back(block);
       transition<Phase::Event::Open>();
       return observations;
@@ -267,6 +318,11 @@ class AnthropicDecoder final {
           block.at("text").get_ref<std::string&>() += text;
           ANTHROPIC_TRY(value, draft.append_result(std::move(text)));
           observed = std::move(value);
+        } else if(kind == "text" && wire.delta_kind == anthropic_wire::DeltaKind::citation) {
+          ANTHROPIC_STATUS(anthropic_citation(wire.citation));
+          auto& citations = block["citations"];
+          if(citations.is_null()) citations = ir::Json::array();
+          citations.push_back(std::move(wire.citation));
         } else if(kind == "thinking" && wire.delta_kind == anthropic_wire::DeltaKind::thinking) {
           block.at("thinking").get_ref<std::string&>() += text;
           ANTHROPIC_TRY(value, draft.reason_result(std::move(text)));
@@ -317,7 +373,18 @@ class AnthropicDecoder final {
       return observations;
     }
     if(wire.kind == message_delta) {
+      if(phase.state() == Phase::State::BlockOpen) {
+        // The official max-token fixture may end during partial tool JSON.
+        // Only this explicit terminal may abandon a speculative tool draft.
+        ANTHROPIC_REQUIRE(wire.stop_reason && *wire.stop_reason == "max_tokens" && !blocks.empty() && blocks.back().at("type") == "tool_use",
+                          "message delta before block stop");
+        blocks.erase(blocks.end() - 1);
+        tool_input.clear();
+        transition<Phase::Event::Abandon>();
+      }
       ANTHROPIC_REQUIRE(phase.state() == Phase::State::BetweenBlocks, "message delta before block stop");
+      ANTHROPIC_STATUS(anthropic_terminal_metadata(draft, std::move(wire.stop_details), true));
+      ANTHROPIC_STATUS(anthropic_terminal_metadata(draft, std::move(wire.container), false));
       if(wire.stop_reason) {
         ANTHROPIC_TRY(reason, anthropic_finish(*wire.stop_reason, draft.has_tools()));
         ANTHROPIC_STATUS(draft.mark_result(reason));
@@ -342,6 +409,8 @@ class AnthropicDecoder final {
     ANTHROPIC_TRY(matches, replay.matches_result(draft));
     ANTHROPIC_REQUIRE(matches, "messages replay semantics changed");
     auto accounting = evidence.usage.value_or(ir::Usage{});
+    if(!draft.has_parts() && draft.finish_reason() == ir::Finish::length)
+      return std::move(draft).seal_empty_length_result(config, ir::Json::array(), std::move(accounting), reporting_identity());
     return std::move(draft).seal_result(config, {{"content", std::move(blocks)}}, std::move(accounting), {}, reporting_identity());
   }
   ir::Result<ir::ResponseRef> decode_result(EndpointConfig const& config, ir::Json value) {
@@ -353,6 +422,8 @@ class AnthropicDecoder final {
       auto result = read_anthropic_block(config, draft, content[i], i);
       if(auto* error = std::get_if<ir::Error>(&result)) return *error;
     }
+    if(present(value, "stop_details")) ANTHROPIC_STATUS(anthropic_terminal_metadata(draft, value.at("stop_details"), true));
+    if(present(value, "container")) ANTHROPIC_STATUS(anthropic_terminal_metadata(draft, value.at("container"), false));
     ANTHROPIC_TRY(raw, required_text(value, "stop_reason"));
     ANTHROPIC_TRY(reason, anthropic_finish(raw, draft.has_tools()));
     ANTHROPIC_STATUS(draft.mark_result(reason));
@@ -374,6 +445,11 @@ public:
       return failed(ir_protocol_failure(*error));
     }
     auto wire = std::move(std::get<0>(parsed));
+    if(wire.kind == anthropic_wire::Kind::unknown_activity) {
+      auto result = feed_result(config, event, std::move(wire));
+      if(auto* error = std::get_if<ir::Error>(&result)) return failed(ir_protocol_failure(*error));
+      return std::move(std::get<0>(result));
+    }
     if(auto error = report_wire(wire)) {
       if(wire.kind == anthropic_wire::Kind::error) {
         auto rejected = failure(FailureKind::provider, Extent::submitted);

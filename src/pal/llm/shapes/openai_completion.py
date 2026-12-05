@@ -296,6 +296,13 @@ class OpenAICompletionDecoder:
             self.builder.append_text(content)
             self._refresh_replay()
             updates.append(self.builder.update(LLMResponseDeltaKind.TEXT, text_delta=content))
+        refusal = delta.get("refusal")
+        if refusal is not None and not isinstance(refusal, str):
+            raise ShapeDecodeError("invalid completion refusal")
+        if refusal:
+            self.builder.append_text(refusal)
+            self._refresh_replay()
+            updates.append(self.builder.update(LLMResponseDeltaKind.TEXT, text_delta=refusal))
         self._accumulate_tool_deltas(delta.get("tool_calls"))
         finish_reason = first.get("finish_reason")
         if finish_reason:
@@ -309,6 +316,8 @@ class OpenAICompletionDecoder:
                 self.tool_calls_finalized = True
                 self.builder.discard_tool_calls()
             else:
+                if self.native_message.get("refusal") and self.tool_drafts:
+                    raise ShapeDecodeError("refusal cannot authorize a completion tool call")
                 updates.extend(self._finalize_tools())
             self._refresh_replay()
             updates.append(self.builder.mark_complete(reason))
@@ -353,6 +362,15 @@ class OpenAICompletionDecoder:
                     update = self.builder.append_text(str(item.get("text") or ""))
                     if update is not None:
                         updates.append(update)
+        refusal = message.get("refusal")
+        if refusal is not None and not isinstance(refusal, str):
+            raise ShapeDecodeError("invalid completion refusal")
+        if refusal:
+            if message.get("tool_calls"):
+                raise ShapeDecodeError("refusal cannot authorize a completion tool call")
+            update = self.builder.append_text(refusal)
+            if update is not None:
+                updates.append(update)
         for position, item in enumerate(
             []
             if reason

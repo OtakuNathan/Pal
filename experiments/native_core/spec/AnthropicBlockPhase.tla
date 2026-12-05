@@ -5,7 +5,7 @@
 VARIABLES state, event
 
 States == {"WaitingStart", "BetweenBlocks", "BlockOpen", "Stopped"}
-Events == {"Start", "Open", "Delta", "Close", "Metadata", "Stop"}
+Events == {"Start", "Open", "Delta", "Close", "Abandon", "Metadata", "Stop"}
 AllowedTerminals == {"Stopped"}
 
 Init == state = "WaitingStart" /\ event = "NONE"
@@ -15,6 +15,7 @@ Next ==
   \/ /\ state = "BetweenBlocks" /\ state' = "BlockOpen" /\ event' = "Open"
   \/ /\ state = "BlockOpen" /\ state' = "BlockOpen" /\ event' = "Delta"
   \/ /\ state = "BlockOpen" /\ state' = "BetweenBlocks" /\ event' = "Close"
+  \/ /\ state = "BlockOpen" /\ state' = "BetweenBlocks" /\ event' = "Abandon"
   \/ /\ state = "BetweenBlocks" /\ state' = "BetweenBlocks" /\ event' = "Metadata"
   \/ /\ state = "BetweenBlocks" /\ state' = "Stopped" /\ event' = "Stop"
 

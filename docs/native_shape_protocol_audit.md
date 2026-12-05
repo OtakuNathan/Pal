@@ -155,3 +155,71 @@ new resident and native_semantic_v3 Manager are healthy. Existing
 configuration bytes and authenticated Memory module snapshot identical.
 No real provider request was issued as part of this mitigation.
 This is a narrow repair release, not completion of the audit.
+
+## Mechanical official inventory and SDK oracle (active audit)
+
+Do not maintain a hand-written list as the primary official inventory.
+`scripts/snapshot_native_shape_protocols.py` extracts structural schema
+graphs from the official OpenAI OpenAPI 3.1 spec (revision
+`15f98ccabc989163484c69a5bd67b3bd5f7c1d28`), Anthropic's generated standard
+and beta SDK types (revision `002aeffc6647e6980d34c7107f71862017fd30ff`),
+and the official Gemini Interactions v1beta OpenAPI document (the deployed
+Gemini routes currently use v1beta). Source hashes, full reachable
+request/response fields, required/nullable alternatives, references and
+unions are recorded in `spec/llm/protocols/official_shape_snapshot.json`.
+Current extracted graph: OpenAI 426 components, Anthropic 762 type
+declarations, Gemini 149 components. The generator is offline and AST-only
+for the Anthropic SDK, with unresolved local references rejected.
+
+`scripts/generate_native_shape_vocabulary.py` generates 342 official names
+across 30 response families, including exact event/item/delta discriminants
+and branch field/required lists, in
+`spec/llm/protocols/official_response_vocabulary.json` and the native
+`official_wire_vocabulary.inc`. Its compile-time verification instantiates
+every family in the native shape driver. Vocabulary recognition is not
+semantic admission: known out-of-profile hosted tool or unsupported
+terminal names are distinguishable from unknown syntax, and cannot acquire
+tool authority. The existing finite semantic admission tables remain
+explicit and are being reconciled against these generated languages.
+The official Gemini status enum additionally exposed `budget_exceeded`,
+which is now recognized in advisory status updates without implying
+terminal success.
+
+SDK test data is now a second independent evidence source.
+`scripts/import_native_sdk_fixtures.py` imports immutable public Apache-2.0
+fixtures and records source test names, digests and exact SDK revisions
+(OpenAI `8c82e58f1f0e79b8b30c493a26ce7434f2f6b596`,
+Anthropic `002aeffc6647e6980d34c7107f71862017fd30ff`, Google
+`d4c3c9efa278a0022392baf8386b0a0e4dec5125`).
+`scripts/snapshot_native_sdk_oracles.py` actually ran the pinned OpenAI
+3.64.0 and Anthropic 2.17.0 accumulators on 32 raw wire recordings, using
+private offline test dependencies; no production SDK path or credentials.
+The resulting oracle and fixtures are checked into
+`tests/fixtures/native_shape_sdk`. Native tests compare parts, exact
+replay, tool identity and arguments, accounting and terminal metadata.
+The only Completion replay normalizations are the SDK's stream-only
+tool index and synthetic absent-field null defaults.
+
+The SDK corpus exposed and the native decoder now handles Completion
+refusal (visible text, exact refusal replay, no tool authority),
+Anthropic direct caller metadata, citations and citation deltas,
+container/stop details, empty filtered refusal, and max-token truncation
+of an open tool JSON draft. The latter uses a generated Jacquard Abandon
+transition: only max_tokens and an open tool draft may abandon; no tool
+commit or fabricated arguments. SemanticDraft permits an honest empty
+content-filter terminal. Actual TLC: both updated safety models and the
+generated block topology passed; four new/updated relevant mutants
+produced their required counterexamples. The official unknown-event
+fixture includes an out-of-order orphan block-stop; the native profile
+rejects the invalid order but an independently tested variant retaining
+all eligible unknown advisory events succeeds with bounded counted
+metadata and no invented accounting. Hosted tools, beta fallback/
+compaction and unrequested multi-choice still remain explicit refusals;
+malformed JSON is not an accepted call. The 34-case native differential
+suite and exception-disabled shape driver passed.
+
+Remain open: direct upstream Responses helper/WS test corpus and
+Gemini official SSE examples/SDK typed-event comparisons; the complete
+field/union disposition and ordinary-profile gaps, actual local full CI,
+formal checks for later topology changes and approved provider smoke.
+This stage has not been deployed.

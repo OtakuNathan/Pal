@@ -2,7 +2,7 @@
 EXTENDS SemanticDraftPhase
 VARIABLES parts,tools,reason,asked,emptyLength,published,last
 vars == <<state,event,parts,tools,reason,asked,emptyLength,published,last>>
-Reasons == {"stop","tools","length"}
+Reasons == {"stop","tools","length","filter"}
 SafetyInit ==
   /\ Init /\ parts=FALSE /\ tools=FALSE /\ reason="none"
   /\ asked="none" /\ emptyLength=FALSE /\ published=FALSE /\ last="init"
@@ -28,7 +28,7 @@ Mark ==
   /\ UNCHANGED <<parts,tools,emptyLength,published>>
 Seal ==
   /\ state="Finished" /\ Next /\ event'="Seal"
-  /\ parts /\ (reason="length" \/ (tools = (reason="tools")))
+  /\ (parts \/ reason="filter") /\ (reason="length" \/ (tools = (reason="tools")))
   /\ published'=TRUE /\ emptyLength'=FALSE /\ last'="seal"
   /\ UNCHANGED <<parts,tools,reason,asked>>
 SealEmpty ==
@@ -46,6 +46,6 @@ Marked == state \in {"Finished","Sealed"} => reason \in Reasons
 FinishStable == reason=asked
 PublicationExact == published = (state="Sealed")
 SealContent == published => IF emptyLength THEN ~parts /\ reason="length"
-                                       ELSE parts /\ (reason="length" \/ (tools = (reason="tools")))
+                                       ELSE (parts \/ reason="filter") /\ (reason="length" \/ (tools = (reason="tools")))
 TerminalQuiet == state \in {"Sealed","Refused"} => last \in {"seal","sealempty","refuse"}
 ====

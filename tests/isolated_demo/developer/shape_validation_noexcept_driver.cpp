@@ -1,3 +1,4 @@
+#define PAL_OFFICIAL_WIRE_VERIFY
 #include "shape_validation.hpp"
 #include "json_exchange.hpp"
 #include "semantic_draft.hpp"
@@ -15,6 +16,8 @@
 #include <bit>
 #include <ctime>
 #include <source_location>
+#include <iostream>
+#include <iterator>
 #if defined(__unix__) || defined(__APPLE__)
 #include <sys/mman.h>
 #include <unistd.h>
@@ -784,7 +787,63 @@ void anthropic_compact_contract() {
   later["system"][0]["text"] = "changed";
   check(!ac::compact_detail::compare(system, later));
 }
+// Provider SDK fixture harness. It accepts only offline SSE event data;
+// never sends a request or executes a decoded tool. Feed the very same
+// event bytes through both the native decoder and the independent SDK.
+template <class Decoder> ir::Json sdk_fixture(m::EndpointConfig config, ir::Json const& events) {
+  Decoder decoder("sdk-fixture");
+  std::string text, reasoning;
+  std::optional<m::Observation> terminal;
+  auto consume = [&](m::Observation value) {
+    if(auto* delta = std::get_if<m::TextDelta>(&value)) text += delta->text;
+    if(auto* delta = std::get_if<m::ReasoningDelta>(&value)) reasoning += delta->text;
+    if(s::semantic_terminal(value)) {
+      check(!terminal);
+      terminal.emplace(std::move(value));
+    }
+  };
+  for(auto const& event : events) {
+    check(event.is_object() && event.contains("data") && event.at("data").is_string());
+    http::SseEvent frame{event.value("event", std::string{}), {}, event.at("data").get<std::string>(), {}};
+    if(terminal) break;
+    auto batch = decoder.feed(config, frame);
+    consume(std::move(batch.first));
+    for(auto& item : batch.tail) consume(std::move(item));
+  }
+  if(!terminal) consume(std::move(decoder).finish(config));
+  check(bool(terminal));
+  if(auto* done = std::get_if<m::Completed>(&*terminal)) {
+    auto encoded = ir::encode_response(*done->response);
+    check(std::holds_alternative<ir::Json>(encoded));
+    return {{"status", "completed"}, {"response", std::move(std::get<ir::Json>(encoded))}, {"text", std::move(text)}, {"reasoning", std::move(reasoning)}};
+  }
+  if(auto* failure = std::get_if<m::Failure>(&*terminal))
+    return {{"status", "failed"},
+            {"kind", static_cast<int>(failure->kind)},
+            {"extent", static_cast<int>(failure->extent)},
+            {"diagnostic", failure->diagnostic},
+            {"text", std::move(text)},
+            {"reasoning", std::move(reasoning)}};
+  return {{"status", "other_terminal"}, {"text", std::move(text)}, {"reasoning", std::move(reasoning)}};
+}
+int sdk_fixture_main(std::string shape) {
+  std::string input(std::istreambuf_iterator<char>(std::cin), {});
+  auto parsed = ir::parse_json(input);
+  check(std::holds_alternative<ir::Json>(parsed));
+  auto events = std::move(std::get<ir::Json>(parsed));
+  check(events.is_array());
+  m::EndpointConfig config{"fixture", "fixture", "http://example.invalid", {shape}, {}, ir::Json::object()};
+  ir::Json output;
+  if(shape == "openai_response") output = sdk_fixture<s::ResponsesDecoder>(std::move(config), events);
+  else if(shape == "openai_completion") output = sdk_fixture<s::CompletionDecoder>(std::move(config), events);
+  else if(shape == "anthropic_messages") output = sdk_fixture<s::AnthropicDecoder>(std::move(config), events);
+  else if(shape == "gemini_interactions") output = sdk_fixture<s::GeminiDecoder>(std::move(config), events);
+  else return 2;
+  std::cout << output.dump() << '\n';
+  return 0;
+}
 int main(int argc, char** argv) {
+  if(argc == 3 && std::string_view(argv[1]) == "--sdk-fixture") return sdk_fixture_main(argv[2]);
   if(argc == 2 && std::string_view(argv[1]) == "--benchmark-terminal-parts") return terminal_parts_benchmark();
   if(argc == 2 && std::string_view(argv[1]) == "--benchmark-terminal-facts") return terminal_facts_benchmark();
   if(argc == 2 && std::string_view(argv[1]) == "--benchmark-three-shape-parsers") return three_shape_parser_benchmark();

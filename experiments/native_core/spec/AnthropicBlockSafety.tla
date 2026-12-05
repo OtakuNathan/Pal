@@ -33,6 +33,12 @@ Close ==
   /\ Next /\ event'="Close" /\ last'="close"
   /\ committed'=committed+1 /\ openIndex'=0
   /\ UNCHANGED <<kind,signature,finished,attemptKind>>
+Abandon ==
+  /\ state="BlockOpen" /\ kind="tool"
+  /\ Next /\ event'="Abandon" /\ last'="abandon"
+  /\ attempted'=openIndex /\ openIndex'=0 /\ committed'=committed
+  /\ finished'=TRUE
+  /\ UNCHANGED <<kind,signature,attemptKind>>
 Metadata ==
   /\ Next /\ event'="Metadata" /\ last'="metadata"
   /\ finished' \in BOOLEAN /\ (finished => finished')
@@ -40,10 +46,11 @@ Metadata ==
 Stop ==
   /\ Next /\ event'="Stop" /\ last'="stop"
   /\ UNCHANGED <<committed,openIndex,kind,signature,finished,attempted,attemptKind>>
-SafetyNext == Start \/ Open \/ Delta \/ Close \/ Metadata \/ Stop
+SafetyNext == Start \/ Open \/ Delta \/ Close \/ Abandon \/ Metadata \/ Stop
 SafetySpec == SafetyInit /\ [][SafetyNext]_vars
 OpenExact == (openIndex#0) = (state="BlockOpen") /\ (openIndex#0 => openIndex=committed+1)
 OpenBeforeFinish == state="BlockOpen" => ~finished
 DeltaExact == last="delta" => attempted=openIndex /\ attemptKind=kind
 CommitExact == last="close" => attempted=committed /\ (kind#"thinking" \/ signature)
+AbandonExact == last="abandon" => kind="tool" /\ attempted=committed+1 /\ openIndex=0 /\ finished
 ====

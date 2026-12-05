@@ -121,7 +121,9 @@ inline ir::Result<ObservationBatchCore> read_response_item(EndpointConfig const&
         RESP_TRY(value, reasoning ? draft.reason_result(std::move(text)) : draft.append_result(std::move(text)));
         RESP_STATUS(observations.add_result(std::move(value)));
       }
-  } else return semantic_error("unsupported responses output item");
+  } else
+    return semantic_error(official_wire::ResponsesOutputItem::match(type) ? "documented responses item is outside the admitted profile"
+                                                                          : "unknown responses output item");
   if(commit) {
     RESP_TRY(id, response_item_id(draft, item, index));
     RESP_TRY(value, draft.commit_result(std::move(id), kind, std::move(call_id)));

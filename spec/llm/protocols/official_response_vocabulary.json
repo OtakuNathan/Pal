@@ -1,0 +1,3473 @@
+{
+  "families": {
+    "AnthropicBetaContent": {
+      "advisor_tool_result": {
+        "fields": [
+          "content",
+          "tool_use_id",
+          "type"
+        ],
+        "required": [
+          "content",
+          "tool_use_id",
+          "type"
+        ],
+        "schema": "beta.beta_advisor_tool_result_block.BetaAdvisorToolResultBlock"
+      },
+      "bash_code_execution_tool_result": {
+        "fields": [
+          "content",
+          "tool_use_id",
+          "type"
+        ],
+        "required": [
+          "content",
+          "tool_use_id",
+          "type"
+        ],
+        "schema": "beta.beta_bash_code_execution_tool_result_block.BetaBashCodeExecutionToolResultBlock"
+      },
+      "code_execution_tool_result": {
+        "fields": [
+          "content",
+          "tool_use_id",
+          "type"
+        ],
+        "required": [
+          "content",
+          "tool_use_id",
+          "type"
+        ],
+        "schema": "beta.beta_code_execution_tool_result_block.BetaCodeExecutionToolResultBlock"
+      },
+      "compaction": {
+        "fields": [
+          "content",
+          "encrypted_content",
+          "signature",
+          "tool_changes",
+          "type"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "beta.beta_compaction_block.BetaCompactionBlock"
+      },
+      "container_upload": {
+        "fields": [
+          "file_id",
+          "type"
+        ],
+        "required": [
+          "file_id",
+          "type"
+        ],
+        "schema": "beta.beta_container_upload_block.BetaContainerUploadBlock"
+      },
+      "fallback": {
+        "fields": [
+          "from_",
+          "to",
+          "trigger",
+          "type"
+        ],
+        "required": [
+          "to",
+          "trigger",
+          "type"
+        ],
+        "schema": "beta.beta_fallback_block.BetaFallbackBlock"
+      },
+      "mcp_tool_listing": {
+        "fields": [
+          "mcp_server_name",
+          "tools",
+          "type"
+        ],
+        "required": [
+          "mcp_server_name",
+          "tools",
+          "type"
+        ],
+        "schema": "beta.beta_mcp_tool_listing_block.BetaMCPToolListingBlock"
+      },
+      "mcp_tool_result": {
+        "fields": [
+          "content",
+          "is_error",
+          "tool_use_id",
+          "type"
+        ],
+        "required": [
+          "content",
+          "is_error",
+          "tool_use_id",
+          "type"
+        ],
+        "schema": "beta.beta_mcp_tool_result_block.BetaMCPToolResultBlock"
+      },
+      "mcp_tool_use": {
+        "fields": [
+          "id",
+          "input",
+          "name",
+          "server_name",
+          "type"
+        ],
+        "required": [
+          "id",
+          "input",
+          "name",
+          "server_name",
+          "type"
+        ],
+        "schema": "beta.beta_mcp_tool_use_block.BetaMCPToolUseBlock"
+      },
+      "redacted_thinking": {
+        "fields": [
+          "data",
+          "type"
+        ],
+        "required": [
+          "data",
+          "type"
+        ],
+        "schema": "beta.beta_redacted_thinking_block.BetaRedactedThinkingBlock"
+      },
+      "server_tool_use": {
+        "fields": [
+          "caller",
+          "id",
+          "input",
+          "name",
+          "type"
+        ],
+        "required": [
+          "id",
+          "input",
+          "name",
+          "type"
+        ],
+        "schema": "beta.beta_server_tool_use_block.BetaServerToolUseBlock"
+      },
+      "text": {
+        "fields": [
+          "citations",
+          "text",
+          "type"
+        ],
+        "required": [
+          "text",
+          "type"
+        ],
+        "schema": "beta.beta_text_block.BetaTextBlock"
+      },
+      "text_editor_code_execution_tool_result": {
+        "fields": [
+          "content",
+          "tool_use_id",
+          "type"
+        ],
+        "required": [
+          "content",
+          "tool_use_id",
+          "type"
+        ],
+        "schema": "beta.beta_text_editor_code_execution_tool_result_block.BetaTextEditorCodeExecutionToolResultBlock"
+      },
+      "thinking": {
+        "fields": [
+          "signature",
+          "thinking",
+          "type"
+        ],
+        "required": [
+          "signature",
+          "thinking",
+          "type"
+        ],
+        "schema": "beta.beta_thinking_block.BetaThinkingBlock"
+      },
+      "tool_search_tool_result": {
+        "fields": [
+          "content",
+          "tool_use_id",
+          "type"
+        ],
+        "required": [
+          "content",
+          "tool_use_id",
+          "type"
+        ],
+        "schema": "beta.beta_tool_search_tool_result_block.BetaToolSearchToolResultBlock"
+      },
+      "tool_use": {
+        "fields": [
+          "caller",
+          "id",
+          "input",
+          "name",
+          "toolset_name",
+          "type"
+        ],
+        "required": [
+          "id",
+          "input",
+          "name",
+          "type"
+        ],
+        "schema": "beta.beta_tool_use_block.BetaToolUseBlock"
+      },
+      "web_fetch_tool_result": {
+        "fields": [
+          "caller",
+          "content",
+          "tool_use_id",
+          "type"
+        ],
+        "required": [
+          "content",
+          "tool_use_id",
+          "type"
+        ],
+        "schema": "beta.beta_web_fetch_tool_result_block.BetaWebFetchToolResultBlock"
+      },
+      "web_search_tool_result": {
+        "fields": [
+          "caller",
+          "content",
+          "tool_use_id",
+          "type"
+        ],
+        "required": [
+          "content",
+          "tool_use_id",
+          "type"
+        ],
+        "schema": "beta.beta_web_search_tool_result_block.BetaWebSearchToolResultBlock"
+      }
+    },
+    "AnthropicBetaDelta": {
+      "citations_delta": {
+        "fields": [
+          "citation",
+          "type"
+        ],
+        "required": [
+          "citation",
+          "type"
+        ],
+        "schema": "beta.beta_citations_delta.BetaCitationsDelta"
+      },
+      "compaction_delta": {
+        "fields": [
+          "content",
+          "encrypted_content",
+          "type"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "beta.beta_compaction_content_block_delta.BetaCompactionContentBlockDelta"
+      },
+      "input_json_delta": {
+        "fields": [
+          "partial_json",
+          "type"
+        ],
+        "required": [
+          "partial_json",
+          "type"
+        ],
+        "schema": "beta.beta_input_json_delta.BetaInputJSONDelta"
+      },
+      "signature_delta": {
+        "fields": [
+          "signature",
+          "type"
+        ],
+        "required": [
+          "signature",
+          "type"
+        ],
+        "schema": "beta.beta_signature_delta.BetaSignatureDelta"
+      },
+      "text_delta": {
+        "fields": [
+          "text",
+          "type"
+        ],
+        "required": [
+          "text",
+          "type"
+        ],
+        "schema": "beta.beta_text_delta.BetaTextDelta"
+      },
+      "thinking_delta": {
+        "fields": [
+          "estimated_tokens",
+          "thinking",
+          "type"
+        ],
+        "required": [
+          "thinking",
+          "type"
+        ],
+        "schema": "beta.beta_thinking_delta.BetaThinkingDelta"
+      }
+    },
+    "AnthropicBetaEvent": {
+      "content_block_delta": {
+        "fields": [
+          "delta",
+          "index",
+          "type"
+        ],
+        "required": [
+          "delta",
+          "index",
+          "type"
+        ],
+        "schema": "beta.beta_raw_content_block_delta_event.BetaRawContentBlockDeltaEvent"
+      },
+      "content_block_start": {
+        "fields": [
+          "content_block",
+          "index",
+          "type"
+        ],
+        "required": [
+          "content_block",
+          "index",
+          "type"
+        ],
+        "schema": "beta.beta_raw_content_block_start_event.BetaRawContentBlockStartEvent"
+      },
+      "content_block_stop": {
+        "fields": [
+          "index",
+          "type"
+        ],
+        "required": [
+          "index",
+          "type"
+        ],
+        "schema": "beta.beta_raw_content_block_stop_event.BetaRawContentBlockStopEvent"
+      },
+      "message_delta": {
+        "fields": [
+          "context_management",
+          "delta",
+          "input_transformations",
+          "type",
+          "usage"
+        ],
+        "required": [
+          "delta",
+          "type",
+          "usage"
+        ],
+        "schema": "beta.beta_raw_message_delta_event.BetaRawMessageDeltaEvent"
+      },
+      "message_start": {
+        "fields": [
+          "message",
+          "type"
+        ],
+        "required": [
+          "message",
+          "type"
+        ],
+        "schema": "beta.beta_raw_message_start_event.BetaRawMessageStartEvent"
+      },
+      "message_stop": {
+        "fields": [
+          "type"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "beta.beta_raw_message_stop_event.BetaRawMessageStopEvent"
+      }
+    },
+    "AnthropicBetaStop": {
+      "compaction": {},
+      "end_turn": {},
+      "max_tokens": {},
+      "model_context_window_exceeded": {},
+      "pause_turn": {},
+      "refusal": {},
+      "stop_sequence": {},
+      "tool_use": {}
+    },
+    "AnthropicCaller": {
+      "code_execution_20250825": {
+        "fields": [
+          "tool_id",
+          "type"
+        ],
+        "required": [
+          "tool_id",
+          "type"
+        ],
+        "schema": "server_tool_caller.ServerToolCaller"
+      },
+      "code_execution_20260120": {
+        "fields": [
+          "tool_id",
+          "type"
+        ],
+        "required": [
+          "tool_id",
+          "type"
+        ],
+        "schema": "server_tool_caller_20260120.ServerToolCaller20260120"
+      },
+      "direct": {
+        "fields": [
+          "type"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "direct_caller.DirectCaller"
+      }
+    },
+    "AnthropicCitation": {
+      "char_location": {
+        "fields": [
+          "cited_text",
+          "document_index",
+          "document_title",
+          "end_char_index",
+          "file_id",
+          "start_char_index",
+          "type"
+        ],
+        "required": [
+          "cited_text",
+          "document_index",
+          "end_char_index",
+          "start_char_index",
+          "type"
+        ],
+        "schema": "citation_char_location.CitationCharLocation"
+      },
+      "content_block_location": {
+        "fields": [
+          "cited_text",
+          "document_index",
+          "document_title",
+          "end_block_index",
+          "file_id",
+          "start_block_index",
+          "type"
+        ],
+        "required": [
+          "cited_text",
+          "document_index",
+          "end_block_index",
+          "start_block_index",
+          "type"
+        ],
+        "schema": "citation_content_block_location.CitationContentBlockLocation"
+      },
+      "page_location": {
+        "fields": [
+          "cited_text",
+          "document_index",
+          "document_title",
+          "end_page_number",
+          "file_id",
+          "start_page_number",
+          "type"
+        ],
+        "required": [
+          "cited_text",
+          "document_index",
+          "end_page_number",
+          "start_page_number",
+          "type"
+        ],
+        "schema": "citation_page_location.CitationPageLocation"
+      },
+      "search_result_location": {
+        "fields": [
+          "cited_text",
+          "end_block_index",
+          "search_result_index",
+          "source",
+          "start_block_index",
+          "title",
+          "type"
+        ],
+        "required": [
+          "cited_text",
+          "end_block_index",
+          "search_result_index",
+          "source",
+          "start_block_index",
+          "type"
+        ],
+        "schema": "citations_search_result_location.CitationsSearchResultLocation"
+      },
+      "web_search_result_location": {
+        "fields": [
+          "cited_text",
+          "encrypted_index",
+          "title",
+          "type",
+          "url"
+        ],
+        "required": [
+          "cited_text",
+          "encrypted_index",
+          "type",
+          "url"
+        ],
+        "schema": "citations_web_search_result_location.CitationsWebSearchResultLocation"
+      }
+    },
+    "AnthropicContent": {
+      "bash_code_execution_tool_result": {
+        "fields": [
+          "content",
+          "tool_use_id",
+          "type"
+        ],
+        "required": [
+          "content",
+          "tool_use_id",
+          "type"
+        ],
+        "schema": "bash_code_execution_tool_result_block.BashCodeExecutionToolResultBlock"
+      },
+      "code_execution_tool_result": {
+        "fields": [
+          "content",
+          "tool_use_id",
+          "type"
+        ],
+        "required": [
+          "content",
+          "tool_use_id",
+          "type"
+        ],
+        "schema": "code_execution_tool_result_block.CodeExecutionToolResultBlock"
+      },
+      "container_upload": {
+        "fields": [
+          "file_id",
+          "type"
+        ],
+        "required": [
+          "file_id",
+          "type"
+        ],
+        "schema": "container_upload_block.ContainerUploadBlock"
+      },
+      "redacted_thinking": {
+        "fields": [
+          "data",
+          "type"
+        ],
+        "required": [
+          "data",
+          "type"
+        ],
+        "schema": "redacted_thinking_block.RedactedThinkingBlock"
+      },
+      "server_tool_use": {
+        "fields": [
+          "caller",
+          "id",
+          "input",
+          "name",
+          "type"
+        ],
+        "required": [
+          "id",
+          "input",
+          "name",
+          "type"
+        ],
+        "schema": "server_tool_use_block.ServerToolUseBlock"
+      },
+      "text": {
+        "fields": [
+          "citations",
+          "text",
+          "type"
+        ],
+        "required": [
+          "text",
+          "type"
+        ],
+        "schema": "text_block.TextBlock"
+      },
+      "text_editor_code_execution_tool_result": {
+        "fields": [
+          "content",
+          "tool_use_id",
+          "type"
+        ],
+        "required": [
+          "content",
+          "tool_use_id",
+          "type"
+        ],
+        "schema": "text_editor_code_execution_tool_result_block.TextEditorCodeExecutionToolResultBlock"
+      },
+      "thinking": {
+        "fields": [
+          "signature",
+          "thinking",
+          "type"
+        ],
+        "required": [
+          "signature",
+          "thinking",
+          "type"
+        ],
+        "schema": "thinking_block.ThinkingBlock"
+      },
+      "tool_search_tool_result": {
+        "fields": [
+          "content",
+          "tool_use_id",
+          "type"
+        ],
+        "required": [
+          "content",
+          "tool_use_id",
+          "type"
+        ],
+        "schema": "tool_search_tool_result_block.ToolSearchToolResultBlock"
+      },
+      "tool_use": {
+        "fields": [
+          "caller",
+          "id",
+          "input",
+          "name",
+          "toolset_name",
+          "type"
+        ],
+        "required": [
+          "id",
+          "input",
+          "name",
+          "type"
+        ],
+        "schema": "tool_use_block.ToolUseBlock"
+      },
+      "web_fetch_tool_result": {
+        "fields": [
+          "caller",
+          "content",
+          "tool_use_id",
+          "type"
+        ],
+        "required": [
+          "content",
+          "tool_use_id",
+          "type"
+        ],
+        "schema": "web_fetch_tool_result_block.WebFetchToolResultBlock"
+      },
+      "web_search_tool_result": {
+        "fields": [
+          "caller",
+          "content",
+          "tool_use_id",
+          "type"
+        ],
+        "required": [
+          "content",
+          "tool_use_id",
+          "type"
+        ],
+        "schema": "web_search_tool_result_block.WebSearchToolResultBlock"
+      }
+    },
+    "AnthropicDelta": {
+      "citations_delta": {
+        "fields": [
+          "citation",
+          "type"
+        ],
+        "required": [
+          "citation",
+          "type"
+        ],
+        "schema": "citations_delta.CitationsDelta"
+      },
+      "input_json_delta": {
+        "fields": [
+          "partial_json",
+          "type"
+        ],
+        "required": [
+          "partial_json",
+          "type"
+        ],
+        "schema": "input_json_delta.InputJSONDelta"
+      },
+      "signature_delta": {
+        "fields": [
+          "signature",
+          "type"
+        ],
+        "required": [
+          "signature",
+          "type"
+        ],
+        "schema": "signature_delta.SignatureDelta"
+      },
+      "text_delta": {
+        "fields": [
+          "text",
+          "type"
+        ],
+        "required": [
+          "text",
+          "type"
+        ],
+        "schema": "text_delta.TextDelta"
+      },
+      "thinking_delta": {
+        "fields": [
+          "thinking",
+          "type"
+        ],
+        "required": [
+          "thinking",
+          "type"
+        ],
+        "schema": "thinking_delta.ThinkingDelta"
+      }
+    },
+    "AnthropicEvent": {
+      "content_block_delta": {
+        "fields": [
+          "delta",
+          "index",
+          "type"
+        ],
+        "required": [
+          "delta",
+          "index",
+          "type"
+        ],
+        "schema": "raw_content_block_delta_event.RawContentBlockDeltaEvent"
+      },
+      "content_block_start": {
+        "fields": [
+          "content_block",
+          "index",
+          "type"
+        ],
+        "required": [
+          "content_block",
+          "index",
+          "type"
+        ],
+        "schema": "raw_content_block_start_event.RawContentBlockStartEvent"
+      },
+      "content_block_stop": {
+        "fields": [
+          "index",
+          "type"
+        ],
+        "required": [
+          "index",
+          "type"
+        ],
+        "schema": "raw_content_block_stop_event.RawContentBlockStopEvent"
+      },
+      "error": {
+        "fields": [
+          "error",
+          "type"
+        ],
+        "required": [
+          "error",
+          "type"
+        ],
+        "schema": "documented SSE"
+      },
+      "message_delta": {
+        "fields": [
+          "delta",
+          "type",
+          "usage"
+        ],
+        "required": [
+          "delta",
+          "type",
+          "usage"
+        ],
+        "schema": "raw_message_delta_event.RawMessageDeltaEvent"
+      },
+      "message_start": {
+        "fields": [
+          "message",
+          "type"
+        ],
+        "required": [
+          "message",
+          "type"
+        ],
+        "schema": "raw_message_start_event.RawMessageStartEvent"
+      },
+      "message_stop": {
+        "fields": [
+          "type"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "raw_message_stop_event.RawMessageStopEvent"
+      },
+      "ping": {
+        "fields": [
+          "type"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "documented SSE"
+      }
+    },
+    "AnthropicMessageDeltaFields": {
+      "container": {
+        "required": false
+      },
+      "stop_details": {
+        "required": false
+      },
+      "stop_reason": {
+        "required": false
+      },
+      "stop_sequence": {
+        "required": false
+      }
+    },
+    "AnthropicMessageFields": {
+      "container": {
+        "required": false
+      },
+      "content": {
+        "required": true
+      },
+      "diagnostics": {
+        "required": false
+      },
+      "id": {
+        "required": true
+      },
+      "model": {
+        "required": true
+      },
+      "role": {
+        "required": true
+      },
+      "stop_details": {
+        "required": false
+      },
+      "stop_reason": {
+        "required": false
+      },
+      "stop_sequence": {
+        "required": false
+      },
+      "type": {
+        "required": true
+      },
+      "usage": {
+        "required": true
+      }
+    },
+    "AnthropicStop": {
+      "end_turn": {},
+      "max_tokens": {},
+      "model_context_window_exceeded": {},
+      "pause_turn": {},
+      "refusal": {},
+      "stop_sequence": {},
+      "tool_use": {}
+    },
+    "CompletionChoiceFields": {
+      "delta": {
+        "required": true
+      },
+      "finish_reason": {
+        "required": false
+      },
+      "index": {
+        "required": true
+      },
+      "logprobs": {
+        "required": false
+      }
+    },
+    "CompletionDeltaFields": {
+      "audio": {
+        "required": false
+      },
+      "content": {
+        "required": false
+      },
+      "function_call": {
+        "required": false
+      },
+      "refusal": {
+        "required": false
+      },
+      "role": {
+        "required": false
+      },
+      "tool_calls": {
+        "required": false
+      }
+    },
+    "CompletionFinish": {
+      "content_filter": {},
+      "function_call": {},
+      "length": {},
+      "stop": {},
+      "tool_calls": {}
+    },
+    "CompletionMessageFields": {
+      "annotations": {
+        "required": false
+      },
+      "audio": {
+        "required": false
+      },
+      "content": {
+        "required": true
+      },
+      "function_call": {
+        "required": false
+      },
+      "refusal": {
+        "required": false
+      },
+      "role": {
+        "required": true
+      },
+      "tool_calls": {
+        "required": false
+      }
+    },
+    "CompletionRootFields": {
+      "choices": {
+        "required": true
+      },
+      "created": {
+        "required": true
+      },
+      "id": {
+        "required": true
+      },
+      "metadata": {
+        "required": false
+      },
+      "model": {
+        "required": true
+      },
+      "moderation": {
+        "required": false
+      },
+      "object": {
+        "required": true
+      },
+      "service_tier": {
+        "required": false
+      },
+      "system_fingerprint": {
+        "required": false
+      },
+      "usage": {
+        "required": false
+      }
+    },
+    "CompletionStreamRootFields": {
+      "choices": {
+        "required": true
+      },
+      "created": {
+        "required": true
+      },
+      "id": {
+        "required": true
+      },
+      "model": {
+        "required": true
+      },
+      "moderation": {
+        "required": false
+      },
+      "obfuscation": {
+        "required": false
+      },
+      "object": {
+        "required": true
+      },
+      "service_tier": {
+        "required": false
+      },
+      "system_fingerprint": {
+        "required": false
+      },
+      "usage": {
+        "required": false
+      }
+    },
+    "GeminiContent": {
+      "audio": {
+        "fields": [
+          "channels",
+          "data",
+          "mime_type",
+          "processing",
+          "sample_rate",
+          "type",
+          "uri"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "AudioContent"
+      },
+      "document": {
+        "fields": [
+          "data",
+          "mime_type",
+          "processing",
+          "resolution",
+          "type",
+          "uri"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "DocumentContent"
+      },
+      "image": {
+        "fields": [
+          "data",
+          "mime_type",
+          "resolution",
+          "type",
+          "uri"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "ImageContent"
+      },
+      "text": {
+        "fields": [
+          "annotations",
+          "text",
+          "type"
+        ],
+        "required": [
+          "text",
+          "type"
+        ],
+        "schema": "TextContent"
+      },
+      "video": {
+        "fields": [
+          "data",
+          "mime_type",
+          "name",
+          "processing",
+          "resolution",
+          "type",
+          "uri"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "VideoContent"
+      }
+    },
+    "GeminiDelta": {
+      "arguments_delta": {
+        "fields": [
+          "arguments",
+          "type"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "ArgumentsDelta"
+      },
+      "audio": {
+        "fields": [
+          "channels",
+          "data",
+          "mime_type",
+          "rate",
+          "sample_rate",
+          "type",
+          "uri"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "AudioDelta"
+      },
+      "code_execution_call": {
+        "fields": [
+          "arguments",
+          "signature",
+          "type"
+        ],
+        "required": [
+          "arguments",
+          "type"
+        ],
+        "schema": "CodeExecutionCallDelta"
+      },
+      "code_execution_result": {
+        "fields": [
+          "is_error",
+          "result",
+          "signature",
+          "type"
+        ],
+        "required": [
+          "result",
+          "type"
+        ],
+        "schema": "CodeExecutionResultDelta"
+      },
+      "document": {
+        "fields": [
+          "data",
+          "mime_type",
+          "type",
+          "uri"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "DocumentDelta"
+      },
+      "file_search_call": {
+        "fields": [
+          "signature",
+          "type"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "FileSearchCallDelta"
+      },
+      "file_search_result": {
+        "fields": [
+          "result",
+          "signature",
+          "type"
+        ],
+        "required": [
+          "result",
+          "type"
+        ],
+        "schema": "FileSearchResultDelta"
+      },
+      "function_result": {
+        "fields": [
+          "is_error",
+          "name",
+          "result",
+          "type"
+        ],
+        "required": [
+          "result",
+          "type"
+        ],
+        "schema": "FunctionResultDelta"
+      },
+      "google_maps_call": {
+        "fields": [
+          "arguments",
+          "signature",
+          "type"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "GoogleMapsCallDelta"
+      },
+      "google_maps_result": {
+        "fields": [
+          "result",
+          "signature",
+          "type"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "GoogleMapsResultDelta"
+      },
+      "google_search_call": {
+        "fields": [
+          "arguments",
+          "signature",
+          "type"
+        ],
+        "required": [
+          "arguments",
+          "type"
+        ],
+        "schema": "GoogleSearchCallDelta"
+      },
+      "google_search_result": {
+        "fields": [
+          "is_error",
+          "result",
+          "signature",
+          "type"
+        ],
+        "required": [
+          "result",
+          "type"
+        ],
+        "schema": "GoogleSearchResultDelta"
+      },
+      "image": {
+        "fields": [
+          "data",
+          "mime_type",
+          "resolution",
+          "type",
+          "uri"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "ImageDelta"
+      },
+      "mcp_server_tool_call": {
+        "fields": [
+          "arguments",
+          "name",
+          "server_name",
+          "type"
+        ],
+        "required": [
+          "arguments",
+          "name",
+          "server_name",
+          "type"
+        ],
+        "schema": "McpServerToolCallDelta"
+      },
+      "mcp_server_tool_result": {
+        "fields": [
+          "name",
+          "result",
+          "server_name",
+          "type"
+        ],
+        "required": [
+          "result",
+          "type"
+        ],
+        "schema": "McpServerToolResultDelta"
+      },
+      "processing_call": {
+        "fields": [
+          "signature",
+          "type"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "ProcessingCallDelta"
+      },
+      "processing_result": {
+        "fields": [
+          "signature",
+          "type"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "ProcessingResultDelta"
+      },
+      "text": {
+        "fields": [
+          "text",
+          "type"
+        ],
+        "required": [
+          "text",
+          "type"
+        ],
+        "schema": "TextDelta"
+      },
+      "text_annotation_delta": {
+        "fields": [
+          "annotations",
+          "type"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "TextAnnotationDelta"
+      },
+      "thought_signature": {
+        "fields": [
+          "signature",
+          "type"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "ThoughtSignatureDelta"
+      },
+      "thought_summary": {
+        "fields": [
+          "content",
+          "type"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "ThoughtSummaryDelta"
+      },
+      "tool_search_call": {
+        "fields": [
+          "arguments",
+          "signature",
+          "type"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "ToolSearchCallDelta"
+      },
+      "tool_search_result": {
+        "fields": [
+          "result",
+          "signature",
+          "type"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "ToolSearchResultDelta"
+      },
+      "url_context_call": {
+        "fields": [
+          "arguments",
+          "signature",
+          "type"
+        ],
+        "required": [
+          "arguments",
+          "type"
+        ],
+        "schema": "UrlContextCallDelta"
+      },
+      "url_context_result": {
+        "fields": [
+          "is_error",
+          "result",
+          "signature",
+          "type"
+        ],
+        "required": [
+          "result",
+          "type"
+        ],
+        "schema": "UrlContextResultDelta"
+      },
+      "video": {
+        "fields": [
+          "data",
+          "mime_type",
+          "resolution",
+          "type",
+          "uri"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "VideoDelta"
+      }
+    },
+    "GeminiEvent": {
+      "error": {
+        "fields": [
+          "error",
+          "event_id",
+          "event_type"
+        ],
+        "required": [
+          "event_type"
+        ],
+        "schema": "ErrorEvent"
+      },
+      "interaction.completed": {
+        "fields": [
+          "event_id",
+          "event_type",
+          "interaction"
+        ],
+        "required": [
+          "event_type",
+          "interaction"
+        ],
+        "schema": "InteractionCompletedEvent"
+      },
+      "interaction.created": {
+        "fields": [
+          "event_id",
+          "event_type",
+          "interaction"
+        ],
+        "required": [
+          "event_type",
+          "interaction"
+        ],
+        "schema": "InteractionCreatedEvent"
+      },
+      "interaction.status_update": {
+        "fields": [
+          "continuation_token",
+          "event_id",
+          "event_type",
+          "interaction_id",
+          "status",
+          "usage"
+        ],
+        "required": [
+          "event_type",
+          "interaction_id",
+          "status"
+        ],
+        "schema": "InteractionStatusUpdate"
+      },
+      "step.delta": {
+        "fields": [
+          "delta",
+          "event_id",
+          "event_type",
+          "index",
+          "metadata"
+        ],
+        "required": [
+          "delta",
+          "event_type",
+          "index"
+        ],
+        "schema": "StepDelta"
+      },
+      "step.start": {
+        "fields": [
+          "event_id",
+          "event_type",
+          "index",
+          "step"
+        ],
+        "required": [
+          "event_type",
+          "index",
+          "step"
+        ],
+        "schema": "StepStart"
+      },
+      "step.stop": {
+        "fields": [
+          "event_id",
+          "event_type",
+          "index",
+          "step_usage",
+          "usage"
+        ],
+        "required": [
+          "event_type",
+          "index"
+        ],
+        "schema": "StepStop"
+      }
+    },
+    "GeminiInteractionFields": {
+      "agent": {
+        "required": false
+      },
+      "agent_config": {
+        "required": false
+      },
+      "background": {
+        "required": false
+      },
+      "continuation_token": {
+        "required": false
+      },
+      "created": {
+        "required": true
+      },
+      "environment": {
+        "required": false
+      },
+      "environment_id": {
+        "required": false
+      },
+      "errors": {
+        "required": false
+      },
+      "generation_config": {
+        "required": false
+      },
+      "id": {
+        "required": true
+      },
+      "input": {
+        "required": false
+      },
+      "labels": {
+        "required": false
+      },
+      "max_total_tokens": {
+        "required": false
+      },
+      "model": {
+        "required": false
+      },
+      "previous_interaction_id": {
+        "required": false
+      },
+      "response_format": {
+        "required": false
+      },
+      "response_mime_type": {
+        "required": false
+      },
+      "response_modalities": {
+        "required": false
+      },
+      "safety_settings": {
+        "required": false
+      },
+      "service_tier": {
+        "required": false
+      },
+      "status": {
+        "required": true
+      },
+      "steps": {
+        "required": true
+      },
+      "store": {
+        "required": false
+      },
+      "stream": {
+        "required": false
+      },
+      "system_instruction": {
+        "required": false
+      },
+      "tools": {
+        "required": false
+      },
+      "updated": {
+        "required": true
+      },
+      "usage": {
+        "required": false
+      },
+      "webhook_config": {
+        "required": false
+      }
+    },
+    "GeminiStatus": {
+      "budget_exceeded": {},
+      "cancelled": {},
+      "completed": {},
+      "failed": {},
+      "in_progress": {},
+      "incomplete": {},
+      "requires_action": {},
+      "requires_continuation": {}
+    },
+    "GeminiStep": {
+      "code_execution_call": {
+        "fields": [
+          "arguments",
+          "id",
+          "signature",
+          "type"
+        ],
+        "required": [
+          "arguments",
+          "id",
+          "type"
+        ],
+        "schema": "CodeExecutionCallStep"
+      },
+      "code_execution_result": {
+        "fields": [
+          "call_id",
+          "is_error",
+          "result",
+          "signature",
+          "type"
+        ],
+        "required": [
+          "call_id",
+          "result",
+          "type"
+        ],
+        "schema": "CodeExecutionResultStep"
+      },
+      "file_search_call": {
+        "fields": [
+          "id",
+          "signature",
+          "type"
+        ],
+        "required": [
+          "id",
+          "type"
+        ],
+        "schema": "FileSearchCallStep"
+      },
+      "file_search_result": {
+        "fields": [
+          "call_id",
+          "signature",
+          "type"
+        ],
+        "required": [
+          "call_id",
+          "type"
+        ],
+        "schema": "FileSearchResultStep"
+      },
+      "function_call": {
+        "fields": [
+          "arguments",
+          "id",
+          "name",
+          "type"
+        ],
+        "required": [
+          "arguments",
+          "id",
+          "name",
+          "type"
+        ],
+        "schema": "FunctionCallStep"
+      },
+      "function_result": {
+        "fields": [
+          "call_id",
+          "is_error",
+          "name",
+          "result",
+          "type"
+        ],
+        "required": [
+          "call_id",
+          "result",
+          "type"
+        ],
+        "schema": "FunctionResultStep"
+      },
+      "google_maps_call": {
+        "fields": [
+          "arguments",
+          "id",
+          "signature",
+          "type"
+        ],
+        "required": [
+          "id",
+          "type"
+        ],
+        "schema": "GoogleMapsCallStep"
+      },
+      "google_maps_result": {
+        "fields": [
+          "call_id",
+          "result",
+          "signature",
+          "type"
+        ],
+        "required": [
+          "call_id",
+          "result",
+          "type"
+        ],
+        "schema": "GoogleMapsResultStep"
+      },
+      "google_search_call": {
+        "fields": [
+          "arguments",
+          "id",
+          "search_type",
+          "signature",
+          "type"
+        ],
+        "required": [
+          "arguments",
+          "id",
+          "type"
+        ],
+        "schema": "GoogleSearchCallStep"
+      },
+      "google_search_result": {
+        "fields": [
+          "call_id",
+          "is_error",
+          "result",
+          "signature",
+          "type"
+        ],
+        "required": [
+          "call_id",
+          "result",
+          "type"
+        ],
+        "schema": "GoogleSearchResultStep"
+      },
+      "mcp_server_tool_call": {
+        "fields": [
+          "arguments",
+          "id",
+          "name",
+          "server_name",
+          "type"
+        ],
+        "required": [
+          "arguments",
+          "id",
+          "name",
+          "server_name",
+          "type"
+        ],
+        "schema": "McpServerToolCallStep"
+      },
+      "mcp_server_tool_result": {
+        "fields": [
+          "call_id",
+          "name",
+          "result",
+          "server_name",
+          "type"
+        ],
+        "required": [
+          "call_id",
+          "result",
+          "type"
+        ],
+        "schema": "McpServerToolResultStep"
+      },
+      "model_output": {
+        "fields": [
+          "content",
+          "type"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "ModelOutputStep"
+      },
+      "processing_call": {
+        "fields": [
+          "id",
+          "signature",
+          "type"
+        ],
+        "required": [
+          "id",
+          "type"
+        ],
+        "schema": "ProcessingCallStep"
+      },
+      "processing_result": {
+        "fields": [
+          "call_id",
+          "signature",
+          "type"
+        ],
+        "required": [
+          "call_id",
+          "type"
+        ],
+        "schema": "ProcessingResultStep"
+      },
+      "thought": {
+        "fields": [
+          "signature",
+          "summary",
+          "type"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "ThoughtStep"
+      },
+      "tool_search_call": {
+        "fields": [
+          "arguments",
+          "id",
+          "signature",
+          "type"
+        ],
+        "required": [
+          "arguments",
+          "id",
+          "type"
+        ],
+        "schema": "ToolSearchCallStep"
+      },
+      "tool_search_result": {
+        "fields": [
+          "call_id",
+          "result",
+          "signature",
+          "type"
+        ],
+        "required": [
+          "call_id",
+          "type"
+        ],
+        "schema": "ToolSearchResultStep"
+      },
+      "url_context_call": {
+        "fields": [
+          "arguments",
+          "id",
+          "signature",
+          "type"
+        ],
+        "required": [
+          "arguments",
+          "id",
+          "type"
+        ],
+        "schema": "UrlContextCallStep"
+      },
+      "url_context_result": {
+        "fields": [
+          "call_id",
+          "is_error",
+          "result",
+          "signature",
+          "type"
+        ],
+        "required": [
+          "call_id",
+          "result",
+          "type"
+        ],
+        "schema": "UrlContextResultStep"
+      },
+      "user_input": {
+        "fields": [
+          "content",
+          "type"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "UserInputStep"
+      }
+    },
+    "ResponsesEvent": {
+      "error": {
+        "fields": [
+          "code",
+          "message",
+          "param",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "code",
+          "message",
+          "param",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseErrorEvent"
+      },
+      "response.audio.delta": {
+        "fields": [
+          "delta",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "delta",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseAudioDeltaEvent"
+      },
+      "response.audio.done": {
+        "fields": [
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "response_id",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseAudioDoneEvent"
+      },
+      "response.audio.transcript.delta": {
+        "fields": [
+          "delta",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "delta",
+          "response_id",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseAudioTranscriptDeltaEvent"
+      },
+      "response.audio.transcript.done": {
+        "fields": [
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "response_id",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseAudioTranscriptDoneEvent"
+      },
+      "response.code_interpreter_call.completed": {
+        "fields": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseCodeInterpreterCallCompletedEvent"
+      },
+      "response.code_interpreter_call.in_progress": {
+        "fields": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseCodeInterpreterCallInProgressEvent"
+      },
+      "response.code_interpreter_call.interpreting": {
+        "fields": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseCodeInterpreterCallInterpretingEvent"
+      },
+      "response.code_interpreter_call_code.delta": {
+        "fields": [
+          "delta",
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "delta",
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseCodeInterpreterCallCodeDeltaEvent"
+      },
+      "response.code_interpreter_call_code.done": {
+        "fields": [
+          "code",
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "code",
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseCodeInterpreterCallCodeDoneEvent"
+      },
+      "response.compaction.compacting": {
+        "fields": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseCompactionCompactingStreamingEvent"
+      },
+      "response.completed": {
+        "fields": [
+          "response",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "response",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseCompletedEvent"
+      },
+      "response.content_part.added": {
+        "fields": [
+          "content_index",
+          "item_id",
+          "output_index",
+          "part",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "content_index",
+          "item_id",
+          "output_index",
+          "part",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseContentPartAddedEvent"
+      },
+      "response.content_part.done": {
+        "fields": [
+          "content_index",
+          "item_id",
+          "output_index",
+          "part",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "content_index",
+          "item_id",
+          "output_index",
+          "part",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseContentPartDoneEvent"
+      },
+      "response.created": {
+        "fields": [
+          "response",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "response",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseCreatedEvent"
+      },
+      "response.custom_tool_call_input.delta": {
+        "fields": [
+          "delta",
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "delta",
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseCustomToolCallInputDeltaEvent"
+      },
+      "response.custom_tool_call_input.done": {
+        "fields": [
+          "input",
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "input",
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseCustomToolCallInputDoneEvent"
+      },
+      "response.failed": {
+        "fields": [
+          "response",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "response",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseFailedEvent"
+      },
+      "response.file_search_call.completed": {
+        "fields": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseFileSearchCallCompletedEvent"
+      },
+      "response.file_search_call.in_progress": {
+        "fields": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseFileSearchCallInProgressEvent"
+      },
+      "response.file_search_call.searching": {
+        "fields": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseFileSearchCallSearchingEvent"
+      },
+      "response.function_call_arguments.delta": {
+        "fields": [
+          "delta",
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "delta",
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseFunctionCallArgumentsDeltaEvent"
+      },
+      "response.function_call_arguments.done": {
+        "fields": [
+          "arguments",
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "arguments",
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseFunctionCallArgumentsDoneEvent"
+      },
+      "response.image_generation_call.completed": {
+        "fields": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseImageGenCallCompletedEvent"
+      },
+      "response.image_generation_call.generating": {
+        "fields": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseImageGenCallGeneratingEvent"
+      },
+      "response.image_generation_call.in_progress": {
+        "fields": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseImageGenCallInProgressEvent"
+      },
+      "response.image_generation_call.partial_image": {
+        "fields": [
+          "background",
+          "item_id",
+          "output_format",
+          "output_index",
+          "partial_image_b64",
+          "partial_image_index",
+          "quality",
+          "sequence_number",
+          "size",
+          "type"
+        ],
+        "required": [
+          "item_id",
+          "output_index",
+          "partial_image_b64",
+          "partial_image_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseImageGenCallPartialImageEvent"
+      },
+      "response.in_progress": {
+        "fields": [
+          "response",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "response",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseInProgressEvent"
+      },
+      "response.incomplete": {
+        "fields": [
+          "response",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "response",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseIncompleteEvent"
+      },
+      "response.mcp_call.completed": {
+        "fields": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseMCPCallCompletedEvent"
+      },
+      "response.mcp_call.failed": {
+        "fields": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseMCPCallFailedEvent"
+      },
+      "response.mcp_call.in_progress": {
+        "fields": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseMCPCallInProgressEvent"
+      },
+      "response.mcp_call_arguments.delta": {
+        "fields": [
+          "delta",
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "delta",
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseMCPCallArgumentsDeltaEvent"
+      },
+      "response.mcp_call_arguments.done": {
+        "fields": [
+          "arguments",
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "arguments",
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseMCPCallArgumentsDoneEvent"
+      },
+      "response.mcp_list_tools.completed": {
+        "fields": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseMCPListToolsCompletedEvent"
+      },
+      "response.mcp_list_tools.failed": {
+        "fields": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseMCPListToolsFailedEvent"
+      },
+      "response.mcp_list_tools.in_progress": {
+        "fields": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseMCPListToolsInProgressEvent"
+      },
+      "response.output_item.added": {
+        "fields": [
+          "item",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "item",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseOutputItemAddedEvent"
+      },
+      "response.output_item.done": {
+        "fields": [
+          "item",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "item",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseOutputItemDoneEvent"
+      },
+      "response.output_text.annotation.added": {
+        "fields": [
+          "annotation",
+          "annotation_index",
+          "content_index",
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "annotation",
+          "annotation_index",
+          "content_index",
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseOutputTextAnnotationAddedEvent"
+      },
+      "response.output_text.delta": {
+        "fields": [
+          "content_index",
+          "delta",
+          "item_id",
+          "logprobs",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "content_index",
+          "delta",
+          "item_id",
+          "logprobs",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseTextDeltaEvent"
+      },
+      "response.output_text.done": {
+        "fields": [
+          "content_index",
+          "item_id",
+          "logprobs",
+          "output_index",
+          "sequence_number",
+          "text",
+          "type"
+        ],
+        "required": [
+          "content_index",
+          "item_id",
+          "logprobs",
+          "output_index",
+          "sequence_number",
+          "text",
+          "type"
+        ],
+        "schema": "ResponseTextDoneEvent"
+      },
+      "response.queued": {
+        "fields": [
+          "response",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "response",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseQueuedEvent"
+      },
+      "response.reasoning_summary_part.added": {
+        "fields": [
+          "item_id",
+          "output_index",
+          "part",
+          "sequence_number",
+          "summary_index",
+          "type"
+        ],
+        "required": [
+          "item_id",
+          "output_index",
+          "part",
+          "sequence_number",
+          "summary_index",
+          "type"
+        ],
+        "schema": "ResponseReasoningSummaryPartAddedEvent"
+      },
+      "response.reasoning_summary_part.done": {
+        "fields": [
+          "item_id",
+          "output_index",
+          "part",
+          "sequence_number",
+          "status",
+          "summary_index",
+          "type"
+        ],
+        "required": [
+          "item_id",
+          "output_index",
+          "part",
+          "sequence_number",
+          "summary_index",
+          "type"
+        ],
+        "schema": "ResponseReasoningSummaryPartDoneEvent"
+      },
+      "response.reasoning_summary_text.delta": {
+        "fields": [
+          "delta",
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "summary_index",
+          "type"
+        ],
+        "required": [
+          "delta",
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "summary_index",
+          "type"
+        ],
+        "schema": "ResponseReasoningSummaryTextDeltaEvent"
+      },
+      "response.reasoning_summary_text.done": {
+        "fields": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "summary_index",
+          "text",
+          "type"
+        ],
+        "required": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "summary_index",
+          "text",
+          "type"
+        ],
+        "schema": "ResponseReasoningSummaryTextDoneEvent"
+      },
+      "response.reasoning_text.delta": {
+        "fields": [
+          "content_index",
+          "delta",
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "content_index",
+          "delta",
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseReasoningTextDeltaEvent"
+      },
+      "response.reasoning_text.done": {
+        "fields": [
+          "content_index",
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "text",
+          "type"
+        ],
+        "required": [
+          "content_index",
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "text",
+          "type"
+        ],
+        "schema": "ResponseReasoningTextDoneEvent"
+      },
+      "response.refusal.delta": {
+        "fields": [
+          "content_index",
+          "delta",
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "content_index",
+          "delta",
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseRefusalDeltaEvent"
+      },
+      "response.refusal.done": {
+        "fields": [
+          "content_index",
+          "item_id",
+          "output_index",
+          "refusal",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "content_index",
+          "item_id",
+          "output_index",
+          "refusal",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseRefusalDoneEvent"
+      },
+      "response.shell_call_command.added": {
+        "fields": [
+          "command",
+          "command_index",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "command",
+          "command_index",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseShellCallCommandAddedStreamingEvent"
+      },
+      "response.shell_call_command.delta": {
+        "fields": [
+          "command_index",
+          "delta",
+          "obfuscation",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "command_index",
+          "delta",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseShellCallCommandDeltaStreamingEvent"
+      },
+      "response.shell_call_command.done": {
+        "fields": [
+          "command",
+          "command_index",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "command",
+          "command_index",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseShellCallCommandDoneStreamingEvent"
+      },
+      "response.shell_call_output_content.delta": {
+        "fields": [
+          "command_index",
+          "delta",
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "command_index",
+          "delta",
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseShellCallOutputContentDeltaStreamingEvent"
+      },
+      "response.shell_call_output_content.done": {
+        "fields": [
+          "command_index",
+          "item_id",
+          "output",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "command_index",
+          "item_id",
+          "output",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseShellCallOutputContentDoneStreamingEvent"
+      },
+      "response.web_search_call.completed": {
+        "fields": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseWebSearchCallCompletedEvent"
+      },
+      "response.web_search_call.in_progress": {
+        "fields": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseWebSearchCallInProgressEvent"
+      },
+      "response.web_search_call.searching": {
+        "fields": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "required": [
+          "item_id",
+          "output_index",
+          "sequence_number",
+          "type"
+        ],
+        "schema": "ResponseWebSearchCallSearchingEvent"
+      }
+    },
+    "ResponsesFunctionFields": {
+      "arguments": {
+        "required": true
+      },
+      "async": {
+        "required": false
+      },
+      "call_id": {
+        "required": true
+      },
+      "caller": {
+        "required": false
+      },
+      "id": {
+        "required": false
+      },
+      "name": {
+        "required": true
+      },
+      "namespace": {
+        "required": false
+      },
+      "status": {
+        "required": false
+      },
+      "type": {
+        "required": true
+      }
+    },
+    "ResponsesMessageFields": {
+      "content": {
+        "required": true
+      },
+      "id": {
+        "required": true
+      },
+      "phase": {
+        "required": false
+      },
+      "role": {
+        "required": true
+      },
+      "status": {
+        "required": true
+      },
+      "type": {
+        "required": true
+      }
+    },
+    "ResponsesOutputContent": {
+      "output_text": {
+        "fields": [
+          "annotations",
+          "logprobs",
+          "text",
+          "type"
+        ],
+        "required": [
+          "annotations",
+          "logprobs",
+          "text",
+          "type"
+        ],
+        "schema": "OutputTextContent"
+      },
+      "reasoning_text": {
+        "fields": [
+          "text",
+          "type"
+        ],
+        "required": [
+          "text",
+          "type"
+        ],
+        "schema": "ReasoningTextContent"
+      },
+      "refusal": {
+        "fields": [
+          "refusal",
+          "type"
+        ],
+        "required": [
+          "refusal",
+          "type"
+        ],
+        "schema": "RefusalContent"
+      }
+    },
+    "ResponsesOutputItem": {
+      "additional_tools": {
+        "fields": [
+          "id",
+          "role",
+          "tools",
+          "type"
+        ],
+        "required": [
+          "id",
+          "role",
+          "tools",
+          "type"
+        ],
+        "schema": "AdditionalTools"
+      },
+      "apply_patch_call": {
+        "fields": [
+          "call_id",
+          "caller",
+          "created_by",
+          "id",
+          "operation",
+          "status",
+          "type"
+        ],
+        "required": [
+          "call_id",
+          "id",
+          "operation",
+          "status",
+          "type"
+        ],
+        "schema": "ApplyPatchToolCall"
+      },
+      "apply_patch_call_output": {
+        "fields": [
+          "call_id",
+          "caller",
+          "created_by",
+          "id",
+          "output",
+          "status",
+          "type"
+        ],
+        "required": [
+          "call_id",
+          "id",
+          "status",
+          "type"
+        ],
+        "schema": "ApplyPatchToolCallOutput"
+      },
+      "code_interpreter_call": {
+        "fields": [
+          "code",
+          "container_id",
+          "id",
+          "outputs",
+          "status",
+          "type"
+        ],
+        "required": [
+          "code",
+          "container_id",
+          "id",
+          "outputs",
+          "status",
+          "type"
+        ],
+        "schema": "CodeInterpreterToolCall"
+      },
+      "compaction": {
+        "fields": [
+          "created_by",
+          "encrypted_content",
+          "id",
+          "type"
+        ],
+        "required": [
+          "encrypted_content",
+          "id",
+          "type"
+        ],
+        "schema": "CompactionBody"
+      },
+      "computer_call": {
+        "fields": [
+          "action",
+          "actions",
+          "call_id",
+          "id",
+          "pending_safety_checks",
+          "status",
+          "type"
+        ],
+        "required": [
+          "call_id",
+          "id",
+          "pending_safety_checks",
+          "status",
+          "type"
+        ],
+        "schema": "ComputerToolCall"
+      },
+      "computer_call_output": {
+        "fields": [
+          "acknowledged_safety_checks",
+          "call_id",
+          "created_by",
+          "id",
+          "output",
+          "status",
+          "type"
+        ],
+        "required": [
+          "call_id",
+          "id",
+          "output",
+          "status",
+          "type"
+        ],
+        "schema": "ComputerToolCallOutputResource"
+      },
+      "custom_tool_call": {
+        "fields": [
+          "async",
+          "call_id",
+          "caller",
+          "id",
+          "input",
+          "name",
+          "namespace",
+          "type"
+        ],
+        "required": [
+          "call_id",
+          "input",
+          "name",
+          "type"
+        ],
+        "schema": "CustomToolCall"
+      },
+      "custom_tool_call_output": {
+        "fields": [
+          "call_id",
+          "caller",
+          "created_by",
+          "id",
+          "output",
+          "status",
+          "type"
+        ],
+        "required": [
+          "call_id",
+          "id",
+          "output",
+          "status",
+          "type"
+        ],
+        "schema": "CustomToolCallOutputResource"
+      },
+      "file_search_call": {
+        "fields": [
+          "id",
+          "queries",
+          "results",
+          "status",
+          "type"
+        ],
+        "required": [
+          "id",
+          "queries",
+          "status",
+          "type"
+        ],
+        "schema": "FileSearchToolCall"
+      },
+      "function_call": {
+        "fields": [
+          "arguments",
+          "async",
+          "call_id",
+          "caller",
+          "id",
+          "name",
+          "namespace",
+          "status",
+          "type"
+        ],
+        "required": [
+          "arguments",
+          "call_id",
+          "name",
+          "type"
+        ],
+        "schema": "FunctionToolCall"
+      },
+      "function_call_output": {
+        "fields": [
+          "call_id",
+          "caller",
+          "created_by",
+          "id",
+          "name",
+          "namespace",
+          "output",
+          "status",
+          "type"
+        ],
+        "required": [
+          "id",
+          "output",
+          "status",
+          "type"
+        ],
+        "schema": "FunctionToolCallOutputResource"
+      },
+      "image_generation_call": {
+        "fields": [
+          "action",
+          "background",
+          "error",
+          "id",
+          "output_format",
+          "quality",
+          "result",
+          "revised_prompt",
+          "size",
+          "status",
+          "svg_usage",
+          "type"
+        ],
+        "required": [
+          "id",
+          "result",
+          "status",
+          "type"
+        ],
+        "schema": "ImageGenToolCall"
+      },
+      "local_shell_call": {
+        "fields": [
+          "action",
+          "call_id",
+          "id",
+          "status",
+          "type"
+        ],
+        "required": [
+          "action",
+          "call_id",
+          "id",
+          "status",
+          "type"
+        ],
+        "schema": "LocalShellToolCall"
+      },
+      "local_shell_call_output": {
+        "fields": [
+          "id",
+          "output",
+          "status",
+          "type"
+        ],
+        "required": [
+          "call_id",
+          "id",
+          "output",
+          "type"
+        ],
+        "schema": "LocalShellToolCallOutput"
+      },
+      "mcp_approval_request": {
+        "fields": [
+          "arguments",
+          "id",
+          "name",
+          "server_label",
+          "type"
+        ],
+        "required": [
+          "arguments",
+          "id",
+          "name",
+          "server_label",
+          "type"
+        ],
+        "schema": "MCPApprovalRequest"
+      },
+      "mcp_approval_response": {
+        "fields": [
+          "approval_request_id",
+          "approve",
+          "id",
+          "reason",
+          "type"
+        ],
+        "required": [
+          "approval_request_id",
+          "approve",
+          "id",
+          "request_id",
+          "type"
+        ],
+        "schema": "MCPApprovalResponseResource"
+      },
+      "mcp_call": {
+        "fields": [
+          "approval_request_id",
+          "arguments",
+          "error",
+          "id",
+          "name",
+          "output",
+          "server_label",
+          "status",
+          "type"
+        ],
+        "required": [
+          "arguments",
+          "id",
+          "name",
+          "server_label",
+          "type"
+        ],
+        "schema": "MCPToolCall"
+      },
+      "mcp_list_tools": {
+        "fields": [
+          "error",
+          "id",
+          "server_label",
+          "tools",
+          "type"
+        ],
+        "required": [
+          "id",
+          "server_label",
+          "tools",
+          "type"
+        ],
+        "schema": "MCPListTools"
+      },
+      "message": {
+        "fields": [
+          "content",
+          "id",
+          "phase",
+          "role",
+          "status",
+          "type"
+        ],
+        "required": [
+          "content",
+          "id",
+          "role",
+          "status",
+          "type"
+        ],
+        "schema": "OutputMessage"
+      },
+      "program": {
+        "fields": [
+          "call_id",
+          "code",
+          "fingerprint",
+          "id",
+          "type"
+        ],
+        "required": [
+          "call_id",
+          "code",
+          "fingerprint",
+          "id",
+          "type"
+        ],
+        "schema": "Program"
+      },
+      "program_output": {
+        "fields": [
+          "call_id",
+          "id",
+          "result",
+          "status",
+          "type"
+        ],
+        "required": [
+          "call_id",
+          "id",
+          "result",
+          "status",
+          "type"
+        ],
+        "schema": "ProgramOutput"
+      },
+      "reasoning": {
+        "fields": [
+          "content",
+          "encrypted_content",
+          "id",
+          "status",
+          "summary",
+          "type"
+        ],
+        "required": [
+          "id",
+          "summary",
+          "type"
+        ],
+        "schema": "ReasoningItem"
+      },
+      "shell_call": {
+        "fields": [
+          "action",
+          "call_id",
+          "caller",
+          "created_by",
+          "environment",
+          "id",
+          "status",
+          "type"
+        ],
+        "required": [
+          "action",
+          "call_id",
+          "environment",
+          "id",
+          "status",
+          "type"
+        ],
+        "schema": "FunctionShellCall"
+      },
+      "shell_call_output": {
+        "fields": [
+          "call_id",
+          "caller",
+          "created_by",
+          "id",
+          "max_output_length",
+          "output",
+          "status",
+          "type"
+        ],
+        "required": [
+          "call_id",
+          "id",
+          "max_output_length",
+          "output",
+          "status",
+          "type"
+        ],
+        "schema": "FunctionShellCallOutput"
+      },
+      "tool_search_call": {
+        "fields": [
+          "arguments",
+          "call_id",
+          "created_by",
+          "execution",
+          "id",
+          "status",
+          "type"
+        ],
+        "required": [
+          "arguments",
+          "call_id",
+          "execution",
+          "id",
+          "status",
+          "type"
+        ],
+        "schema": "ToolSearchCall"
+      },
+      "tool_search_output": {
+        "fields": [
+          "call_id",
+          "created_by",
+          "execution",
+          "id",
+          "status",
+          "tools",
+          "type"
+        ],
+        "required": [
+          "call_id",
+          "execution",
+          "id",
+          "status",
+          "tools",
+          "type"
+        ],
+        "schema": "ToolSearchOutput"
+      },
+      "web_search_call": {
+        "fields": [
+          "action",
+          "id",
+          "status",
+          "type"
+        ],
+        "required": [
+          "id",
+          "status",
+          "type"
+        ],
+        "schema": "WebSearchToolCall"
+      }
+    },
+    "ResponsesReasoningFields": {
+      "content": {
+        "required": false
+      },
+      "encrypted_content": {
+        "required": false
+      },
+      "id": {
+        "required": true
+      },
+      "status": {
+        "required": false
+      },
+      "summary": {
+        "required": true
+      },
+      "type": {
+        "required": true
+      }
+    }
+  },
+  "format": 1,
+  "snapshot_sha256": "79a7bfb20a707fb391256375c4e0fffe71737fa26867c5d321d4679e65bf0f43"
+}

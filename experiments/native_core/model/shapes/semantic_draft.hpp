@@ -120,6 +120,9 @@ public:
   }
   std::string message_id() const { return response.message.message_id; }
   std::string generation_id() const { return response.provider_generation_id; }
+  void remember_provider_metadata(std::string name, ir::Json value) {
+    response.message.metadata["provider_response_metadata"][std::move(name)] = std::move(value);
+  }
   bool has_parts() const noexcept { return !response.message.parts.empty(); }
   // A detached raw inventory for a model's rare recovery-replay proof.
   // The ordinary replay match does not copy the draft.
@@ -224,7 +227,7 @@ public:
   }
   ir::Result<ir::ResponseRef> seal_result(EndpointConfig const& config, ir::Json replay, ir::Usage usage, std::optional<ir::Json> source = {},
                                           std::optional<ProviderIdentity> reporting = {}) && {
-    if(phase_.state() != SemanticDraftMachine::State::Finished || !finish_ || response.message.parts.empty())
+    if(phase_.state() != SemanticDraftMachine::State::Finished || !finish_ || (response.message.parts.empty() && *finish_ != ir::Finish::content_filter))
       return terminal_refusal(semantic_error("stream has no completed assistant parts"));
     // LENGTH may contain closed or speculative calls. Their commitment
     // evidence, not the stop reason, controls output recovery and exposure.

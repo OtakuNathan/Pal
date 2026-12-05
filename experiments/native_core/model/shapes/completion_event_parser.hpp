@@ -1,5 +1,6 @@
 #pragma once
 #include "wire_dfa.hpp"
+#include "official_wire_vocabulary.inc"
 #include "selective_event.hpp"
 #include "wire_identity.hpp"
 
@@ -9,7 +10,7 @@ using wire_dfa::NameDfa;
 namespace sw = selective_wire;
 enum class Root : std::uint8_t { id, model, tier, provider, error, usage, diagnostics, event_type, sequence, response, message, choices, count };
 enum class Choice : std::uint8_t { index, delta, message, finish, count };
-enum class Delta : std::uint8_t { role, content, reasoning, tool_calls, count };
+enum class Delta : std::uint8_t { role, content, reasoning, refusal, tool_calls, count };
 struct Traits {
   using Root = completion_wire::Root;
   using Choice = completion_wire::Choice;
@@ -26,7 +27,7 @@ struct Traits {
   using ChoiceDfa =
       NameDfa<Choice, Name<"index", Choice::index>, Name<"delta", Choice::delta>, Name<"message", Choice::message>, Name<"finish_reason", Choice::finish>>;
   using DeltaDfa = NameDfa<Delta, Name<"role", Delta::role>, Name<"content", Delta::content>, Name<"reasoning_content", Delta::reasoning>,
-                           Name<"tool_calls", Delta::tool_calls>>;
+                           Name<"refusal", Delta::refusal>, Name<"tool_calls", Delta::tool_calls>>;
   static constexpr bool retain_root(Root field) noexcept {
     return field == Root::usage || field == Root::diagnostics || field == Root::sequence || field == Root::response || field == Root::message;
   }
@@ -42,7 +43,7 @@ struct TextValue {
 };
 struct DeltaValue {
   bool assistant_role = false;
-  TextValue reasoning, content;
+  TextValue reasoning, content, refusal;
   bool tool_calls_present = false;
   ir::Json tool_calls;
   ir::Json extras;
@@ -109,7 +110,7 @@ inline ir::Result<Event> parse(std::string_view input, ir::JsonScanMode mode = i
   auto const& delta_slot = choice.get(Choice::delta);
   if(delta_slot.present()) {
     if(delta_slot.type != sw::Type::object) return sw::schema("expected provider object");
-    if(!delta.allowed(sw::mask<Delta, Delta::role, Delta::content, Delta::reasoning, Delta::tool_calls>))
+    if(!delta.allowed(sw::mask<Delta, Delta::role, Delta::content, Delta::reasoning, Delta::refusal, Delta::tool_calls>))
       return sw::schema("unsupported provider response feature");
     DeltaValue typed;
     auto& role = delta.get(Delta::role);
@@ -123,6 +124,9 @@ inline ir::Result<Event> parse(std::string_view input, ir::JsonScanMode mode = i
     auto content = text_value(std::move(delta.get(Delta::content)));
     if(auto* error = std::get_if<ir::Error>(&content)) return *error;
     typed.content = std::get<TextValue>(std::move(content));
+    auto refusal = text_value(std::move(delta.get(Delta::refusal)));
+    if(auto* error = std::get_if<ir::Error>(&refusal)) return *error;
+    typed.refusal = std::get<TextValue>(std::move(refusal));
     auto& calls = delta.get(Delta::tool_calls);
     typed.tool_calls_present = calls.type != sw::Type::absent;
     if(calls.present() && calls.type != sw::Type::array) return sw::schema("invalid completion tool deltas");
@@ -134,7 +138,9 @@ inline ir::Result<Event> parse(std::string_view input, ir::JsonScanMode mode = i
   if(finish.present()) {
     if(finish.type != sw::Type::string) return sw::schema("missing or invalid provider text field");
     event.finish = FinishDfa::match(finish.text);
-    if(!event.finish) return sw::schema("unsupported completion finish");
+    if(!event.finish)
+      return sw::schema(official_wire::CompletionFinish::match(finish.text) ? "documented completion finish is outside the admitted profile"
+                                                                            : "unknown completion finish");
   }
   event.evidence_final |= implicit_event && bool(event.finish);
   return event;

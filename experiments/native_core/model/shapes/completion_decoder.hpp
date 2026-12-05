@@ -42,7 +42,8 @@ inline ir::Result<ir::ToolCall> completion_call(ir::Json const& value) {
   return typed_call_result(std::move(id), std::move(name), std::move(args));
 }
 inline ir::Status read_completion_message(SemanticDraftCore& draft, ir::Json const& message) {
-  COMPLETION_STATUS(require_fields_result(message, {"role", "content", "reasoning_content", "tool_calls"}));
+  COMPLETION_STATUS(require_fields_result(message, {"role", "content", "reasoning_content", "tool_calls", "refusal", "annotations"}));
+  COMPLETION_REQUIRE(!present(message, "annotations") || message.at("annotations").is_array(), "invalid completion annotations");
   COMPLETION_REQUIRE(message.contains("role") && message.at("role") == "assistant", "non-assistant completion response");
   if(present(message, "reasoning_content")) {
     COMPLETION_TRY(reasoning, required_text(message, "reasoning_content"));
@@ -59,6 +60,12 @@ inline ir::Status read_completion_message(SemanticDraftCore& draft, ir::Json con
         COMPLETION_DISCARD(draft.append_result(std::move(text)));
       }
     } else return semantic_error("invalid completion content");
+  }
+  if(present(message, "refusal")) {
+    COMPLETION_TRY(refusal, required_text(message, "refusal"));
+    COMPLETION_REQUIRE(refusal.empty() || !present(message, "tool_calls") || message.at("tool_calls").empty(),
+                       "refusal cannot authorize a completion tool call");
+    COMPLETION_DISCARD(draft.append_result(std::move(refusal)));
   }
   if(present(message, "tool_calls")) {
     auto const& calls = message.at("tool_calls");
@@ -267,6 +274,7 @@ class CompletionDecoder final {
       };
       COMPLETION_STATUS(append("reasoning_content", std::move(delta.reasoning), true));
       COMPLETION_STATUS(append("content", std::move(delta.content), false));
+      COMPLETION_STATUS(append("refusal", std::move(delta.refusal), false));
       if(delta.tool_calls_present) {
         if(!delta.tool_calls.is_null()) COMPLETION_STATUS(tool_deltas(delta.tool_calls));
         if(tools.empty() && !message.contains("tool_calls")) message["tool_calls"] = ir::Json::array();
@@ -277,6 +285,9 @@ class CompletionDecoder final {
     if(wire.finish) {
       auto reason = completion_finish(*wire.finish, !tools.empty());
       if(!draft.finish_reason() && reason == ir::Finish::tool_calls) {
+        COMPLETION_REQUIRE(!present(message, "refusal") || message.at("refusal").empty() ||
+                               (message.at("refusal").is_string() && message.at("refusal").get_ref<std::string const&>().empty()),
+                           "refusal cannot authorize a completion tool call");
         for(auto const& [index, tool] : tools) {
           (void)index;
           COMPLETION_TRY(call, completion_call(tool));

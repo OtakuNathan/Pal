@@ -1,0 +1,404 @@
+{
+  "cases": [
+    {
+      "id": "anthropic/basic_response.sse",
+      "kind": "sse",
+      "path": "anthropic/basic_response.sse",
+      "sdk_tests": [
+        "tests/lib/streaming/test_beta_messages.py::test_basic_response",
+        "tests/lib/streaming/test_beta_messages.py::test_context_manager",
+        "tests/lib/streaming/test_beta_messages.py::test_deprecated_model_warning_stream",
+        "tests/lib/streaming/test_beta_messages.py::test_file_input_is_read_when_the_stream_is_entered",
+        "tests/lib/streaming/test_beta_messages.py::test_message_stop_event_serialization",
+        "tests/lib/streaming/test_messages.py::test_basic_response",
+        "tests/lib/streaming/test_messages.py::test_context_manager",
+        "tests/lib/streaming/test_messages.py::test_deprecated_model_warning_stream",
+        "tests/lib/streaming/test_messages.py::test_file_input_is_read_when_the_stream_is_entered",
+        "tests/lib/streaming/test_messages.py::test_finished_stream_is_freed_without_a_gc_run",
+        "tests/lib/streaming/test_messages.py::test_message_stop_event_serialization",
+        "tests/lib/streaming/test_messages.py::test_speed_is_forwarded",
+        "tests/lib/streaming/test_messages.py::test_text_stream"
+      ],
+      "sha256": "4cef9a87292eb74b7c282f7de5a2b407160d36a9dfed25be05f59047a59033bd",
+      "shape": "anthropic_messages",
+      "source": "tests/lib/streaming/fixtures/basic_response.txt"
+    },
+    {
+      "id": "anthropic/citations_response.sse",
+      "kind": "sse",
+      "path": "anthropic/citations_response.sse",
+      "sdk_tests": [
+        "tests/lib/streaming/test_beta_messages.py::test_citation_snapshot_excludes_later_citations",
+        "tests/lib/streaming/test_messages.py::test_citation_snapshot_excludes_later_citations"
+      ],
+      "sha256": "ae7cbd93b073bdb86638277b51fc08595717e17b0b988a5e896decdcd641cae6",
+      "shape": "anthropic_messages",
+      "source": "tests/lib/streaming/fixtures/citations_response.txt"
+    },
+    {
+      "id": "anthropic/compaction_response.sse",
+      "kind": "sse",
+      "path": "anthropic/compaction_response.sse",
+      "sdk_tests": [
+        "tests/lib/streaming/test_beta_messages.py::test_compaction"
+      ],
+      "sha256": "4e3381c92cca38f1f8a6fc3f3db94cadb02a0e7edc8ba09d37275e26dc6ac7c5",
+      "shape": "anthropic_messages",
+      "source": "tests/lib/streaming/fixtures/compaction_response.txt"
+    },
+    {
+      "id": "anthropic/context_management_response.sse",
+      "kind": "sse",
+      "path": "anthropic/context_management_response.sse",
+      "sdk_tests": [
+        "tests/lib/streaming/test_beta_messages.py::test_context_management_propagated"
+      ],
+      "sha256": "91eb609b3f89e9c5f15428fad42acbf8dfe390616a96f2563ee5f065d3ae5259",
+      "shape": "anthropic_messages",
+      "source": "tests/lib/streaming/fixtures/context_management_response.txt"
+    },
+    {
+      "id": "anthropic/fallback/stream-a-refusal.sse",
+      "kind": "fallback_profile",
+      "path": "anthropic/fallback/stream-a-refusal.sse",
+      "sdk_tests": [
+        "tests/lib/test_refusal_fallback_streaming.py"
+      ],
+      "sha256": "a60cb429bb7b65c7c5dcdc549ee7ea8200465dc28fad3e8eb3a3082eb45e49e8",
+      "shape": "anthropic_messages",
+      "source": "tests/fixtures/fable-fallback/stream-a-refusal.sse"
+    },
+    {
+      "id": "anthropic/fallback/stream-a-toolrefusal.sse",
+      "kind": "fallback_profile",
+      "path": "anthropic/fallback/stream-a-toolrefusal.sse",
+      "sdk_tests": [
+        "tests/lib/test_refusal_fallback_streaming.py"
+      ],
+      "sha256": "d7673fbe48e370f86286aa38ed11c8be04a3ec7706b2fac7e72b9f5ca63c408c",
+      "shape": "anthropic_messages",
+      "source": "tests/fixtures/fable-fallback/stream-a-toolrefusal.sse"
+    },
+    {
+      "id": "anthropic/fallback/stream-b-fallback.sse",
+      "kind": "fallback_profile",
+      "path": "anthropic/fallback/stream-b-fallback.sse",
+      "sdk_tests": [
+        "tests/lib/test_refusal_fallback_streaming.py"
+      ],
+      "sha256": "930f50f0d92a604ac6b5c681f1ce674105af2be03bef99207300547c1f1b4a0f",
+      "shape": "anthropic_messages",
+      "source": "tests/fixtures/fable-fallback/stream-b-fallback.sse"
+    },
+    {
+      "id": "anthropic/fallback_credit_response.sse",
+      "kind": "sse",
+      "path": "anthropic/fallback_credit_response.sse",
+      "sdk_tests": [
+        "tests/lib/streaming/test_beta_messages.py::test_fallback_credit_usage_propagated"
+      ],
+      "sha256": "9ca32d0a4643665b7ed95ead863962d4583fdf6802e1a859671a6a32d3ba9537",
+      "shape": "anthropic_messages",
+      "source": "tests/lib/streaming/fixtures/fallback_credit_response.txt"
+    },
+    {
+      "id": "anthropic/fallback_response.sse",
+      "kind": "sse",
+      "path": "anthropic/fallback_response.sse",
+      "sdk_tests": [
+        "tests/lib/streaming/test_beta_messages.py::test_fallback_relabels_model"
+      ],
+      "sha256": "1f6c57ba8ce9b3e5a67bfa36e6f0ccf5873fe57c4aaff6b45949af35cbda6547",
+      "shape": "anthropic_messages",
+      "source": "tests/lib/streaming/fixtures/fallback_response.txt"
+    },
+    {
+      "id": "anthropic/incomplete_partial_json_response.sse",
+      "kind": "sse",
+      "path": "anthropic/incomplete_partial_json_response.sse",
+      "sdk_tests": [
+        "tests/lib/streaming/test_beta_messages.py::test_incomplete_response"
+      ],
+      "sha256": "e0e79ee10c18063861f4cc191ff6c6bdda767cd7407bec1c050c7831ff41f90d",
+      "shape": "anthropic_messages",
+      "source": "tests/lib/streaming/fixtures/incomplete_partial_json_response.txt"
+    },
+    {
+      "id": "anthropic/input_transformations_delta_response.sse",
+      "kind": "sse",
+      "path": "anthropic/input_transformations_delta_response.sse",
+      "sdk_tests": [],
+      "sha256": "c309e0c337d049a7aa8a6c8d5383d01a2d07de461d3d0a42ed1d7809d38b8f70",
+      "shape": "anthropic_messages",
+      "source": "tests/lib/streaming/fixtures/input_transformations_delta_response.txt"
+    },
+    {
+      "id": "anthropic/input_transformations_empty_delta_response.sse",
+      "kind": "sse",
+      "path": "anthropic/input_transformations_empty_delta_response.sse",
+      "sdk_tests": [],
+      "sha256": "2d8e4da18ab0175da69937d38577837031c52e8a512741f124cb1e6255c4e2ff",
+      "shape": "anthropic_messages",
+      "source": "tests/lib/streaming/fixtures/input_transformations_empty_delta_response.txt"
+    },
+    {
+      "id": "anthropic/input_transformations_start_only_response.sse",
+      "kind": "sse",
+      "path": "anthropic/input_transformations_start_only_response.sse",
+      "sdk_tests": [],
+      "sha256": "cb8f5fe4f1cd724993db10098ef0b3cac45b4822db8251d5f5901805498bde92",
+      "shape": "anthropic_messages",
+      "source": "tests/lib/streaming/fixtures/input_transformations_start_only_response.txt"
+    },
+    {
+      "id": "anthropic/message_delta_fields_response.sse",
+      "kind": "sse",
+      "path": "anthropic/message_delta_fields_response.sse",
+      "sdk_tests": [
+        "tests/lib/streaming/test_beta_messages.py::test_message_delta_fields_propagated",
+        "tests/lib/streaming/test_messages.py::test_message_delta_fields_propagated"
+      ],
+      "sha256": "194442cb0bb34fa71ebfe7779221ed0761f6ca1714e626c01178e81dd3b79600",
+      "shape": "anthropic_messages",
+      "source": "tests/lib/streaming/fixtures/message_delta_fields_response.txt"
+    },
+    {
+      "id": "anthropic/message_delta_omitted_usage_response.sse",
+      "kind": "sse",
+      "path": "anthropic/message_delta_omitted_usage_response.sse",
+      "sdk_tests": [
+        "tests/lib/streaming/test_messages.py::test_message_delta_omitted_usage_keeps_message_start"
+      ],
+      "sha256": "163b57c8fbb83a2bd74c474b8afa130159a00c8fbce96d7d24e42c082f1fb76f",
+      "shape": "anthropic_messages",
+      "source": "tests/lib/streaming/fixtures/message_delta_omitted_usage_response.txt"
+    },
+    {
+      "id": "anthropic/refusal_response.sse",
+      "kind": "sse",
+      "path": "anthropic/refusal_response.sse",
+      "sdk_tests": [
+        "tests/lib/streaming/test_beta_messages.py::test_refusal_stop_details_propagated",
+        "tests/lib/streaming/test_messages.py::test_refusal_stop_details_propagated"
+      ],
+      "sha256": "13f671d69252664542d26b8e85a5c29406eb349b1d77ef13127c39b76ceb7f5e",
+      "shape": "anthropic_messages",
+      "source": "tests/lib/streaming/fixtures/refusal_response.txt"
+    },
+    {
+      "id": "anthropic/server_tool_use_response.sse",
+      "kind": "sse",
+      "path": "anthropic/server_tool_use_response.sse",
+      "sdk_tests": [
+        "tests/lib/streaming/test_beta_messages.py::test_server_tool_use",
+        "tests/lib/streaming/test_messages.py::test_server_tool_use"
+      ],
+      "sha256": "83ade81ffa888e2486be247272665594426ba5bf69712b7ad3e05a22e3beaf00",
+      "shape": "anthropic_messages",
+      "source": "tests/lib/streaming/fixtures/server_tool_use_response.txt"
+    },
+    {
+      "id": "anthropic/tool_use_invalid_json_response.sse",
+      "kind": "sse",
+      "path": "anthropic/tool_use_invalid_json_response.sse",
+      "sdk_tests": [
+        "tests/lib/streaming/test_messages.py::test_tool_use_invalid_json"
+      ],
+      "sha256": "7596d5fa191b4e23b98b1a4e781ee1351f7237812039a5e007a9a5e7c2a1dfdb",
+      "shape": "anthropic_messages",
+      "source": "tests/lib/streaming/fixtures/tool_use_invalid_json_response.txt"
+    },
+    {
+      "id": "anthropic/tool_use_response.sse",
+      "kind": "sse",
+      "path": "anthropic/tool_use_response.sse",
+      "sdk_tests": [
+        "tests/lib/streaming/test_beta_messages.py::test_tool_use",
+        "tests/lib/streaming/test_beta_messages.py::test_tool_use_round_trip",
+        "tests/lib/streaming/test_messages.py::test_tool_use",
+        "tests/lib/streaming/test_messages.py::test_tool_use_round_trip"
+      ],
+      "sha256": "53787cbf836155a1f5dffb60cde0cf0fa42e21db2dbed0aa76f51c76a70b02f6",
+      "shape": "anthropic_messages",
+      "source": "tests/lib/streaming/fixtures/tool_use_response.txt"
+    },
+    {
+      "id": "anthropic/unknown_events_response.sse",
+      "kind": "sse",
+      "path": "anthropic/unknown_events_response.sse",
+      "sdk_tests": [
+        "tests/lib/streaming/test_beta_messages.py::test_unknown_events_are_passed_through",
+        "tests/lib/streaming/test_messages.py::test_unknown_events_are_passed_through"
+      ],
+      "sha256": "b1c98201b0963c9a2e752e1c67ee2abb6df546cfc53f08fe1e79619ead0f0339",
+      "shape": "anthropic_messages",
+      "source": "tests/lib/streaming/fixtures/unknown_events_response.txt"
+    },
+    {
+      "id": "openai/test_allows_non_strict_tools_but_no_parsing.sse",
+      "kind": "sse",
+      "path": "openai/test_allows_non_strict_tools_but_no_parsing.sse",
+      "sdk_tests": [
+        "tests/lib/chat/test_completions_streaming.py::test_allows_non_strict_tools_but_no_parsing"
+      ],
+      "sha256": "2018feb66ae13fcf5333d61b95849decc68d3f63bd38172889367e1afb1e04f7",
+      "shape": "openai_completion",
+      "source": ".inline-snapshot/external/2018feb66ae13fcf5333d61b95849decc68d3f63bd38172889367e1afb1e04f7.bin"
+    },
+    {
+      "id": "openai/test_content_logprobs_events.sse",
+      "kind": "sse",
+      "path": "openai/test_content_logprobs_events.sse",
+      "sdk_tests": [
+        "tests/lib/chat/test_completions_streaming.py::test_content_logprobs_events"
+      ],
+      "sha256": "83b060bae42eb41c4f1edbb7c1542b954b37d9dfd1910b964ddebc9677e6ae85",
+      "shape": "openai_completion",
+      "source": ".inline-snapshot/external/83b060bae42eb41c4f1edbb7c1542b954b37d9dfd1910b964ddebc9677e6ae85.bin"
+    },
+    {
+      "id": "openai/test_non_pydantic_response_format.sse",
+      "kind": "sse",
+      "path": "openai/test_non_pydantic_response_format.sse",
+      "sdk_tests": [
+        "tests/lib/chat/test_completions_streaming.py::test_non_pydantic_response_format"
+      ],
+      "sha256": "d615580118391ee13492193e3a8bb74642d23ac1ca13fe37cb6e889b66f759f6",
+      "shape": "openai_completion",
+      "source": ".inline-snapshot/external/d615580118391ee13492193e3a8bb74642d23ac1ca13fe37cb6e889b66f759f6.bin"
+    },
+    {
+      "id": "openai/test_parse_max_tokens_reached.sse",
+      "kind": "sse",
+      "path": "openai/test_parse_max_tokens_reached.sse",
+      "sdk_tests": [
+        "tests/lib/chat/test_completions_streaming.py::test_parse_max_tokens_reached"
+      ],
+      "sha256": "4cc50a6135d254573a502310e6af1246f55edb6ad95fa24059f160996b68866d",
+      "shape": "openai_completion",
+      "source": ".inline-snapshot/external/4cc50a6135d254573a502310e6af1246f55edb6ad95fa24059f160996b68866d.bin"
+    },
+    {
+      "id": "openai/test_parse_multiple_pydantic_tools.sse",
+      "kind": "sse",
+      "path": "openai/test_parse_multiple_pydantic_tools.sse",
+      "sdk_tests": [
+        "tests/lib/chat/test_completions_streaming.py::test_parse_multiple_pydantic_tools"
+      ],
+      "sha256": "f82268f2fefd5cfbc7eeb59c297688be2f6ca0849a6e4f17851b517310841d9b",
+      "shape": "openai_completion",
+      "source": ".inline-snapshot/external/f82268f2fefd5cfbc7eeb59c297688be2f6ca0849a6e4f17851b517310841d9b.bin"
+    },
+    {
+      "id": "openai/test_parse_nothing.sse",
+      "kind": "sse",
+      "path": "openai/test_parse_nothing.sse",
+      "sdk_tests": [
+        "tests/lib/chat/test_completions_streaming.py::test_chat_completion_state_helper",
+        "tests/lib/chat/test_completions_streaming.py::test_parse_nothing"
+      ],
+      "sha256": "e2aad469b71d1d4894ff833ea147020a9d875eb7ce644a0ff355581690a4cbfd",
+      "shape": "openai_completion",
+      "source": ".inline-snapshot/external/e2aad469b71d1d4894ff833ea147020a9d875eb7ce644a0ff355581690a4cbfd.bin"
+    },
+    {
+      "id": "openai/test_parse_pydantic_model.sse",
+      "kind": "sse",
+      "path": "openai/test_parse_pydantic_model.sse",
+      "sdk_tests": [
+        "tests/lib/chat/test_completions_streaming.py::test_parse_pydantic_model"
+      ],
+      "sha256": "7e5ea4d12e7cc064399b6631415e65923f182256b6e6b752950a3aaa2ad2320a",
+      "shape": "openai_completion",
+      "source": ".inline-snapshot/external/7e5ea4d12e7cc064399b6631415e65923f182256b6e6b752950a3aaa2ad2320a.bin"
+    },
+    {
+      "id": "openai/test_parse_pydantic_model_multiple_choices.sse",
+      "kind": "sse",
+      "path": "openai/test_parse_pydantic_model_multiple_choices.sse",
+      "sdk_tests": [
+        "tests/lib/chat/test_completions_streaming.py::test_parse_pydantic_model_multiple_choices"
+      ],
+      "sha256": "a491adda08c3d4fde95f5b2ee3f60f7f745f1a56d82e62f58031cc2add502380",
+      "shape": "openai_completion",
+      "source": ".inline-snapshot/external/a491adda08c3d4fde95f5b2ee3f60f7f745f1a56d82e62f58031cc2add502380.bin"
+    },
+    {
+      "id": "openai/test_parse_pydantic_model_refusal.sse",
+      "kind": "sse",
+      "path": "openai/test_parse_pydantic_model_refusal.sse",
+      "sdk_tests": [
+        "tests/lib/chat/test_completions_streaming.py::test_parse_pydantic_model_refusal"
+      ],
+      "sha256": "173417d553406f034f643e5db3f8d591fb691ebac56f5ae39a22cc7d455c5353",
+      "shape": "openai_completion",
+      "source": ".inline-snapshot/external/173417d553406f034f643e5db3f8d591fb691ebac56f5ae39a22cc7d455c5353.bin"
+    },
+    {
+      "id": "openai/test_parse_pydantic_tool.sse",
+      "kind": "sse",
+      "path": "openai/test_parse_pydantic_tool.sse",
+      "sdk_tests": [
+        "tests/lib/chat/test_completions_streaming.py::test_parse_pydantic_tool"
+      ],
+      "sha256": "c6aa7e397b7123c3501f25df3a05d4daf7e8ad6d61ffa406ab5361fe36a8d5b1",
+      "shape": "openai_completion",
+      "source": ".inline-snapshot/external/c6aa7e397b7123c3501f25df3a05d4daf7e8ad6d61ffa406ab5361fe36a8d5b1.bin"
+    },
+    {
+      "id": "openai/test_parse_strict_tools.sse",
+      "kind": "sse",
+      "path": "openai/test_parse_strict_tools.sse",
+      "sdk_tests": [
+        "tests/lib/chat/test_completions_streaming.py::test_parse_strict_tools"
+      ],
+      "sha256": "a247c49c5fcd492bfb7a02a3306ad615ed8d8f649888ebfddfbc3ee151f44d46",
+      "shape": "openai_completion",
+      "source": ".inline-snapshot/external/a247c49c5fcd492bfb7a02a3306ad615ed8d8f649888ebfddfbc3ee151f44d46.bin"
+    },
+    {
+      "id": "openai/test_refusal_logprobs_events.sse",
+      "kind": "sse",
+      "path": "openai/test_refusal_logprobs_events.sse",
+      "sdk_tests": [
+        "tests/lib/chat/test_completions_streaming.py::test_refusal_logprobs_events"
+      ],
+      "sha256": "569c877e69429d4cbc1577d2cd6dd33878095c68badc6b6654a69769b391a1c1",
+      "shape": "openai_completion",
+      "source": ".inline-snapshot/external/569c877e69429d4cbc1577d2cd6dd33878095c68badc6b6654a69769b391a1c1.bin"
+    },
+    {
+      "id": "openai/websocket_scenarios.json",
+      "kind": "websocket_scenarios",
+      "path": "openai/websocket_scenarios.json",
+      "sdk_tests": [
+        "tests/lib/responses/test_websocket_contract.py"
+      ],
+      "sha256": "464c5151691cd393166a3078b66e372e6136c85b45396536cedbca23437edd46",
+      "shape": "openai_response",
+      "source": "tests/lib/responses/fixtures/websocket_scenarios.json"
+    }
+  ],
+  "format": 1,
+  "google_typed_event_inventory": "google/typed_event_tests.json",
+  "sources": {
+    "anthropic": {
+      "archive_sha256": "b350504eaff3dfe0086379d0d2cba1a0bd0ba9f06d559b287318fb1a2e58d5bb",
+      "commit": "002aeffc6647e6980d34c7107f71862017fd30ff",
+      "license": "Apache-2.0",
+      "repository": "https://github.com/anthropics/anthropic-sdk-python"
+    },
+    "google": {
+      "archive_sha256": "66817cdd4c368f69f2df5388937976fbc46d9cf0aaa58d5f553c1bfca80f20da",
+      "commit": "d4c3c9efa278a0022392baf8386b0a0e4dec5125",
+      "license": "Apache-2.0",
+      "repository": "https://github.com/googleapis/python-genai"
+    },
+    "openai": {
+      "archive_sha256": "cd8611cdc77c49c04d4270953d45b70be26de314c4abf0670f4774388c607451",
+      "commit": "8c82e58f1f0e79b8b30c493a26ce7434f2f6b596",
+      "license": "Apache-2.0",
+      "repository": "https://github.com/openai/openai-python"
+    }
+  }
+}

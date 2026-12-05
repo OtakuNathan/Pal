@@ -1,0 +1,1190 @@
+{
+  "cases": {
+    "anthropic/basic_response.sse": {
+      "message": {
+        "content": [
+          {
+            "text": "Hello there!",
+            "type": "text"
+          }
+        ],
+        "id": "msg_4QpJur2dWWDjF6C758FbBw5vm12BaVipnK",
+        "model": "claude-3-opus-latest",
+        "role": "assistant",
+        "stop_details": null,
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "input_tokens": 11,
+          "output_tokens": 6
+        }
+      },
+      "outcome": "completed"
+    },
+    "anthropic/citations_response.sse": {
+      "message": {
+        "content": [
+          {
+            "citations": [
+              {
+                "cited_text": "The sky is blue. ",
+                "encrypted_index": "fake_encrypted_index_1",
+                "title": "Sky",
+                "type": "web_search_result_location",
+                "url": "https://example.com/sky"
+              },
+              {
+                "cited_text": "Grass is green. ",
+                "encrypted_index": "fake_encrypted_index_2",
+                "title": "Grass",
+                "type": "web_search_result_location",
+                "url": "https://example.com/grass"
+              }
+            ],
+            "text": "The sky is blue and grass is green.",
+            "type": "text"
+          }
+        ],
+        "id": "msg_01CitationsTestMessage1234567",
+        "model": "claude-sonnet-5-5",
+        "role": "assistant",
+        "stop_details": null,
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "input_tokens": 20,
+          "output_tokens": 12
+        }
+      },
+      "outcome": "completed"
+    },
+    "anthropic/compaction_response.sse": {
+      "error_type": "ValidationError",
+      "outcome": "rejected"
+    },
+    "anthropic/context_management_response.sse": {
+      "message": {
+        "content": [
+          {
+            "text": "Hello there!",
+            "type": "text"
+          }
+        ],
+        "id": "msg_01ContextManagement000000001",
+        "model": "claude-sonnet-4-5",
+        "role": "assistant",
+        "stop_details": null,
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "input_tokens": 25,
+          "output_tokens": 8,
+          "service_tier": "standard"
+        }
+      },
+      "outcome": "completed"
+    },
+    "anthropic/fallback/stream-a-refusal.sse": {
+      "message": {
+        "content": [
+          {
+            "signature": "c3ludGhldGljLXNpZ25hdHVyZS1maXh0dXJlLWEtbm90LWEtcmVhbC1zaWduYXR1cmU=",
+            "thinking": "Simple educational question about what a solar eclipse is. This is benign general knowledge — definitions are fine. Also the user called me \"claudius\" — I'm Claude. Minor correction or just roll with it politely.",
+            "type": "thinking"
+          },
+          {
+            "text": "Hi",
+            "type": "text"
+          }
+        ],
+        "id": "msg_fixture_a_0001",
+        "model": "claude-fable-5",
+        "role": "assistant",
+        "stop_details": {
+          "category": null,
+          "explanation": null,
+          "fallback_credit_token": "tok_synthetic_fixture_a",
+          "fallback_has_prefill_claim": true,
+          "type": "refusal"
+        },
+        "stop_reason": "refusal",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 0,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "inference_geo": "global",
+          "input_tokens": 28,
+          "output_tokens": 106,
+          "output_tokens_details": {
+            "thinking_tokens": 67
+          },
+          "service_tier": "standard"
+        }
+      },
+      "outcome": "completed"
+    },
+    "anthropic/fallback/stream-a-toolrefusal.sse": {
+      "message": {
+        "content": [
+          {
+            "id": "srvtoolu_fixture_a_0001",
+            "input": {
+              "query": "solar eclipse viewing safety news 2026"
+            },
+            "name": "web_search",
+            "type": "server_tool_use"
+          },
+          {
+            "caller": {
+              "type": "direct"
+            },
+            "content": [
+              {
+                "encrypted_content": "Looking directly at the Sun without certified eye protection is never safe, even during a partial eclipse. Certified eclipse glasses block enough light to make direct viewing safe; ordinary sunglasses do not. A pinhole projector is an easy, safe alternative that projects an image of the Sun onto a flat surface. During the brief window of totality — and only then — it is safe to look with the naked eye, and observers can see the Sun's corona.",
+                "page_age": "April 30, 2026",
+                "title": "How to Watch a Solar Eclipse Safely | Example Observatory",
+                "type": "web_search_result",
+                "url": "https://www.example.com/eclipse-viewing-safety"
+              },
+              {
+                "encrypted_content": "Skywatchers have two solar eclipses to look forward to in 2026. An annular eclipse in February will be visible from parts of the southern hemisphere, and a total eclipse in August will trace a narrow path of totality across parts of the Arctic and western Europe. Outside the path of totality, observers across a much wider region will see a partial eclipse. Local astronomy clubs are organising public viewing events with certified equipment along the route.",
+                "page_age": "1 week ago",
+                "title": "Upcoming Solar Eclipses in 2026 | Example Astronomy News",
+                "type": "web_search_result",
+                "url": "https://www.example.com/eclipses-2026"
+              }
+            ],
+            "tool_use_id": "srvtoolu_fixture_a_0001",
+            "type": "web_search_tool_result"
+          },
+          {
+            "text": "Here's a summary of this year's solar eclipses and how",
+            "type": "text"
+          }
+        ],
+        "id": "msg_fixture_atool_0001",
+        "model": "claude-fable-5",
+        "role": "assistant",
+        "stop_details": {
+          "category": null,
+          "explanation": null,
+          "fallback_credit_token": "tok_synthetic_fixture_a",
+          "fallback_has_prefill_claim": true,
+          "type": "refusal"
+        },
+        "stop_reason": "refusal",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 0,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "inference_geo": "global",
+          "input_tokens": 28,
+          "output_tokens": 106,
+          "output_tokens_details": {
+            "thinking_tokens": 67
+          },
+          "service_tier": "standard"
+        }
+      },
+      "outcome": "completed"
+    },
+    "anthropic/fallback/stream-b-fallback.sse": {
+      "message": {
+        "content": [
+          {
+            "text": " there! Happy to explain.\n\n**Solar eclipses** happen when the Moon passes between the Sun and the Earth, casting a shadow that blocks some or all of the Sun's light for viewers inside it. They're one of the most dramatic sights in the sky.\n\nSome key points:\n\n**The three main types:**\n- Total (the Moon completely covers the Sun's disk)\n- Partial (only part of the Sun is covered)\n- Annular (the famous *ring of fire*)\n\n**Why they're so striking:**\n- Totality can turn day into twilight (for a few minutes), and the Sun's corona becomes visible to the naked eye\n- Temperatures can drop noticeably while the shadow passes over\n- Animals sometimes behave as if night has fallen\n\n**Viewing safely:**\n- **Certified eclipse glasses** are a must for looking at the Sun directly. Ordinary sunglasses are not safe, even very dark ones.\n- A pinhole projector is an easy, safe alternative.\n\n**Why they're rare:**\nThe Moon's shadow traces a (narrow) path across the Earth, so any given spot sees a total eclipse only about once every few centuries. That rarity is a big part of the excitement.\n\nIs there a particular angle you're curious about? For example, I'd be happy to go deeper on the history, the science of totality, safe viewing, or how they're portrayed in fiction. Just let me know what's sparking your interest!",
+            "type": "text"
+          }
+        ],
+        "id": "msg_fixture_b_0001",
+        "model": "claude-opus-4-8",
+        "role": "assistant",
+        "stop_details": null,
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 0,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "inference_geo": "global",
+          "input_tokens": 31,
+          "output_tokens": 547,
+          "output_tokens_details": {
+            "thinking_tokens": 0
+          },
+          "service_tier": "standard"
+        }
+      },
+      "outcome": "completed"
+    },
+    "anthropic/fallback_credit_response.sse": {
+      "message": {
+        "content": [
+          {
+            "text": "Hello there!",
+            "type": "text"
+          }
+        ],
+        "id": "msg_01FallbackCreditUsage0000001",
+        "model": "claude-sonnet-4-5",
+        "role": "assistant",
+        "stop_details": null,
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "input_tokens": 25,
+          "output_tokens": 8
+        }
+      },
+      "outcome": "completed"
+    },
+    "anthropic/fallback_response.sse": {
+      "error_type": "ValidationError",
+      "outcome": "rejected"
+    },
+    "anthropic/incomplete_partial_json_response.sse": {
+      "message": {
+        "content": [
+          {
+            "text": "I'll create a comprehensive tax guide for someone with multiple W2s and save it in a file called taxes.txt. Let me do that for you now.",
+            "type": "text"
+          },
+          {
+            "id": "toolu_01EKqbqmZrGRXy18eN7m9kvY",
+            "input": {
+              "filename": "taxes.txt",
+              "lines_of_text": [
+                "# COMPREHENSIVE TAX GUIDE FOR INDIVIDUALS WITH MULTIPLE W-2s",
+                "",
+                "## INTRODUCTION",
+                ""
+              ]
+            },
+            "name": "make_file",
+            "type": "tool_use"
+          }
+        ],
+        "id": "msg_01UdjYBBipA9omjYhicnevgq",
+        "model": "claude-3-7-sonnet-20250219",
+        "role": "assistant",
+        "stop_details": null,
+        "stop_reason": "max_tokens",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "input_tokens": 450,
+          "output_tokens": 124,
+          "service_tier": "standard"
+        }
+      },
+      "outcome": "completed"
+    },
+    "anthropic/input_transformations_delta_response.sse": {
+      "message": {
+        "content": [
+          {
+            "text": "Hello there!",
+            "type": "text"
+          }
+        ],
+        "id": "msg_01InputTransformations00001",
+        "input_transformations": [
+          {
+            "path": "messages.2.content.0",
+            "reason": "prefix_binding_mismatch",
+            "type": "thinking_dropped"
+          }
+        ],
+        "model": "claude-sonnet-4-5",
+        "role": "assistant",
+        "stop_details": null,
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "input_tokens": 25,
+          "output_tokens": 8,
+          "service_tier": "standard"
+        }
+      },
+      "outcome": "completed"
+    },
+    "anthropic/input_transformations_empty_delta_response.sse": {
+      "message": {
+        "content": [
+          {
+            "text": "Hello there!",
+            "type": "text"
+          }
+        ],
+        "id": "msg_01InputTransformations00003",
+        "input_transformations": [
+          {
+            "path": "messages.0.content.0",
+            "reason": "model_binding_mismatch",
+            "type": "thinking_dropped"
+          }
+        ],
+        "model": "claude-sonnet-4-5",
+        "role": "assistant",
+        "stop_details": null,
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "input_tokens": 25,
+          "output_tokens": 8,
+          "service_tier": "standard"
+        }
+      },
+      "outcome": "completed"
+    },
+    "anthropic/input_transformations_start_only_response.sse": {
+      "message": {
+        "content": [
+          {
+            "text": "Hello there!",
+            "type": "text"
+          }
+        ],
+        "id": "msg_01InputTransformations00002",
+        "input_transformations": [
+          {
+            "path": "messages.0.content.0",
+            "reason": "model_binding_mismatch",
+            "type": "thinking_dropped"
+          }
+        ],
+        "model": "claude-sonnet-4-5",
+        "role": "assistant",
+        "stop_details": null,
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "input_tokens": 25,
+          "output_tokens": 8,
+          "service_tier": "standard"
+        }
+      },
+      "outcome": "completed"
+    },
+    "anthropic/message_delta_fields_response.sse": {
+      "message": {
+        "container": {
+          "expires_at": "2025-01-01T00:00:00Z",
+          "id": "container_01AbCdEfGh"
+        },
+        "content": [
+          {
+            "text": "Hello there!",
+            "type": "text"
+          }
+        ],
+        "id": "msg_01MessageDeltaFields00000001",
+        "model": "claude-sonnet-4-5",
+        "role": "assistant",
+        "stop_details": null,
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 0,
+            "ephemeral_5m_input_tokens": 10
+          },
+          "cache_creation_input_tokens": 12,
+          "cache_read_input_tokens": 7,
+          "input_tokens": 40,
+          "output_tokens": 8,
+          "output_tokens_details": {
+            "thinking_tokens": 3
+          },
+          "server_tool_use": {
+            "web_fetch_requests": 0,
+            "web_search_requests": 1
+          },
+          "service_tier": "standard"
+        }
+      },
+      "outcome": "completed"
+    },
+    "anthropic/message_delta_omitted_usage_response.sse": {
+      "message": {
+        "content": [
+          {
+            "text": "Hello there!",
+            "type": "text"
+          }
+        ],
+        "id": "msg_01MessageDeltaOmitted00000001",
+        "model": "claude-sonnet-4-5",
+        "role": "assistant",
+        "stop_details": null,
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 0,
+            "ephemeral_5m_input_tokens": 10
+          },
+          "cache_creation_input_tokens": 10,
+          "cache_read_input_tokens": 5,
+          "input_tokens": 25,
+          "output_tokens": 8,
+          "service_tier": "priority"
+        }
+      },
+      "outcome": "completed"
+    },
+    "anthropic/refusal_response.sse": {
+      "message": {
+        "content": [
+          {
+            "text": "",
+            "type": "text"
+          }
+        ],
+        "id": "msg_01RefusalTestMessage123456789",
+        "model": "claude-opus-4-7",
+        "role": "assistant",
+        "stop_details": {
+          "category": "cyber",
+          "explanation": "This request was refused due to policy.",
+          "type": "refusal"
+        },
+        "stop_reason": "refusal",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "input_tokens": 20,
+          "output_tokens": 0
+        }
+      },
+      "outcome": "completed"
+    },
+    "anthropic/server_tool_use_response.sse": {
+      "message": {
+        "content": [
+          {
+            "id": "srvtoolu_01Uz7MGoWkFSzxwLydECtuz5",
+            "input": {
+              "query": "anthropic claude release notes"
+            },
+            "name": "web_search",
+            "type": "server_tool_use"
+          },
+          {
+            "caller": {
+              "type": "direct"
+            },
+            "content": [
+              {
+                "encrypted_content": "Eq8C_opaque_encrypted_content_0",
+                "page_age": null,
+                "title": "Claude Platform release notes - Claude Platform Docs",
+                "type": "web_search_result",
+                "url": "https://docs.anthropic.com/en/release-notes/overview"
+              },
+              {
+                "encrypted_content": "Eq8C_opaque_encrypted_content_1",
+                "page_age": "2 weeks ago",
+                "title": "Release notes | Claude Help Center",
+                "type": "web_search_result",
+                "url": "https://support.claude.com/en/articles/12138966-release-notes"
+              }
+            ],
+            "tool_use_id": "srvtoolu_01Uz7MGoWkFSzxwLydECtuz5",
+            "type": "web_search_tool_result"
+          },
+          {
+            "citations": [
+              {
+                "cited_text": "... Our latest model, Claude Opus 4.7, is now generally available. ",
+                "encrypted_index": "Eo8B_opaque_encrypted_index",
+                "title": "Release notes | Claude Help Center",
+                "type": "web_search_result_location",
+                "url": "https://support.claude.com/en/articles/12138966-release-notes"
+              }
+            ],
+            "text": "Claude Opus 4.7 is now generally available with improvements in software engineering and vision capabilities.",
+            "type": "text"
+          }
+        ],
+        "id": "msg_011CdnAF53d41LwwHrjS6qm7",
+        "model": "claude-sonnet-4-5-20250929",
+        "role": "assistant",
+        "stop_details": null,
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 0,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "inference_geo": "not_available",
+          "input_tokens": 9281,
+          "output_tokens": 97,
+          "server_tool_use": {
+            "web_fetch_requests": 0,
+            "web_search_requests": 1
+          },
+          "service_tier": "standard"
+        }
+      },
+      "outcome": "completed"
+    },
+    "anthropic/tool_use_invalid_json_response.sse": {
+      "error_type": "ValueError",
+      "outcome": "rejected"
+    },
+    "anthropic/tool_use_response.sse": {
+      "message": {
+        "content": [
+          {
+            "text": "I'll check the current weather in Paris for you.",
+            "type": "text"
+          },
+          {
+            "caller": {
+              "type": "direct"
+            },
+            "id": "toolu_01NRLabsLyVHZPKxbKvkfSMn",
+            "input": {
+              "location": "Paris"
+            },
+            "name": "get_weather",
+            "type": "tool_use"
+          }
+        ],
+        "id": "msg_019Q1hrJbZG26Fb9BQhrkHEr",
+        "model": "claude-sonnet-4-20250514",
+        "role": "assistant",
+        "stop_details": null,
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "input_tokens": 377,
+          "output_tokens": 65,
+          "service_tier": "standard"
+        }
+      },
+      "outcome": "completed"
+    },
+    "anthropic/unknown_events_response.sse": {
+      "message": {
+        "content": [
+          {
+            "text": "Hello there!",
+            "type": "text"
+          }
+        ],
+        "id": "msg_4QpJur2dWWDjF6C758FbBw5vm12BaVipnK",
+        "model": "claude-3-opus-latest",
+        "role": "assistant",
+        "stop_details": null,
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "input_tokens": 11,
+          "output_tokens": 6
+        }
+      },
+      "outcome": "completed"
+    },
+    "openai/test_allows_non_strict_tools_but_no_parsing.sse": {
+      "choices": [
+        {
+          "finish_reason": "tool_calls",
+          "index": 0,
+          "logprobs": null,
+          "message": {
+            "annotations": null,
+            "audio": null,
+            "content": null,
+            "function_call": null,
+            "refusal": null,
+            "role": "assistant",
+            "tool_calls": [
+              {
+                "function": {
+                  "arguments": "{\"city\":\"New York City\"}",
+                  "name": "get_weather"
+                },
+                "id": "call_4XzlGBLtUe9dy3GVNV4jhq7h",
+                "index": 0,
+                "type": "function"
+              }
+            ]
+          }
+        }
+      ],
+      "outcome": "completed",
+      "usage": {
+        "completion_tokens": 16,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "prompt_tokens": 44,
+        "total_tokens": 60
+      }
+    },
+    "openai/test_content_logprobs_events.sse": {
+      "choices": [
+        {
+          "finish_reason": "stop",
+          "index": 0,
+          "logprobs": {
+            "content": [
+              {
+                "bytes": [
+                  70,
+                  111,
+                  111
+                ],
+                "logprob": -0.0025094282,
+                "token": "Foo",
+                "top_logprobs": []
+              },
+              {
+                "bytes": [
+                  33
+                ],
+                "logprob": -0.26638845,
+                "token": "!",
+                "top_logprobs": []
+              }
+            ],
+            "refusal": null
+          },
+          "message": {
+            "annotations": null,
+            "audio": null,
+            "content": "Foo!",
+            "function_call": null,
+            "refusal": null,
+            "role": "assistant",
+            "tool_calls": null
+          }
+        }
+      ],
+      "outcome": "completed",
+      "usage": {
+        "completion_tokens": 2,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "prompt_tokens": 9,
+        "total_tokens": 11
+      }
+    },
+    "openai/test_non_pydantic_response_format.sse": {
+      "choices": [
+        {
+          "finish_reason": "stop",
+          "index": 0,
+          "logprobs": null,
+          "message": {
+            "annotations": null,
+            "audio": null,
+            "content": "\n  {\n    \"location\": \"San Francisco, CA\",\n    \"weather\": {\n      \"temperature\": \"18°C\",\n      \"condition\": \"Partly Cloudy\",\n      \"humidity\": \"72%\",\n      \"windSpeed\": \"15 km/h\",\n      \"windDirection\": \"NW\"\n    },\n    \"forecast\": [\n      {\n        \"day\": \"Monday\",\n        \"high\": \"20°C\",\n        \"low\": \"14°C\",\n        \"condition\": \"Sunny\"\n      },\n      {\n        \"day\": \"Tuesday\",\n        \"high\": \"19°C\",\n        \"low\": \"15°C\",\n        \"condition\": \"Mostly Cloudy\"\n      },\n      {\n        \"day\": \"Wednesday\",\n        \"high\": \"18°C\",\n        \"low\": \"14°C\",\n        \"condition\": \"Cloudy\"\n      }\n    ]\n  }\n",
+            "function_call": null,
+            "refusal": null,
+            "role": "assistant",
+            "tool_calls": null
+          }
+        }
+      ],
+      "outcome": "completed",
+      "usage": {
+        "completion_tokens": 177,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "prompt_tokens": 19,
+        "total_tokens": 196
+      }
+    },
+    "openai/test_parse_max_tokens_reached.sse": {
+      "choices": [
+        {
+          "finish_reason": "length",
+          "index": 0,
+          "logprobs": null,
+          "message": {
+            "annotations": null,
+            "audio": null,
+            "content": "{\"",
+            "function_call": null,
+            "refusal": null,
+            "role": "assistant",
+            "tool_calls": null
+          }
+        }
+      ],
+      "outcome": "length",
+      "usage": {
+        "completion_tokens": 1,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "prompt_tokens": 79,
+        "total_tokens": 80
+      }
+    },
+    "openai/test_parse_multiple_pydantic_tools.sse": {
+      "choices": [
+        {
+          "finish_reason": "tool_calls",
+          "index": 0,
+          "logprobs": null,
+          "message": {
+            "annotations": null,
+            "audio": null,
+            "content": null,
+            "function_call": null,
+            "refusal": null,
+            "role": "assistant",
+            "tool_calls": [
+              {
+                "function": {
+                  "arguments": "{\"city\": \"Edinburgh\", \"country\": \"GB\", \"units\": \"c\"}",
+                  "name": "GetWeatherArgs"
+                },
+                "id": "call_JMW1whyEaYG438VE1OIflxA2",
+                "index": 0,
+                "type": "function"
+              },
+              {
+                "function": {
+                  "arguments": "{\"ticker\": \"AAPL\", \"exchange\": \"NASDAQ\"}",
+                  "name": "get_stock_price"
+                },
+                "id": "call_DNYTawLBoN8fj3KN6qU9N1Ou",
+                "index": 1,
+                "type": "function"
+              }
+            ]
+          }
+        }
+      ],
+      "outcome": "completed",
+      "usage": {
+        "completion_tokens": 60,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "prompt_tokens": 149,
+        "total_tokens": 209
+      }
+    },
+    "openai/test_parse_nothing.sse": {
+      "choices": [
+        {
+          "finish_reason": "stop",
+          "index": 0,
+          "logprobs": null,
+          "message": {
+            "annotations": null,
+            "audio": null,
+            "content": "I'm unable to provide real-time weather updates. To get the current weather in San Francisco, I recommend checking a reliable weather website or a weather app.",
+            "function_call": null,
+            "refusal": null,
+            "role": "assistant",
+            "tool_calls": null
+          }
+        }
+      ],
+      "outcome": "completed",
+      "usage": {
+        "completion_tokens": 30,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "prompt_tokens": 14,
+        "total_tokens": 44
+      }
+    },
+    "openai/test_parse_pydantic_model.sse": {
+      "choices": [
+        {
+          "finish_reason": "stop",
+          "index": 0,
+          "logprobs": null,
+          "message": {
+            "annotations": null,
+            "audio": null,
+            "content": "{\"city\":\"San Francisco\",\"temperature\":61,\"units\":\"f\"}",
+            "function_call": null,
+            "refusal": null,
+            "role": "assistant",
+            "tool_calls": null
+          }
+        }
+      ],
+      "outcome": "completed",
+      "usage": {
+        "completion_tokens": 14,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "prompt_tokens": 79,
+        "total_tokens": 93
+      }
+    },
+    "openai/test_parse_pydantic_model_multiple_choices.sse": {
+      "choices": [
+        {
+          "finish_reason": "stop",
+          "index": 0,
+          "logprobs": null,
+          "message": {
+            "annotations": null,
+            "audio": null,
+            "content": "{\"city\":\"San Francisco\",\"temperature\":65,\"units\":\"f\"}",
+            "function_call": null,
+            "refusal": null,
+            "role": "assistant",
+            "tool_calls": null
+          }
+        },
+        {
+          "finish_reason": "stop",
+          "index": 1,
+          "logprobs": null,
+          "message": {
+            "annotations": null,
+            "audio": null,
+            "content": "{\"city\":\"San Francisco\",\"temperature\":61,\"units\":\"f\"}",
+            "function_call": null,
+            "refusal": null,
+            "role": "assistant",
+            "tool_calls": null
+          }
+        },
+        {
+          "finish_reason": "stop",
+          "index": 2,
+          "logprobs": null,
+          "message": {
+            "annotations": null,
+            "audio": null,
+            "content": "{\"city\":\"San Francisco\",\"temperature\":59,\"units\":\"f\"}",
+            "function_call": null,
+            "refusal": null,
+            "role": "assistant",
+            "tool_calls": null
+          }
+        }
+      ],
+      "outcome": "completed",
+      "usage": {
+        "completion_tokens": 42,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "prompt_tokens": 79,
+        "total_tokens": 121
+      }
+    },
+    "openai/test_parse_pydantic_model_refusal.sse": {
+      "choices": [
+        {
+          "finish_reason": "stop",
+          "index": 0,
+          "logprobs": null,
+          "message": {
+            "annotations": null,
+            "audio": null,
+            "content": null,
+            "function_call": null,
+            "refusal": "I'm sorry, I can't assist with that request.",
+            "role": "assistant",
+            "tool_calls": null
+          }
+        }
+      ],
+      "outcome": "completed",
+      "usage": {
+        "completion_tokens": 11,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "prompt_tokens": 79,
+        "total_tokens": 90
+      }
+    },
+    "openai/test_parse_pydantic_tool.sse": {
+      "choices": [
+        {
+          "finish_reason": "tool_calls",
+          "index": 0,
+          "logprobs": null,
+          "message": {
+            "annotations": null,
+            "audio": null,
+            "content": null,
+            "function_call": null,
+            "refusal": null,
+            "role": "assistant",
+            "tool_calls": [
+              {
+                "function": {
+                  "arguments": "{\"city\":\"Edinburgh\",\"country\":\"UK\",\"units\":\"c\"}",
+                  "name": "GetWeatherArgs"
+                },
+                "id": "call_c91SqDXlYFuETYv8mUHzz6pp",
+                "index": 0,
+                "type": "function"
+              }
+            ]
+          }
+        }
+      ],
+      "outcome": "completed",
+      "usage": {
+        "completion_tokens": 24,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "prompt_tokens": 76,
+        "total_tokens": 100
+      }
+    },
+    "openai/test_parse_strict_tools.sse": {
+      "choices": [
+        {
+          "finish_reason": "tool_calls",
+          "index": 0,
+          "logprobs": null,
+          "message": {
+            "annotations": null,
+            "audio": null,
+            "content": null,
+            "function_call": null,
+            "refusal": null,
+            "role": "assistant",
+            "tool_calls": [
+              {
+                "function": {
+                  "arguments": "{\"city\":\"San Francisco\",\"state\":\"CA\"}",
+                  "name": "get_weather"
+                },
+                "id": "call_CTf1nWJLqSeRgDqaCG27xZ74",
+                "index": 0,
+                "type": "function"
+              }
+            ]
+          }
+        }
+      ],
+      "outcome": "completed",
+      "usage": {
+        "completion_tokens": 19,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "prompt_tokens": 48,
+        "total_tokens": 67
+      }
+    },
+    "openai/test_refusal_logprobs_events.sse": {
+      "choices": [
+        {
+          "finish_reason": "stop",
+          "index": 0,
+          "logprobs": {
+            "content": null,
+            "refusal": [
+              {
+                "bytes": [
+                  73,
+                  39,
+                  109
+                ],
+                "logprob": -0.0012038043,
+                "token": "I'm",
+                "top_logprobs": []
+              },
+              {
+                "bytes": [
+                  32,
+                  118,
+                  101,
+                  114,
+                  121
+                ],
+                "logprob": -0.8438816,
+                "token": " very",
+                "top_logprobs": []
+              },
+              {
+                "bytes": [
+                  32,
+                  115,
+                  111,
+                  114,
+                  114,
+                  121
+                ],
+                "logprob": -3.4121115e-06,
+                "token": " sorry",
+                "top_logprobs": []
+              },
+              {
+                "bytes": [
+                  44
+                ],
+                "logprob": -3.3809047e-05,
+                "token": ",",
+                "top_logprobs": []
+              },
+              {
+                "bytes": [
+                  32,
+                  98,
+                  117,
+                  116
+                ],
+                "logprob": -0.038048144,
+                "token": " but",
+                "top_logprobs": []
+              },
+              {
+                "bytes": [
+                  32,
+                  73
+                ],
+                "logprob": -0.0016109125,
+                "token": " I",
+                "top_logprobs": []
+              },
+              {
+                "bytes": [
+                  32,
+                  99,
+                  97,
+                  110,
+                  39,
+                  116
+                ],
+                "logprob": -0.0073532974,
+                "token": " can't",
+                "top_logprobs": []
+              },
+              {
+                "bytes": [
+                  32,
+                  97,
+                  115,
+                  115,
+                  105,
+                  115,
+                  116
+                ],
+                "logprob": -0.0020837625,
+                "token": " assist",
+                "top_logprobs": []
+              },
+              {
+                "bytes": [
+                  32,
+                  119,
+                  105,
+                  116,
+                  104
+                ],
+                "logprob": -0.00318354,
+                "token": " with",
+                "top_logprobs": []
+              },
+              {
+                "bytes": [
+                  32,
+                  116,
+                  104,
+                  97,
+                  116
+                ],
+                "logprob": -0.0017186158,
+                "token": " that",
+                "top_logprobs": []
+              },
+              {
+                "bytes": [
+                  46
+                ],
+                "logprob": -0.57687104,
+                "token": ".",
+                "top_logprobs": []
+              }
+            ]
+          },
+          "message": {
+            "annotations": null,
+            "audio": null,
+            "content": null,
+            "function_call": null,
+            "refusal": "I'm very sorry, but I can't assist with that.",
+            "role": "assistant",
+            "tool_calls": null
+          }
+        }
+      ],
+      "outcome": "completed",
+      "usage": {
+        "completion_tokens": 12,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        },
+        "prompt_tokens": 79,
+        "total_tokens": 91
+      }
+    }
+  },
+  "format": 1,
+  "sdk_versions": {
+    "anthropic": "2.17.0",
+    "openai": "3.64.0"
+  },
+  "source_commits": {
+    "anthropic": "002aeffc6647e6980d34c7107f71862017fd30ff",
+    "openai": "8c82e58f1f0e79b8b30c493a26ce7434f2f6b596"
+  }
+}

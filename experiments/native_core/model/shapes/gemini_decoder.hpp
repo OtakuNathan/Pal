@@ -75,7 +75,8 @@ inline ir::Result<ObservationBatchCore> read_gemini_step(SemanticDraftCore& draf
         GEMINI_TRY(observed, thought ? draft.reason_result(std::move(text)) : draft.append_result(std::move(text)));
         GEMINI_STATUS(observations.add_result(std::move(observed)));
       }
-  } else return semantic_error("unsupported interaction step");
+  } else
+    return semantic_error(official_wire::GeminiStep::match(kind) ? "documented interaction step is outside the admitted profile" : "unknown interaction step");
   if(commit) {
     GEMINI_TRY(id, item_identity_result(draft, step, index));
     GEMINI_TRY(observed, draft.commit_result(std::move(id), item_kind, std::move(call_id)));
