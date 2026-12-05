@@ -183,3 +183,25 @@ also completed, with no invalid memory accesses or indirect loss; the tool
 reports 2,600 definite bytes and 9,056 possible bytes in dependency/loader
 allocation stacks (cryptography, pydantic-core, rpds and glibc). This is not
 a whole-process zero-leak result.
+
+## Local acceptance receipts
+
+* All eight top-level TLC groups passed (161 effective cases, seven retired
+  inventory entries); all 19 native TLC check scripts passed, including the
+  376 expected mutant counterexamples.
+* Four Python test batches ran: core-a 3,557 passed/2 skipped, bunshin-a
+  1,933 passed/91 skipped, bunshin-b 2,017 passed/89 skipped. Core-b initially
+  had 3,625 passed/11 skipped and two rejected configurations in the anchor
+  fixture: it declared reasoning off for GPT-6.2 Responses. With the fixture
+  using the admitted low level for Responses (and retaining off for generic
+  Completion), all eight anchor cases passed. No production logic changed
+  for those failures. Effective aggregate 11,134 passed/193 skipped.
+* Portable resident socket dogfood under Memcheck passed (131.59 seconds),
+  producing 2,480 definite and 9,656 possible bytes in dependency/loader
+  stacks, zero indirect and no invalid memory access. Native dogfood passed
+  (125.43 seconds), with the dependency findings listed above. Neither
+  whole-process run is claimed to be loss-free.
+* The domain contract type check and 22 architecture-boundary tests passed.
+  No online-provider credentials or live conversation mutations were needed
+  for the comparison: real resident/socket/CLI and real model images were
+  exercised with deterministic loopback HTTP provider responses.

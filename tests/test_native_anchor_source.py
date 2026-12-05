@@ -55,8 +55,12 @@ def test_native_anchor_source_owns_original_prefix_and_later_read(native_module,
     host = NativeModelHost(native_module)
     host.configure_secrets(tmp_path)
     monkeypatch.setenv("SHARED_TEST_KEY", "synthetic")
+    # GPT-6.2 Responses does not admit off; the generic Completion fixture
+    # retains its existing off policy. Anchor behavior must not depend on
+    # a request that would be rejected by the selected model strategy.
+    level = ThinkingLevel.LOW if shape is WireShape.OPENAI_RESPONSE else ThinkingLevel.OFF
     spec = endpoint("anchor", "gpt-6.2-sol", provider="openai", wire_shape=shape.value, transport="http",
-                    supports_streaming=False, thinking_levels_blob=["off"], default_thinking_level="off",
+                    supports_streaming=False, thinking_levels_blob=[level.value], default_thinking_level=level.value,
                     capabilities_blob={"prompt_cache": {"mode": "explicit"}})
     prepare = host.prepare_endpoint_plan
     monkeypatch.setattr(host, "prepare_endpoint_plan", lambda value: prepare(
@@ -91,7 +95,7 @@ def test_native_anchor_source_owns_original_prefix_and_later_read(native_module,
                      message("active", MessageRole.USER, "new question", PromptRegionIR.ACTIVE_INPUT),
                      message("after", MessageRole.DEVELOPER, "dynamic trailing", PromptRegionIR.ACTIVE_DYNAMIC)))
     request = LLMRequestIR(tuple(messages), (ToolDefinitionIR("fixture", "fixture", {"type": "object"}),),
-                           GenerationPolicyIR(128, thinking_level=ThinkingLevel.OFF), logical_scope_id="pal:resident",
+                           GenerationPolicyIR(128, thinking_level=level), logical_scope_id="pal:resident",
                            metadata={"turn_id": "first", "continuity_id": "original", "preferred_endpoint_id": "anchor"})
     ctx = ShapeContext(shape, "anchor", spec.model_id, provider_id=spec.provider, base_url=spec.base_url,
                        capabilities=spec.capabilities_blob)
