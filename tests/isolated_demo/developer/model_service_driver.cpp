@@ -230,7 +230,7 @@ int main(int argc, char** argv) {
           check(std::holds_alternative<m::Joined>(run(loop, old.close({next_id}))));
           // Reject cross-lineage replay before wire submission.
           if(!response->message.replay) {
-            check(gemini && mode.ends_with("_empty_length") && response->message.parts.empty());
+            check((gemini || responses) && mode.ends_with("_empty_length") && response->message.parts.empty());
           } else {
             auto bad = *ref;
             auto batch = *bad.messages;
