@@ -1116,6 +1116,14 @@ int main(int argc, char** argv) {
   {
     auto config2 = config;
     config2.shape = ir::ShapeId{"anthropic_messages"};
+    {
+      s::AnthropicDecoder malformed("assistant");
+      auto batch = malformed.feed(config2, frame(R"({"type":"message_start","message":{"role":"assistant","content":[],"id":"g",
+                                           "usage":{"input_tokens":5,"service_tier":17}}})"));
+      auto* refused = std::get_if<m::Failure>(&batch.first);
+      check(refused && refused->diagnostic == "invalid messages usage service tier" && refused->evidence.usage && refused->evidence.usage->input_tokens == 5 &&
+            refused->extent == m::Extent::submitted);
+    }
     auto start = R"({"type":"message_start","message":{"role":"assistant","content":[],"id":"g","usage":{"input_tokens":5}}})";
     s::AnthropicDecoder decoder("assistant");
     check(std::holds_alternative<m::Activity>(decoder.feed(config2, frame(start)).first));
