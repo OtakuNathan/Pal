@@ -270,8 +270,8 @@ def test_native_tool_round(build, shape, case):
                     deltas = [f for f in frames if f.get("type") == "response.function_call_arguments.delta"]
                     deltas[0]["delta"], deltas[1]["delta"] = '{"x": 1, "x":', '2}'
                 elif anthropic:
-                    frames[11]["delta"]["partial_json"] = '{"x": 1, "x":'
-                    frames[12]["delta"]["partial_json"] = '2}'
+                    deltas = [f["delta"] for f in frames if f.get("delta", {}).get("type") == "input_json_delta"]
+                    deltas[0]["partial_json"], deltas[1]["partial_json"] = '{"x": 1, "x":', '2}'
                 else:
                     frames[3]["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"] = '1, "x": 2}'
             elif case == "identity_malformed":
@@ -282,13 +282,16 @@ def test_native_tool_round(build, shape, case):
                     delta = next(f for f in frames if f.get("type") == "response.function_call_arguments.delta")
                     delta["item_id"] = "changed-item"
                 elif anthropic:
-                    frames[14]["content_block"]["id"] = "call-a"
+                    calls = [f["content_block"] for f in frames if f.get("content_block", {}).get("type") == "tool_use"]
+                    calls[1]["id"] = "call-a"
                 else:
                     frames[3]["choices"][0]["delta"]["tool_calls"][0]["id"] = "changed-id"
             elif case == "signature_malformed":
                 frames = [frame for frame in frames if frame.get("delta", {}).get("type") != "signature_delta"]
             elif case == "truncated_malformed":
-                frames = frames[:12]  # unfinished function input; clean physical EOF is not semantic success.
+                # Stop after the first tool argument fragment, before block closure.
+                index = next(i for i, f in enumerate(frames) if f.get("delta", {}).get("type") == "input_json_delta")
+                frames = frames[:index + 1]
             elif case == "length":
                 frames[3]["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"] = '1'
                 frames[4]["choices"][0]["finish_reason"] = "length"
