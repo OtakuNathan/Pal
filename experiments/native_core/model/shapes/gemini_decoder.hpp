@@ -161,20 +161,23 @@ class GeminiDecoder final {
   void report_json(ir::Json const& value) {
     reported_frame = true;
     if(!value.is_object()) return;
-    if(auto sequence = value.find("sequence_number"); sequence != value.end() && !reporting.admit(*sequence)) return;
+    if(auto sequence = value.find("sequence_number");
+       sequence != value.end() && !reporting.admit(lease::access::make_ro(static_cast<ir::Json const&>(*sequence))))
+      return;
     auto event = value.find("event_type");
     bool unnamed = event == value.end() || event->is_null() || (event->is_string() && event->get_ref<std::string const&>().empty());
     bool terminal = value.contains("steps") || (event != value.end() && *event == "interaction.completed") ||
                     (unnamed && (value.contains("content") || value.contains("output")));
-    if(auto nested = value.find("interaction"); nested != value.end()) reporting.object(*nested, terminal, true);
-    reporting.object(value, terminal, identity_object(value));
+    if(auto nested = value.find("interaction"); nested != value.end())
+      reporting.object(lease::access::make_ro(static_cast<ir::Json const&>(*nested)), terminal, true);
+    reporting.object(lease::access::make_ro(std::as_const(value)), terminal, identity_object(value));
   }
   void report_event(gemini_wire::Event const& event) {
     reported_frame = true;
-    if(!reporting.admit(event.sequence)) return;
-    reporting.object(event.report_payload ? event.payload : event.nested, event.terminal, true);
-    reporting.identity(event.identity);
-    reporting.report(event.usage, event.diagnostics, event.terminal);
+    if(!reporting.admit(lease::access::make_ro(std::as_const(event.sequence)))) return;
+    reporting.object(lease::access::make_ro(std::as_const(event.report_payload ? event.payload : event.nested)), event.terminal, true);
+    reporting.identity(lease::access::make_ro(std::as_const(event.identity)));
+    reporting.report(lease::access::make_ro(std::as_const(event.usage)), lease::access::make_ro(std::as_const(event.diagnostics)), event.terminal);
   }
   ir::Status observe(ir::Json const& interaction) {
     GEMINI_STATUS(draft.identity_result(interaction));

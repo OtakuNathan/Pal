@@ -156,30 +156,35 @@ inline std::optional<Failure> validate_basic(EndpointConfig const& config, ir::R
   if(r.tools && !r.tools->unique_names) return invalid_shape_request("invalid tool definition");
   return validate_messages(config, *r.messages, features);
 }
-inline ir::Result<std::int64_t> counter_value(ir::Json const& value) {
-  if(value.is_number_unsigned()) {
-    auto n = value.get<std::uint64_t>();
-    if(n > std::uint64_t(std::numeric_limits<std::int64_t>::max())) return ir::Error{ir::ErrorKind::schema, "provider counter overflow"};
-    return static_cast<std::int64_t>(n);
-  }
-  if(!value.is_number_integer() || value.get<std::int64_t>() < 0) return ir::Error{ir::ErrorKind::schema, "invalid provider counter"};
-  return value.get<std::int64_t>();
+using JsonRead = lease::access::shared_access<ir::Json const>;
+inline ir::Result<std::int64_t> counter_value(JsonRead input) {
+  return input.read([](ir::Json const& value) -> ir::Result<std::int64_t> {
+    if(value.is_number_unsigned()) {
+      auto n = value.get<std::uint64_t>();
+      if(n > std::uint64_t(std::numeric_limits<std::int64_t>::max())) return ir::Error{ir::ErrorKind::schema, "provider counter overflow"};
+      return static_cast<std::int64_t>(n);
+    }
+    if(!value.is_number_integer() || value.get<std::int64_t>() < 0) return ir::Error{ir::ErrorKind::schema, "invalid provider counter"};
+    return value.get<std::int64_t>();
+  });
 }
-inline ir::Result<std::int64_t> required_counter(ir::Json const& object, char const* key) {
-  if(!object.is_object()) return ir::Error{ir::ErrorKind::schema, "expected provider object"};
-  auto found = object.find(key);
-  if(found == object.end()) return ir::Error{ir::ErrorKind::schema, "missing provider counter"};
-  return counter_value(*found);
+inline ir::Result<std::int64_t> required_counter(JsonRead input, char const* key) {
+  return input.read([key](ir::Json const& object) -> ir::Result<std::int64_t> {
+    if(!object.is_object()) return ir::Error{ir::ErrorKind::schema, "expected provider object"};
+    auto found = object.find(key);
+    if(found == object.end()) return ir::Error{ir::ErrorKind::schema, "missing provider counter"};
+    return counter_value(lease::access::make_ro(static_cast<ir::Json const&>(*found)));
+  });
 }
-inline std::variant<std::int64_t, Failure> counter_result(ir::Json const& object, char const* key) {
-  auto value = required_counter(object, key);
+inline std::variant<std::int64_t, Failure> counter_result(JsonRead object, char const* key) {
+  auto value = required_counter(std::move(object), key);
   if(auto* error = std::get_if<ir::Error>(&value)) return ir_protocol_failure(*error);
   return std::get<0>(value);
 }
 inline CountResult decode_count_value(ir::Json value, char const* field) noexcept {
   if(!value.is_object()) return invalid_shape_response("expected provider object");
   if(auto error = value.find("error"); error != value.end() && !error->is_null()) return provider_failure(std::move(value));
-  auto count = counter_result(value, field);
+  auto count = counter_result(lease::access::make_ro(std::as_const(value)), field);
   if(auto* failed = std::get_if<Failure>(&count)) return std::move(*failed);
   return Counted{static_cast<std::uint64_t>(std::get<std::int64_t>(count))};
 }

@@ -106,7 +106,7 @@ class StreamUsageCore {
     if(!object.is_object()) return semantic_error("expected usage object");
     auto it = object.find(key);
     if(it == object.end() || it->is_null()) return {};
-    auto result = counter_value(*it);
+    auto result = counter_value(lease::access::make_ro(static_cast<ir::Json const&>(*it)));
     if(auto* error = std::get_if<ir::Error>(&result)) return *error;
     f.value = std::get<0>(result);
     f.wire = path.empty() ? key : std::move(path);

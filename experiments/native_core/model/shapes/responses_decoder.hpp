@@ -351,7 +351,7 @@ class ResponsesDecoder final {
   }
   void observe_usage(ir::Json const& value, bool final) {
     if(auto found = value.find("usage"); found != value.end() && found->is_object()) {
-      usage.observe(*found, final);
+      usage.observe(lease::access::make_ro(static_cast<ir::Json const&>(*found)), final);
       evidence.usage = usage.snapshot();
     }
   }

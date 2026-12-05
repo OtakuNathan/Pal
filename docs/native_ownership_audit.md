@@ -282,3 +282,20 @@ checks freshness through copies of one read lineage, released before
 moving the fragment. The checked recovery/strict/access/history
 regressions passed (189 tests), in addition to the full checked CTest
 and 22/22 endpoint matrix on the corrected image ABI.
+
+## Subsequent read-capability batch
+
+Provider counter extraction, required counters, normalized usage folding,
+and Gemini reporting admission/identity/object/diagnostic interfaces now
+accept read Lease values. The accumulator retains owning scalar/diagnostic
+facts only; JSON is not copied by introducing access authority. Missing
+Gemini report fields are skipped rather than represented by two aliases
+of one static absent JSON sentinel. The checked driver explicitly reuses
+one counter lineage for validation and accounting and exercises absent
+report fields. Full checked native CTest 55/55, plus 337 provider/SDK/
+auxiliary regression tests (8 skipped); the new focused driver passed.
+
+This does not replace the pinned MessageRange/MessageView storage model:
+a frozen batch needs one stable read authority and derived indexed views
+to remove those remaining reference members without per-message pins,
+extra allocations, or independent overlapping roots.

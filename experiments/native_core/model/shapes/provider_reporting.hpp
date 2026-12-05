@@ -25,55 +25,70 @@ class ProviderReporting {
   }
 
 public:
-  bool admit(ir::Json const& value) noexcept {
-    std::uint64_t number;
-    if(value.is_number_unsigned()) number = value.get<std::uint64_t>();
-    else if(value.is_number_integer()) {
-      auto signed_number = value.get<std::int64_t>();
-      if(signed_number < 0) return false;
-      number = static_cast<std::uint64_t>(signed_number);
-    } else if(value.is_boolean()) number = value.get<bool>() ? 1 : 0;
-    else return true;
-    if(sequence_ && number <= *sequence_) return false;
-    sequence_ = number;
-    return true;
+  bool admit(JsonRead input) noexcept {
+    return input.read([this](ir::Json const& value) {
+      std::uint64_t number;
+      if(value.is_number_unsigned()) number = value.get<std::uint64_t>();
+      else if(value.is_number_integer()) {
+        auto signed_number = value.get<std::int64_t>();
+        if(signed_number < 0) return false;
+        number = static_cast<std::uint64_t>(signed_number);
+      } else if(value.is_boolean()) number = value.get<bool>() ? 1 : 0;
+      else return true;
+      if(sequence_ && number <= *sequence_) return false;
+      sequence_ = number;
+      return true;
+    });
   }
   void begin_frame() noexcept { changed_ = false; }
   bool changed() const noexcept { return changed_; }
-  void identity(ProviderIdentity const& value) {
-    identity_fact(value.generation, evidence_.generation_id);
-    identity_fact(value.model, evidence_.returned_model);
-    identity_fact(value.provider, evidence_.actual_provider);
-    identity_fact(value.tier, evidence_.service_tier);
+  void identity(lease::access::shared_access<ProviderIdentity const> input) {
+    input.read([this](ProviderIdentity const& value) {
+      identity_fact(value.generation, evidence_.generation_id);
+      identity_fact(value.model, evidence_.returned_model);
+      identity_fact(value.provider, evidence_.actual_provider);
+      identity_fact(value.tier, evidence_.service_tier);
+    });
   }
-  void report(ir::Json const& counters, ir::Json const& diagnostics, bool terminal) {
-    if(counters.is_object()) {
-      usage_.observe(counters, terminal);
+  void observe_usage(JsonRead counters, bool terminal) {
+    if(counters.read([](ir::Json const& value) { return value.is_object(); })) {
+      (void)usage_.observe(std::move(counters), terminal);
       evidence_.usage = usage_.snapshot();
       changed_ = true;
     }
-    if(diagnostics.is_object()) {
+  }
+  void observe_diagnostics(JsonRead input) {
+    input.read([this](ir::Json const& diagnostics) {
+      if(!diagnostics.is_object()) return;
       ir::Json safe = ir::Json::object();
       for(auto key : {"type", "reason", "comparison_response_id"})
         if(auto found = diagnostics.find(key); found != diagnostics.end()) safe[key] = *found;
       evidence_.cache_diagnostics = std::move(safe);
       changed_ = true;
-    }
+    });
   }
-  void object(ir::Json const& value, bool terminal, bool identity_object) {
-    if(!value.is_object()) return;
-    if(identity_object) {
-      auto read = [&](char const* key, std::optional<std::string>& slot) {
-        if(auto field = value.find(key); field != value.end() && field->is_string()) identity_fact(field->get_ref<std::string const&>(), slot);
-      };
-      read("id", evidence_.generation_id);
-      read("model", evidence_.returned_model);
-      read("provider", evidence_.actual_provider);
-      read("service_tier", evidence_.service_tier);
-    }
-    static const ir::Json absent;
-    auto counters = value.find("usage"), diagnostics = value.find("prompt_cache_diagnostics");
-    report(counters == value.end() ? absent : *counters, diagnostics == value.end() ? absent : *diagnostics, terminal);
+  void report(JsonRead counters, JsonRead diagnostics, bool terminal) {
+    observe_usage(std::move(counters), terminal);
+    observe_diagnostics(std::move(diagnostics));
+  }
+  void object(JsonRead input, bool terminal, bool identity_object) {
+    input.read([this, terminal, identity_object](ir::Json const& value) {
+      if(!value.is_object()) return;
+      if(identity_object) {
+        auto read = [&](char const* key, std::optional<std::string>& slot) {
+          if(auto field = value.find(key); field != value.end() && field->is_string()) identity_fact(field->get_ref<std::string const&>(), slot);
+        };
+        read("id", evidence_.generation_id);
+        read("model", evidence_.returned_model);
+        read("provider", evidence_.actual_provider);
+        read("service_tier", evidence_.service_tier);
+      }
+      // Missing objects are absent facts, not two aliases of a static JSON
+      // sentinel (which would mint independent simultaneous read roots).
+      if(auto usage = value.find("usage"); usage != value.end()) observe_usage(lease::access::make_ro(static_cast<ir::Json const&>(*usage)), terminal);
+      if(auto diagnostics = value.find("prompt_cache_diagnostics"); diagnostics != value.end())
+        observe_diagnostics(lease::access::make_ro(static_cast<ir::Json const&>(*diagnostics)));
+    });
   }
   ProviderIdentity reported_identity() const {
     return {evidence_.generation_id.value_or(""), evidence_.returned_model.value_or(""), evidence_.service_tier.value_or(""),

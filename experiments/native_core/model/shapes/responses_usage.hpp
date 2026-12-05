@@ -111,50 +111,55 @@ class ResponsesUsage {
   }
 
 public:
-  bool observe(ir::Json const& value, bool terminal) {
-    if(!value.is_object() || (final_ && !terminal)) return false;
-    reported_ = true;
-    final_ |= terminal;
-    std::array<bool, static_cast<std::size_t>(Kind::count)> seen{};
-    std::vector<Anomaly> next;
-    for(auto const& alias : aliases) {
-      auto found = value.find(alias.root);
-      if(found == value.end()) continue;
-      auto const* raw = &*found;
-      if(!alias.leaf.empty()) {
-        if(!raw->is_object()) continue;
-        auto child = raw->find(alias.leaf);
-        if(child == raw->end()) continue;
-        raw = &*child;
-      }
-      if(raw->is_null()) continue;
-      auto anomaly = [&](std::string_view cause) { next.push_back({alias.kind, std::string(cause) + ":" + std::string(alias.path)}); };
-      auto i = index(alias.kind);
-      if(alias.kind == Kind::cost) {
-        auto n = real(*raw);
-        if(!n) {
-          anomaly("invalid");
-          continue;
+  // Provider counter storage is borrowed only for this owner-local fold.
+  // The usage accumulator receives an explicit read capability and retains
+  // only detached numeric/anomaly facts.
+  bool observe(JsonRead input, bool terminal) {
+    return input.read([this, terminal](ir::Json const& value) {
+      if(!value.is_object() || (final_ && !terminal)) return false;
+      reported_ = true;
+      final_ |= terminal;
+      std::array<bool, static_cast<std::size_t>(Kind::count)> seen{};
+      std::vector<Anomaly> next;
+      for(auto const& alias : aliases) {
+        auto found = value.find(alias.root);
+        if(found == value.end()) continue;
+        auto const* raw = &*found;
+        if(!alias.leaf.empty()) {
+          if(!raw->is_object()) continue;
+          auto child = raw->find(alias.leaf);
+          if(child == raw->end()) continue;
+          raw = &*child;
         }
-        retain(alias.path, *n);
-        if(*n < 0) anomaly("negative");
-        if(!seen[i]) cost_ = std::max(0., *n);
-      } else {
-        auto n = integer(*raw);
-        if(!n) {
-          anomaly("invalid");
-          continue;
+        if(raw->is_null()) continue;
+        auto anomaly = [&](std::string_view cause) { next.push_back({alias.kind, std::string(cause) + ":" + std::string(alias.path)}); };
+        auto i = index(alias.kind);
+        if(alias.kind == Kind::cost) {
+          auto n = real(*raw);
+          if(!n) {
+            anomaly("invalid");
+            continue;
+          }
+          retain(alias.path, *n);
+          if(*n < 0) anomaly("negative");
+          if(!seen[i]) cost_ = std::max(0., *n);
+        } else {
+          auto n = integer(*raw);
+          if(!n) {
+            anomaly("invalid");
+            continue;
+          }
+          retain(alias.path, *n);
+          if(*n < 0) anomaly("negative");
+          if(!seen[i]) counts_[i] = std::max(std::int64_t{0}, *n);
         }
-        retain(alias.path, *n);
-        if(*n < 0) anomaly("negative");
-        if(!seen[i]) counts_[i] = std::max(std::int64_t{0}, *n);
+        seen[i] = present_[i] = true;
       }
-      seen[i] = present_[i] = true;
-    }
-    std::erase_if(anomalies_, [&](auto const& anomaly) { return seen[index(anomaly.kind)]; });
-    for(auto& item : next)
-      if(std::none_of(anomalies_.begin(), anomalies_.end(), [&](auto const& old) { return old.text == item.text; })) anomalies_.push_back(std::move(item));
-    return true;
+      std::erase_if(anomalies_, [&](auto const& anomaly) { return seen[index(anomaly.kind)]; });
+      for(auto& item : next)
+        if(std::none_of(anomalies_.begin(), anomalies_.end(), [&](auto const& old) { return old.text == item.text; })) anomalies_.push_back(std::move(item));
+      return true;
+    });
   }
   bool reported() const noexcept { return reported_; }
 

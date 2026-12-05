@@ -120,7 +120,7 @@ class CompletionDecoder final {
   }
   void report(ir::Json const& counters, ir::Json const& diagnostics, bool terminal) {
     if(counters.is_object()) {
-      usage.observe(counters, terminal);
+      usage.observe(lease::access::make_ro(counters), terminal);
       evidence.usage = usage.snapshot();
       emit_evidence_ = true;
     }
@@ -189,7 +189,7 @@ class CompletionDecoder final {
       }
       std::int64_t index;
       if(present(item, "index")) {
-        COMPLETION_TRY(received, required_counter(item, "index"));
+        COMPLETION_TRY(received, required_counter(lease::access::make_ro(static_cast<ir::Json const&>(item)), "index"));
         index = received;
       } else if(!id.empty()) {
         if(auto it = indices.find(id); it != indices.end()) index = it->second;

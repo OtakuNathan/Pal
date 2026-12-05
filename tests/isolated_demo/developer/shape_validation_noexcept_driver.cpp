@@ -554,7 +554,7 @@ int responses_parser_benchmark() {
         check(event);
         auto type = event->at("type").get<std::string>();
         auto delta = event->at("delta").get<std::string>();
-        bytes += delta.size() + std::get<0>(s::required_counter(*event, "output_index")) + type.size();
+        bytes += delta.size() + std::get<0>(s::required_counter(lease::access::make_ro(static_cast<ir::Json const&>(*event)), "output_index")) + type.size();
       }
     }
     auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
@@ -608,7 +608,7 @@ int three_shape_parser_benchmark() {
         constexpr std::array keys{"text", "thinking", "partial_json"};
         auto tag = root.at("type").get<std::string>();
         auto text = root.at("delta").at(keys[index]).get<std::string>();
-        return tag.size() + std::get<0>(s::required_counter(root, "index")) + text.size();
+        return tag.size() + std::get<0>(s::required_counter(lease::access::make_ro(std::as_const(root)), "index")) + text.size();
       });
   measure_shape_parser<gw::Event>(
       "gemini",
@@ -620,7 +620,7 @@ int three_shape_parser_benchmark() {
         constexpr std::array keys{"text", "signature", "arguments"};
         auto tag = root.at("event_type").get<std::string>();
         auto text = root.at("delta").at(keys[index]).get<std::string>();
-        return tag.size() + std::get<0>(s::required_counter(root, "index")) + text.size();
+        return tag.size() + std::get<0>(s::required_counter(lease::access::make_ro(std::as_const(root)), "index")) + text.size();
       });
   measure_shape_parser<cw::Event>(
       "completion",
@@ -922,6 +922,24 @@ int main(int argc, char** argv) {
   three_parser_contract();
   legacy_extension_contract();
   three_scanner_contract();
+  {
+    // Counter validation and accounting consume the same read lineage;
+    // neither needs to own or copy the provider JSON object.
+    ir::Json const counters = {{"input_tokens", 17}, {"output_tokens", 5}};
+    auto access = lease::access::make_ro(counters);
+    check(std::get<std::int64_t>(s::required_counter(access, "input_tokens")) == 17);
+    s::ResponsesUsage usage;
+    check(usage.observe(access, true));
+    check(usage.snapshot().input_tokens == 17 && usage.snapshot().output_tokens == 5);
+    check(std::holds_alternative<ir::Error>(s::required_counter(access, "absent")));
+    s::ProviderReporting reporting;
+    ir::Json const absent = ir::Json::object();
+    reporting.object(lease::access::make_ro(absent), false, false);
+    check(!reporting.changed());
+    ir::Json const event = {{"usage", counters}};
+    reporting.object(lease::access::make_ro(event), true, false);
+    check(reporting.changed() && reporting.usage().input_tokens == 17);
+  }
   m::EndpointConfig config{"endpoint", "model", "http://example.invalid", {"openai_completion"}, {}, ir::Json::object()};
   static_assert(!std::is_copy_constructible_v<s::SemanticDraftCore> && !std::is_move_constructible_v<s::SemanticDraftCore>);
   {
