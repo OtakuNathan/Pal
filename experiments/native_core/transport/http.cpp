@@ -36,7 +36,7 @@ static_assert(PoolMachine::validate_rulebook());
 
 }
 
-struct Pool::State : std::enable_shared_from_this<State> {
+struct Pool::State {
   struct Transfer {
     State& owner;
     Request request;
@@ -83,7 +83,9 @@ struct Pool::State : std::enable_shared_from_this<State> {
   CURLM* multi = nullptr;
   uv_timer_t timer{}, idle_timer{};
   uv_async_t wake{};
-  std::shared_ptr<State> anchor;
+  // The wrapper owns live state. If it leaves before the uv handle join,
+  // transfer sole deletion authority to the last close callback.
+  std::unique_ptr<State> retired_owner;
   std::map<std::uint64_t, std::unique_ptr<Transfer>> transfers;
   std::map<curl_socket_t, Poll*> polls;
   std::uint64_t next_id = 1;
@@ -92,6 +94,7 @@ struct Pool::State : std::enable_shared_from_this<State> {
   bool timer_ready = false, idle_timer_ready = false, wake_ready = false;
   explicit State(uv_loop_t& l, std::size_t c, std::optional<std::string> ca, ProxyPolicy p) : loop(l), capacity(c), ca_bundle(std::move(ca)), proxy(p) {}
   ~State() {
+    if(handles || retired_owner) phase_invariant();
     if(multi) curl_multi_cleanup(multi);
   }
   bool on_owner() const noexcept { return std::this_thread::get_id() == thread; }
@@ -105,7 +108,7 @@ struct Pool::State : std::enable_shared_from_this<State> {
     if(!handles) phase_invariant();
     if(--handles == 0) {
       if(!phase.dispatch<PoolMachine::Event::Joined>()) phase_invariant();
-      auto keep = std::move(anchor);
+      auto keep = std::move(retired_owner);
     }
   }
   void retire() noexcept {
@@ -215,7 +218,6 @@ struct Pool::State : std::enable_shared_from_this<State> {
       return fail({PoolInitCode::backend});
     multi = curl_multi_init();
     if(!multi) return fail({PoolInitCode::multi});
-    anchor = shared_from_this();
     if(auto error = uv_timer_init(&loop, &timer); error) return fail({PoolInitCode::timer, error});
     timer_ready = true;
     timer.data = this;
@@ -522,7 +524,7 @@ struct Pool::State : std::enable_shared_from_this<State> {
     if(wake_ready) uv_close(reinterpret_cast<uv_handle_t*>(&wake), handle_closed);
     if(!handles) {
       if(!phase.dispatch<PoolMachine::Event::Joined>()) phase_invariant();
-      anchor.reset();
+      auto keep = std::move(retired_owner);
     }
   }
   void cancel_transfer(Transfer& t) noexcept {
@@ -536,15 +538,24 @@ struct Pool::State : std::enable_shared_from_this<State> {
   }
 };
 
+Pool::Pool(std::unique_ptr<State> state) noexcept : state_(std::move(state)) {}
 PoolInit Pool::create(uv_loop_t& loop, std::size_t capacity, std::optional<std::string> ca, ProxyPolicy proxy) noexcept {
-  auto state = std::make_shared<State>(loop, capacity, std::move(ca), proxy);
-  std::unique_ptr<Pool> pool(new(std::nothrow) Pool(state));
+  auto state = std::unique_ptr<State>(new(std::nothrow) State(loop, capacity, std::move(ca), proxy));
+  if(!state) return {{PoolInitCode::allocation}};
+  std::unique_ptr<Pool> pool(new(std::nothrow) Pool(std::move(state)));
   if(!pool) return {{PoolInitCode::allocation}};
-  auto status = state->initialize();
+  auto status = pool->state_->initialize();
   if(!status) return {status};
   return {{}, std::move(pool)};
 }
-Pool::~Pool() { shutdown(); }
+Pool::~Pool() {
+  shutdown();
+  if(state_->handles) {
+    // uv_close is deferred; the exact last handle receipt destroys state.
+    auto* retiring = state_.get();
+    retiring->retired_owner = std::move(state_);
+  }
+}
 UploadChunk Pool::seal_upload_chunk(std::string bytes) { return UploadChunk(std::make_shared<const std::string>(std::move(bytes))); }
 UploadChunk Pool::seal_upload_text_chunk(std::string bytes) {
   if(!transport_detail::utf8(bytes)) return {};

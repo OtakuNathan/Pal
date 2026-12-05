@@ -98,11 +98,13 @@ private:
   const std::size_t capacity_;
   flux_foundry::mpmc_queue<std::size_t, Slots> free_;
   std::atomic<std::size_t> outstanding_{0};
+  std::atomic<std::size_t> available_{0};
 
   // Return is performed on the blocking consumer, never the FF owner.
   void return_credit(std::size_t index) noexcept {
     outstanding_.fetch_sub(1, std::memory_order_release);
     free_.wait_and_emplace(std::move(index));
+    available_.fetch_add(1, std::memory_order_release);
   }
   void consume(Ticket ticket) noexcept {
     if(ticket.slot >= capacity_ || !ticket.incarnation) std::terminate();
@@ -114,6 +116,7 @@ public:
   explicit BlockingReplies(std::size_t capacity) noexcept
       : slots_(capacity && capacity <= Slots ? new(std::nothrow) Slot[capacity] : nullptr), capacity_(slots_ ? capacity : 0) {
     for(std::size_t i = 0; i < capacity_; ++i) free_.wait_and_emplace(std::size_t(i));
+    available_.store(capacity_, std::memory_order_relaxed);
   }
   BlockingReplies(BlockingReplies const&) = delete;
   BlockingReplies& operator=(BlockingReplies const&) = delete;
@@ -123,9 +126,13 @@ public:
   explicit operator bool() const noexcept { return bool(slots_); }
 
   [[nodiscard]] std::optional<Ticket> try_reserve() noexcept {
-    auto index = free_.try_pop();
-    if(!index) return {};
-    auto number = index.get();
+    // FF's try_pop can miss under contention even with free entries.
+    // Reserve a real credit first; only the external caller may wait for
+    // its already-admitted queue handoff, never the producer owner.
+    auto available = available_.load(std::memory_order_acquire);
+    while(available && !available_.compare_exchange_weak(available, available - 1, std::memory_order_acq_rel)) {}
+    if(!available) return {};
+    auto number = free_.wait_and_pop();
     auto& slot = slots_[number];
     if(slot.next == std::numeric_limits<std::uint64_t>::max()) return {}; // exhausted slot is never reused
     if(slot.permit.load(std::memory_order_relaxed)) std::terminate();

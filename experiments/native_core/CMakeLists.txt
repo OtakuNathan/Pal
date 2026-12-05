@@ -503,42 +503,55 @@ if(PAL_NATIVE_BUILD_TESTS AND PAL_NATIVE_FF_INCLUDE_DIR AND CMAKE_CXX_COMPILER_I
     set_tests_properties(native_blocking_replies_test PROPERTIES TIMEOUT 30)
 endif()
 
+if(PAL_NATIVE_BUILD_TESTS AND PAL_NATIVE_LEASE_INCLUDE_DIR AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    add_executable(native_published_slots_driver
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/published_slots_driver.cpp)
+    target_include_directories(native_published_slots_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/detail ${PAL_NATIVE_LEASE_INCLUDE_DIR})
+    target_compile_options(native_published_slots_driver PRIVATE -fno-exceptions -UNDEBUG)
+    target_link_libraries(native_published_slots_driver PRIVATE pthread)
+    add_test(NAME native_published_slots_test COMMAND native_published_slots_driver)
+    set_tests_properties(native_published_slots_test PROPERTIES TIMEOUT 30)
+endif()
+
 if(PAL_NATIVE_BUILD_TESTS AND PAL_NATIVE_FF_INCLUDE_DIR AND PAL_NATIVE_JACQUARD_INCLUDE_DIR AND PAL_NATIVE_LIBUV_LIBRARY
         AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    pal_native_require(PAL_NATIVE_LEASE_INCLUDE_DIR "${PAL_NATIVE_LEASE_PIN}" "Lease")
     add_executable(native_resident_noexcept_driver
         ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/resident_noexcept_driver.cpp
         kernel/resident.cpp)
     target_include_directories(native_resident_noexcept_driver PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/kernel
-        ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+        ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
     target_compile_options(native_resident_noexcept_driver PRIVATE -fno-exceptions)
     target_link_libraries(native_resident_noexcept_driver PRIVATE ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
     add_test(NAME native_resident_noexcept_test COMMAND native_resident_noexcept_driver)
 endif()
 
 if(PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS AND PAL_NATIVE_JACQUARD_INCLUDE_DIR)
+    pal_native_require(PAL_NATIVE_LEASE_INCLUDE_DIR "${PAL_NATIVE_LEASE_PIN}" "Lease")
     add_executable(native_http_resident_driver
         ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/http_resident_driver.cpp
         kernel/resident.cpp)
     target_include_directories(native_http_resident_driver PRIVATE
-        ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR}
+        ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/kernel)
     target_link_libraries(native_http_resident_driver PRIVATE pal_native_http pthread)
 endif()
 
 if(PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS AND PAL_NATIVE_JACQUARD_INCLUDE_DIR)
+    pal_native_require(PAL_NATIVE_LEASE_INCLUDE_DIR "${PAL_NATIVE_LEASE_PIN}" "Lease")
     add_executable(native_http_bridge_driver
         ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/http_bridge_driver.cpp
         kernel/resident.cpp)
     target_include_directories(native_http_bridge_driver PRIVATE
-        ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR}
+        ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${CMAKE_CURRENT_SOURCE_DIR}/transport)
     target_link_libraries(native_http_bridge_driver PRIVATE pal_native_http pthread)
     add_executable(native_ws_bridge_driver
         ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/websocket_bridge_driver.cpp
         kernel/resident.cpp)
     target_include_directories(native_ws_bridge_driver PRIVATE
-        ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR}
+        ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${CMAKE_CURRENT_SOURCE_DIR}/transport)
     target_link_libraries(native_ws_bridge_driver PRIVATE pal_native_http pthread)
 endif()

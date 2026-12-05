@@ -29,8 +29,16 @@ static_assert(JsonExchangeMachine::validate_rulebook());
   std::terminate();
 }
 
-template <class Result, auto Decode, class Completion, bool Sensitive = false>
-class JsonExchange final : public http::Receiver, public std::enable_shared_from_this<JsonExchange<Result, Decode, Completion, Sensitive>> {
+// The operation is owned by its admission owner. Each lower next gets a
+// distinct move-owned receiver containing only that owner's exact route.
+class JsonExchangeBase {
+public:
+  virtual void start(http::RequestId) noexcept = 0;
+  virtual void resume(http::Observation) noexcept = 0;
+  virtual bool settled() const noexcept = 0;
+  virtual ~JsonExchangeBase() = default;
+};
+template <class Result, auto Decode, class Completion, class ReceiverFactory, bool Sensitive = false> class JsonExchange final : public JsonExchangeBase {
   static_assert(std::is_nothrow_move_constructible_v<Completion>);
   static constexpr bool has_head = std::is_nothrow_invocable_v<Completion&, Result, JoinState, ExchangeHead>;
   static_assert(has_head || std::is_nothrow_invocable_v<Completion&, Result, JoinState>);
@@ -44,6 +52,7 @@ class JsonExchange final : public http::Receiver, public std::enable_shared_from
   std::string body_;
   std::optional<Failure> rejected_;
   std::optional<Completion> complete_;
+  ReceiverFactory receiver_;
 
   void settle(Result result, JoinState joined) noexcept {
     bool transitioned = joined == JoinState::joined ? phase_.template dispatch<JsonExchangeMachine::Event::Join>()
@@ -54,18 +63,16 @@ class JsonExchange final : public http::Receiver, public std::enable_shared_from
     if constexpr(has_head) callback(std::move(result), joined, ExchangeHead{status_, std::move(request_id_)});
     else callback(std::move(result), joined);
   }
+  bool next() noexcept {
+    auto receiver = receiver_();
+    return receiver && io_->next(id_, std::move(receiver)) == http::NextAdmission::queued;
+  }
   void pull() noexcept {
-    auto self = this->weak_from_this().lock();
-    if(!self) {
-      settle(failure(FailureKind::unavailable, Extent::unknown), JoinState::unresolved);
-      return;
-    }
-    if(io_->next(id_, http::ReceiverPin(self)) == http::NextAdmission::queued) return;
-    // A live owner lease normally guarantees one next admission. If
-    // the borrowed port violates it, try to obtain the joined receipt,
-    // but never pretend an unresolved lower request has joined.
+    if(next()) return;
+    // A refused receiver never owns the exchange. Keep its state and
+    // attempt the exact lower cancellation/join, not a new submission.
     reject(failure(FailureKind::unavailable, Extent::unknown));
-    if(io_->next(id_, http::ReceiverPin(self)) == http::NextAdmission::queued) return;
+    if(next()) return;
     settle(failure(FailureKind::unavailable, Extent::unknown), JoinState::unresolved);
   }
   void reject(Failure reason) noexcept {
@@ -92,17 +99,19 @@ class JsonExchange final : public http::Receiver, public std::enable_shared_from
   }
 
 public:
-  JsonExchange(std::shared_ptr<HttpIo> io, Completion completion) : io_(std::move(io)), complete_(std::move(completion)) {}
+  JsonExchange(std::shared_ptr<HttpIo> io, Completion completion, ReceiverFactory receiver)
+      : io_(std::move(io)), complete_(std::move(completion)), receiver_(std::move(receiver)) {}
   ~JsonExchange() override {
     if constexpr(Sensitive)
       if(!body_.empty()) OPENSSL_cleanse(body_.data(), body_.size());
   }
-  void start(http::RequestId id) noexcept {
+  bool settled() const noexcept override { return !complete_; }
+  void start(http::RequestId id) noexcept override {
     if(id_.value || !id.value) json_exchange_invariant();
     id_ = id;
     pull();
   }
-  void resume(http::Observation&& value) noexcept override {
+  void resume(http::Observation value) noexcept override {
     if(!complete_) json_exchange_invariant();
     if(std::holds_alternative<http::End>(value) || std::holds_alternative<http::Failure>(value) || std::holds_alternative<http::Cancelled>(value)) {
       settle(terminal(std::move(value)), JoinState::joined);

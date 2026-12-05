@@ -73,8 +73,9 @@ ownership completion.
   The synchronous compatibility caller alone waits on a lane-lifetime
   semaphore. Native BP/Portal continuations continue to suspend and resume
   without using this boundary wait.
-- The reply pool reports non-admission if a slot is unavailable, including
-  queue contention. It never silently falls back, reuses an exhausted
+- The reply pool reports non-admission if the bounded pool is exhausted. Queue
+  contention alone is not reported as exhaustion: an explicit credit
+  protects each FF queue transfer. It never silently falls back, reuses an exhausted
   incarnation, or authorizes a stale callback.
 
 The independent reply-slot driver validates capacity, rejection/reuse,
@@ -101,3 +102,31 @@ pytest checks passed on the coherent development build.
 
 All 71 execution/logical/snapshot checks and 40 journal/snapshot checks
 passed. Native CTest: 54/54, including the concurrent reply pool test.
+
+## Fourth completed batch
+
+- Resident publication has one writer-owned reusable slot set. Readers
+  claim a slot, recheck the published identity, read through a shared
+  Lease and return an owning snapshot. The owner never waits on readers;
+  publication can grow the slot set when all retired slots are pinned.
+  No atomic shared_ptr or copied shared lifetime control block remains
+  in the publication path.
+- HTTP pool state now has a sole owner. On wrapper retirement, the
+  last outstanding libuv close callback consumes the transferred owner.
+  Shape pull receivers own their one-shot callbacks directly. JSON
+  exchanges are owned by an auxiliary registry or the access run, with
+  callback delivery by operation identity; unresolved joins quarantine
+  the admission rather than masquerading as quiescent.
+- Corrected the FF boundary pool's contention handling: an explicit
+  available credit precedes the free-index queue transfer. Only the
+  synchronous compatibility caller can wait for that transfer.
+
+Actual TLC PublishedSlotSafety completed 3,019 distinct states, with no
+error. The publication driver exercises concurrent readers and 20,000
+publications under Lease checking. The reply/gate drivers passed 100
+consecutive runs, followed by 55/55 native CTest; 373 shape/auxiliary/
+access tests passed (8 skipped), and the standalone Lease-checked shape
+suite passed 6/6. Valgrind reported zero errors and no definite,
+indirect or possible leaks for the HTTP pool, publication and blocking
+reply drivers. These are focused driver results, not a whole-service
+leak-freedom claim.

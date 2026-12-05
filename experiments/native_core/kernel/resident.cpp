@@ -20,6 +20,7 @@
 
 #include "resident_phase.hpp"
 #include "foreground.hpp"
+#include "../detail/published_slots.hpp"
 #define SM_DEF "turn_program_phase.inc"
 #include "jacquard/machine.hpp"
 #define SM_DEF "tool_loop_mode.inc"
@@ -681,28 +682,26 @@ public:
   }
 
   std::uint64_t admission_revision() const noexcept {
-    auto held = view_.load(std::memory_order_acquire);
-    return held ? held->view.admission_revision : 0;
+    return view_.read([](PublishedView const& held) { return held.view.admission_revision; }, std::uint64_t{0});
   }
 
   View view() const {
-    auto const held = view_.load(std::memory_order_acquire);
-    return held ? held->view : View{};
+    return view_.read([](PublishedView const& held) { return held.view; }, View{});
   }
   ControlFacts control_facts() const noexcept {
-    auto held = view_.load(std::memory_order_acquire);
-    return held ? held->control : ControlFacts{};
+    return view_.read([](PublishedView const& held) { return held.control; }, ControlFacts{});
   }
   std::optional<Lease> active_owner() const {
-    auto held = view_.load(std::memory_order_acquire);
-    if(!held) return {};
-    if(auto* running = std::get_if<Running>(&held->view.phase)) return running->owner;
-    if(auto* finishing = std::get_if<Finalizing>(&held->view.phase)) return finishing->owner;
-    return {};
+    return view_.read(
+        [](PublishedView const& held) -> std::optional<Lease> {
+          if(auto* running = std::get_if<Running>(&held.view.phase)) return running->owner;
+          if(auto* finishing = std::get_if<Finalizing>(&held.view.phase)) return finishing->owner;
+          return {};
+        },
+        std::optional<Lease>{});
   }
   std::optional<ControlLease> control_hold() const noexcept {
-    auto held = view_.load(std::memory_order_acquire);
-    return held ? held->view.control_hold : std::nullopt;
+    return view_.read([](PublishedView const& held) { return held.view.control_hold; }, std::optional<ControlLease>{});
   }
 
   // Idempotent quiescence: stop ingress, finish or abort the owned turn, join the
@@ -859,7 +858,7 @@ private:
   // Owner-only identity relation spans the admitted ready FIFO and live
   // chat lease. Producers submit owning commands, not table aliases.
   std::set<std::string, std::less<>> user_identities_;
-  std::atomic<std::shared_ptr<PublishedView const>> view_{};
+  ::pal::native_v1::detail::PublishedSlots<PublishedView> view_;
   // Deadline identity registration is separate from turn admission. The
   // registry owns an accepted timer until its only receipt is emitted.
   std::map<std::uint64_t, std::shared_ptr<Deadline>> timers_;
@@ -1112,11 +1111,17 @@ private:
 
   void publish_view() {
     auto next = current_view();
-    auto previous = view_.load(std::memory_order_acquire);
-    if(!previous || !same_view(previous->view, next)) {
-      next.admission_revision = previous ? previous->view.admission_revision + 1 : 1;
+    auto revision = view_.read(
+        [&next](PublishedView const& previous) -> std::uint64_t {
+          if(same_view(previous.view, next)) return 0;
+          if(previous.view.admission_revision == std::numeric_limits<std::uint64_t>::max()) std::terminate();
+          return previous.view.admission_revision + 1;
+        },
+        std::uint64_t{1});
+    if(revision) {
+      next.admission_revision = revision;
       auto control = control_facts_for(next);
-      view_.store(std::make_shared<PublishedView const>(PublishedView{std::move(next), control}), std::memory_order_release);
+      view_.publish(PublishedView{std::move(next), control});
     }
     observer_.view_changed();
   }

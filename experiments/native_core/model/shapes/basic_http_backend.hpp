@@ -69,11 +69,6 @@ template <class Converter> struct GenerationPolicyOwner<Converter, std::void_t<t
   using Attempt = typename Converter::GenerationAttempt;
 };
 template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
-  struct Pull final : http::Receiver {
-    std::function<void(http::Observation&&)> callback;
-    explicit Pull(std::function<void(http::Observation&&)> c) : callback(std::move(c)) {}
-    void resume(http::Observation&& value) noexcept override { callback(std::move(value)); }
-  };
   using PolicyOwner = GenerationPolicyOwner<Converter>;
   using PolicyAttempt = typename PolicyOwner::Attempt;
   struct GenerateOp {};
@@ -100,7 +95,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
     std::optional<Observation> terminal_candidate;
     std::vector<Observation> pending;
     std::size_t pending_index = 0;
-    std::shared_ptr<Pull> pull;
+    bool pulling = false;
     std::uint32_t timeout_ms = 0;
     bool streaming = false;
     std::optional<WireSendReceipt> wire_send;
@@ -135,7 +130,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
     // a cold Count preceding any compatible generation prefix.
     std::unique_ptr<ProjectionCache<Converter>> raw_count_projection;
     std::map<std::uint64_t, Stream> streams;
-    std::map<std::uint64_t, std::shared_ptr<http::Receiver>> auxiliaries;
+    std::map<std::uint64_t, std::unique_ptr<JsonExchangeBase>> auxiliaries;
     CountCache count_cache;
     std::uint64_t next_id = 1, next_aux = 1;
     static constexpr bool supports_count = requires(EndpointConfig const& c, ir::Request const& r, ir::Json value) {
@@ -421,7 +416,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       if(it == streams.end()) return complete<Observation>(done, failure(FailureKind::closed));
       auto& s = it->second;
       if(s.phase.state() == ShapeStreamMachine::State::Joined) return complete<Observation>(done, failure(FailureKind::closed));
-      if(s.pull) return complete<Observation>(done, failure(FailureKind::unavailable));
+      if(s.pulling) return complete<Observation>(done, failure(FailureKind::unavailable));
       if(s.phase.state() == ShapeStreamMachine::State::CancelPrepared) {
         discard_policy(s.policy_attempt);
         if(!s.phase.template dispatch<ShapeStreamMachine::Event::Join>()) shape_stream_invariant();
@@ -466,11 +461,12 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         }
         return complete<Observation>(done, std::move(value));
       }
-      auto receiver = std::make_shared<Pull>([this, id = cmd.id.value, done](http::Observation&& value) mutable noexcept {
+      auto receiver = http::owned_receiver([this, id = cmd.id.value, done](http::Observation&& value) mutable noexcept {
         auto it = streams.find(id);
         if(it == streams.end()) std::terminate();
         auto& s = it->second;
-        s.pull.reset();
+        if(!s.pulling) shape_stream_invariant();
+        s.pulling = false;
         bool terminal =
             std::holds_alternative<http::End>(value) || std::holds_alternative<http::Failure>(value) || std::holds_alternative<http::Cancelled>(value);
         Observation result = Activity{};
@@ -601,9 +597,10 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         }
         (void)complete<Observation>(done, std::move(result));
       });
-      s.pull = receiver;
-      if(io->next(s.lower, http::ReceiverPin(receiver)) != http::NextAdmission::queued) {
-        s.pull.reset();
+      if(!receiver) return complete<Observation>(done, failure(FailureKind::unavailable, Extent::unknown));
+      s.pulling = true;
+      if(io->next(s.lower, std::move(receiver)) != http::NextAdmission::queued) {
+        s.pulling = false;
         Observation failed = failure(FailureKind::unavailable, Extent::unknown);
         finish_diagnostic(s, failed);
         return complete<Observation>(done, std::move(failed));
@@ -677,11 +674,12 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         return complete<CloseResult>(done, Joined{});
       }
       // The outstanding pull must join before a second borrow is issued.
-      if(s.pull) return complete<CloseResult>(done, failure(FailureKind::unavailable, Extent::unknown));
-      auto receiver = std::make_shared<Pull>([this, id = cmd.id.value, done](http::Observation&& value) mutable noexcept {
+      if(s.pulling) return complete<CloseResult>(done, failure(FailureKind::unavailable, Extent::unknown));
+      auto receiver = http::owned_receiver([this, id = cmd.id.value, done](http::Observation&& value) mutable noexcept {
         auto it = streams.find(id);
         if(it == streams.end()) std::terminate();
-        it->second.pull.reset();
+        if(!it->second.pulling) shape_stream_invariant();
+        it->second.pulling = false;
         if(std::holds_alternative<http::End>(value) || std::holds_alternative<http::Cancelled>(value) || std::holds_alternative<http::Failure>(value)) {
           if(!it->second.phase.template dispatch<ShapeStreamMachine::Event::Join>()) shape_stream_invariant();
           discard_policy(it->second.policy_attempt);
@@ -689,17 +687,33 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
           (void)complete<CloseResult>(done, Joined{});
         } else (void)complete<CloseResult>(done, failure(FailureKind::transport, Extent::unknown));
       });
+      if(!receiver) return complete<CloseResult>(done, failure(FailureKind::unavailable, Extent::unknown));
       if(!io->cancel(s.lower)) return complete<CloseResult>(done, failure(FailureKind::transport, Extent::unknown));
       if(!s.phase.template dispatch<ShapeStreamMachine::Event::Cancel>()) shape_stream_invariant();
       s.terminal_candidate.reset();
       s.pending.clear();
       s.pending_index = 0;
-      s.pull = receiver;
-      if(io->next(s.lower, http::ReceiverPin(receiver)) != http::NextAdmission::queued) {
-        s.pull.reset();
+      s.pulling = true;
+      if(io->next(s.lower, std::move(receiver)) != http::NextAdmission::queued) {
+        s.pulling = false;
         return complete<CloseResult>(done, failure(FailureKind::unavailable, Extent::unknown));
       }
       return portal::async_submission::accept();
+    }
+    void resume_exchange(std::uint64_t id, http::Observation value) noexcept {
+      auto where = auxiliaries.find(id);
+      if(where == auxiliaries.end() || !where->second) json_exchange_invariant();
+      // Settlement may erase the owner slot while it completes the Portal
+      // callback. Keep the sole operation value on this synchronous stack.
+      auto exchange = std::move(where->second);
+      exchange->resume(std::move(value));
+      // A settled callback may release its generation pin. Do not touch
+      // the context afterwards. An unresolved join retains the empty
+      // owner slot as the quarantine fence.
+      if(exchange->settled()) return;
+      auto current = auxiliaries.find(id);
+      if(current == auxiliaries.end() || current->second) json_exchange_invariant();
+      current->second = std::move(exchange);
     }
     template <class Result, auto Decode, class Done, class JoinedEffect>
     portal::async_submission start_exchange(http::Request request, Done done, JoinedEffect joined_effect) {
@@ -712,9 +726,13 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         }
         (void)complete<Result>(done, std::move(value));
       };
-      using Exchange = JsonExchange<Result, Decode, decltype(settlement)>;
-      auto exchange = std::make_shared<Exchange>(io, std::move(settlement));
-      auto [where, inserted] = auxiliaries.emplace(id, exchange);
+      auto receiver = [this, id]() noexcept {
+        return http::owned_receiver([this, id](http::Observation&& value) noexcept { resume_exchange(id, std::move(value)); });
+      };
+      using Exchange = JsonExchange<Result, Decode, decltype(settlement), decltype(receiver)>;
+      auto exchange = std::unique_ptr<Exchange>(new(std::nothrow) Exchange(io, std::move(settlement), std::move(receiver)));
+      if(!exchange) return complete<Result>(done, failure(FailureKind::unavailable));
+      auto [where, inserted] = auxiliaries.emplace(id, nullptr);
       if(!inserted) return complete<Result>(done, failure(FailureKind::unavailable));
       auto admitted = io->submit(std::move(request));
       if(auto* error = std::get_if<http::Failure>(&admitted)) {
@@ -723,6 +741,11 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       }
       ++next_aux;
       exchange->start(std::get<http::RequestId>(admitted));
+      if(!exchange->settled()) {
+        auto current = auxiliaries.find(id);
+        if(current == auxiliaries.end() || current->second) json_exchange_invariant();
+        current->second = std::move(exchange);
+      }
       return portal::async_submission::accept();
     }
     struct PreparedCompact {

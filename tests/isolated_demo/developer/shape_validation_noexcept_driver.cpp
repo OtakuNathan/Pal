@@ -62,13 +62,24 @@ struct Settlement {
   std::optional<m::CountResult> result;
   s::JoinState state = s::JoinState::unresolved;
 };
+struct TestExchangeOwner {
+  std::unique_ptr<s::JsonExchangeBase> value;
+  void start(http::RequestId id) { value->start(id); }
+  void resume(http::Observation observation) { value->resume(std::move(observation)); }
+};
 auto exchange(std::shared_ptr<Io> io, std::shared_ptr<Settlement> settled) {
+  auto owner = std::make_unique<TestExchangeOwner>();
   auto complete = [settled](m::CountResult value, s::JoinState state) noexcept {
     check(!settled->result);
     settled->result.emplace(std::move(value));
     settled->state = state;
   };
-  return std::make_shared<s::JsonExchange<m::CountResult, decode, decltype(complete)>>(std::move(io), std::move(complete));
+  auto receiver = [route = owner.get()]() noexcept {
+    return http::owned_receiver([route](http::Observation&& value) noexcept { route->resume(std::move(value)); });
+  };
+  owner->value = std::make_unique<s::JsonExchange<m::CountResult, decode, decltype(complete), decltype(receiver)>>(std::move(io), std::move(complete),
+                                                                                                                   std::move(receiver));
+  return owner;
 }
 namespace rw = s::responses_wire;
 void responses_parser_contract() {

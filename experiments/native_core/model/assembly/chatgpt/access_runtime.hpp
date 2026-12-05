@@ -152,6 +152,7 @@ class AccessRun final : public std::enable_shared_from_this<AccessRun> {
   AccessMachine phase_;
   std::shared_ptr<SecretIo> store_;
   std::shared_ptr<HttpIo> http_;
+  std::unique_ptr<shapes::JsonExchangeBase> refresh_;
   std::string account_;
   AccessIntent intent_;
   Done done_;
@@ -196,6 +197,12 @@ class AccessRun final : public std::enable_shared_from_this<AccessRun> {
     advance<Event::Commit>();
     issue(security::CommitSecret{id_, std::move(encoded)});
   }
+  void resume_refresh(http::Observation value) noexcept {
+    if(!refresh_) shapes::json_exchange_invariant();
+    auto exchange = std::move(refresh_);
+    exchange->resume(std::move(value));
+    if(!exchange->settled()) refresh_ = std::move(exchange);
+  }
   void refresh() {
     auto form = refresh_body(lease::access::make_ro(static_cast<ir::Json const&>(record_)));
     if(auto* error = std::get_if<AccessError>(&form)) {
@@ -206,17 +213,31 @@ class AccessRun final : public std::enable_shared_from_this<AccessRun> {
     http::Request request{
         "POST", std::string(refresh_url), {{"content-type", "application/x-www-form-urlencoded"}}, std::move(std::get<std::string>(form)), http::Framing::bytes,
         20'000, 4 * 1024 * 1024};
+    auto weak = weak_from_this();
+    auto callback = [weak](RefreshResult value, shapes::JoinState joined, shapes::ExchangeHead head) noexcept {
+      auto self = weak.lock();
+      if(!self) shapes::json_exchange_invariant();
+      self->refreshed(std::move(value), joined, std::move(head));
+    };
+    auto receiver = [weak]() noexcept {
+      auto self = weak.lock();
+      if(!self) return http::ReceiverPin{};
+      return http::owned_receiver([self = std::move(self)](http::Observation&& value) noexcept { self->resume_refresh(std::move(value)); });
+    };
+    using Exchange = shapes::JsonExchange<RefreshResult, decode_refresh, decltype(callback), decltype(receiver), true>;
+    auto exchange = std::unique_ptr<Exchange>(new(std::nothrow) Exchange(http_, std::move(callback), std::move(receiver)));
+    if(!exchange) {
+      if(request.body && !request.body->empty()) OPENSSL_cleanse(request.body->data(), request.body->size());
+      refreshed(shapes::failure(FailureKind::unavailable), shapes::JoinState::joined, {});
+      return;
+    }
     auto admission = http_->submit(std::move(request));
     if(auto* error = std::get_if<http::Failure>(&admission)) {
       refreshed(shapes::lower_failure(*error), shapes::JoinState::joined, {});
       return;
     }
-    auto callback = [self = shared_from_this()](RefreshResult value, shapes::JoinState joined, shapes::ExchangeHead head) noexcept {
-      self->refreshed(std::move(value), joined, std::move(head));
-    };
-    using Exchange = shapes::JsonExchange<RefreshResult, decode_refresh, decltype(callback), true>;
-    auto exchange = std::make_shared<Exchange>(http_, std::move(callback));
     exchange->start(std::get<http::RequestId>(admission));
+    if(!exchange->settled()) refresh_ = std::move(exchange);
   }
   void refreshed(RefreshResult result, shapes::JoinState joined, shapes::ExchangeHead head) noexcept {
     advance<Event::RefreshJoined>();

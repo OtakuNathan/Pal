@@ -74,9 +74,9 @@ struct Receiver {
   virtual void resume(Observation&&) noexcept = 0;
   virtual ~Receiver() = default;
 };
-// Move-only lifetime receipt. A module receiver has genuine shared lifetime
-// with its stream owner; an FF receiver instead transfers one retained
-// intrusive reference, without allocating a second control block.
+// Move-only lifetime receipt. A one-shot module callback transfers sole
+// ownership; a genuinely shared exchange may retain its own lifetime.
+// FF transfers one retained intrusive reference without a second control block.
 class ReceiverPin {
   using Intrusive = std::unique_ptr<Receiver, void (*)(Receiver*) noexcept>;
   std::variant<std::monostate, std::shared_ptr<Receiver>, Intrusive> value_;
@@ -96,6 +96,11 @@ public:
   ReceiverPin& operator=(ReceiverPin const&) = delete;
   explicit operator bool() const noexcept { return address() != nullptr; }
   template <class T>
+    requires std::derived_from<T, Receiver>
+  static ReceiverPin own(std::unique_ptr<T> receiver) noexcept {
+    return ReceiverPin(Intrusive(receiver.release(), [](Receiver* value) noexcept { delete static_cast<T*>(value); }));
+  }
+  template <class T>
     requires(std::derived_from<T, Receiver> &&
              requires(T& value) {
                { value.retain() } noexcept;
@@ -111,6 +116,18 @@ public:
     keep.address()->resume(std::move(value));
   }
 };
+
+// The port owns a one-shot callback after admission. No intermediate
+// std::function or shared control block is needed.
+template <class F> ReceiverPin owned_receiver(F callback) noexcept {
+  static_assert(std::is_nothrow_move_constructible_v<F>);
+  struct Callback final : Receiver {
+    F fn;
+    explicit Callback(F value) noexcept : fn(std::move(value)) {}
+    void resume(Observation&& value) noexcept override { fn(std::move(value)); }
+  };
+  return ReceiverPin::own(std::unique_ptr<Callback>(new(std::nothrow) Callback(std::move(callback))));
+}
 
 // Construct and use on the thread owning the supplied uv loop. A pool
 // permanently retires; handles already issued may still drain. Destruction
@@ -142,8 +159,8 @@ public:
 
 private:
   struct State;
-  explicit Pool(std::shared_ptr<State> state) noexcept : state_(std::move(state)) {}
-  std::shared_ptr<State> state_;
+  explicit Pool(std::unique_ptr<State> state) noexcept;
+  std::unique_ptr<State> state_;
 };
 
 struct PoolInit {

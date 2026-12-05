@@ -2,6 +2,7 @@
 #include <poll.h>
 #include <cstdlib>
 #include <iostream>
+#include <source_location>
 #include <thread>
 #include <vector>
 #include <utility>
@@ -9,9 +10,9 @@
 #error "Native lifecycle gate driver must compile with exceptions disabled"
 #endif
 using namespace pal::native_v1::execution;
-void check(bool value) {
+void check(bool value, std::source_location loc = std::source_location::current()) {
   if(!value) {
-    std::cerr << "native lifecycle gate contract failed\n";
+    std::cerr << "native lifecycle gate contract failed at line " << loc.line() << "\n";
     std::abort();
   }
 }
