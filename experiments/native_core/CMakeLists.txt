@@ -209,6 +209,13 @@ if(PAL_NATIVE_BUILD_TESTS)
             ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
         target_compile_options(native_round_resource_driver PRIVATE -fno-exceptions)
         add_test(NAME native_round_resource_test COMMAND native_round_resource_driver)
+        add_executable(native_human_control_owner_noexcept_test
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/human_control_owner_noexcept_test.cpp)
+        target_include_directories(native_human_control_owner_noexcept_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/control ${CMAKE_CURRENT_SOURCE_DIR}/execution
+            ${CMAKE_CURRENT_SOURCE_DIR}/include ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+        target_compile_options(native_human_control_owner_noexcept_test PRIVATE -fno-exceptions)
+        add_test(NAME native_human_control_owner_noexcept_test COMMAND native_human_control_owner_noexcept_test)
     endif()
 
     add_executable(native_turn_guard_driver kernel/stagnation.cpp
@@ -410,7 +417,7 @@ if(PAL_NATIVE_BUILD_TESTS)
         add_test(NAME native_live_control
             COMMAND ${CMAKE_COMMAND} -E env
                 PAL_NATIVE_LIVE_DIR=$<TARGET_FILE_DIR:_pal_native_resident>
-                ${Python3_EXECUTABLE} -m pytest -q tests/test_native_control_admission.py tests/test_native_control_transactions.py tests/test_native_control_lexer.py tests/test_native_control_routes.py tests/test_native_pending_control.py)
+                ${Python3_EXECUTABLE} -m pytest -q tests/test_native_control_admission.py tests/test_native_control_transactions.py tests/test_native_control_lexer.py tests/test_native_control_routes.py tests/test_native_pending_control.py tests/test_native_event_owner.py)
         set_tests_properties(native_live_control PROPERTIES
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../..)
         add_test(NAME native_live_core_host

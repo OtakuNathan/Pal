@@ -32,7 +32,7 @@ from pal.core.native_btw import NativeBtwSession
 from pal.core.native_control_admission import NativeControlLease
 from pal.core.native_control_transactions import NativeContextChange, NativeControlTransactions
 from pal.core.native_effects import NativeRoundEffects
-from pal.core.native_event_owner import NativeEventOwner
+from pal.core.native_event_owner import NativeEventOwner, NativeOwnerReferences
 from pal.core.runtime_state import RuntimeSnapshotCoordinator
 from pal.core.resident_agent_services import ResidentAgentServices
 from pal.core.resident_control_delivery import ResidentControlDelivery
@@ -114,7 +114,7 @@ class NativeCoreHost(ResidentControlDelivery, ResidentAgentServices):
             settings=lambda: (self.state.mode, self.state.prompt_log_enabled),
             on_settled=self._turn_settled)
         self.event_owner = NativeEventOwner(context, prepare_user=self._prepare_user,
-            submit_user=self._submit_user)
+            submit_user=self._submit_user, references=NativeOwnerReferences(native_module))
         self.bridge = NativeResidentBridge(self.effects, queued_users=queued_users, queued_events=queued_events,
             module_registry=context.module_registry, event_owner=self.event_owner,
             record_diagnostic=self._record_diagnostic)

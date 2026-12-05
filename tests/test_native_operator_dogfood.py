@@ -33,6 +33,7 @@ from tests.test_native_live_bridge import native_module  # noqa: F401
 class OperatorProvider:
     def __init__(self):
         self.requests: list[tuple[str, dict]] = []
+        self.responses: list[dict] = []
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -53,24 +54,30 @@ class OperatorProvider:
                 if self.path.endswith(("/input_tokens", "/count_tokens", ":countTokens")):
                     response = {"input_tokens": 120, "total_tokens": 120, "totalTokens": 120}
                 elif self.path.endswith("/responses"):
+                    reasoning = [] if compact else [{"type": "reasoning", "id": f"reason_{number}",
+                        "encrypted_content": f"opaque-fixture-{number}", "summary": []}]
                     response = {"id": f"resp_{number}", "object": "response", "model": model, "status": "completed",
-                        "output": [{"type": "message", "id": f"msg_{number}", "role": "assistant", "status": "completed",
+                        "output": [*reasoning, {"type": "message", "id": f"msg_{number}", "role": "assistant", "status": "completed",
                                     "content": [{"type": "output_text", "text": text, "annotations": []}]}], "usage": usage}
                 elif self.path.endswith("/messages"):
+                    thinking = [] if compact else [{"type": "thinking", "thinking": "fixture thought",
+                        "signature": f"fixture-signature-{number}"}]
                     response = {"id": f"msg_{number}", "type": "message", "model": model, "role": "assistant",
-                        "content": [{"type": "text", "text": text}], "stop_reason": "end_turn", "usage": usage}
+                        "content": [*thinking, {"type": "text", "text": text}], "stop_reason": "end_turn", "usage": usage}
                 elif self.path.endswith("/chat/completions"):
                     response = {"id": f"chat_{number}", "object": "chat.completion", "model": model,
                         "choices": [{"index": 0, "message": {"role": "assistant", "content": text,
                                       "reasoning_content": "fixture reasoning"}, "finish_reason": "stop"}],
                         "usage": {"prompt_tokens": 120, "completion_tokens": 15}}
                 elif self.path.endswith("/interactions"):
+                    thought = [] if compact else [{"type": "thought", "signature": "Zml4dHVyZQ==", "summary": []}]
                     response = {"id": f"interaction_{number}", "model": model, "status": "completed",
-                        "steps": [{"type": "model_output", "content": [{"type": "text", "text": text}]}],
+                        "steps": [*thought, {"type": "model_output", "content": [{"type": "text", "text": text}]}],
                         "usage": {"total_input_tokens": 120, "total_output_tokens": 15}}
                 else:
                     self.send_error(400, "unexpected fixture operation")
                     return
+                owner.responses.append(response)
                 wire = json.dumps(response).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -99,6 +106,7 @@ def test_private_native_operator_think_and_model_switch(native_module, tmp_path,
         monkeypatch.delenv(variable, raising=False)
     monkeypatch.setenv("PAL_OPERATOR_FIXTURE_KEY", "synthetic-local-key")
     fixture = OperatorProvider()
+    timeout_scale = max(1.0, float(os.environ.get("PAL_DOGFOOD_TIMEOUT_SCALE", "1")))
     root = tmp_path / "runtime"
     prepare = NativeModelHost.prepare_endpoint_plan
 
@@ -152,7 +160,7 @@ def test_private_native_operator_think_and_model_switch(native_module, tmp_path,
         completed = False
 
         async def idle():
-            async with asyncio.timeout(15):
+            async with asyncio.timeout(15 * timeout_scale):
                 while True:
                     if task.done():
                         task.result()
@@ -171,7 +179,7 @@ def test_private_native_operator_think_and_model_switch(native_module, tmp_path,
                 "--runtime-root", str(root), "--message", text,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=os.environ.copy())
             try:
-                out, err = await asyncio.wait_for(proc.communicate(), 20)
+                out, err = await asyncio.wait_for(proc.communicate(), 20 * timeout_scale)
             except BaseException:
                 proc.kill()
                 await proc.wait()
@@ -183,14 +191,14 @@ def test_private_native_operator_think_and_model_switch(native_module, tmp_path,
 
         async def socket_command(text):
             request = await session.send(text)
-            async with asyncio.timeout(30):
+            async with asyncio.timeout(30 * timeout_scale):
                 frames = [value async for value in session.stream_response(request)]
             assert not any(frame.get("type") in {"error", "llm_error"} for frame in frames), frames
             await idle()
             return frames
 
         try:
-            async with asyncio.timeout(15):
+            async with asyncio.timeout(15 * timeout_scale):
                 while not (root / "pal.sock").is_socket() or (native_core and not handle.core._started):
                     if task.done():
                         task.result()
@@ -204,12 +212,20 @@ def test_private_native_operator_think_and_model_switch(native_module, tmp_path,
             assert len(requests) >= 2
             assert requests[-1]["reasoning"]["effort"] == requests[0]["reasoning"]["effort"] == "low"
             assert {"type": "configuration_update", "reasoning": {"effort": "high"}} in requests[-1]["input"]
+            first_reasoning = next(item for response in fixture.responses if response.get("model") == "gpt-6.2-sol"
+                                   for item in response["output"] if item["type"] == "reasoning")
+            assert first_reasoning in requests[-1]["input"]
             assert "updated to medium" in await cli("/think medium")
             assert "fixture reply" in await cli("And another follow-up.")
             requests = [value for path, value in fixture.requests if path.endswith("/responses")]
             updates = [x for x in requests[-1]["input"] if x.get("type") == "configuration_update"]
             assert updates == [{"type": "configuration_update", "reasoning": {"effort": "high"}},
                                {"type": "configuration_update", "reasoning": {"effort": "medium"}}]
+            assert first_reasoning in requests[-1]["input"]
+            prefix_end = next(index + 1 for index, item in enumerate(requests[0]["input"])
+                              if "Please greet me." in json.dumps(item))
+            assert requests[-1]["input"][:prefix_end] == requests[0]["input"][:prefix_end]
+            assert requests[-1]["tools"] == requests[0]["tools"]
 
             reader, writer = await asyncio.open_unix_connection(str(root / "pal.sock"))
             session = SocketSession(reader, writer, read_message=read_socket_message, request_id_factory=uuid4)
@@ -236,6 +252,10 @@ def test_private_native_operator_think_and_model_switch(native_module, tmp_path,
             assert claude["output_config"]["effort"] == "low"
             assert any(m.get("role") == "system" and m.get("output_config", {}).get("effort") == "high"
                        for m in claude["messages"])
+            first_thinking = next(item for response in fixture.responses if response.get("model") == "claude-opus-5.5"
+                                  for item in response["content"] if item["type"] == "thinking")
+            assert any(isinstance(m.get("content"), list) and first_thinking in m["content"]
+                       for m in claude["messages"])
 
             await switch("zai-glm-5.4")
             assert latest("glm-5.4", "/chat/completions")["reasoning_effort"] == "low"
@@ -252,6 +272,7 @@ def test_private_native_operator_think_and_model_switch(native_module, tmp_path,
             assert "after the next successful compact" in await cli("/think high")
             assert "fixture reply" in await cli("Follow up before Gemini compaction.")
             assert latest("gemini-4-carbon", "/interactions")["generation_config"]["thinking_level"] == "low"
+            assert "Zml4dHVyZQ==" in json.dumps(latest("gemini-4-carbon", "/interactions"))
             compact = await cli("/compact")
             assert "did not complete" not in compact and "failed" not in compact.lower(), compact
             assert "fixture reply" in await cli("Follow up after Gemini compaction.")
@@ -269,7 +290,7 @@ def test_private_native_operator_think_and_model_switch(native_module, tmp_path,
                 else:
                     task.cancel()
             try:
-                await asyncio.wait_for(asyncio.shield(task), 45)
+                await asyncio.wait_for(asyncio.shield(task), 45 * timeout_scale)
             except asyncio.CancelledError:
                 pass
         assert app.last_checkpoint_status == "l1_saved", app.last_checkpoint_error

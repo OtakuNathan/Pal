@@ -33,6 +33,7 @@ class _ModulePort(Protocol):
     MODEL_SELECTION_COMMIT_ENABLED: int
 
     def ModelSelectionCommit(self, value: tuple[str, str, str, str, int]) -> _CommitPort: ...
+    def compile_switch_advice(self, value: tuple[str, str, bool, bool, bool, bool, int, int, int]) -> tuple[bool, bool, int, int]: ...
 
 
 class NativeSelectionCommit:
@@ -66,3 +67,18 @@ class NativeSelectionCommit:
 
     def authorize(self, active: str | None, digest: str, generation: int) -> SelectionReceipt:
         return self._receipt(self._owner.authorize((active or "", digest, generation)))
+
+
+
+def compile_switch_advice(module: object, source_model: str | None, target_model: str, handoff: bool,
+                          incompatible: bool, budget_compact: bool, target_budget: int, fixed_tokens: int,
+                          reserved_output: int) -> tuple[bool, int, int]:
+    port = cast(_ModulePort, module)
+    if port.MODEL_SELECTION_COMMIT_ENABLED != 1:
+        raise RuntimeError("native switch advice owner unavailable")
+    fits, compact, available, output = port.compile_switch_advice(
+        (source_model or "", target_model, source_model is not None, handoff, incompatible,
+         budget_compact, target_budget, fixed_tokens, reserved_output))
+    if not fits:
+        raise ValueError("The target model cannot fit Pal's fixed prompt and tools; Compact cannot help.")
+    return compact, available, output

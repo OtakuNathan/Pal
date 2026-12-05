@@ -30,12 +30,19 @@ class ControlActionHandlerRegistry:
     observers: dict[str, dict[str, ControlObserver]] = field(default_factory=dict)
     native_routes: NativeControlRoutes | None = field(default=None, repr=False)
 
-    def register(self, module_id: str, action_kind: str, spec: ControlActionSpec) -> None:
+    @staticmethod
+    def validate(module_id: str, action_kind: str, spec: ControlActionSpec) -> None:
         module_id, action_kind = module_id.strip(), action_kind.strip()
         if not module_id or not action_kind:
             raise ValueError("module_id and action_kind are required")
         if not isinstance(spec, ControlActionSpec):
             raise TypeError("control actions require ControlActionSpec")
+
+    def register(self, module_id: str, action_kind: str, spec: ControlActionSpec) -> None:
+        self.validate(module_id, action_kind, spec)
+        if self.native_routes is not None:
+            raise RuntimeError("native action publication requires a complete module contribution")
+        module_id, action_kind = module_id.strip(), action_kind.strip()
         existing = self.handlers.get(action_kind)
         if existing is not None and existing[0] != module_id:
             raise ValueError(f"control action handler already registered: {action_kind}")

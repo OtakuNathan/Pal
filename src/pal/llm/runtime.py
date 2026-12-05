@@ -1465,14 +1465,11 @@ class LLMRuntime:
                 raise translated from exc
             incompatible = True
         source = self.active_endpoint()
-        cross_model = source is not None and source.model_id != endpoint.model_id and capture.history.handoff
         base = replace(prepared.request, messages=fixed.messages, native_history_projection=None)
-        base_tokens = max(1, host.measure_budget(endpoint.endpoint_id, _SWITCH_FIXED_SCOPE, "", base).estimate)
-        target = prepared.target_input_budget
-        if target > 0 and base_tokens >= target:
-            raise ValueError("The target model cannot fit Pal's fixed prompt and tools; Compact cannot help.")
-        return ModelSwitchAdvice(cross_model or incompatible or prepared.compact_required,
-                                 max(0, target - base_tokens) if target else 0, prepared.request.policy.max_output_tokens)
+        base_tokens = host.measure_budget(endpoint.endpoint_id, _SWITCH_FIXED_SCOPE, "", base).estimate
+        return ModelSwitchAdvice(*host.switch_advice(source.model_id if source is not None else None,
+            endpoint.model_id, capture.history.handoff, incompatible, prepared.compact_required,
+            prepared.target_input_budget, base_tokens, prepared.request.policy.max_output_tokens))
 
     def model_switch_advice(self, endpoint_id: str, request: LLMRequestIR | NativeSwitchPrompt) -> ModelSwitchAdvice:
         """Read-only compatibility and capacity check; never sends a request."""
@@ -1486,6 +1483,8 @@ class LLMRuntime:
             native = self._native_switch_advice(endpoint, request)
             if native is not None:
                 return native
+            if self._native_model_required() and not _is_stub_endpoint(endpoint):
+                raise LLMRequestPreparationError("native-only model switch history advice is unavailable")
             request = request.compatibility_request()
         prepared = self._compile_request(endpoint, request, check_replay=False)
         capabilities = {REPLAY_BINDINGS_KEY: prepared.request.metadata[REPLAY_BINDINGS_KEY]}

@@ -7,7 +7,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from enum import IntEnum
-from typing import Protocol, cast
+from typing import Callable, Protocol, cast
+from pal.control.native_lexer import NativeCommandLexer
 
 from pal.control.contracts import ControlCommandSpec, ControlInteractionSpec
 
@@ -46,25 +47,43 @@ class NativeControlRoutes:
         if port.CONTROL_ROUTES_ENABLED != 1:
             raise RuntimeError("native human-control routes unavailable")
         self._owner = port.HumanControlRoutes(1)
-        self._payloads: dict[int, tuple[object, ...]] = {}
+        self._payloads: dict[int, tuple[tuple[ControlRouteKind, object], ...]] = {}
         self.generation = 0
+        self.catalog_changed: Callable[[], None] | None = None
+
+    def notify_catalog(self) -> None:
+        if self.catalog_changed is not None:
+            self.catalog_changed()
+
+    def commands(self) -> tuple[ControlCommandSpec, ...]:
+        # Cold read-only metadata projection. The route table itself is native.
+        return tuple(cast(ControlCommandSpec, value) for rows in self._payloads.values()
+                     for kind, value in rows if kind is ControlRouteKind.COMMAND)
 
     def install(self, owner: str, commands: tuple[ControlCommandSpec, ...],
                 interactions: tuple[ControlInteractionSpec, ...],
                 actions: dict[str, object]) -> int | None:
-        payloads: list[object] = []
+        if not owner or not isinstance(commands, tuple):
+            raise ValueError("slash commands require an owner and an immutable declaration")
+        payloads: list[tuple[ControlRouteKind, object]] = []
         declarations: list[tuple[int, str, int]] = []
         for spec in commands:
+            if not isinstance(spec, ControlCommandSpec) or not callable(spec.handler):
+                raise TypeError("plugin slash commands require ControlCommandSpec with a callable handler")
+            if spec.show_in_panel and not 1 <= len(spec.description.strip()) <= 256:
+                raise ValueError("menu commands require a description of 1–256 characters")
             normalized = replace(spec, usage=spec.usage or f"/{spec.name}",
                                  panel_label=spec.panel_label or spec.name)
-            payloads.append(normalized)
+            payloads.append((ControlRouteKind.COMMAND, normalized))
             declarations.extend((int(ControlRouteKind.COMMAND), key, len(payloads))
                                 for key in (spec.name, *spec.aliases))
         for spec in interactions:
-            payloads.append(spec)
+            if not isinstance(spec, ControlInteractionSpec) or not callable(spec.handler):
+                raise TypeError("control interactions require ControlInteractionSpec with a callable parser")
+            payloads.append((ControlRouteKind.INTERACTION, spec))
             declarations.append((int(ControlRouteKind.INTERACTION), spec.action_key, len(payloads)))
         for key, spec in actions.items():
-            payloads.append(spec)
+            payloads.append((ControlRouteKind.ACTION, spec))
             declarations.append((int(ControlRouteKind.ACTION), key.strip(), len(payloads)))
         if not declarations:
             return None
@@ -74,11 +93,21 @@ class NativeControlRoutes:
             raise ValueError(f"invalid or conflicting native control contribution for {owner}")
         if code != 0 or mount <= 0 or revision != self.generation + 1:
             raise RuntimeError(f"native control publication failed (code={code}, revision={revision})")
-        self._payloads[mount] = values
+        try:
+            self._payloads[mount] = values
+        except BaseException as error:
+            rollback_code, rollback_revision, removed = self._owner.withdraw(mount)
+            if rollback_code != 0 or removed != mount:
+                error.add_note(f"native control publication rollback refused (code={rollback_code})")
+            else:
+                self.generation = rollback_revision
+            raise
         self.generation = revision
         return mount
 
     def withdraw(self, mount: int) -> None:
+        if mount not in self._payloads:
+            raise RuntimeError("native control withdrawal has no exact callback payload")
         code, revision, removed = self._owner.withdraw(mount)
         if code != 0 or removed != mount or revision != self.generation + 1:
             raise RuntimeError(f"native control withdrawal failed (code={code}, revision={revision})")
@@ -94,7 +123,34 @@ class NativeControlRoutes:
         payloads = self._payloads.get(mount)
         if payloads is None or not 1 <= slot <= len(payloads):
             raise RuntimeError("native control route has no exact callback payload")
-        return BoundControlRoute(kind, key, mount, slot, payloads[slot - 1])
+        payload_kind, payload = payloads[slot - 1]
+        if payload_kind is not kind:
+            raise RuntimeError("native control route callback kind mismatch")
+        return BoundControlRoute(kind, key, mount, slot, payload)
 
     def matches(self, route: BoundControlRoute) -> bool:
         return self._owner.matches((int(route.kind), route.key, route.mount, route.slot))
+
+
+
+@dataclass(frozen=True)
+class NativeCommandRegistry:
+    """No Python name-index or lock; catalog is a detached metadata view."""
+    native_routes: NativeControlRoutes
+    lexer: NativeCommandLexer
+
+    @property
+    def commands(self) -> dict[str, ControlCommandSpec]:
+        return {spec.name: spec for spec in self.native_routes.commands()}
+
+    @property
+    def aliases(self) -> dict[str, str]:
+        return {alias: spec.name for spec in self.native_routes.commands() for alias in spec.aliases}
+
+    def resolve(self, name: str) -> ControlCommandSpec | None:
+        normalized = self.lexer.explicit(name, (), "")[0]
+        pin = self.native_routes.resolve(ControlRouteKind.COMMAND, normalized)
+        return None if pin is None else cast(ControlCommandSpec, pin.payload)
+
+    def list_panel_commands(self) -> list[ControlCommandSpec]:
+        return [spec for spec in self.native_routes.commands() if spec.show_in_panel]

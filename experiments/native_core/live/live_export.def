@@ -41,6 +41,9 @@ BEGIN_CLASS(pal_live, PendingControlOwner)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+BEGIN_CALLABLE_GROUP(compile_switch_advice)
+    DECL_CALLABLE(::pal::native_v1::control::SwitchAdviceReceipt, ::pal::native_v1::control::SwitchAdviceInput)
+END_CALLABLE_GROUP
 BEGIN_CLASS(pal_live, ModelSelectionCommit)
     DECL_CONSTRUCTOR(::pal::native_v1::control::SelectionIdentity)
     BEGIN_MEMBER_CALLABLE_GROUP(settle)
@@ -48,6 +51,16 @@ BEGIN_CLASS(pal_live, ModelSelectionCommit)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(authorize)
         DECL_MEMBER_FUNCTION(::pal::native_v1::control::SelectionReceipt, ::pal::native_v1::control::SelectionConfiguration)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+BEGIN_CLASS(pal_live, OwnerEventRefs)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(classify)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::control::IngressClassification, ::pal::native_v1::control::EventIngress)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(allocate)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::control::IngressReference, ::pal::native_v1::control::EventIngress)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 

@@ -220,6 +220,9 @@ class MainContext:
             return
         if self._command_router is not None:
             raise ValueError("a control command router is already installed")
+        if self.native_control_routes is not None:
+            self._command_router = router
+            return
         installed: list[ModuleHandle] = []
         try:
             for handle in self.module_registry.modules.values():
@@ -237,12 +240,16 @@ class MainContext:
     def publish_module_control(self, handle: ModuleHandle) -> None:
         if handle.control_published:
             return
-        if self._command_router is not None and (handle.control_commands or handle.control_interactions):
+        if (self.native_control_routes is None and self._command_router is not None
+                and (handle.control_commands or handle.control_interactions)):
             handle.control_command_lease = self._command_router.install_commands(
                 handle.module_id, handle.control_commands, interactions=handle.control_interactions)
         try:
             for kind, spec in handle.control_action_handlers.items():
-                self.control_action_registry.register(handle.module_id, kind, spec)
+                if self.native_control_routes is None:
+                    self.control_action_registry.register(handle.module_id, kind, spec)
+                else:
+                    self.control_action_registry.validate(handle.module_id, kind, spec)
             for name, operation in handle.configuration_handlers.items():
                 if name in self.configuration_operations:
                     raise ValueError(f"configuration operation already registered: {name}")
@@ -255,6 +262,8 @@ class MainContext:
                 handle.native_control_mount = self.native_control_routes.install(
                     handle.module_id, handle.control_commands, handle.control_interactions,
                     dict(handle.control_action_handlers))
+                if handle.control_commands or handle.control_interactions:
+                    self.native_control_routes.notify_catalog()
         except Exception:
             self.withdraw_module_control(handle)
             raise
@@ -267,6 +276,8 @@ class MainContext:
                 raise RuntimeError("native control mount has no owner")
             self.native_control_routes.withdraw(handle.native_control_mount)
             handle.native_control_mount = None
+            if handle.control_commands or handle.control_interactions:
+                self.native_control_routes.notify_catalog()
         if handle.timer_scope is not None:
             handle.timer_scope.close()
         for name, operation in handle.configuration_handlers.items():

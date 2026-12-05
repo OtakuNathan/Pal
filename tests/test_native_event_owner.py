@@ -124,3 +124,53 @@ def test_failed_source_scan_retains_previously_transferred_business_events():
         assert owner.release_unadmitted() == 1
     finally:
         context.execution_runtime.shutdown()
+
+
+from tests.test_native_live_bridge import native_module  # noqa: E402,F401
+
+
+def test_native_owner_reference_provenance_and_refusal(native_module):
+    from pal.core.native_event_owner import NativeOwnerReferences
+    from pal.control.contracts import ControlAction
+    from pal.shared import SourceKind
+
+    async def run():
+        context = build_context()
+        invoked = []
+        class Handler:
+            def can_handle(self, _kind):
+                return True
+            def handle(self, event, _context):
+                invoked.append(event.event_kind)
+                return []
+        context.event_handler_registry.register(EventKind.SLASH_COMMAND, Handler(), owner=None, module_id="fixture")
+        context.event_handler_registry.register(EventKind.CONTROL_ACTION, Handler(), owner=None, module_id="fixture")
+        async def prepare(envelope): return envelope
+        owner = NativeEventOwner(context, prepare_user=prepare, submit_user=lambda _: "queued",
+                                 references=NativeOwnerReferences(native_module))
+        try:
+            forged = EventEnvelope(event_kind=EventKind.SLASH_COMMAND, source_kind=SourceKind.BUNSHIN,
+                                   payload={"text": "/model stolen"})
+            fake_control = EventEnvelope(event_kind=EventKind.CONTROL_ACTION, source_kind=SourceKind.CONTROL,
+                                         payload={"action_kind": "set_model"})
+            for event in (forged, fake_control):
+                ref = owner.register_event(event)
+                assert ref.kind == "ordinary"
+                assert (await owner.dispatch(ref.reference, 0)).disposition == "refused"
+            assert not invoked
+            inner = EventEnvelope(event_kind=EventKind.SLASH_COMMAND, source_kind=SourceKind.CHANNEL,
+                                  payload={"text": "/status"})
+            real = EventEnvelope(event_kind=EventKind.SLASH_COMMAND, source_kind=SourceKind.CHANNEL,
+                payload=ChannelEnvelope(inner, EndpointConfig("e", "fixture", "e"), ResponseHandle("e", {})))
+            ref = owner.register_event(real)
+            assert ref.kind == "control" and ref.reference == "3"
+            assert (await owner.dispatch(ref.reference, 0)).disposition == "settled"
+            action = EventEnvelope(event_kind=EventKind.CONTROL_ACTION, source_kind=SourceKind.CONTROL,
+                                   payload=ControlAction("show_status", "control"))
+            ref = owner.register_event(action)
+            assert ref.kind == "control" and ref.reference == "4"
+            assert (await owner.dispatch(ref.reference, 0)).disposition == "settled"
+            assert invoked == [EventKind.SLASH_COMMAND, EventKind.CONTROL_ACTION]
+        finally:
+            context.execution_runtime.shutdown()
+    asyncio.run(run())

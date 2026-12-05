@@ -7,8 +7,8 @@ import pytest
 
 from pal.control.contracts import ControlAction, ControlCommandSpec, ControlEvent, ControlInteractionSpec
 from pal.control.native_lexer import NativeCommandLexer
-from pal.control.native_routes import ControlRouteKind, NativeControlRoutes
-from pal.control.service import ControlCommandRegistry, ControlPlane
+from pal.control.native_routes import ControlRouteKind, NativeControlRoutes, NativeCommandRegistry
+from pal.control.service import ControlPlane
 from pal.core.control_action_registry import ControlActionSpec
 from pal.core.main_context import MainContext
 from pal.core.module_registry import ModuleHandle
@@ -41,7 +41,8 @@ def test_native_control_action_cannot_enter_replacement_after_parser_queued(nati
     owner = NativeControlRoutes(native_module)
     context = MainContext(execution_runtime=build_execution_runtime(), native_control_routes=owner)
     context.control_action_registry.native_routes = owner
-    plane = ControlPlane(registry=ControlCommandRegistry(native_routes=owner), lexer=NativeCommandLexer(native_module))
+    lexer = NativeCommandLexer(native_module)
+    plane = ControlPlane(registry=NativeCommandRegistry(owner, lexer), lexer=lexer)
     context.install_command_router(plane)
     invoked = []
 
@@ -64,6 +65,10 @@ def test_native_control_action_cannot_enter_replacement_after_parser_queued(nati
         first = contribution("first")
         context.register_module(first)
         assert owner.resolve(ControlRouteKind.COMMAND, "alias") is not None
+        assert context.control_action_registry.handlers == {}
+        view = plane.registry.commands
+        view.clear()
+        assert plane.registry.resolve("trial") is not None
         parsed = plane.parse_event(event)
         assert parsed is not None
         old = plane.pin_action(parsed)

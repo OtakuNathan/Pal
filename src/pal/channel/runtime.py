@@ -321,6 +321,7 @@ class ChannelRuntime(ChannelRuntimePort):
             self._bind_endpoint_ingress(endpoint)
 
     def _bind_endpoint_ingress(self, endpoint: ChannelEndpointBase) -> None:
+        endpoint.defer_control_classification = self.control_candidate is not None
         # A provider overriding poll owns its transformation at drain time.
         endpoint.offer_ingress = (self._accept_endpoint_ingress if self._ingress_offer is not None
                                   and type(endpoint).poll is ChannelEndpointBase.poll else None)

@@ -10,13 +10,14 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from inspect import isawaitable
-from typing import Literal
+from typing import Literal, Protocol, cast
 
+from pal.control.contracts import ControlAction
 from pal.core.dispatcher import EventDispatcher
 from pal.core.events import BoundedEventSource, ClassifiedEventSource, EventSource
 from pal.core.main_context import MainContext
 from pal.foundation import EventEnvelope
-from pal.shared import ChannelEnvelope, EventKind
+from pal.shared import ChannelEnvelope, EventKind, SourceKind
 
 
 OwnerEventKind = Literal["user", "control", "ordinary"]
@@ -45,6 +46,8 @@ class OwnerDispatchResult:
 @dataclass
 class _OwnedEvent:
     envelope: EventEnvelope | ChannelEnvelope
+    kind: OwnerEventKind
+    admitted: bool
     prepared_user: ChannelEnvelope | None = None
     prepared: bool = False
 
@@ -61,14 +64,65 @@ def _kind(event: EventEnvelope | ChannelEnvelope) -> OwnerEventKind:
     return "ordinary"
 
 
+_Ingress = tuple[str, str, bool, bool, bool]
+_KIND_VALUES: tuple[OwnerEventKind, ...] = ("user", "control", "ordinary")
+
+
+class _ReferencePort(Protocol):
+    def classify(self, value: _Ingress) -> tuple[int, bool]: ...
+    def allocate(self, value: _Ingress) -> tuple[int, int, bool]: ...
+
+
+class _ReferenceModule(Protocol):
+    OWNER_EVENT_REFS_ENABLED: int
+    def OwnerEventRefs(self, version: int) -> _ReferencePort: ...
+
+
+class NativeOwnerReferences:
+    """The edge supplies provenance/type facts; native allocates the reference."""
+    def __init__(self, module: object) -> None:
+        port = cast(_ReferenceModule, module)
+        if port.OWNER_EVENT_REFS_ENABLED != 1:
+            raise RuntimeError("native owner-event reference allocator unavailable")
+        self._port = port.OwnerEventRefs(1)
+
+    @staticmethod
+    def _descriptor(event: EventEnvelope | ChannelEnvelope) -> _Ingress:
+        if isinstance(event, ChannelEnvelope):
+            inner = event.event
+            return str(inner.event_kind), str(inner.source_kind), True, inner.source_kind == SourceKind.CHANNEL, False
+        if event.event_kind not in {EventKind.USER_MESSAGE, EventKind.SLASH_COMMAND,
+                                    EventKind.INTERACTION_RESULT, EventKind.CONTROL_ACTION}:
+            return str(event.event_kind), str(event.source_kind), False, False, False
+        payload = event.payload
+        channel = (isinstance(payload, ChannelEnvelope) and payload.event.event_kind == event.event_kind
+                   and payload.event.source_kind == SourceKind.CHANNEL)
+        return str(event.event_kind), str(event.source_kind), False, channel, isinstance(payload, ControlAction)
+
+    def classify(self, event: EventEnvelope | ChannelEnvelope) -> tuple[OwnerEventKind, bool]:
+        kind, admitted = self._port.classify(self._descriptor(event))
+        if not 0 <= kind < len(_KIND_VALUES):
+            raise RuntimeError("invalid native owner-event classification")
+        return _KIND_VALUES[kind], admitted
+
+    def allocate(self, event: EventEnvelope | ChannelEnvelope) -> tuple[OwnerEventReference, bool]:
+        reference, kind, admitted = self._port.allocate(self._descriptor(event))
+        if not reference or not 0 <= kind < len(_KIND_VALUES):
+            raise RuntimeError("native owner-event references exhausted or invalid")
+        return OwnerEventReference(str(reference), _KIND_VALUES[kind]), admitted
+
+
 class NativeEventOwner:
     def __init__(self, context: MainContext, *,
                  prepare_user: Callable[[ChannelEnvelope], Awaitable[ChannelEnvelope | None]],
-                 submit_user: Callable[[ChannelEnvelope], str | Awaitable[str]]) -> None:
+                 submit_user: Callable[[ChannelEnvelope], str | Awaitable[str]],
+                 references: NativeOwnerReferences | None = None) -> None:
         self.context = context
         self.prepare_user = prepare_user
         self.submit_user = submit_user
         self.dispatcher = EventDispatcher()
+        # Only the explicit portable effect-adapter fixtures omit native refs.
+        self._references = references
         self._serial = 0
         self._owned: dict[str, _OwnedEvent] = {}
         # Only legacy unbounded source/derived batches need owner-local spill
@@ -76,13 +130,21 @@ class NativeEventOwner:
         self._unoffered: deque[EventEnvelope | ChannelEnvelope] = deque()
         self._last_source: str | None = None
 
+    def _is_user(self, event: EventEnvelope | ChannelEnvelope) -> bool:
+        if self._references is None:
+            return _kind(event) == "user"
+        kind, admitted = self._references.classify(event)
+        return admitted and kind == "user"
+
     def _reference(self, event: EventEnvelope | ChannelEnvelope) -> OwnerEventReference:
-        self._serial += 1
-        if self._serial >= 1 << 64:
-            raise RuntimeError("native event references exhausted")
-        reference = str(self._serial)
-        value = OwnerEventReference(reference, _kind(event))
-        self._owned[reference] = _OwnedEvent(event)
+        if self._references is not None:
+            value, admitted = self._references.allocate(event)
+        else:
+            self._serial += 1
+            if self._serial >= 1 << 64:
+                raise RuntimeError("native event references exhausted")
+            value, admitted = OwnerEventReference(str(self._serial), _kind(event)), True
+        self._owned[value.reference] = _OwnedEvent(event, value.kind, admitted)
         return value
 
     def register_event(self, event: EventEnvelope | ChannelEnvelope) -> OwnerEventReference:
@@ -131,7 +193,7 @@ class NativeEventOwner:
                 if len(result) >= capacity:
                     return OwnerEventBatch(tuple(result), True, self._users_possible(sources))
             possible_users = (self._users_possible(sources) if more else
-                              any(_kind(event) == "user" for event in self._unoffered))
+                              any(self._is_user(event) for event in self._unoffered))
         except BaseException:
             # No scan terminal crossed. Preserve already transferred source
             # observations for the next native offer instead of losing their
@@ -145,7 +207,7 @@ class NativeEventOwner:
     def _users_possible(self, sources: Sequence[EventSource]) -> bool:
         # Full capacity alone does not imply possible users: otherwise even
         # one ordinary-only background source at capacity=1 can never admit.
-        return (any(_kind(event) == "user" for event in self._unoffered)
+        return (any(self._is_user(event) for event in self._unoffered)
                 or any(source.prepare(self.context) for source in sources
                        if not isinstance(source, ClassifiedEventSource) or source.may_emit_user_input))
 
@@ -154,11 +216,14 @@ class NativeEventOwner:
             raise ValueError("native derived-event capacity cannot be negative")
         owned = self._owned.get(reference)
         empty = OwnerEventBatch((), bool(self._unoffered),
-                                any(_kind(event) == "user" for event in self._unoffered))
+                                any(self._is_user(event) for event in self._unoffered))
         if owned is None:
             return OwnerDispatchResult("refused", empty)
+        if not owned.admitted:
+            del self._owned[reference]
+            return OwnerDispatchResult("refused", empty)
         event = owned.envelope
-        if isinstance(event, ChannelEnvelope) or event.event_kind == EventKind.USER_MESSAGE:
+        if owned.kind == "user":
             envelope = event if isinstance(event, ChannelEnvelope) else event.payload
             if not isinstance(envelope, ChannelEnvelope):
                 del self._owned[reference]
@@ -191,7 +256,7 @@ class NativeEventOwner:
         derived = await self.dispatcher.dispatch_async(event, self.context)
         refs = self._transfer(derived, capacity)
         return OwnerDispatchResult("settled", OwnerEventBatch(refs, bool(self._unoffered),
-            any(_kind(event) == "user" for event in self._unoffered)))
+            any(self._is_user(event) for event in self._unoffered)))
 
     def discard(self, reference: str) -> bool:
         return self._owned.pop(reference, None) is not None

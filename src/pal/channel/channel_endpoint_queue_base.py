@@ -57,6 +57,7 @@ class ChannelEndpointQueueBase(ABC):
     last_delivery_error: str = ""
     on_ready: Callable[[], None] | None = None
     offer_ingress: Callable[[ChannelEndpointQueueBase, ChannelEnvelope], bool] | None = field(default=None, init=False, repr=False)
+    defer_control_classification: bool = field(default=False, init=False, repr=False)
     _stream_sessions: dict[int, dict[str, Any]] = field(default_factory=dict)
     _interactive_messages: dict[str, dict[str, Any]] = field(default_factory=dict)
     _interactive_default_ttl_seconds: float = 60.0
@@ -533,7 +534,7 @@ class ChannelEndpointQueueBase(ABC):
         )
 
     def _resolve_ingress_event_kind(self, event_kind: str, normalized_payload: dict[str, Any]) -> str:
-        if str(event_kind) != str(EventKind.USER_MESSAGE):
+        if self.defer_control_classification or str(event_kind) != str(EventKind.USER_MESSAGE):
             return event_kind
         text = str(normalized_payload.get("text") or "").strip()
         if text.startswith("/"):

@@ -18,7 +18,7 @@ from pal.control.contracts import (
 )
 from pal.shared import EventKind
 from pal.control.presentation import markdown_literal
-from pal.control.native_routes import ControlRouteKind, NativeControlRoutes
+from pal.control.native_routes import ControlRouteKind, NativeCommandRegistry
 from typing import cast
 
 @dataclass
@@ -26,7 +26,7 @@ class ControlCommandRegistry:
     commands: dict[str, ControlCommandSpec] = field(default_factory=dict)
     aliases: dict[str, str] = field(default_factory=dict)
     lock: RLock = field(default_factory=RLock, repr=False)
-    native_routes: NativeControlRoutes | None = field(default=None, repr=False)
+    native_routes: None = field(default=None, init=False, repr=False)
 
     def register(self, spec: ControlCommandSpec) -> None:
         normalized = _normalize_command_name(spec.name)
@@ -71,9 +71,6 @@ class ControlCommandRegistry:
             self.aliases.pop(alias, None)
 
     def resolve(self, name: str) -> ControlCommandSpec | None:
-        if self.native_routes is not None:
-            route = self.native_routes.resolve(ControlRouteKind.COMMAND, _normalize_command_name(name))
-            return None if route is None else cast(ControlCommandSpec, route.payload)
         with self.lock:
             return self._resolve(name)
 
@@ -121,23 +118,33 @@ class CommandLexer(Protocol):
 
 @dataclass
 class ControlPlane(ControlPlanePort):
-    registry: ControlCommandRegistry = field(default_factory=ControlCommandRegistry)
+    registry: ControlCommandRegistry | NativeCommandRegistry = field(default_factory=ControlCommandRegistry)
     catalog_revision: int = 0
     on_ready: Callable[[], None] | None = field(default=None, repr=False)
     interaction_handlers: dict[str, ControlInteractionSpec] = field(default_factory=dict)
     lexer: CommandLexer | None = field(default=None, repr=False)
 
 
+    def __post_init__(self) -> None:
+        if isinstance(self.registry, NativeCommandRegistry):
+            self.registry.native_routes.catalog_changed = self._catalog_changed
+
     def _catalog_changed(self) -> None:
-        with self.registry.lock:
+        if isinstance(self.registry, NativeCommandRegistry):
             self.catalog_revision += 1
             ready = self.on_ready
+        else:
+            with self.registry.lock:
+                self.catalog_revision += 1
+                ready = self.on_ready
         if ready is not None:
             ready()
 
     def install_commands(self, owner: str, specs: tuple[ControlCommandSpec, ...], *,
                          interactions: tuple[ControlInteractionSpec, ...] = ()) -> InstalledControlCommands:
         """Validate the entire contribution before publishing any command."""
+        if isinstance(self.registry, NativeCommandRegistry):
+            raise RuntimeError("native control publication requires a complete module contribution")
         if not owner or not isinstance(specs, tuple):
             raise ValueError("slash commands require an owner and an immutable declaration")
         with self.registry.lock:

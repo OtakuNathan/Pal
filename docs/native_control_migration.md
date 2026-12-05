@@ -147,3 +147,39 @@ CAS-conflict mutants produce the expected invariant violations.
 The private four-shape native/Python socket workflow has been rerun across
 the draft and commit owner changes; separate tests cover renewal, stale
 callbacks, replacement and injected durable write failure.
+
+## Native envelope, catalog and retained switch advice
+
+The resident native owner generates exact event references and classifies
+typed ingress provenance before the user-turn IR path. A slash/interaction
+requires the channel envelope and matching event kind; internal control
+actions require the control source and typed action payload. An untrusted
+control-shaped event is explicitly refused, not dispatched. Ordinary events
+retain the existing resident mailbox ordering. The Python channel adapter
+carries payloads and replies but defers raw human command classification to
+native in strict mode.
+
+The strict command/action registry now uses native route IDs and mount/slot
+receipts rather than a second Python name-index or lock. Catalog projections
+are detached metadata for presentation. Python retains callback payloads and
+plugin lifecycle effects; the portable registry remains the comparison path.
+Retained-history switch budget and compatibility advice are native value
+calculations; unavailable retained advice in strict mode is explicit, not a
+request to materialize via the portable generation route.
+
+Cold handler bodies still call the existing resident domain operations for
+Compact, reset, status, log, interrupt, temporary context and plugin actions;
+the Python adapters carry domain effects and replies. This migration does not
+claim that all those effects, SQLite, channel delivery or plugin internals
+are now implemented in C++.
+
+The final socket workflow also includes opaque Responses reasoning, Anthropic
+thinking signatures and Gemini thought signatures, plus exact stable Responses
+prefix and tool-surface checks. It passed on both private residents. Full
+native CTest: 56/56. The standalone human control owner builds with
+`-fno-exceptions` and passes Memcheck with 35 allocations/frees, zero bytes
+in use at exit and zero errors. Native private resident dogfood under Memcheck
+also completed, with no invalid memory accesses or indirect loss; the tool
+reports 2,600 definite bytes and 9,056 possible bytes in dependency/loader
+allocation stacks (cryptography, pydantic-core, rpds and glibc). This is not
+a whole-process zero-leak result.

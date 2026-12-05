@@ -508,7 +508,7 @@ class SocketChannelEndpoint(ChannelEndpointQueueBase):
     def _resolve_event_kind(self, payload_type: str, text: str) -> str:
         if payload_type == "slash_command":
             return EventKind.SLASH_COMMAND
-        if text.startswith("/"):
+        if not self.defer_control_classification and text.startswith("/"):
             return EventKind.SLASH_COMMAND
         return EventKind.USER_MESSAGE
 

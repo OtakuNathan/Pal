@@ -39,4 +39,34 @@ template <> struct py_backend::converter<::pal::native_v1::control::SelectionRec
                                                     value.published ? Py_True : Py_False));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::control::SwitchAdviceInput> {
+  using Input = ::pal::native_v1::control::SwitchAdviceInput;
+  static optional<Input> from(context_t& ctx, PyObject* value) {
+    if(!catalog_py_detail::tuple(value, 9)) return {};
+    auto source = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(value, 0));
+    auto target = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(value, 1));
+    for(Py_ssize_t i = 2; i < 6; ++i)
+      if(!PyBool_Check(PyTuple_GET_ITEM(value, i))) return {};
+    auto budget = history_py_detail::integer(PyTuple_GET_ITEM(value, 6));
+    auto fixed = history_py_detail::integer(PyTuple_GET_ITEM(value, 7));
+    auto reserved = history_py_detail::integer(PyTuple_GET_ITEM(value, 8));
+    if(!source || !target || !budget || !fixed || !reserved) return {};
+    return Input{std::move(*source),
+                 std::move(*target),
+                 PyTuple_GET_ITEM(value, 2) == Py_True,
+                 PyTuple_GET_ITEM(value, 3) == Py_True,
+                 PyTuple_GET_ITEM(value, 4) == Py_True,
+                 PyTuple_GET_ITEM(value, 5) == Py_True,
+                 *budget,
+                 *fixed,
+                 *reserved};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::control::SwitchAdviceReceipt> {
+  static PyObject* to(context_t&, ::pal::native_v1::control::SwitchAdviceReceipt value) {
+    return history_py_detail::checked(Py_BuildValue("(OOKK)", value.fixed_fits ? Py_True : Py_False, value.compact_required ? Py_True : Py_False,
+                                                    static_cast<unsigned long long>(value.history_budget),
+                                                    static_cast<unsigned long long>(value.reserved_output)));
+  }
+};
 }

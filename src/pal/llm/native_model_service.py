@@ -18,7 +18,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, NamedTuple, NewTy
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind, NativeRecoveryBindingPin
 from pal.llm.compaction import native_origin
 from pal.llm.native_message_envelope import NativeMessageEnvelopeError, native_message_shell
-from pal.llm.native_selection_commit import NativeSelectionCommit
+from pal.llm.native_selection_commit import NativeSelectionCommit, compile_switch_advice
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.output_recovery import RecoveryPolicyInput, OutputRecoverySettings
 from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, LLMResponseDeltaKind, NativePresentationUpdate, NativeFrozenPreamble, NativeProjectedMessages, NativeCompactBatch, NativeCompactOutput, NativeCompactPayload, NativeCompactPrefix, NativeSealedCompactMarker, NativeHistoryBatch, NativeHistoryFacts, NativeHistoryProjection, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
@@ -2726,6 +2726,12 @@ class NativeModelHost:
         if not self.supports_anthropic_keepalive_host:
             raise LLMTransportError("native keepalive host unavailable")
         _tagged(self._require().drop_keepalive(token))
+
+    def switch_advice(self, source_model: str | None, target_model: str, handoff: bool,
+                      incompatible: bool, budget_compact: bool, target_budget: int, fixed_tokens: int,
+                      reserved_output: int) -> tuple[bool, int, int]:
+        return compile_switch_advice(self._binding_module, source_model, target_model, handoff,
+                                     incompatible, budget_compact, target_budget, fixed_tokens, reserved_output)
 
     def selection_commit(self, source: str | None, target: str, level: str,
                          digest: str, generation: int) -> NativeSelectionCommit:
