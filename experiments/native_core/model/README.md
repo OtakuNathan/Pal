@@ -7,7 +7,7 @@ Close, Compact and Count methods. A new shape supplies a Portal backend and
 its IR converter, plus bound endpoint/model configuration. The resident
 never dispatches a model name or shape through a central switch.
 
-Current composed model ABI (73) mounts an explicit model assembly image,
+Current composed model ABI (77) mounts an explicit model assembly image,
 shape image and common-strategy image. Their C descriptors are validated
 before the detached candidate binds; exception and Lease-checking mode
 bits must match. The registry pins all three executable images in one
@@ -42,8 +42,9 @@ wire sites, digests and ownership evidence, and call the erased policy
 with typed facts. Both contiguous and frozen projection paths and native
 compact use this operation. An image-only replacement test selects a
 different set of markers while the previous generation still holds an
-open stream. This is a migration seam; other provider and orchestration
-policies are tracked in the cutover inventory.
+open stream. The final binding also owns model-specific cache lifetime, counting,
+compact, window/pricing, retry and recovery policies through typed receipts;
+see the cutover inventory for production-path parity evidence.
 
 ABI 49 also supports a model-image-owned response hook. The model
 assembler binds an immutable read Lease to its factory; each generation

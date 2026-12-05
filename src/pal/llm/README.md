@@ -8,13 +8,14 @@ Owns:
 - immutable provider-neutral LLM request, message, response, usage, and update IR
 - ChatGPT plan OAuth registration, renewable credentials, and explicit usage-pause recovery
 - explicit endpoint selection; no automatic fallback or implicit first endpoint
-- independent wire-shape codecs, endpoint authentication, and configured
-  HTTP SDK or persistent Responses WebSocket transports
+- independent native shape images, model assembly/access images and common
+  strategy images over generic HTTP/SSE and persistent WebSocket transport
+- an independent Python portable model implementation for differential tests
+  and explicitly selected non-native profiles
 - immutable endpoint compositions built from validated LLM configuration
 - endpoint-declared thinking enums and per-endpoint selection
-- exact-model request hooks loaded from `<runtime_root>/llm/models`
-- provider response defaults and endpoint response differences loaded from
-  `<runtime_root>/llm/providers` and `<runtime_root>/llm/endpoints`
+- exact-model policy, response hooks and access semantics bound by the
+  selected native assembly; Python hook directories are portable-only
 - DeepSeek-only recovery of leaked DSML body envelopes before Core, L1, or
   Channel can observe executable tool calls
 - provider-neutral, resident-process usage accounting
@@ -209,56 +210,38 @@ A pure rename retains verified native replay aliases but starts a new local
 cache identity. Incompatible route changes require a source semantic handoff.
 
 
-### Native model generation pilot
+### Native model service (ABI 77)
 
-The native wheel selects its declared generic HTTP and WebSocket transports
-during composition without changing endpoint policy. Explicit pilot variables
-retain the strict differential matrix. The HTTP+IR wheel also contains
-prebuilt model shape images. When the model host is declared, normal
-composition selects the native direct route for admitted bound endpoint and
-request policies. Unported provider/model extensions, cache wire controls,
-continuation or message features select the compatibility encoder before
-operation admission. It still uses the generic native transport where
-supported. A failure of an admitted native operation is never a reason to
-silently switch codec. Explicit model pilots continue to be strict.
-`PAL_NATIVE_MODEL_SERVICE_PILOT=1` explicitly selects native generation
-for ordinary HTTP API-key endpoints whose compatibility request can be proved
-against the native converter. It moves shape decoding and physical stream
-lifetime into the FF-owned native host. Its generation path awaits bounded
-pollable FF receipts directly on the resident event loop instead of an
-iterator worker. Cancellation joins the exact native receipt. Unsupported request features are
-typed refusals; no SDK fallback occurs. Provider-specific capabilities,
-continuation and explicit cache markers remain outside this pilot.
-Admitted direct profiles also use typed Count and Compact auxiliary receipts. The legacy request compiler is still the parity witness. See
-`experiments/native_core/model/README.md` for ownership and remaining gates.
+A complete native resident selects required direct native model execution.
+The Python runtime/control adapter supplies endpoint identity, semantic IR
+and owner pins, and observes typed settlement receipts. It does not run a
+provider SDK, shape encoder, response hook, credential resolver, cache
+strategy, independent retry loop, or compatibility worker for that route.
+Unsupported capabilities and missing images fail explicitly before submission;
+an admitted operation failure never changes engine or endpoint.
 
+Each model requester composes an exact URL/model identity with independently
+loaded shape, model assembly (access, model strategy and hooks), and common
+strategy images. The stable host owns type-erased Portal contracts, FF
+operation lanes, generation pinning and generic transport. All models share
+the same semantic interface. Compatible image changes can refresh without
+rebuilding the resident; a replay-contract change requires explicit source
+handoff and compaction. The image identity must be new rather than replacing
+a loaded binary in place. See [the native model contract](../../../experiments/native_core/model/README.md)
+and [migration acceptance](../../../docs/native_model_service_migration.md).
 
-`PAL_NATIVE_MODEL_PROJECTION_PILOT=1` enables frozen native L tokens and
-R-only generation input while retaining the compatibility wire proof.
-`PAL_NATIVE_MODEL_DIRECT_PILOT=1` additionally removes the Python wire
-encoder for admitted automatic/disabled cache endpoints. With full native
-marker, wire-diagnostic and provider-evidence capabilities, the default direct
-route also admits supported Responses explicit/hybrid API-key generation.
-Native shape images own the cache affinity fields, marker projection and
-immutable wire component descriptions without re-encoding frozen L. Keepalive
-and semantic compaction generation can reuse the exact retained prefix.
-With the standalone compact marker capability, supported official Responses
-/compact also uses the native shape: explicit compact has its own typed
-marker policy; hybrid compact has no newly injected cache controls. The
-Count wire remains independent, and real compact marker counts do not alter
-resident warm/reminder state. A marker-aware native image retains the same
-endpoint binding when these operations alternate. Count borrows immutable
-generation wire chunks only when they are also the exact raw Count source;
-otherwise it uses independent raw projection storage. Custom policy
-extensions still select the compatibility route before submission.
+Native L/R and immutable tool pins provide exact generation and auxiliary
+projections. The owner retains accepted wire, marker cuts, provider read
+evidence and economic carrier permits; it reuses frozen L without Python
+materialization, distinguishes local retention from provider cache lifetime,
+and supplies compact sources without rereading the body. Count, recovery,
+keepalive, checkpoint proposal, successor validation and retry use the same
+generation-affine native service. Memory alone commits durable L replacement.
+Bunshin remains a separate process: its Manager admits semantic RPC through
+the native service, not a parallel SDK or provider-frame gateway.
 
-Native settled record tokens also publish detached input/replay capability facts;
-route selection does not revisit their individual parts. The optional ABI-v2
-fact receipt preserves the original projection method for older wheel builds.
-
-The native resident's versioned checkpoint validator owns the semantic
-checkpoint parse, exact core structure checks, retained-source identity
-selection, and rendered continuity. The portable continuity policy is
-the independent reference; ordinary native rejection is never retried
-through it. Durable memory proposals and L2 installation still use the
-existing Memory owner contract.
+Earlier pilot flags and portable implementation remain explicit development
+and independent differential profiles; they are not fallbacks for the
+complete native resident. The remainder of this README describes both the
+shared observable contract and the portable oracle; SDK and Python-hook
+implementation details apply only to the latter.

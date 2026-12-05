@@ -24,33 +24,33 @@ automatic engine fallback is allowed at the final cutover.
   never enters new model IR. Historical satellite fields remain in durable
   records but are excluded from provider projections. Scope expiration
   proofs remain separate from shape admission.
-- [ ] Independent runtime-loaded shape, common-strategy and model factories;
+- [x] Independent runtime-loaded shape, common-strategy and model factories;
   generation pins cover the full logical turn, native typed errors and
   retirement/drain. No runtime model/shape decisions in the resident.
-- [ ] Native preflight and generation from the owner-pinned L/R and frozen
+- [x] Native preflight and generation from the owner-pinned L/R and frozen
   tool surface, including budget, exact count, original/effective replay
   guards, acceptance, cancellation, same-endpoint retry and length recovery.
-- [ ] Native cache policies: implicit/disabled, hybrid, explicit S/T + tail
+- [x] Native cache policies: implicit/disabled, hybrid, explicit S/T + tail
   (52 on verified routes), Anthropic economic anchor/frontier. Verify actual
   marker sites, wire bytes, usage presence and admission/acceptance receipts.
   Retain local projections independently of provider TTL. Preserve scope
   isolation, reminder estimates, bounded paid keepalive and hot-only
   compact claims. No fabricated cache hit.
-- [ ] Native standalone compact and semantic checkpoint, source selection,
+- [x] Native standalone compact and semantic checkpoint, source selection,
   schema validation and successor count; memory alone commits L replacement.
   Incompatible route/model replay requires explicit source handoff.
-- [ ] Native model-specific request controls, DeepSeek response hook,
+- [x] Native model-specific request controls, DeepSeek response hook,
   Gemini interaction continuation, Responses WebSocket continuation,
   OAuth refresh/usage pause, provider evidence and error fidelity.
-- [ ] Resident, BTW and all production model callers including Bunshin use
+- [x] Resident, BTW and all production model callers including Bunshin use
   the same native service. Retain sidecar process and RPC authorization
   boundary; transfer semantic IR, not provider wire. Keep Python business
   plugins/control UI and test oracle out of inference execution.
-- [ ] Remove Python production compatibility and independent provider-call
+- [x] Remove Python production compatibility and independent provider-call
   entrypoints. All 22 existing enabled endpoints must pass native admission,
   loopback provider and end-to-end path tests. Do not infer success solely
   from a shape image existing.
-- [ ] Compare observable parity with Python for every operation, including
+- [x] Compare observable parity with Python for every operation, including
   exact compatible prefix/cache effects, accepted replay, typed failures,
   missing usage, reset and reload. Full local pytest batches, CTest,
   contract checks and actual TLC with relevant negative mutants; no-exception
@@ -1223,3 +1223,75 @@ coherent native build/test environment on PYTHONPATH.
 Final local CI and formal suite are running; production has not been
 activated. Exact paid compact-claim linkage and final acceptance remain
 required.
+
+
+### ABI 77 final candidate: paid claim and staged composition
+
+The paid compact path now validates the exact economic account and carrier
+against a live native permit before issuing any auxiliary request. A rejected
+or foreign claim has explicit not-submitted extent; a consumed claim clears
+its carrier. The private strict local test verifies both unauthorized paid
+operations have no physical submission. The full regression also found a
+staged plugin context missing the resident's required native model-service
+profile. It now exposes that typed value, and a real staged Bunshin
+attachment launches a Manager declaring `native_semantic_v3`.
+
+The complete required profile retains the independent Python implementation
+only as an explicitly selected portable/differential path, never as a
+production fallback. Channel and tool/plugin control adapters remain Python
+where intended, and sidecar authorization and semantic RPC remain intact.
+Neither the stable resident nor the transport selects provider codecs or
+provider access behavior.
+
+Final source candidate `0148092b8de14d8bab478e45220e7c5ba608b5dd`:
+human-format candidate `b40cdfe3e1b81342cfae8e4c986614e02cc5271a`,
+exactly the configured clang-format output for all 342 modified C++ files;
+346 tracked native source files pass the human-format check. The coherent
+ABI 77 release is built with `PAL_NATIVE_MODEL_NOEXCEPT=ON`. Its native
+CTest suite passed 49/49, contract mypy checked 102 files, formal inventory
+passed, and the actual read-only endpoint catalogue passed 22/22 strict
+loopback SSE / closed TLS WebSocket tests. Actual TLC on the unchanged
+formal topology checked 70 native safe configurations and 222 expected
+mutant counterexamples, plus 161 repository configurations (77 positive,
+74 negative, 10 witness). No GitHub CI or push was used.
+
+Unmodified release artifacts passed unsuppressed native Valgrind: resident
+standalone 821/821 allocations freed; anchor book 1,793/1,793; real
+Responses carrier + heartbeat HTTP 7,419/7,419; all zero bytes at exit
+and zero errors. The complete Python-hosted native SSE/tool/result
+integration itself passed under Valgrind. Its unsuppressed process-level
+report contains 2,664 definitely lost bytes (23 blocks), 1,264 possibly
+lost (4 blocks), no indirect losses; allocation stacks are in the
+Python extension dependencies cryptography, pydantic_core, rpds, and
+the dynamic loader, not the Pal native owners. The import-only
+comparison (native extension, Fernet, pytest collection; no round) already
+reports 2,440 definitely lost and 1,824 possibly lost bytes, with zero
+indirect loss. The integration difference consists of a 160-byte
+cryptography type allocation and a 64-byte glibc resize_scopes allocation
+from CPython's dlopen, neither a native service allocation. Do not
+describe the entire host as leak-free.
+
+Local model-service A/B (same synthetic HTTP/1.1 Completion endpoint,
+400 frozen history messages, 5 warmups + 40 measured requests, changing
+only R): Python median 425.966 ms / p95 430.746 ms, native median 2.362 ms
+/ p95 3.691 ms; current process RSS after the run was 131,324 KiB vs
+113,088 KiB. The canonical request digests matched for all 45 requests
+(only the omitted default `stream=false` is normalized), and native L
+materialization reads were zero. This measures local generation paths,
+not remote inference speed or the memory of an entire deployed host.
+The 2,000-message variant exceeded the fixture's declared context
+capacity and is excluded from the comparison. Reproduce in separate
+processes with `scripts/benchmark_native_model_service.py python` and
+`scripts/benchmark_native_model_service.py native` on the coherent build
+PYTHONPATH. A small 20-message smoke of the committed benchmark produced
+matching digests and zero native L materializations (under concurrent CI,
+6.356 ms portable vs 1.585 ms native median).
+
+The exact candidate was staged outside the working tree; all 13 native
+artifact paths matched build bytes and local shared-library linkage.
+Using the production system interpreter with the staged source and
+an isolated stub runtime successfully composed the native resident
+and a Bunshin Manager with the required semantic service. The final exact release full local pytest result is 10,756 passed, 183
+skipped, zero failed: core-a 3,545/2; core-b 3,561/11; bunshin-a
+1,976/70; bunshin-b 1,674/100 (pass/skip). Local CTest, contract and
+formal gates above are complete. Only live activation remains pending.
