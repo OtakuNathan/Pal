@@ -488,6 +488,11 @@ def test_budget_policy_matches_portable_runtime(policy_host, monkeypatch, case):
     from tests.test_model_compaction_strategies import runtime
 
     host = policy_host
+    # This differential test injects a raw provider-count effect (int or
+    # exception), not the live FF count stream. Keep the pure plan/settle
+    # oracle boundary explicit. Strict live count receipts are exercised
+    # independently by test_native_initial_budget.py.
+    monkeypatch.setattr(host, "owns_initial_count_settlement", False)
     rt, ep, _ = runtime()
     user = LLMMessageIR(MessageRole.USER, (TextPartIR("x" * 400),))
     window = case == "required_failure"

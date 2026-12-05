@@ -164,6 +164,11 @@ class StagedMainContext:
         return []
 
     @property
+    def native_model_service(self) -> bool:
+        """Immutable resident inference policy, shared with staged plugins."""
+        return self._real.native_model_service
+
+    @property
     def port_registry(self):
         return self._real.port_registry
 

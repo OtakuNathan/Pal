@@ -230,3 +230,32 @@ def test_native_declared_strategy_image_hot_refresh_without_core_restart(native_
         server.shutdown()
         server.server_close()
         thread.join(2)
+
+
+def test_staged_bunshin_manager_inherits_native_model_profile(native_module, tmp_path):
+    """A real staged plugin must launch the same semantic model service."""
+    from pal.bootstrap import compose_runtime
+    from pal.wizard import WizardService
+    from tests.test_bootstrap_and_repositories import _local_sidecar_bind_available
+
+    if not _local_sidecar_bind_available():
+        pytest.skip("local sidecar socket unavailable")
+    wizard = WizardService()
+    provisioned = wizard.provision_stub_runtime(tmp_path)
+
+    async def run():
+        handle = compose_runtime(wizard=wizard, registration=provisioned.registration,
+                                 database=provisioned.database, native_core=True)
+        try:
+            assert handle.core.context.native_model_service is True
+            record = next(row for row in handle.plugin_host.list_plugins() if row["plugin_id"] == "bunshin")
+            assert record["attached"], record.get("last_error")
+            manager = handle.core.context.module_registry.require("bunshin").ports["bunshin"]
+            assert manager._require_manager()["llm_model_service"] == "native_semantic_v3"
+        finally:
+            await handle.stop_async()
+
+    try:
+        asyncio.run(run())
+    finally:
+        provisioned.database.close()
