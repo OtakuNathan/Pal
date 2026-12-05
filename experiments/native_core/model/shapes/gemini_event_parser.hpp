@@ -11,6 +11,8 @@ enum class Root : std::uint8_t {
   type,
   index,
   interaction,
+  interaction_id,
+  status,
   step,
   delta,
   usage,
@@ -33,11 +35,11 @@ struct Traits {
   static constexpr auto root_count = static_cast<std::size_t>(Root::count);
   static constexpr auto delta_count = static_cast<std::size_t>(Delta::count);
   static constexpr Root delta_field = Root::delta;
-  using RootDfa = NameDfa<Root, Name<"event_type", Root::type>, Name<"index", Root::index>, Name<"interaction", Root::interaction>, Name<"step", Root::step>,
-                          Name<"delta", Root::delta>, Name<"usage", Root::usage>, Name<"prompt_cache_diagnostics", Root::diagnostics>,
-                          Name<"sequence_number", Root::sequence>, Name<"id", Root::id>, Name<"model", Root::model>, Name<"provider", Root::provider>,
-                          Name<"service_tier", Root::tier>, Name<"content", Root::content>, Name<"output", Root::output>, Name<"choices", Root::choices>,
-                          Name<"steps", Root::steps>>;
+  using RootDfa = NameDfa<Root, Name<"event_type", Root::type>, Name<"index", Root::index>, Name<"interaction", Root::interaction>,
+                          Name<"interaction_id", Root::interaction_id>, Name<"status", Root::status>, Name<"step", Root::step>, Name<"delta", Root::delta>,
+                          Name<"usage", Root::usage>, Name<"prompt_cache_diagnostics", Root::diagnostics>, Name<"sequence_number", Root::sequence>,
+                          Name<"id", Root::id>, Name<"model", Root::model>, Name<"provider", Root::provider>, Name<"service_tier", Root::tier>,
+                          Name<"content", Root::content>, Name<"output", Root::output>, Name<"choices", Root::choices>, Name<"steps", Root::steps>>;
   using DeltaDfa = NameDfa<Delta, Name<"type", Delta::type>, Name<"text", Delta::text>, Name<"content", Delta::content>, Name<"signature", Delta::signature>,
                            Name<"arguments", Delta::arguments>>;
   static constexpr bool retain_root(Root field) noexcept {
@@ -92,7 +94,25 @@ inline ir::Result<Event> parse(std::string_view input, ir::JsonScanMode mode = i
   }
   event.report_payload = *kind == Kind::created || *kind == Kind::progress || *kind == Kind::completed;
   if(!event.report_payload) event.nested = std::move(root.get(Root::interaction).retained);
-  if(*kind == Kind::created || *kind == Kind::progress || *kind == Kind::completed) {
+  if(*kind == Kind::progress) {
+    auto& id = root.get(Root::interaction_id);
+    auto& status = root.get(Root::status);
+    auto& nested = root.get(Root::interaction);
+    // The documented status_update is flat, unlike created/completed.
+    // Retain the older nested provider extension without granting it
+    // authority to contradict the documented interaction identity.
+    if(id.type != sw::Type::absent || status.type != sw::Type::absent) {
+      if(id.type != sw::Type::string || id.text.empty() || status.type != sw::Type::string) return sw::schema("invalid interaction status update");
+      if(status.text != "in_progress" && status.text != "requires_action" && status.text != "completed" && status.text != "failed" &&
+         status.text != "cancelled" && status.text != "incomplete" && status.text != "requires_continuation")
+        return sw::schema("unknown interaction status update");
+      if(nested.type != sw::Type::absent) return sw::schema("ambiguous interaction status update");
+      event.payload = {{"id", std::move(id.text)}, {"status", std::move(status.text)}};
+    } else {
+      if(nested.type != sw::Type::object) return sw::schema("missing or invalid interaction payload");
+      event.payload = std::move(nested.retained);
+    }
+  } else if(*kind == Kind::created || *kind == Kind::completed) {
     if(root.get(Root::interaction).type != sw::Type::object) return sw::schema("missing or invalid interaction payload");
     event.payload = std::move(root.get(Root::interaction).retained);
   } else if(*kind == Kind::step_start || *kind == Kind::step_delta || *kind == Kind::step_stop) {

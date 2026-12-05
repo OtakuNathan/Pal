@@ -128,6 +128,9 @@ ITEM_CASES = (
     for gemini in (False, True) for case in ITEM_CASES
 ] + [pytest.param(True, "empty_length", id="empty_length-gemini"),
      pytest.param(False, "sequence_malformed", id="sequence_malformed-responses"),
+     *(pytest.param(True, case, id=f"{case}-gemini") for case in (
+         "progress_flat", "progress_id_malformed", "progress_status_malformed", "progress_ambiguous_malformed",
+     )),
      *(pytest.param(False, case, id=f"{case}-responses") for case in (
          "phase", "phase_final_only", "phase_malformed", "phase_type_malformed", "phase_conflict_malformed",
      ))])
@@ -197,6 +200,15 @@ def test_native_items(build, gemini, case):
                 frames[2]["sequence_number"] = frames[3]["sequence_number"] = 2
             elif case == "no_ids":
                 remove_item_ids(frames, gemini)
+            elif case.startswith("progress"):
+                progress = {"event_type": "interaction.status_update", "interaction_id": "generation", "status": "in_progress"}
+                if case == "progress_id_malformed":
+                    progress["interaction_id"] = "foreign"
+                elif case == "progress_status_malformed":
+                    progress["status"] = "unknown"
+                elif case == "progress_ambiguous_malformed":
+                    progress["interaction"] = {"id": "foreign"}
+                frames.insert(1, progress)
             elif case.startswith("phase"):
                 add_response_phases(frames, final_only=case == "phase_final_only")
                 if case == "phase_malformed":
@@ -238,7 +250,7 @@ def test_native_items(build, gemini, case):
         expected = codec_for_shape(shape).encode(request(), ShapeContext(shape, "endpoint", "offline")).payload
         expected["stream"] = True
         assert seen[0] == expected
-        if case not in {"success", "terminal_only", "raw_sse", "no_final_items", "length", "json", "empty_length", "no_ids", "phase", "phase_final_only"}:
+        if case not in {"success", "terminal_only", "raw_sse", "no_final_items", "length", "json", "empty_length", "no_ids", "phase", "phase_final_only", "progress_flat"}:
             assert not rows and len(seen) == 1
             return
         assert len(rows) == 1 and len(seen) == 2
@@ -290,6 +302,8 @@ def test_native_items(build, gemini, case):
             remove_item_ids(frames, gemini)
         if case in {"phase", "phase_final_only"}:
             add_response_phases(frames, final_only=case == "phase_final_only")
+        if case == "progress_flat":
+            frames.insert(1, {"event_type": "interaction.status_update", "interaction_id": "generation", "status": "in_progress"})
         updates = list(codec_for_shape(shape).decode(
             [_JSONFrame(i, frame) for i, frame in enumerate(frames)], ShapeContext(shape, "endpoint", "offline")))
         reference = response_to_payload(updates[-1].response)
