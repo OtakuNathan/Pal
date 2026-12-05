@@ -185,6 +185,9 @@ class AnthropicDecoder final {
   }
   ir::Status report(ir::Json const& counters, ir::Json const& diagnostics, bool final) {
     if(usage.observe(counters, final)) {
+      ANTHROPIC_TRY(snapshot, usage.exclusive_snapshot());
+      evidence.usage = std::move(snapshot);
+      emit_evidence = true;
       // Anthropic documents the effective tier under Message.usage, not
       // the response root. Prefer that actual receipt over gateway echoes,
       // and do not erase it when later partial usage omits the field.
@@ -196,9 +199,6 @@ class AnthropicDecoder final {
           usage_tier_reported = true;
         }
       }
-      ANTHROPIC_TRY(snapshot, usage.exclusive_snapshot());
-      evidence.usage = std::move(snapshot);
-      emit_evidence = true;
     }
     if(diagnostics.is_object()) {
       ir::Json safe = ir::Json::object();
