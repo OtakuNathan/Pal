@@ -26,7 +26,7 @@ inline bool prove_compact(CacheMarkerEvidence const& old, CacheMarkerEvidence co
 }
 inline ShapeResult<WirePair> assemble(ir::Json const& body, std::span<WireSplice const> splices, WireStorage& storage) {
   RootWireEdits edits{"max_output_tokens", "input", "stream", {}, {}, {}, false};
-  WireWriter writer(storage);
+  WireWriter writer(lease::access::make_rw(storage));
   writer.root(body, splices, &edits);
   auto result = std::move(writer).finish();
   if(auto* error = std::get_if<Failure>(&result)) return std::move(*error);

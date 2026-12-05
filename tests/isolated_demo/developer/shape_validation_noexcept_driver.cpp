@@ -1345,7 +1345,7 @@ int main(int argc, char** argv) {
     candidate.tail.push_back({{"role", "user"}, {"content", "ok"}});
     auto failure = candidate.freeze(storage);
     check(failure && failure->kind == m::FailureKind::unavailable && candidate.frozen.empty() && candidate.frozen_items == 0);
-    s::WireWriter writer(storage);
+    s::WireWriter writer(lease::access::make_rw(static_cast<m::WireStorage&>(storage)));
     writer.root(ir::Json{{"field", "ok"}}, {});
     auto refusal = std::move(writer).finish();
     check(std::get<m::Failure>(refusal).kind == m::FailureKind::unavailable && storage.calls == 2);

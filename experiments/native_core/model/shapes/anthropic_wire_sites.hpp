@@ -21,15 +21,16 @@ class WireSites {
       std::size_t begin, end;
       bool replace;
     };
-    WireStorage& storage_;
-    std::vector<http::UploadChunk>& chunks_;
-    std::vector<std::shared_ptr<SiteBatch const>>& batches_;
+    lease::access::exclusive_access<WireStorage> storage_;
+    lease::access::exclusive_access<std::vector<http::UploadChunk>> chunks_;
+    lease::access::exclusive_access<std::vector<std::shared_ptr<SiteBatch const>>> batches_;
     std::string bytes_;
     std::vector<PendingSite> pending_;
 
   public:
-    Writer(WireStorage& storage, std::vector<http::UploadChunk>& chunks, std::vector<std::shared_ptr<SiteBatch const>>& batches)
-        : storage_(storage), chunks_(chunks), batches_(batches) {}
+    Writer(lease::access::exclusive_access<WireStorage> storage, lease::access::exclusive_access<std::vector<http::UploadChunk>> chunks,
+           lease::access::exclusive_access<std::vector<std::shared_ptr<SiteBatch const>>> batches)
+        : storage_(std::move(storage)), chunks_(std::move(chunks)), batches_(std::move(batches)) {}
     void text(std::string_view value) { bytes_ += value; }
     ShapeStatus json(ir::Json const& value) {
       auto encoded = dump_wire(value);
@@ -39,7 +40,7 @@ class WireSites {
     }
     ShapeStatus flush() {
       if(bytes_.empty()) return pending_.empty() ? ShapeStatus{} : ShapeStatus(invalid_shape_request("Anthropic empty wire site"));
-      auto sealed = seal_bytes(storage_, std::move(bytes_));
+      auto sealed = storage_.write([bytes = std::move(bytes_)](WireStorage& storage) mutable { return seal_bytes(storage, std::move(bytes)); });
       if(auto* error = std::get_if<Failure>(&sealed)) return std::move(*error);
       auto pin = std::move(std::get<0>(sealed));
       if(!pending_.empty()) {
@@ -49,9 +50,10 @@ class WireSites {
           if(!sites.emplace(site.path, WireSite{site.path, pin, site.begin, site.end, site.replace}).second)
             return invalid_shape_request("duplicate Anthropic wire site");
         }
-        batches_.push_back(std::make_shared<SiteBatch const>(std::move(sites)));
+        auto batch = std::make_shared<SiteBatch const>(std::move(sites));
+        batches_.write([batch = std::move(batch)](auto& values) mutable { values.push_back(std::move(batch)); });
       }
-      chunks_.push_back(std::move(pin));
+      chunks_.write([pin = std::move(pin)](auto& values) mutable { values.push_back(std::move(pin)); });
       bytes_.clear();
       pending_.clear();
       return {};
@@ -59,7 +61,7 @@ class WireSites {
     ShapeStatus existing(std::span<http::UploadChunk const> chunks) {
       if(chunks.empty()) return {};
       if(auto error = flush()) return error;
-      chunks_.insert(chunks_.end(), chunks.begin(), chunks.end());
+      chunks_.write([chunks](auto& values) { values.insert(values.end(), chunks.begin(), chunks.end()); });
       return {};
     }
     ShapeStatus block(ir::Json const& block, Path path, bool allow = true) {
@@ -178,7 +180,7 @@ public:
     auto count = lane.tail.size() - (root == Root::messages && !lane.tail.empty() ? 1 : 0);
     if(count > std::numeric_limits<std::size_t>::max() - lane.frozen_items) return invalid_shape_request("Anthropic wire lane extent");
     if(count) {
-      Writer writer(storage, lane.frozen, batches_);
+      Writer writer(lease::access::make_rw(storage), lease::access::make_rw(lane.frozen), lease::access::make_rw(batches_));
       for(std::size_t i = 0; i < count; ++i) {
         if(lane.frozen_items || i) writer.text(",");
         if(root == Root::system) {
@@ -201,7 +203,7 @@ public:
       if(!lane.seam) lane.seam.emplace(ItemSeam{SpliceKind::array, {}, 0, false, {}});
       if(lane.seam->kind != SpliceKind::array || content->size() > std::numeric_limits<std::size_t>::max() - lane.seam->blocks)
         return invalid_shape_request("Anthropic wire seam extent");
-      Writer writer(storage, lane.seam->frozen, batches_);
+      Writer writer(lease::access::make_rw(storage), lease::access::make_rw(lane.seam->frozen), lease::access::make_rw(batches_));
       bool allow = !(last.contains("clear_at") && last.at("clear_at") == "next_user_message");
       for(std::size_t i = 0; i < content->size(); ++i) {
         if(lane.seam->blocks || i) writer.text(",");

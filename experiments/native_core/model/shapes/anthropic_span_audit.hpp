@@ -197,18 +197,18 @@ public:
   // owning SpanFacts before the projection candidate can be moved. Root
   // parameters are small, except system text which remains as sealed pins.
   class BoundIndex {
-    SpanAudit const& audit_;
+    lease::access::shared_access<SpanAudit const> audit_;
     std::vector<std::pair<std::string, std::string>> fields_;
     std::optional<std::string> guidance_;
     std::optional<Failure> failure_;
     std::size_t id_probes_ = 0, fingerprint_probes_ = 0, regional_probes_ = 0;
-    ShapeStatus write_system(CacheDigest& digest, std::uint64_t count, bool guidance) const {
-      if(count > audit_.system_count()) return invalid_shape_request("Anthropic system boundary extent");
+    ShapeStatus write_system(SpanAudit const& audit, CacheDigest& digest, std::uint64_t count, bool guidance) const {
+      if(count > audit.system_count()) return invalid_shape_request("Anthropic system boundary extent");
       if(auto error = append(digest, "\"system\":[")) return error;
       for(std::uint64_t i = 0; i < count; ++i) {
         if(i)
           if(auto error = append(digest, ",")) return error;
-        auto bytes = i < audit_.system_pins_.size() ? audit_.system_pins_[i].bytes() : std::string_view(audit_.system_tail_[i - audit_.system_pins_.size()]);
+        auto bytes = i < audit.system_pins_.size() ? audit.system_pins_[i].bytes() : std::string_view(audit.system_tail_[i - audit.system_pins_.size()]);
         if(auto error = append(digest, bytes)) return error;
       }
       if(guidance && guidance_) {
@@ -218,7 +218,7 @@ public:
       }
       return append(digest, "]");
     }
-    ShapeResult<SpanFact> fact(Draft const& draft) const {
+    ShapeResult<SpanFact> fact(SpanAudit const& audit, Draft const& draft) const {
       if(failure_) return *failure_;
       SpanFact result{draft.message_id, {}, 0, draft.position, draft.target, draft.region, draft.complete, draft.parent};
       if(std::holds_alternative<std::monostate>(draft.prefix)) return result;
@@ -236,8 +236,8 @@ public:
           if(auto error = append(digest, ",")) return std::move(*error);
         first = false;
         if(key == "system") {
-          auto count = system ? std::get<std::uint64_t>(draft.prefix) + 1 : audit_.system_count();
-          if(auto error = write_system(digest, count, !system)) return std::move(*error);
+          auto count = system ? std::get<std::uint64_t>(draft.prefix) + 1 : audit.system_count();
+          if(auto error = write_system(audit, digest, count, !system)) return std::move(*error);
         } else if(auto error = append(digest, value)) return std::move(*error);
       }
       if(auto error = append(digest, "}")) return std::move(*error);
@@ -247,15 +247,14 @@ public:
       result.tokens = digest.token_estimate();
       return result;
     }
-    Lookup lookup(Draft const* draft) const {
-      if(!draft) return Fact{};
-      auto value = fact(*draft);
+    Lookup lookup(SpanAudit const& audit, Draft const& draft) const {
+      auto value = fact(audit, draft);
       if(auto* error = std::get_if<Failure>(&value)) return std::move(*error);
       return Fact(std::move(std::get<0>(value)));
     }
 
   public:
-    BoundIndex(SpanAudit const& audit, ir::Json const& body, std::string_view guidance) : audit_(audit) {
+    BoundIndex(lease::access::shared_access<SpanAudit const> audit, ir::Json const& body, std::string_view guidance) : audit_(std::move(audit)) {
       if(!guidance.empty()) {
         auto encoded = sorted_cache_json(ir::Json{{"type", "text"}, {"text", guidance}});
         if(auto* error = std::get_if<Failure>(&encoded)) {
@@ -278,53 +277,62 @@ public:
         }
         fields_.emplace_back(key, ir::Json(key).dump() + ":" + std::move(std::get<0>(encoded)));
       }
-      if(audit_.system_count() || guidance_) fields_.emplace_back("system", "");
+      if(audit_.read([](auto const& value) { return value.system_count(); }) || guidance_) fields_.emplace_back("system", "");
       std::sort(fields_.begin(), fields_.end(), [](auto const& a, auto const& b) { return a.first < b.first; });
     }
     Lookup by_id(std::string_view id) {
       ++id_probes_;
       if(failure_) return *failure_;
-      for(auto const& draft : audit_.pending_)
-        if(draft.message_id == id) return lookup(&draft);
-      for(auto const& batch : audit_.batches_) {
-        auto found = batch->identities.find(id);
-        if(found != batch->identities.end()) return lookup(&batch->facts[found->second]);
-      }
-      return Fact{};
+      return audit_.read([this, id](SpanAudit const& audit) -> Lookup {
+        for(auto const& draft : audit.pending_)
+          if(draft.message_id == id) return lookup(audit, draft);
+        for(auto const& batch : audit.batches_) {
+          auto found = batch->identities.find(id);
+          if(found != batch->identities.end()) return lookup(audit, batch->facts[found->second]);
+        }
+        return Fact{};
+      });
     }
     Lookup first_fingerprint(std::string_view wanted) {
       ++fingerprint_probes_;
       if(failure_) return *failure_;
-      // Only the cold missing-ID repair path needs to compare other
-      // semantic boundaries. Normal warm requests never walk these facts.
-      auto search = [&](auto const& values) -> Lookup {
-        for(auto const& draft : values) {
-          auto value = fact(draft);
-          if(auto* error = std::get_if<Failure>(&value)) return std::move(*error);
-          auto& span = std::get<0>(value);
-          if(span.fingerprint == wanted) return Fact(std::move(span));
+      // Cold missing-ID repair only. The read lease covers the entire
+      // traversal, and every probe returns an owning fact.
+      return audit_.read([this, wanted](SpanAudit const& audit) -> Lookup {
+        auto search = [&](auto const& values) -> Lookup {
+          for(auto const& draft : values) {
+            auto value = fact(audit, draft);
+            if(auto* error = std::get_if<Failure>(&value)) return std::move(*error);
+            auto& span = std::get<0>(value);
+            if(span.fingerprint == wanted) return Fact(std::move(span));
+          }
+          return Fact{};
+        };
+        for(auto const& batch : audit.batches_) {
+          auto value = search(batch->facts);
+          if(!std::holds_alternative<Fact>(value) || std::get<0>(value)) return value;
         }
-        return Fact{};
-      };
-      for(auto const& batch : audit_.batches_) {
-        auto value = search(batch->facts);
-        if(!std::holds_alternative<Fact>(value) || std::get<0>(value)) return value;
-      }
-      return search(audit_.pending_);
+        return search(audit.pending_);
+      });
     }
     Lookup latest(ir::Region region, bool complete) {
       ++regional_probes_;
       if(failure_) return *failure_;
       auto slot = region_slot(region);
       if(!slot || (region == ir::Region::active_history && !complete)) return invalid_shape_request("Anthropic unsupported regional probe");
-      return lookup(audit_.latest_[*slot] ? &*audit_.latest_[*slot] : nullptr);
+      return audit_.read([this, slot = *slot](SpanAudit const& audit) -> Lookup {
+        if(!audit.latest_[slot]) return Fact{};
+        return lookup(audit, *audit.latest_[slot]);
+      });
     }
     ShapeResult<std::uint64_t> context_tokens() const {
       if(failure_) return *failure_;
-      if(!audit_.last_) return std::uint64_t{0};
-      auto value = fact(*audit_.last_);
-      if(auto* error = std::get_if<Failure>(&value)) return std::move(*error);
-      return std::get<0>(value).tokens;
+      return audit_.read([this](SpanAudit const& audit) -> ShapeResult<std::uint64_t> {
+        if(!audit.last_) return std::uint64_t{0};
+        auto value = fact(audit, *audit.last_);
+        if(auto* error = std::get_if<Failure>(&value)) return std::move(*error);
+        return std::get<0>(value).tokens;
+      });
     }
     std::array<std::size_t, 3> probes() const noexcept { return {id_probes_, fingerprint_probes_, regional_probes_}; }
   };

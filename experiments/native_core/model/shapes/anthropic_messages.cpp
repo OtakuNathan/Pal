@@ -514,7 +514,7 @@ struct AnthropicConverter {
     evidence.wire_description = std::move(std::get<0>(description));
     auto finish = [&](ProjectionState& state, ir::Json& body) -> ShapeResult<http::Request> {
       if(!state.economic) return invalid_shape_request("missing Anthropic economic projection");
-      anthropic_cache::SpanAudit::BoundIndex index(state.economic->audit, body, request.request_instructions);
+      anthropic_cache::SpanAudit::BoundIndex index(lease::access::make_ro(std::as_const(state.economic->audit)), body, request.request_instructions);
       auto plan = owner.book.prepare({request.logical_scope_id.empty() ? "default" : request.logical_scope_id, scope ? scope->turn : ""},
                                      scope ? scope->frontier_turn : "", policy->economics, index, cache_now());
       if(auto* error = std::get_if<Failure>(&plan)) return std::move(*error);

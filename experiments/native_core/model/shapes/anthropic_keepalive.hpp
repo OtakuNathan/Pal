@@ -35,7 +35,7 @@ inline bool keepalive_eligible(ir::Json const& payload) {
 
 inline ShapeResult<KeepaliveWirePair> assemble_keepalive_pair(ir::Json const& body, std::span<WireSplice const> splices, WireStorage& storage, bool gateway) {
   RootWireEdits edits{"max_tokens", "messages", "stream", {}, {}, {}, false};
-  WireWriter writer(storage);
+  WireWriter writer(lease::access::make_rw(storage));
   writer.root(body, splices, &edits);
   auto result = std::move(writer).finish();
   if(auto* error = std::get_if<Failure>(&result)) return std::move(*error);

@@ -54,7 +54,7 @@ struct RootWireEdits {
 // A synchronous, request-local builder. The first refusal is retained and
 // explicitly returned by finish; no partial manifest can be published.
 class WireWriter {
-  WireStorage& storage_;
+  lease::access::exclusive_access<WireStorage> storage_;
   std::string pending_;
   std::vector<http::UploadChunk> chunks_;
   ShapeStatus failed_;
@@ -67,7 +67,7 @@ class WireWriter {
   }
 
 public:
-  explicit WireWriter(WireStorage& storage) : storage_(storage) {}
+  explicit WireWriter(lease::access::exclusive_access<WireStorage> storage) : storage_(std::move(storage)) {}
   void text(std::string_view value) {
     if(!failed_) pending_.append(value);
   }
@@ -79,7 +79,7 @@ public:
   }
   void flush() {
     if(failed_ || pending_.empty()) return;
-    auto sealed = seal_bytes(storage_, std::move(pending_));
+    auto sealed = storage_.write([bytes = std::move(pending_)](WireStorage& storage) mutable { return seal_bytes(storage, std::move(bytes)); });
     if(auto* error = std::get_if<Failure>(&sealed)) reject(std::move(*error));
     else chunks_.push_back(std::move(std::get<0>(sealed)));
     pending_.clear();
@@ -222,6 +222,9 @@ public:
   }
   ShapeResult<std::vector<http::UploadChunk>> finish() && {
     flush();
+    // The consumed writer must return its authority before the caller
+    // edits the assembled request or seals its keepalive companion.
+    [[maybe_unused]] auto released = std::move(storage_);
     if(failed_) return std::move(*failed_);
     return std::move(chunks_);
   }
@@ -297,7 +300,7 @@ struct WireArray {
       if(!seam) {
         if(auto error = freeze_array_values(frozen, frozen_items, tail, count, storage)) return error;
       } else {
-        WireWriter writer(storage);
+        WireWriter writer(lease::access::make_rw(storage));
         for(std::size_t i = 0; i < count; ++i) {
           if(frozen_items || i) writer.text(",");
           writer.item(tail[i], i == 0 ? &*seam : nullptr);
@@ -372,7 +375,7 @@ struct WireString {
   WireSplice take_splice(std::string_view field) && noexcept { return {field, SpliceKind::string, std::move(frozen), {}, {}}; }
 };
 inline ShapeResult<http::ChunkBody> assemble_wire(ir::Json const& root, std::span<WireSplice const> splices, WireStorage& storage) {
-  WireWriter writer(storage);
+  WireWriter writer(lease::access::make_rw(storage));
   writer.root(root, splices);
   auto chunks = std::move(writer).finish();
   if(auto* error = std::get_if<Failure>(&chunks)) return std::move(*error);

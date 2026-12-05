@@ -2,18 +2,34 @@
 #include "pal_native/model_registry.hpp"
 #include "recovery_request.hpp"
 #include "recovery_budget.hpp"
+#include <atomic>
+#include <limits>
 
 namespace pal::native_v1::model {
-// Identity is a lifetime seal, not an address supplied by the facade.
-// One model host may never submit another host's retained generation pin.
-struct RecoveryOwner final {};
-using RecoveryOwnerPin = std::shared_ptr<RecoveryOwner const>;
+// A host incarnation is a value identity, not shared object ownership.
+// Never reuse an ID (including after host teardown). This counter is cold:
+// one allocation-free mint per model host, no atomic on each comparison.
+class RecoveryOwnerId final {
+  std::uint64_t value_;
+  explicit RecoveryOwnerId(std::uint64_t value) noexcept : value_(value) {}
+
+public:
+  static std::optional<RecoveryOwnerId> mint() noexcept {
+    static std::atomic<std::uint64_t> next{1};
+    auto value = next.load(std::memory_order_relaxed);
+    while(value != std::numeric_limits<std::uint64_t>::max()) {
+      if(next.compare_exchange_weak(value, value + 1, std::memory_order_relaxed)) return RecoveryOwnerId(value);
+    }
+    return {};
+  }
+  friend bool operator==(RecoveryOwnerId, RecoveryOwnerId) noexcept = default;
+};
 
 // Minted on the FF owner when a physical stream returns LENGTH. The
 // generation is retained independently of the retired registry's active
 // endpoint index, as are the exact initial request and semantic response.
 class RecoveryBinding final {
-  RecoveryOwnerPin owner_;
+  RecoveryOwnerId owner_;
   BoundService service_;
   std::string endpoint_;
   Generate origin_;
@@ -35,12 +51,12 @@ class RecoveryBinding final {
   }
 
 public:
-  RecoveryBinding(RecoveryOwnerPin owner, BoundService service, std::string endpoint, Generate origin, ir::ResponseRef root,
+  RecoveryBinding(RecoveryOwnerId owner, BoundService service, std::string endpoint, Generate origin, ir::ResponseRef root,
                   std::optional<budget::RecoverySeed> seed = {}, std::optional<LeftAccess> left = {})
-      : owner_(std::move(owner)), service_(std::move(service)), endpoint_(std::move(endpoint)), origin_(std::move(origin)), root_(std::move(root)),
+      : owner_(owner), service_(std::move(service)), endpoint_(std::move(endpoint)), origin_(std::move(origin)), root_(std::move(root)),
         current_(origin_.request), original_left_(std::move(left)), budget_limits_(seed ? std::optional<budget::Limits>(seed->limits) : std::nullopt),
         budget_facts_(seed ? std::move(seed->facts) : budget::RecoveryFactsRef{}) {}
-  bool belongs(RecoveryOwnerPin owner, std::string_view endpoint) const noexcept {
+  bool belongs(RecoveryOwnerId owner, std::string_view endpoint) const noexcept {
     return owner_ == owner && endpoint_ == endpoint && bool(service_) && bool(root_) && physically_joined_;
   }
   void joined() const noexcept { physically_joined_ = true; }

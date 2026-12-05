@@ -32,15 +32,16 @@ inline std::span<MarkerPath const> chat_item_paths(std::span<MarkerPath const> p
 // Only a synchronous request-local writer. The output inventory contains
 // immutable resident storage pins and checked block-closing offsets.
 class ChatMarkerWriter {
-  WireStorage& storage_;
-  std::vector<http::UploadChunk>& chunks_;
-  std::vector<ChatMarkerSite>& sites_;
+  lease::access::exclusive_access<WireStorage> storage_;
+  lease::access::exclusive_access<std::vector<http::UploadChunk>> chunks_;
+  lease::access::exclusive_access<std::vector<ChatMarkerSite>> sites_;
   std::string pending_;
   std::vector<MarkerOffset> offsets_;
 
 public:
-  ChatMarkerWriter(WireStorage& storage, std::vector<http::UploadChunk>& chunks, std::vector<ChatMarkerSite>& sites)
-      : storage_(storage), chunks_(chunks), sites_(sites) {}
+  ChatMarkerWriter(lease::access::exclusive_access<WireStorage> storage, lease::access::exclusive_access<std::vector<http::UploadChunk>> chunks,
+                   lease::access::exclusive_access<std::vector<ChatMarkerSite>> sites)
+      : storage_(std::move(storage)), chunks_(std::move(chunks)), sites_(std::move(sites)) {}
   void text(std::string_view value) { pending_.append(value); }
   ShapeStatus json(ir::Json const& value) {
     auto encoded = dump_wire(value);
@@ -53,24 +54,28 @@ public:
       if(!offsets_.empty()) return invalid_shape_request("chat marker empty segment");
       return {};
     }
-    auto sealed = seal_bytes(storage_, std::move(pending_));
+    auto sealed = storage_.write([bytes = std::move(pending_)](WireStorage& storage) mutable { return seal_bytes(storage, std::move(bytes)); });
     if(auto* error = std::get_if<Failure>(&sealed)) return std::move(*error);
     auto chunk = std::move(std::get<0>(sealed));
-    for(auto const& point : offsets_) sites_.push_back({point.path, chunks_.size(), point.offset, chunk});
-    chunks_.push_back(std::move(chunk));
+    auto base = chunks_.borrow_ro().read([](auto const& chunks) { return chunks.size(); });
+    sites_.write([base, points = std::span(offsets_), &chunk](auto& sites) {
+      for(auto const& point : points) sites.push_back({point.path, base, point.offset, chunk});
+    });
+    chunks_.write([chunk = std::move(chunk)](auto& chunks) mutable { chunks.push_back(std::move(chunk)); });
     pending_.clear();
     offsets_.clear();
     return {};
   }
   ShapeStatus existing(std::span<http::UploadChunk const> chunks, std::span<ChatMarkerSite const> sites = {}) {
     if(auto error = flush()) return error;
-    auto base = chunks_.size();
+    auto base = chunks_.borrow_ro().read([](auto const& values) { return values.size(); });
     if(chunks.size() > std::numeric_limits<std::size_t>::max() - base) return invalid_shape_request("chat marker chunk extent");
-    for(auto const& site : sites) {
+    for(auto const& site : sites)
       if(site.chunk_index >= chunks.size() || site.source != chunks[site.chunk_index]) return invalid_shape_request("chat marker seam source changed");
-      sites_.push_back({site.path, base + site.chunk_index, site.offset, site.source});
-    }
-    chunks_.insert(chunks_.end(), chunks.begin(), chunks.end());
+    sites_.write([base, sites](auto& values) {
+      for(auto const& site : sites) values.push_back({site.path, base + site.chunk_index, site.offset, site.source});
+    });
+    chunks_.write([chunks](auto& values) { values.insert(values.end(), chunks.begin(), chunks.end()); });
     return {};
   }
   ShapeStatus block(ir::Json const& block, MarkerPath path, std::span<MarkerPath const> candidates) {
@@ -145,7 +150,7 @@ public:
       return invalid_shape_request("chat marker row extent");
     auto count = lane.tail.size() - (keep_last && !lane.tail.empty() ? 1 : 0);
     if(count) {
-      ChatMarkerWriter writer(storage, lane.frozen, sites_);
+      ChatMarkerWriter writer(lease::access::make_rw(storage), lease::access::make_rw(lane.frozen), lease::access::make_rw(sites_));
       for(std::size_t i = 0; i < count; ++i) {
         auto item = base + lane.frozen_items + i;
         if(lane.frozen_items || i) writer.text(",");
@@ -175,7 +180,7 @@ public:
         return invalid_shape_request("chat marker array seam extent");
       auto& seam = *lane.seam;
       auto item = base + lane.frozen_items;
-      ChatMarkerWriter writer(storage, seam.frozen, seam_sites_);
+      ChatMarkerWriter writer(lease::access::make_rw(storage), lease::access::make_rw(seam.frozen), lease::access::make_rw(seam_sites_));
       for(std::size_t i = 0; i < content->size(); ++i) {
         if(seam.blocks || i) writer.text(",");
         if(auto error = writer.block((*content)[i], {item, MarkerLane::content, seam.blocks + i}, chat_item_paths(candidates, item))) return error;

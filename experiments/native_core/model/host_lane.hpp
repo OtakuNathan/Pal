@@ -101,13 +101,12 @@ class HostStreams {
   std::map<std::uint64_t, Entry> entries_;
   std::uint64_t next_ = 1;
   std::size_t capacity_;
-  RecoveryOwnerPin recovery_owner_;
+  RecoveryOwnerId recovery_owner_;
 
 public:
   compact::Attempts compacts;
   anchor::Book anchors;
-  explicit HostStreams(std::size_t capacity, RecoveryOwnerPin recovery_owner)
-      : capacity_(capacity), recovery_owner_(std::move(recovery_owner)), compacts(capacity) {}
+  explicit HostStreams(std::size_t capacity, RecoveryOwnerId recovery_owner) : capacity_(capacity), recovery_owner_(recovery_owner), compacts(capacity) {}
   template <class Receipt> Receipt settle_count(HostCountPolicy terms, budget::Tokens count, Extent extent) noexcept {
     return std::visit(
         [this, count, extent](auto value) -> Receipt {
@@ -425,7 +424,7 @@ class ModelHostState {
     return found == retries_.end() ? nullptr : &found->second;
   }
 
-  RecoveryOwnerPin recovery_owner_ = std::make_shared<RecoveryOwner const>();
+  RecoveryOwnerId const recovery_owner_;
   execution::OwnerCell<HostStreams> streams_;
   execution::OwnerCell<LeftTable> lefts_;
   execution::OwnerCell<budget::Book> budgets_;
@@ -527,13 +526,27 @@ class ModelHostState {
     });
     for(auto const& pool : live) pool->shutdown();
   }
-  template <class Done> struct Drain {
+  struct Drain {
     std::vector<HostNumber> ids;
     std::size_t index = 0;
-    Done done;
+    virtual void finish(RegistryJoin) noexcept = 0;
+    virtual ~Drain() = default;
   };
-  template <class Done> void advance(std::shared_ptr<Drain<Done>> batch) {
-    if(batch->index == batch->ids.size()) {
+  template <class Done> struct DrainCompletion final : Drain {
+    Done done;
+    explicit DrainCompletion(Done value) : done(std::move(value)) {}
+    void finish(RegistryJoin result) noexcept override { done(result); }
+  };
+  // A host has exactly one final drain. Its owner retains the state until
+  // the existing lower joins complete; FF callbacks need no lifetime pin.
+  execution::OwnerCell<std::unique_ptr<Drain>> drain_;
+  void advance() {
+    auto next = drain_.read([](auto const& batch) -> std::optional<HostNumber> {
+      if(!batch) host_invariant("native model drain missing");
+      if(batch->index == batch->ids.size()) return {};
+      return batch->ids[batch->index];
+    });
+    if(!next) {
       auto result = registry_.shutdown();
       socket_pool_->shutdown();
       if(!result) {
@@ -542,16 +555,16 @@ class ModelHostState {
         // cannot prove its own semantic join.
         shutdown_pools();
       }
-      batch->done(result);
+      auto finished = drain_.write([](auto& batch) { return std::move(batch); });
+      finished->finish(result);
       return;
     }
-    auto id = batch->ids[batch->index];
+    auto id = *next;
     if(streams_.read([id](HostStreams const& streams) { return streams.pulling(id); })) {
-      // The lower receiver is still borrowed by the exact pull. Wait for
-      // its existing Portal completion instead of issuing another next/close.
-      drain_waiter_.write([this, id, batch = std::move(batch)](auto& slot) mutable {
+      // Wait for the exact existing Portal completion, not a duplicate pull.
+      drain_waiter_.write([this, id](auto& slot) {
         if(slot) host_invariant("native model drain waiter reused");
-        slot.emplace(DrainWaiter{id, Task{[this, batch = std::move(batch)]() mutable noexcept { advance(std::move(batch)); }}});
+        slot.emplace(DrainWaiter{id, Task{[this]() noexcept { advance(); }}});
       });
       cancel(id, [this](CancelResult result) noexcept {
         if(std::holds_alternative<Failure>(result)) {
@@ -561,12 +574,11 @@ class ModelHostState {
       });
       return;
     }
-    ++batch->index;
-    close(id, [this, batch = std::move(batch)](CloseResult result) mutable noexcept {
+    drain_.write([](auto& batch) { ++batch->index; });
+    close(id, [this](CloseResult result) noexcept {
       if(std::holds_alternative<Failure>(result)) std::fputs("native model host: abandoned stream close unresolved\n", stderr);
-      // Do not collect a generation while its Portal completion is on
-      // the module callback stack.
-      defer([this, batch = std::move(batch)]() mutable noexcept { advance(std::move(batch)); });
+      // Never collect an image on its own completion callback stack.
+      defer([this]() noexcept { advance(); });
     });
   }
 
@@ -592,41 +604,86 @@ class ModelHostState {
     });
   }
 
-  template <class Done> struct CacheRetirement {
+  struct CacheRetirementTicket {
+    std::size_t slot;
+    std::uint64_t incarnation;
+  };
+  struct CacheRetirement {
+    std::uint64_t incarnation;
     RetireCacheTurn command;
     std::vector<BoundService> services;
     std::size_t index = 0;
     std::uint64_t scopes = 0;
     std::optional<Failure> error;
-    Done done;
+    CacheRetirement(std::uint64_t id, RetireCacheTurn input, std::vector<BoundService> values)
+        : incarnation(id), command(std::move(input)), services(std::move(values)) {}
+    virtual void finish(CacheRetireResult) noexcept = 0;
+    virtual ~CacheRetirement() = default;
   };
-  template <class Done> void retire_next(std::shared_ptr<CacheRetirement<Done>> batch) {
-    if(batch->index == batch->services.size()) {
-      if(batch->error) batch->done(CacheRetireResult(std::move(*batch->error)));
-      else batch->done(CacheRetireResult(CacheTurnRetired{batch->scopes}));
+  template <class Done> struct CacheRetirementCompletion final : CacheRetirement {
+    Done done;
+    CacheRetirementCompletion(std::uint64_t id, RetireCacheTurn input, std::vector<BoundService> values, Done completion)
+        : CacheRetirement(id, std::move(input), std::move(values)), done(std::move(completion)) {}
+    void finish(CacheRetireResult result) noexcept override { done(std::move(result)); }
+  };
+  // One preallocated slot per admitted host operation. Exact incarnation
+  // prevents a stale continuation from acquiring a reused slot. No callback
+  // owns the transaction or copies its completion.
+  using CacheRetirements = std::vector<std::unique_ptr<CacheRetirement>>;
+  execution::OwnerCell<CacheRetirements> cache_retirements_;
+  std::uint64_t next_cache_retirement_ = 1;
+  static void verify_cache_retirement(CacheRetirements const& slots, CacheRetirementTicket ticket) noexcept {
+    if(ticket.slot >= slots.size() || !slots[ticket.slot] || slots[ticket.slot]->incarnation != ticket.incarnation)
+      host_invariant("native cache retirement ticket lost");
+  }
+  void finish_cache_retirement(CacheRetirementTicket ticket, CacheRetireResult result) noexcept {
+    auto finished = cache_retirements_.write([ticket](auto& slots) {
+      verify_cache_retirement(slots, ticket);
+      return std::move(slots[ticket.slot]);
+    });
+    finished->finish(std::move(result));
+  }
+  void retire_next(CacheRetirementTicket ticket) {
+    using Step = std::variant<BoundInvocation<CacheRetireResult>, CacheRetireResult>;
+    auto next = cache_retirements_.write([ticket](auto& slots) -> Step {
+      verify_cache_retirement(slots, ticket);
+      auto& batch = *slots[ticket.slot];
+      if(batch.index != batch.services.size()) return batch.services[batch.index++].retire_cache_turn(batch.command);
+      if(batch.error) return CacheRetireResult(std::move(*batch.error));
+      return CacheRetireResult(CacheTurnRetired{batch.scopes});
+    });
+    if(auto* terminal = std::get_if<CacheRetireResult>(&next)) {
+      finish_cache_retirement(ticket, std::move(*terminal));
       return;
     }
-    auto operation = batch->services[batch->index++].retire_cache_turn(batch->command);
-    invoke(std::move(operation), Extent::not_submitted, [this, batch = std::move(batch)](CacheRetireResult result) mutable noexcept {
-      if(auto* retired = std::get_if<CacheTurnRetired>(&result)) {
-        if(retired->scopes > std::numeric_limits<std::uint64_t>::max() - batch->scopes)
-          batch->error = host_failure(FailureKind::protocol, Extent::not_submitted, "native cache retirement extent");
-        else batch->scopes += retired->scopes;
-      } else if(!batch->error) batch->error = std::move(std::get<Failure>(result));
-      Task continuation{[this, batch]() mutable noexcept { retire_next(std::move(batch)); }};
+    invoke(std::move(std::get<0>(next)), Extent::not_submitted, [this, ticket](CacheRetireResult result) noexcept {
+      cache_retirements_.write([ticket, result = std::move(result)](auto& slots) mutable {
+        verify_cache_retirement(slots, ticket);
+        auto& current = *slots[ticket.slot];
+        if(auto* retired = std::get_if<CacheTurnRetired>(&result)) {
+          if(retired->scopes > std::numeric_limits<std::uint64_t>::max() - current.scopes) {
+            if(!current.error) current.error = host_failure(FailureKind::protocol, Extent::not_submitted, "native cache retirement extent");
+          } else current.scopes += retired->scopes;
+        } else if(!current.error) current.error = std::move(std::get<Failure>(result));
+      });
+      Task continuation{[this, ticket]() noexcept { retire_next(ticket); }};
       if(ff_.try_dispatch_batch(&continuation, 1) != 1) {
-        // Turn admission is already fenced. Report a partial retirement
-        // explicitly; retrying the cold command is safe and idempotent.
-        if(batch->error) batch->done(CacheRetireResult(std::move(*batch->error)));
-        else batch->done(CacheRetireResult(host_failure(FailureKind::unavailable, Extent::not_submitted, "cache retirement continuation refused")));
+        // Turn admission remains fenced; preserve the first real refusal.
+        auto error = cache_retirements_.write([ticket](auto& slots) {
+          verify_cache_retirement(slots, ticket);
+          return std::move(slots[ticket.slot]->error);
+        });
+        finish_cache_retirement(
+            ticket, CacheRetireResult(error ? std::move(*error)
+                                            : host_failure(FailureKind::unavailable, Extent::not_submitted, "cache retirement continuation refused")));
       }
     });
   }
 
 public:
-  ModelHostState(uv_loop_t& loop, Executor& ff, std::size_t capacity)
-      : loop_(loop), ff_(ff), delays_(&loop, capacity), socket_pool_(std::make_shared<HostSocketPool>(&loop, capacity)), streams_(capacity, recovery_owner_),
-        lefts_(capacity * 4), budgets_(256), capacity_(capacity) {}
+  ModelHostState(uv_loop_t& loop, Executor& ff, std::size_t capacity, RecoveryOwnerId owner)
+      : loop_(loop), ff_(ff), delays_(&loop, capacity), socket_pool_(std::make_shared<HostSocketPool>(&loop, capacity)), recovery_owner_(owner),
+        streams_(capacity, recovery_owner_), lefts_(capacity * 4), budgets_(256), capacity_(capacity), cache_retirements_(capacity) {}
   HostBindingPolicyReply binding_policy(HostBindingPolicyQuery value) noexcept {
     return registry_.describe_binding(std::move(value.image), std::move(value.query));
   }
@@ -1815,8 +1872,23 @@ public:
       done(CacheRetireResult(host_failure(FailureKind::closed, Extent::not_submitted, "cache retirement registry unavailable")));
       return;
     }
-    closed_cache_turns_.write([&](auto& guard) { guard.insert(input.turn); });
-    retire_next(std::make_shared<CacheRetirement<Done>>(CacheRetirement<Done>{std::move(input), std::move(services.value), 0, 0, {}, std::move(done)}));
+    auto free = cache_retirements_.read([](auto const& slots) -> std::optional<std::size_t> {
+      auto found = std::find(slots.begin(), slots.end(), nullptr);
+      if(found == slots.end()) return {};
+      return static_cast<std::size_t>(found - slots.begin());
+    });
+    if(!free || next_cache_retirement_ == std::numeric_limits<std::uint64_t>::max()) {
+      done(CacheRetireResult(host_failure(FailureKind::unavailable, Extent::not_submitted, "cache retirement owner slots exhausted")));
+      return;
+    }
+    auto ticket = CacheRetirementTicket{*free, next_cache_retirement_++};
+    closed_cache_turns_.write([turn = input.turn](auto& guard) { guard.insert(turn); });
+    auto batch = std::make_unique<CacheRetirementCompletion<Done>>(ticket.incarnation, std::move(input), std::move(services.value), std::move(done));
+    cache_retirements_.write([ticket, batch = std::move(batch)](auto& slots) mutable {
+      if(slots[ticket.slot]) host_invariant("native cache retirement slot reused");
+      slots[ticket.slot] = std::move(batch);
+    });
+    retire_next(ticket);
   }
   template <class Done> void count(HostRequest input, Done done) {
     auto service = registry_.bind(std::move(input.endpoint));
@@ -1852,11 +1924,18 @@ public:
            std::move(done));
   }
   template <class Done> void drain(Done done) {
+    if(drain_.read([](auto const& batch) { return bool(batch); })) {
+      done(RegistryJoin{{RegistryCode::invariant}});
+      return;
+    }
+    auto completion = std::make_unique<DrainCompletion<Done>>(std::move(done));
+    drain_.write([completion = std::move(completion)](auto& batch) mutable { batch = std::move(completion); });
     abandon_keepalive();
     (void)registry_.shutdown();
-    delays_.drain([this, done = std::move(done)]() mutable {
+    delays_.drain([this]() {
       auto ids = streams_.read([](HostStreams const& streams) { return streams.open_ids(); });
-      advance(std::make_shared<Drain<Done>>(Drain<Done>{std::move(ids), 0, std::move(done)}));
+      drain_.write([ids = std::move(ids)](auto& batch) mutable { batch->ids = std::move(ids); });
+      advance();
     });
   }
 };
@@ -1884,6 +1963,12 @@ class ModelHostLane {
   }
   static void entry(void* raw) noexcept { static_cast<ModelHostLane*>(raw)->run(); }
   void run() noexcept {
+    auto owner = RecoveryOwnerId::mint();
+    if(!owner) {
+      init_ = {HostInitCode::identity, UV_EOVERFLOW};
+      ready_.release();
+      return;
+    }
     if(auto error = uv_loop_init(&loop_); error) {
       init_ = {HostInitCode::loop, error};
       ready_.release();
@@ -1897,7 +1982,7 @@ class ModelHostLane {
       ready_.release();
       return;
     }
-    state_ = std::make_unique<ModelHostState>(loop_, *ff_, capacity_);
+    state_ = std::make_unique<ModelHostState>(loop_, *ff_, capacity_, *owner);
     init_ = {HostInitCode::ok, 0};
     ready_.release();
     (void)uv_run(&loop_, UV_RUN_DEFAULT);

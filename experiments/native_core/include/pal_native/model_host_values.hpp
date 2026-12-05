@@ -594,7 +594,7 @@ struct HostCompact {
   HostRequest input;
   std::uint64_t target = 0;
 };
-enum class HostInitCode { ok, thread, loop, executor };
+enum class HostInitCode { ok, thread, loop, executor, identity };
 struct HostInit {
   HostInitCode code = HostInitCode::thread;
   int system = 0;
