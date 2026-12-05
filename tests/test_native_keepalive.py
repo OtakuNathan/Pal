@@ -235,6 +235,18 @@ def test_strict_responses_retained_carrier_never_recompiles(native_module, monke
         assert anchor is not None and isinstance(anchor.native, NativeRetainedKeepaliveMaterial)
         token, epoch = anchor.native.token, anchor.epoch
         assert len(sent) == 1
+        # Even an exact carrier token is not a paid action permit. The
+        # native host must refuse both opening paths before a provider write.
+        from pal.llm.native_model_service import NativeGenerationCacheScope
+        with pytest.raises(NativeModelError) as unpaid:
+            host.prepare_keepalive(ep.endpoint_id, token, timeout_ms=1000)
+        assert unpaid.value.failure.extent is SubmissionExtent.NOT_SUBMITTED
+        with pytest.raises(NativeModelError) as unclaimed:
+            host.generate(ep.endpoint_id, req, "unauthorized-compact", stream=False, timeout_ms=1000,
+                          cache_scope=NativeGenerationCacheScope("unclaimed", "unclaimed", True, token, (True, {}, True)))
+        assert unclaimed.value.failure.extent is SubmissionExtent.NOT_SUBMITTED
+        assert "paid compact permit" in unclaimed.value.failure.diagnostic
+        assert len(sent) == 1
         if case == "retired_left":
             change_left()
         if case == "retired_after_open":

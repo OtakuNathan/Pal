@@ -654,7 +654,8 @@ public:
     if(action == keepalive::Action::settle && linked && !heartbeat_current({token})) value.accepted = false;
     auto elapsed = std::max(0., value.now - value.started);
     auto receipt = keepalive_account_.apply(std::move(value));
-    if(action == keepalive::Action::clear && receipt.code == keepalive::Code::ok) paid_carrier_.reset();
+    if((action == keepalive::Action::clear && receipt.code == keepalive::Code::ok) || (action == keepalive::Action::consume && receipt.accepted))
+      paid_carrier_.reset();
     if(action == keepalive::Action::settle && linked && receipt.accepted) {
       auto at = anchor::now();
       auto duration = static_cast<anchor::Tick>(std::min<double>(elapsed * 1000., static_cast<double>(at)));
@@ -992,6 +993,11 @@ public:
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid logical retry admission")));
       return;
     }
+    if(input.cache_scope && input.cache_scope->anchor_context && !input.cache_scope->anchor_context->provider_scope &&
+       (input.cache_scope->keepalive_requested || input.cache_scope->compact_token)) {
+      done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native carrier requires provider cache scope")));
+      return;
+    }
     if(input.cache_scope && cache_turn_closed(input.cache_scope->turn)) {
       done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted, "native cache turn retired")));
       return;
@@ -1127,9 +1133,21 @@ public:
       return value.slot;
     })
                          : std::nullopt;
-    if(claim && !claimed) {
+    if(claim && (!claimed || !left_current(claimed->left))) {
       done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted, "native compact token retired")));
       return;
+    }
+    if(claim && anchor_candidate) {
+      if(!paid_carrier_ || paid_carrier_->token != claim->value) {
+        done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native paid compact carrier not bound")));
+        return;
+      }
+      auto permit =
+          keepalive_account_.apply({keepalive::Action::valid, paid_carrier_->account, paid_carrier_->epoch, paid_carrier_->binding, anchor::now() / 1000.});
+      if(!permit.accepted) {
+        done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted, "native paid compact permit unavailable")));
+        return;
+      }
     }
     auto number = streams_.write(
         [service, poll,
