@@ -38,8 +38,13 @@ class ShapeContext:
     has_conversation_prefix: bool = False
     route_origin: str | None = None
     cache_capabilities: PromptCacheCapabilities = field(init=False)
+    native_cache_binding: PromptCacheCapabilities | None = field(default=None, kw_only=True, repr=False, compare=False)
 
     def __post_init__(self) -> None:
+        if self.native_cache_binding is not None:
+            object.__setattr__(self, "capabilities", freeze_json_mapping(self.capabilities))
+            object.__setattr__(self, "cache_capabilities", self.native_cache_binding)
+            return
         object.__setattr__(self, "capabilities", bind_request_capabilities(
             self.wire_shape, self.model_id, self.capabilities,
         ))

@@ -76,6 +76,13 @@ int main(int argc, char** argv) {
     auto replacement = host.cache_lifetime({argv[3], query});
     check(bool(original) && original.value.ttl == 1800 && original.value.paid && original.value.paid->read == .05);
     check(bool(replacement) && replacement.value.ttl == 77 && replacement.value.paid && replacement.value.paid->read == .125);
+    m::BindingPolicyQuery binding{"openai", "gpt-6.2-sol", "openai_response", "https://api.openai.com/v1", {{"prompt_cache", {{"mode", "explicit"}}}},
+                                  1024,     1024};
+    auto original_policy = host.binding_policy({argv[2], binding});
+    auto replacement_policy = host.binding_policy({argv[3], std::move(binding)});
+    check(bool(original_policy) && original_policy.value.valid && original_policy.value.mode == "explicit" && original_policy.value.marker &&
+          original_policy.value.marker->limit == 52);
+    check(bool(replacement_policy) && replacement_policy.value.valid && replacement_policy.value.mode == "disabled" && !replacement_policy.value.marker);
     check(bool(host.shutdown()));
     return 0;
   }

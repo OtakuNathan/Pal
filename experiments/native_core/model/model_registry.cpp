@@ -301,15 +301,15 @@ RegistryStatus Registry::publish_impl(std::filesystem::path assembly, std::files
     return {};
   });
 }
-RegistryValue<CacheLifetime> Registry::describe_cache(std::filesystem::path image, CacheLifetimeQuery query) const noexcept {
-  if(!state_->on_owner()) return {{RegistryCode::wrong_owner}};
-  if(!state_->data.read([](RegistryData const& d) { return d.phase.state() == RegistryMachine::State::Open; })) return {{RegistryCode::closed}};
+namespace {
+template <class Result, class Query, class Describe>
+RegistryValue<Result> describe_assembly(std::filesystem::path image, Query query, Describe describe) noexcept {
   std::error_code error;
   if(!image.is_absolute() || !std::filesystem::is_regular_file(image, error)) return {{RegistryCode::invalid_path, error}};
   struct Image {
     void* library;
     ~Image() {
-      if(library && ::dlclose(library) != 0) std::fputs("Pal model cache descriptor loader close failed\n", stderr);
+      if(library && ::dlclose(library) != 0) std::fputs("Pal model descriptor loader close failed\n", stderr);
     }
   } handle{::dlopen(image.c_str(), RTLD_NOW | RTLD_LOCAL)};
   if(!handle.library) return {{RegistryCode::open_failed}};
@@ -322,7 +322,16 @@ RegistryValue<CacheLifetime> Registry::describe_cache(std::filesystem::path imag
     return {{RegistryCode::abi_mismatch}};
   auto owner = std::unique_ptr<ModelAssembler, void (*)(ModelAssembler*) noexcept>(model->create(), model->destroy);
   if(!owner) return {{RegistryCode::bind_refused}};
-  auto value = owner->describe_cache(std::move(query));
+  return {{}, describe(*owner, std::move(query))};
+}
+}
+RegistryValue<CacheLifetime> Registry::describe_cache(std::filesystem::path image, CacheLifetimeQuery query) const noexcept {
+  if(!state_->on_owner()) return {{RegistryCode::wrong_owner}};
+  if(!state_->data.read([](RegistryData const& d) { return d.phase.state() == RegistryMachine::State::Open; })) return {{RegistryCode::closed}};
+  auto result = describe_assembly<CacheLifetime>(std::move(image), std::move(query),
+                                                 [](ModelAssembler const& model, CacheLifetimeQuery value) { return model.describe_cache(std::move(value)); });
+  if(!result) return result;
+  auto value = std::move(result.value);
   if(!value.ttl || static_cast<unsigned>(value.source) > static_cast<unsigned>(CacheLifetimeSource::request)) return {{RegistryCode::bind_refused}};
   if(value.paid) {
     auto terms = *value.paid;
@@ -331,6 +340,16 @@ RegistryValue<CacheLifetime> Registry::describe_cache(std::filesystem::path imag
       return {{RegistryCode::bind_refused}};
   }
   return {{}, std::move(value)};
+}
+
+RegistryValue<BindingPolicy> Registry::describe_binding(std::filesystem::path image, BindingPolicyQuery query) const noexcept {
+  if(!state_->on_owner()) return {{RegistryCode::wrong_owner}};
+  if(!state_->data.read([](RegistryData const& d) { return d.phase.state() == RegistryMachine::State::Open; })) return {{RegistryCode::closed}};
+  auto result = describe_assembly<BindingPolicy>(
+      std::move(image), std::move(query), [](ModelAssembler const& model, BindingPolicyQuery value) { return model.describe_binding(std::move(value)); });
+  if(result && result.value.valid && (!result.value.wire_options.is_object() || result.value.mode.empty() || result.value.dialect.empty()))
+    return {{RegistryCode::bind_refused}};
+  return result;
 }
 BoundService Registry::bind(std::string id) const noexcept {
   if(!state_->on_owner()) return BoundService(RegistryStatus{RegistryCode::wrong_owner});

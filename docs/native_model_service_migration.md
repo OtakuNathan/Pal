@@ -1102,3 +1102,30 @@ Native book/descriptor Valgrind: 29/29 and 1,385/1,385 allocations/frees,
 zero outstanding bytes and errors. No new state topology; actual full
 registry through ABI 72 completed 70 safe checks and 222 expected
 counterexamples. No production activation.
+
+### ABI 74: cold model-image binding policy
+
+The selected model assembly supplies the cache mode, dialect, profile,
+marker/economic policy, cache affinity, and model-specific wire controls.
+The descriptor travels through the existing FF owner and typed Portal
+query, with a bounded detached configuration cache at the language
+boundary. Strict cold endpoint construction no longer evaluates the
+portable shape/cache binders. The strict request path consumes the image
+result; the portable policy remains independent for differential tests.
+The core does not switch on a particular model to choose these policies.
+An independently loaded fixture assembly returns a different binding
+policy without rebuilding the resident.
+
+Verification: exception-disabled ABI 74 build; 150 differential cases plus
+one independent model-image replacement case; 363 broader regressions,
+341 cold-composition/cache/recovery regressions, five strict live-local
+HTTP regressions that prohibit portable policy execution; 49/49 CTest;
+102 contract-checked source files. The standalone FF owner/model-image
+query under Valgrind freed all 1,494 allocations, zero bytes retained and
+zero errors. No FSM topology was changed. The ABI 72/73 formal registry
+proof remains applicable; full final acceptance is still pending.
+
+Remaining in the cold request entry: counter/compact/pricing policy
+ownership. Native cache-source selection, initial budget settlement,
+and complete production-path acceptance also remain open. The resident
+has not been activated.

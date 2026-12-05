@@ -1,4 +1,4 @@
-#include "builtin_cache_lifetime.hpp"
+#include "builtin_binding_policy.hpp"
 #include "pal_native/model_assembly.hpp"
 #include "api_key_access.hpp"
 
@@ -6,6 +6,7 @@ namespace pal::native_v1::model {
 namespace {
 class DefaultAssembler final : public ModelAssembler {
 public:
+  BindingPolicy describe_binding(BindingPolicyQuery query) const noexcept override { return assembly::binding::compile(std::move(query)); }
   CacheLifetime describe_cache(CacheLifetimeQuery query) const noexcept override { return assembly::builtin_cache_lifetime(std::move(query)); }
 
   ServiceBinding bind(EndpointConfig config, IoPorts ports, std::unique_ptr<ShapeFactory> shape, StrategyAccess strategy) noexcept override {

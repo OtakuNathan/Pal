@@ -1,5 +1,42 @@
 #pragma once
 namespace portal {
+template <> struct py_backend::converter<::pal::native_v1::model::HostBindingPolicyQuery> {
+  using Input = ::pal::native_v1::model::HostBindingPolicyQuery;
+  static optional<Input> from(context_t& ctx, PyObject* value) {
+    namespace ir = ::pal::native_v1::ir;
+    if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 8) return {};
+    auto item = [value](int n) { return PyTuple_GET_ITEM(value, n); };
+    std::array<std::string, 6> strings;
+    for(int n = 0; n < 6; ++n) {
+      auto text = converter<std::string>::from(ctx, item(n));
+      if(!text) return {};
+      strings[n] = std::move(*text);
+    }
+    auto minimum = history_py_detail::integer(item(6)), threshold = history_py_detail::integer(item(7));
+    auto parsed = ir::parse_json(strings[5]);
+    if(!minimum || !threshold || !std::holds_alternative<ir::Json>(parsed)) return {};
+    return Input{std::move(strings[0]),
+                 {std::move(strings[1]), std::move(strings[2]), std::move(strings[3]), std::move(strings[4]), std::move(std::get<ir::Json>(parsed)), *minimum,
+                  *threshold}};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostBindingPolicyReply> {
+  static PyObject* to(context_t&, ::pal::native_v1::model::HostBindingPolicyReply value) {
+    auto n = [](std::uint64_t v) { return static_cast<unsigned long long>(v); };
+    auto b = [](bool v) { return v ? Py_True : Py_False; };
+    auto policy = std::move(value.value);
+    auto* marker = policy.marker ? history_py_detail::checked(Py_BuildValue("(OK)", b(policy.marker->gateway), n(policy.marker->limit))) : Py_NewRef(Py_None);
+    auto* economic = policy.economic ? history_py_detail::checked(Py_BuildValue("(OKKddds)", b(policy.economic->gateway), n(policy.economic->minimum),
+                                                                                n(policy.economic->threshold), policy.economic->read, policy.economic->anchor,
+                                                                                policy.economic->frontier, policy.economic->generation.c_str()))
+                                     : Py_NewRef(Py_None);
+    auto wire = policy.wire_options.dump();
+    return history_py_detail::checked(Py_BuildValue("(iiOsssssssNNs)", static_cast<int>(value.status.code), value.status.system.value(), b(policy.valid),
+                                                    policy.diagnostic.c_str(), policy.mode.c_str(), policy.dialect.c_str(), policy.profile_id.c_str(),
+                                                    policy.strategy.c_str(), policy.affinity.c_str(), policy.affinity_profile.c_str(), marker, economic,
+                                                    wire.c_str()));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::HostCacheLifetimeQuery> {
   using Input = ::pal::native_v1::model::HostCacheLifetimeQuery;
   static optional<Input> from(context_t& ctx, PyObject* value) {

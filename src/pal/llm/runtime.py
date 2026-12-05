@@ -1328,7 +1328,9 @@ class LLMRuntime:
         if prepared.request.messages is not request.messages:
             raise LLMRequestPreparationError("Model hook changed an admitted native switch projection")
         bindings = prepared.request.metadata[REPLAY_BINDINGS_KEY]
-        guard = without_replay_payload(self._native_replay_policy(endpoint, bindings, check_replay=True, host=host))
+        effort_updates=(bool(self.endpoint_invoker.model_binding_policy(endpoint,prepared.request.metadata).wire_options.get("effort_updates"))
+                        if self._native_model_required() and isinstance(self.endpoint_invoker,ShapeEndpointInvoker) else None)
+        guard = without_replay_payload(self._native_replay_policy(endpoint,bindings,check_replay=True,host=host,effort_updates=effort_updates))
         incompatible = capture.history.unbound_opaque
         try:
             host.measure_budget(endpoint.endpoint_id, _SWITCH_HISTORY_SCOPE, "", prepared.request, replay_policy=guard)
@@ -2695,16 +2697,23 @@ class LLMRuntime:
         if selection is None or tuple(selection.get(key) for key in ("model_id", "provider", "wire_shape", "base_url")) != expected_identity:
             raise CacheProfileError("endpoint identity changed after turn cache-policy snapshot")
         policy = dict(selection["policy"])
-        validate_cache_policy(ShapeContext(
-            wire_shape=WireShape(endpoint.wire_shape), endpoint_id=endpoint.endpoint_id,
-            model_id=endpoint.model_id, provider_id=endpoint.provider, base_url=endpoint.base_url,
-            capabilities={"prompt_cache": policy},
-        ))
         hooked = replace(hooked, metadata={**dict(hooked.metadata), "cache_policy_selection": policy})
-        if hooked.request_instructions:
-            from pal.llm.cache_capabilities import supports_request_instructions
-            if not supports_request_instructions(endpoint.wire_shape, endpoint.model_id, endpoint.base_url, endpoint.capabilities_blob):
+        selected_binding=None
+        if self._native_model_required():
+            assert isinstance(self.endpoint_invoker,ShapeEndpointInvoker)
+            selected_binding=self.endpoint_invoker.model_binding_policy(endpoint,hooked.metadata)
+            if hooked.request_instructions and not selected_binding.wire_options.get("instructions"):
                 raise LLMRequestPreparationError("Endpoint does not support request-scoped instructions")
+        else:
+            validate_cache_policy(ShapeContext(
+                wire_shape=WireShape(endpoint.wire_shape), endpoint_id=endpoint.endpoint_id,
+                model_id=endpoint.model_id, provider_id=endpoint.provider, base_url=endpoint.base_url,
+                capabilities={"prompt_cache":policy},
+            ))
+            if hooked.request_instructions:
+                from pal.llm.cache_capabilities import supports_request_instructions
+                if not supports_request_instructions(endpoint.wire_shape,endpoint.model_id,endpoint.base_url,endpoint.capabilities_blob):
+                    raise LLMRequestPreparationError("Endpoint does not support request-scoped instructions")
         policy_endpoint = (replace(endpoint, max_output_tokens=authorized_output_ceiling)
                            if authorized_output_ceiling is not None else endpoint)
         policy = self._compile_generation_policy(policy_endpoint, hooked.policy, request, check_replay=check_replay)
@@ -2719,7 +2728,8 @@ class LLMRuntime:
                 raise LLMEndpointSpecStaleError("native request route changed during compilation")
         native_host = switch_advice_host or self._native_budget_host(endpoint, prepared)
         if native_host is not None:
-            replay_policy = self._native_replay_policy(endpoint, replay_bindings, check_replay=check_replay, host=native_host)
+            replay_policy = self._native_replay_policy(endpoint,replay_bindings,check_replay=check_replay,host=native_host,
+                effort_updates=bool(selected_binding.wire_options.get("effort_updates")) if selected_binding is not None else None)
             # Original and effective projections have separate authority.
             # Only an identical immutable message tuple can share a guard.
             if check_replay and request.messages is not prepared.messages:
@@ -2937,10 +2947,11 @@ class LLMRuntime:
                                        for endpoint in endpoints)
 
     @staticmethod
-    def _native_replay_policy(endpoint, replay_bindings, *, check_replay: bool, host: NativeModelHost | None = None) -> ReplayGuard:
+    def _native_replay_policy(endpoint, replay_bindings, *, check_replay: bool, host: NativeModelHost | None = None,
+                              effort_updates: bool | None = None) -> ReplayGuard:
         if host is not None and host.retains_replay_guard:
             return host.prepare_replay_guard(endpoint, tuple((shape, ep, model) for shape, ep, model in replay_bindings),
-                                             check_route=check_replay)
+                                             check_route=check_replay,effort_updates=effort_updates)
         from pal.llm.cache_capabilities import supports_effort_updates
         origin = native_origin(endpoint)
         return {
@@ -2950,8 +2961,8 @@ class LLMRuntime:
             "aliases": [alias for alias, fingerprint in endpoint.capabilities_blob.get("replay_endpoint_aliases", {}).items()
                         if fingerprint == origin],
             "thinking_levels": endpoint.thinking_levels_blob,
-            "effort_updates": supports_effort_updates(endpoint.wire_shape, endpoint.model_id,
-                                                        endpoint.base_url, endpoint.capabilities_blob),
+            "effort_updates": effort_updates if effort_updates is not None else supports_effort_updates(endpoint.wire_shape,endpoint.model_id,
+                                                        endpoint.base_url,endpoint.capabilities_blob),
             "check_route": check_replay, "check_payload": True,
         }
 
@@ -2998,7 +3009,10 @@ class LLMRuntime:
         scope, boundary = self._native_budget_key(endpoint, compiled, host)
         limits = self._native_budget_limits(endpoint, compiled, verify=False,
             price=standard_input_limit(endpoint), counter=adapter.input_counter)
-        return NativeCompactSuccessorContext(scope, boundary, self._native_replay_policy(endpoint, bindings, check_replay=True, host=host), limits)
+        effort_updates=(bool(self.endpoint_invoker.model_binding_policy(endpoint,compiled.metadata).wire_options.get("effort_updates"))
+                        if self._native_model_required() and isinstance(self.endpoint_invoker,ShapeEndpointInvoker) else None)
+        return NativeCompactSuccessorContext(scope,boundary,self._native_replay_policy(endpoint,bindings,check_replay=True,host=host,
+            effort_updates=effort_updates),limits)
 
     def _native_budget_host(self, endpoint, request: LLMRequestIR | None = None) -> NativeModelHost | None:
         if self._native_direct_for(endpoint, request):

@@ -214,6 +214,22 @@ def test_strict_responses_retained_carrier_never_recompiles(native_module, monke
     try:
         monkeypatch.setattr("pal.llm.endpoint.keepalive_profile", forbidden)
         monkeypatch.setattr("pal.llm.cache_reminder.reminder_ttl", forbidden)
+        # Strict cold composition and actual generation must consume the
+        # model-image descriptor, not the independent portable policy oracle.
+        for name in (
+            "pal.llm.shapes.base.bind_request_capabilities",
+            "pal.llm.shapes.base.bind_prompt_cache_capabilities",
+            "pal.llm.cache_policy.resolve_mode",
+            "pal.llm.cache_policy.native_cache_affinity",
+            "pal.llm.cache_policy.native_generation_marker_policy",
+            "pal.llm.cache_policy.native_anthropic_policy",
+            "pal.llm.prompt_cache._resolve_profile",
+            "pal.llm.prompt_cache._resolve_dialect",
+            "pal.llm.prompt_cache.resolve_mode",
+            "pal.llm.prompt_cache.native_response_marker_policy",
+            "pal.llm.prompt_cache.native_anthropic_policy",
+        ):
+            monkeypatch.setattr(name, forbidden)
         assert invoker.invoke(ep, req)[0].text == "PING"
         anchor = invoker.keepalive.anchor
         assert anchor is not None and isinstance(anchor.native, NativeRetainedKeepaliveMaterial)

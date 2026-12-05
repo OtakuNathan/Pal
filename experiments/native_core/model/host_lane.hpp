@@ -579,6 +579,9 @@ public:
   ModelHostState(uv_loop_t& loop, Executor& ff, std::size_t capacity)
       : loop_(loop), ff_(ff), delays_(&loop, capacity), socket_pool_(std::make_shared<HostSocketPool>(&loop, capacity)), streams_(capacity, recovery_owner_),
         lefts_(capacity * 4), budgets_(256), capacity_(capacity) {}
+  HostBindingPolicyReply binding_policy(HostBindingPolicyQuery value) noexcept {
+    return registry_.describe_binding(std::move(value.image), std::move(value.query));
+  }
   HostCacheLifetimeReply cache_lifetime(HostCacheLifetimeQuery value) noexcept {
     return registry_.describe_cache(std::move(value.image), std::move(value.query));
   }
@@ -1999,6 +2002,10 @@ public:
   }
   PollStatus cancel_delay(HostNumber id) noexcept {
     return wait<PollStatus>([id](ModelHostState& state, auto done) { done(state.cancel_delay(id)); }, {PollCode::unavailable}, {PollCode::busy});
+  }
+  HostBindingPolicyReply binding_policy(HostBindingPolicyQuery value) noexcept {
+    return wait<HostBindingPolicyReply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.binding_policy(std::move(value))); },
+                                        {{RegistryCode::closed}}, {{RegistryCode::capacity}});
   }
   HostCacheLifetimeReply cache_lifetime(HostCacheLifetimeQuery value) noexcept {
     return wait<HostCacheLifetimeReply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.cache_lifetime(std::move(value))); },

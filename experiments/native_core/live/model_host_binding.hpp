@@ -160,6 +160,10 @@ public:
     lane_.reset();
   }
   auto status() const noexcept { return lane_->status(); }
+  auto binding_policy(::pal::native_v1::model::HostBindingPolicyQuery value) noexcept {
+    Unlock unlock;
+    return lane_->binding_policy(std::move(value));
+  }
   auto cache_lifetime(::pal::native_v1::model::HostCacheLifetimeQuery value) noexcept {
     Unlock unlock;
     return lane_->cache_lifetime(std::move(value));

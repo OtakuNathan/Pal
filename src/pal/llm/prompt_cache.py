@@ -15,7 +15,7 @@ from pal.llm.cache_capabilities import explicit_lookup_limit
 from pal.llm.cache_policy import (
     CacheProfile, CacheProfileError, CACHE_PROFILES, PromptCacheDialect,
     resolve_profile as _resolve_profile, resolve_dialect as _resolve_dialect,
-    resolve_mode, OPENAI_EXPLICIT, validate_cache_policy, NativeGenerationMarkerPolicy, native_response_marker_policy, native_completion_marker_policy, native_generation_marker_policy, NativeAnthropicPolicy, native_anthropic_policy,
+    resolve_mode, OPENAI_EXPLICIT, validate_cache_policy, NativeGenerationMarkerPolicy, native_response_marker_policy, native_completion_marker_policy, native_generation_marker_policy, NativeAnthropicPolicy, native_anthropic_policy, binding_marker, binding_economic,
 )
 
 from pal.llm.ir import (
@@ -31,7 +31,7 @@ from pal.llm.shapes.base import EncodedMessageSpan, EncodedRequest, ShapeContext
 from pal.shared.json_values import thaw_json
 
 if TYPE_CHECKING:
-    from pal.llm.native_model_service import NativeCacheMarkerEvidence, NativeWireDescription, NativeModelHost, NativeCacheLifetime
+    from pal.llm.native_model_service import NativeCacheMarkerEvidence, NativeWireDescription, NativeModelHost, NativeCacheLifetime, NativeBindingPolicy
     from pal.llm.native_anthropic_evidence import NativeAnthropicEvidence, NativeAnthropicTrack, NativeAnthropicLedgerObservation, NativeAnthropicTrackObservation, NativeAnthropicSettlement
 
 logger = logging.getLogger(__name__)
@@ -96,6 +96,7 @@ class PromptCachePlan:
     native_anthropic_policy: NativeAnthropicPolicy | None = field(default=None, repr=False, compare=False)
     native_anthropic: NativeAnthropicEvidence | None = field(default=None, repr=False, compare=False)
     native_lifetime: Callable[[tuple[str, ...]], NativeCacheLifetime] | None = field(default=None, repr=False, compare=False)
+    native_binding: NativeBindingPolicy | None = field(default=None, repr=False, compare=False)
     lookup_limit: int = 4
     turn_id: str = ""
     scope_identity: object | None = field(default=None, repr=False, compare=False)
@@ -667,21 +668,37 @@ class PromptCacheCoordinator:
         self, request: LLMRequestIR, context: ShapeContext, request_id: str,
         *, marker_evidence: bool = False, completion_marker_evidence: bool = False, anthropic_evidence: bool = False,
         native_lifetime: Callable[[tuple[str, ...]], NativeCacheLifetime] | None = None,
+        native_binding: NativeBindingPolicy | None = None,
     ) -> tuple[PromptCachePlan, dict[str, Any]]:
         """Reserve a native-owned encode attempt; bind marker facts only from its receipt.
 
         Do not fabricate a Python payload, prefix hash, or marker estimate.
         """
-        profile = _resolve_profile(context)
-        dialect = _resolve_dialect(context)
-        mode = resolve_mode(context)
-        from pal.llm.cache_policy import native_cache_affinity
-        marker_policy = (native_response_marker_policy(context) if marker_evidence else None) or (
-            native_completion_marker_policy(context) if completion_marker_evidence else None)
-        economic = self.anthropic_policy(context) if anthropic_evidence else None
+        if native_binding is not None:
+            dialect=PromptCacheDialect(native_binding.dialect)
+            mode=native_binding.mode
+            marker_policy=binding_marker(native_binding,context.wire_shape)
+            economic=binding_economic(native_binding)
+            profile_id=native_binding.profile_id
+            profile_version="3" if profile_id else ""
+            strategy=native_binding.strategy
+            if marker_policy is not None and not (marker_evidence or completion_marker_evidence) or economic is not None and not anthropic_evidence:
+                raise CacheProfileError("native binding omitted a required receipt capability")
+        else:
+            profile = _resolve_profile(context)
+            dialect = _resolve_dialect(context)
+            mode = resolve_mode(context)
+            from pal.llm.cache_policy import native_cache_affinity
+            marker_policy = (native_response_marker_policy(context) if marker_evidence else None) or (
+                native_completion_marker_policy(context) if completion_marker_evidence else None)
+            economic = self.anthropic_policy(context) if anthropic_evidence else None
+            profile_id=profile.profile_id if profile else ""
+            profile_version=profile.version if profile else ""
+            strategy=(POLICY if mode == "explicit" and economic is None else
+                      "fixed_anchors" if mode == "hybrid" else profile.strategy if profile else "")
+            if marker_policy is None and economic is None and native_cache_affinity(context,automatic=True) is None:
+                raise CacheProfileError("native direct projection requires a supported cache policy")
         deferred = marker_policy is not None or economic is not None
-        if not deferred and native_cache_affinity(context, automatic=True) is None:
-            raise CacheProfileError("native direct projection requires a supported cache policy")
         scope = (_tail_scope_key(request, context, dialect, mode) if marker_policy is not None
                  else _scope_key(request, context, dialect))
         now = time.monotonic()
@@ -709,16 +726,14 @@ class PromptCacheCoordinator:
             mode=mode, plan_sequence=sequence,
             decision=("session_chase_tail" if mode == "explicit" else "hybrid_fixed_anchors" if mode == "hybrid"
                       else "provider_automatic" if mode == "implicit" else "disabled"),
-            profile_id=profile.profile_id if profile else "",
-            strategy=(POLICY if mode == "explicit" and economic is None else
-                      "fixed_anchors" if mode == "hybrid" else profile.strategy if profile else ""),
+            profile_id=profile_id, strategy=strategy,
             native_marker_policy=marker_policy, native_anthropic_policy=economic,
-            native_lifetime=native_lifetime,
+            native_lifetime=native_lifetime,native_binding=native_binding,
             lookup_limit=marker_policy.lookup_limit if marker_policy is not None else 4,
             turn_id=turn_id if deferred else "",
             scope_identity=identity if deferred else None,
-            profile_version=profile.version if profile else "",
-            profile_origin=str(options.get("origin") or ("endpoint" if profile else "default")),
+            profile_version=profile_version,
+            profile_origin=str(options.get("origin") or ("endpoint" if profile_id else "default")),
             profile_generation=str(options.get("generation") or "0"),
         )
         if not deferred:
@@ -748,7 +763,7 @@ class PromptCacheCoordinator:
                 raise CacheProfileError("unexpected native cache marker receipt")
             return plan
         root = "messages" if policy.wire_shape is WireShape.OPENAI_COMPLETION else "input"
-        if (evidence is None or plan.native_markers is not None or policy != native_generation_marker_policy(context)
+        if (evidence is None or plan.native_markers is not None or (plan.native_binding is None and policy != native_generation_marker_policy(context))
                 or evidence.mode.name.lower() != policy.mode or evidence.gateway != policy.gateway
                 or evidence.root.name.lower() != root or evidence.lookup_limit != policy.lookup_limit or evidence.cache_key != plan.cache_key
                 or plan.scope_key != _tail_scope_key(request, context, plan.dialect, plan.mode)
@@ -837,7 +852,7 @@ class PromptCacheCoordinator:
                 raise CacheProfileError("unexpected native Anthropic economic receipt")
             return plan
         if (evidence is None or wire_description is None or plan.native_anthropic is not None
-                or policy != self.anthropic_policy(context)
+                or (plan.native_binding is None and policy != self.anthropic_policy(context))
                 or evidence.logical_scope != (request.logical_scope_id or "default") or evidence.turn != plan.turn_id
                 or plan.scope_key != _scope_key(request, context, plan.dialect)
                 or evidence.frontier.epoch is not None and evidence.frontier.epoch[0] != str(request.metadata.get("turn_id", ""))):

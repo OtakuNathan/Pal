@@ -130,20 +130,21 @@ def test_native_endpoint_keepalive_lifecycle(native_module, monkeypatch, tmp_pat
         changed = replace(compact, messages=(*compact.messages[:2],
             replace(compact.messages[2], parts=(TextPartIR("changed prefix " * 900),)), *compact.messages[3:]))
         codec = AnthropicMessagesCodec()
+        oracle_context = replace(binding.context, native_cache_binding=None)
 
         def oracle(req):
             portable = PromptCacheCoordinator(rolling_net_threshold_tokens=0)
-            raw = codec.encode(req, binding.context)
-            return portable.inject(raw, portable.plan(req, binding.context, raw))
+            raw = codec.encode(req, oracle_context)
+            return portable.inject(raw, portable.plan(req, oracle_context, raw))
         encoded = oracle(base)
         expected = {**thaw_json(encoded.payload), **thaw_json(encoded.extra_body)}
-        ping = codec.prepare_keepalive(encoded, binding.context)
+        ping = codec.prepare_keepalive(encoded, oracle_context)
         assert ping is not None
         expected_ping = {**thaw_json(ping.payload), **thaw_json(ping.extra_body)}
         side = replace(base, logical_scope_id="pal:btw", metadata={"turn_id": "side", "transient_history": True})
         side_wire = oracle(side)
         expected_side = {**thaw_json(side_wire.payload), **thaw_json(side_wire.extra_body)}
-        raw_count = thaw_json(codec.encode(base, binding.context).payload)
+        raw_count = thaw_json(codec.encode(base, oracle_context).payload)
         raw_count.pop("max_tokens", None)
         raw_count.pop("temperature", None)
         compact_wire = oracle(compact)
@@ -223,7 +224,7 @@ def test_native_endpoint_keepalive_lifecycle(native_module, monkeypatch, tmp_pat
                 # It must not retire the resident accepted carrier.
                 from pal.llm.native_model_service import NativeAuxKind, NativeCounted
                 from pal.llm.native_model_invocation import _native_config
-                policy = coordinator.anthropic_policy(binding.context)
+                policy = coordinator.anthropic_policy(oracle_context)
                 mount = _native_config(host, binding, base, anthropic_policy=policy)
                 count = invoker.native_auxiliary_program(ep, base, kind=NativeAuxKind.COUNT, poll_native=False)
                 with pytest.raises(StopIteration) as counted:

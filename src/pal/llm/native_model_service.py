@@ -153,6 +153,7 @@ class _ReplayPolicyCache:
     spec: LLMEndpointSpec
     bindings: ReplayBindings
     pin: ReplayPinValue = field(repr=False)
+    effort_updates: bool | None = None
 
 
 def without_replay_payload(guard: ReplayGuard) -> ReplayGuard:
@@ -903,6 +904,25 @@ KeepaliveTermsValue = tuple[float, float, float, float, int, int]
 KeepaliveUsageValue = tuple[int, int, int, int, int, bool, bool, bool, bool, bool, float]
 KeepaliveAccountCommand = tuple[int, int, str, str, float, float, KeepaliveTermsValue, KeepaliveUsageValue, bool, str, str]
 KeepaliveAccountValue = tuple[int, bool, int, int, int, int, int, int, float, float, float, KeepaliveTermsValue, int, str, bool, bool, bool]
+BindingPolicyCommand = tuple[str, str, str, str, str, str, int, int]
+BindingMarkerValue = tuple[bool, int]
+BindingEconomicValue = tuple[bool, int, int, float, float, float, str]
+BindingPolicyValue = tuple[int, int, bool, str, str, str, str, str, str, str, BindingMarkerValue | None, BindingEconomicValue | None, str]
+
+
+@dataclass(frozen=True, slots=True)
+class NativeBindingPolicy:
+    mode: str
+    dialect: str
+    profile_id: str
+    strategy: str
+    affinity: str
+    affinity_profile: str
+    marker: BindingMarkerValue | None
+    economic: BindingEconomicValue | None
+    wire_options: Mapping[str, Any]
+
+
 CacheLifetimeCommand = tuple[str, str, str, str, str, str, str, tuple[str, ...], int | None, bool]
 CacheLifetimeValue = tuple[int, int, int, int, KeepaliveTermsValue | None]
 CacheReminderCommand = tuple[int, str, str, str, str, str, str, str, int, int, float, float, str, bool, int, int]
@@ -924,6 +944,7 @@ class NativeCarrierSettlement:
 class NativeModelBinding(Protocol):
     def status(self) -> tuple[int, int]: ...
     def keepalive_account(self, command: KeepaliveAccountCommand) -> KeepaliveAccountValue: ...
+    def binding_policy(self, command: BindingPolicyCommand) -> BindingPolicyValue: ...
     def cache_lifetime(self, command: CacheLifetimeCommand) -> CacheLifetimeValue: ...
     def cache_reminder(self, command: CacheReminderCommand) -> CacheReminderValue: ...
     def mount(self, value: MountWireValue) -> tuple[int, int, int, int]: ...
@@ -1244,6 +1265,7 @@ class NativeModelHost:
         self._binding: NativeModelBinding | None = binding_module.ModelHost(capacity)
         self._endpoint_plans: dict[str, _EndpointPlanCache] = {}
         self._cache_lifetimes: dict[CacheLifetimeCommand, NativeCacheLifetime] = {}
+        self._binding_policies: dict[BindingPolicyCommand, NativeBindingPolicy] = {}
         self._replay_policies: dict[str, _ReplayPolicyCache] = {}
         try:
             self._prepare_replay_policy = binding_module.prepare_replay_policy if binding_module.MODEL_REPLAY_GUARD_PIN_ENABLED == 1 else None
@@ -1320,6 +1342,10 @@ class NativeModelHost:
             self.compile_retry_policy = binding_module.compile_model_retry_policy if binding_module.MODEL_RETRY_POLICY_ENABLED == 1 else None
         except AttributeError:
             self.compile_retry_policy = None
+        try:
+            self.owns_binding_policy = binding_module.MODEL_BINDING_POLICY_ENABLED == 1
+        except AttributeError:
+            self.owns_binding_policy = False
         try:
             self.owns_cache_lifetime = binding_module.MODEL_CACHE_LIFETIME_ENABLED == 1
         except AttributeError:
@@ -1494,7 +1520,8 @@ class NativeModelHost:
         self._endpoint_plans[config.endpoint_id] = _EndpointPlanCache(generation, credential, bindings, plan, cache_affinity)
         return plan
 
-    def prepare_replay_guard(self, spec: LLMEndpointSpec, bindings: ReplayBindings, *, check_route: bool) -> NativeReplayGuard:
+    def prepare_replay_guard(self, spec: LLMEndpointSpec, bindings: ReplayBindings, *, check_route: bool,
+                             effort_updates: bool | None = None) -> NativeReplayGuard:
         if self._prepare_replay_policy is None:
             raise LLMTransportError("native replay policy pins unavailable")
         self._require()
@@ -1506,7 +1533,7 @@ class NativeModelHost:
         if not self._exact_plan_bindings(bindings) or type(check_route) is not bool:
             raise NativeBudgetError(BudgetCode.INVALID, "invalid replay policy facts")
         cached = self._replay_policies.get(spec.endpoint_id)
-        if cached is not None and (cached.spec is spec or cached.spec == spec) and cached.bindings == bindings:
+        if cached is not None and (cached.spec is spec or cached.spec == spec) and cached.bindings == bindings and cached.effort_updates==effort_updates:
             return NativeReplayGuard(cached.pin, check_route)
         from pal.llm.cache_capabilities import supports_effort_updates
         origin = native_origin(spec)
@@ -1514,15 +1541,15 @@ class NativeModelHost:
                         if fingerprint == origin)
         value: ReplayPolicyValue = (
             spec.wire_shape, spec.endpoint_id, spec.model_id, origin, bindings,
-            aliases, spec.thinking_levels_blob, supports_effort_updates(
-                spec.wire_shape, spec.model_id, spec.base_url, spec.capabilities_blob),
+            aliases, spec.thinking_levels_blob, effort_updates if effort_updates is not None else supports_effort_updates(
+                spec.wire_shape,spec.model_id,spec.base_url,spec.capabilities_blob),
         )
         pin = self._prepare_replay_policy(value)
         if pin is None:
             raise NativeBudgetError(BudgetCode.INVALID, "native replay policy pin missing")
         if spec.endpoint_id not in self._replay_policies and len(self._replay_policies) >= self._endpoint_plan_limit:
             self._replay_policies.pop(next(iter(self._replay_policies)))
-        self._replay_policies[spec.endpoint_id] = _ReplayPolicyCache(spec, bindings, pin)
+        self._replay_policies[spec.endpoint_id] = _ReplayPolicyCache(spec,bindings,pin,effort_updates)
         return NativeReplayGuard(pin, check_route)
 
     @staticmethod
@@ -1538,6 +1565,7 @@ class NativeModelHost:
         self._endpoint_plans.clear()
         self._replay_policies.clear()
         self._cache_lifetimes.clear()
+        self._binding_policies.clear()
 
     @staticmethod
     def _mount_receipt(receipt: tuple[int, int, int, int]) -> None:
@@ -1902,6 +1930,33 @@ class NativeModelHost:
             raise LLMTransportError("invalid native recovery budget facts")
         return NativeRecoveryBudgetReceipt(ticket, admitted, estimate, target, high, premium,
             RecoveryBudgetSource(source), _failure(failure) if failure is not None else None, instruction_id)
+
+    def binding_policy(self, assembly: str, *, provider: str, model: str, shape: str, url: str,
+                       capabilities: Mapping[str, Any], minimum: int, threshold: int) -> NativeBindingPolicy:
+        from pal.shared.json_values import freeze_json_mapping, thaw_json
+        from pal.llm.cache_policy import CacheProfileError
+        if not self.owns_binding_policy:
+            raise RuntimeError("native model endpoint binding policy unavailable")
+        key: BindingPolicyCommand = (str(self._image(assembly)), provider, model, shape, url,
+            json.dumps(thaw_json(capabilities), ensure_ascii=False, sort_keys=True,
+                       allow_nan=False, separators=(",", ":")), minimum, threshold)
+        cached = self._binding_policies.get(key)
+        if cached is not None:
+            return cached
+        code, system, valid, why, mode, dialect, profile, strategy, affinity, affinity_profile, marker, economic, options = self._require().binding_policy(key)
+        if code != RegistryCode.OK:
+            raise NativeModelMountError(RegistryCode(code), system)
+        if not valid:
+            raise CacheProfileError(why)
+        wire = json.loads(options)
+        if not isinstance(wire, dict) or mode not in {"disabled", "implicit", "hybrid", "explicit"}:
+            raise LLMTransportError("invalid native model endpoint policy")
+        value = NativeBindingPolicy(mode, dialect, profile, strategy, affinity, affinity_profile,
+                                    marker, economic, freeze_json_mapping(wire))
+        if len(self._binding_policies) >= 256:
+            self._binding_policies.clear()
+        self._binding_policies[key] = value
+        return value
 
     def cache_lifetime(self, assembly: str, *, provider: str, model: str, shape: str, url: str, auth: str,
                        transport: str, requested_ttls: tuple[str, ...], reminder_ttl: int | None, general: bool) -> NativeCacheLifetime:

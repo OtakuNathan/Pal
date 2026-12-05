@@ -2,6 +2,7 @@
 #include "pal_native/model_service.hpp"
 #include "pal_native/model_registry_status.hpp"
 #include "pal_native/model_cache_lifetime.hpp"
+#include "pal_native/model_binding_policy.hpp"
 
 namespace pal::native_v1::model {
 // A component returns an owned service. The enclosing registry generation
@@ -28,6 +29,11 @@ public:
   // Generic fallback is explicit; model images may override the typed
   // descriptor with their route-specific cache lifetime and billing terms.
   virtual CacheLifetime describe_cache(CacheLifetimeQuery query) const noexcept { return reminder_lifetime(std::move(query)); }
+  virtual BindingPolicy describe_binding(BindingPolicyQuery) const noexcept {
+    BindingPolicy refused;
+    refused.diagnostic = "model image did not declare endpoint binding policy";
+    return refused;
+  }
   virtual ~ModelAssembler() = default;
 };
 

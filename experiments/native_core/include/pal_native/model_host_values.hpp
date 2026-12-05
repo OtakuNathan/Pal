@@ -3,6 +3,7 @@
 #include "pal_native/keepalive_account_values.hpp"
 #include "pal_native/cache_reminder_values.hpp"
 #include "pal_native/model_cache_lifetime.hpp"
+#include "pal_native/model_binding_policy.hpp"
 #include "pal_native/batch_series.hpp"
 #include "pal_native/compact_admission_values.hpp"
 #include "pal_native/compact_request.hpp"
@@ -18,6 +19,11 @@ struct HostCacheLifetimeQuery {
   CacheLifetimeQuery query;
 };
 using HostCacheLifetimeReply = RegistryValue<CacheLifetime>;
+struct HostBindingPolicyQuery {
+  std::string image;
+  BindingPolicyQuery query;
+};
+using HostBindingPolicyReply = RegistryValue<BindingPolicy>;
 class RecoveryBinding;
 using RecoveryBindingRef = std::shared_ptr<RecoveryBinding const>;
 struct RecoveryPermit {

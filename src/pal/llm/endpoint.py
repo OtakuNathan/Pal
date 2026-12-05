@@ -6,7 +6,7 @@ import json
 import logging
 import random
 import time
-from collections.abc import Callable, Generator, Iterable, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from threading import RLock
@@ -33,10 +33,10 @@ from pal.llm.native_diagnostic_values import NativeDiagnosticFrames
 from pal.llm.response_evidence import WireResponseEvidence
 from pal.llm.models import LLMEndpointModel
 from pal.llm.model_hooks import ModelHookRegistry
-from pal.llm.native_model_service import NativeCarrierSettlement, NativeCacheLifetime
+from pal.llm.native_model_service import NativeCarrierSettlement, NativeCacheLifetime, NativeBindingPolicy
 from pal.llm.native_model_service import NativeAttemptRejected, NativeAuxKind, NativeBudgetPlan, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeModelHost, NativeModelError, NativeFailure, FailureKind, SubmissionExtent
 from pal.llm.request_contracts import NativeGenerationInput
-from pal.llm.native_model_invocation import marker_keepalive_supported, native_cache_lifetime
+from pal.llm.native_model_invocation import marker_keepalive_supported, native_cache_lifetime, native_binding_policy, native_observer_context
 from pal.llm.native_model_invocation import _failure as native_failure_exception, native_subscription_account, native_subscription_available, resume_native_subscription, NativePreparedEvidence, NativeGenerationSettlement, NativeProjectionBridge, NativePull, NativeRouteAdmission, NativeRouteReason, NativeRetainedPrefix, NativeUpdate, anthropic_keepalive_supported, invoke_native_anthropic_keepalive, iterate_native_auxiliary, iterate_native_model
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint, compile_endpoint_codec
 from pal.llm.endpoint_spec import LLMEndpointSpec, endpoint_spec_fingerprint
@@ -116,6 +116,13 @@ class ShapeEndpointInvoker:
     def native_direct_projection(self) -> bool:
         return bool(self.native_projection_bridge is not None and self.native_projection_bridge.direct)
 
+    def model_binding_policy(self, endpoint: LLMEndpointModel, metadata: Mapping[str, Any]) -> NativeBindingPolicy:
+        host=self.native_model_host
+        if host is None or not self.native_model_required:
+            raise RuntimeError("native endpoint policy owner unavailable")
+        return native_binding_policy(host,self._binding(endpoint),metadata,
+            minimum=self.prompt_cache.minimum_prefix_tokens,threshold=self.prompt_cache.rolling_net_threshold_tokens)
+
     def native_model_for(self, endpoint: LLMEndpointModel, request: LLMRequestIR | None = None, *,
                          allow_marker_generation: bool = True) -> bool:
         if self.native_model_host is None:
@@ -123,7 +130,16 @@ class ShapeEndpointInvoker:
         if not self.native_model_auto:
             return True
         with self._binding_lock:
-            return NativeRouteAdmission.select(self._binding(endpoint), request,
+            binding=self._binding(endpoint)
+            policy=None
+            if self.native_model_required:
+                from pal.llm.cache_policy import CacheProfileError
+                try:
+                    policy=native_binding_policy(self.native_model_host,binding,request.metadata if request is not None else {},
+                        minimum=self.prompt_cache.minimum_prefix_tokens,threshold=self.prompt_cache.rolling_net_threshold_tokens)
+                except CacheProfileError:
+                    return False
+            return NativeRouteAdmission.select(binding, request,
                                                root_instructions=self.native_model_host.supports_root_instructions,
                                                shape_policy=self.native_model_host.supports_shape_policy,
                                                anthropic_scope=self.native_model_host.supports_anthropic_scope,
@@ -134,7 +150,8 @@ class ShapeEndpointInvoker:
                                                gemini_evidence=self.native_model_host.supports_gemini_provider_evidence,
                                                generation_context=self.native_model_host.supports_generation_context,
                                                subscription_access=self.native_direct_projection and native_subscription_available(self.native_model_host),
-                                               vision_projection=self.native_model_host.supports_vision_projection) is NativeRouteReason.DIRECT
+                                               vision_projection=self.native_model_host.supports_vision_projection,
+                                               native_binding=policy) is NativeRouteReason.DIRECT
 
     def _native_marker_generation(self, host: NativeModelHost) -> bool:
         return (self.native_direct_projection and host.supports_marker_evidence and host.supports_wire_diagnostics
@@ -159,7 +176,8 @@ class ShapeEndpointInvoker:
             host = self.native_model_host
             if (not self.native_model_auto or not self.native_direct_projection or host is None
                     or not host.secret_store_configured or not host.supports_api_key_access
-                    or not host.supports_subscription_access or not host.supports_retained_marker_keepalive or not host.owns_cache_lifetime):
+                    or not host.supports_subscription_access or not host.supports_retained_marker_keepalive or not host.owns_cache_lifetime
+                    or not host.owns_binding_policy):
                 raise RuntimeError("native-only model composition is missing its direct access capabilities")
             self.keepalive = NativeCacheKeepalive(host)
             self.prompt_cache.use_native_reminders(host)
@@ -644,10 +662,14 @@ class ShapeEndpointInvoker:
             nonlocal marker_count
             marker_count = count
         host = self.native_model_host
-        from pal.llm.cache_policy import request_cache_context
-        economic = (self.prompt_cache.anthropic_policy(request_cache_context(binding.context, request.metadata))
-                    if host.supports_anthropic_wire_diagnostics and host.supports_anthropic_provider_evidence
-                    and host.supports_anthropic_acceptance else None)
+        from pal.llm.cache_policy import request_cache_context,binding_economic
+        if self.native_model_required:
+            economic=binding_economic(native_binding_policy(host,binding,request.metadata,
+                minimum=self.prompt_cache.minimum_prefix_tokens,threshold=self.prompt_cache.rolling_net_threshold_tokens))
+        else:
+            economic = (self.prompt_cache.anthropic_policy(request_cache_context(binding.context, request.metadata))
+                        if host.supports_anthropic_wire_diagnostics and host.supports_anthropic_provider_evidence
+                        and host.supports_anthropic_acceptance else None)
         program = iterate_native_auxiliary(
             self.native_model_host, binding, request, kind=kind, mode=mode, target=target,
             timeout_seconds=timeout_seconds, control=stream_control, admission=self._native_admission,
@@ -782,6 +804,9 @@ class ShapeEndpointInvoker:
             stream = stream or binding.auth.force_stream
         endpoint = binding.spec
         native_host = self.native_model_host
+        selected_policy = (native_binding_policy(native_host,binding,request.metadata,
+            minimum=self.prompt_cache.minimum_prefix_tokens,threshold=self.prompt_cache.rolling_net_threshold_tokens)
+            if self.native_model_required and native_host is not None else None)
         if native_host is not None and self.native_model_auto and recovery_permit is None:
             with self._binding_lock:
                 reason = NativeRouteAdmission.select(binding, request, root_instructions=native_host.supports_root_instructions,
@@ -794,7 +819,7 @@ class ShapeEndpointInvoker:
                                                    gemini_evidence=native_host.supports_gemini_provider_evidence,
                                                    generation_context=native_host.supports_generation_context,
                                                    subscription_access=self.native_direct_projection and native_subscription_available(native_host),
-                                                   vision_projection=native_host.supports_vision_projection)
+                                                   vision_projection=native_host.supports_vision_projection,native_binding=selected_policy)
             if projection is not None and reason is NativeRouteReason.DIRECT:
                 reason = NativeRouteReason.WIRE_POLICY  # pinned compatibility plan
             if reason is not NativeRouteReason.DIRECT:
@@ -819,10 +844,12 @@ class ShapeEndpointInvoker:
         # Runtime installs the validated turn snapshot; direct invoker callers
         # still resolve trusted endpoint capabilities.
         from pal.llm.cache_policy import request_cache_context
-        capabilities = dict(request_cache_context(binding.context, request.metadata).capabilities)
+        observer = (native_observer_context(binding,request.metadata,selected_policy) if selected_policy is not None else
+                    request_cache_context(binding.context,request.metadata))
+        capabilities=dict(observer.capabilities)
         from pal.llm.replay_compatibility import REPLAY_BINDINGS_KEY
         capabilities[REPLAY_BINDINGS_KEY] = request.metadata.get(REPLAY_BINDINGS_KEY, ())
-        context = replace(binding.context, capabilities=capabilities)
+        context = replace(observer,capabilities=capabilities)
         codec = binding.codec
         # N3 (review NEXT_STEPS §4.1): the owner may hand the immutable,
         # already-projected wire encode for THIS attempt — typed input, not
@@ -847,7 +874,7 @@ class ShapeEndpointInvoker:
                     and native_host.supports_completion_provider_evidence,
                 anthropic_evidence=native_host is not None and native_host.supports_anthropic_wire_diagnostics
                     and native_host.supports_anthropic_provider_evidence and native_host.supports_anthropic_acceptance,
-                native_lifetime=lifetime_resolver)
+                native_lifetime=lifetime_resolver,native_binding=selected_policy)
             encoded = None
         else:
             raw_encoded = projection if projection is not None else codec.encode(request, context)
@@ -1050,7 +1077,7 @@ class ShapeEndpointInvoker:
                     and native_host.supports_completion_provider_evidence,
                 anthropic_evidence=native_host is not None and native_host.supports_anthropic_wire_diagnostics
                     and native_host.supports_anthropic_provider_evidence and native_host.supports_anthropic_acceptance,
-                native_lifetime=lifetime_resolver)
+                native_lifetime=lifetime_resolver,native_binding=selected_policy)
             submitted = False
             prepared_receipt = None
             failure_capture = DecodeFailureCapture()

@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from threading import RLock
 
+from pal.llm.cache_capabilities import PromptCacheCapabilities
 from pal.llm.compaction import native_origin
 from pal.llm.model_adapter import BoundModelAdapter, bind_model_adapter
 from pal.llm.model_hooks import ModelHookRegistry
@@ -69,6 +70,9 @@ def compile_endpoint_codec(
         route_origin=native_origin(spec),
         wire_shape=shape, endpoint_id=spec.endpoint_id, model_id=spec.model_id,
         provider_id=spec.provider, base_url=spec.base_url, capabilities=spec.request_capabilities,
+        # Strict endpoints carry identity only. The selected assembly supplies
+        # policy on admission; do not run the portable binder at construction.
+        native_cache_binding=PromptCacheCapabilities() if native_only else None,
     ), response_hooks=adapter.response_hooks, adapter=adapter)
 
 

@@ -6,6 +6,15 @@ public:
   CacheLifetime describe_cache(CacheLifetimeQuery) const noexcept override {
     return {77, CacheLifetimeSource::model, keepalive::Terms{.125, 2., 3., 1.5, 77, 4}};
   }
+  BindingPolicy describe_binding(BindingPolicyQuery) const noexcept override {
+    BindingPolicy result;
+    result.valid = true;
+    result.mode = "disabled";
+    result.dialect = "none";
+    result.affinity = "none";
+    result.wire_options = {{"send_temperature", false}, {"instructions", false}};
+    return result;
+  }
   ServiceBinding bind(EndpointConfig config, IoPorts io, std::unique_ptr<ShapeFactory> shape, StrategyAccess strategy) noexcept override {
     if(!shape) return {{RegistryCode::bind_refused}};
     config.strategy.emplace(std::move(strategy));

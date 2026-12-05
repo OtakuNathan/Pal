@@ -1,0 +1,280 @@
+#pragma once
+#include "builtin_cache_lifetime.hpp"
+#include "pal_native/model_binding_policy.hpp"
+#include <charconv>
+#include <cmath>
+#include <limits>
+#include <array>
+
+namespace pal::native_v1::model::assembly {
+namespace binding {
+using J = ir::Json;
+inline std::string string_field(J const& value, std::string_view key, std::string fallback = {}) {
+  auto found = value.find(std::string(key));
+  return found != value.end() && found->is_string() ? found->get<std::string>() : std::move(fallback);
+}
+inline bool truth(J const& value) {
+  if(value.is_null()) return false;
+  if(value.is_boolean()) return value.get<bool>();
+  if(value.is_number()) return value.get<double>() != 0;
+  return !value.empty() && (!value.is_string() || !value.get_ref<std::string const&>().empty());
+}
+inline bool truth_field(J const& value, std::string_view key) {
+  auto found = value.find(std::string(key));
+  return found != value.end() && truth(*found);
+}
+inline bool false_field(J const& value, std::string_view key) {
+  auto found = value.find(std::string(key));
+  return found != value.end() && found->is_boolean() && !found->get<bool>();
+}
+inline bool explicit_openai(std::string_view d) { return d == "openai_responses_explicit" || d == "openai_chat_explicit" || d == "openrouter_openai_explicit"; }
+inline bool explicit_anthropic(std::string_view d) { return d == "anthropic_explicit" || d == "openrouter_anthropic_explicit"; }
+inline bool automatic(std::string_view d) { return d == "openai_automatic" || d == "openrouter_automatic" || d == "openrouter_anthropic_automatic"; }
+inline bool explicit_gpt(std::string model) {
+  model = lower(std::move(model));
+  if(model.starts_with("openai/")) model.erase(0, 7);
+  for(std::string_view prefix : {"gpt-5.6", "gpt-6-astra"}) {
+    if(model == prefix) return true;
+    if(model.starts_with(prefix) && model.size() > prefix.size() + 1 && model[prefix.size()] == '-' &&
+       std::all_of(model.begin() + prefix.size() + 1, model.end(),
+                   [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-'; }))
+      return true;
+  }
+  return model == "gpt-6-sol" || model == "gpt-6-luna" || model == "gpt-6.1-sol" || model == "gpt-6.1-terra" || model == "gpt-6.2-astra" ||
+         model == "gpt-6.2-sol";
+}
+inline std::string host(std::string_view url) {
+  auto scheme = url.find("://");
+  if(scheme == url.npos) return {};
+  auto start = scheme + 3, end = url.find_first_of("/?#", start);
+  auto authority = url.substr(start, end == url.npos ? url.size() - start : end - start);
+  if(auto at = authority.rfind('@'); at != authority.npos) authority.remove_prefix(at + 1);
+  if(auto port = authority.find(':'); port != authority.npos) authority = authority.substr(0, port);
+  return lower(std::string(authority));
+}
+inline std::optional<double> number(J const& value) {
+  if(value.is_boolean()) return value.get<bool>() ? 1. : 0.;
+  if(value.is_number()) return value.get<double>();
+  if(value.is_string()) {
+    auto text = trim(value.get<std::string>());
+    if(text.starts_with("+")) text.erase(0, 1);
+    double value = 0;
+    auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
+    if(parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size()) return value;
+  }
+  return {};
+}
+inline double real(J const& value, std::string_view key, double fallback) {
+  auto found = value.find(std::string(key));
+  if(found == value.end() || found->is_null()) return fallback;
+  auto n = number(*found);
+  return n ? std::max(0., *n) : fallback;
+}
+inline std::optional<std::uint64_t> integer(J const& value, std::string_view key, std::uint64_t fallback) {
+  auto found = value.find(std::string(key));
+  if(found == value.end() || found->is_null()) return fallback;
+  if(found->is_number_unsigned()) return found->get<std::uint64_t>();
+  if(found->is_number_integer()) return std::max<std::int64_t>(0, found->get<std::int64_t>());
+  if(found->is_string()) {
+    auto text = trim(found->get<std::string>());
+    if(text.starts_with("+")) text.erase(0, 1);
+    if(text.starts_with("-")) return 0;
+    std::uint64_t out = 0;
+    auto parsed = std::from_chars(text.data(), text.data() + text.size(), out);
+    if(parsed.ec == std::errc::result_out_of_range) return {};
+    return parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size() ? out : fallback;
+  }
+  auto n = number(*found);
+  if(!n) return fallback;
+  if(!std::isfinite(*n) || *n >= 18446744073709551616.) return {};
+  return *n <= 0 ? 0 : static_cast<std::uint64_t>(*n);
+}
+inline bool parameter(J const& capabilities, std::string name) {
+  auto explicit_value = capabilities.find("supports_" + name);
+  if(explicit_value != capabilities.end() && explicit_value->is_boolean()) return explicit_value->get<bool>();
+  auto unsupported = capabilities.find("unsupported_request_parameters");
+  if(unsupported == capabilities.end()) return true;
+  if(unsupported->is_string()) return lower(trim(unsupported->get<std::string>())) != name;
+  if(unsupported->is_array())
+    for(auto const& item : *unsupported)
+      if(item.is_string() && lower(trim(item.get<std::string>())) == name) return false;
+  return true;
+}
+inline bool model_in(std::string_view model, std::initializer_list<std::string_view> values) {
+  return std::find(values.begin(), values.end(), model) != values.end();
+}
+inline J shape_options(BindingPolicyQuery query) {
+  auto& caps = query.capabilities;
+  auto shape = query.shape, model = query.model, url = query.url;
+  while(!url.empty() && url.back() == '/') url.pop_back();
+  bool responses = shape == "openai_response", completion = shape == "openai_completion", messages = shape == "anthropic_messages",
+       gemini = shape == "gemini_interactions";
+  auto instruction = string_field(caps, "request_instruction_mode", "auto");
+  auto out = J::object();
+  out["instructions"] =
+      (responses || completion || messages) ? instruction != "chronological" : gemini && (instruction == "auto" || instruction == "interaction");
+  out["send_temperature"] = parameter(caps, "temperature");
+  if(responses) {
+    auto canonical = model.starts_with("openai/") ? model.substr(7) : model;
+    out["reasoning_context"] = parameter(caps, "reasoning.context");
+    out["send_store"] = parameter(caps, "store");
+    out["send_include"] = parameter(caps, "include");
+    out["instructions_are_suffix"] =
+        (canonical == "gpt-6.2-astra" || canonical == "gpt-6.2-sol") && (url == "https://api.openai.com/v1" || url == "https://openrouter.ai/api/v1");
+    out["effort_updates"] = !truth_field(caps, "access_profile") &&
+                            ((url == "https://api.openai.com/v1" && model_in(canonical, {"gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-sol",
+                                                                                         "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol"})) ||
+                             (url == "https://openrouter.ai/api/v1" && model == "openai/gpt-6.2-sol"));
+  }
+  if(messages) {
+    auto canonical = claude(model);
+    bool scoped = model_in(canonical, {"claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-mythos-5-2", "claude-mythos-5-1", "claude-mythos-5",
+                                       "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-sonnet-5-5", "claude-haiku-5-5"});
+    out["turn_scoped_instructions"] =
+        scoped && (instruction == "auto" || instruction == "turn_scoped") &&
+        (url == "https://api.anthropic.com" || (url == "https://openrouter.ai/api" && model.starts_with("anthropic/") && instruction == "turn_scoped"));
+    out["effort_updates"] =
+        !truth_field(caps, "access_profile") &&
+        ((url == "https://api.anthropic.com" && model_in(canonical, {"claude-fable-5-2", "claude-fable-5-1", "claude-mythos-5-2", "claude-mythos-5-1",
+                                                                     "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-haiku-5-5"})) ||
+         (url == "https://openrouter.ai/api" && model.starts_with("anthropic/") && canonical == "claude-opus-5-5"));
+  }
+  if(messages || gemini) out["temperature_with_reasoning"] = caps.contains("supports_temperature") && caps.at("supports_temperature") == true;
+  if(gemini) out["store"] = string_field(caps, "continuation_mode") != "full";
+  auto sampling = string_field(caps, "sampling_policy");
+  if((responses || completion) && (!caps.contains("sampling_policy") || caps.at("sampling_policy").is_null())) {
+    auto canonical = model.starts_with("openai/") ? model.substr(7) : model;
+    if(model_in(canonical, {"gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol"})) sampling = "unsupported";
+    else if(model_in(canonical, {"gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna"})) sampling = "requires_no_reasoning";
+  }
+  if(!sampling.empty()) out["sampling_policy"] = sampling == "supported" ? "standard" : sampling;
+  return out;
+}
+inline BindingPolicy compile(BindingPolicyQuery query) {
+  BindingPolicy result;
+  auto refuse = [](std::string why) {
+    BindingPolicy value;
+    value.diagnostic = std::move(why);
+    return value;
+  };
+  if(!query.capabilities.is_object()) return refuse("invalid native endpoint capabilities");
+  if(query.capabilities.contains("sampling_policy") && !query.capabilities.at("sampling_policy").is_null() &&
+     !query.capabilities.at("sampling_policy").is_string())
+    return refuse("invalid sampling policy");
+  auto options = query.capabilities.value("prompt_cache", J::object());
+  if(options.is_null()) options = J::object();
+  if(!options.is_object()) return refuse("prompt_cache must be an object");
+  if(auto ttl = options.find("reminder_ttl_seconds");
+     ttl != options.end() && !ttl->is_null() && (!ttl->is_number_integer() || (!ttl->is_number_unsigned() && ttl->get<std::int64_t>() <= 0) || *ttl == 0))
+    return refuse("reminder_ttl_seconds must be a positive integer");
+  std::string explicit_d = "none", implicit_d = "none";
+  auto shape = query.shape, provider = lower(trim(query.provider));
+  bool responses = shape == "openai_response", completion = shape == "openai_completion", messages = shape == "anthropic_messages",
+       gemini = shape == "gemini_interactions";
+  auto configured = string_field(options, "protocol");
+  if(options.contains("protocol") && !options.at("protocol").is_null()) {
+    if(configured == "general" || configured == "none") {
+    } else if(configured == "openai_responses_explicit" && responses) {
+      explicit_d = configured;
+      implicit_d = "openai_automatic";
+    } else if(configured == "openai_chat_explicit" && completion) {
+      explicit_d = configured;
+      implicit_d = "openai_automatic";
+    } else if(configured == "openrouter_openai_explicit" && (responses || completion)) {
+      explicit_d = configured;
+      implicit_d = "openrouter_automatic";
+    } else if(configured == "openrouter_anthropic_explicit" && messages) {
+      explicit_d = configured;
+      implicit_d = "openrouter_automatic";
+    } else if(configured == "anthropic_explicit" && messages) {
+      explicit_d = configured;
+    } else if(configured == "openrouter_anthropic_automatic" && messages) implicit_d = configured;
+    else if((configured == "openai_automatic" || configured == "openrouter_automatic") && (responses || completion)) implicit_d = configured;
+    else return refuse("cache protocol does not support endpoint shape");
+  } else if(!gemini) {
+    bool gateway = provider == "openrouter" || host(query.url) == "openrouter.ai";
+    bool openai = provider == "openai" || provider == "chatgpt";
+    if(gateway) implicit_d = "openrouter_automatic";
+    else if(openai) implicit_d = "openai_automatic";
+    if(messages && (gateway || provider == "anthropic")) explicit_d = gateway ? "openrouter_anthropic_explicit" : "anthropic_explicit";
+    else if((responses || completion) && (gateway || openai) && explicit_gpt(query.model))
+      explicit_d = gateway ? "openrouter_openai_explicit" : responses ? "openai_responses_explicit" : "openai_chat_explicit";
+  }
+  std::string mode = "implicit", profile = trim(string_field(options, "cache_profile")), legacy;
+  if(false_field(options, "enabled")) mode = "disabled";
+  else if(options.contains("mode")) mode = string_field(options, "mode");
+  else if(!profile.empty()) {
+    if(!explicit_openai(explicit_d)) return refuse("cache_profile requires supported OpenAI cache endpoint");
+    std::string profile_d;
+    if(profile == "openai_explicit_economic_v1") {
+      mode = "explicit";
+      profile_d = "openai_responses_explicit";
+      legacy = "openai_session_chase_tail_v2";
+    } else if(profile == "openrouter_astra_legacy_explicit") {
+      mode = "explicit";
+      profile_d = "openrouter_openai_explicit";
+      legacy = "openai_session_chase_tail_v2";
+    } else if(profile == "openrouter_astra_provider_implicit") {
+      mode = "implicit";
+      profile_d = "openrouter_automatic";
+      legacy = "provider_implicit";
+    } else if(profile == "openrouter_astra_hybrid_anchor") {
+      mode = "hybrid";
+      profile_d = "openrouter_automatic";
+      legacy = "fixed_anchors";
+    } else return refuse("unknown cache_profile");
+    auto dialect = string_field(options, "dialect");
+    if(!dialect.empty() && dialect != profile_d && dialect != explicit_d) return refuse("cache_profile conflicts with explicit dialect");
+    result.profile_id = profile;
+  } else if(truth_field(options, "dialect")) {
+    auto dialect = string_field(options, "dialect");
+    if(dialect == "none") mode = "disabled";
+    else if(explicit_openai(dialect) || explicit_anthropic(dialect)) {
+      if(explicit_d != dialect) return refuse("cache dialect does not match endpoint protocol");
+      mode = "explicit";
+    } else if(automatic(dialect)) mode = "implicit";
+    else return refuse("unknown cache dialect");
+  }
+  if(mode == "hybrid" && !explicit_openai(explicit_d)) return refuse("cache mode unavailable");
+  if(mode == "explicit" && !explicit_openai(explicit_d) && !explicit_anthropic(explicit_d)) return refuse("cache mode unavailable");
+  if(mode != "disabled" && mode != "implicit" && mode != "hybrid" && mode != "explicit") return refuse("cache mode unavailable");
+  if(options.contains("mode") && mode == "disabled" && !false_field(options, "enabled")) return refuse("cache mode unavailable");
+  auto dialect = mode == "disabled" ? "none" : mode == "implicit" ? implicit_d : explicit_d;
+  result.mode = mode;
+  result.dialect = dialect;
+  auto raw_profile = string_field(options, "cache_profile");
+  if(truth_field(options, "cache_profile") && !options.at("cache_profile").is_string()) return refuse("invalid cache profile identity");
+  result.affinity = "none";
+  result.affinity_profile = raw_profile;
+  if(mode == "disabled" || (mode == "implicit" && (dialect == "none" || dialect == "openrouter_anthropic_automatic"))) result.affinity_profile.clear();
+  else if(mode == "implicit") {
+    if(dialect == "openai_automatic") result.affinity = "key";
+    else if(dialect == "openrouter_automatic") result.affinity = result.profile_id.empty() ? "session" : "key_session";
+    else return refuse("unsupported automatic cache policy");
+  } else if(explicit_openai(dialect) && (responses || completion)) {
+    bool gateway = dialect == "openrouter_openai_explicit";
+    auto url = query.url;
+    while(!url.empty() && url.back() == '/') url.pop_back();
+    auto limit =
+        responses && (url == "https://api.openai.com/v1" || url == "https://openrouter.ai/api/v1") && !truth_field(query.capabilities, "access_profile") ? 52u
+                                                                                                                                                         : 4u;
+    result.marker = BindingMarker{gateway, mode == "hybrid" ? 2u : limit};
+    result.affinity = gateway ? "key_session" : "key";
+  } else if(mode == "explicit" && messages && explicit_anthropic(dialect)) {
+    bool gateway = dialect == "openrouter_anthropic_explicit";
+    auto minimum = integer(options, "minimum_tokens", query.minimum), threshold = integer(options, "net_threshold_tokens", query.threshold);
+    auto read = real(options, "read_multiplier", .1), anchor = real(options, "anchor_write_multiplier", 2.),
+         frontier = real(options, "frontier_write_multiplier", real(options, "write_multiplier", 1.25));
+    if(!minimum || !threshold || !std::isfinite(read) || !std::isfinite(anchor) || !std::isfinite(frontier))
+      return refuse("unrepresentable native Anthropic economics");
+    auto generation = string_field(options, "generation", "0");
+    result.economic = BindingEconomics{gateway, *minimum, *threshold, read, anchor, frontier, generation.empty() ? "0" : generation};
+    result.affinity = gateway ? "session" : "none";
+  } else return refuse("unsupported explicit cache policy");
+  result.strategy = mode == "explicit" && !result.economic ? "openai_session_chase_tail_v2" : mode == "hybrid" ? "fixed_anchors" : legacy;
+  result.wire_options = shape_options(query);
+  result.valid = true;
+  return result;
+}
+}
+}

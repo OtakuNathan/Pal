@@ -1,5 +1,6 @@
 #pragma once
 #include "pal_native/model_cache_lifetime.hpp"
+#include "pal_native/model_binding_policy.hpp"
 #include "pal_native/model_assembly.hpp"
 #include "pal_native/model_registry_status.hpp"
 #include <filesystem>
@@ -104,6 +105,7 @@ public:
                                                 IoPorts) noexcept;
   [[nodiscard]] BoundService bind(std::string) const noexcept;
   [[nodiscard]] RegistryValue<CacheLifetime> describe_cache(std::filesystem::path, CacheLifetimeQuery) const noexcept;
+  [[nodiscard]] RegistryValue<BindingPolicy> describe_binding(std::filesystem::path, BindingPolicyQuery) const noexcept;
   // Detached settlement pins include replaced images still owning streams.
   [[nodiscard]] RegistryValue<std::vector<BoundService>> settlement_services() const noexcept;
   [[nodiscard]] RegistryStatus retire(std::string) noexcept;

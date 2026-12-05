@@ -5,11 +5,14 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 import math
 from types import MappingProxyType
-from typing import Any, Literal, Mapping
+from typing import Any, Literal, Mapping, TYPE_CHECKING
 from pal.llm.cache_capabilities import CacheProfileError, PromptCacheDialect, explicit_lookup_limit
 from pal.llm.ir import WireShape
 from pal.llm.cache_tail import POLICY
 from pal.llm.shapes.base import ShapeContext
+
+if TYPE_CHECKING:
+    from pal.llm.native_model_service import NativeBindingPolicy
 
 @dataclass(frozen=True)
 class CacheProfile:
@@ -287,3 +290,22 @@ def native_response_marker_policy(context: ShapeContext) -> NativeGenerationMark
 
 def native_completion_marker_policy(context: ShapeContext) -> NativeGenerationMarkerPolicy | None:
     return native_generation_marker_policy(context) if context.wire_shape is WireShape.OPENAI_COMPLETION else None
+
+def binding_affinity(policy: NativeBindingPolicy) -> NativeCacheAffinity:
+    return NativeCacheAffinity(CacheAffinityKind(policy.affinity),policy.affinity_profile)
+
+
+def binding_marker(policy: NativeBindingPolicy, shape: WireShape) -> NativeGenerationMarkerPolicy | None:
+    if policy.marker is None:
+        return None
+    gateway,limit=policy.marker
+    if policy.mode not in ("explicit","hybrid"):
+        raise CacheProfileError("native marker binding has invalid mode")
+    return NativeGenerationMarkerPolicy(policy.mode,gateway,limit,binding_affinity(policy),shape)
+
+
+def binding_economic(policy: NativeBindingPolicy) -> NativeAnthropicPolicy | None:
+    if policy.economic is None:
+        return None
+    gateway,minimum,threshold,read,anchor,frontier,generation=policy.economic
+    return NativeAnthropicPolicy(gateway,minimum,threshold,read,anchor,frontier,binding_affinity(policy),generation)
