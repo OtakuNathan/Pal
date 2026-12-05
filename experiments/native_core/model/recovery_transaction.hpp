@@ -76,6 +76,11 @@ class Transaction {
              !std::any_of(discarded_.begin(), discarded_.end(), duplicate);
     });
   }
+  bool valid_fresh(lease::access::shared_access<RecoveryFragment const> value) const noexcept {
+    // One root for both predicates; full-expression temporaries would
+    // otherwise retain two independent lineages over the same fragment.
+    return valid(value) && fresh(std::move(value));
+  }
   static bool committed(ir::ResponseRef value) noexcept { return recovery_policy::response_committed_tools(std::move(value)); }
   Step invalid() const noexcept { return {Action::invalid, ticket_, continuations_, policy_.upper}; }
 
@@ -120,7 +125,7 @@ public:
     return advance<Event::AdmitContinuation>(Action::submit_continuation);
   }
   Step accepted(std::uint64_t ticket, RecoveryFragment value) {
-    if(!exact(ticket) || !valid(lease::access::make_ro(std::as_const(value))) || !fresh(lease::access::make_ro(std::as_const(value))) ||
+    if(!exact(ticket) || !valid_fresh(lease::access::make_ro(std::as_const(value))) ||
        (phase_.state() != State::AwaitingEscalation && phase_.state() != State::AwaitingContinuation))
       return invalid();
     current_ = std::move(value);

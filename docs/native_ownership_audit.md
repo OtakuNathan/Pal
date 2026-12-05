@@ -274,3 +274,11 @@ module/host ABI is 78, IR shared-library soname is 20; old images must not
 be mixed with the new host. Both release and checked builds must use the
 same dependency revision, and an image's code must remain loaded until
 every transferred Lease is joined.
+
+The full checking profile also caught an independent recovery borrow:
+two root temporaries in one conditional can both live to the end of
+the full expression. The recovery acceptance path now validates and
+checks freshness through copies of one read lineage, released before
+moving the fragment. The checked recovery/strict/access/history
+regressions passed (189 tests), in addition to the full checked CTest
+and 22/22 endpoint matrix on the corrected image ABI.
