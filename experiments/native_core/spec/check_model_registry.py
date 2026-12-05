@@ -821,6 +821,22 @@ def main() -> int:
             "--check", "--terminals", '{"Closed"}')
         check(poll, poll.stem)
         check(poll_safety, poll_safety.stem, extra_support=poll)
+        reclaim = SPEC / "ObservationReclaimSafety.tla"
+        check(reclaim, reclaim.stem, extra_support=poll)
+        premature = work / "observation_reclaim_before_join"
+        premature.mkdir()
+        source = reclaim.read_text()
+        gate = r"/\ consumed=joined "
+        if source.count(gate) != 1:
+            raise AssertionError("observation reclaim gate missing or ambiguous")
+        (premature / reclaim.name).write_text(source.replace(gate, "", 1))
+        (premature / "ObservationReclaimSafety.cfg").write_text(
+            "SPECIFICATION SafetySpec\nCONSTANT MaxTicket=3\n"
+            "INVARIANT ReclaimedAfterAccess\nCHECK_DEADLOCK FALSE\n"
+        )
+        check(premature / reclaim.name, premature.name, invariant="ReclaimedAfterAccess", extra_support=poll)
+        for resource in ("BlockingReplyOwnership", "PublishedSlotSafety"):
+            check(SPEC / f"{resource}.tla", resource)
         poll_mutants = (
             ("activity_publishes_credit", r""" /\ last'="activity"
   /\ UNCHANGED <<state,event,nextTicket,pending,queued,ready,delivered,dispatched>> """.strip(),

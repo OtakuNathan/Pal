@@ -38,27 +38,27 @@ public:
   BoundInvocation(BoundInvocation&&) noexcept = default;
   BoundInvocation(BoundInvocation const&) = delete;
   // Member order matters: destroy module-owned invocation before the pin.
-  template <class Handler> void start(Handler&& handler) && {
+  template <class Handler> void start(Handler handler) && {
     if(refusal_) {
-      std::forward<Handler>(handler)(portal::async_result<R>(portal::async_error_tag, refusal_));
+      handler(portal::async_result<R>(portal::async_error_tag, refusal_));
       return;
     }
     auto pin = std::move(generation_);
     if(!pin) {
-      std::forward<Handler>(handler)(portal::async_result<R>(portal::async_error_tag, std::make_error_code(std::errc::operation_canceled)));
+      handler(portal::async_result<R>(portal::async_error_tag, std::make_error_code(std::errc::operation_canceled)));
       return;
     }
     auto error = detail::admission_error(*pin, new_work_);
     if(error || !call_) {
       call_.reset();
       if(!error) error = std::make_error_code(std::errc::operation_canceled);
-      std::forward<Handler>(handler)(portal::async_result<R>(portal::async_error_tag, error));
+      handler(portal::async_result<R>(portal::async_error_tag, error));
       return;
     }
     detail::CallGuard guard(*pin);
     auto call = std::move(*call_);
     call_.reset();
-    std::move(call).start([pin, handler = std::forward<Handler>(handler)](portal::async_result<R> result) mutable noexcept {
+    std::move(call).start([pin, handler = std::move(handler)](portal::async_result<R> result) mutable noexcept {
       detail::CallGuard callback_guard(*pin);
       handler(std::move(result));
     });

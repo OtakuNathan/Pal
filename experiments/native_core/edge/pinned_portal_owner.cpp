@@ -79,9 +79,9 @@ std::string python_diagnostic(std::string message) {
   return message;
 }
 
-template <class Call> decltype(auto) portal_call(Call&& call) {
+template <class Call> decltype(auto) portal_call(Call call) {
   try {
-    return std::forward<Call>(call)();
+    return std::move(call)();
   } catch(Backend::python_error const& error) {
     error.restore();
     // Do not let a Portal exception retaining PyObject references escape the
@@ -224,9 +224,9 @@ public:
   }
 
 private:
-  template <class Call> auto session_call(Method method, Call&& call) -> std::invoke_result_t<Call> {
+  template <class Call> auto session_call(Method method, Call call) -> std::invoke_result_t<Call> {
     context_.set_callable(methods_[static_cast<std::size_t>(method)].callable());
-    return portal_call(std::forward<Call>(call));
+    return portal_call(std::move(call));
   }
   template <class Op> typename Op::Result call_effect(Op const& op, Ticket const& ticket) {
     try {
@@ -236,10 +236,10 @@ private:
     } catch(wire::WireFault const& error) { throw OwnerFault(error.fault); }
   }
 
-  template <class Call> void best_effort(Method method, Call&& call) noexcept {
+  template <class Call> void best_effort(Method method, Call call) noexcept {
     if(!session_) return;
     try {
-      session_call(method, std::forward<Call>(call));
+      session_call(method, std::move(call));
     } catch(...) {}
   }
 

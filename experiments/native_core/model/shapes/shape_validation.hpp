@@ -91,26 +91,24 @@ inline std::optional<Failure> validate_messages(EndpointConfig const& config, ir
     auto fields = m.metadata.size();
     // Provider-reported terminal diagnostics are opaque satellites; they
     // never participate in request encoding or tool authorization.
-    if(auto satellite = m.metadata.lookup("provider_response_metadata"); satellite) {
-      if(m.role != ir::Role::assistant || !satellite->is_object()) return invalid_shape_request("invalid provider response metadata");
+    if(m.metadata.contains("provider_response_metadata")) {
+      if(m.role != ir::Role::assistant || !m.metadata.read_field("provider_response_metadata", false, [](ir::Json const& v) { return v.is_object(); }))
+        return invalid_shape_request("invalid provider response metadata");
       --fields;
     }
-    if(m.metadata.lookup("continuity_part_index") && m.metadata.continuity_start()) --fields;
-    if(auto adapted = m.metadata.lookup("protocol_tool_inventory_adapted");
-       m.role == ir::Role::assistant && adapted && adapted->is_boolean() && adapted->get<bool>())
-      --fields;
-    if(auto flag = m.metadata.lookup("preserve_replay_for_output_recovery"); flag) {
-      if(!config.response_hooks || !flag->is_boolean() || !flag->get<bool>() || m.role != ir::Role::assistant || !m.replay ||
+    if(m.metadata.contains("continuity_part_index") && m.metadata.continuity_start()) --fields;
+    if(m.role == ir::Role::assistant && m.metadata.is_true("protocol_tool_inventory_adapted")) --fields;
+    if(m.metadata.contains("preserve_replay_for_output_recovery")) {
+      if(!config.response_hooks || !m.metadata.is_true("preserve_replay_for_output_recovery") || m.role != ir::Role::assistant || !m.replay ||
          m.replay->endpoint_id != config.endpoint_id || m.replay->model_id != config.model_id || m.replay->shape.value != config.shape.value ||
          m.prompt_region == ir::Region::stable_system || m.prompt_region == ir::Region::settled_history)
         return invalid_shape_request("invalid private recovery replay");
       --fields;
     }
     if(fields) {
-      auto committed = m.metadata.lookup("committed_items");
-      auto effort = m.metadata.lookup("pal_effort_update");
-      if(fields != 1 || !((m.role == ir::Role::assistant && committed && committed->is_array()) ||
-                          (features.effort_updates && m.role == ir::Role::user && effort && effort->is_object())))
+      auto committed = m.metadata.read_field("committed_items", false, [](ir::Json const& v) { return v.is_array(); });
+      auto effort = m.metadata.read_field("pal_effort_update", false, [](ir::Json const& v) { return v.is_object(); });
+      if(fields != 1 || !((m.role == ir::Role::assistant && committed) || (features.effort_updates && m.role == ir::Role::user && effort)))
         return failure(FailureKind::unsupported, Extent::not_submitted, "native converter metadata feature not yet implemented");
     }
     if(m.replay && (m.role != ir::Role::assistant || !replay_identity(*m.replay, config)))

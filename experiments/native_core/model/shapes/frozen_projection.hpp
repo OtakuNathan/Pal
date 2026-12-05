@@ -479,7 +479,7 @@ public:
            can_inspect_state(cached_->state, purpose);
   }
   template <class Output, class Validate, class Finish>
-  ShapeResult<Output> project(EndpointConfig const& config, ir::Request const& request, WireStorage& storage, Validate&& validate, bool omit_updates,
+  ShapeResult<Output> project(EndpointConfig const& config, ir::Request const& request, WireStorage& storage, Validate validate, bool omit_updates,
                               ProjectionUse use, Finish finish, ProjectionPurpose purpose = ProjectionPurpose::ordinary) {
     if(!request.has_prefix()) return invalid_shape_request("missing frozen projection source");
     std::optional<Entry> replacement;
@@ -560,11 +560,11 @@ public:
     return result;
   }
   template <class Validate, class Prepare>
-  ShapeResult<http::Request> encode_with(EndpointConfig const& config, ir::Request const& request, WireStorage& storage, Validate&& validate, Prepare&& prepare,
+  ShapeResult<http::Request> encode_with(EndpointConfig const& config, ir::Request const& request, WireStorage& storage, Validate validate, Prepare prepare,
                                          bool omit_updates = false, ProjectionPurpose purpose = ProjectionPurpose::ordinary,
                                          ProjectionUse use = ProjectionUse::encode) {
     return project<http::Request>(
-        config, request, storage, std::forward<Validate>(validate), omit_updates, use,
+        config, request, storage, std::move(validate), omit_updates, use,
         [&](State& current, ir::Json& root) -> ShapeResult<http::Request> {
           auto prepared = [&] {
             if constexpr(requires { prepare(config, current, root); }) return prepare(config, current, root);
@@ -581,9 +581,9 @@ public:
         purpose);
   }
   template <class Validate>
-  ShapeResult<http::Request> encode(EndpointConfig const& config, ir::Request const& request, bool streaming, WireStorage& storage, Validate&& validate,
+  ShapeResult<http::Request> encode(EndpointConfig const& config, ir::Request const& request, bool streaming, WireStorage& storage, Validate validate,
                                     GenerationEvidence* evidence = nullptr) {
-    return encode_with(config, request, storage, std::forward<Validate>(validate),
+    return encode_with(config, request, storage, std::move(validate),
                        [streaming, &request, evidence, &storage](EndpointConfig const& c, State& current, ir::Json& root) -> ShapeResult<http::Request> {
                          if constexpr(requires { Converter::finalize_projection_generation(c, request, current, root, evidence, storage); }) {
                            if(auto error = Converter::finalize_projection_generation(c, request, current, root, evidence, storage)) return std::move(*error);

@@ -193,10 +193,24 @@ public:
     auto value = fields_.find("continuity_part_index");
     return value != fields_.end() && ((value->is_number() && *value == 0) || (value->is_boolean() && !value->get<bool>()));
   }
-  [[nodiscard]] Json const* lookup(std::string_view key) const {
-    if(!visible(key)) return nullptr;
+  [[nodiscard]] bool contains(std::string_view key) const { return visible(key) && fields_.contains(key); }
+  // Identity comparison is a scalar fact, not an escaping field address.
+  [[nodiscard]] bool same_visible_field(MetadataView other, std::string_view key) const {
+    if(!visible(key) || !other.visible(key)) return false;
+    auto a = fields_.find(key), b = other.fields_.find(key);
+    return a != fields_.end() && b != other.fields_.end() && std::addressof(*a) == std::addressof(*b);
+  }
+  // No JSON pointer or iterator may escape this projection. The enclosing
+  // immutable message pin proves lifetime; Lease scopes the field access.
+  template <class R, class F> [[nodiscard]] R read_field(std::string_view key, R absent, F fn) const {
+    static_assert(!std::is_pointer_v<R> && !std::is_reference_v<R> && !std::ranges::borrowed_range<R>);
+    if(!visible(key)) return absent;
     auto it = fields_.find(key);
-    return it == fields_.end() ? nullptr : &*it;
+    if(it == fields_.end()) return absent;
+    return lease::access::make_ro(static_cast<Json const&>(*it)).read(std::move(fn));
+  }
+  [[nodiscard]] bool is_true(std::string_view key) const {
+    return read_field(key, false, [](Json const& value) { return value.is_boolean() && value.get<bool>(); });
   }
   Json materialize() const {
     if(selection_ == MetadataSelection::all) return fields_;
@@ -430,13 +444,13 @@ public:
   FrozenLeft& operator=(FrozenLeft const&) = delete;
   // Borrow only on the owner loop. The enclosing Ref pins the stable
   // referent; Lease expresses access, not lifetime. Do not escape a view.
-  template <class F> auto read(F&& fn) const {
+  template <class F> auto read(F fn) const {
     using Result = std::invoke_result_t<F, FrozenLeftData const&>;
     static_assert(std::is_void_v<Result> || std::is_integral_v<Result> || std::is_same_v<Result, FrozenLeftRef> || std::is_same_v<Result, MessageBatch> ||
                       std::is_same_v<Result, LeftStamp>,
                   "frozen read returns only owning/scalar values, not a borrowed view");
     auto ro = read_;
-    return ro.read(std::forward<F>(fn));
+    return ro.read(std::move(fn));
   }
 };
 struct Request {

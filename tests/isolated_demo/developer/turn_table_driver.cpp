@@ -481,8 +481,8 @@ void frozen_span_contract() {
   auto selected = model_range.messages(), logical = raw_range.messages();
   check(selected.size() == 2 && selected[0].metadata.size() == 0 && logical[0].metadata.size() == 2);
   for(std::size_t i = 0; i < selected.size(); ++i) check(&selected[i].parts == &logical[i].parts && &selected[i].replay == &logical[i].replay);
-  check(selected[1].metadata.lookup("committed_items") == logical[1].metadata.lookup("committed_items"));
-  check(!selected[1].metadata.lookup("conversation_origin") && logical[1].metadata.lookup("conversation_origin"));
+  check(selected[1].metadata.same_visible_field(logical[1].metadata, "committed_items"));
+  check(!selected[1].metadata.contains("conversation_origin") && logical[1].metadata.contains("conversation_origin"));
   auto wire_json = ir::encode_message(selected[1]);
   check(std::get<ir::Json>(wire_json).at("metadata") == ir::Json{{"committed_items", ir::Json::array()}});
   auto rebuilt = project_frozen_compact(marked.pin, "[]", true, pal::native_v1::model::replay::window_schema);
@@ -975,7 +975,7 @@ void pinned_history_range_contract() {
   auto r = (*composed.raw->slices().begin()).messages();
   auto w = (*composed.wire->slices().begin()).messages();
   check(&r[0].parts == &w[0].parts && &r[0].replay == &w[0].replay);
-  check(r[0].metadata.lookup("conversation_timestamp") && !w[0].metadata.lookup("conversation_timestamp"));
+  check(r[0].metadata.contains("conversation_timestamp") && !w[0].metadata.contains("conversation_timestamp"));
   check(r[0].prompt_region == ir::Region::active_history && same_range_message(r[0], w[0]));
   check(std::get<ir::Text>(w[0].parts[0]).text.size() == 1024 * 1024 && w[0].replay->payload == owner->message.replay->payload);
   namespace replay = pal::native_v1::model::replay;

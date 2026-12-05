@@ -20,8 +20,8 @@
 #include "jacquard/machine.hpp"
 
 namespace pal::native_v1::model::shapes {
-template <class Result, class Done, class Value> portal::async_submission complete(Done& done, Value&& value) noexcept {
-  done.finish(portal::async_result<Result>(Result(std::forward<Value>(value))));
+template <class Result, class Done, class Value> portal::async_submission complete(Done& done, Value value) noexcept {
+  done.finish(portal::async_result<Result>(Result(std::move(value))));
   return portal::async_submission::accept();
 }
 

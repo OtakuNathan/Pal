@@ -55,14 +55,14 @@ struct CompactSeedPins {
   std::shared_ptr<const ::pal::native_v1::ir::Json> prefix;
   ::pal::native_v1::model::replay::CompactMarkerPin marker{};
   ::pal::native_v1::history::CompactPrefixRef prefix_view() const noexcept {
-    if(prefix) return std::cref(*prefix);
+    if(prefix) return lease::access::make_ro(*prefix);
     return {};
   }
 };
 inline auto insert_pinned_compact_seed(::pal::native_v1::history::CompactSuccessorPin pin, std::string envelope, CompactSeedPins pins) {
   if(!pins.output.value) return ::pal::native_v1::history::FrozenCompactInput{{::pal::native_v1::history::TableCode::invalid, "missing compact output pin"}};
   return ::pal::native_v1::history::insert_compact_seed(std::move(pin), std::move(envelope), ::pal::native_v1::model::replay::window_schema,
-                                                        std::cref(*pins.output.value), pins.prefix_view(), std::move(pins.marker));
+                                                        lease::access::make_ro(*pins.output.value), pins.prefix_view(), std::move(pins.marker));
 }
 using ::pal::native_v1::history::read_compact_input;
 using ::pal::native_v1::history::read_frozen_compact_refs;
@@ -265,8 +265,8 @@ public:
         [pin = std::move(pin), whole, intra, stamp = std::move(stamp), seed = std::move(seed), references, pins = std::move(pins)](Table& table) mutable {
           auto decode = [pins = std::move(pins)](std::string_view shell) -> ::pal::native_v1::history::TurnResult {
             if(!pins.output.value) return ::pal::native_v1::history::TableOutcome{::pal::native_v1::history::TableCode::invalid, "missing compact output pin"};
-            return ::pal::native_v1::history::decode_pinned_compact_turn(shell, *pins.output.value, ::pal::native_v1::model::replay::window_schema,
-                                                                         pins.prefix_view(), pins.marker);
+            return ::pal::native_v1::history::decode_pinned_compact_turn(shell, lease::access::make_ro(*pins.output.value),
+                                                                         ::pal::native_v1::model::replay::window_schema, pins.prefix_view(), pins.marker);
           };
           return table.prepare_compact_install(std::move(pin), {whole.value, intra.value}, std::move(stamp), std::move(seed), references, std::move(decode));
         });

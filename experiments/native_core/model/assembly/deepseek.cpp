@@ -87,8 +87,7 @@ ir::Result<std::string> recovery_prefix(ir::RequestRef request) {
         if(message.semantic_kind != "output_continuation") return std::string{};
       }
       if(message.role == ir::Role::user && message.semantic_kind == "output_continuation") continue;
-      auto flag = message.metadata.lookup("preserve_replay_for_output_recovery");
-      if(message.role == ir::Role::assistant && flag && flag->is_boolean() && flag->get<bool>()) {
+      if(message.role == ir::Role::assistant && message.metadata.is_true("preserve_replay_for_output_recovery")) {
         auto text = replay_text(message);
         if(text.empty()) return grammar_error("DeepSeek recovery replay has no text");
         fragments.push_back(std::move(text));

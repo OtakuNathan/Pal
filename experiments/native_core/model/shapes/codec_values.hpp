@@ -17,7 +17,7 @@ struct ObservationBatchCore {
   ObservationBatchCore() = default;
   template <class T>
     requires std::constructible_from<Observation, T>
-  ObservationBatchCore(T&& value) : first(std::forward<T>(value)) {}
+  ObservationBatchCore(T value) : first(std::move(value)) {}
   ir::Status add_result(Observation value) {
     if(std::holds_alternative<Activity>(value)) return {};
     if(semantic_terminal(tail.empty() ? first : tail.back())) return semantic_error("observation after semantic terminal");

@@ -1693,21 +1693,21 @@ public:
   // One public presentation credit may consume several lower observations.
   // The generated host remains Pulling and retains the exact generation
   // throughout. Only a head, semantic value or terminal joins the credit.
-  void presentation_step(HostNumber number, HostStreamAccess entry, std::shared_ptr<AsyncObservation> channel, PollTicket ticket) noexcept {
+  void presentation_step(HostNumber number, HostStreamAccess entry, AsyncObservation::Producer producer) noexcept {
     auto operation = entry.service.next({entry.lower});
-    invoke(std::move(operation), Extent::unknown, [this, number, channel = std::move(channel), ticket](Observation value) mutable noexcept {
+    invoke(std::move(operation), Extent::unknown, [this, number, producer](Observation value) mutable noexcept {
       if(auto* activity = std::get_if<Activity>(&value); activity && !activity->http_status && activity->headers.empty() && activity->evidence.empty() &&
                                                          !activity->wire_send && !activity->first_socket_frame) {
         // A new FF task avoids reentrant module calls and lets cancellation
         // or drain run between heartbeat observations. The candidate task
-        // holds the existing channel lifetime; on rejection the original
-        // pin joins the same credit with an explicit failure.
-        auto resume = [this, number, channel, ticket]() mutable noexcept {
+        // carries the same ticket; on rejection the original completion
+        // port joins the credit with an explicit failure.
+        auto resume = [this, number, producer]() mutable noexcept {
           auto access = streams_.read([number](HostStreams const& streams) -> std::optional<HostStreamAccess> {
             return streams.pulling(number) ? streams.lookup(number) : std::nullopt;
           });
           if(!access) host_invariant("native presentation lost its pending stream");
-          presentation_step(number, std::move(*access), std::move(channel), ticket);
+          presentation_step(number, std::move(*access), producer);
         };
         static_assert(sizeof(decltype(resume)) <= Task::sbo_size && alignof(decltype(resume)) <= Task::align,
                       "presentation heartbeat continuation must remain inline");
@@ -1715,30 +1715,29 @@ public:
         if(ff_.try_dispatch_batch(&continuation, 1) == 1) return;
         value = host_failure(FailureKind::unavailable, Extent::unknown, "native presentation continuation refused");
       }
-      finish_observation(number, std::move(value),
-                         [channel = std::move(channel), ticket](Observed joined) mutable noexcept { channel->complete(ticket, std::move(joined)); });
+      finish_observation(number, std::move(value), [producer](Observed joined) mutable noexcept { producer.complete(std::move(joined)); });
     });
   }
-  void next_presentation(HostNumber number, std::shared_ptr<AsyncObservation> channel, PollTicket ticket) noexcept {
+  void next_presentation(HostNumber number, AsyncObservation::Producer producer) noexcept {
     auto found = streams_.write([number](HostStreams& streams) { return streams.begin_pull(number, true); });
     if(auto* failure = std::get_if<Failure>(&found)) {
-      channel->complete(ticket, HostObservation(std::move(*failure)));
+      producer.complete(HostObservation(std::move(*failure)));
       return;
     }
     auto entry = std::move(std::get<HostStreamAccess>(found));
     if(entry.heartbeat_token.value) {
       if(!heartbeat_current(entry.heartbeat_token)) {
         finish_observation(number, host_failure(FailureKind::closed, Extent::not_submitted, "native keepalive token retired"),
-                           [channel = std::move(channel), ticket](Observed joined) mutable noexcept { channel->complete(ticket, std::move(joined)); });
+                           [producer](Observed joined) mutable noexcept { producer.complete(std::move(joined)); });
         return;
       }
       streams_.write([number](HostStreams& streams) { streams.authorize_heartbeat(number); });
     }
     if(retry_slot(number)) {
-      retry_next(number, true, [channel = std::move(channel), ticket](Observed joined) mutable noexcept { channel->complete(ticket, std::move(joined)); });
+      retry_next(number, true, [producer](Observed joined) mutable noexcept { producer.complete(std::move(joined)); });
       return;
     }
-    presentation_step(number, std::move(entry), std::move(channel), ticket);
+    presentation_step(number, std::move(entry), producer);
   }
   template <class Done> void cancel(HostNumber number, Done done) {
     auto entry = streams_.read([number](HostStreams const& streams) { return streams.lookup(number); });
@@ -1993,15 +1992,15 @@ class ModelHostLane {
   HostInit init_{};
   bool started_ = false;
   std::atomic<bool> accepting_{true};
-  using PollIndex = std::map<std::uint64_t, std::shared_ptr<AsyncObservation>>;
+  using PollIndex = std::map<std::uint64_t, std::unique_ptr<AsyncObservation>>;
   const std::thread::id consumer_ = std::this_thread::get_id();
   execution::OwnerCell<PollIndex> polls_;
   bool on_consumer() const noexcept { return consumer_ == std::this_thread::get_id(); }
-  std::shared_ptr<AsyncObservation> poll_channel(HostNumber number) const {
-    return polls_.read([number](PollIndex const& values) {
-      auto found = values.find(number.value);
-      return found == values.end() ? std::shared_ptr<AsyncObservation>{} : found->second;
-    });
+  // Closed entries whose notification raced the producer's final access
+  // remain exclusively owned here and are reclaimed without waiting.
+  std::vector<std::unique_ptr<AsyncObservation>> retired_polls_;
+  void collect_retired_polls() noexcept {
+    std::erase_if(retired_polls_, [](auto const& channel) { return channel->reclaimable(); });
   }
   static void entry(void* raw) noexcept { static_cast<ModelHostLane*>(raw)->run(); }
   void run() noexcept {
@@ -2095,25 +2094,33 @@ public:
   PollAdmission begin_poll(HostNumber number, bool presentation = false) noexcept {
     if(!on_consumer()) return {{PollCode::wrong_owner}};
     if(!init_ || !accepting_.load(std::memory_order_acquire)) return {{PollCode::unavailable}};
-    auto channel = poll_channel(number);
-    if(!channel) return {{PollCode::missing}};
-    auto admitted = channel->preview();
+    collect_retired_polls();
+    // Reserve the consumer credit before FF admission. The capability
+    // only submits to the stable SPSC channel, not the consumer registry.
+    auto admission = polls_.write([number](PollIndex& values) -> std::pair<PollAdmission, std::optional<AsyncObservation::Producer>> {
+      auto found = values.find(number.value);
+      if(found == values.end()) return {PollAdmission{{PollCode::missing}}, {}};
+      auto admitted = found->second->preview();
+      if(!admitted.status) return {admitted, {}};
+      if(!found->second->admit(admitted.ticket)) host_invariant("native model poll credit changed");
+      return {admitted, found->second->producer(admitted.ticket)};
+    });
+    auto admitted = admission.first;
     if(!admitted.status) return admitted;
-    auto ticket = admitted.ticket;
-    // Reserve the exact consumer-owned credit BEFORE FF admission. On
-    // dispatch refusal no producer exists and the slot can roll back.
-    if(!channel->admit(ticket)) host_invariant("native model poll credit changed");
-    Task task{[this, channel, number, ticket, presentation]() mutable noexcept {
+    auto producer = *admission.second;
+    Task task{[this, producer, number, presentation]() mutable noexcept {
       state_->collect();
       if(presentation) {
-        state_->next_presentation(number, std::move(channel), ticket);
+        state_->next_presentation(number, producer);
         return;
       }
-      state_->next_observed(
-          number, [channel = std::move(channel), ticket](Observed value) mutable noexcept { channel->complete(ticket, std::move(value)); }, true);
+      state_->next_observed(number, [producer](Observed value) noexcept { producer.complete(std::move(value)); }, true);
     }};
     if(ff_->try_dispatch_batch(&task, 1) != 1) {
-      if(!channel->refuse(ticket)) host_invariant("native model poll refusal credit changed");
+      polls_.write([number, ticket = admitted.ticket](PollIndex& values) {
+        auto found = values.find(number.value);
+        if(found == values.end() || !found->second->refuse(ticket)) host_invariant("native model poll refusal credit changed");
+      });
       return {{PollCode::refused}};
     }
     return admitted;
@@ -2122,18 +2129,27 @@ public:
   PollTaken take_poll(PollKey key) noexcept { return take_observed_poll(key).raw(); }
   ObservedPoll take_observed_poll(PollKey key) noexcept {
     if(!on_consumer()) return {{PollCode::wrong_owner}};
-    auto channel = poll_channel(key.stream);
-    if(!channel) return {{PollCode::missing}};
-    return channel->take_observed(key.ticket);
+    collect_retired_polls();
+    return polls_.write([key](PollIndex& values) -> ObservedPoll {
+      auto found = values.find(key.stream.value);
+      if(found == values.end()) return {{PollCode::missing}};
+      return found->second->take_observed(key.ticket);
+    });
   }
   PollStatus close_poll(HostNumber number) noexcept {
     if(!on_consumer()) return {PollCode::wrong_owner};
-    auto channel = poll_channel(number);
-    if(!channel) return {PollCode::missing};
-    auto closed = channel->close();
-    if(!closed) return closed;
-    polls_.write([number](PollIndex& values) { values.erase(number.value); });
-    return {};
+    collect_retired_polls();
+    auto retired = polls_.write([number](PollIndex& values) -> std::pair<PollStatus, std::unique_ptr<AsyncObservation>> {
+      auto found = values.find(number.value);
+      if(found == values.end()) return {PollStatus{PollCode::missing}, nullptr};
+      auto closed = found->second->close();
+      if(!closed) return {closed, nullptr};
+      auto channel = std::move(found->second);
+      values.erase(found);
+      return {closed, std::move(channel)};
+    });
+    if(retired.second && !retired.second->reclaimable()) retired_polls_.push_back(std::move(retired.second));
+    return retired.first;
   }
   LeftReceipt prepare_left(LeftUpdate value) noexcept {
     return wait<LeftReceipt>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.prepare_left(std::move(value))); },
@@ -2281,29 +2297,32 @@ public:
                         Result(host_failure(FailureKind::unavailable, Extent::FailureExtent)));                                                                \
   }
   template <class Result, class Input, class Function> Result open_stream(Input value, Function function) noexcept {
-    std::shared_ptr<AsyncObservation> channel;
     PollIndex staged;
+    int poll_fd = -1;
     if(value.poll) {
       if(!on_consumer()) return host_failure(FailureKind::unavailable, Extent::not_submitted, "native poll wrong owner");
+      collect_retired_polls();
       if(polls_.read([this](PollIndex const& values) { return values.size() >= capacity_; }))
         return host_failure(FailureKind::unavailable, Extent::not_submitted, "native poll capacity");
-      channel = std::make_shared<AsyncObservation>();
+      auto channel = std::unique_ptr<AsyncObservation>(new(std::nothrow) AsyncObservation());
+      if(!channel) return host_failure(FailureKind::unavailable, Extent::not_submitted, "native poll allocation");
       auto poll_opened = channel->opened();
       if(!poll_opened.status)
         return host_failure(FailureKind::unavailable, Extent::not_submitted,
                             "native poll descriptor initialization: " + std::to_string(poll_opened.status.system));
-      staged.emplace(0, channel);
+      poll_fd = poll_opened.fd;
+      staged.emplace(0, std::move(channel));
     }
     auto result = wait<Result>([value = std::move(value), function = std::move(function)](
                                    ModelHostState& state, auto done) mutable { function(state, std::move(value), std::move(done)); },
                                Result(host_failure(FailureKind::closed)), Result(host_failure(FailureKind::unavailable)));
-    if(channel) {
+    if(!staged.empty()) {
       if(auto* opened = std::get_if<HostOpened>(&result)) {
-        opened->poll_fd = channel->opened().fd;
+        opened->poll_fd = poll_fd;
         auto number = opened->id.value;
         auto node = staged.extract(0);
         node.key() = number;
-        polls_.write([&node](PollIndex& values) {
+        polls_.write([node = std::move(node)](PollIndex& values) mutable {
           if(!values.insert(std::move(node)).inserted) host_invariant("native model poll identity reused");
         });
       }

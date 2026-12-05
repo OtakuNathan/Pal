@@ -41,7 +41,7 @@ void frame_capture_contract() {
 int main(int argc, char** argv) {
   frame_capture_contract();
   if(argc == 2 && std::string_view(argv[1]) == "--frame-capture") return 0;
-  auto channel = std::make_shared<m::AsyncObservation>();
+  auto channel = std::make_unique<m::AsyncObservation>();
   auto opened = channel->opened();
   check(bool(opened.status) && opened.fd >= 0);
   auto refused = channel->preview();
@@ -55,11 +55,11 @@ int main(int argc, char** argv) {
     check(channel->take({admitted.ticket.value + 1}).status.code == m::PollCode::stale);
     check(!channel->take(admitted.ticket).value);
     std::binary_semaphore ready{0};
-    std::thread producer([channel, ticket = admitted.ticket, &ready] {
+    std::thread producer([port = channel->producer(admitted.ticket), &channel, ticket = admitted.ticket, &ready] {
       check(channel->preview().status.code == m::PollCode::wrong_owner);
       check(channel->take(ticket).status.code == m::PollCode::wrong_owner);
       ready.acquire();
-      channel->complete(ticket, m::HostObservation(m::Activity{200, {}}));
+      port.complete(m::HostObservation(m::Activity{200, {}}));
     });
     ready.release();
     pollfd descriptor{opened.fd, POLLIN, 0};
@@ -74,10 +74,28 @@ int main(int argc, char** argv) {
   }
   check(bool(channel->close()));
   check(channel->preview().status.code == m::PollCode::unavailable);
-  auto lost = std::make_shared<m::AsyncObservation>();
+  // Retire the public entry immediately on the wake, not on thread join.
+  // The final producer access is a separate release-published receipt.
+  for(unsigned i = 0; i < 256; ++i) {
+    auto owned = std::make_unique<m::AsyncObservation>();
+    auto opened = owned->opened();
+    auto admitted = owned->preview();
+    check(owned->admit(admitted.ticket));
+    check(!owned->reclaimable());
+    auto port = owned->producer(admitted.ticket);
+    std::thread tail([port] { port.complete(m::HostObservation(m::Cancelled{})); });
+    pollfd descriptor{opened.fd, POLLIN, 0};
+    check(::poll(&descriptor, 1, 1000) == 1);
+    check(bool(owned->take(admitted.ticket).value));
+    check(bool(owned->close()));
+    if(owned->reclaimable()) owned.reset();
+    tail.join();
+    if(owned) check(owned->reclaimable());
+  }
+  auto lost = std::make_unique<m::AsyncObservation>();
   auto admission = lost->preview();
   check(lost->admit(admission.ticket));
-  std::thread producer([lost, ticket = admission.ticket] { lost->complete(ticket, m::HostObservation(m::Cancelled{})); });
+  std::thread producer([port = lost->producer(admission.ticket)] { port.complete(m::HostObservation(m::Cancelled{})); });
   producer.join();
   check(lost->after_producer_join() == m::PollRetire::abandoned);
   check(lost->preview().status.code == m::PollCode::unavailable);

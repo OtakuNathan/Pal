@@ -178,15 +178,22 @@ inline TableCompactSuccessor project_compact_successor(TurnTable const& table, F
   if(!input.outcome) return {input.outcome};
   return {{}, {std::make_shared<const FrozenCompactInput>(std::move(input))}};
 }
-using CompactPrefixRef = std::optional<std::reference_wrapper<const ir::Json>>;
-inline TableOutcome attach_compact_output(ir::Replay& replay, ir::Json const& output, CompactPrefixRef prefix, model::replay::CompactMarkerPin marker) {
-  if(auto error = model::replay::attach_compact_payload(replay.payload, output, prefix ? std::optional<ir::Json>(prefix->get()) : std::nullopt,
-                                                        std::move(marker), replay.endpoint_id, replay.model_id))
-    return table_error(*error);
+using CompactJsonRead = lease::access::shared_access<ir::Json const>;
+using CompactPrefixRef = std::optional<CompactJsonRead>;
+inline std::optional<ir::Json> copy_compact_prefix(CompactPrefixRef prefix) {
+  if(!prefix) return {};
+  return prefix->read([](ir::Json const& value) { return std::optional<ir::Json>(value); });
+}
+inline TableOutcome attach_compact_output(ir::Replay& replay, CompactJsonRead output, CompactPrefixRef prefix, model::replay::CompactMarkerPin marker) {
+  auto owned_prefix = copy_compact_prefix(std::move(prefix));
+  auto error = output.read([&replay, prefix = std::move(owned_prefix), marker = std::move(marker)](ir::Json const& value) mutable {
+    return model::replay::attach_compact_payload(replay.payload, value, std::move(prefix), std::move(marker), replay.endpoint_id, replay.model_id);
+  });
+  if(error) return table_error(*error);
   return {};
 }
 template <class CheckWindow>
-inline TurnResult decode_pinned_compact_turn(std::string_view payload, ir::Json const& output, CheckWindow check_window, CompactPrefixRef prefix = {},
+inline TurnResult decode_pinned_compact_turn(std::string_view payload, CompactJsonRead output, CheckWindow check_window, CompactPrefixRef prefix = {},
                                              model::replay::CompactMarkerPin marker = {}) {
   auto parsed = ir::parse_json(payload);
   if(auto* e = std::get_if<ir::Error>(&parsed)) return table_error(*e);
@@ -196,8 +203,11 @@ inline TurnResult decode_pinned_compact_turn(std::string_view payload, ir::Json 
     return TableOutcome{TableCode::schema, "invalid compact install message"};
   auto& replay = items->front().at("replay");
   if(!replay.contains("payload")) return TableOutcome{TableCode::schema, "missing compact install replay"};
-  if(auto error = model::replay::attach_compact_envelope(replay, output, prefix ? std::optional<ir::Json>(prefix->get()) : std::nullopt, std::move(marker)))
-    return table_error(*error);
+  auto owned_prefix = copy_compact_prefix(std::move(prefix));
+  auto error = output.read([&replay, prefix = std::move(owned_prefix), marker = std::move(marker)](ir::Json const& value) mutable {
+    return model::replay::attach_compact_envelope(replay, value, std::move(prefix), std::move(marker));
+  });
+  if(error) return table_error(*error);
   auto decoded = decode_turn_fields(std::move(turn));
   if(auto* seed = std::get_if<DecodedTurn>(&decoded)) {
     auto const& msg = seed->value.messages->front();
@@ -209,7 +219,7 @@ inline TurnResult decode_pinned_compact_turn(std::string_view payload, ir::Json 
 }
 template <class CheckWindow>
 inline FrozenCompactInput insert_compact_seed(CompactSuccessorPin pin, std::string payload, CheckWindow check_window,
-                                              std::optional<std::reference_wrapper<const ir::Json>> output = {}, CompactPrefixRef prefix = {},
+                                              std::optional<CompactJsonRead> output = {}, CompactPrefixRef prefix = {},
                                               model::replay::CompactMarkerPin marker = {}) {
   if(!pin.value) return {{TableCode::invalid, "missing compact successor"}};
   auto parsed = ir::parse_json(payload);
@@ -219,7 +229,7 @@ inline FrozenCompactInput insert_compact_seed(CompactSuccessorPin pin, std::stri
   auto message = std::get<ir::Message>(std::move(decoded));
   if(output) {
     if(!message.replay) return {{TableCode::schema, "missing compact successor replay"}};
-    if(auto status = attach_compact_output(*message.replay, output->get(), prefix, std::move(marker)); !status) return {status};
+    if(auto status = attach_compact_output(*message.replay, std::move(*output), std::move(prefix), std::move(marker)); !status) return {status};
   }
   if(message.role != ir::Role::assistant || message.semantic_kind != "conversation_continuity" || !message.replay ||
      message.instruction_scope != ir::Scope::persistent || !message.parts.empty() || !check_window(*message.replay))
@@ -394,7 +404,7 @@ inline FrozenCompactInput compose_history_ranges(HistoryRanges selected) {
         return {{TableCode::invalid, "history range contains unclosed or duplicate message"}};
       if(out.leading == out.ids.size() && (message.role == ir::Role::system || message.role == ir::Role::developer)) ++out.leading;
       out.ids.push_back(message.message_id);
-      out.facts.effort_update |= !message.metadata.tool_context() && message.metadata.lookup("pal_effort_update") != nullptr;
+      out.facts.effort_update |= !message.metadata.tool_context() && message.metadata.contains("pal_effort_update");
       out.facts.scoped_instruction |= message.instruction_scope == ir::Scope::next_user_message;
       if(message.replay) {
         out.facts.replay_bindings.insert({message.replay->shape.value, message.replay->endpoint_id, message.replay->model_id});

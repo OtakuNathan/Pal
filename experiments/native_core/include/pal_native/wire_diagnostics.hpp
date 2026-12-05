@@ -81,13 +81,13 @@ public:
   explicit WireDescription(WireDescriptionData data) : data_(std::move(data)), read_(lease::access::make_ro(data_)) {}
   WireDescription(WireDescription const&) = delete;
   WireDescription& operator=(WireDescription const&) = delete;
-  template <class F> auto read(F&& fn) const {
+  template <class F> auto read(F fn) const {
     using Result = std::invoke_result_t<F, WireDescriptionData const&>;
     static_assert(std::is_void_v<Result> || std::is_same_v<Result, WireComparison> || std::is_same_v<Result, WireDescriptionSummary> ||
                       std::is_same_v<Result, WireDescriptionExport>,
                   "wire diagnostic read returns owning facts only");
     auto ro = read_;
-    return ro.read(std::forward<F>(fn));
+    return ro.read(std::move(fn));
   }
 };
 enum class WireChange : std::uint8_t { first_request, tools_changed, parameters_changed, prefix_changed, dynamic_changed, history_appended, unchanged };

@@ -163,7 +163,7 @@ struct ResponsesConverter {
     return state;
   }
   static ShapeStatus push(EndpointConfig const& config, ProjectionState& state, ir::Json item, std::optional<ir::WireComponent> attribution = {},
-                          std::optional<std::reference_wrapper<ir::Json const>> raw = {}) {
+                          std::optional<lease::access::shared_access<ir::Json const>> raw = {}) {
     if(config.wire_policy) {
       auto adapted = (*config.wire_policy)->input_item(std::move(item));
       if(auto* error = std::get_if<ir::Error>(&adapted)) return request_ir_failure(*error);
@@ -172,31 +172,33 @@ struct ResponsesConverter {
     // The local immutable replay source is the portable span/diagnostic
     // contract. Cleanup changes transmitted controls, not raw attribution
     // or preamble equivalence. The borrow never leaves this call.
-    auto const& original = raw ? raw->get() : item;
-    // Preserve barriers in the original logical sequence even when the
-    // compact schema omits a configuration_update from transmitted bytes.
-    auto removable = logical_preamble(original);
-    if(removable) ++state.suppressible;
-    else {
-      state.suppressible = 0;
-      state.frozen_preamble.clear();
-    }
-    if(state.omit_updates && configuration_update(item)) {
-      if(state.compact_markers() && state.input.frozen_items + state.input.tail.size() == state.message_start) state.first_omitted = true;
-      if(state.thinking) state.effort.observe(config, item);
+    auto apply_original = [&](ir::Json const& original) -> ShapeStatus {
+      // Preserve barriers in the original logical sequence even when the
+      // compact schema omits a configuration_update from transmitted bytes.
+      auto removable = logical_preamble(original);
+      if(removable) ++state.suppressible;
+      else {
+        state.suppressible = 0;
+        state.frozen_preamble.clear();
+      }
+      if(state.omit_updates && configuration_update(item)) {
+        if(state.compact_markers() && state.input.frozen_items + state.input.tail.size() == state.message_start) state.first_omitted = true;
+        if(state.thinking) state.effort.observe(config, item);
+        return {};
+      }
+      if(state.omit_updates && !state.compact_markers()) {
+        auto added = protocol_control_count(item, "prompt_cache_breakpoint");
+        if(added > std::numeric_limits<std::uint64_t>::max() - state.compact_wire_markers) return invalid_shape_request("compact marker count overflow");
+        state.compact_wire_markers += added;
+      }
+      if(state.diagnostics)
+        if(auto error = state.diagnostics->append(original, attribution.value_or(state.diagnostic_owner), removable)) return error;
+      if(state.lineage)
+        if(auto error = state.lineage->step(lease::access::make_ro(static_cast<ir::Json const&>(item)))) return error;
+      state.input.tail.push_back(std::move(item));
       return {};
-    }
-    if(state.omit_updates && !state.compact_markers()) {
-      auto added = protocol_control_count(item, "prompt_cache_breakpoint");
-      if(added > std::numeric_limits<std::uint64_t>::max() - state.compact_wire_markers) return invalid_shape_request("compact marker count overflow");
-      state.compact_wire_markers += added;
-    }
-    if(state.diagnostics)
-      if(auto error = state.diagnostics->append(original, attribution.value_or(state.diagnostic_owner), removable)) return error;
-    if(state.lineage)
-      if(auto error = state.lineage->step(lease::access::make_ro(static_cast<ir::Json const&>(item)))) return error;
-    state.input.tail.push_back(std::move(item));
-    return {};
+    };
+    return raw ? raw->read(apply_original) : apply_original(item);
   }
   static ShapeStatus update(EndpointConfig const& config, ProjectionState& state, ir::Json effort) {
     return push(config, state, {{"type", "configuration_update"}, {"reasoning", {{"effort", std::move(effort)}}}});
@@ -283,7 +285,7 @@ struct ResponsesConverter {
       clean_replay(config, state, emitted);
       std::optional<ir::WireComponent> owner;
       if(preserves_spans && position < previous_owners.size() && previous_owners[position] != state.diagnostic_owner) owner = ir::WireComponent::unknown;
-      if(auto error = push(config, state, std::move(emitted), owner, std::cref(item))) return error;
+      if(auto error = push(config, state, std::move(emitted), owner, lease::access::make_ro(static_cast<ir::Json const&>(item)))) return error;
       ++position;
     }
     if(emit_pin)
@@ -381,7 +383,7 @@ struct ResponsesConverter {
             return read_response_item(config, replay, emitted, input.size(), false);
           }();
           if(auto* error = std::get_if<ir::Error>(&decoded)) return request_ir_failure(*error);
-          if(auto error = push(config, state, std::move(emitted), {}, std::cref(item))) return error;
+          if(auto error = push(config, state, std::move(emitted), {}, lease::access::make_ro(static_cast<ir::Json const&>(item)))) return error;
         }
         auto matched = replay.matches_result(message.parts);
         if(auto* error = std::get_if<ir::Error>(&matched)) return request_ir_failure(*error);
@@ -434,8 +436,9 @@ struct ResponsesConverter {
           } else if(auto* image = std::get_if<ir::Image>(&part)) content.push_back(response_image(lease::access::make_ro(*image)));
           else return unsupported_request("responses user content part");
         }
-        if(auto marker = message.metadata.lookup("pal_effort_update"))
-          if(auto error = append_user_effort(config, state, *marker, !content.empty())) return error;
+        if(auto error = message.metadata.read_field("pal_effort_update", ShapeStatus{},
+                                                    [&](ir::Json const& marker) { return append_user_effort(config, state, marker, !content.empty()); }))
+          return error;
         if(!content.empty()) {
           auto block = content.size() - 1;
           if(auto error = push(config, state, {{"role", "user"}, {"content", std::move(content)}})) return error;

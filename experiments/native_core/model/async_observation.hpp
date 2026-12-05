@@ -7,6 +7,7 @@
 #else
 #include <utility/concurrent_queues.h>
 #endif
+#include <atomic>
 #include <cerrno>
 #include <fcntl.h>
 #include <thread>
@@ -27,6 +28,7 @@ class PollSlot {
   PollTicket pending_{}, next_{1};
 
 public:
+  bool closed() const noexcept { return phase_.state() == PollSlotMachine::State::Closed; }
   PollAdmission preview() const noexcept {
     if(phase_.state() == PollSlotMachine::State::Closed) return {{PollCode::unavailable}};
     if(phase_.state() != PollSlotMachine::State::Idle) return {{PollCode::busy}};
@@ -127,9 +129,10 @@ public:
     }
   }
 };
-// One persistent bounded channel per opened stream. A true joint lifetime
-// pin lets an in-flight FF completion outlive the consumer's map entry;
-// the mutable credit cell is exclusively on its consumer thread.
+// One persistent bounded channel per opened stream. The consumer owns
+// its storage; the producer receives only a ticketed completion port.
+// Removing the public registry entry does not reclaim the channel until
+// the producer has release-published its final access.
 class AsyncObservation {
   struct Receipt {
     PollTicket ticket;
@@ -141,9 +144,28 @@ class AsyncObservation {
   PollWake wake_;
   flux_foundry::spsc_queue<Receipt, 1> receipts_;
   bool broken_ = false;
+  std::uint64_t last_consumed_ = 0; // consumer only
+  std::atomic<std::uint64_t> last_producer_join_{0};
   bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
 
 public:
+  class Producer {
+    AsyncObservation* channel_; // stable SPSC port, retained by owner until exact join
+    PollTicket ticket_;
+    friend class AsyncObservation;
+    Producer(AsyncObservation* channel, PollTicket ticket) noexcept : channel_(channel), ticket_(ticket) {}
+
+  public:
+    void complete(Observed value) const noexcept { channel_->complete(ticket_, std::move(value)); }
+  };
+  Producer producer(PollTicket ticket) noexcept {
+    if(!on_owner() || !slot_.read([ticket](PollSlot const& slot) { return bool(slot.match(ticket)); })) std::terminate();
+    return Producer(this, ticket);
+  }
+  bool reclaimable() const noexcept {
+    if(!on_owner()) std::terminate();
+    return slot_.read([](PollSlot const& slot) { return slot.closed(); }) && last_producer_join_.load(std::memory_order_acquire) == last_consumed_;
+  }
   PollOpened opened() const noexcept { return {wake_.status(), wake_.fd()}; }
   PollAdmission preview() const noexcept {
     if(!on_owner()) return {{PollCode::wrong_owner}};
@@ -157,8 +179,12 @@ public:
     return on_owner() && slot_.write([ticket](PollSlot& slot) { return slot.refuse(ticket); });
   }
   void complete(PollTicket ticket, Observed value) noexcept {
+    if(ticket.value <= last_producer_join_.load(std::memory_order_relaxed)) std::terminate();
     if(!receipts_.try_emplace(Receipt{ticket, std::move(value)})) std::terminate();
     wake_.notify();
+    // The consumer may already have taken the receipt and closed its
+    // public handle. This is the final channel access by the producer.
+    last_producer_join_.store(ticket.value, std::memory_order_release);
   }
   PollTaken take(PollTicket ticket) noexcept { return take_observed(ticket).raw(); }
   ObservedPoll take_observed(PollTicket ticket) noexcept {
@@ -175,6 +201,7 @@ public:
     }
     auto value = result.steal();
     if(value.ticket != ticket || !slot_.write([ticket](PollSlot& slot) { return slot.join(ticket); })) std::terminate();
+    last_consumed_ = ticket.value;
     return {transport, std::move(value.value)};
   }
   PollRetire after_producer_join() noexcept {

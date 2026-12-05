@@ -115,7 +115,7 @@ int main(int argc, char** argv) {
     auto retained = *reselected->slices().begin();
     auto view = retained.messages();
     if(std::addressof(view[0].parts) != std::addressof((*batch)[1].parts) || initial.identity().matches(changed) || !changed.identity().matches(retained) ||
-       view[0].metadata.lookup("conversation_timestamp"))
+       view[0].metadata.contains("conversation_timestamp"))
       return reject({ErrorKind::schema, "range did not retain its original owner and projection"});
     DRIVER_TRY(first, MessageSlice::select(batch, 1, 2));
     if(first.view(MetadataSelection::model).identity().matches(changed)) return reject({ErrorKind::schema, "region overlay omitted from cache identity"});

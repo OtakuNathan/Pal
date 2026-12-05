@@ -2,7 +2,9 @@
 #include "access_runtime.hpp"
 #include "pal_native/model_assembly.hpp"
 #include "../../../execution/owner_cell.hpp"
+#include <algorithm>
 #include <set>
+#include <limits>
 namespace pal::native_v1::model::subscription {
 // The model image decorates one erased shape service. The resident never
 // distinguishes auth profiles, and the shape only receives typed headers
@@ -12,6 +14,41 @@ class AccessService final : public Service {
     OwnedService inner;
     std::shared_ptr<SubscriptionAccess> access;
     execution::OwnerCell<std::set<std::uint64_t>> settling;
+    struct Ticket {
+      std::size_t slot;
+      std::uint64_t incarnation;
+    };
+    using Payload = std::variant<Generate, Failure>;
+    struct Slot {
+      std::uint64_t incarnation = 0;
+      std::optional<Payload> payload;
+    };
+    execution::OwnerCell<std::vector<Slot>> continuations;
+    std::uint64_t next_ticket = 1;
+    // Only request/failure values reside here. The Portal completion
+    // token stays in the FF receiver, so the owner never forms a cycle
+    // with its own invocation state.
+    template <class T> std::variant<Ticket, T> stage(T value) {
+      if(next_ticket == std::numeric_limits<std::uint64_t>::max()) return std::move(value);
+      return continuations.write([id = next_ticket++, value = std::move(value)](auto& slots) mutable {
+        auto it = std::find_if(slots.begin(), slots.end(), [](auto const& slot) { return !slot.payload; });
+        auto index = static_cast<std::size_t>(it - slots.begin());
+        if(it == slots.end()) slots.emplace_back();
+        slots[index].incarnation = id;
+        slots[index].payload.emplace(std::move(value));
+        return Ticket{index, id};
+      });
+    }
+    template <class T> T take(Ticket ticket) {
+      return continuations.write([ticket](auto& slots) {
+        if(ticket.slot >= slots.size()) std::terminate();
+        auto& slot = slots[ticket.slot];
+        if(slot.incarnation != ticket.incarnation || !slot.payload || !std::holds_alternative<T>(*slot.payload)) std::terminate();
+        auto value = std::get<T>(std::move(*slot.payload));
+        slot.payload.reset();
+        return value;
+      });
+    }
     bool pending(std::uint64_t id) const {
       return settling.read([id](auto const& values) { return values.contains(id); });
     }
@@ -22,7 +59,9 @@ class AccessService final : public Service {
       settling.write([id](auto& values) { values.erase(id); });
     }
     bool drained() const {
-      return settling.read([](auto const& values) { return values.empty(); });
+      return settling.read([](auto const& values) { return values.empty(); }) && continuations.read([](auto const& slots) {
+        return std::none_of(slots.begin(), slots.end(), [](auto const& slot) { return bool(slot.payload); });
+      });
     }
     Context(OwnedService service, std::shared_ptr<SubscriptionAccess> policy) : inner(std::move(service)), access(std::move(policy)) {}
   };
@@ -31,8 +70,13 @@ class AccessService final : public Service {
   static constexpr auto flow = flux_foundry::make_blueprint<portal::invocation<R>, portal::async_error>() |
                                ff_static::await_inline<portal::ff::invocation_awaitable<portal::invocation<R>>>() | flux_foundry::end();
   template <class R, class Handler> static void invoke(portal::invocation<R> operation, Handler handler) {
-    auto slot = std::make_shared<portal::optional<Handler>>(portal::in_place, std::move(handler));
-    auto runner = flux_foundry::make_fast_runner_view(flow<R>, portal::ff::invocation_sink<R, Handler>{std::move(slot)});
+    static_assert(std::is_nothrow_copy_constructible_v<Handler>, "access receiver must carry only value tickets and context pins");
+    struct Receiver {
+      using value_type = flux_foundry::result_t<R, portal::async_error>;
+      Handler handler;
+      void emplace(value_type&& result) noexcept { handler(std::move(result)); }
+    };
+    auto runner = flux_foundry::make_fast_runner_view(flow<R>, Receiver{std::move(handler)});
     runner(std::move(operation));
   }
   template <class R, class Token> static void forward(flux_foundry::result_t<R, portal::async_error> value, Token done, Extent extent) noexcept {
@@ -45,28 +89,35 @@ class AccessService final : public Service {
         done.finish(portal::async_result<GenerateResult>(GenerateResult(access_failure("unbound_authorization", FailureKind::invalid_request))));
         return portal::async_submission::accept();
       }
-      invoke(ctx.access->exchange(AccessIntent::authorize), [owner = ctx.shared_from_this(), command = std::move(command), done = std::move(done)](
-                                                                flux_foundry::result_t<AccessReply, portal::async_error> value) mutable noexcept {
-        if(!value.has_value()) {
-          done.finish(portal::async_result<GenerateResult>(GenerateResult(access_failure("secret_store_unavailable", FailureKind::unavailable))));
-          return;
-        }
-        auto result = std::move(value.value());
-        if(auto* failure = std::get_if<Failure>(&result)) {
-          done.finish(portal::async_result<GenerateResult>(GenerateResult(std::move(*failure))));
-          return;
-        }
-        auto* granted = std::get_if<AccessAuthorization>(&result);
-        if(!granted) {
-          done.finish(portal::async_result<GenerateResult>(GenerateResult(access_failure("invalid_access_receipt", FailureKind::protocol))));
-          return;
-        }
-        command.authorization = std::move(*granted);
-        invoke(owner->inner->generate(std::move(command)),
-               [owner, done = std::move(done)](flux_foundry::result_t<GenerateResult, portal::async_error> result) mutable noexcept {
-                 forward(std::move(result), std::move(done), Extent::not_submitted);
-               });
-      });
+      auto staged = ctx.stage(std::move(command));
+      if(!std::holds_alternative<Context::Ticket>(staged)) {
+        done.finish(portal::async_result<GenerateResult>(GenerateResult(access_failure("access_continuation_exhausted", FailureKind::unavailable))));
+        return portal::async_submission::accept();
+      }
+      invoke(ctx.access->exchange(AccessIntent::authorize),
+             [owner = ctx.shared_from_this(), ticket = std::get<Context::Ticket>(staged),
+              done = std::move(done)](flux_foundry::result_t<AccessReply, portal::async_error> value) mutable noexcept {
+               auto command = owner->template take<Generate>(ticket);
+               if(!value.has_value()) {
+                 done.finish(portal::async_result<GenerateResult>(GenerateResult(access_failure("secret_store_unavailable", FailureKind::unavailable))));
+                 return;
+               }
+               auto result = std::move(value.value());
+               if(auto* failure = std::get_if<Failure>(&result)) {
+                 done.finish(portal::async_result<GenerateResult>(GenerateResult(std::move(*failure))));
+                 return;
+               }
+               auto* granted = std::get_if<AccessAuthorization>(&result);
+               if(!granted) {
+                 done.finish(portal::async_result<GenerateResult>(GenerateResult(access_failure("invalid_access_receipt", FailureKind::protocol))));
+                 return;
+               }
+               command.authorization = std::move(*granted);
+               invoke(owner->inner->generate(std::move(command)),
+                      [owner, done = std::move(done)](flux_foundry::result_t<GenerateResult, portal::async_error> result) mutable noexcept {
+                        forward(std::move(result), std::move(done), Extent::not_submitted);
+                      });
+             });
       return portal::async_submission::accept();
     }));
   }
@@ -99,8 +150,17 @@ class AccessService final : public Service {
           done.finish(portal::async_result<Observation>(Observation(shapes::failure(FailureKind::protocol, Extent::submitted, "duplicate quota settlement"))));
           return;
         }
-        invoke(owner->access->exchange(AccessIntent::pause), [owner, id, failure = std::move(failure), done = std::move(done)](
+        auto staged = owner->stage(std::move(failure));
+        if(auto* rejected = std::get_if<Failure>(&staged)) {
+          rejected->access->pause = AccessPauseReceipt::failed;
+          rejected->diagnostic = "subscription usage pause continuation exhausted";
+          owner->finish(id);
+          done.finish(portal::async_result<Observation>(Observation(std::move(*rejected))));
+          return;
+        }
+        invoke(owner->access->exchange(AccessIntent::pause), [owner, id, ticket = std::get<Context::Ticket>(staged), done = std::move(done)](
                                                                  flux_foundry::result_t<AccessReply, portal::async_error> paused) mutable noexcept {
+          auto failure = owner->template take<Failure>(ticket);
           bool persisted = false;
           if(paused.has_value()) {
             auto changed = std::get_if<AccessChanged>(&paused.value());

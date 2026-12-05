@@ -194,9 +194,8 @@ public:
         if(source.point.shape == "anthropic_messages" && message.instruction_scope == ir::Scope::next_user_message) continue;
         // The model view may deliberately hide authored metadata. A missing
         // field is not proof that an authored turn instruction is reusable.
-        auto *authored = message.metadata.lookup("pal_authored"), *scope = message.metadata.lookup("scope_turn_id");
-        if(authored && authored->is_boolean() && !authored->get<bool>()) continue;
-        if(scope && scope->is_string() && *scope == "") continue;
+        if(message.metadata.read_field("pal_authored", false, [](ir::Json const& value) { return value.is_boolean() && !value.get<bool>(); })) continue;
+        if(message.metadata.read_field("scope_turn_id", false, [](ir::Json const& value) { return value.is_string() && value == ""; })) continue;
         compact_scope_safe = false;
       }
     }

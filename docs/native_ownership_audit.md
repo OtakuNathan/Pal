@@ -189,3 +189,55 @@ ingress tasks and the wake-close callback across wrapper destruction.
 79 HTTP/WebSocket regressions passed (2 skipped), and native CTest 55/55.
 The generated bridge-relation and TLC safety/mutant suites passed for
 both transports.
+
+## Eighth completed batch
+
+- Observation storage now belongs solely to the consumer registry. A
+  producer receives a typed, exact SPSC completion capability. Taking
+  the notification does not imply the producer has finished touching
+  the channel: its final access release-publishes the ticket. Close
+  transfers an unjoined channel to the same consumer's retirement list;
+  only an acquire observation of the consumed ticket permits reclaim.
+  No consumer or FF callback jointly owns an observation object.
+- Subscription assembly continuations carry only copyable Portal
+  completion tokens, owner identity and exact tickets. Generate and
+  quota-failure payloads live in reusable owner slots, are taken before
+  reentry, and never hold their own Portal callback token. This avoids
+  a handler/context ownership cycle.
+- All project-owned production `std::forward` calls were removed:
+  one-shot handlers, projections and scoped readers consume owning
+  values. Compact replay inputs and raw Responses projections now
+  use explicit read Lease handles, not reference_wrapper. Metadata
+  projection no longer exports JSON pointers; it returns typed scalar
+  facts or scoped Lease results. Identity comparisons still prove
+  selection preserves the original immutable field storage.
+
+Exact development CTest 55/55, 513 focused regressions passed (8 skipped),
+and four independently linked shape images plus the offline corpus
+passed the Lease-checking profile (6/6). ObservationReclaimSafety
+verified 94 distinct states; removal of the exact final-access gate
+violated ReclaimedAfterAccess. The new resource models and negative
+reclaim witness are included in the native model formal runner.
+
+## Retained access and lifetime obligations
+
+The following are not equivalent to a mutable DTO held by several tasks.
+They remain explicit exceptions to the no-shared-mutable-state rule,
+rather than being disguised as a raw borrowed pointer:
+
+| Category | Current owner and reason |
+|---|---|
+| `ir::Ref`, batch and message series, assistant preview tree, replay/compact marker, immutable budget segments and history evidence, upload chunks, diagnostic frames | Independently sealed immutable values can be retained by several history generations, provider requests, Python capsules and diagnostic readers after the originating projection is retired. They also support exact identity tests. A Lease alone cannot keep their bytes alive; replacing them requires changing the seal/reclamation and public value contracts, not copying L or replay on each request. |
+| Registry `BoundService` / `BoundInvocation` and Portal service adapter contexts | Prepared, retired and in-flight invocations pin executable image and concrete context through callback return, including inline completion and detach. Removing these pins would change the plugin ABI and generation retirement proof. |
+| `IoPorts`, host HTTP/socket/storage/secret capabilities, auth decorators, bridge wake state | Long-lived typed ports can be retained independently by multiple model images; an accepted task or libuv close can outlive the wrapper. The single-owner physical pool/connection, exchange, timer, callback argument and receipt state behind these ports has already been separated. |
+| Subscription `AccessRun` | The remaining run pin explicitly keeps the secret transaction and refresh continuation alive across independent Portal and HTTP callback frames. It is not the erased FF optional-handler adapter (removed). To eliminate it too requires a separate owner/terminal-token transfer contract for the physical secret + HTTP refresh program, without creating a self-owning Portal completion cycle or losing a release/commit receipt. |
+| Resident revocable `ReceiptRoute`, foreground runtime | Late external callback ingress may outlive a stale operation or the runtime hub's receiving wrapper. The route is fenced and revoked before owner destruction; foreground is independently held by Python and resident until join. |
+| Synchronous `MessageView`, `MetadataView`, `MessageSlice::View` | Zero-copy, pinned, immutable, non-escaping ranges. Field-level reads return owning results through scoped read Lease; paired hot views can inspect the same seal simultaneously. Minting independent Lease roots over the same data or copying the entire frozen prefix would not be correct ownership improvements. |
+| Remaining stable injected port/observer, libuv/FF owner and scoped guard members | Foreign ABI or owner-scoped RAII capabilities whose lifetime is already bounded by explicit join. An exclusive Lease would be false authority where the same libuv/FF/Portal facility serves several independent producers. |
+
+The source-line count for standard shared/weak ownership spelling fell
+from 307 at e6142d19 to 222 in the current working source. This is an
+audit aid, not an allocation, leak, or performance measurement. The
+only reference_wrapper spelling left is the OwnerCell prohibition
+trait. There are retained hot view members and externally owned port
+references; this is not a claim of literal zero C++ reference tokens.

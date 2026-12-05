@@ -167,9 +167,13 @@ struct Summary {
   std::vector<RouteFact> routes;
   bool valid_payload = true, invalid_payload_window = false;
   template <class Equal> void add(ir::MessageView message, Equal equal) {
-    if(auto effort = message.metadata.lookup("pal_effort_update"); !message.metadata.tool_context() && effort && effort->is_object())
-      efforts.insert(
-          {{text(*effort, "wire_shape"), text(*effort, "endpoint_id"), text(*effort, "model_id")}, text(*effort, "route_origin"), text(*effort, "effort")});
+    if(!message.metadata.tool_context())
+      (void)message.metadata.read_field("pal_effort_update", false, [&](ir::Json const& effort) {
+        if(!effort.is_object()) return false;
+        efforts.insert(
+            {{text(effort, "wire_shape"), text(effort, "endpoint_id"), text(effort, "model_id")}, text(effort, "route_origin"), text(effort, "effort")});
+        return true;
+      });
     if(!message.replay) return;
     auto const& replay = *message.replay;
     bool window = replay.payload.contains("_pal_compaction"), opaque = has_opaque(message);
