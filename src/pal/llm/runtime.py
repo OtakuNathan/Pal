@@ -1301,12 +1301,13 @@ class LLMRuntime:
             "credentials_refreshed": credentials_refreshed,
         }
 
-    def user_selected(self, endpoint_id: str) -> None:
+    def user_selected(self, endpoint_id: str) -> str | None:
         """Explicit user intent; only the endpoint access owner interprets it."""
         endpoint = self._endpoint_by_id(endpoint_id)
         invoker = self._managed_invoker()
         if endpoint is not None and invoker is not None:
-            invoker.user_selected(endpoint)
+            return invoker.user_selected(endpoint)
+        return None
 
     def resume_subscription(self, endpoint_id: str) -> None:
         """Legacy explicit user action spelling."""
@@ -1333,6 +1334,9 @@ class LLMRuntime:
         endpoint = self._endpoint_by_id(endpoint_id)
         if endpoint is None or think_level not in self._thinking_levels(endpoint):
             raise ValueError("Model endpoint or thinking level is no longer available.")
+        if self._native_model_required() and not _is_stub_endpoint(endpoint):
+            self._apply_native_model_selection(endpoint, think_level)
+            return
         previous, previous_think = self.active_endpoint_id, self.think_level
         observed = self._observed_configured_selection
         try:
@@ -1349,6 +1353,66 @@ class LLMRuntime:
             if previous and callable(activate):
                 with suppress(Exception):
                     activate(previous)
+            raise
+
+    def _apply_native_model_selection(self, endpoint: LLMEndpointModel, think_level: str) -> None:
+        from pal.llm.native_selection_commit import SelectionEffect
+        from pal.foundation.diagnostics import exception_reason
+
+        invoker = self.endpoint_invoker
+        assert isinstance(invoker, ShapeEndpointInvoker)
+        host = invoker.native_model_host
+        if host is None:
+            raise RuntimeError("native model selection owner unavailable")
+        target = endpoint.endpoint_id
+        observed = self._observed_configured_selection
+        digest = self._endpoint_config_digest(endpoint)
+        ledger = host.selection_commit(observed, target, think_level, digest, self.cache_profile_generation)
+        storage_committed = False
+
+        def publish_local() -> None:
+            self.active_endpoint_id = target
+            self._observed_configured_selection = target
+            self.think_level = think_level
+            self._usage_boundaries.clear()
+
+        try:
+            # Avoid even a local access effect if the selection is already stale.
+            if self.settings_repository.get_active_llm_endpoint_id() != observed:
+                raise ValueError("Active model configuration changed during selection.")
+            ledger.access(invoker.user_selected(endpoint))
+            self.clear_keepalive()
+            invoker.activate_endpoint(target)
+            ledger.settle(SelectionEffect.RETIRED)
+            # Storage is only an effect. No process-visible active setting is
+            # changed until the native authorization and durable CAS settle.
+            with self.settings_repository.selection_transaction():
+                actual = self._endpoint_by_id(target)
+                ledger.authorize(self.settings_repository.get_active_llm_endpoint_id(),
+                                 self._endpoint_config_digest(actual) if actual is not None else "",
+                                 self.cache_profile_generation)
+                self.settings_repository.set_think_level(target, think_level)
+                self.settings_repository.set_active_llm_endpoint_id(target)
+            storage_committed = True
+            ledger.settle(SelectionEffect.SETTINGS_COMMITTED)
+            publish_local()
+            ledger.settle(SelectionEffect.PUBLISHED)
+        except Exception as exc:
+            # A committed DB write cannot be undone by a later receipt failure.
+            if storage_committed:
+                publish_local()
+            try:
+                partial = ledger.settle(SelectionEffect.FAIL)
+            except Exception as ledger_error:
+                raise RuntimeError(
+                    f"Model selection failed: {exception_reason(exc)}; "
+                    f"settings committed={storage_committed}; terminal receipt unavailable: {exception_reason(ledger_error)}"
+                ) from exc
+            if partial.access_rearmed or partial.transport_retired or storage_committed:
+                raise RuntimeError(
+                    f"{exception_reason(exc)}; access rearmed={partial.access_rearmed}; "
+                    f"transport retired={partial.transport_retired}; settings committed={storage_committed}"
+                ) from exc
             raise
 
     def supports_native_switch_advice(self, endpoint_id: str) -> bool:

@@ -25,6 +25,32 @@ BEGIN_CLASS(pal_live, HumanControlRoutes)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+BEGIN_CLASS(pal_live, PendingControlOwner)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(publish)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::control::PendingReceipt, ::pal::native_v1::control::PendingPublication)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(lookup)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::control::PendingReceipt, ::pal::native_v1::control::PendingKey)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(transition)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::control::PendingReceipt, ::pal::native_v1::control::PendingTransition)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(invalidate)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::control::RetiredControls, bool)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+BEGIN_CLASS(pal_live, ModelSelectionCommit)
+    DECL_CONSTRUCTOR(::pal::native_v1::control::SelectionIdentity)
+    BEGIN_MEMBER_CALLABLE_GROUP(settle)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::control::SelectionReceipt, ::pal::native_v1::control::SelectionEffect)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(authorize)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::control::SelectionReceipt, ::pal::native_v1::control::SelectionConfiguration)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 // Portal exports the owner-loop transport. Every call is synchronous and
 // bounded; none waits for a Python owner effect or calls Python on FF.
 BEGIN_CLASS(pal_live, LiveSession)

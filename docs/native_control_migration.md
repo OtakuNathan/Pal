@@ -123,3 +123,27 @@ The binding-policy matrix covers all 22 currently configured model identities
 with provider-documentation references in native_model_development.md.
 Focused control, history, model and policy tests: 645 passed. Release and
 complete migration gates remain separate.
+
+## Pending drafts and selection commit
+
+Native pending controls own scope/kind membership, monotonic exact tokens,
+request identity, deadline, execution state and model confirmation. Python
+retains delivery payloads only, and schedules exact native timer callbacks.
+The model draft stage is projected for UI rendering, not mutated by strict
+Python execution. Replacement/expiry cannot consume an executing or newer
+draft. Context invalidation retires exact sensitive tokens.
+
+The selection commit owner receives typed access, transport retirement,
+settings CAS, durable commit and publication receipts. The existing SQLite
+transaction is a cold effect. No process-visible setting is changed before
+the durable commit. A failure after access rearm or transport retirement
+preserves and reports those settled effects; a completed Compact or committed
+settings write is never described as rolled back. Portable settings
+transaction remains the oracle. Native PendingControlPhase and
+ModelSelectionCommitPhase are generated from Jacquard, checked with full TLC
+and guarded composition models; stale-token, early-expiry, expired-entry and
+CAS-conflict mutants produce the expected invariant violations.
+
+The private four-shape native/Python socket workflow has been rerun across
+the draft and commit owner changes; separate tests cover renewal, stale
+callbacks, replacement and injected durable write failure.

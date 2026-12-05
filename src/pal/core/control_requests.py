@@ -50,6 +50,31 @@ class ControlRequests:
             request.executing = executing
             self.put(request)
 
+    def model_state(self, request: PendingControlRequest) -> tuple[str, bool] | None:
+        if not self.is_current(request):
+            return None
+        return str(request.payload["stage"]), bool(request.payload.get("compact_confirmed"))
+
+    def confirm_model(self, request: PendingControlRequest) -> bool:
+        if self.model_state(request) is None:
+            return False
+        request.payload.update(stage="think", compact_confirmed=True)
+        return True
+
+    def begin_model(self, request: PendingControlRequest) -> bool:
+        if self.model_state(request) is None:
+            return False
+        request.payload["stage"] = "executing"
+        self.set_executing(request, True)
+        return True
+
+    def require_model_compact(self, request: PendingControlRequest) -> bool:
+        if self.model_state(request) is None:
+            return False
+        request.payload["stage"] = "confirm"
+        self.set_executing(request, False)
+        return True
+
     async def expire(self, request: PendingControlRequest) -> None:
         if self.is_current(request) and not request.executing:
             self.remove(request.control_scope_key, request.request_kind)

@@ -1051,3 +1051,52 @@ def test_strict_native_selection_commit_uses_cold_model_access(native_module, tm
             runtime.resume_subscription(target.endpoint_id)
     finally:
         runtime.close()
+
+
+def test_native_model_selection_partial_receipts_preserve_durable_truth(native_module, tmp_path, monkeypatch):
+    import pytest
+    from pal.core.runtime_config import RuntimeConfig
+    from pal.llm.endpoint import ShapeEndpointInvoker
+    from pal.llm.native_model_invocation import NativeProjectionBridge
+    from pal.llm.native_model_service import NativeModelHost
+    from pal.llm.transport import DirectEndpointTransport
+
+    source, target = endpoint(), endpoint("b", "gpt-6.2-sol")
+    host = NativeModelHost(native_module)
+    host.configure_secrets(tmp_path)
+    invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=lambda _: "no-network"),
+        native_model_host=host, native_model_auto=True, native_model_required=True,
+        native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    settings = Settings()
+    runtime = LLMRuntime(EndpointResolver(endpoints=(source, target)), settings,
+                         config=RuntimeConfig(runtime_root=tmp_path), endpoint_invoker=invoker)
+    order = []
+    def access(value):
+        assert value.endpoint_id == "b"
+        assert settings.active == runtime.active_endpoint_id == "a"
+        order.append("access")
+        return "rearmed"
+    def retire(value):
+        assert value == "b"
+        assert settings.active == runtime.active_endpoint_id == "a"
+        order.append("retire")
+    try:
+        monkeypatch.setattr(invoker, "user_selected", access)
+        monkeypatch.setattr(invoker, "activate_endpoint", retire)
+        original = settings.set_active_llm_endpoint_id
+        def fail(value):
+            order.append("store")
+            original(value)
+            raise RuntimeError("fixture durable write failed")
+        with monkeypatch.context() as patch:
+            patch.setattr(settings, "set_active_llm_endpoint_id", fail)
+            with pytest.raises(RuntimeError, match=r"access rearmed=True; transport retired=True; settings committed=False"):
+                runtime.apply_model_selection("b", "high")
+        assert order == ["access", "retire", "store"]
+        assert settings.active == runtime.active_endpoint_id == "a"
+        assert settings.get_think_level("b") is None
+        runtime.apply_model_selection("b", "high")
+        assert settings.active == runtime.active_endpoint_id == "b"
+        assert settings.get_think_level("b") == runtime.think_level == "high"
+    finally:
+        runtime.close()

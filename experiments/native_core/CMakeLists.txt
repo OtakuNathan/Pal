@@ -195,7 +195,7 @@ if(PAL_NATIVE_BUILD_LIVE)
         ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/live
         ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${PAL_NATIVE_FF_INCLUDE_DIR}
         ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_PORTAL_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR}
-        ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_SOURCE_DIR}/execution ${CMAKE_CURRENT_SOURCE_DIR}/persistence)
+        ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_SOURCE_DIR}/execution ${CMAKE_CURRENT_SOURCE_DIR}/persistence ${CMAKE_CURRENT_SOURCE_DIR}/control)
     target_link_libraries(_pal_native_resident PRIVATE ${PAL_NATIVE_LIBUV_LIBRARY} pthread OpenSSL::Crypto nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
 endif()
 
@@ -410,7 +410,7 @@ if(PAL_NATIVE_BUILD_TESTS)
         add_test(NAME native_live_control
             COMMAND ${CMAKE_COMMAND} -E env
                 PAL_NATIVE_LIVE_DIR=$<TARGET_FILE_DIR:_pal_native_resident>
-                ${Python3_EXECUTABLE} -m pytest -q tests/test_native_control_admission.py tests/test_native_control_transactions.py tests/test_native_control_lexer.py tests/test_native_control_routes.py)
+                ${Python3_EXECUTABLE} -m pytest -q tests/test_native_control_admission.py tests/test_native_control_transactions.py tests/test_native_control_lexer.py tests/test_native_control_routes.py tests/test_native_pending_control.py)
         set_tests_properties(native_live_control PROPERTIES
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../..)
         add_test(NAME native_live_core_host

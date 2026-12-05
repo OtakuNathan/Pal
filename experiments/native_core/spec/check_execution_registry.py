@@ -65,6 +65,44 @@ def main() -> int:
         (human_mutant / human.with_suffix(".cfg").name).write_text(human.with_suffix(".cfg").read_text())
         check(human_mutant / human.name, "human_stale_dispatch", SPEC / f"{phase}.tla", "NoStaleDispatch")
 
+        pending_phase = "PendingControlPhase"
+        pending_emitter = work / pending_phase
+        emit(SPEC.parent / "control", "pending_control_phase.inc", pending_emitter)
+        run(sys.executable, tool, "generate", "--emitter", pending_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Retired"}')
+        check(SPEC / f"{pending_phase}.tla", pending_phase)
+        pending = SPEC / "PendingControlSafety.tla"
+        check(pending, "pending_control_safety", SPEC / f"{pending_phase}.tla")
+        for name, before, invariant in [
+            ("pending_stale", "     /\\ token=generation", "NoStaleAdvance"),
+            ("pending_early", '     /\\ (action="Expire" => now>=deadline)', "NoEarlyExpiry"),
+            ("pending_expired_entry", "     /\\ (action \\in EntryEvents => now<deadline)", "NoExpiredEntry"),
+        ]:
+            directory = work / name
+            directory.mkdir()
+            source = pending.read_text()
+            assert before in source
+            (directory / pending.name).write_text(source.replace(before, "", 1))
+            (directory / pending.with_suffix(".cfg").name).write_text(pending.with_suffix(".cfg").read_text())
+            check(directory / pending.name, name, SPEC / f"{pending_phase}.tla", invariant)
+
+        selection_phase = "ModelSelectionCommitPhase"
+        selection_emitter = work / selection_phase
+        emit(SPEC.parent / "control", "model_selection_commit_phase.inc", selection_emitter)
+        run(sys.executable, tool, "generate", "--emitter", selection_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Published", "Failed"}')
+        check(SPEC / f"{selection_phase}.tla", selection_phase)
+        selection = SPEC / "ModelSelectionCommitSafety.tla"
+        check(selection, "model_selection_commit_safety", SPEC / f"{selection_phase}.tla")
+        selection_mutant = work / "selection_conflict"
+        selection_mutant.mkdir()
+        source = selection.read_text()
+        guard = '       /\\ (action="AuthorizeSettings" => matches)'
+        assert guard in source
+        (selection_mutant / selection.name).write_text(source.replace(guard, "", 1))
+        (selection_mutant / selection.with_suffix(".cfg").name).write_text(selection.with_suffix(".cfg").read_text())
+        check(selection_mutant / selection.name, "selection_conflict", SPEC / f"{selection_phase}.tla", "NoCASConflict")
+
         mutant = work / "revive"
         mutant.mkdir()
         (mutant / filename).write_text((DSL / filename).read_text().replace(

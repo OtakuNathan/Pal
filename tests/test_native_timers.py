@@ -184,7 +184,8 @@ def test_native_timer_worker_facade_marshals_to_business_owner(native_module):
 
     asyncio.run(run())
 
-def test_native_timer_control_request_renewal_and_execution_suspend(native_module):
+@pytest.mark.parametrize("native_owner", [False, True])
+def test_native_timer_control_request_renewal_and_execution_suspend(native_module, native_owner):
     async def run():
         bridge = NativeResidentBridge(AsyncOwner())
         route = ControlRoute("test", "socket", control_scope_key="test:native")
@@ -197,14 +198,17 @@ def test_native_timer_control_request_renewal_and_execution_suspend(native_modul
         async def blocker():
             blocker_started.set()
             await release_blocker.wait()
-        requests = ControlRequests({}, bridge.open_timer_scope(), deliver)
+        from pal.core.native_control_requests import NativeControlRequests
+        requests = (NativeControlRequests(native_module, bridge.open_timer_scope(), deliver)
+                    if native_owner else ControlRequests({}, bridge.open_timer_scope(), deliver))
         try:
             bridge.open_timer_scope().schedule(0, blocker)
             await asyncio.wait_for(blocker_started.wait(), 5)
             request = PendingControlRequest("confirmation", "confirm", route.control_scope_key, route,
                 expires_at=datetime.now(timezone.utc), expired_delivery=ControlDelivery("interactive_expire", route=route))
             requests.put(request)
-            old_timer = requests._expirations[(route.control_scope_key, "confirm")]
+            old_timer = (next(iter(requests._payloads.values())).timer if native_owner
+                         else requests._expirations[(route.control_scope_key, "confirm")])
             await until_changed(bridge, lambda: old_timer in bridge.timers._ready)
             # Renewal withdraws the already-exposed native callback.
             request.expires_at = datetime.now(timezone.utc) + timedelta(seconds=60)

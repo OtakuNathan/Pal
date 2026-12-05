@@ -218,19 +218,18 @@ class ShapeEndpointInvoker:
                         self.native_model_host.activate_endpoint("")
             return refreshed
 
-    def user_selected(self, endpoint: LLMEndpointModel) -> None:
+    def user_selected(self, endpoint: LLMEndpointModel) -> str | None:
         with self._binding_lock:
             host = self.native_model_host
             if self.native_model_required:
                 if host is None or not self.native_direct_projection:
                     raise self._native_required_error("model access selection")
-                apply_native_user_selection(host, self._binding(endpoint))
-                return
+                return apply_native_user_selection(host, self._binding(endpoint))
             if host is not None and self.native_direct_projection and host.supports_user_selection:
-                apply_native_user_selection(host, self._binding(endpoint))
-                return
+                return apply_native_user_selection(host, self._binding(endpoint))
             if isinstance(self.transport, DirectEndpointTransport):
                 self.transport.resume_subscription(endpoint)
+            return None
 
     def resume_subscription(self, endpoint: LLMEndpointModel) -> None:
         """Legacy explicit user-action spelling; not used by the control plane."""

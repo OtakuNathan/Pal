@@ -167,7 +167,7 @@ class LLMControl:
         )
         scope = self._host.requests
         previous = scope.get(action.route.control_scope_key, "model_switch")
-        if previous is not None and previous.payload.get("stage") == "executing":
+        if previous is not None and previous.executing:
             await self._host.reply(action, "A model switch is already executing.")
             return
         self._bind_model_selection_reply(request, action.route)
@@ -188,9 +188,13 @@ class LLMControl:
     async def _render_model_switch_async(
         self, request: PendingControlRequest, status: dict[str, Any] | None = None,
     ) -> None:
+        state = self._host.requests.model_state(request)
+        if state is None:
+            raise ValueError("Model selection is no longer current.")
+        stage, confirmed = state
         if status is None:
             status = self.runtime.thinking_status(request.payload["target_id"])
-        if request.payload["stage"] == "think" and len(status.get("choices", ())) == 1:
+        if stage == "think" and len(status.get("choices", ())) == 1:
             args = {"request_id": request.request_id, "operation": "think", "think_level": status["choices"][0]["id"]}
             if request.payload.get("interactive"):
                 args.update(interaction_origin="button",
@@ -202,7 +206,8 @@ class LLMControl:
             ))
             return
         request.payload["interactive"] = True
-        await self._host.deliver(presentation.model_switch_delivery(request, status))
+        view = replace(request, payload={**request.payload, "stage": stage, "compact_confirmed": confirmed})
+        await self._host.deliver(presentation.model_switch_delivery(view, status))
 
     async def _complete_model_switch_reply_async(
         self, action: ControlAction, request: PendingControlRequest, text: str,
@@ -230,19 +235,24 @@ class LLMControl:
             action = replace(action, args={**action.args, "interaction_origin": ""})
             await self._host.reply(action, "Model selection is missing, expired, or already consumed. Use /model again.")
             return
-        if not request.executing and request.expired:
+        state = scope.model_state(request)
+        if state is None:
+            await self._host.reply(action, "Model selection is no longer current. Use /model again.")
+            return
+        stage, confirmed = state
+        if stage != "executing" and request.expired:
             await scope.expire(request)
             return
         operation = action.args.get("operation")
         if operation == "cancel":
             scope.remove(action.route.control_scope_key, "model_switch")
-            if request.payload.get("stage") == "executing":
+            if stage == "executing":
                 await self._host.cancel_context_change(reason="model_switch_cancelled")
             if not interactions.is_interaction_action(action):
                 await self._host.reply(action, "Model selection cancelled.")
             await self._handle_show_model_async(action)
             return
-        if request.payload["stage"] == "executing":
+        if stage == "executing":
             await self._complete_model_switch_reply_async(
                 action, request, "This model selection is already executing.", preserve_panel=True,
             )
@@ -254,12 +264,14 @@ class LLMControl:
             scope.remove(action.route.control_scope_key, "model_switch")
             await self._complete_model_switch_reply_async(action, request, "Model configuration changed. Use /model again.")
             return
-        if operation == "confirm" and request.payload["stage"] == "confirm":
+        if operation == "confirm" and stage == "confirm":
             self._bind_model_selection_reply(request, action.route)
-            request.payload.update(stage="think", compact_confirmed=True)
+            if not scope.confirm_model(request):
+                await self._host.reply(action, "Model selection is no longer current. Use /model again.")
+                return
             await self._render_model_switch_async(request)
             return
-        if operation != "think" or request.payload["stage"] != "think":
+        if operation != "think" or stage != "think":
             await self._complete_model_switch_reply_async(
                 action, request, "Complete the current /model selection step first.", preserve_panel=True,
             )
@@ -279,8 +291,15 @@ class LLMControl:
             await self._complete_model_switch_reply_async(
                 action, request, f"Model switching is unavailable while {exc}. Try again later.")
             return
-        request.payload["stage"] = "executing"
-        scope.set_executing(request, True)
+        try:
+            begun = scope.begin_model(request)
+        except BaseException:
+            await lease.close()
+            raise
+        if not begun:
+            await lease.close()
+            await self._host.reply(action, "Model selection is no longer current. Use /model again.")
+            return
 
         def current() -> bool:
             return (scope.get(action.route.control_scope_key, "model_switch") is request
@@ -291,9 +310,9 @@ class LLMControl:
         compact_result = None
         try:
             advice = self._model_switch_advice(llm, target_id, level)
-            if advice.compact_required and not request.payload["compact_confirmed"]:
-                request.payload["stage"] = "confirm"
-                scope.set_executing(request, False)
+            if advice.compact_required and not confirmed:
+                if not scope.require_model_compact(request):
+                    raise ValueError("Model selection is no longer current.")
                 await self._render_model_switch_async(request, status)
                 return
             await self._host.user_activity()
@@ -342,17 +361,17 @@ class LLMControl:
                 message += "\n" + compact_result.user_notice
             await self._complete_model_switch_reply_async(action, request, message)
         finally:
-            if request.payload.get("stage") == "executing" and scope.get(action.route.control_scope_key, "model_switch") is request:
+            state = scope.model_state(request)
+            if state is not None and state[0] == "executing":
                 scope.remove(action.route.control_scope_key, "model_switch")
             try:
                 if compact_result and compact_result.success:
                     await self._host.deliver_compact_candidates(action, compact_result.memory_result)
             finally:
-                scope.set_executing(request, False)
                 await lease.close()
 
     def _discard_model_selection_draft(self, scope_key: str) -> None:
         scope = self._host.requests
         request = scope.get(scope_key, "model_switch")
-        if request is not None and request.payload.get("stage") != "executing":
+        if request is not None and not request.executing:
             scope.remove(scope_key, "model_switch")

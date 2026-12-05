@@ -154,7 +154,7 @@ def _core_snapshot(core: Any) -> dict[str, Any]:
                 "active_turn_count": snapshot.active_turns, "scheduler": view,
                 "active_turn_id": view["owner"]["turn"] if view["owner"] else "",
                 "pending_channel_turn_count": view["pending_users"],
-                "control_scope_count": len(core.state.control_scopes),
+                "control_scope_count": core.control_runtime.requests.scope_count,
                 "detached_modules": snapshot.detached_modules, "diagnostics_count": len(core.state.diagnostics),
                 "prompt_log_enabled": core.state.prompt_log_enabled, "mode": snapshot.mode,
             },

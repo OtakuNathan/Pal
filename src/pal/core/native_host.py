@@ -17,8 +17,8 @@ from pal.control.contracts import ControlAction, ControlRoute
 from pal.control.runtime_contracts import BackgroundObservation, BackgroundObservationRun, ControlBusyError, ControlRuntimeSnapshot
 from pal.control.service import ControlPlane
 from pal.core.agent_turn_runtime import AgentTurnGuardHost, AgentTurnRuntime
-from pal.core.contracts import ControlScopeState, CoreSnapshot
-from pal.core.control_requests import ControlRequests
+from pal.core.contracts import CoreSnapshot
+from pal.core.native_control_requests import NativeControlRequests
 from pal.core.control_runtime import ResidentControlRuntimeBusiness
 from pal.core.mailbox import Mailbox
 from pal.core.main_context import MainContext
@@ -62,7 +62,6 @@ class NativeCoreState:
     diagnostics: list[dict[str, Any]] = field(default_factory=list)
     mode: str = "default"
     prompt_log_enabled: bool = False
-    control_scopes: dict[str, ControlScopeState] = field(default_factory=dict)
     compaction_user_turn_count: int = 0
     detached_modules: set[str] = field(default_factory=set)
 
@@ -438,8 +437,8 @@ class NativeCoreControlRuntime(ResidentControlRuntimeBusiness):
     def __init__(self, core: NativeCoreHost) -> None:
         self._core = core
         self.transactions = NativeControlTransactions(core.bridge, core.context, core.turn_executor, self.notify)
-        self.requests = ControlRequests(core.state.control_scopes, core.bridge.open_timer_scope(),
-                                        lambda delivery: self.deliver(delivery))
+        self.requests = NativeControlRequests(load_native_extension(), core.bridge.open_timer_scope(),
+                                             lambda delivery: self.deliver(delivery))
 
     def notify_ready(self) -> None:
         self._core.notify_ready()
