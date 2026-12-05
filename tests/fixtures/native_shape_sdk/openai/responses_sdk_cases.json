@@ -1,0 +1,3982 @@
+{
+  "cases": [
+    {
+      "frames": [
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 0,
+          "type": "response.created"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_commentary",
+            "phase": "commentary",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 1,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 0,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 2,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "Preparing.",
+          "item_id": "msg_commentary",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 3,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_commentary",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 4,
+          "text": "Preparing.",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "Preparing.",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_commentary",
+            "phase": "commentary",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 5,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 6,
+          "type": "response.output_item.added"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 7,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 8,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 2,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 9,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "{\"answer\":\"final\"}",
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 10,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 11,
+          "text": "{\"answer\":\"final\"}",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "{\"answer\":\"final\"}",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 12,
+          "type": "response.output_item.done"
+        },
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [
+              {
+                "content": [
+                  {
+                    "annotations": [],
+                    "logprobs": [],
+                    "text": "Preparing.",
+                    "type": "output_text"
+                  }
+                ],
+                "id": "msg_commentary",
+                "phase": "commentary",
+                "role": "assistant",
+                "status": "completed",
+                "type": "message"
+              },
+              {
+                "arguments": "{}",
+                "call_id": "call_test",
+                "id": "fc_test",
+                "name": "lookup",
+                "type": "function_call"
+              },
+              {
+                "content": [
+                  {
+                    "annotations": [],
+                    "logprobs": [],
+                    "text": "{\"answer\":\"final\"}",
+                    "type": "output_text"
+                  }
+                ],
+                "id": "msg_final_answer",
+                "phase": "final_answer",
+                "role": "assistant",
+                "status": "completed",
+                "type": "message"
+              }
+            ],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 13,
+          "type": "response.completed"
+        }
+      ],
+      "id": "commentary-plain-supplied-commentary",
+      "parameters": {
+        "commentary": "Preparing.",
+        "completion": "supplied",
+        "intermediate_phase": "commentary"
+      },
+      "source": "tests/lib/responses/test_commentary_parsing.py",
+      "test": "test_stream_skips_commentary_without_losing_events"
+    },
+    {
+      "frames": [
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 0,
+          "type": "response.created"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_future_phase",
+            "phase": "future_phase",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 1,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 0,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 2,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "Preparing.",
+          "item_id": "msg_future_phase",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 3,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_future_phase",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 4,
+          "text": "Preparing.",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "Preparing.",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_future_phase",
+            "phase": "future_phase",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 5,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 6,
+          "type": "response.output_item.added"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 7,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 8,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 2,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 9,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "{\"answer\":\"final\"}",
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 10,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 11,
+          "text": "{\"answer\":\"final\"}",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "{\"answer\":\"final\"}",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 12,
+          "type": "response.output_item.done"
+        },
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [
+              {
+                "content": [
+                  {
+                    "annotations": [],
+                    "logprobs": [],
+                    "text": "Preparing.",
+                    "type": "output_text"
+                  }
+                ],
+                "id": "msg_future_phase",
+                "phase": "future_phase",
+                "role": "assistant",
+                "status": "completed",
+                "type": "message"
+              },
+              {
+                "arguments": "{}",
+                "call_id": "call_test",
+                "id": "fc_test",
+                "name": "lookup",
+                "type": "function_call"
+              },
+              {
+                "content": [
+                  {
+                    "annotations": [],
+                    "logprobs": [],
+                    "text": "{\"answer\":\"final\"}",
+                    "type": "output_text"
+                  }
+                ],
+                "id": "msg_final_answer",
+                "phase": "final_answer",
+                "role": "assistant",
+                "status": "completed",
+                "type": "message"
+              }
+            ],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 13,
+          "type": "response.completed"
+        }
+      ],
+      "id": "commentary-plain-supplied-future_phase",
+      "parameters": {
+        "commentary": "Preparing.",
+        "completion": "supplied",
+        "intermediate_phase": "future_phase"
+      },
+      "source": "tests/lib/responses/test_commentary_parsing.py",
+      "test": "test_stream_skips_commentary_without_losing_events"
+    },
+    {
+      "frames": [
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 0,
+          "type": "response.created"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_commentary",
+            "phase": "commentary",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 1,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 0,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 2,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "Preparing.",
+          "item_id": "msg_commentary",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 3,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_commentary",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 4,
+          "text": "Preparing.",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "Preparing.",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_commentary",
+            "phase": "commentary",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 5,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 6,
+          "type": "response.output_item.added"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 7,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 8,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 2,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 9,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "{\"answer\":\"final\"}",
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 10,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 11,
+          "text": "{\"answer\":\"final\"}",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "{\"answer\":\"final\"}",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 12,
+          "type": "response.output_item.done"
+        },
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": null,
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 13,
+          "type": "response.completed"
+        }
+      ],
+      "id": "commentary-plain-null-commentary",
+      "parameters": {
+        "commentary": "Preparing.",
+        "completion": "null",
+        "intermediate_phase": "commentary"
+      },
+      "source": "tests/lib/responses/test_commentary_parsing.py",
+      "test": "test_stream_skips_commentary_without_losing_events"
+    },
+    {
+      "frames": [
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 0,
+          "type": "response.created"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_future_phase",
+            "phase": "future_phase",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 1,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 0,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 2,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "Preparing.",
+          "item_id": "msg_future_phase",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 3,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_future_phase",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 4,
+          "text": "Preparing.",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "Preparing.",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_future_phase",
+            "phase": "future_phase",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 5,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 6,
+          "type": "response.output_item.added"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 7,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 8,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 2,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 9,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "{\"answer\":\"final\"}",
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 10,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 11,
+          "text": "{\"answer\":\"final\"}",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "{\"answer\":\"final\"}",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 12,
+          "type": "response.output_item.done"
+        },
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": null,
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 13,
+          "type": "response.completed"
+        }
+      ],
+      "id": "commentary-plain-null-future_phase",
+      "parameters": {
+        "commentary": "Preparing.",
+        "completion": "null",
+        "intermediate_phase": "future_phase"
+      },
+      "source": "tests/lib/responses/test_commentary_parsing.py",
+      "test": "test_stream_skips_commentary_without_losing_events"
+    },
+    {
+      "frames": [
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 0,
+          "type": "response.created"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_commentary",
+            "phase": "commentary",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 1,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 0,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 2,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "Preparing.",
+          "item_id": "msg_commentary",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 3,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_commentary",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 4,
+          "text": "Preparing.",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "Preparing.",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_commentary",
+            "phase": "commentary",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 5,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 6,
+          "type": "response.output_item.added"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 7,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 8,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 2,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 9,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "{\"answer\":\"final\"}",
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 10,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 11,
+          "text": "{\"answer\":\"final\"}",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "{\"answer\":\"final\"}",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 12,
+          "type": "response.output_item.done"
+        },
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 13,
+          "type": "response.completed"
+        }
+      ],
+      "id": "commentary-plain-missing-commentary",
+      "parameters": {
+        "commentary": "Preparing.",
+        "completion": "missing",
+        "intermediate_phase": "commentary"
+      },
+      "source": "tests/lib/responses/test_commentary_parsing.py",
+      "test": "test_stream_skips_commentary_without_losing_events"
+    },
+    {
+      "frames": [
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 0,
+          "type": "response.created"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_future_phase",
+            "phase": "future_phase",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 1,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 0,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 2,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "Preparing.",
+          "item_id": "msg_future_phase",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 3,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_future_phase",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 4,
+          "text": "Preparing.",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "Preparing.",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_future_phase",
+            "phase": "future_phase",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 5,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 6,
+          "type": "response.output_item.added"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 7,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 8,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 2,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 9,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "{\"answer\":\"final\"}",
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 10,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 11,
+          "text": "{\"answer\":\"final\"}",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "{\"answer\":\"final\"}",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 12,
+          "type": "response.output_item.done"
+        },
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 13,
+          "type": "response.completed"
+        }
+      ],
+      "id": "commentary-plain-missing-future_phase",
+      "parameters": {
+        "commentary": "Preparing.",
+        "completion": "missing",
+        "intermediate_phase": "future_phase"
+      },
+      "source": "tests/lib/responses/test_commentary_parsing.py",
+      "test": "test_stream_skips_commentary_without_losing_events"
+    },
+    {
+      "frames": [
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 0,
+          "type": "response.created"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_commentary",
+            "phase": "commentary",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 1,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 0,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 2,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "Preparing.",
+          "item_id": "msg_commentary",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 3,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_commentary",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 4,
+          "text": "Preparing.",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "Preparing.",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_commentary",
+            "phase": "commentary",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 5,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 6,
+          "type": "response.output_item.added"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 7,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 8,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 2,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 9,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "{\"answer\":\"final\"}",
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 10,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 11,
+          "text": "{\"answer\":\"final\"}",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "{\"answer\":\"final\"}",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 12,
+          "type": "response.output_item.done"
+        },
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 13,
+          "type": "response.completed"
+        }
+      ],
+      "id": "commentary-plain-empty-commentary",
+      "parameters": {
+        "commentary": "Preparing.",
+        "completion": "empty",
+        "intermediate_phase": "commentary"
+      },
+      "source": "tests/lib/responses/test_commentary_parsing.py",
+      "test": "test_stream_skips_commentary_without_losing_events"
+    },
+    {
+      "frames": [
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 0,
+          "type": "response.created"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_future_phase",
+            "phase": "future_phase",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 1,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 0,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 2,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "Preparing.",
+          "item_id": "msg_future_phase",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 3,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_future_phase",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 4,
+          "text": "Preparing.",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "Preparing.",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_future_phase",
+            "phase": "future_phase",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 5,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 6,
+          "type": "response.output_item.added"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 7,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 8,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 2,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 9,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "{\"answer\":\"final\"}",
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 10,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 11,
+          "text": "{\"answer\":\"final\"}",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "{\"answer\":\"final\"}",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 12,
+          "type": "response.output_item.done"
+        },
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 13,
+          "type": "response.completed"
+        }
+      ],
+      "id": "commentary-plain-empty-future_phase",
+      "parameters": {
+        "commentary": "Preparing.",
+        "completion": "empty",
+        "intermediate_phase": "future_phase"
+      },
+      "source": "tests/lib/responses/test_commentary_parsing.py",
+      "test": "test_stream_skips_commentary_without_losing_events"
+    },
+    {
+      "frames": [
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 0,
+          "type": "response.created"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_commentary",
+            "phase": "commentary",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 1,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 0,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 2,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "{\"answer\":\"intermediate\"}",
+          "item_id": "msg_commentary",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 3,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_commentary",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 4,
+          "text": "{\"answer\":\"intermediate\"}",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "{\"answer\":\"intermediate\"}",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_commentary",
+            "phase": "commentary",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 5,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 6,
+          "type": "response.output_item.added"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 7,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 8,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 2,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 9,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "{\"answer\":\"final\"}",
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 10,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 11,
+          "text": "{\"answer\":\"final\"}",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "{\"answer\":\"final\"}",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 12,
+          "type": "response.output_item.done"
+        },
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [
+              {
+                "content": [
+                  {
+                    "annotations": [],
+                    "logprobs": [],
+                    "text": "{\"answer\":\"intermediate\"}",
+                    "type": "output_text"
+                  }
+                ],
+                "id": "msg_commentary",
+                "phase": "commentary",
+                "role": "assistant",
+                "status": "completed",
+                "type": "message"
+              },
+              {
+                "arguments": "{}",
+                "call_id": "call_test",
+                "id": "fc_test",
+                "name": "lookup",
+                "type": "function_call"
+              },
+              {
+                "content": [
+                  {
+                    "annotations": [],
+                    "logprobs": [],
+                    "text": "{\"answer\":\"final\"}",
+                    "type": "output_text"
+                  }
+                ],
+                "id": "msg_final_answer",
+                "phase": "final_answer",
+                "role": "assistant",
+                "status": "completed",
+                "type": "message"
+              }
+            ],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 13,
+          "type": "response.completed"
+        }
+      ],
+      "id": "commentary-json-supplied-commentary",
+      "parameters": {
+        "commentary": "{\"answer\":\"intermediate\"}",
+        "completion": "supplied",
+        "intermediate_phase": "commentary"
+      },
+      "source": "tests/lib/responses/test_commentary_parsing.py",
+      "test": "test_stream_skips_commentary_without_losing_events"
+    },
+    {
+      "frames": [
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 0,
+          "type": "response.created"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_future_phase",
+            "phase": "future_phase",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 1,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 0,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 2,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "{\"answer\":\"intermediate\"}",
+          "item_id": "msg_future_phase",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 3,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_future_phase",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 4,
+          "text": "{\"answer\":\"intermediate\"}",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "{\"answer\":\"intermediate\"}",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_future_phase",
+            "phase": "future_phase",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 5,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 6,
+          "type": "response.output_item.added"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 7,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 8,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 2,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 9,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "{\"answer\":\"final\"}",
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 10,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 11,
+          "text": "{\"answer\":\"final\"}",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "{\"answer\":\"final\"}",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 12,
+          "type": "response.output_item.done"
+        },
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [
+              {
+                "content": [
+                  {
+                    "annotations": [],
+                    "logprobs": [],
+                    "text": "{\"answer\":\"intermediate\"}",
+                    "type": "output_text"
+                  }
+                ],
+                "id": "msg_future_phase",
+                "phase": "future_phase",
+                "role": "assistant",
+                "status": "completed",
+                "type": "message"
+              },
+              {
+                "arguments": "{}",
+                "call_id": "call_test",
+                "id": "fc_test",
+                "name": "lookup",
+                "type": "function_call"
+              },
+              {
+                "content": [
+                  {
+                    "annotations": [],
+                    "logprobs": [],
+                    "text": "{\"answer\":\"final\"}",
+                    "type": "output_text"
+                  }
+                ],
+                "id": "msg_final_answer",
+                "phase": "final_answer",
+                "role": "assistant",
+                "status": "completed",
+                "type": "message"
+              }
+            ],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 13,
+          "type": "response.completed"
+        }
+      ],
+      "id": "commentary-json-supplied-future_phase",
+      "parameters": {
+        "commentary": "{\"answer\":\"intermediate\"}",
+        "completion": "supplied",
+        "intermediate_phase": "future_phase"
+      },
+      "source": "tests/lib/responses/test_commentary_parsing.py",
+      "test": "test_stream_skips_commentary_without_losing_events"
+    },
+    {
+      "frames": [
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 0,
+          "type": "response.created"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_commentary",
+            "phase": "commentary",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 1,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 0,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 2,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "{\"answer\":\"intermediate\"}",
+          "item_id": "msg_commentary",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 3,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_commentary",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 4,
+          "text": "{\"answer\":\"intermediate\"}",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "{\"answer\":\"intermediate\"}",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_commentary",
+            "phase": "commentary",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 5,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 6,
+          "type": "response.output_item.added"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 7,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 8,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 2,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 9,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "{\"answer\":\"final\"}",
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 10,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 11,
+          "text": "{\"answer\":\"final\"}",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "{\"answer\":\"final\"}",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 12,
+          "type": "response.output_item.done"
+        },
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": null,
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 13,
+          "type": "response.completed"
+        }
+      ],
+      "id": "commentary-json-null-commentary",
+      "parameters": {
+        "commentary": "{\"answer\":\"intermediate\"}",
+        "completion": "null",
+        "intermediate_phase": "commentary"
+      },
+      "source": "tests/lib/responses/test_commentary_parsing.py",
+      "test": "test_stream_skips_commentary_without_losing_events"
+    },
+    {
+      "frames": [
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 0,
+          "type": "response.created"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_future_phase",
+            "phase": "future_phase",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 1,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 0,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 2,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "{\"answer\":\"intermediate\"}",
+          "item_id": "msg_future_phase",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 3,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_future_phase",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 4,
+          "text": "{\"answer\":\"intermediate\"}",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "{\"answer\":\"intermediate\"}",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_future_phase",
+            "phase": "future_phase",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 5,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 6,
+          "type": "response.output_item.added"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 7,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 8,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 2,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 9,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "{\"answer\":\"final\"}",
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 10,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 11,
+          "text": "{\"answer\":\"final\"}",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "{\"answer\":\"final\"}",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 12,
+          "type": "response.output_item.done"
+        },
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": null,
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 13,
+          "type": "response.completed"
+        }
+      ],
+      "id": "commentary-json-null-future_phase",
+      "parameters": {
+        "commentary": "{\"answer\":\"intermediate\"}",
+        "completion": "null",
+        "intermediate_phase": "future_phase"
+      },
+      "source": "tests/lib/responses/test_commentary_parsing.py",
+      "test": "test_stream_skips_commentary_without_losing_events"
+    },
+    {
+      "frames": [
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 0,
+          "type": "response.created"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_commentary",
+            "phase": "commentary",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 1,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 0,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 2,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "{\"answer\":\"intermediate\"}",
+          "item_id": "msg_commentary",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 3,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_commentary",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 4,
+          "text": "{\"answer\":\"intermediate\"}",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "{\"answer\":\"intermediate\"}",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_commentary",
+            "phase": "commentary",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 5,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 6,
+          "type": "response.output_item.added"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 7,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 8,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 2,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 9,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "{\"answer\":\"final\"}",
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 10,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 11,
+          "text": "{\"answer\":\"final\"}",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "{\"answer\":\"final\"}",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 12,
+          "type": "response.output_item.done"
+        },
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 13,
+          "type": "response.completed"
+        }
+      ],
+      "id": "commentary-json-missing-commentary",
+      "parameters": {
+        "commentary": "{\"answer\":\"intermediate\"}",
+        "completion": "missing",
+        "intermediate_phase": "commentary"
+      },
+      "source": "tests/lib/responses/test_commentary_parsing.py",
+      "test": "test_stream_skips_commentary_without_losing_events"
+    },
+    {
+      "frames": [
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 0,
+          "type": "response.created"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_future_phase",
+            "phase": "future_phase",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 1,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 0,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 2,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "{\"answer\":\"intermediate\"}",
+          "item_id": "msg_future_phase",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 3,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_future_phase",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 4,
+          "text": "{\"answer\":\"intermediate\"}",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "{\"answer\":\"intermediate\"}",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_future_phase",
+            "phase": "future_phase",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 5,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 6,
+          "type": "response.output_item.added"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 7,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 8,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 2,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 9,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "{\"answer\":\"final\"}",
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 10,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 11,
+          "text": "{\"answer\":\"final\"}",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "{\"answer\":\"final\"}",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 12,
+          "type": "response.output_item.done"
+        },
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 13,
+          "type": "response.completed"
+        }
+      ],
+      "id": "commentary-json-missing-future_phase",
+      "parameters": {
+        "commentary": "{\"answer\":\"intermediate\"}",
+        "completion": "missing",
+        "intermediate_phase": "future_phase"
+      },
+      "source": "tests/lib/responses/test_commentary_parsing.py",
+      "test": "test_stream_skips_commentary_without_losing_events"
+    },
+    {
+      "frames": [
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 0,
+          "type": "response.created"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_commentary",
+            "phase": "commentary",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 1,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 0,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 2,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "{\"answer\":\"intermediate\"}",
+          "item_id": "msg_commentary",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 3,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_commentary",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 4,
+          "text": "{\"answer\":\"intermediate\"}",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "{\"answer\":\"intermediate\"}",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_commentary",
+            "phase": "commentary",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 5,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 6,
+          "type": "response.output_item.added"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 7,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 8,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 2,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 9,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "{\"answer\":\"final\"}",
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 10,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 11,
+          "text": "{\"answer\":\"final\"}",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "{\"answer\":\"final\"}",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 12,
+          "type": "response.output_item.done"
+        },
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 13,
+          "type": "response.completed"
+        }
+      ],
+      "id": "commentary-json-empty-commentary",
+      "parameters": {
+        "commentary": "{\"answer\":\"intermediate\"}",
+        "completion": "empty",
+        "intermediate_phase": "commentary"
+      },
+      "source": "tests/lib/responses/test_commentary_parsing.py",
+      "test": "test_stream_skips_commentary_without_losing_events"
+    },
+    {
+      "frames": [
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 0,
+          "type": "response.created"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_future_phase",
+            "phase": "future_phase",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 1,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 0,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 2,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "{\"answer\":\"intermediate\"}",
+          "item_id": "msg_future_phase",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 3,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_future_phase",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 4,
+          "text": "{\"answer\":\"intermediate\"}",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "{\"answer\":\"intermediate\"}",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_future_phase",
+            "phase": "future_phase",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 5,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 6,
+          "type": "response.output_item.added"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 7,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 8,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 2,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 9,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "{\"answer\":\"final\"}",
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 10,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 11,
+          "text": "{\"answer\":\"final\"}",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "{\"answer\":\"final\"}",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 12,
+          "type": "response.output_item.done"
+        },
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 13,
+          "type": "response.completed"
+        }
+      ],
+      "id": "commentary-json-empty-future_phase",
+      "parameters": {
+        "commentary": "{\"answer\":\"intermediate\"}",
+        "completion": "empty",
+        "intermediate_phase": "future_phase"
+      },
+      "source": "tests/lib/responses/test_commentary_parsing.py",
+      "test": "test_stream_skips_commentary_without_losing_events"
+    },
+    {
+      "frames": [
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 0,
+          "type": "response.created"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_commentary",
+            "phase": "commentary",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 1,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 0,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 2,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "Preparing.",
+          "item_id": "msg_commentary",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 3,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_commentary",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 4,
+          "text": "Preparing.",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "Preparing.",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_commentary",
+            "phase": "commentary",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 5,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 6,
+          "type": "response.output_item.added"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 7,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_None",
+            "phase": null,
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 8,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 2,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 9,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "{\"answer\":\"final\"}",
+          "item_id": "msg_None",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 10,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_None",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 11,
+          "text": "{\"answer\":\"final\"}",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "{\"answer\":\"final\"}",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_None",
+            "phase": null,
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 12,
+          "type": "response.output_item.done"
+        },
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [
+              {
+                "content": [
+                  {
+                    "annotations": [],
+                    "logprobs": [],
+                    "text": "Preparing.",
+                    "type": "output_text"
+                  }
+                ],
+                "id": "msg_commentary",
+                "phase": "commentary",
+                "role": "assistant",
+                "status": "completed",
+                "type": "message"
+              },
+              {
+                "arguments": "{}",
+                "call_id": "call_test",
+                "id": "fc_test",
+                "name": "lookup",
+                "type": "function_call"
+              },
+              {
+                "content": [
+                  {
+                    "annotations": [],
+                    "logprobs": [],
+                    "text": "{\"answer\":\"final\"}",
+                    "type": "output_text"
+                  }
+                ],
+                "id": "msg_None",
+                "phase": null,
+                "role": "assistant",
+                "status": "completed",
+                "type": "message"
+              }
+            ],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 13,
+          "type": "response.completed"
+        }
+      ],
+      "id": "final-phase-None",
+      "parameters": {
+        "phase": null
+      },
+      "source": "tests/lib/responses/test_commentary_parsing.py",
+      "test": "test_stream_preserves_legacy_and_final_phase_parsing"
+    },
+    {
+      "frames": [
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 0,
+          "type": "response.created"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_commentary",
+            "phase": "commentary",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 1,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 0,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 2,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "Preparing.",
+          "item_id": "msg_commentary",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 3,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_commentary",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 4,
+          "text": "Preparing.",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "Preparing.",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_commentary",
+            "phase": "commentary",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 5,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 6,
+          "type": "response.output_item.added"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 7,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_missing",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 8,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 2,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 9,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "{\"answer\":\"final\"}",
+          "item_id": "msg_missing",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 10,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_missing",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 11,
+          "text": "{\"answer\":\"final\"}",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "{\"answer\":\"final\"}",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_missing",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 12,
+          "type": "response.output_item.done"
+        },
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [
+              {
+                "content": [
+                  {
+                    "annotations": [],
+                    "logprobs": [],
+                    "text": "Preparing.",
+                    "type": "output_text"
+                  }
+                ],
+                "id": "msg_commentary",
+                "phase": "commentary",
+                "role": "assistant",
+                "status": "completed",
+                "type": "message"
+              },
+              {
+                "arguments": "{}",
+                "call_id": "call_test",
+                "id": "fc_test",
+                "name": "lookup",
+                "type": "function_call"
+              },
+              {
+                "content": [
+                  {
+                    "annotations": [],
+                    "logprobs": [],
+                    "text": "{\"answer\":\"final\"}",
+                    "type": "output_text"
+                  }
+                ],
+                "id": "msg_missing",
+                "role": "assistant",
+                "status": "completed",
+                "type": "message"
+              }
+            ],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 13,
+          "type": "response.completed"
+        }
+      ],
+      "id": "final-phase-missing",
+      "parameters": {
+        "phase": "missing"
+      },
+      "source": "tests/lib/responses/test_commentary_parsing.py",
+      "test": "test_stream_preserves_legacy_and_final_phase_parsing"
+    },
+    {
+      "frames": [
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 0,
+          "type": "response.created"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_commentary",
+            "phase": "commentary",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 1,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 0,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 2,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "Preparing.",
+          "item_id": "msg_commentary",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 3,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_commentary",
+          "logprobs": [],
+          "output_index": 0,
+          "sequence_number": 4,
+          "text": "Preparing.",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "Preparing.",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_commentary",
+            "phase": "commentary",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 0,
+          "sequence_number": 5,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 6,
+          "type": "response.output_item.added"
+        },
+        {
+          "item": {
+            "arguments": "{}",
+            "call_id": "call_test",
+            "id": "fc_test",
+            "name": "lookup",
+            "type": "function_call"
+          },
+          "output_index": 1,
+          "sequence_number": 7,
+          "type": "response.output_item.done"
+        },
+        {
+          "item": {
+            "content": [],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "in_progress",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 8,
+          "type": "response.output_item.added"
+        },
+        {
+          "content_index": 0,
+          "output_index": 2,
+          "part": {
+            "annotations": [],
+            "logprobs": [],
+            "text": "",
+            "type": "output_text"
+          },
+          "sequence_number": 9,
+          "type": "response.content_part.added"
+        },
+        {
+          "content_index": 0,
+          "delta": "{\"answer\":\"final\"}",
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 10,
+          "type": "response.output_text.delta"
+        },
+        {
+          "content_index": 0,
+          "item_id": "msg_final_answer",
+          "logprobs": [],
+          "output_index": 2,
+          "sequence_number": 11,
+          "text": "{\"answer\":\"final\"}",
+          "type": "response.output_text.done"
+        },
+        {
+          "item": {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "{\"answer\":\"final\"}",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_final_answer",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          "output_index": 2,
+          "sequence_number": 12,
+          "type": "response.output_item.done"
+        },
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [
+              {
+                "content": [
+                  {
+                    "annotations": [],
+                    "logprobs": [],
+                    "text": "Preparing.",
+                    "type": "output_text"
+                  }
+                ],
+                "id": "msg_commentary",
+                "phase": "commentary",
+                "role": "assistant",
+                "status": "completed",
+                "type": "message"
+              },
+              {
+                "arguments": "{}",
+                "call_id": "call_test",
+                "id": "fc_test",
+                "name": "lookup",
+                "type": "function_call"
+              },
+              {
+                "content": [
+                  {
+                    "annotations": [],
+                    "logprobs": [],
+                    "text": "{\"answer\":\"final\"}",
+                    "type": "output_text"
+                  }
+                ],
+                "id": "msg_final_answer",
+                "phase": "final_answer",
+                "role": "assistant",
+                "status": "completed",
+                "type": "message"
+              }
+            ],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 13,
+          "type": "response.completed"
+        }
+      ],
+      "id": "final-phase-final_answer",
+      "parameters": {
+        "phase": "final_answer"
+      },
+      "source": "tests/lib/responses/test_commentary_parsing.py",
+      "test": "test_stream_preserves_legacy_and_final_phase_parsing"
+    },
+    {
+      "frames": [
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 0,
+          "type": "response.created"
+        },
+        {
+          "response": {
+            "created_at": 0,
+            "id": "resp_test",
+            "model": "test-model",
+            "object": "response",
+            "output": [
+              {
+                "content": [
+                  {
+                    "annotations": [],
+                    "logprobs": [],
+                    "text": "Preparing.",
+                    "type": "output_text"
+                  }
+                ],
+                "id": "msg_commentary",
+                "phase": "commentary",
+                "role": "assistant",
+                "status": "completed",
+                "type": "message"
+              },
+              {
+                "arguments": "{}",
+                "call_id": "call_test",
+                "id": "fc_test",
+                "name": "lookup",
+                "type": "function_call"
+              },
+              {
+                "content": [
+                  {
+                    "annotations": [],
+                    "logprobs": [],
+                    "text": "{\"answer\":\"final\"}",
+                    "type": "output_text"
+                  }
+                ],
+                "id": "msg_final_answer",
+                "phase": "final_answer",
+                "role": "assistant",
+                "status": "completed",
+                "type": "message"
+              }
+            ],
+            "parallel_tool_calls": true,
+            "status": "completed",
+            "tool_choice": "auto",
+            "tools": []
+          },
+          "sequence_number": 1,
+          "type": "response.completed"
+        }
+      ],
+      "id": "terminal-only",
+      "parameters": {},
+      "source": "tests/lib/responses/test_commentary_parsing.py",
+      "test": "test_stream_parses_completion_without_text_done_events"
+    }
+  ],
+  "source_sha256": "ed1ec00d0987ec4198cd1c068af3c7f9a237726227ce64b1b63ce219c077b7df"
+}

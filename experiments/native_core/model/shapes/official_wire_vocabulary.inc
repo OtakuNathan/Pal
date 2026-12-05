@@ -179,6 +179,13 @@ using CompletionStreamRootFields = NameDfa<Known,
     Name<"system_fingerprint", Known::name>,
     Name<"usage", Known::name>>;
 
+using GeminiAnnotation = NameDfa<Known,
+    Name<"file_citation", Known::name>,
+    Name<"place_citation", Known::name>,
+    Name<"speech_metadata", Known::name>,
+    Name<"url_citation", Known::name>,
+    Name<"word_info", Known::name>>;
+
 using GeminiContent = NameDfa<Known,
     Name<"audio", Known::name>,
     Name<"document", Known::name>,
@@ -287,6 +294,16 @@ using GeminiStep = NameDfa<Known,
     Name<"url_context_result", Known::name>,
     Name<"user_input", Known::name>>;
 
+using ResponsesAnnotation = NameDfa<Known,
+    Name<"container_file_citation", Known::name>,
+    Name<"file_citation", Known::name>,
+    Name<"file_path", Known::name>,
+    Name<"url_citation", Known::name>>;
+
+using ResponsesCaller = NameDfa<Known,
+    Name<"direct", Known::name>,
+    Name<"program", Known::name>>;
+
 using ResponsesEvent = NameDfa<Known,
     Name<"error", Known::name>,
     Name<"response.audio.delta", Known::name>,
@@ -359,6 +376,12 @@ using ResponsesFunctionFields = NameDfa<Known,
     Name<"status", Known::name>,
     Name<"type", Known::name>>;
 
+using ResponsesIncompleteReason = NameDfa<Known,
+    Name<"content_filter", Known::name>,
+    Name<"max_messages", Known::name>,
+    Name<"max_output_tokens", Known::name>,
+    Name<"steered", Known::name>>;
+
 using ResponsesMessageFields = NameDfa<Known,
     Name<"content", Known::name>,
     Name<"id", Known::name>,
@@ -409,6 +432,56 @@ using ResponsesReasoningFields = NameDfa<Known,
     Name<"status", Known::name>,
     Name<"summary", Known::name>,
     Name<"type", Known::name>>;
+
+using ResponsesRootFields = NameDfa<Known,
+    Name<"access_programs", Known::name>,
+    Name<"background", Known::name>,
+    Name<"completed_at", Known::name>,
+    Name<"conversation", Known::name>,
+    Name<"created_at", Known::name>,
+    Name<"error", Known::name>,
+    Name<"id", Known::name>,
+    Name<"image", Known::name>,
+    Name<"incomplete_details", Known::name>,
+    Name<"input_transformations", Known::name>,
+    Name<"instructions", Known::name>,
+    Name<"max_output_tokens", Known::name>,
+    Name<"max_tool_calls", Known::name>,
+    Name<"metadata", Known::name>,
+    Name<"model", Known::name>,
+    Name<"moderation", Known::name>,
+    Name<"object", Known::name>,
+    Name<"output", Known::name>,
+    Name<"output_text", Known::name>,
+    Name<"parallel_tool_calls", Known::name>,
+    Name<"previous_response_id", Known::name>,
+    Name<"prompt", Known::name>,
+    Name<"prompt_cache_diagnostics", Known::name>,
+    Name<"prompt_cache_key", Known::name>,
+    Name<"prompt_cache_options", Known::name>,
+    Name<"prompt_cache_retention", Known::name>,
+    Name<"reasoning", Known::name>,
+    Name<"safety_identifier", Known::name>,
+    Name<"service_tier", Known::name>,
+    Name<"status", Known::name>,
+    Name<"temperature", Known::name>,
+    Name<"text", Known::name>,
+    Name<"tool_choice", Known::name>,
+    Name<"tool_usage", Known::name>,
+    Name<"tools", Known::name>,
+    Name<"top_logprobs", Known::name>,
+    Name<"top_p", Known::name>,
+    Name<"truncation", Known::name>,
+    Name<"usage", Known::name>,
+    Name<"user", Known::name>>;
+
+using ResponsesStatus = NameDfa<Known,
+    Name<"cancelled", Known::name>,
+    Name<"completed", Known::name>,
+    Name<"failed", Known::name>,
+    Name<"in_progress", Known::name>,
+    Name<"incomplete", Known::name>,
+    Name<"queued", Known::name>>;
 
 #ifdef PAL_OFFICIAL_WIRE_VERIFY
 static_assert(AnthropicBetaContent::match("advisor_tool_result") == Known::name);
@@ -582,6 +655,13 @@ static_assert(CompletionStreamRootFields::match("system_fingerprint") == Known::
 static_assert(CompletionStreamRootFields::match("usage") == Known::name);
 static_assert(!CompletionStreamRootFields::match(""));
 static_assert(!CompletionStreamRootFields::match("__pal_undefined_official_name__"));
+static_assert(GeminiAnnotation::match("file_citation") == Known::name);
+static_assert(GeminiAnnotation::match("place_citation") == Known::name);
+static_assert(GeminiAnnotation::match("speech_metadata") == Known::name);
+static_assert(GeminiAnnotation::match("url_citation") == Known::name);
+static_assert(GeminiAnnotation::match("word_info") == Known::name);
+static_assert(!GeminiAnnotation::match(""));
+static_assert(!GeminiAnnotation::match("__pal_undefined_official_name__"));
 static_assert(GeminiContent::match("audio") == Known::name);
 static_assert(GeminiContent::match("document") == Known::name);
 static_assert(GeminiContent::match("image") == Known::name);
@@ -690,6 +770,16 @@ static_assert(GeminiStep::match("url_context_result") == Known::name);
 static_assert(GeminiStep::match("user_input") == Known::name);
 static_assert(!GeminiStep::match(""));
 static_assert(!GeminiStep::match("__pal_undefined_official_name__"));
+static_assert(ResponsesAnnotation::match("container_file_citation") == Known::name);
+static_assert(ResponsesAnnotation::match("file_citation") == Known::name);
+static_assert(ResponsesAnnotation::match("file_path") == Known::name);
+static_assert(ResponsesAnnotation::match("url_citation") == Known::name);
+static_assert(!ResponsesAnnotation::match(""));
+static_assert(!ResponsesAnnotation::match("__pal_undefined_official_name__"));
+static_assert(ResponsesCaller::match("direct") == Known::name);
+static_assert(ResponsesCaller::match("program") == Known::name);
+static_assert(!ResponsesCaller::match(""));
+static_assert(!ResponsesCaller::match("__pal_undefined_official_name__"));
 static_assert(ResponsesEvent::match("error") == Known::name);
 static_assert(ResponsesEvent::match("response.audio.delta") == Known::name);
 static_assert(ResponsesEvent::match("response.audio.done") == Known::name);
@@ -762,6 +852,12 @@ static_assert(ResponsesFunctionFields::match("status") == Known::name);
 static_assert(ResponsesFunctionFields::match("type") == Known::name);
 static_assert(!ResponsesFunctionFields::match(""));
 static_assert(!ResponsesFunctionFields::match("__pal_undefined_official_name__"));
+static_assert(ResponsesIncompleteReason::match("content_filter") == Known::name);
+static_assert(ResponsesIncompleteReason::match("max_messages") == Known::name);
+static_assert(ResponsesIncompleteReason::match("max_output_tokens") == Known::name);
+static_assert(ResponsesIncompleteReason::match("steered") == Known::name);
+static_assert(!ResponsesIncompleteReason::match(""));
+static_assert(!ResponsesIncompleteReason::match("__pal_undefined_official_name__"));
 static_assert(ResponsesMessageFields::match("content") == Known::name);
 static_assert(ResponsesMessageFields::match("id") == Known::name);
 static_assert(ResponsesMessageFields::match("phase") == Known::name);
@@ -813,5 +909,55 @@ static_assert(ResponsesReasoningFields::match("summary") == Known::name);
 static_assert(ResponsesReasoningFields::match("type") == Known::name);
 static_assert(!ResponsesReasoningFields::match(""));
 static_assert(!ResponsesReasoningFields::match("__pal_undefined_official_name__"));
+static_assert(ResponsesRootFields::match("access_programs") == Known::name);
+static_assert(ResponsesRootFields::match("background") == Known::name);
+static_assert(ResponsesRootFields::match("completed_at") == Known::name);
+static_assert(ResponsesRootFields::match("conversation") == Known::name);
+static_assert(ResponsesRootFields::match("created_at") == Known::name);
+static_assert(ResponsesRootFields::match("error") == Known::name);
+static_assert(ResponsesRootFields::match("id") == Known::name);
+static_assert(ResponsesRootFields::match("image") == Known::name);
+static_assert(ResponsesRootFields::match("incomplete_details") == Known::name);
+static_assert(ResponsesRootFields::match("input_transformations") == Known::name);
+static_assert(ResponsesRootFields::match("instructions") == Known::name);
+static_assert(ResponsesRootFields::match("max_output_tokens") == Known::name);
+static_assert(ResponsesRootFields::match("max_tool_calls") == Known::name);
+static_assert(ResponsesRootFields::match("metadata") == Known::name);
+static_assert(ResponsesRootFields::match("model") == Known::name);
+static_assert(ResponsesRootFields::match("moderation") == Known::name);
+static_assert(ResponsesRootFields::match("object") == Known::name);
+static_assert(ResponsesRootFields::match("output") == Known::name);
+static_assert(ResponsesRootFields::match("output_text") == Known::name);
+static_assert(ResponsesRootFields::match("parallel_tool_calls") == Known::name);
+static_assert(ResponsesRootFields::match("previous_response_id") == Known::name);
+static_assert(ResponsesRootFields::match("prompt") == Known::name);
+static_assert(ResponsesRootFields::match("prompt_cache_diagnostics") == Known::name);
+static_assert(ResponsesRootFields::match("prompt_cache_key") == Known::name);
+static_assert(ResponsesRootFields::match("prompt_cache_options") == Known::name);
+static_assert(ResponsesRootFields::match("prompt_cache_retention") == Known::name);
+static_assert(ResponsesRootFields::match("reasoning") == Known::name);
+static_assert(ResponsesRootFields::match("safety_identifier") == Known::name);
+static_assert(ResponsesRootFields::match("service_tier") == Known::name);
+static_assert(ResponsesRootFields::match("status") == Known::name);
+static_assert(ResponsesRootFields::match("temperature") == Known::name);
+static_assert(ResponsesRootFields::match("text") == Known::name);
+static_assert(ResponsesRootFields::match("tool_choice") == Known::name);
+static_assert(ResponsesRootFields::match("tool_usage") == Known::name);
+static_assert(ResponsesRootFields::match("tools") == Known::name);
+static_assert(ResponsesRootFields::match("top_logprobs") == Known::name);
+static_assert(ResponsesRootFields::match("top_p") == Known::name);
+static_assert(ResponsesRootFields::match("truncation") == Known::name);
+static_assert(ResponsesRootFields::match("usage") == Known::name);
+static_assert(ResponsesRootFields::match("user") == Known::name);
+static_assert(!ResponsesRootFields::match(""));
+static_assert(!ResponsesRootFields::match("__pal_undefined_official_name__"));
+static_assert(ResponsesStatus::match("cancelled") == Known::name);
+static_assert(ResponsesStatus::match("completed") == Known::name);
+static_assert(ResponsesStatus::match("failed") == Known::name);
+static_assert(ResponsesStatus::match("in_progress") == Known::name);
+static_assert(ResponsesStatus::match("incomplete") == Known::name);
+static_assert(ResponsesStatus::match("queued") == Known::name);
+static_assert(!ResponsesStatus::match(""));
+static_assert(!ResponsesStatus::match("__pal_undefined_official_name__"));
 #endif
 }

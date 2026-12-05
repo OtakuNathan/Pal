@@ -92,9 +92,46 @@ def anthropic_reference(frames):
     return {"outcome": "completed", "message": data}
 
 
+def responses_reference(frames):
+    from openai import omit, _models
+    from openai.lib.streaming.responses import _responses
+
+    state = _responses.ResponseStreamState(input_tools=omit, text_format=omit)
+    terminal = None
+    for raw in frames:
+        # Match the SDK's non-strict wire event construction used by the
+        # upstream tests, not a new Pydantic strictness policy.
+        event = _models.construct_type(type_=_responses.RawResponseStreamEvent, value=raw)
+        for emitted in state.handle_event(event):
+            if emitted.type == "response.completed":
+                terminal = emitted.response
+    if terminal is None:
+        return {"outcome": "no_terminal"}
+    return {"outcome": "completed",
+            "response": strip_sdk_fields(terminal.model_dump(mode="json", exclude_unset=True)),
+            "output_text": terminal.output_text}
+
+
+def gemini_reference(frames):
+    from google.genai import interactions
+    from pydantic import TypeAdapter, ValidationError
+
+    adapter = TypeAdapter(interactions.InteractionSSEEvent)
+    records = []
+    for frame in frames:
+        try:
+            event = adapter.validate_python(frame["payload"])
+            records.append({"status": "typed", "class": type(event).__name__,
+                            "wire": event.model_dump(mode="json", exclude_unset=True)})
+        except ValidationError:
+            records.append({"status": "rejected", "event_type": frame["payload"].get("event_type")})
+    return records
+
+
 def build() -> dict:
     import openai
     import anthropic
+    from google import genai
 
     manifest = json.loads((CORPUS / "manifest.json").read_text())
     records = {}
@@ -112,10 +149,19 @@ def build() -> dict:
             # reference rejection. Do not include raw error payload text.
             result = {"outcome": "rejected", "error_type": type(exc).__name__}
         records[case["id"]] = result
+    response_cases = {}
+    source = json.loads((CORPUS / "openai/responses_sdk_cases.json").read_text())
+    for case in source["cases"]:
+        response_cases[case["id"]] = responses_reference(case["frames"])
+    gemini_cases = {}
+    source = json.loads((CORPUS / "google/official_sse_examples.json").read_text())
+    for case in source["cases"]:
+        gemini_cases[case["id"]] = gemini_reference(case["frames"])
     return {"format": 1,
-            "sdk_versions": {"openai": openai.__version__, "anthropic": anthropic.__version__},
-            "source_commits": {name: manifest["sources"][name]["commit"] for name in ("openai", "anthropic")},
-            "cases": records}
+            "sdk_versions": {"openai": openai.__version__, "anthropic": anthropic.__version__,
+                             "google": genai.__version__},
+            "source_commits": {name: manifest["sources"][name]["commit"] for name in ("openai", "anthropic", "google")},
+            "cases": records, "responses_cases": response_cases, "gemini_cases": gemini_cases}
 
 
 def main() -> int:

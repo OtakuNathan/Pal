@@ -223,3 +223,39 @@ Gemini official SSE examples/SDK typed-event comparisons; the complete
 field/union disposition and ordinary-profile gaps, actual local full CI,
 formal checks for later topology changes and approved provider smoke.
 This stage has not been deployed.
+
+### Responses and Gemini second differential milestone
+
+The original twenty Responses SDK commentary fixtures (including terminal
+output omitted/null/empty and mixed message/tool phases) are preserved
+as exact test input. The pinned mocks use a completed status for the
+initial created event; that is not legal wire order, and is refused.
+A separately labeled derived fixture changes solely the initial status
+to in_progress. Coherent derived histories now match the upstream SDK
+response accumulator and exact replay. Contradictory terminal output
+and unknown phases remain refusals. An item-done can close an otherwise
+open block only after exact proof of the final text and metadata.
+
+The six documented Gemini SSE excerpts are recorded with their original
+wire shapes and synthetic text. They are checked through the pinned
+Google GenAI 3.7.0 SDK event type adapter; the complete text/thought
+example is reconstructed and compared against native ordered replay.
+Other excerpts do not establish complete ordinary-client semantic runs.
+The eight upstream Responses WebSocket sequences also exercise all
+three native lexer scan modes; unsupported or incoherent semantic
+sequences are not counted as successes.
+
+Responses supports documented queued advisories, separate raw reasoning
+and summary lanes, annotation-added/nullable annotation placeholders,
+and direct synchronous caller metadata. Non-direct or asynchronous
+calls do not acquire tool invocation authority. Incomplete reasons
+are distinguished: explicit max_output_tokens alone enables length
+recovery; content_filter is a filtered finish; max_messages, steered
+and absent reason are provider failures rather than inferred retries.
+Gemini text annotations are retained and checked against the terminal
+replay; budget_exceeded, cancelled, failed and requires_continuation
+remain typed provider failures, with no invented successful length
+receipt. Generated vocabulary now covers 403 names across 36 families.
+The exception-disabled shape driver and 150 offline differential and
+negative-combination tests passed locally. These additions have not
+been activated in the resident Pal process.

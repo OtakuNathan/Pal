@@ -1,0 +1,719 @@
+{
+  "cases": [
+    {
+      "editorial_omissions": 0,
+      "frames": [
+        {
+          "event": "interaction.created",
+          "payload": {
+            "event_type": "interaction.created",
+            "interaction": {
+              "id": "v1_...",
+              "model": "gemini-4-hydrogen",
+              "object": "interaction",
+              "status": "in_progress"
+            }
+          }
+        },
+        {
+          "event": "interaction.status_update",
+          "payload": {
+            "event_type": "interaction.status_update",
+            "interaction_id": "v1_...",
+            "status": "in_progress"
+          }
+        },
+        {
+          "event": "step.start",
+          "payload": {
+            "event_type": "step.start",
+            "index": 0,
+            "step": {
+              "type": "thought"
+            }
+          }
+        },
+        {
+          "event": "step.delta",
+          "payload": {
+            "delta": {
+              "signature": "fixture-signature",
+              "type": "thought_signature"
+            },
+            "event_type": "step.delta",
+            "index": 0
+          }
+        },
+        {
+          "event": "step.stop",
+          "payload": {
+            "event_type": "step.stop",
+            "index": 0
+          }
+        },
+        {
+          "event": "step.start",
+          "payload": {
+            "event_type": "step.start",
+            "index": 1,
+            "step": {
+              "type": "model_output"
+            }
+          }
+        },
+        {
+          "event": "step.delta",
+          "payload": {
+            "delta": {
+              "text": "fixture-text",
+              "type": "text"
+            },
+            "event_type": "step.delta",
+            "index": 1
+          }
+        },
+        {
+          "event": "step.delta",
+          "payload": {
+            "delta": {
+              "text": "fixture-text",
+              "type": "text"
+            },
+            "event_type": "step.delta",
+            "index": 1
+          }
+        },
+        {
+          "event": "step.stop",
+          "payload": {
+            "event_type": "step.stop",
+            "index": 1
+          }
+        },
+        {
+          "event": "interaction.completed",
+          "payload": {
+            "event_type": "interaction.completed",
+            "interaction": {
+              "created": "2026-05-12T18:44:51Z",
+              "id": "v1_...",
+              "model": "gemini-4-hydrogen",
+              "object": "interaction",
+              "service_tier": "standard",
+              "status": "completed",
+              "updated": "2026-05-12T18:44:51Z",
+              "usage": {
+                "input_tokens_by_modality": [
+                  {
+                    "modality": "text",
+                    "tokens": 11
+                  }
+                ],
+                "total_cached_tokens": 0,
+                "total_input_tokens": 11,
+                "total_output_tokens": 90,
+                "total_thought_tokens": 245,
+                "total_tokens": 346,
+                "total_tool_use_tokens": 0
+              }
+            }
+          }
+        }
+      ],
+      "id": "official-example-1"
+    },
+    {
+      "editorial_omissions": 0,
+      "frames": [
+        {
+          "event": "interaction.created",
+          "payload": {
+            "event_type": "interaction.created",
+            "interaction": {
+              "id": "...",
+              "model": "gemini-4-hydrogen",
+              "object": "interaction",
+              "status": "in_progress"
+            }
+          }
+        }
+      ],
+      "id": "official-example-2"
+    },
+    {
+      "editorial_omissions": 0,
+      "frames": [
+        {
+          "event": "interaction.created",
+          "payload": {
+            "event_type": "interaction.created",
+            "interaction": {
+              "id": "v1_...",
+              "model": "gemini-4-hydrogen",
+              "object": "interaction",
+              "status": "in_progress"
+            }
+          }
+        },
+        {
+          "event": "interaction.status_update",
+          "payload": {
+            "event_type": "interaction.status_update",
+            "interaction_id": "v1_...",
+            "status": "in_progress"
+          }
+        },
+        {
+          "event": "step.start",
+          "payload": {
+            "event_type": "step.start",
+            "index": 0,
+            "step": {
+              "id": "mkutnkgn",
+              "signature": "",
+              "type": "google_search_call"
+            }
+          }
+        },
+        {
+          "event": "step.delta",
+          "payload": {
+            "delta": {
+              "arguments": {
+                "queries": [
+                  "fixture-queries"
+                ]
+              },
+              "signature": "fixture-signature",
+              "type": "google_search_call"
+            },
+            "event_type": "step.delta",
+            "index": 0
+          }
+        },
+        {
+          "event": "step.stop",
+          "payload": {
+            "event_type": "step.stop",
+            "index": 0
+          }
+        },
+        {
+          "event": "step.start",
+          "payload": {
+            "event_type": "step.start",
+            "index": 1,
+            "step": {
+              "call_id": "fixture-call_id",
+              "signature": "",
+              "type": "google_search_result"
+            }
+          }
+        },
+        {
+          "event": "step.delta",
+          "payload": {
+            "delta": {
+              "is_error": false,
+              "signature": "fixture-signature",
+              "type": "google_search_result"
+            },
+            "event_type": "step.delta",
+            "index": 1
+          }
+        },
+        {
+          "event": "step.stop",
+          "payload": {
+            "event_type": "step.stop",
+            "index": 1
+          }
+        },
+        {
+          "event": "step.start",
+          "payload": {
+            "event_type": "step.start",
+            "index": 2,
+            "step": {
+              "type": "thought"
+            }
+          }
+        },
+        {
+          "event": "step.delta",
+          "payload": {
+            "delta": {
+              "signature": "fixture-signature",
+              "type": "thought_signature"
+            },
+            "event_type": "step.delta",
+            "index": 2
+          }
+        },
+        {
+          "event": "step.stop",
+          "payload": {
+            "event_type": "step.stop",
+            "index": 2
+          }
+        },
+        {
+          "event": "step.start",
+          "payload": {
+            "event_type": "step.start",
+            "index": 3,
+            "step": {
+              "arguments": {},
+              "id": "ktr5aysg",
+              "name": "get_weather",
+              "type": "function_call"
+            }
+          }
+        },
+        {
+          "event": "step.delta",
+          "payload": {
+            "delta": {
+              "arguments": "fixture-arguments",
+              "type": "arguments_delta"
+            },
+            "event_type": "step.delta",
+            "index": 3
+          }
+        },
+        {
+          "event": "step.stop",
+          "payload": {
+            "event_type": "step.stop",
+            "index": 3
+          }
+        },
+        {
+          "event": "interaction.completed",
+          "payload": {
+            "event_type": "interaction.completed",
+            "interaction": {
+              "created": "2026-05-12T17:24:26Z",
+              "id": "v1_...",
+              "model": "gemini-4-hydrogen",
+              "object": "interaction",
+              "service_tier": "standard",
+              "status": "requires_action",
+              "updated": "2026-05-12T17:24:26Z",
+              "usage": {
+                "input_tokens_by_modality": [
+                  {
+                    "modality": "text",
+                    "tokens": 138
+                  }
+                ],
+                "total_cached_tokens": 0,
+                "total_input_tokens": 138,
+                "total_output_tokens": 20,
+                "total_thought_tokens": 141,
+                "total_tokens": 299,
+                "total_tool_use_tokens": 0
+              }
+            }
+          }
+        }
+      ],
+      "id": "official-example-3"
+    },
+    {
+      "editorial_omissions": 0,
+      "frames": [
+        {
+          "event": "interaction.created",
+          "payload": {
+            "event_type": "interaction.created",
+            "interaction": {
+              "id": "v1_...",
+              "model": "gemini-4-hydrogen",
+              "object": "interaction",
+              "status": "in_progress"
+            }
+          }
+        },
+        {
+          "event": "interaction.status_update",
+          "payload": {
+            "event_type": "interaction.status_update",
+            "interaction_id": "v1_...",
+            "status": "in_progress"
+          }
+        },
+        {
+          "event": "step.start",
+          "payload": {
+            "event_type": "step.start",
+            "index": 0,
+            "step": {
+              "type": "thought"
+            }
+          }
+        },
+        {
+          "event": "step.delta",
+          "payload": {
+            "delta": {
+              "content": {
+                "text": "fixture-text",
+                "type": "text"
+              },
+              "type": "thought_summary"
+            },
+            "event_type": "step.delta",
+            "index": 0
+          }
+        },
+        {
+          "event": "step.delta",
+          "payload": {
+            "delta": {
+              "signature": "fixture-signature",
+              "type": "thought_signature"
+            },
+            "event_type": "step.delta",
+            "index": 0
+          }
+        },
+        {
+          "event": "step.stop",
+          "payload": {
+            "event_type": "step.stop",
+            "index": 0
+          }
+        },
+        {
+          "event": "step.start",
+          "payload": {
+            "event_type": "step.start",
+            "index": 1,
+            "step": {
+              "type": "model_output"
+            }
+          }
+        }
+      ],
+      "id": "official-example-4"
+    },
+    {
+      "editorial_omissions": 0,
+      "frames": [
+        {
+          "event": "interaction.created",
+          "payload": {
+            "event_type": "interaction.created",
+            "interaction": {
+              "agent": "deep-research-preview-04-2026",
+              "id": "v1_...",
+              "object": "interaction",
+              "status": "in_progress"
+            }
+          }
+        },
+        {
+          "event": "interaction.status_update",
+          "payload": {
+            "event_type": "interaction.status_update",
+            "interaction_id": "v1_...",
+            "status": "in_progress"
+          }
+        },
+        {
+          "event": "step.start",
+          "payload": {
+            "event_type": "step.start",
+            "index": 0,
+            "step": {
+              "type": "thought"
+            }
+          }
+        },
+        {
+          "event": "step.delta",
+          "payload": {
+            "delta": {
+              "content": {
+                "text": "fixture-text"
+              },
+              "type": "thought_summary"
+            },
+            "event_type": "step.delta",
+            "index": 0
+          }
+        },
+        {
+          "event": "step.stop",
+          "payload": {
+            "event_type": "step.stop",
+            "index": 0
+          }
+        },
+        {
+          "event": "step.start",
+          "payload": {
+            "event_type": "step.start",
+            "index": 1,
+            "step": {
+              "type": "model_output"
+            }
+          }
+        },
+        {
+          "event": "step.delta",
+          "payload": {
+            "delta": {
+              "text": "fixture-text"
+            },
+            "event_type": "step.delta",
+            "index": 1
+          }
+        },
+        {
+          "event": "step.stop",
+          "payload": {
+            "event_type": "step.stop",
+            "index": 1
+          }
+        },
+        {
+          "event": "interaction.completed",
+          "payload": {
+            "event_type": "interaction.completed",
+            "interaction": {
+              "agent": "deep-research-preview-04-2026",
+              "created": "2026-05-12T17:24:27Z",
+              "id": "v1_...",
+              "object": "interaction",
+              "status": "completed",
+              "updated": "2026-05-12T17:24:27Z",
+              "usage": {
+                "total_input_tokens": 428865,
+                "total_output_tokens": 22294,
+                "total_thought_tokens": 26213,
+                "total_tokens": 1117031
+              }
+            }
+          }
+        }
+      ],
+      "id": "official-example-5"
+    },
+    {
+      "editorial_omissions": 0,
+      "frames": [
+        {
+          "event": "interaction.created",
+          "payload": {
+            "event_type": "interaction.created",
+            "interaction": {
+              "id": "v1_...",
+              "model": "gemini-3.1-flash-image",
+              "object": "interaction",
+              "status": "in_progress"
+            }
+          }
+        },
+        {
+          "event": "interaction.status_update",
+          "payload": {
+            "event_type": "interaction.status_update",
+            "interaction_id": "v1_...",
+            "status": "in_progress"
+          }
+        },
+        {
+          "event": "step.start",
+          "payload": {
+            "event_type": "step.start",
+            "index": 0,
+            "step": {
+              "type": "model_output"
+            }
+          }
+        },
+        {
+          "event": "step.delta",
+          "payload": {
+            "delta": {
+              "text": "fixture-text",
+              "type": "text"
+            },
+            "event_type": "step.delta",
+            "index": 0
+          }
+        },
+        {
+          "event": "step.stop",
+          "payload": {
+            "event_type": "step.stop",
+            "index": 0
+          }
+        },
+        {
+          "event": "step.start",
+          "payload": {
+            "event_type": "step.start",
+            "index": 1,
+            "step": {
+              "type": "thought"
+            }
+          }
+        },
+        {
+          "event": "step.delta",
+          "payload": {
+            "delta": {
+              "signature": "fixture-signature",
+              "type": "thought_signature"
+            },
+            "event_type": "step.delta",
+            "index": 1
+          }
+        },
+        {
+          "event": "step.stop",
+          "payload": {
+            "event_type": "step.stop",
+            "index": 1
+          }
+        },
+        {
+          "event": "step.start",
+          "payload": {
+            "event_type": "step.start",
+            "index": 2,
+            "step": {
+              "type": "model_output"
+            }
+          }
+        },
+        {
+          "event": "step.delta",
+          "payload": {
+            "delta": {
+              "data": "fixture-data",
+              "mime_type": "image/jpeg",
+              "type": "image"
+            },
+            "event_type": "step.delta",
+            "index": 2
+          }
+        },
+        {
+          "event": "step.delta",
+          "payload": {
+            "delta": {
+              "text": "fixture-text",
+              "type": "text"
+            },
+            "event_type": "step.delta",
+            "index": 2
+          }
+        },
+        {
+          "event": "step.stop",
+          "payload": {
+            "event_type": "step.stop",
+            "index": 2
+          }
+        },
+        {
+          "event": "step.start",
+          "payload": {
+            "event_type": "step.start",
+            "index": 3,
+            "step": {
+              "type": "thought"
+            }
+          }
+        },
+        {
+          "event": "step.delta",
+          "payload": {
+            "delta": {
+              "signature": "fixture-signature",
+              "type": "thought_signature"
+            },
+            "event_type": "step.delta",
+            "index": 3
+          }
+        },
+        {
+          "event": "step.stop",
+          "payload": {
+            "event_type": "step.stop",
+            "index": 3
+          }
+        },
+        {
+          "event": "step.start",
+          "payload": {
+            "event_type": "step.start",
+            "index": 4,
+            "step": {
+              "type": "model_output"
+            }
+          }
+        },
+        {
+          "event": "step.delta",
+          "payload": {
+            "delta": {
+              "data": "fixture-data",
+              "mime_type": "image/jpeg",
+              "type": "image"
+            },
+            "event_type": "step.delta",
+            "index": 4
+          }
+        },
+        {
+          "event": "step.delta",
+          "payload": {
+            "delta": {
+              "text": "fixture-text",
+              "type": "text"
+            },
+            "event_type": "step.delta",
+            "index": 4
+          }
+        },
+        {
+          "event": "step.stop",
+          "payload": {
+            "event_type": "step.stop",
+            "index": 4
+          }
+        },
+        {
+          "event": "interaction.completed",
+          "payload": {
+            "event_type": "interaction.completed",
+            "interaction": {
+              "id": "v1_...",
+              "status": "completed",
+              "usage": {
+                "output_tokens_by_modality": [
+                  {
+                    "modality": "image",
+                    "tokens": 4480
+                  }
+                ],
+                "total_input_tokens": 29,
+                "total_output_tokens": 6099,
+                "total_tokens": 6128
+              }
+            }
+          }
+        }
+      ],
+      "id": "official-example-6"
+    }
+  ],
+  "normalization": "example prose/opaque data replaced by synthetic strings; field structure, discriminants and counters retained",
+  "source": "https://aistudio.google.com/docs/streaming",
+  "source_sha256": "0fa46503edadb86033fd6c6fbb7ca5782ffe7a74e91ea166e669bbd5927c131b"
+}

@@ -32,6 +32,7 @@ def envelope(gemini: bool, *, status="completed", output=None) -> dict:
                 "usage": {"total_input_tokens": 10, "total_cached_tokens": 4, "total_output_tokens": 3,
                           "total_thought_tokens": 0}}
     return {"id": "generation", "model": "offline", "status": status, "output": output,
+            **({"incomplete_details": {"reason": "max_output_tokens"}} if status == "incomplete" else {}),
             "usage": {"input_tokens": 10, "input_tokens_details": {"cached_tokens": 4},
                       "output_tokens": 3, "output_tokens_details": {"reasoning_tokens": 0}}}
 

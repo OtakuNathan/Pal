@@ -35,9 +35,18 @@ inline ir::Result<ir::ToolCall> gemini_call(ir::Json const& step) {
   GEMINI_TRY(name, required_text(step, "name"));
   return typed_call_result(std::move(id), std::move(name), present(step, "arguments") ? step.at("arguments") : ir::Json::object());
 }
+inline ir::Status gemini_annotations(ir::Json const& annotations) {
+  GEMINI_REQUIRE(annotations.is_array(), "invalid interaction annotation list");
+  for(auto const& annotation : annotations) {
+    GEMINI_TRY(type, required_text(annotation, "type"));
+    GEMINI_REQUIRE(official_wire::GeminiAnnotation::match(type), "unknown interaction annotation type");
+  }
+  return {};
+}
 inline ir::Result<std::string> gemini_block_text(ir::Json const& part) {
-  GEMINI_STATUS(require_fields_result(part, {"type", "text"}));
+  GEMINI_STATUS(require_fields_result(part, {"type", "text", "annotations"}));
   GEMINI_REQUIRE(part.contains("type") && part.at("type") == "text", "unsupported interaction content");
+  if(part.contains("annotations")) GEMINI_STATUS(gemini_annotations(part.at("annotations")));
   return required_text(part, "text");
 }
 inline ir::Status gemini_blocks(ir::Json const& step, bool thought) {
@@ -108,6 +117,16 @@ inline ir::Result<bool> same_gemini_content(ir::Json const& left, ir::Json const
     GEMINI_TRY(a, gemini_block_text(left.at(key)[i]));
     GEMINI_TRY(b, gemini_block_text(right.at(key)[i]));
     if(a != b) return false;
+    auto const& part = left.at(key)[i];
+    if(present(part, "annotations") && !part.at("annotations").empty()) {
+      auto const& final = right.at(key)[i];
+      if(!present(final, "annotations")) return false;
+      auto const& observed = part.at("annotations");
+      auto const& complete = final.at("annotations");
+      if(observed.size() > complete.size()) return false;
+      for(std::size_t j = 0; j < observed.size(); ++j)
+        if(!equivalent_json(observed[j], complete[j])) return false;
+    }
   }
   return true;
 }
@@ -174,7 +193,8 @@ class GeminiDecoder final {
     GEMINI_REQUIRE(!active && (phase.state() == Phase::State::Waiting || phase.state() == Phase::State::BetweenSteps),
                    "interaction terminal with unclosed step");
     GEMINI_TRY(status, required_text(interaction, "status"));
-    if(status == "failed" || present(interaction, "error") || interaction_evidence(interaction, "errors"))
+    if(status == "failed" || status == "cancelled" || status == "budget_exceeded" || status == "requires_continuation" || present(interaction, "error") ||
+       interaction_evidence(interaction, "errors"))
       return Observation(reporting.failed(provider_failure(interaction)));
     GEMINI_REQUIRE(status == "completed" || status == "incomplete" || status == "requires_action", "unsupported interaction terminal status");
     if(present(interaction, "steps")) {
@@ -271,6 +291,16 @@ class GeminiDecoder final {
         parts.back().at("text").get_ref<std::string&>() += text;
         GEMINI_TRY(result, draft.append_result(std::move(text)));
         observed = std::move(result);
+      } else if(wire.delta_kind == gemini_wire::DeltaKind::annotation && step_kind == "model_output") {
+        GEMINI_STATUS(gemini_annotations(wire.payload));
+        if(!wire.payload.empty()) {
+          auto& parts = (*active)["content"];
+          if(parts.is_null()) parts = ir::Json::array();
+          if(parts.empty()) parts.push_back({{"type", "text"}, {"text", ""}});
+          auto& annotations = parts.back()["annotations"];
+          if(annotations.is_null()) annotations = ir::Json::array();
+          for(auto& annotation : wire.payload) annotations.push_back(std::move(annotation));
+        }
       } else if(wire.delta_kind == gemini_wire::DeltaKind::summary && step_kind == "thought") {
         auto const& block = wire.payload;
         GEMINI_TRY(text, gemini_block_text(block));

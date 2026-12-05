@@ -30,6 +30,8 @@ enum class Field : std::uint8_t {
   response,
   item,
   part,
+  annotation,
+  annotation_index,
   reasoning,
   transformations,
   diagnostics,
@@ -48,9 +50,10 @@ using FieldDfa =
     NameDfa<Field, Name<"type", Field::type>, Name<"sequence_number", Field::sequence>, Name<"output_index", Field::output>, Name<"item_id", Field::item_id>,
             Name<"content_index", Field::content>, Name<"summary_index", Field::summary>, Name<"delta", Field::delta>, Name<"text", Field::text>,
             Name<"refusal", Field::refusal>, Name<"arguments", Field::arguments>, Name<"response", Field::response>, Name<"item", Field::item>,
-            Name<"part", Field::part>, Name<"reasoning", Field::reasoning>, Name<"input_transformations", Field::transformations>,
-            Name<"prompt_cache_diagnostics", Field::diagnostics>, Name<"usage", Field::usage>, Name<"output", Field::output_items>,
-            Name<"id", Field::provider_id>, Name<"model", Field::model>, Name<"provider", Field::provider>, Name<"service_tier", Field::service_tier>>;
+            Name<"part", Field::part>, Name<"annotation", Field::annotation>, Name<"annotation_index", Field::annotation_index>,
+            Name<"reasoning", Field::reasoning>, Name<"input_transformations", Field::transformations>, Name<"prompt_cache_diagnostics", Field::diagnostics>,
+            Name<"usage", Field::usage>, Name<"output", Field::output_items>, Name<"id", Field::provider_id>, Name<"model", Field::model>,
+            Name<"provider", Field::provider>, Name<"service_tier", Field::service_tier>>;
 constexpr std::string_view evidence_key(Field field) noexcept {
   switch(field) {
   case Field::reasoning:
@@ -97,6 +100,10 @@ enum class Kind {
   arguments_done,
   refusal_delta,
   refusal_done,
+  queued,
+  reasoning_text_delta,
+  reasoning_text_done,
+  annotation_added,
   bare
 };
 // One declaration generates the name matcher and the corresponding required
@@ -127,23 +134,28 @@ template <class... Specs> struct Schema {
     return contracts[static_cast<std::size_t>(*tag)];
   }
 };
-using Events = Schema<EventSpec<"response.created", Kind::created, Field::response>, EventSpec<"response.in_progress", Kind::progress, Field::response>,
-                      EventSpec<"response.completed", Kind::completed, Field::response>, EventSpec<"response.incomplete", Kind::incomplete, Field::response>,
-                      EventSpec<"error", Kind::error>, EventSpec<"response.failed", Kind::failed>,
-                      EventSpec<"response.output_item.added", Kind::item_added, Field::output, Field::item>,
-                      EventSpec<"response.output_item.done", Kind::item_done, Field::output, Field::item>,
-                      EventSpec<"response.content_part.added", Kind::content_added, Field::output, Field::content, Field::part>,
-                      EventSpec<"response.reasoning_summary_part.added", Kind::summary_added, Field::output, Field::summary, Field::part>,
-                      EventSpec<"response.output_text.delta", Kind::text_delta, Field::output, Field::content, Field::delta>,
-                      EventSpec<"response.reasoning_summary_text.delta", Kind::summary_delta, Field::output, Field::summary, Field::delta>,
-                      EventSpec<"response.output_text.done", Kind::text_done, Field::output, Field::content, Field::text>,
-                      EventSpec<"response.reasoning_summary_text.done", Kind::summary_done, Field::output, Field::summary, Field::text>,
-                      EventSpec<"response.content_part.done", Kind::content_done, Field::output, Field::content, Field::part>,
-                      EventSpec<"response.reasoning_summary_part.done", Kind::summary_done_part, Field::output, Field::summary, Field::part>,
-                      EventSpec<"response.function_call_arguments.delta", Kind::arguments_delta, Field::output, Field::delta>,
-                      EventSpec<"response.function_call_arguments.done", Kind::arguments_done, Field::output, Field::arguments>,
-                      EventSpec<"response.refusal.delta", Kind::refusal_delta, Field::output, Field::content, Field::delta>,
-                      EventSpec<"response.refusal.done", Kind::refusal_done, Field::output, Field::content, Field::refusal>>;
+using Events = Schema<
+    EventSpec<"response.created", Kind::created, Field::response>, EventSpec<"response.in_progress", Kind::progress, Field::response>,
+    EventSpec<"response.completed", Kind::completed, Field::response>, EventSpec<"response.incomplete", Kind::incomplete, Field::response>,
+    EventSpec<"error", Kind::error>, EventSpec<"response.failed", Kind::failed>,
+    EventSpec<"response.output_item.added", Kind::item_added, Field::output, Field::item>,
+    EventSpec<"response.output_item.done", Kind::item_done, Field::output, Field::item>,
+    EventSpec<"response.content_part.added", Kind::content_added, Field::output, Field::content, Field::part>,
+    EventSpec<"response.reasoning_summary_part.added", Kind::summary_added, Field::output, Field::summary, Field::part>,
+    EventSpec<"response.output_text.delta", Kind::text_delta, Field::output, Field::content, Field::delta>,
+    EventSpec<"response.reasoning_summary_text.delta", Kind::summary_delta, Field::output, Field::summary, Field::delta>,
+    EventSpec<"response.output_text.done", Kind::text_done, Field::output, Field::content, Field::text>,
+    EventSpec<"response.reasoning_summary_text.done", Kind::summary_done, Field::output, Field::summary, Field::text>,
+    EventSpec<"response.content_part.done", Kind::content_done, Field::output, Field::content, Field::part>,
+    EventSpec<"response.reasoning_summary_part.done", Kind::summary_done_part, Field::output, Field::summary, Field::part>,
+    EventSpec<"response.function_call_arguments.delta", Kind::arguments_delta, Field::output, Field::delta>,
+    EventSpec<"response.function_call_arguments.done", Kind::arguments_done, Field::output, Field::arguments>,
+    EventSpec<"response.refusal.delta", Kind::refusal_delta, Field::output, Field::content, Field::delta>,
+    EventSpec<"response.refusal.done", Kind::refusal_done, Field::output, Field::content, Field::refusal>,
+    EventSpec<"response.queued", Kind::queued, Field::response>,
+    EventSpec<"response.reasoning_text.delta", Kind::reasoning_text_delta, Field::output, Field::content, Field::delta>,
+    EventSpec<"response.reasoning_text.done", Kind::reasoning_text_done, Field::output, Field::content, Field::text>,
+    EventSpec<"response.output_text.annotation.added", Kind::annotation_added, Field::output, Field::content, Field::annotation_index, Field::annotation>>;
 static_assert(FieldDfa::match("output_index") == Field::output);
 static_assert(!FieldDfa::match("output_ind"));
 static_assert(Events::find("response.output_text.delta")->kind == Kind::text_delta);
@@ -157,7 +169,7 @@ struct Event {
   std::string_view name; // refers to compiled schema constants, not input
   std::optional<std::int64_t> sequence;
   std::optional<std::string> item_id;
-  std::int64_t output = 0, content = 0, summary = 0;
+  std::int64_t output = 0, content = 0, summary = 0, annotation_index = 0;
   std::string delta, text, refusal, arguments;
   ir::Json payload;  // response, item or part, depending on event contract
   ir::Json evidence; // only selected outer reporting subtrees; null for ordinary deltas
@@ -187,7 +199,7 @@ class Sink final : public ir::JsonTokenSink {
   Event event_;
   // At most three replay subtrees in an unvalidated event. The contract
   // selects exactly one at finish; unrelated fields are not semantic facts.
-  Json response_, item_, part_;
+  Json response_, item_, part_, annotation_;
   ir::Status failure_;
   bool refuse(ir::Error error) {
     failure_ = error;
@@ -211,6 +223,9 @@ class Sink final : public ir::JsonTokenSink {
           break;
         case Field::part:
           part_ = std::move(value);
+          break;
+        case Field::annotation:
+          annotation_ = std::move(value);
           break;
         default:
           return true;
@@ -260,6 +275,9 @@ class Sink final : public ir::JsonTokenSink {
       case Field::summary:
         event_.summary = number;
         break;
+      case Field::annotation_index:
+        event_.annotation_index = number;
+        break;
       default:
         valid = false;
         break;
@@ -283,7 +301,7 @@ class Sink final : public ir::JsonTokenSink {
     if(nested_.size() + 1 >= 128) return refuse(limit("IR JSON depth limit"));
     if(!node()) return false;
     const bool retained = nested_.empty()
-                              ? ((field_ == Field::response || field_ == Field::item || field_ == Field::part) && object) ||
+                              ? ((field_ == Field::response || field_ == Field::item || field_ == Field::part || field_ == Field::annotation) && object) ||
                                     (!evidence_key(field_).empty() && (field_ == Field::reasoning || field_ == Field::diagnostics || field_ == Field::usage ||
                                                                        field_ == Field::transformations || field_ == Field::output_items))
                               : nested_.back().value.has_value();
@@ -305,7 +323,16 @@ class Sink final : public ir::JsonTokenSink {
   }
 
 public:
-  bool null() override { return generic_scalar(nullptr); }
+  bool null() override {
+    // The official annotation-added event uniquely permits a present null
+    // annotation. It is an advisory placeholder, never a fabricated citation.
+    if(nested_.empty() && field_ == Field::annotation) {
+      if(!scalar_root()) return false;
+      mark(true, false);
+      return true;
+    }
+    return generic_scalar(nullptr);
+  }
   bool boolean(bool value) override { return generic_scalar(value); }
   bool number_integer(number_integer_t value) override { return integer(value); }
   bool number_unsigned(number_unsigned_t value) override { return integer(value); }
@@ -391,6 +418,7 @@ public:
     if(contract->required & bit(Field::response)) event_.payload = std::move(response_);
     else if(contract->required & bit(Field::item)) event_.payload = std::move(item_);
     else if(contract->required & bit(Field::part)) event_.payload = std::move(part_);
+    else if(contract->required & bit(Field::annotation)) event_.payload = std::move(annotation_);
     return std::move(event_);
   }
 };

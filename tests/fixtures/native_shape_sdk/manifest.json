@@ -235,6 +235,28 @@
       "source": "tests/lib/streaming/fixtures/unknown_events_response.txt"
     },
     {
+      "id": "google/official_sse_examples.json",
+      "kind": "official_docs_cases",
+      "path": "google/official_sse_examples.json",
+      "sdk_tests": [],
+      "sha256": "963eaa22dd22606a57889b5cddd8f60cc6512cb436e2ba592e18ed15362f6734",
+      "shape": "gemini_interactions",
+      "source": "https://aistudio.google.com/docs/streaming"
+    },
+    {
+      "id": "openai/responses_sdk_cases.json",
+      "kind": "sdk_event_cases",
+      "path": "openai/responses_sdk_cases.json",
+      "sdk_tests": [
+        "test_stream_parses_completion_without_text_done_events",
+        "test_stream_preserves_legacy_and_final_phase_parsing",
+        "test_stream_skips_commentary_without_losing_events"
+      ],
+      "sha256": "7ba8ea99031742e12f1c177609669c34167f802b49040129747077c6dc44a73e",
+      "shape": "openai_response",
+      "source": "tests/lib/responses/test_commentary_parsing.py"
+    },
+    {
       "id": "openai/test_allows_non_strict_tools_but_no_parsing.sse",
       "kind": "sse",
       "path": "openai/test_allows_non_strict_tools_but_no_parsing.sse",

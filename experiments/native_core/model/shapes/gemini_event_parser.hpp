@@ -29,7 +29,7 @@ enum class Root : std::uint8_t {
   steps,
   count
 };
-enum class Delta : std::uint8_t { type, text, content, signature, arguments, count };
+enum class Delta : std::uint8_t { type, text, content, signature, arguments, annotations, count };
 struct Traits {
   using Root = gemini_wire::Root;
   using Delta = gemini_wire::Delta;
@@ -42,19 +42,20 @@ struct Traits {
                           Name<"id", Root::id>, Name<"model", Root::model>, Name<"provider", Root::provider>, Name<"service_tier", Root::tier>,
                           Name<"content", Root::content>, Name<"output", Root::output>, Name<"choices", Root::choices>, Name<"steps", Root::steps>>;
   using DeltaDfa = NameDfa<Delta, Name<"type", Delta::type>, Name<"text", Delta::text>, Name<"content", Delta::content>, Name<"signature", Delta::signature>,
-                           Name<"arguments", Delta::arguments>>;
+                           Name<"arguments", Delta::arguments>, Name<"annotations", Delta::annotations>>;
   static constexpr bool retain_root(Root field) noexcept {
     return field == Root::interaction || field == Root::step || field == Root::usage || field == Root::diagnostics || field == Root::sequence;
   }
-  static constexpr bool retain_delta(Delta field) noexcept { return field == Delta::content; }
+  static constexpr bool retain_delta(Delta field) noexcept { return field == Delta::content || field == Delta::annotations; }
 };
 enum class Kind : std::uint8_t { bare, error, created, progress, completed, step_start, step_delta, step_stop };
-enum class DeltaKind : std::uint8_t { text, summary, signature, arguments };
+enum class DeltaKind : std::uint8_t { text, summary, signature, arguments, annotation };
 using KindDfa = NameDfa<Kind, Name<"error", Kind::error>, Name<"interaction.created", Kind::created>, Name<"interaction.status_update", Kind::progress>,
                         Name<"interaction.completed", Kind::completed>, Name<"step.start", Kind::step_start>, Name<"step.delta", Kind::step_delta>,
                         Name<"step.stop", Kind::step_stop>>;
-using DeltaKindDfa = NameDfa<DeltaKind, Name<"text", DeltaKind::text>, Name<"thought_summary", DeltaKind::summary>,
-                             Name<"thought_signature", DeltaKind::signature>, Name<"arguments_delta", DeltaKind::arguments>>;
+using DeltaKindDfa =
+    NameDfa<DeltaKind, Name<"text", DeltaKind::text>, Name<"thought_summary", DeltaKind::summary>, Name<"thought_signature", DeltaKind::signature>,
+            Name<"arguments_delta", DeltaKind::arguments>, Name<"text_annotation_delta", DeltaKind::annotation>>;
 struct Event {
   Kind kind = Kind::bare;
   std::string name;
@@ -131,15 +132,22 @@ inline ir::Result<Event> parse(std::string_view input, ir::JsonScanMode mode = i
       if(!event.delta_kind)
         return sw::schema(official_wire::GeminiDelta::match(subtype.text) ? "documented interaction delta is outside the admitted profile"
                                                                           : "unknown interaction delta");
-      auto field = *event.delta_kind == DeltaKind::text        ? Delta::text
-                   : *event.delta_kind == DeltaKind::summary   ? Delta::content
-                   : *event.delta_kind == DeltaKind::signature ? Delta::signature
-                                                               : Delta::arguments;
+      auto field = *event.delta_kind == DeltaKind::text         ? Delta::text
+                   : *event.delta_kind == DeltaKind::summary    ? Delta::content
+                   : *event.delta_kind == DeltaKind::signature  ? Delta::signature
+                   : *event.delta_kind == DeltaKind::annotation ? Delta::annotations
+                                                                : Delta::arguments;
       auto allowed = sw::mask<Delta, Delta::type> | (sw::Mask{1} << static_cast<unsigned>(field));
       if(!delta.allowed(allowed)) return sw::schema("unsupported provider response feature");
       if(field == Delta::content) {
         if(delta.get(field).type != sw::Type::object) return sw::schema("missing interaction thought summary");
         event.payload = std::move(delta.get(field).retained);
+      } else if(field == Delta::annotations) {
+        if(delta.get(field).type == sw::Type::absent) event.payload = ir::Json::array();
+        else {
+          if(delta.get(field).type != sw::Type::array) return sw::schema("invalid interaction text annotation list");
+          event.payload = std::move(delta.get(field).retained);
+        }
       } else {
         if(delta.get(field).type != sw::Type::string) return sw::schema("missing or invalid provider text field");
         event.text = std::move(delta.get(field).text);

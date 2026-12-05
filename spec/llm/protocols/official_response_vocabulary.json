@@ -1025,6 +1025,81 @@
         "required": false
       }
     },
+    "GeminiAnnotation": {
+      "file_citation": {
+        "fields": [
+          "custom_metadata",
+          "document_uri",
+          "end_index",
+          "file_name",
+          "media_id",
+          "page_number",
+          "source",
+          "start_index",
+          "type"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "FileCitation"
+      },
+      "place_citation": {
+        "fields": [
+          "end_index",
+          "name",
+          "place_id",
+          "review_snippets",
+          "start_index",
+          "type",
+          "url"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "PlaceCitation"
+      },
+      "speech_metadata": {
+        "fields": [
+          "end_index",
+          "speaker",
+          "start_index",
+          "style",
+          "type"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "SpeechAnnotation"
+      },
+      "url_citation": {
+        "fields": [
+          "end_index",
+          "start_index",
+          "title",
+          "type",
+          "url"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "UrlCitation"
+      },
+      "word_info": {
+        "fields": [
+          "end_index",
+          "end_offset",
+          "speaker",
+          "start_index",
+          "start_offset",
+          "text",
+          "type"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "WordInfo"
+      }
+    },
     "GeminiContent": {
       "audio": {
         "fields": [
@@ -1882,6 +1957,94 @@
           "type"
         ],
         "schema": "UserInputStep"
+      }
+    },
+    "ResponsesAnnotation": {
+      "container_file_citation": {
+        "fields": [
+          "container_id",
+          "end_index",
+          "file_id",
+          "filename",
+          "start_index",
+          "type"
+        ],
+        "required": [
+          "container_id",
+          "end_index",
+          "file_id",
+          "filename",
+          "start_index",
+          "type"
+        ],
+        "schema": "ContainerFileCitationBody"
+      },
+      "file_citation": {
+        "fields": [
+          "file_id",
+          "filename",
+          "index",
+          "type"
+        ],
+        "required": [
+          "file_id",
+          "filename",
+          "index",
+          "type"
+        ],
+        "schema": "FileCitationBody"
+      },
+      "file_path": {
+        "fields": [
+          "file_id",
+          "index",
+          "type"
+        ],
+        "required": [
+          "file_id",
+          "index",
+          "type"
+        ],
+        "schema": "FilePath"
+      },
+      "url_citation": {
+        "fields": [
+          "end_index",
+          "start_index",
+          "title",
+          "type",
+          "url"
+        ],
+        "required": [
+          "end_index",
+          "start_index",
+          "title",
+          "type",
+          "url"
+        ],
+        "schema": "UrlCitationBody"
+      }
+    },
+    "ResponsesCaller": {
+      "direct": {
+        "fields": [
+          "type"
+        ],
+        "required": [
+          "type"
+        ],
+        "schema": "DirectToolCallCaller"
+      },
+      "program": {
+        "fields": [
+          "caller_id",
+          "type"
+        ],
+        "required": [
+          "caller_id",
+          "type"
+        ],
+        "schema": "ProgramToolCallCaller"
       }
     },
     "ResponsesEvent": {
@@ -2879,6 +3042,12 @@
         "required": true
       }
     },
+    "ResponsesIncompleteReason": {
+      "content_filter": {},
+      "max_messages": {},
+      "max_output_tokens": {},
+      "steered": {}
+    },
     "ResponsesMessageFields": {
       "content": {
         "required": true
@@ -3466,6 +3635,136 @@
       "type": {
         "required": true
       }
+    },
+    "ResponsesRootFields": {
+      "access_programs": {
+        "required": true
+      },
+      "background": {
+        "required": false
+      },
+      "completed_at": {
+        "required": false
+      },
+      "conversation": {
+        "required": false
+      },
+      "created_at": {
+        "required": true
+      },
+      "error": {
+        "required": true
+      },
+      "id": {
+        "required": true
+      },
+      "image": {
+        "required": false
+      },
+      "incomplete_details": {
+        "required": true
+      },
+      "input_transformations": {
+        "required": false
+      },
+      "instructions": {
+        "required": true
+      },
+      "max_output_tokens": {
+        "required": false
+      },
+      "max_tool_calls": {
+        "required": false
+      },
+      "metadata": {
+        "required": true
+      },
+      "model": {
+        "required": true
+      },
+      "moderation": {
+        "required": false
+      },
+      "object": {
+        "required": true
+      },
+      "output": {
+        "required": true
+      },
+      "output_text": {
+        "required": false
+      },
+      "parallel_tool_calls": {
+        "required": true
+      },
+      "previous_response_id": {
+        "required": false
+      },
+      "prompt": {
+        "required": false
+      },
+      "prompt_cache_diagnostics": {
+        "required": false
+      },
+      "prompt_cache_key": {
+        "required": false
+      },
+      "prompt_cache_options": {
+        "required": false
+      },
+      "prompt_cache_retention": {
+        "required": false
+      },
+      "reasoning": {
+        "required": false
+      },
+      "safety_identifier": {
+        "required": false
+      },
+      "service_tier": {
+        "required": false
+      },
+      "status": {
+        "required": false
+      },
+      "temperature": {
+        "required": true
+      },
+      "text": {
+        "required": false
+      },
+      "tool_choice": {
+        "required": true
+      },
+      "tool_usage": {
+        "required": false
+      },
+      "tools": {
+        "required": true
+      },
+      "top_logprobs": {
+        "required": false
+      },
+      "top_p": {
+        "required": true
+      },
+      "truncation": {
+        "required": false
+      },
+      "usage": {
+        "required": false
+      },
+      "user": {
+        "required": false
+      }
+    },
+    "ResponsesStatus": {
+      "cancelled": {},
+      "completed": {},
+      "failed": {},
+      "in_progress": {},
+      "incomplete": {},
+      "queued": {}
     }
   },
   "format": 1,

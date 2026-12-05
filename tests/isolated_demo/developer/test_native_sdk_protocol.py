@@ -126,7 +126,7 @@ def assert_anthropic(result, reference, *, truncated=False):
 def test_official_fixture_provenance_and_vocabulary():
     for case in MANIFEST["cases"]:
         assert hashlib.sha256((CORPUS / case["path"]).read_bytes()).hexdigest() == case["sha256"]
-    assert {p: MANIFEST["sources"][p]["commit"] for p in ("openai", "anthropic")} == REFERENCE["source_commits"]
+    assert {p: MANIFEST["sources"][p]["commit"] for p in ("openai", "anthropic", "google")} == REFERENCE["source_commits"]
     assert set(REFERENCE["cases"]) == {c["id"] for c in RAW_CASES}
     subprocess.run([sys.executable, str(ROOT / "scripts/generate_native_shape_vocabulary.py"), "--check"],
                    cwd=ROOT, check=True)
@@ -160,3 +160,316 @@ def test_official_unknown_advisory_without_orphan_block(driver):
     assert result["status"] == "completed", result.get("diagnostic")
     assert_anthropic(result, REFERENCE["cases"][case])
     assert result["response"]["message"]["metadata"]["provider_response_metadata"]["unknown_activity_count"] == 2
+
+RESPONSES_CASES = json.loads((CORPUS / "openai/responses_sdk_cases.json").read_text())["cases"]
+GEMINI_CASES = json.loads((CORPUS / "google/official_sse_examples.json").read_text())["cases"]
+
+
+def response_frames(frames):
+    return [{"event": "", "data": json.dumps(frame)} for frame in frames]
+
+
+@pytest.mark.parametrize("case", RESPONSES_CASES, ids=lambda case: case["id"])
+def test_upstream_responses_mock_is_distinguished_from_wire_contract(driver, case):
+    # The upstream helper deliberately emits a completed response object
+    # in its response.created mock. The actual wire state must not pretend
+    # that a contradictory start was admitted just for SDK compatibility.
+    assert case["frames"][0]["response"]["status"] == "completed"
+    result = run(driver, "openai_response", response_frames(case["frames"]))
+    assert result["status"] == "failed"
+    assert result["diagnostic"] == "unsupported response start"
+
+
+@pytest.mark.parametrize("case", RESPONSES_CASES, ids=lambda case: case["id"])
+def test_upstream_responses_fixture_with_legal_start(driver, case):
+    from copy import deepcopy
+
+    frames = deepcopy(case["frames"])
+    frames[0]["response"]["status"] = "in_progress"
+    result = run(driver, "openai_response", response_frames(frames))
+    reference = REFERENCE["responses_cases"][case["id"]]
+    if case["parameters"].get("intermediate_phase") == "future_phase":
+        assert result["status"] == "failed"
+        assert result["diagnostic"] == "invalid responses message phase"
+        return
+    if case["parameters"].get("completion") == "empty":
+        assert result["status"] == "failed"
+        assert result["diagnostic"] == "responses terminal output count mismatch"
+        return
+    assert result["status"] == "completed", result.get("diagnostic")
+    response = result["response"]
+    expected = reference["response"]["output"]
+    assert response["message"]["replay"]["payload"]["output"] == expected
+    assert "".join(p["text"] for p in response["message"]["parts"] if p["kind"] == "text") == reference["output_text"]
+    assert [p["call_id"] for p in response["message"]["parts"] if p["kind"] == "tool_call"] == [
+        item["call_id"] for item in expected if item["type"] == "function_call"]
+
+
+def test_implicit_responses_block_close_requires_exact_item(driver):
+    from copy import deepcopy
+
+    frames = deepcopy(RESPONSES_CASES[0]["frames"])
+    frames[0]["response"]["status"] = "in_progress"
+    item = next(frame["item"] for frame in frames if frame["type"] == "response.output_item.done")
+    item["content"][0]["text"] = "contradictory final item"
+    result = run(driver, "openai_response", response_frames(frames))
+    assert result["status"] == "failed"
+    assert result["diagnostic"] == "responses item content mismatch"
+
+
+@pytest.mark.parametrize("case", GEMINI_CASES, ids=lambda case: case["id"])
+def test_official_gemini_document_examples_with_sdk_typed_reference(driver, case):
+    frames = [{"event": f["event"], "data": json.dumps(f["payload"])} for f in case["frames"]]
+    reference = REFERENCE["gemini_cases"][case["id"]]
+    assert len(reference) == len(frames)
+    result = run(driver, "gemini_interactions", frames)
+    if case["id"] != "official-example-1":
+        # The other printed excerpts are incomplete streams, hosted tools,
+        # managed-agent or image output examples, not ordinary text-client
+        # wire success for the configured model profile.
+        assert result["status"] == "failed"
+        assert result["diagnostic"]
+        return
+    assert all(row["status"] == "typed" for row in reference)
+    assert result["status"] == "completed", result.get("diagnostic")
+    # The SDK exposes typed Interaction SSE events instead of a message
+    # accumulator. Reconstruct the documented completed steps from those
+    # independent typed event values (including opaque thought signature).
+    steps = []
+    active = None
+    for row in reference:
+        event = row["wire"]
+        if event["event_type"] == "step.start":
+            active = dict(event["step"])
+        elif event["event_type"] == "step.delta":
+            delta = event["delta"]
+            if delta["type"] == "thought_signature":
+                active["signature"] = delta["signature"]
+            elif delta["type"] == "text":
+                content = active.setdefault("content", [{"type": "text", "text": ""}])
+                content[0]["text"] += delta["text"]
+            else:
+                pytest.fail(f"uncovered documented delta {delta['type']}")
+        elif event["event_type"] == "step.stop":
+            steps.append(active)
+            active = None
+    response = result["response"]
+    assert response["finish_reason"] == "stop"
+    assert response["message"]["replay"]["payload"]["steps"] == steps
+    assert "".join(p["text"] for p in response["message"]["parts"] if p["kind"] == "text") == "".join(
+        part["text"] for step in steps if step["type"] == "model_output" for part in step["content"])
+
+
+def wire_modes(driver, shape, frames):
+    results = []
+    for mode in ("scalar", "scalar_batch", "automatic"):
+        process = subprocess.run([str(driver), "--sdk-wire", shape, mode],
+                                 input=json.dumps(frames), text=True, capture_output=True, timeout=15)
+        assert process.returncode == 0, process.stderr
+        results.append(json.loads(process.stdout))
+    assert results[0] == results[1] == results[2]
+    return results[0]
+
+
+@pytest.mark.parametrize("case", RAW_CASES, ids=lambda case: case["id"])
+def test_sdk_recorded_scalar_batch_auto_dfa_parity(driver, case):
+    frames = sse_frames((CORPUS / case["path"]).read_bytes())
+    assert len(wire_modes(driver, case["shape"], frames)) == len(frames)
+
+
+WS_CASES = json.loads((CORPUS / "openai/websocket_scenarios.json").read_text())["scenarios"]
+
+
+@pytest.mark.parametrize("case", WS_CASES, ids=lambda case: case["id"])
+def test_sdk_websocket_wire_scenarios_are_not_false_semantic_successes(driver, case):
+    for turn in case["turns"]:
+        frames = [{"event": "", "data": json.dumps(frame) if isinstance(frame, dict) else frame}
+                  for frame in turn["frames"]]
+        projection = wire_modes(driver, "openai_response", frames)
+        for frame, result in zip(turn["frames"], projection, strict=True):
+            if not isinstance(frame, dict) or frame.get("type") == "response.future_event":
+                assert result["status"] == "refused"
+            else:
+                assert result["status"] == "admitted"
+        # These upstream WS transport fixtures don't provide a full,
+        # coherent assistant item lifecycle. Transport receipt success
+        # is deliberately distinct from semantic response acceptance.
+        result = run(driver, "openai_response", frames)
+        assert result["status"] == "failed"
+        assert result["extent"] == 2
+
+
+def documented_responses_reasoning_and_annotations():
+    # Every discriminant/field below comes from the pinned OpenAPI graph:
+    # ReasoningItem.content, ResponseReasoningText*, and annotation-added.
+    summary = {"type": "summary_text", "text": "summary-fixture"}
+    raw = {"type": "reasoning_text", "text": "reasoning-fixture"}
+    reasoning = {"type": "reasoning", "id": "rs", "summary": [summary],
+                 "content": [raw], "encrypted_content": "opaque-fixture"}
+    citation = {"type": "url_citation", "url": "https://example.invalid/source",
+                "title": "fixture", "start_index": 0, "end_index": 4}
+    part = {"type": "output_text", "text": "answer-fixture", "annotations": [citation], "logprobs": []}
+    message = {"type": "message", "id": "msg", "role": "assistant", "status": "completed",
+               "phase": "final_answer", "content": [part]}
+    start = {"id": "resp", "model": "fixture", "status": "in_progress", "output": []}
+    a = {"output_index": 0, "item_id": "rs", "summary_index": 0}
+    b = {"output_index": 0, "item_id": "rs", "content_index": 0}
+    c = {"output_index": 1, "item_id": "msg", "content_index": 0}
+    events = [
+        {"type": "response.queued", "response": {**start, "status": "queued"}},
+        {"type": "response.created", "response": start},
+        {"type": "response.output_item.added", "output_index": 0,
+         "item": {"type": "reasoning", "id": "rs", "summary": [], "content": []}},
+        {"type": "response.reasoning_summary_part.added", **a, "part": {**summary, "text": ""}},
+        {"type": "response.reasoning_summary_text.delta", **a, "delta": summary["text"]},
+        {"type": "response.reasoning_summary_text.done", **a, "text": summary["text"]},
+        {"type": "response.reasoning_summary_part.done", **a, "part": summary},
+        {"type": "response.content_part.added", **b, "part": {**raw, "text": ""}},
+        {"type": "response.reasoning_text.delta", **b, "delta": raw["text"]},
+        {"type": "response.reasoning_text.done", **b, "text": raw["text"]},
+        {"type": "response.content_part.done", **b, "part": raw},
+        {"type": "response.output_item.done", "output_index": 0, "item": reasoning},
+        {"type": "response.output_item.added", "output_index": 1,
+         "item": {**message, "status": "in_progress", "content": []}},
+        {"type": "response.content_part.added", **c, "part": {**part, "text": "", "annotations": []}},
+        {"type": "response.output_text.delta", **c, "delta": part["text"], "logprobs": []},
+        {"type": "response.output_text.annotation.added", **c, "annotation_index": 0, "annotation": None},
+        {"type": "response.output_text.annotation.added", **c, "annotation_index": 0, "annotation": citation},
+        {"type": "response.output_text.done", **c, "text": part["text"], "logprobs": []},
+        {"type": "response.content_part.done", **c, "part": part},
+        {"type": "response.output_item.done", "output_index": 1, "item": message},
+        {"type": "response.completed", "response": {**start, "status": "completed",
+                                                   "output": [reasoning, message],
+                                                   "usage": {"input_tokens": 10, "output_tokens": 3}}},
+    ]
+    return [{**event, "sequence_number": index} for index, event in enumerate(events)], [reasoning, message]
+
+
+def test_documented_responses_reasoning_text_and_annotation_sequences(driver):
+    events, expected = documented_responses_reasoning_and_annotations()
+    frames = response_frames(events)
+    assert all(item["status"] == "admitted" for item in wire_modes(driver, "openai_response", frames))
+    result = run(driver, "openai_response", frames)
+    assert result["status"] == "completed", result.get("diagnostic")
+    assert result["reasoning"] == "summary-fixturereasoning-fixture"
+    assert result["text"] == "answer-fixture"
+    assert result["response"]["message"]["replay"]["payload"]["output"] == expected
+
+
+@pytest.mark.parametrize("mutation", ["wrong_lane", "wrong_annotation_index", "contradictory_annotation", "missing_annotation"])
+def test_documented_responses_reasoning_metadata_negative_combinations(driver, mutation):
+    from copy import deepcopy
+
+    events, _ = documented_responses_reasoning_and_annotations()
+    events = deepcopy(events)
+    if mutation == "wrong_lane":
+        event = next(e for e in events if e["type"] == "response.reasoning_summary_text.delta")
+        event["type"] = "response.reasoning_text.delta"
+        event["content_index"] = event.pop("summary_index")
+    elif mutation == "wrong_annotation_index":
+        event = next(e for e in events if e["type"] == "response.output_text.annotation.added")
+        event["annotation_index"] = 9
+    elif mutation == "contradictory_annotation":
+        event = next(e for e in events if e["type"] == "response.content_part.done" and e["output_index"] == 1)
+        event["part"]["annotations"] = []
+    else:
+        event = next(e for e in events if e["type"] == "response.output_text.annotation.added")
+        del event["annotation"]
+    result = run(driver, "openai_response", response_frames(events))
+    assert result["status"] == "failed"
+    assert result["extent"] == 2
+
+
+@pytest.mark.parametrize("variant", ["direct", "async", "program"])
+def test_responses_function_authority_from_official_fields(driver, variant):
+    from copy import deepcopy
+
+    case = next(case for case in RESPONSES_CASES
+                if case["parameters"].get("completion") not in ("empty",)
+                and case["parameters"].get("intermediate_phase") != "future_phase"
+                and any(f.get("item", {}).get("type") == "function_call" for f in case["frames"]))
+    events = deepcopy(case["frames"])
+    events[0]["response"]["status"] = "in_progress"
+    fields = {"async": variant == "async", "caller": {"type": "direct" if variant != "program" else "program"}}
+    for event in events:
+        item = event.get("item")
+        if item and item.get("type") == "function_call":
+            item.update(fields)
+        for item in event.get("response", {}).get("output") or []:
+            if item["type"] == "function_call":
+                item.update(fields)
+    result = run(driver, "openai_response", response_frames(events))
+    if variant == "direct":
+        assert result["status"] == "completed", result.get("diagnostic")
+        assert all(item["caller"] == {"type": "direct"} and item["async"] is False
+                   for item in result["response"]["message"]["replay"]["payload"]["output"]
+                   if item["type"] == "function_call")
+    else:
+        assert result["status"] == "failed"
+        assert result["extent"] == 2
+
+
+@pytest.mark.parametrize("variant", ["exact", "wrong_type", "contradictory", "missing_final", "optional_empty"])
+def test_documented_gemini_text_annotation_delta(driver, variant):
+    from copy import deepcopy
+
+    events = [deepcopy(f["payload"]) for f in GEMINI_CASES[0]["frames"]]
+    citation = {"type": "url_citation", "start_index": 0, "end_index": 4,
+                "url": "https://example.invalid/source", "title": "fixture"}
+    delta = {"type": "text_annotation_delta"}
+    if variant != "optional_empty":
+        delta["annotations"] = [{**citation, "type": "unknown"} if variant == "wrong_type" else citation]
+    events.insert(-2, {"event_type": "step.delta", "index": 1, "delta": delta})
+    part = {"type": "text", "text": "fixture-textfixture-text"}
+    if variant not in ("missing_final", "optional_empty"):
+        part["annotations"] = [{**citation, "title": "contradiction"} if variant == "contradictory" else citation]
+    events[-1]["interaction"]["steps"] = [
+        {"type": "thought", "signature": "fixture-signature"},
+        {"type": "model_output", "content": [part]}]
+    result = run(driver, "gemini_interactions",
+                 [{"event": e["event_type"], "data": json.dumps(e)} for e in events])
+    if variant in ("exact", "optional_empty"):
+        assert result["status"] == "completed", result.get("diagnostic")
+        assert result["response"]["message"]["replay"]["payload"]["steps"][-1]["content"] == [part]
+    else:
+        assert result["status"] == "failed"
+        assert result["extent"] == 2
+
+
+@pytest.mark.parametrize("status", ["budget_exceeded", "cancelled", "requires_continuation", "failed"])
+def test_documented_gemini_provider_terminal_is_not_success(driver, status):
+    frames = [{"event": "interaction.completed", "data": json.dumps({
+        "event_type": "interaction.completed", "interaction": {
+            "id": "fixture", "status": status}})}]
+    result = run(driver, "gemini_interactions", frames)
+    assert result["status"] == "failed"
+    assert result["extent"] == 2
+    assert result["kind"] == 5  # provider, not protocol or fabricated length
+
+
+@pytest.mark.parametrize("reason,expected", [
+    ("max_output_tokens", "length"),
+    ("content_filter", "content_filter"),
+    ("max_messages", "provider"),
+    ("steered", "provider"),
+    (None, "provider"),
+    ("unknown", "protocol"),
+])
+@pytest.mark.parametrize("stream", [True, False])
+def test_responses_incomplete_reason_has_exact_recovery_authority(driver, reason, expected, stream):
+    response = {"id": "fixture", "status": "incomplete", "output": [{
+        "id": "message", "type": "message", "role": "assistant", "status": "completed",
+        "content": [{"type": "output_text", "text": "partial", "annotations": [], "logprobs": []}]
+    }], "incomplete_details": None if reason is None else {"reason": reason}}
+    if stream:
+        frames = response_frames([{"type": "response.incomplete", "response": response}])
+    else:
+        frames = [{"event": "", "data": json.dumps(response)}]
+    result = run(driver, "openai_response", frames)
+    if expected in ("length", "content_filter"):
+        assert result["status"] == "completed", result.get("diagnostic")
+        assert result["response"]["finish_reason"] == expected
+    else:
+        assert result["status"] == "failed"
+        assert result["extent"] == 2
+        assert result["kind"] == (5 if expected == "provider" else 6)

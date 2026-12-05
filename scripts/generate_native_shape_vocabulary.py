@@ -107,10 +107,17 @@ def inventory(snapshot: dict) -> dict:
     a = snapshot["anthropic"]["types"]
     stream = o["CreateChatCompletionStreamResponse"]
     complete = o["CreateChatCompletionResponse"]
+    response_fields, _ = object_fields(o, o["Response"])
     families = {
         "ResponsesEvent": records(o, "ResponseStreamEvent", "type"),
+        "ResponsesRootFields": field_record(o, o["Response"]),
+        "ResponsesStatus": enum_record(literal_values(response_fields["status"])),
+        "ResponsesIncompleteReason": enum_record(literal_values(
+            response_fields["incomplete_details"]["anyOf"][0]["properties"]["reason"])),
         "ResponsesOutputItem": records(o, "OutputItem", "type"),
         "ResponsesOutputContent": records(o, "OutputContent", "type"),
+        "ResponsesAnnotation": records(o, "Annotation", "type"),
+        "ResponsesCaller": records(o, "ToolCallCaller", "type"),
         "ResponsesMessageFields": field_record(o, o["OutputMessage"]),
         "ResponsesReasoningFields": field_record(o, o["ReasoningItem"]),
         "ResponsesFunctionFields": field_record(o, o["FunctionToolCall"]),
@@ -138,6 +145,7 @@ def inventory(snapshot: dict) -> dict:
         "GeminiStep": records(g, "Step", "type"),
         "GeminiDelta": records(g, "StepDeltaData", "type"),
         "GeminiContent": records(g, "Content", "type"),
+        "GeminiAnnotation": records(g, "Annotation", "type"),
         "GeminiStatus": enum_record(literal_values(g["Interaction"]["properties"]["status"])),
         "GeminiInteractionFields": field_record(g, g["Interaction"]),
     }

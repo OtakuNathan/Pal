@@ -842,8 +842,43 @@ int sdk_fixture_main(std::string shape) {
   std::cout << output.dump() << '\n';
   return 0;
 }
+template <class Event> ir::Json wire_result(ir::Result<Event> value) {
+  if(auto* failure = std::get_if<ir::Error>(&value))
+    return {{"status", "refused"}, {"kind", static_cast<int>(failure->kind)}, {"diagnostic", failure->diagnostic}};
+  return {{"status", "admitted"}};
+}
+int sdk_wire_main(std::string_view shape, ir::JsonScanMode mode) {
+  std::string input(std::istreambuf_iterator<char>(std::cin), {});
+  auto parsed = ir::parse_json(input);
+  check(std::holds_alternative<ir::Json>(parsed));
+  auto events = std::move(std::get<ir::Json>(parsed));
+  check(events.is_array());
+  auto output = ir::Json::array();
+  for(auto const& event : events) {
+    check(event.is_object() && event.contains("data") && event.at("data").is_string());
+    auto data = event.at("data").get<std::string>();
+    if(data == "[DONE]") {
+      output.push_back({{"status", "sentinel"}});
+      continue;
+    }
+    if(shape == "openai_response") output.push_back(wire_result(rw::parse(data, mode)));
+    else if(shape == "openai_completion") output.push_back(wire_result(cw::parse(data, mode)));
+    else if(shape == "anthropic_messages") output.push_back(wire_result(aw::parse(data, mode)));
+    else if(shape == "gemini_interactions") output.push_back(wire_result(gw::parse(data, mode)));
+    else return 2;
+  }
+  std::cout << output.dump() << '\n';
+  return 0;
+}
 int main(int argc, char** argv) {
   if(argc == 3 && std::string_view(argv[1]) == "--sdk-fixture") return sdk_fixture_main(argv[2]);
+  if(argc == 4 && std::string_view(argv[1]) == "--sdk-wire") {
+    auto mode = std::string_view(argv[3]);
+    if(mode == "scalar") return sdk_wire_main(argv[2], ir::JsonScanMode::scalar);
+    if(mode == "scalar_batch") return sdk_wire_main(argv[2], ir::JsonScanMode::scalar_batch);
+    if(mode == "automatic") return sdk_wire_main(argv[2], ir::JsonScanMode::automatic);
+    return 2;
+  }
   if(argc == 2 && std::string_view(argv[1]) == "--benchmark-terminal-parts") return terminal_parts_benchmark();
   if(argc == 2 && std::string_view(argv[1]) == "--benchmark-terminal-facts") return terminal_facts_benchmark();
   if(argc == 2 && std::string_view(argv[1]) == "--benchmark-three-shape-parsers") return three_shape_parser_benchmark();
