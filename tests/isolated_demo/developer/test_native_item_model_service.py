@@ -76,6 +76,19 @@ def events(gemini: bool, *, status="completed", final=True) -> list[dict]:
     return result
 
 
+
+def add_response_phases(frames, *, final_only=False):
+    """The real Responses message envelope may label commentary/final answer."""
+    phases = ("commentary", "final_answer")
+    for frame in frames:
+        value = frame.get("item")
+        if value is not None and not (final_only and frame["type"] == "response.output_item.added"):
+            value["phase"] = phases[frame["output_index"]]
+        output = frame.get("response", frame).get("output", ())
+        for index, value in enumerate(output):
+            value["phase"] = phases[index]
+
+
 def remove_item_ids(frames, gemini):
     for frame in frames:
         frame.pop("item_id", None)
@@ -114,7 +127,10 @@ ITEM_CASES = (
     pytest.param(gemini, case, id=f"{case}-{'gemini' if gemini else 'responses'}")
     for gemini in (False, True) for case in ITEM_CASES
 ] + [pytest.param(True, "empty_length", id="empty_length-gemini"),
-     pytest.param(False, "sequence_malformed", id="sequence_malformed-responses")])
+     pytest.param(False, "sequence_malformed", id="sequence_malformed-responses"),
+     *(pytest.param(False, case, id=f"{case}-responses") for case in (
+         "phase", "phase_final_only", "phase_malformed", "phase_type_malformed", "phase_conflict_malformed",
+     ))])
 def test_native_items(build, gemini, case):
     seen = []
     release = threading.Event()
@@ -134,6 +150,8 @@ def test_native_items(build, gemini, case):
                 assert self.headers["api-revision"] == "2026-05-20"
             if not body.get("stream") or case in {"json", "json_error"}:
                 value = envelope(gemini)
+                if case in {"phase", "phase_final_only"}:
+                    add_response_phases([value])
                 if case == "json_error":
                     value = {"status": "failed", "error": {"code": "offline_limit"}}
                 data = json.dumps(value, ensure_ascii=False).encode()
@@ -179,6 +197,14 @@ def test_native_items(build, gemini, case):
                 frames[2]["sequence_number"] = frames[3]["sequence_number"] = 2
             elif case == "no_ids":
                 remove_item_ids(frames, gemini)
+            elif case.startswith("phase"):
+                add_response_phases(frames, final_only=case == "phase_final_only")
+                if case == "phase_malformed":
+                    frames[1]["item"]["phase"] = "unknown"
+                elif case == "phase_type_malformed":
+                    frames[1]["item"]["phase"] = 42
+                elif case == "phase_conflict_malformed":
+                    frames[6]["item"]["phase"] = "final_answer"
             payloads = [f"data: {json.dumps(frame, ensure_ascii=False)}\n\n".encode() for frame in frames]
             hold = case != "truncated"
             self.send_response(200)
@@ -212,7 +238,7 @@ def test_native_items(build, gemini, case):
         expected = codec_for_shape(shape).encode(request(), ShapeContext(shape, "endpoint", "offline")).payload
         expected["stream"] = True
         assert seen[0] == expected
-        if case not in {"success", "terminal_only", "raw_sse", "no_final_items", "length", "json", "empty_length", "no_ids"}:
+        if case not in {"success", "terminal_only", "raw_sse", "no_final_items", "length", "json", "empty_length", "no_ids", "phase", "phase_final_only"}:
             assert not rows and len(seen) == 1
             return
         assert len(rows) == 1 and len(seen) == 2
@@ -235,7 +261,10 @@ def test_native_items(build, gemini, case):
         assert response["usage"]["uncached_input_tokens"] == 6
         assert response["usage"]["output_tokens"] == 3
         assert response["usage"]["reasoning_tokens_reported"]
-        expected_items = envelope(gemini)["steps" if gemini else "output"]
+        expected_envelope = envelope(gemini)
+        if case in {"phase", "phase_final_only"}:
+            add_response_phases([expected_envelope])
+        expected_items = expected_envelope["steps" if gemini else "output"]
         ids = ("item-a", "item-b")
         if case == "no_ids":
             for value in expected_items:
@@ -259,6 +288,8 @@ def test_native_items(build, gemini, case):
             frames[0]["interaction" if gemini else "response"] = envelope(gemini)
         if case == "no_ids":
             remove_item_ids(frames, gemini)
+        if case in {"phase", "phase_final_only"}:
+            add_response_phases(frames, final_only=case == "phase_final_only")
         updates = list(codec_for_shape(shape).decode(
             [_JSONFrame(i, frame) for i, frame in enumerate(frames)], ShapeContext(shape, "endpoint", "offline")))
         reference = response_to_payload(updates[-1].response)

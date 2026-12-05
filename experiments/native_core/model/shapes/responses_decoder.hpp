@@ -46,7 +46,8 @@ inline ir::Status response_blocks(ir::Json const& item, bool reasoning, bool act
     RESP_REQUIRE(!present(item, "encrypted_content") || item.at("encrypted_content").is_string(), "invalid encrypted reasoning");
     if(!present(item, "summary")) return {};
   } else {
-    RESP_STATUS(require_fields_result(item, {"type", "id", "role", "status", "content", "namespace"}));
+    RESP_STATUS(require_fields_result(item, {"type", "id", "role", "status", "content", "namespace", "phase"}));
+    RESP_REQUIRE(!present(item, "phase") || item.at("phase") == "commentary" || item.at("phase") == "final_answer", "invalid responses message phase");
     RESP_REQUIRE(item.contains("type") && item.at("type") == "message" && (!present(item, "role") || item.at("role") == "assistant"),
                  "unsupported responses message");
   }
@@ -141,6 +142,9 @@ inline ir::Result<bool> same_response_content(EndpointConfig const& config, ir::
   bool reasoning = kind == "reasoning";
   RESP_STATUS(response_blocks(left, reasoning, active));
   RESP_STATUS(response_blocks(right, reasoning));
+  // The provider phase is optional replay evidence, not an executable item.
+  // A later receipt may add the field, but cannot contradict an observed phase.
+  if(!reasoning && present(left, "phase") && present(right, "phase") && left.at("phase") != right.at("phase")) return false;
   const char* key = reasoning ? "summary" : "content";
   auto n = present(left, key) ? left.at(key).size() : 0, m = present(right, key) ? right.at(key).size() : 0;
   if(n != m) return false;
