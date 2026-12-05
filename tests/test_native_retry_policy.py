@@ -72,10 +72,11 @@ def test_native_backoff_cap_and_limit(native_module):
     assert not result.retry and result.delay_ms == 0
 
 
-@pytest.mark.parametrize("cancel_retry,rejections,presentation", [
-    (False, 1, False), (True, 1, False), (False, 3, False), (False, 1, True),
+@pytest.mark.parametrize("cancel_retry,rejections,presentation,synchronous", [
+    (False, 1, False, False), (True, 1, False, False), (False, 3, False, False), (False, 1, True, False),
+    (False, 1, False, True), (False, 3, False, True),
 ])
-def test_native_runtime_retries_one_explicit_rejection_without_python_policy(native_module, monkeypatch, tmp_path, cancel_retry, rejections, presentation):
+def test_native_runtime_retries_one_explicit_rejection_without_python_policy(native_module, monkeypatch, tmp_path, cancel_retry, rejections, presentation, synchronous):
     from pal.llm.contracts import collect_generation
     from pal.llm.endpoint import ShapeEndpointInvoker
     from pal.llm.ir import GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, TextPartIR
@@ -175,7 +176,11 @@ def test_native_runtime_retries_one_explicit_rejection_without_python_policy(nat
             assert terminal.response.message.message_id.endswith("-retry-1")
             assert len(seen) == 2 and seen[0] == seen[1]
         else:
-            response = asyncio.run(collect_generation(runtime.generate(request))).response
+            if synchronous:
+                monkeypatch.setattr(invoker, "invoke", forbidden)
+                response = runtime._generate_response(request).response
+            else:
+                response = asyncio.run(collect_generation(runtime.generate(request))).response
             if rejections == 3:
                 assert response.finish_reason.value == "error"
                 assert len(response.message.metadata["failure_attempts"]) == 3

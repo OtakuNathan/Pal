@@ -984,3 +984,17 @@ scoped instruction expiry, matched usage baseline, required count
 physical join and exact candidate consumption. Unsuppressed Valgrind:
 82,294 allocations/frees, zero outstanding bytes and zero errors.
 No production activation.
+
+### Synchronous native logical generation
+
+The synchronous native runtime now consumes the same native logical
+attempt program as the asynchronous edge. Its fd lease waits for the
+exact FF poll ticket; the synchronous facade does not loop provider
+invocations or start a separate retry delay. Ordered rejection receipts
+remain accounting-only. Non-streaming recovery retains the original
+discarded-escalation policy. The portable oracle is unchanged.
+Verification: 59 native retry/recovery/architecture regressions and
+143 portable runtime/failure/model-switch regressions passed, mypy 102
+modules. Local HTTP rejection fixtures prove one logical admission with
+two or three byte-identical physical invocations; the tests forbid
+portable invocation, retry classification and timer re-entry.

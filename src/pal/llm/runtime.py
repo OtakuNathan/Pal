@@ -1659,6 +1659,16 @@ class LLMRuntime:
                 return self._success(endpoint, response)
             remote_retry_owner = isinstance(self.endpoint_invoker, SemanticRetryInvokerPort) and self.endpoint_invoker.owns_logical_retry
             attempt_limit = 1 if remote_retry_owner or effective.metadata.get("single_compaction_attempt") else self.endpoint_retry_attempts
+            invoker = self._invoker()
+            native_retry_owner = (
+                self._native_model_required() and isinstance(invoker, ShapeEndpointInvoker)
+                and invoker.native_model_host is not None and invoker.native_model_host.owns_logical_retry
+                and not effective.metadata.get("keepalive_compact_epoch")
+            )
+            native_retry_limit = attempt_limit if native_retry_owner else 1
+            if native_retry_owner:
+                attempt_limit = 1
+            native_attempt_index = 0
             for attempt in range(attempt_limit):
                 try:
                     invoke_kwargs: dict[str, Any] = {
@@ -1675,11 +1685,33 @@ class LLMRuntime:
                             invoke_kwargs["projection"] = attempt_projection
                         elif prepared.generation_input is not None and isinstance(self.endpoint_invoker, ShapeEndpointInvoker):
                             invoke_kwargs["generation_input"] = prepared.generation_input
-                    response, _ = self._invoker().invoke(
-                        endpoint,
-                        effective,
-                        **invoke_kwargs,
-                    )
+                    if native_retry_owner:
+                        assert isinstance(invoker, ShapeEndpointInvoker)
+                        response = None
+                        program = invoker.native_update_program(endpoint, effective, retry_limit=native_retry_limit, **invoke_kwargs)
+                        try:
+                            for update in program:
+                                if isinstance(update, NativePull):
+                                    update.execute_sync()
+                                elif isinstance(update, NativeAttemptRejected):
+                                    from pal.llm.native_retry import retry_reason
+                                    if native_retry_limit <= 1 or not update.delay_ms or update.index != native_attempt_index:
+                                        raise RuntimeError("unexpected native logical retry settlement")
+                                    error = native_failure_exception(update.failure)
+                                    failure_attempts.append({"endpoint_id": endpoint.endpoint_id, "error": exception_report(error)})
+                                    self._record_failure(endpoint, error, update.index, provider_attempt=False,
+                                                         error_kind=retry_reason(update.reason_code))
+                                    native_attempt_index += 1
+                                elif isinstance(update, LLMResponseUpdate):
+                                    response = update.response
+                                else:
+                                    raise RuntimeError("unexpected synchronous presentation receipt")
+                        finally:
+                            program.close()
+                        if response is None:
+                            raise RuntimeError("native generation produced no response")
+                    else:
+                        response, _ = invoker.invoke(endpoint, effective, **invoke_kwargs)
                     if response.finish_reason == LLMFinishReason.LENGTH:
                         response = self._recover_length(endpoint, effective, response)
                     if response.finish_reason == LLMFinishReason.ERROR:
@@ -1738,7 +1770,7 @@ class LLMRuntime:
                     failure_attempts.append({"endpoint_id": endpoint.endpoint_id, "error": exception_report(exc)})
                     decision = self._native_retry_decision(exc, attempt=attempt, limit=attempt_limit, accepted=False,
                                                           semantic=False) if self._native_model_required() else None
-                    error_kind = self._record_failure(endpoint, exc, attempt, error_kind=decision.reason if decision is not None else None)
+                    error_kind = self._record_failure(endpoint, exc, attempt + native_attempt_index, error_kind=decision.reason if decision is not None else None)
                     last_error_kind = error_kind
                     if decision is not None and decision.provider_started:
                         self.usage_ledger.record_failed_request(endpoint_id=endpoint.endpoint_id)

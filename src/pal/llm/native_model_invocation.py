@@ -593,6 +593,43 @@ class _Stream:
     def pull(self) -> NativeObservation:
         return self.host.next(self.number)
 
+    def pull_polled(self) -> NativeObservation:
+        """Synchronous edge for the same FF receipt program, not a second pull."""
+        if self.poll_fd is None or self.presentation_id is not None:
+            raise RuntimeError("native synchronous poll requires an observation descriptor")
+        poll = select.poll()
+        poll.register(self.poll_fd, select.POLLIN)
+        ticket = self.host.begin_poll(self.number)
+        interrupted: BaseException | None = None
+        cancel_error: Exception | None = None
+        while True:
+            try:
+                poll.poll()
+            except KeyboardInterrupt as exc:
+                if interrupted is None:
+                    interrupted = exc
+                    try:
+                        self.cancel()
+                    except Exception as failed:
+                        cancel_error = failed
+                continue
+            observed, error = self.host.take_poll(self.number, ticket)
+            if observed is None and error is None:
+                continue
+            if interrupted is not None:
+                if error is not None:
+                    raise error from interrupted
+                if cancel_error is not None:
+                    raise cancel_error from interrupted
+                raise interrupted
+            if error is not None:
+                if observed is not None:
+                    error.add_note("native observation receipt joined after wake failure")
+                raise error
+            if observed is None:
+                raise LLMProviderStartedError("native observation receipt missing")
+            return observed
+
     async def pull_async(self) -> NativeObservation | NativePresentationUpdate:
         if self.poll_fd is None:
             raise RuntimeError("native poll capability requires a descriptor")
@@ -697,6 +734,14 @@ class NativePull:
     capability: FdCapability[_Stream]
     _value: NativeObservation | NativePresentationUpdate | None = None
     _error: BaseException | None = None
+
+    def execute_sync(self) -> None:
+        if self._value is not None or self._error is not None:
+            raise RuntimeError("native pull effect already settled")
+        try:
+            self._value = self.capability.call_sync(lambda resource: resource.pull_polled())
+        except Exception as exc:
+            self._error = exc
 
     async def execute(self) -> None:
         if self._value is not None or self._error is not None:
