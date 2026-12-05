@@ -1,3 +1,14 @@
+// Human-only control text grammar. No model execution interface.
+BEGIN_CALLABLE_GROUP(is_control_candidate)
+    DECL_CALLABLE(bool, std::string, bool)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(lex_control_text)
+    DECL_CALLABLE(::pal::native_v1::control::CommandLexeme, std::string)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(lex_explicit_control)
+    DECL_CALLABLE(::pal::native_v1::control::CommandLexeme, ::pal::native_v1::control::ExplicitCommand)
+END_CALLABLE_GROUP
+
 // Portal exports the owner-loop transport. Every call is synchronous and
 // bounded; none waits for a Python owner effect or calls Python on FF.
 BEGIN_CLASS(pal_live, LiveSession)

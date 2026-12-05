@@ -3,7 +3,7 @@ from __future__ import annotations
 import shlex
 import re
 from threading import RLock
-from typing import Callable
+from typing import Callable, Protocol
 from dataclasses import dataclass, field
 
 from pal.control.contracts import (
@@ -108,12 +108,18 @@ class InstalledControlCommands:
             self.changed()
 
 
+class CommandLexer(Protocol):
+    def text(self, text: str) -> tuple[str, tuple[str, ...], str] | None: ...
+    def explicit(self, name: str, argv: tuple[str, ...], raw: str) -> tuple[str, tuple[str, ...], str]: ...
+
+
 @dataclass
 class ControlPlane(ControlPlanePort):
     registry: ControlCommandRegistry = field(default_factory=ControlCommandRegistry)
     catalog_revision: int = 0
     on_ready: Callable[[], None] | None = field(default=None, repr=False)
     interaction_handlers: dict[str, ControlInteractionSpec] = field(default_factory=dict)
+    lexer: CommandLexer | None = field(default=None, repr=False)
 
 
     def _catalog_changed(self) -> None:
@@ -214,7 +220,9 @@ class ControlPlane(ControlPlanePort):
             action = spec.handler(result)
             return _with_interaction_context(action, result) if action is not None else None
         if key == "control.command.run":
-            command_name = _normalize_command_name(str(result.action_args.get("command_name") or ""))
+            raw_name = str(result.action_args.get("command_name") or "")
+            command_name = (_normalize_command_name(raw_name) if self.lexer is None else
+                            self.lexer.explicit(raw_name, (), "")[0])
             command = self.registry.resolve(command_name)
             action = command.handler(ControlCommandInvocation(
                 command_name=command_name, argv=tuple(result.action_args.get("argv") or ()),
@@ -234,6 +242,22 @@ class ControlPlane(ControlPlanePort):
         payload = dict(event.payload or {})
         command_name = str(payload.get("command_name") or payload.get("command") or "").strip()
         argv_payload = payload.get("argv")
+        if self.lexer is not None:
+            if argv_payload is not None and command_name:
+                # Decode the existing structured channel payload at the edge;
+                # native owns token normalization, whitespace and grammar.
+                arguments = tuple(str(value).strip() for value in list(argv_payload or []) if str(value).strip())
+                raw = str(payload.get("text") or payload.get("raw_text") or f"/{command_name} {' '.join(arguments)}")
+                parsed = self.lexer.explicit(command_name, arguments, raw)
+            else:
+                parsed = self.lexer.text(str(payload.get("text") or command_name))
+            if parsed is None:
+                return None
+            name, argv, raw = parsed
+            return ControlCommandInvocation(
+                command_name=name, argv=argv, raw_text=raw, route=event.route,
+                source_kind=event.source_kind, origin_event_id=event.event_id,
+            )
         if argv_payload is not None and command_name:
             argv = tuple(str(value).strip() for value in list(argv_payload or []) if str(value).strip())
             raw_text = str(payload.get("text") or payload.get("raw_text") or f"/{command_name} {' '.join(argv)}").strip()

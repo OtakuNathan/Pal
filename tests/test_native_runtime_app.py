@@ -10,7 +10,8 @@ from pal.control.runtime_contracts import CORE_CONTROL
 from pal.core.native_host import NativeCoreHost
 from pal.llm import LLMEndpointRepository, RuntimeSettingRepository
 from pal.runtime_app import PalRuntimeApp
-from pal.shared import EndpointConfig, EventKind
+from pal.foundation import EventEnvelope
+from pal.shared import ChannelEnvelope, EndpointConfig, EventKind, SourceKind
 from pal.wizard import WizardService
 from tests.test_native_live_bridge import native_module  # noqa: F401
 from tests.test_runtime_stability import _MemoryEndpoint
@@ -46,6 +47,8 @@ def test_production_native_runtime_app_bootstrap_and_join(native_module,tmp_path
         handle=compose_runtime(wizard=wizard,registration=provisioned.registration,
             database=provisioned.database,native_core=True)
         assert isinstance(handle.core,NativeCoreHost)
+        from pal.control.native_lexer import NativeCommandLexer
+        assert isinstance(handle.core.context.require_port("control:control").lexer, NativeCommandLexer)
         profile = handle.native_profile
         assert profile is not None and profile.mode == "default"
         assert profile.execution == bool(getattr(native_module, "EXECUTION_ROUTES_ENABLED", False))
@@ -71,7 +74,11 @@ def test_production_native_runtime_app_bootstrap_and_join(native_module,tmp_path
             assert handle.core.state.compaction_user_turn_count==1
             assert any('stub response' in text for text in endpoint.sent_replies), endpoint.sent_replies
             before=len(handle.memory_service.history.turns)
-            endpoint.accept_raw({'text':'/btw native temporary smoke'},event_kind=EventKind.SLASH_COMMAND,reply_target={'session_id':'native'})
+            handle.channel_runtime.emit(ChannelEnvelope(
+                EventEnvelope(event_kind=EventKind.USER_MESSAGE, source_kind=SourceKind.CHANNEL,
+                              payload={"text": "/btw native temporary smoke"}),
+                endpoint.endpoint, endpoint.build_response_handle(reply_target={"session_id": "native"}),
+            ))
             async with asyncio.timeout(15):
                 while len(endpoint.sent_replies)<2 or handle.core.bridge.snapshot()['temporary_hold'] is not None:
                     if task.done(): task.result()

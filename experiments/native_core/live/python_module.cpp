@@ -6,6 +6,7 @@
 #include "history_cut_binding.hpp"
 #include "execution_dispatch_binding.hpp"
 #include "execution_catalog_binding.hpp"
+#include "../control/command_lexer.hpp"
 #include "../prompt/layout.hpp"
 #include "../prompt/render.hpp"
 #include "../prompt/surface.hpp"
@@ -234,6 +235,7 @@ template <> struct py_backend::converter<pal_live::SessionPlacement> {
 #include "transport_value_converters.hpp"
 #include "execution_dispatch_converters.hpp"
 #include "execution_catalog_converters.hpp"
+#include "control_lexer_converters.hpp"
 #include "channel_preview_converters.hpp"
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
 #include "native_batch_converters.hpp"
@@ -756,6 +758,9 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::py_backend::module_t module(object, portal::py_backend::ref_policy::borrowed);
     state->context = new portal::py_backend::export_context_t(module);
     portal::exports::LiveSession::register_all(*state->context, module);
+    portal::export_is_control_candidate(*state->context, module, ::pal::native_v1::control::slash_candidate);
+    portal::export_lex_control_text(*state->context, module, ::pal::native_v1::control::lex_command);
+    portal::export_lex_explicit_control(*state->context, module, ::pal::native_v1::control::explicit_command);
     portal::exports::HistoryCut::register_all(*state->context, module);
     portal::exports::ExecutionRoutes::register_all(*state->context, module);
     portal::exports::ExecutionCatalog::register_all(*state->context, module);
@@ -831,9 +836,9 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
 #else
     constexpr int model_noexcept = 0;
 #endif
-    if(PyModule_AddIntConstant(object, "REGISTERED_USER_INPUT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "USER_ASYNC_ADMISSION_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "CHANNEL_PREVIEW_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_V2_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "PERSISTENCE_ASYNC_ENABLED", 1) != 0 ||
+    if(PyModule_AddIntConstant(object, "CONTROL_LEXER_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "REGISTERED_USER_INPUT_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "USER_ASYNC_ADMISSION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "CHANNEL_PREVIEW_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "PERSISTENCE_V2_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_ASYNC_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "FROZEN_MODEL_TOOLS_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_NOEXCEPT_ENABLED", model_noexcept) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_BATCH_SERIES_ENABLED", model_enabled) != 0 ||

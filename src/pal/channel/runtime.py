@@ -291,6 +291,9 @@ class ChannelRuntime(ChannelRuntimePort):
     control_catalog_payload: dict[str, object] | None = None
     runtime_state: dict[str, object] = field(default_factory=lambda: {"sleeping": False})
     ingress_compiler: ChannelIngressCompiler | None = None
+    # Native host installs a human-only classifier before any ingress starts.
+    # The legacy providers may still mark explicitly structured slash inputs.
+    control_candidate: Callable[[str, bool], bool] | None = field(default=None, repr=False)
     _reported_outbox_failures: dict[str, tuple[str, float]] = field(
         default_factory=dict,
         init=False,
@@ -1223,9 +1226,7 @@ class ChannelRuntime(ChannelRuntimePort):
             endpoint_id = endpoint.endpoint.endpoint_id
             hub = self._require_hub(endpoint_id)
             for envelope in endpoint.poll():
-                if self.ingress_compiler is not None:
-                    envelope = self.ingress_compiler.compile(envelope)
-                self.mailbox.put(self._source_event(envelope))
+                self.mailbox.put(self._source_event(self._compile_ingress(envelope)))
             if hub.state == EndpointHubState.TRANSITIONING:
                 self._absorb_endpoint_outboxes(hub, endpoint)
                 continue
@@ -1241,9 +1242,21 @@ class ChannelRuntime(ChannelRuntimePort):
             for event in endpoint.flush_outbox():
                 self.mailbox.put(event)
 
+    def _compile_ingress(self, envelope: ChannelEnvelope) -> ChannelEnvelope:
+        event = envelope.event
+        if (self.control_candidate is not None and event.source_kind == SourceKind.CHANNEL
+                and event.event_kind in {EventKind.USER_MESSAGE, EventKind.SLASH_COMMAND}):
+            # This adapter owns the envelope, not the grammar. No tool result
+            # or model output reaches this authenticated channel boundary.
+            from pal.shared.payloads import extract_text_from_payload
+            if self.control_candidate(extract_text_from_payload(event.payload),
+                                      event.event_kind == EventKind.SLASH_COMMAND):
+                if event.event_kind != EventKind.SLASH_COMMAND:
+                    envelope = replace(envelope, event=replace(event, event_kind=EventKind.SLASH_COMMAND))
+        return self.ingress_compiler.compile(envelope) if self.ingress_compiler is not None else envelope
+
     def emit(self, envelope: ChannelEnvelope) -> None:
-        if self.ingress_compiler is not None:
-            envelope = self.ingress_compiler.compile(envelope)
+        envelope = self._compile_ingress(envelope)
         if self._ingress_offer is not None and get_ident() == self._ingress_thread and not self.mailbox.has_pending():
             if self._user_ingress_offer is not None and envelope.event.event_kind == EventKind.USER_MESSAGE:
                 if self._user_ingress_offer(envelope):

@@ -54,3 +54,26 @@ blocks) independently reproduced by import-only cryptography, 64 bytes from
 glibc `_dl_close_worker` during assembly unload, and three 80-byte unresolved
 records. No invalid memory accesses reported. Do not interpret this as
 whole-process leak freedom; repeat private resident Memcheck at final acceptance.
+
+## Phase 2 (ingress grammar slice)
+
+The native Portal exports `is_control_candidate`, `lex_control_text` and
+`lex_explicit_control`; production native composition requires the feature.
+ASCII case normalization, Unicode whitespace, quoting, escapes and the
+legacy malformed-quote whitespace fallback are native value operations.
+Non-ASCII unknown-command lowercasing uses the existing interpreter Unicode
+codec at the Portal boundary. This is stateless lexical processing, not a
+resident lifecycle transition. ChannelRuntime calls the classifier only for
+channel user/explicit-slash envelopes, before user IR compilation. Reply
+targets and routing scope remain outside the grammar.
+
+The Python command registry and action dispatch still own routing in this
+slice. Do not claim native command admission or built-in control transactions
+complete yet. Native/legacy comparisons cover raw and structured invocations,
+Unicode, quoted/raw suffixes and 500 generated inputs. The private runtime
+fixture exercises a slash command intentionally presented as plain user text.
+
+Local validation: native full build, targeted ingress/control/transaction/plugin
+regression 139 passed (including the private runtime startup/turn/temporary
+dialogue/shutdown), architecture checks 22 passed, mypy 102 source files
+passed. No release activation.

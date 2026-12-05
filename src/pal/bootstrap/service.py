@@ -283,7 +283,13 @@ def compose_runtime(
             "runtime_db_path": registration.runtime.db_path,
         },
     )
-    control_plane = ControlPlane()
+    if native_core:
+        from pal.control.native_lexer import NativeCommandLexer
+        control_lexer = NativeCommandLexer(native_module)
+        control_plane = ControlPlane(lexer=control_lexer)
+        channel_runtime.control_candidate = control_lexer.candidate
+    else:
+        control_plane = ControlPlane()
     failure_runtime = FailureRuntime()
     if isinstance(core, NativeCoreHost):
         register_native_with_core(core)
