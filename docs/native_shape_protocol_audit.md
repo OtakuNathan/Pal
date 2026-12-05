@@ -282,3 +282,29 @@ oracles passed. The complete native generated-model registry,
 including actual TLC and its expected mutant counterexamples, ran
 successfully (not only inventory). Full release build/regression is
 still a separate gate.
+
+### Release validation (2026-12-05 UTC)
+
+Development source `da7173f15e6dda2c805826b6e7638136c9691fbb`
+was rendered into the formatting-only human release
+`27efad4d7b515608972bec8042d60fe53ef179f4`.
+The complete exception-disabled build succeeded in both representations.
+The final four Python CI batches used the human release native extension
+on the import path: 10,909 passed, 204 skipped, zero failures.
+Native CTest was 49/49; the independent offline SDK/official examples
+and negative-combination suite was 161/161. All 22 configured endpoint
+rows passed the loopback-only native protocol matrix. Mypy passed
+102 sources, the repository formal inventory passed, and actual native
+TLC checked 70 models plus 225 expected mutant counterexamples.
+The pinned source/SDK regeneration and disposition checks passed.
+
+The release archive and all native shared objects were checksummed,
+activated only with zero active turns and zero queued messages, and
+the new resident process confirmed the staged ABI 77 library mapping
+and a functioning local control/status surface. No live provider
+attempts were made in this verification; an independent real provider
+smoke still requires permission to submit requests. Consequently the
+evidence establishes official direct-client protocol coverage and
+offline behavior, not exhaustive interoperability with arbitrary
+gateway extensions, hosted tools, beta-only capabilities or all
+possible live provider responses.
