@@ -82,7 +82,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
   };
   struct CompactOp {};
   struct KeepaliveOp {
-    anthropic_cache::Ticket ticket;
+    KeepaliveTicket ticket;
   };
   using Operation = std::variant<GenerateOp, CountOp, CompactOp, KeepaliveOp>;
   struct Stream {
@@ -206,7 +206,8 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
     }
     Observation decode_body(Stream& stream, ir::Json value) {
       if(std::holds_alternative<KeepaliveOp>(stream.operation)) {
-        if constexpr(requires { Converter::decode_keepalive(std::move(value)); }) return Converter::decode_keepalive(std::move(value));
+        if constexpr(requires { Converter::decode_keepalive(config, std::move(value)); }) return Converter::decode_keepalive(config, std::move(value));
+        else if constexpr(requires { Converter::decode_keepalive(std::move(value)); }) return Converter::decode_keepalive(std::move(value));
         else return failure(FailureKind::unsupported, Extent::submitted, "shape keepalive decoder unavailable");
       }
       if(std::holds_alternative<CountOp>(stream.operation)) {
@@ -289,10 +290,19 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       }
       return false;
     }
-    ShapeResult<std::optional<anthropic_cache::SettlementEvidence>> accept_policy(PolicyAttempt& attempt, bool keepalive_authorized) {
-      if constexpr(requires { Converter::accept_attempt(generation_policy_owner, attempt, keepalive_authorized); })
-        return Converter::accept_attempt(generation_policy_owner, attempt, keepalive_authorized);
-      return std::optional<anthropic_cache::SettlementEvidence>{};
+    ShapeResult<Joined> accept_policy(PolicyAttempt& attempt, bool keepalive_authorized) {
+      Joined receipt;
+      if constexpr(requires { Converter::accept_attempt(generation_policy_owner, attempt, keepalive_authorized); }) {
+        auto accepted = Converter::accept_attempt(generation_policy_owner, attempt, keepalive_authorized);
+        if(auto* error = std::get_if<Failure>(&accepted)) return std::move(*error);
+        receipt.anthropic = std::move(std::get<0>(accepted));
+        if(receipt.anthropic && receipt.anthropic->keepalive_available) receipt.carrier.emplace(receipt.anthropic->ticket);
+      }
+      if constexpr(requires { Converter::accept_carrier(generation_policy_owner, attempt, keepalive_authorized); }) {
+        receipt.carrier = Converter::accept_carrier(generation_policy_owner, attempt, keepalive_authorized);
+        receipt.carrier_requires_current_left = bool(receipt.carrier);
+      }
+      return receipt;
     }
     template <class Done> portal::async_submission execute(RecoveryTransform command, Done done) {
       return complete<RecoveryResult>(done, recovery::transform<Converter>(std::move(command), config.endpoint_id, config.model_id));
@@ -652,7 +662,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
             error->extent = Extent::submitted;
             return complete<CloseResult>(done, std::move(*error));
           }
-          receipt.anthropic = std::move(std::get<0>(accepted));
+          receipt = std::move(std::get<0>(accepted));
         } else discard_policy(s.policy_attempt);
         streams.erase(it);
         return complete<CloseResult>(done, std::move(receipt));

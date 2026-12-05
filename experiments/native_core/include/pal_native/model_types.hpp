@@ -16,10 +16,15 @@ struct StreamId {
   std::uint64_t value;
   friend bool operator==(StreamId, StreamId) = default;
 };
+struct MarkerCarrierTicket {
+  std::uint64_t sequence = 0;
+  friend bool operator==(MarkerCarrierTicket, MarkerCarrierTicket) = default;
+};
+using KeepaliveTicket = std::variant<anthropic_cache::Ticket, MarkerCarrierTicket>;
 struct GenerationCacheScope {
   std::string turn, frontier_turn;
   bool keepalive_requested = false;
-  std::optional<anthropic_cache::Ticket> compact_claim{};
+  std::optional<KeepaliveTicket> compact_claim{};
 };
 enum class GenerationPurpose : std::uint8_t { conversation, semantic_compaction };
 // Typed owner context, independent of provider wire and projection scope.
@@ -64,11 +69,11 @@ struct CacheTurnRetired {
 };
 // Exact accepted shape carrier; auxiliary work never replans the turn.
 struct PrepareKeepalive {
-  anthropic_cache::Ticket ticket;
+  KeepaliveTicket ticket;
   std::uint32_t timeout_ms = 30000;
 };
 struct DropKeepalive {
-  anthropic_cache::Ticket ticket;
+  KeepaliveTicket ticket;
 };
 struct Compact {
   ir::RequestRef request;
@@ -332,7 +337,9 @@ struct CancelSignalled {};
 using CancelResult = std::variant<CancelSignalled, Failure>;
 struct Joined {
   std::optional<anthropic_cache::SettlementEvidence> anthropic{};
-  std::uint64_t keepalive_token = 0; // host-issued, never supplied by the shape
+  std::uint64_t keepalive_token = 0;        // host-issued, never supplied by the shape
+  std::optional<KeepaliveTicket> carrier{}; // exact opaque shape carrier authority
+  bool carrier_requires_current_left = false;
 };
 using CloseResult = std::variant<Joined, Failure>;
 using CacheRetireResult = std::variant<CacheTurnRetired, Failure>;

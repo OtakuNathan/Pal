@@ -5,6 +5,7 @@
 #include "wire_diagnostic_projection.hpp"
 #include "responses_decoder.hpp"
 #include "tool_wire.hpp"
+#include "responses_keepalive.hpp"
 #include "socket_generation_backend.hpp"
 
 namespace pal::native_v1::model::shapes {
@@ -47,6 +48,7 @@ struct ResponsesConverter {
     return config.model_options.contains("compact_cache_marker_policy") ? ProjectionPurpose::compact_markers : count_projection_purpose(config);
   }
   static bool validate_model_option(std::string_view key, ir::Json const& value) {
+    if(key == "response_keepalive") return value.is_boolean();
     if(key == "cache_affinity") return cache_affinity_option(value);
     if(key == "cache_marker_policy") return parse_marker_policy(value).has_value();
     if(key == "compact_cache_marker_policy") return compact_marker_option(value);
@@ -576,6 +578,104 @@ struct ResponsesConverter {
       headers.push_back({"Accept", "text/event-stream"});
     }
     return {"POST", std::move(url), std::move(headers), std::nullopt, streaming ? http::Framing::auto_sse : http::Framing::bytes};
+  }
+  struct GenerationState {
+    std::optional<responses_keepalive::Carrier> carrier;
+    std::uint64_t sequence = 0;
+  };
+  struct GenerationAttempt {
+    std::optional<responses_keepalive::Carrier> carrier;
+    std::uint64_t capture = 0;
+  };
+  static bool stateful_generation(EndpointConfig const& config) noexcept { return enabled(config, "response_keepalive"); }
+  static bool keepalive_current(GenerationState const& state, KeepaliveTicket const& ticket) noexcept {
+    auto* marker = std::get_if<MarkerCarrierTicket>(&ticket);
+    return marker && state.carrier && state.carrier->ticket == *marker;
+  }
+  static ShapeResult<http::Request> prepare_keepalive(GenerationState const& state, KeepaliveTicket const& ticket) {
+    if(!keepalive_current(state, ticket)) return failure(FailureKind::closed, Extent::not_submitted, "Responses keepalive carrier retired");
+    return state.carrier->heartbeat;
+  }
+  static void drop_keepalive(GenerationState& state, KeepaliveTicket const& ticket) noexcept {
+    if(keepalive_current(state, ticket)) state.carrier.reset();
+  }
+  static void discard_attempt(GenerationState&, GenerationAttempt& attempt) noexcept { attempt.carrier.reset(); }
+  static ShapeStatus join_attempt(GenerationState&, GenerationAttempt&) noexcept { return {}; }
+  static std::optional<KeepaliveTicket> accept_carrier(GenerationState& state, GenerationAttempt& attempt, bool authorized) noexcept {
+    if(!authorized || !attempt.carrier || !attempt.capture || attempt.capture != state.sequence) return {};
+    state.carrier = std::move(attempt.carrier);
+    return KeepaliveTicket(state.carrier->ticket);
+  }
+  static ShapeResult<http::Request> prepare_stateful(EndpointConfig const& config, ir::Request const& request, std::optional<GenerationCacheScope> scope,
+                                                     GenerationContext, bool streaming, ProjectionCache<ResponsesConverter>& projection,
+                                                     std::shared_ptr<WireStorage> const& storage, GenerationState& owner, GenerationAttempt& attempt,
+                                                     GenerationEvidence& evidence) {
+    std::optional<responses_keepalive::Carrier> claim;
+    if(scope && scope->compact_claim) {
+      if(!scope->keepalive_requested || request.logical_scope_id != "pal:resident" || !keepalive_current(owner, *scope->compact_claim))
+        return failure(FailureKind::closed, Extent::not_submitted, "Responses compact carrier retired");
+      claim = std::move(owner.carrier);
+      owner.carrier.reset();
+    }
+    if(scope && scope->keepalive_requested && request.logical_scope_id == "pal:resident") {
+      if(owner.sequence == std::numeric_limits<std::uint64_t>::max()) return failure(FailureKind::unavailable);
+      attempt.capture = ++owner.sequence;
+      owner.carrier.reset();
+    }
+    auto finish = [&](ProjectionState& state, ir::Json& body) -> ShapeResult<http::Request> {
+      if(auto error = finalize_projection_generation(config, request, state, body, &evidence)) return std::move(*error);
+      if(claim && (!evidence.markers || !responses_keepalive::prove_compact(claim->markers, *evidence.markers)))
+        return unsupported_request("Responses compact marked prefix changed");
+      auto lower = prepare_http(config, body, streaming);
+      bool offer = attempt.capture && evidence.markers && responses_keepalive::eligible(*evidence.markers, body);
+      if(offer) {
+        if(!storage) return unsupported_request("Responses keepalive requires sealed wire storage");
+        auto splices = projection_splices(std::move(state));
+        auto pair = responses_keepalive::assemble(body, splices, *storage);
+        if(auto* error = std::get_if<Failure>(&pair)) return std::move(*error);
+        auto manifests = std::move(std::get<0>(pair));
+        auto heartbeat = prepare_http(config, body, false);
+        heartbeat.chunk_body = std::move(manifests.heartbeat);
+        attempt.carrier.emplace(responses_keepalive::Carrier{{attempt.capture}, std::move(heartbeat), *evidence.markers});
+        lower.chunk_body = std::move(manifests.generation);
+      } else if(request.has_prefix()) {
+        if(!storage) return invalid_shape_request("Responses frozen projection storage missing");
+        auto splices = projection_splices(std::move(state));
+        auto manifest = assemble_wire(body, splices, *storage);
+        if(auto* error = std::get_if<Failure>(&manifest)) return std::move(*error);
+        lower.chunk_body = std::move(std::get<0>(manifest));
+      } else {
+        auto encoded = dump_wire(body);
+        if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);
+        lower.body = std::move(std::get<0>(encoded));
+      }
+      return lower;
+    };
+    if(request.has_prefix()) {
+      if(!storage) return invalid_shape_request("Responses frozen projection storage missing");
+      return projection.template project<http::Request>(
+          config, request, *storage, [&](ir::MessageRange batch) { return validate_messages(config, batch, features); }, false, ProjectionUse::encode, finish);
+    }
+    auto state = projection_state(request, false, ProjectionPurpose::ordinary);
+    if(auto error = append_projection(config, state, *request.messages)) return std::move(*error);
+    auto payload = projection_payload(config, request, state);
+    if(auto* error = std::get_if<Failure>(&payload)) return std::move(*error);
+    return finish(state, std::get<0>(payload));
+  }
+  static Observation decode_keepalive(EndpointConfig const& config, ir::Json value) {
+    auto result = ResponsesDecoder::decode(config, std::move(value), "keepalive");
+    if(auto* completed = std::get_if<Completed>(&result); completed && completed->response) {
+      // A heartbeat has no semantic response receipt. Transfer the exact
+      // usage snapshot that ordinary completion keeps on ResponseRef.
+      completed->evidence.usage = completed->response->usage;
+      if(completed->response->finish_reason != ir::Finish::error && completed->response->message.state == ir::State::complete)
+        return KeepaliveCompleted{std::move(completed->evidence)};
+      auto error = invalid_shape_response("invalid Responses keepalive completion");
+      error.evidence = std::move(completed->evidence);
+      return error;
+    }
+    if(std::holds_alternative<Failure>(result)) return result;
+    return invalid_shape_response("invalid Responses keepalive response");
   }
   static ShapeResult<PreparedSocketGeneration> prepare_socket(EndpointConfig const& config, ir::Request const& request, std::uint32_t timeout_ms,
                                                               ProjectionCache<ResponsesConverter>& cache, WireStorage& storage,

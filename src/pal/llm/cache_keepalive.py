@@ -73,12 +73,14 @@ class NativeKeepaliveMaterial:
 
 
 @dataclass(frozen=True, slots=True)
-class NativeAnthropicKeepaliveMaterial:
+class NativeRetainedKeepaliveMaterial:
     """Only admission authority; the accepted wire stays with the shape owner."""
     token: NativeKeepaliveToken
 
 
-KeepaliveMaterial = NativeKeepaliveMaterial | NativeAnthropicKeepaliveMaterial
+# Compatibility name for older portable/native Anthropic fixtures.
+NativeAnthropicKeepaliveMaterial = NativeRetainedKeepaliveMaterial
+KeepaliveMaterial = NativeKeepaliveMaterial | NativeRetainedKeepaliveMaterial
 
 
 @dataclass
@@ -344,8 +346,8 @@ class NativeCacheKeepalive(CacheKeepalive):
                 turn_id: str, encoded: EncodedRequest | None = None, plan_sequence: int = 0,
                 profile: KeepaliveProfile, usage: LLMUsageIR, started_at: float,
                 provider: str, native: KeepaliveMaterial | None = None) -> bool:
-        if encoded is not None or native is None:
-            raise ValueError("native keepalive requires a native carrier")
+        if encoded is not None or not isinstance(native, NativeRetainedKeepaliveMaterial):
+            raise ValueError("native keepalive requires an opaque retained carrier")
         with self.lock:
             value = self._apply(0, epoch=epoch, binding=binding, started_at=started_at,
                                 profile=profile, usage=usage, provider=provider)

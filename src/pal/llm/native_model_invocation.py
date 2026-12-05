@@ -29,6 +29,7 @@ from pal.llm.response_evidence import NativeProviderEvidence
 from pal.llm.native_diagnostic_values import NativeDiagnosticFrames
 from pal.llm.cache_policy import NativeAnthropicPolicy
 from pal.llm.native_anthropic_evidence import NativeAnthropicSettlement, NativeKeepaliveToken
+from pal.llm.native_model_service import NativeCarrierSettlement
 from pal.llm.native_model_service import (
     AccessPauseReceipt, BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAttemptOpened, NativeAttemptRejected, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeComplete, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeEndpointConfig, EndpointConfiguration, NativeLeftToken,
     NativeFailure, NativeInputLayout, NativeItem, NativeKeepaliveCompleted, NativeModelError, NativeModelHost, NativeStreamReceipt, NativeObservation, NativePollError, NativeDelayTicket, NativeDelayOutcome, PollCode,
@@ -716,7 +717,7 @@ class NativeGenerationSettlement:
     capability: FdCapability[_Stream]
     settled: bool = False
 
-    def finish(self, accepted: bool) -> NativeAnthropicSettlement | None:
+    def finish(self, accepted: bool) -> NativeAnthropicSettlement | NativeCarrierSettlement | None:
         if self.settled:
             raise LLMProviderStartedError("native generation acceptance already settled")
         self.settled = True
@@ -943,6 +944,13 @@ def anthropic_keepalive_supported(host: NativeModelHost, binding: EndpointCodec)
             and keepalive_profile(binding.spec, ("1h",)) is not None)
 
 
+def marker_keepalive_supported(host: NativeModelHost, binding: EndpointCodec) -> bool:
+    from pal.llm.cache_capabilities import keepalive_profile
+    return (host.supports_retained_marker_keepalive and host.secret_store_configured
+            and isinstance(binding, LLMEndpoint) and binding.context.wire_shape is WireShape.OPENAI_RESPONSE
+            and keepalive_profile(binding.spec, ("30m",)) is not None)
+
+
 def invoke_native_anthropic_keepalive(
     host: NativeModelHost, binding: LLMEndpoint, token: NativeKeepaliveToken, *,
     timeout_seconds: float, control: LLMStreamControl,
@@ -1066,8 +1074,11 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
             if compact_policy is not None:
                 affinity_identity = (*affinity_identity, "compact_markers", compact_scope)
     heartbeat = anthropic_policy is not None and anthropic_keepalive_supported(host, bound)
+    marker_heartbeat = marker_policy is not None and marker_policy.mode == "explicit" and marker_keepalive_supported(host,bound)
     if heartbeat:
         affinity_identity = (*affinity_identity, "anthropic-keepalive")
+    if marker_heartbeat:
+        affinity_identity = (*affinity_identity, "response-keepalive")
     if host.retains_mount_plan:
         cached = host.cached_endpoint_plan(spec.endpoint_id, bound.lineage_generation, key, bindings, affinity_identity)
         if cached is not None:
@@ -1094,6 +1105,8 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
             options["anthropic_cache_binding"] = anthropic_policy.generation
     if marker_policy is not None:
         options["cache_marker_policy"] = {"mode": marker_policy.mode, "gateway": marker_policy.gateway, "lookup_limit": marker_policy.lookup_limit}
+        if marker_heartbeat:
+            options["response_keepalive"] = True
     if compact_policy is not None:
         options["compact_cache_marker_policy"] = {"lookup_limit": compact_policy.lookup_limit,
             "profile": compact_policy.affinity.profile, "empty_scope": compact_scope}
@@ -1438,11 +1451,13 @@ def iterate_native_model(
 ) -> Iterator[NativeUpdate]:
     if retry_limit > 1 and (on_retry_opened is None or not poll or encoded is not None or compact_token is not None):
         raise LLMTransportError("native logical retry requires a prepared semantic observer")
-    if (keepalive_requested or compact_token is not None) and (anthropic_policy is None or not anthropic_keepalive_supported(host, binding)):
-        raise _unsupported("native Anthropic keepalive authority")
+    if (keepalive_requested or compact_token is not None) and not (
+            (anthropic_policy is not None and anthropic_keepalive_supported(host,binding)) or
+            (anthropic_policy is None and marker_keepalive_supported(host,binding))):
+        raise _unsupported("native keepalive authority")
     if compact_token is not None and not keepalive_requested:
         raise _unsupported("native compact claim requires capture")
-    if anthropic_policy is not None and (on_settlement is None or encoded is not None or not host.supports_anthropic_acceptance):
+    if (anthropic_policy is not None or keepalive_requested) and (on_settlement is None or encoded is not None or not host.supports_anthropic_acceptance):
         raise _unsupported("native Anthropic acceptance authority")
     if presentation and (not poll or not host.presents_native_updates):
         raise LLMTransportError("native presentation requires its admitted poll projection")
@@ -1489,7 +1504,7 @@ def iterate_native_model(
         if context == NativeGenerationContext():
             context = None
         scope = NativeGenerationCacheScope(str(request.metadata.get("turn_id") or request.metadata.get("artifact_turn_id") or ""),
-            str(request.metadata.get("turn_id", "")), keepalive_requested, compact_token) if anthropic_policy is not None else None
+            str(request.metadata.get("turn_id", "")), keepalive_requested, compact_token) if anthropic_policy is not None or keepalive_requested else None
         try:
             if recovery_permit is not None:
                 if not host.owns_recovery_requests or proof is not None or compact_token is not None:
@@ -1699,7 +1714,7 @@ def iterate_native_model(
                     on_evidence(value.evidence)
                 if value.response.finish_reason is LLMFinishReason.ERROR and on_failure_frames is not None:
                     on_failure_frames(value.diagnostic_frames)
-                if anthropic_policy is not None and value.response.finish_reason is not LLMFinishReason.ERROR:
+                if (anthropic_policy is not None or keepalive_requested) and value.response.finish_reason is not LLMFinishReason.ERROR:
                     assert on_settlement is not None
                     on_settlement(NativeGenerationSettlement(capability))
                     handed_off = True

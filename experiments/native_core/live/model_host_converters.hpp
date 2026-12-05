@@ -2032,8 +2032,10 @@ template <> struct py_backend::converter<::pal::native_v1::model::CancelResult> 
 template <> struct py_backend::converter<::pal::native_v1::model::CloseResult> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::model::CloseResult const& value) {
     using namespace model_host_py_detail;
-    if(auto* joined = std::get_if<m::Joined>(&value); joined && joined->anthropic)
-      return tagged(0, economic_settlement(ctx, *joined->anthropic, joined->keepalive_token));
+    if(auto* joined = std::get_if<m::Joined>(&value); joined) {
+      if(joined->anthropic) return tagged(0, economic_settlement(ctx, *joined->anthropic, joined->keepalive_token));
+      if(joined->keepalive_token) return tagged(0, history_py_detail::checked(PyLong_FromUnsignedLongLong(joined->keepalive_token)));
+    }
     return acknowledgement(ctx, value);
   }
 };

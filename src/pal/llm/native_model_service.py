@@ -905,6 +905,11 @@ KeepaliveAccountCommand = tuple[int, int, str, str, float, float, KeepaliveTerms
 KeepaliveAccountValue = tuple[int, bool, int, int, int, int, int, int, float, float, float, KeepaliveTermsValue, int, str, bool, bool, bool]
 
 
+@dataclass(frozen=True, slots=True)
+class NativeCarrierSettlement:
+    keepalive_token: NativeKeepaliveToken
+
+
 class NativeModelBinding(Protocol):
     def status(self) -> tuple[int, int]: ...
     def keepalive_account(self, command: KeepaliveAccountCommand) -> KeepaliveAccountValue: ...
@@ -1301,6 +1306,10 @@ class NativeModelHost:
             self.compile_retry_policy = binding_module.compile_model_retry_policy if binding_module.MODEL_RETRY_POLICY_ENABLED == 1 else None
         except AttributeError:
             self.compile_retry_policy = None
+        try:
+            self.supports_retained_marker_keepalive = binding_module.MODEL_RETAINED_MARKER_KEEPALIVE_ENABLED == 1
+        except AttributeError:
+            self.supports_retained_marker_keepalive = False
         try:
             self.owns_keepalive_account = binding_module.MODEL_KEEPALIVE_ACCOUNT_ENABLED == 1
         except AttributeError:
@@ -2475,9 +2484,11 @@ class NativeModelHost:
     def close_stream(self, stream: int) -> None:
         _tagged(self._require().close_stream(stream))
 
-    def accept_stream(self, stream: int) -> NativeAnthropicSettlement | None:
+    def accept_stream(self, stream: int) -> NativeAnthropicSettlement | NativeCarrierSettlement | None:
         """Close a physically joined stateful generation with explicit acceptance."""
         value = _tagged(self._require().accept_stream(stream))
+        if type(value) is int and self.supports_retained_marker_keepalive and value > 0:
+            return NativeCarrierSettlement(NativeKeepaliveToken(value))
         return NativeAnthropicSettlement.read(value) if value is not None else None
 
     def prepare_keepalive(self, endpoint: str, token: NativeKeepaliveToken, *, timeout_ms: int, poll: bool = False) -> NativeStreamReceipt:

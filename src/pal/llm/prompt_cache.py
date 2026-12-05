@@ -890,6 +890,12 @@ class PromptCacheCoordinator:
             return bool(plan.native_anthropic is not None and plan.admission.observed and stats is not None
                         and stats.identity is plan.scope_identity and plan.turn_id not in self._closed_turns)
 
+    def native_markers_accepts(self, plan: PromptCachePlan) -> bool:
+        with self._lock:
+            stats = self._stats.get(plan.scope_key)
+            return bool(plan.native_markers is not None and plan.admission.observed and stats is not None
+                        and stats.identity is plan.scope_identity and plan.turn_id not in self._closed_turns)
+
     def bind_native_anthropic_settlement(self, plan: PromptCachePlan, settlement: NativeAnthropicSettlement) -> None:
         if plan.native_anthropic is None or not settlement.matches(plan.native_anthropic):
             raise CacheProfileError("native Anthropic settlement belongs to a different attempt")

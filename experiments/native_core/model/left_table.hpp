@@ -180,6 +180,10 @@ public:
     auto count = value->read([](ir::FrozenLeftData const& data) { return data.message_count; });
     return publish(found, std::move(base.key), append, identity, next_generation, revision, std::move(value), count, std::move(added), std::move(recipe));
   }
+  bool current(LeftAccess access) const noexcept {
+    auto found = values_.find(access.key);
+    return found != values_.end() && access.token && found->second.token == access.token;
+  }
   std::variant<ir::FrozenLeftRef, LeftReceipt> resolve(LeftAccess access, ir::MessageBatch right, ir::ActiveInput active = {}) const {
     auto found = values_.find(access.key);
     if(found == values_.end() || found->second.token != access.token || !access.token) return LeftReceipt{LeftCode::stale, "native left token stale"};

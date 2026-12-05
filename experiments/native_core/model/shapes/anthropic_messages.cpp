@@ -412,15 +412,16 @@ struct AnthropicConverter {
     std::uint64_t capture_epoch = 0;
     std::optional<anthropic_cache::KeepaliveCarrier> keepalive;
   };
-  static bool keepalive_current(GenerationState const& state, anthropic_cache::Ticket const& ticket) noexcept {
-    return state.keepalive && state.keepalive->ticket == ticket;
+  static bool keepalive_current(GenerationState const& state, KeepaliveTicket const& ticket) noexcept {
+    auto* value = std::get_if<anthropic_cache::Ticket>(&ticket);
+    return value && state.keepalive && state.keepalive->ticket == *value;
   }
-  static ShapeResult<http::Request> prepare_keepalive(GenerationState const& state, anthropic_cache::Ticket const& ticket) {
+  static ShapeResult<http::Request> prepare_keepalive(GenerationState const& state, KeepaliveTicket const& ticket) {
     if(!keepalive_current(state, ticket)) return failure(FailureKind::closed, Extent::not_submitted, "Anthropic keepalive carrier retired");
     return state.keepalive->heartbeat;
   }
-  static void drop_keepalive(GenerationState& state, anthropic_cache::Ticket const& ticket) noexcept {
-    if(state.keepalive && state.keepalive->ticket == ticket) state.keepalive.reset();
+  static void drop_keepalive(GenerationState& state, KeepaliveTicket const& ticket) noexcept {
+    if(keepalive_current(state, ticket)) state.keepalive.reset();
   }
   static Observation decode_keepalive(ir::Json value) { return AnthropicDecoder::decode_keepalive(std::move(value)); }
   static std::uint64_t cache_now() noexcept {

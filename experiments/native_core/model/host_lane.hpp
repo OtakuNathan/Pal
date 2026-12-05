@@ -87,7 +87,7 @@ class HostStreams {
     RecoveryBindingRef recovery_binding;
     std::optional<RecoveryPermit> recovery_attempt;
     std::optional<budget::RecoverySeed> recovery_seed;
-    std::optional<LeftAccess> recovery_left;
+    std::optional<LeftAccess> recovery_left, capture_left;
     std::optional<RecoveryCountBinding> recovery_count;
     HostNumber heartbeat_token{};
     std::variant<AssistantStream, HostCountPolicy, compact::AttemptId> payload{std::in_place_index<0>};
@@ -119,7 +119,8 @@ public:
                                     std::optional<compact::AttemptId> submission = {}, std::string cache_turn = {}, std::string capture_endpoint = {},
                                     HostNumber heartbeat_token = {}, std::string recovery_endpoint = {}, std::optional<Generate> origin = {},
                                     std::optional<RecoveryPermit> continuation = {}, std::optional<budget::RecoverySeed> recovery_seed = {},
-                                    std::optional<RecoveryCountBinding> recovery_count = {}, std::optional<LeftAccess> recovery_left = {}) {
+                                    std::optional<RecoveryCountBinding> recovery_count = {}, std::optional<LeftAccess> recovery_left = {},
+                                    std::optional<LeftAccess> capture_left = {}) {
     if(!service || !next_ || entries_.size() >= capacity_) return {};
     auto number = next_++;
     auto [where, inserted] = entries_.try_emplace(number);
@@ -135,6 +136,7 @@ public:
     where->second.recovery_seed = std::move(recovery_seed);
     where->second.recovery_count = std::move(recovery_count);
     where->second.recovery_left = std::move(recovery_left);
+    where->second.capture_left = std::move(capture_left);
     if(terms) where->second.payload.emplace<HostCountPolicy>(*terms);
     if(submission) where->second.payload.emplace<compact::AttemptId>(*submission);
     return HostNumber{number};
@@ -287,6 +289,10 @@ public:
     auto found = entries_.find(number.value);
     return found == entries_.end() ? std::string{} : found->second.cache_turn;
   }
+  std::optional<LeftAccess> capture_left(HostNumber number) const {
+    auto found = entries_.find(number.value);
+    return found == entries_.end() ? std::nullopt : found->second.capture_left;
+  }
   std::string capture_endpoint(HostNumber number) const {
     auto found = entries_.find(number.value);
     return found == entries_.end() ? std::string{} : found->second.capture_endpoint;
@@ -377,7 +383,8 @@ class ModelHostState {
     HostNumber token;
     std::string endpoint;
     BoundService service;
-    anthropic_cache::Ticket ticket;
+    KeepaliveTicket ticket;
+    std::optional<LeftAccess> left;
   };
   struct KeepaliveState {
     HostNumber latest_capture{};
@@ -392,12 +399,15 @@ class ModelHostState {
   void abandon_keepalive() {
     keepalive_.write([](KeepaliveState& value) { value = {}; });
   }
+  bool left_current(std::optional<LeftAccess> left) {
+    return !left || lefts_.read([left = std::move(*left)](LeftTable const& values) { return values.current(left); });
+  }
   bool heartbeat_current(HostNumber token) {
     auto slot = keepalive_.read([token](KeepaliveState const& value) -> std::optional<KeepaliveSlot> {
       if(!value.slot || value.slot->token.value != token.value) return {};
       return value.slot;
     });
-    return slot && registry_.bind(slot->endpoint).same_generation(slot->service);
+    return slot && registry_.bind(slot->endpoint).same_generation(slot->service) && left_current(slot->left);
   }
   // Retired-turn admission guard survives even a replacement SO. The
   // economic implementation's own scope book is not replicated here.
@@ -928,6 +938,7 @@ public:
       return;
     }
     auto recovery_left = input.recovery.capture ? input.left : std::nullopt;
+    auto capture_left = continuation ? continuation->binding->original_left() : input.left;
     auto decoded = retained ? bind_left(std::move(retained), std::move(input.left))
                             : decode_projection(std::move(input.input.request), std::move(input.left), std::move(input.input.right_batch),
                                                 std::move(input.input.frozen_tools), std::move(input.input.frozen_input), std::move(input.input.message_slots),
@@ -974,7 +985,7 @@ public:
                      std::move(scope),   std::move(input.context)};
     if(claim) {
       open_generation(std::move(service), std::move(endpoint), std::move(command), input.poll, true, std::move(done), claim, input.retry,
-                      input.recovery.capture, std::move(continuation), std::move(input.recovery_budget), std::move(recovery_left));
+                      input.recovery.capture, std::move(continuation), std::move(input.recovery_budget), std::move(recovery_left), std::move(capture_left));
       return;
     }
     if(capture) {
@@ -989,22 +1000,23 @@ public:
         invoke(std::move(operation), Extent::not_submitted,
                [this, service, endpoint = std::move(endpoint), command = std::move(command), poll = input.poll, done = std::move(done), options = input.retry,
                 retain_recovery = input.recovery.capture, continuation = std::move(continuation), recovery_seed = std::move(input.recovery_budget),
-                recovery_left = std::move(recovery_left)](CloseResult result) mutable noexcept {
+                recovery_left = std::move(recovery_left), capture_left = std::move(capture_left)](CloseResult result) mutable noexcept {
                  if(auto* error = std::get_if<Failure>(&result)) done(HostGenerateResult(std::move(*error)));
                  else
                    open_generation(std::move(service), std::move(endpoint), std::move(command), poll, true, std::move(done), {}, options, retain_recovery,
-                                   std::move(continuation), std::move(recovery_seed), std::move(recovery_left));
+                                   std::move(continuation), std::move(recovery_seed), std::move(recovery_left), std::move(capture_left));
                });
         return;
       }
     }
     open_generation(std::move(service), std::move(endpoint), std::move(command), input.poll, capture, std::move(done), {}, input.retry, input.recovery.capture,
-                    std::move(continuation), std::move(input.recovery_budget), std::move(recovery_left));
+                    std::move(continuation), std::move(input.recovery_budget), std::move(recovery_left), std::move(capture_left));
   }
   template <class Done>
   void open_generation(BoundService service, std::string endpoint, Generate command, bool poll, bool capture, Done done, std::optional<HostNumber> claim = {},
                        RetryOptions options = {}, bool retain_recovery = false, std::optional<RecoveryPermit> continuation = {},
-                       std::optional<budget::RecoverySeed> recovery_seed = {}, std::optional<LeftAccess> recovery_left = {}) {
+                       std::optional<budget::RecoverySeed> recovery_seed = {}, std::optional<LeftAccess> recovery_left = {},
+                       std::optional<LeftAccess> capture_left = {}) {
     if(continuation && !continuation->binding->can_start(continuation->ticket, continuation->previous)) {
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native recovery permit is not current")));
       return;
@@ -1026,9 +1038,10 @@ public:
         [service, poll, turn = command.cache_scope ? command.cache_scope->turn : std::string{}, capture_endpoint = capture ? endpoint : std::string{},
          recovery_endpoint = retain_recovery ? std::move(endpoint) : std::string{}, origin = retain_recovery ? std::optional<Generate>(command) : std::nullopt,
          continuation, recovery_seed = retain_recovery ? std::move(recovery_seed) : std::nullopt,
-         recovery_left = retain_recovery ? std::move(recovery_left) : std::nullopt](HostStreams& streams) mutable {
+         recovery_left = retain_recovery ? std::move(recovery_left) : std::nullopt,
+         capture_left = capture ? std::move(capture_left) : std::nullopt](HostStreams& streams) mutable {
           return streams.prepare(std::move(service), poll, {}, {}, std::move(turn), std::move(capture_endpoint), {}, std::move(recovery_endpoint),
-                                 std::move(origin), std::move(continuation), std::move(recovery_seed), {}, std::move(recovery_left));
+                                 std::move(origin), std::move(continuation), std::move(recovery_seed), {}, std::move(recovery_left), std::move(capture_left));
         });
     if(!number) {
       done(HostGenerateResult(host_failure(FailureKind::unavailable)));
@@ -1555,39 +1568,42 @@ public:
                         : std::string{};
     bool authorize = !endpoint.empty() && registry_.bind(endpoint).same_generation(entry->service) &&
                      keepalive_.read([number](KeepaliveState const& value) { return value.latest_capture.value == number.value; });
+    auto capture_left = authorize ? streams_.read([number](HostStreams const& streams) { return streams.capture_left(number); }) : std::nullopt;
     auto service = entry->service;
     auto operation = service.close({entry->lower, disposition, authorize});
-    invoke(
-        std::move(operation), Extent::unknown,
-        [this, number, endpoint = std::move(endpoint), service = std::move(service), authorize, done = std::move(done)](CloseResult result) mutable noexcept {
-          if(auto* joined = std::get_if<Joined>(&result)) {
-            if(auto* slot = retry_slot(number)) {
-              slot->attempt.retire(true);
-              retries_.erase(number.value);
-            }
-            streams_.write([number](HostStreams& streams) { streams.join(number); });
-            if(joined->anthropic && joined->anthropic->keepalive_available) {
-              bool current = authorize && registry_.bind(endpoint).same_generation(service) &&
-                             keepalive_.read([number](KeepaliveState const& value) { return value.latest_capture.value == number.value; });
-              if(current) {
-                keepalive_.write(
-                    [&](KeepaliveState& value) { value.slot.emplace(KeepaliveSlot{number, std::move(endpoint), service, joined->anthropic->ticket}); });
-                joined->keepalive_token = number.value;
-              } else {
-                // A retired offer cannot escape as host authority. Retain the
-                // economic settlement, but explicitly release its optional carrier.
-                joined->anthropic->keepalive_available = false;
-                auto drop = service.drop_keepalive({joined->anthropic->ticket});
-                invoke(std::move(drop), Extent::not_submitted, [result = std::move(result), done = std::move(done)](CloseResult released) mutable noexcept {
-                  if(std::holds_alternative<Failure>(released)) std::fputs("native model host: stale keepalive carrier release refused\n", stderr);
-                  done(std::move(result));
-                });
-                return;
-              }
-            }
-          } else streams_.write([number](HostStreams& streams) { streams.close_failed(number); });
-          done(std::move(result));
-        });
+    invoke(std::move(operation), Extent::unknown,
+           [this, number, endpoint = std::move(endpoint), service = std::move(service), authorize, capture_left = std::move(capture_left),
+            done = std::move(done)](CloseResult result) mutable noexcept {
+             if(auto* joined = std::get_if<Joined>(&result)) {
+               if(auto* slot = retry_slot(number)) {
+                 slot->attempt.retire(true);
+                 retries_.erase(number.value);
+               }
+               streams_.write([number](HostStreams& streams) { streams.join(number); });
+               if(joined->carrier) {
+                 auto left = joined->carrier_requires_current_left ? std::move(capture_left) : std::nullopt;
+                 bool current = authorize && registry_.bind(endpoint).same_generation(service) && left_current(left) &&
+                                keepalive_.read([number](KeepaliveState const& value) { return value.latest_capture.value == number.value; });
+                 if(current) {
+                   keepalive_.write([&](KeepaliveState& value) {
+                     value.slot.emplace(KeepaliveSlot{number, std::move(endpoint), service, *joined->carrier, std::move(left)});
+                   });
+                   joined->keepalive_token = number.value;
+                 } else {
+                   // A retired offer cannot escape as host authority.
+                   if(joined->anthropic) joined->anthropic->keepalive_available = false;
+                   auto drop = service.drop_keepalive({std::move(*joined->carrier)});
+                   joined->carrier.reset();
+                   invoke(std::move(drop), Extent::not_submitted, [result = std::move(result), done = std::move(done)](CloseResult released) mutable noexcept {
+                     if(std::holds_alternative<Failure>(released)) std::fputs("native model host: stale keepalive carrier release refused\n", stderr);
+                     done(std::move(result));
+                   });
+                   return;
+                 }
+               }
+             } else streams_.write([number](HostStreams& streams) { streams.close_failed(number); });
+             done(std::move(result));
+           });
   }
   template <class Done> void accept_stream(HostNumber number, Done done) {
     auto turn = streams_.read([number](HostStreams const& streams) { return streams.cache_turn(number); });
@@ -1602,7 +1618,7 @@ public:
       if(!value.slot || value.slot->token.value != input.token.value || value.slot->endpoint != input.endpoint) return {};
       return value.slot;
     });
-    if(!slot || !input.timeout_ms || !registry_.bind(input.endpoint).same_generation(slot->service)) {
+    if(!slot || !input.timeout_ms || !registry_.bind(input.endpoint).same_generation(slot->service) || !left_current(slot->left)) {
       done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted, "native keepalive token retired")));
       return;
     }

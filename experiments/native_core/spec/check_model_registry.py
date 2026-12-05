@@ -133,6 +133,26 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(f"SPECIFICATION Spec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, extra_support=(modules[1], host))
 
+        marker_carrier = SPEC / "NativeMarkerCarrierSafety.tla"
+        check(marker_carrier, marker_carrier.stem, extra_support=host)
+        carrier_mutants = (
+            ("marker_carrier_stale_left", r'Submit == /\ accepted /\ ~superseded /\ left=carrierLeft /\ generation=carrierGeneration',
+             r'Submit == /\ accepted /\ ~superseded /\ generation=carrierGeneration', "ExactLeft"),
+            ("marker_carrier_stale_generation", r'Submit == /\ accepted /\ ~superseded /\ left=carrierLeft /\ generation=carrierGeneration',
+             r'Submit == /\ accepted /\ left=carrierLeft', "ExactGeneration"),
+            ("marker_carrier_changed_prefix", r'/\ ~compactSent /\ ~superseded /\ markerMatches',
+             r'/\ ~compactSent /\ ~superseded', "ExactCompact"),
+        )
+        carrier_source = marker_carrier.read_text()
+        for name, before, after, invariant in carrier_mutants:
+            path = work / name
+            path.mkdir()
+            if before not in carrier_source:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / marker_carrier.name
+            module.write_text(carrier_source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=host)
         host_mutants = (
             ("activity_releases_host_pull", r""" /\ state="Pulling" /\ last'="activity"
   /\ UNCHANGED <<state,event,lower,generation,current,usedLower,usedGeneration,joined>> """.strip(),

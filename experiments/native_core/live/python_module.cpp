@@ -849,6 +849,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MODEL_RETRY_POLICY_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_RETRY_DELAY_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_KEEPALIVE_ACCOUNT_ENABLED", model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_RETAINED_MARKER_KEEPALIVE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_LOGICAL_RETRY_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_RECOVERY_TRANSFORM_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_RECOVERY_TRANSACTION_ENABLED", model_enabled) != 0 ||

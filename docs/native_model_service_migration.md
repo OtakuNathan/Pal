@@ -1049,3 +1049,30 @@ send, missing usage, wrong settlement identity, unrenewed claim,
 expired consumption and detached credit). Standalone account driver
 under unsuppressed Valgrind: 2 allocations/frees, zero bytes/errors.
 No production activation.
+
+### ABI 72: exact Responses keepalive carrier
+
+A strict Responses explicit-marker request stages a heartbeat carrier
+inside its shape image, using the same sealed wire chunks as the original.
+Only its output reservation, unmarked PING row and streaming framing
+differ. No semantic request, frozen history, codec or marker planner is
+called on heartbeat. The common host admits opaque shape-carrier tickets,
+retains the exact service generation and verifies the required original
+L access on both prepare and first pull. A replaced L or image cannot
+send an old carrier. Hot compact consumes the ticket once and the image
+proves the matching final marked prefix before any provider submission.
+The existing Anthropic carrier uses the same host ticket contract.
+The application owns neither the strict Responses heartbeat recipe nor
+its prefix proof; the older semantic reconstruction remains only in
+the portable comparison path.
+
+Verification: five strict loopback carrier cases (renew, changed
+compact prefix, L retired before open, L retired after open, and
+reasoning removed), forbidding compiler and L publication in heartbeat;
+283 combined native/cache/recovery/subscription regressions, CTest
+49/49 and mypy 102. The prior full account registry completed 69 safe
+checks and 219 expected mutant counterexamples; the new exact-carrier
+safety model and three expected mutants passed (stale L, stale image,
+wrong compact prefix). Standalone native carrier/heartbeat HTTP
+Valgrind: 7,410 allocations and frees, zero outstanding bytes/errors,
+exact original/PING input verified. No production activation.

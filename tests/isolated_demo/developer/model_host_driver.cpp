@@ -132,6 +132,54 @@ int main(int argc, char** argv) {
     check(bool(host.shutdown()));
     return 0;
   }
+  if(argc == 4 && std::string_view(argv[1]) == "--marker-carrier") {
+    std::string request(std::istreambuf_iterator<char>(std::cin), {});
+    m::ModelHostLane host(4);
+    check(bool(host.status()));
+    auto config = mount(argv[2], argv[3]);
+    config.shape = "openai_response";
+    config.model_id = "offline";
+    config.options =
+        R"({"cache_affinity":{"kind":"key","profile":""},"cache_marker_policy":{"mode":"explicit","gateway":false,"lookup_limit":4},"response_keepalive":true})";
+    check(bool(host.mount(std::move(config)).status));
+    m::HostGenerate input{{"endpoint", std::move(request), 3000}, "first", false};
+    input.cache_scope = m::HostCacheScope{"turn", "turn", true, {}};
+    auto opening = host.generate(std::move(input));
+    check(std::holds_alternative<m::HostOpened>(opening));
+    auto id = std::get<m::HostOpened>(opening).id;
+    bool terminal = false;
+    for(unsigned i = 0; i < 100; ++i) {
+      auto value = host.next(id).value;
+      if(std::holds_alternative<m::Completed>(value)) {
+        terminal = true;
+        break;
+      }
+      check(std::holds_alternative<m::Activity>(value));
+    }
+    check(terminal);
+    auto accepted = host.accept_stream(id);
+    check(std::holds_alternative<m::Joined>(accepted));
+    auto token = std::get<m::Joined>(accepted).keepalive_token;
+    check(token);
+    auto prepared = host.prepare_keepalive({{token}, "endpoint", 3000, false});
+    check(std::holds_alternative<m::HostOpened>(prepared));
+    auto heartbeat = std::get<m::HostOpened>(prepared).id;
+    bool complete = false;
+    for(unsigned i = 0; i < 100; ++i) {
+      auto value = host.next(heartbeat).value;
+      if(auto* done = std::get_if<m::KeepaliveCompleted>(&value)) {
+        check(done->evidence.usage && done->evidence.usage->cached_input_tokens == 40000);
+        complete = true;
+        break;
+      }
+      check(std::holds_alternative<m::Activity>(value));
+    }
+    check(complete && std::holds_alternative<m::Joined>(host.close(heartbeat)));
+    check(std::holds_alternative<m::Joined>(host.drop_keepalive({{token}})));
+    check(std::holds_alternative<m::Failure>(host.prepare_keepalive({{token}, "endpoint", 3000, false})));
+    check(bool(host.shutdown()));
+    return 0;
+  }
   if(argc == 4 && std::string_view(argv[1]) == "--recovery") {
     std::string request(std::istreambuf_iterator<char>(std::cin), {});
     m::ModelHostLane host(4);
