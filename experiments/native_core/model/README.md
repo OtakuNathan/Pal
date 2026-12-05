@@ -1,5 +1,7 @@
 # Common native model service and external shape images
 
+**Current architecture and secondary-development guide:** [Native Model module: design, extension and acceptance](../../../docs/native_model_development.md). It describes the ABI 79 / IR 21 baseline, composition, type erasure, projection/DFA, Jacquard, hot replacement and test gates. The remaining sections of this README record the historical migration and earlier ABI milestones; use the guide and current code for new work.
+
 The four shape images and their offline codec/image regressions can be built
 and tested independently of the resident. See [standalone shape module](shapes/README.md).
 
@@ -10,7 +12,7 @@ Close, Compact and Count methods. A new shape supplies a Portal backend and
 its IR converter, plus bound endpoint/model configuration. The resident
 never dispatches a model name or shape through a central switch.
 
-Current composed model ABI (77) mounts an explicit model assembly image,
+The composed model ABI (introduced before the ABI 79 baseline) mounts an explicit model assembly image,
 shape image and common-strategy image. Their C descriptors are validated
 before the detached candidate binds; exception and Lease-checking mode
 bits must match. The registry pins all three executable images in one
