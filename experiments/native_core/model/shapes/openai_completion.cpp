@@ -307,7 +307,7 @@ struct CompletionConverter {
           finish);
     } else {
       auto state = AuditConverter::projection_state(request, false);
-      if(auto error = AuditConverter::append_projection(config, state, *request.messages)) return error;
+      if(auto error = AuditConverter::append_projection(config, state, request.messages)) return error;
       auto root = AuditConverter::projection_payload(config, request, state);
       if(auto* error = std::get_if<Failure>(&root)) return std::move(*error);
       value = finish(state, std::get<0>(root));
@@ -336,7 +336,7 @@ struct CompletionConverter {
   }
   static ShapeResult<http::Request> encode(EndpointConfig const& config, ir::Request const& r, bool streaming) {
     ProjectionState state;
-    if(auto error = append_projection(config, state, *r.messages)) return std::move(*error);
+    if(auto error = append_projection(config, state, r.messages)) return std::move(*error);
     auto body_result = projection_payload(config, r, state);
     if(auto* error = std::get_if<Failure>(&body_result)) return std::move(*error);
     auto body = std::move(std::get<0>(body_result));

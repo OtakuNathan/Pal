@@ -3,7 +3,7 @@
 function(pal_native_add_ir)
     get_filename_component(native_root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
     add_library(pal_native_ir SHARED ${native_root}/ir/prompt_ir.cpp ${native_root}/ir/json_scanner.cpp)
-    set_target_properties(pal_native_ir PROPERTIES SOVERSION 20)
+    set_target_properties(pal_native_ir PROPERTIES SOVERSION 21)
     set_target_properties(pal_native_ir PROPERTIES POSITION_INDEPENDENT_CODE ON)
     target_include_directories(pal_native_ir PUBLIC ${native_root}/include ${PAL_NATIVE_LEASE_INCLUDE_DIR})
     target_link_libraries(pal_native_ir PUBLIC nlohmann_json::nlohmann_json)

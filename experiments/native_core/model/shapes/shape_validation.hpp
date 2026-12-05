@@ -154,7 +154,7 @@ inline std::optional<Failure> validate_basic(EndpointConfig const& config, ir::R
   if(ir::tool_definitions(r.tools).empty() && p.tool_choice == "required")
     return failure(FailureKind::unsupported, Extent::not_submitted, "required tool choice without definitions");
   if(r.tools && !r.tools->unique_names) return invalid_shape_request("invalid tool definition");
-  return validate_messages(config, *r.messages, features);
+  return validate_messages(config, r.messages, features);
 }
 using JsonRead = lease::access::shared_access<ir::Json const>;
 inline ir::Result<std::int64_t> counter_value(JsonRead input) {

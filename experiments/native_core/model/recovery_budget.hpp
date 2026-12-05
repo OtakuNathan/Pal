@@ -15,7 +15,7 @@ inline ir::Result<RecoveryPlan> recovery_plan(RecoveryFactsRef basis, ir::Messag
   if(!basis) return schema("missing native recovery measurement");
   auto facts = basis;
   if(suffix && !suffix->empty()) {
-    auto segment = segment_facts(*suffix);
+    auto segment = segment_facts(suffix);
     if(auto* error = std::get_if<ir::Error>(&segment)) return *error;
     auto next = *basis;
     if(auto error = next.sequence.append(std::move(std::get<Segment>(segment)))) return *error;

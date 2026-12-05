@@ -486,7 +486,7 @@ struct AnthropicConverter {
           finish);
     }
     auto state = DiagnosticConverter::projection_state(request, false, ProjectionPurpose::ordinary);
-    if(auto error = DiagnosticConverter::append_projection(config, state, *request.messages)) return std::move(*error);
+    if(auto error = DiagnosticConverter::append_projection(config, state, request.messages)) return std::move(*error);
     auto body = DiagnosticConverter::projection_payload(config, request, state);
     if(auto* error = std::get_if<Failure>(&body)) return std::move(*error);
     return finish(state, std::get<0>(body));
@@ -586,7 +586,7 @@ struct AnthropicConverter {
           finish, ProjectionPurpose::anthropic_economic);
     } else {
       auto state = projection_state(request, false, ProjectionPurpose::anthropic_economic);
-      if(auto error = append_projection(config, state, *request.messages)) return std::move(*error);
+      if(auto error = append_projection(config, state, request.messages)) return std::move(*error);
       auto payload = projection_payload(config, request, state);
       if(auto* error = std::get_if<Failure>(&payload)) return std::move(*error);
       result = finish(state, std::get<0>(payload));

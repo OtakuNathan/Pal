@@ -118,6 +118,29 @@ int main(int argc, char** argv) {
        view[0].metadata.contains("conversation_timestamp"))
       return reject({ErrorKind::schema, "range did not retain its original owner and projection"});
     DRIVER_TRY(first, MessageSlice::select(batch, 1, 2));
+    // Overlapping logical and model ranges borrow one sealed lineage.
+    auto root = batch.read_access();
+    auto raw_view = original.view().messages();
+    auto projected_view = first.view(MetadataSelection::model).messages();
+    if(root.read([](MessageBatch::Values const& values) { return values.size(); }) != 3 ||
+       std::addressof(raw_view[1].parts) != std::addressof(projected_view[0].parts))
+      return reject({ErrorKind::schema, "overlapping range changed sealed storage"});
+    // A returned range independently retains the seal, not the source
+    // stack slice. Reclamation is possible after its final real pin.
+    std::optional<MessageBatch::Identity> retired;
+    {
+      auto detached = [&] {
+        auto result = NativeValues::seal_messages({(*batch)[0]});
+        auto own = std::get<MessageBatch>(std::move(result));
+        retired.emplace(own.identity());
+        auto local = std::get<MessageSlice>(MessageSlice::select(own, 0, 1));
+        return local.view();
+      }();
+      auto pinned = std::move(detached).messages();
+      if(retired->expired() || pinned.size() != 1 || pinned[0].message_id != (*batch)[0].message_id)
+        return reject({ErrorKind::schema, "range did not retain seal after source slice retirement"});
+    }
+    if(!retired->expired()) return reject({ErrorKind::schema, "range seal retained after retirement"});
     if(first.view(MetadataSelection::model).identity().matches(changed)) return reject({ErrorKind::schema, "region overlay omitted from cache identity"});
     DRIVER_TRY(active, NativeValues::as_active_input(reselected));
     DRIVER_TRY(combined, NativeValues::append_active(raw, active));

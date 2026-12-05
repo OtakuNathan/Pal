@@ -235,6 +235,49 @@ struct MessageView {
         replay(m.replay), metadata(m, selection), instruction_scope(m.instruction_scope) {}
   MessageView(Message&&, MetadataSelection = MetadataSelection::all, std::optional<Region> = {}) = delete;
 };
+// A sealed batch owns its bytes and exactly one cross-owner read lineage.
+// The shared lifetime pin is independent of Lease's access authority.
+class MessageBatch {
+public:
+  using Values = std::vector<Message>;
+  using Read = lease::access::shared_access<Values const, lease::access::shared>;
+
+private:
+  struct Seal {
+    Values const values;
+    Read const authority;
+    explicit Seal(Values input) : values(std::move(input)), authority(lease::access::make_ro<lease::access::shared>(values)) {}
+  };
+  std::shared_ptr<Seal const> seal_;
+  explicit MessageBatch(Values values) : seal_(std::make_shared<Seal const>(std::move(values))) {}
+  friend class NativeValues;
+  friend class MessageRange;
+  // The caller is a pinned range holding the same authority. This local
+  // standard iterator representation cannot outlive that range.
+  std::span<Message const> span(std::size_t first, std::size_t count) const noexcept {
+    if(!seal_) return {};
+    return seal_->authority.read([first, count](Values const& values) { return std::span<Message const>(values).subspan(first, count); });
+  }
+
+public:
+  class Identity {
+    std::weak_ptr<Seal const> owner_;
+    explicit Identity(MessageBatch const& batch) noexcept : owner_(batch.seal_) {}
+    friend class MessageBatch;
+
+  public:
+    [[nodiscard]] bool matches(MessageBatch const& batch) const noexcept { return !owner_.owner_before(batch.seal_) && !batch.seal_.owner_before(owner_); }
+    [[nodiscard]] bool expired() const noexcept { return owner_.expired(); }
+  };
+  MessageBatch() noexcept = default;
+  [[nodiscard]] Identity identity() const noexcept { return Identity(*this); }
+  explicit operator bool() const noexcept { return bool(seal_); }
+  // Existing local immutable STL views, retained for migration callers.
+  Values const& operator*() const noexcept { return seal_->values; }
+  Values const* operator->() const noexcept { return &seal_->values; }
+  [[nodiscard]] Read read_access() const noexcept { return seal_->authority; }
+  friend bool operator==(MessageBatch const&, MessageBatch const&) = default;
+};
 struct ReadMessage {
   MetadataSelection selection;
   std::optional<Region> region;
@@ -242,8 +285,16 @@ struct ReadMessage {
 };
 class MessageRange : private std::ranges::transform_view<std::span<Message const>, ReadMessage> {
   using View = std::ranges::transform_view<std::span<Message const>, ReadMessage>;
+  // Sealed ranges transfer their real lifetime pin and one read Lease.
+  // The standard transform iterator borrows the range locally.
+  MessageBatch batch_;
+  std::optional<MessageBatch::Read> authority_;
 
 public:
+  MessageRange(MessageBatch batch, std::size_t first = 0, std::size_t count = std::dynamic_extent, MetadataSelection selection = MetadataSelection::all,
+               std::optional<Region> region = {}) noexcept
+      : View(batch.span(first, count), ReadMessage{selection, region}), batch_(std::move(batch)),
+        authority_(batch_ ? std::optional<MessageBatch::Read>(batch_.read_access()) : std::nullopt) {}
   MessageRange(std::span<Message const> values, MetadataSelection selection = MetadataSelection::all, std::optional<Region> region = {}) noexcept
       : View(values, ReadMessage{selection, region}) {}
   MessageRange(std::vector<Message> const& values) noexcept : MessageRange(std::span<Message const>(values)) {}
@@ -288,9 +339,6 @@ struct Policy {
   ThinkingSelection thinking_selection = ThinkingSelection::configured;
   std::optional<ReasoningContext> reasoning_context;
 };
-// Pin a sealed native batch. A reserve hint is a message-count hint, never
-// authority to exceed actual context/byte limits or to mutate shared history.
-using MessageBatch = Ref<std::vector<Message>>;
 class MessageSlice {
   friend class NativeValues;
   MessageBatch batch_;
@@ -315,27 +363,30 @@ public:
     MetadataSelection selection_;
     std::optional<Region> region_;
     friend class View;
-    Identity(MessageSlice const& s, MetadataSelection selection) noexcept
-        : batch_(s.batch_.identity()), first_(s.first_), count_(s.count_), selection_(s.effective(selection)), region_(s.region_) {}
+    Identity(MessageBatch::Identity batch, std::size_t first, std::size_t count, MetadataSelection selection, std::optional<Region> region) noexcept
+        : batch_(std::move(batch)), first_(first), count_(count), selection_(selection), region_(region) {}
 
   public:
     [[nodiscard]] bool matches(View) const noexcept;
   };
   class View {
-    MessageSlice const& slice_;
+    MessageBatch batch_;
+    std::size_t first_, count_;
     MetadataSelection selection_;
+    std::optional<Region> region_;
     friend class Identity;
     friend class MessageSlice;
-    View(MessageSlice const& s, MetadataSelection selection) noexcept : slice_(s), selection_(selection) {}
+    View(MessageBatch batch, std::size_t first, std::size_t count, MetadataSelection selection, std::optional<Region> region) noexcept
+        : batch_(std::move(batch)), first_(first), count_(count), selection_(selection), region_(region) {}
 
   public:
-    [[nodiscard]] Identity identity() const noexcept { return {slice_, selection_}; }
-    [[nodiscard]] MessageRange messages() const noexcept {
-      return {slice_.batch_ ? std::span<Message const>(*slice_.batch_).subspan(slice_.first_, slice_.count_) : std::span<Message const>(),
-              slice_.effective(selection_), slice_.region_};
-    }
+    [[nodiscard]] Identity identity() const noexcept { return {batch_.identity(), first_, count_, selection_, region_}; }
+    [[nodiscard]] MessageRange messages() const& noexcept { return {batch_, first_, count_, selection_, region_}; }
+    [[nodiscard]] MessageRange messages() && noexcept { return {std::move(batch_), first_, count_, selection_, region_}; }
   };
-  [[nodiscard]] View view(MetadataSelection selection = MetadataSelection::all) const& noexcept { return {*this, selection}; }
+  [[nodiscard]] View view(MetadataSelection selection = MetadataSelection::all) const& noexcept {
+    return {batch_, first_, count_, effective(selection), region_};
+  }
   View view(MetadataSelection = MetadataSelection::all) const&& = delete;
   [[nodiscard]] static Result<MessageSlice> select(MessageBatch const& batch, std::size_t first, std::size_t count) {
     if(!batch || first > batch->size() || count > batch->size() - first) return Error{ErrorKind::schema, "invalid frozen input range"};
@@ -349,8 +400,7 @@ public:
   [[nodiscard]] explicit operator bool() const noexcept { return bool(batch_); }
 };
 inline bool MessageSlice::Identity::matches(View view) const noexcept {
-  return selection_ == view.slice_.effective(view.selection_) && region_ == view.slice_.region_ && first_ == view.slice_.first_ &&
-         count_ == view.slice_.count_ && batch_.matches(view.slice_.batch_);
+  return selection_ == view.selection_ && region_ == view.region_ && first_ == view.first_ && count_ == view.count_ && batch_.matches(view.batch_);
 }
 class MessageSlices {
   using Inventory = Ref<std::vector<MessageSlice>>;

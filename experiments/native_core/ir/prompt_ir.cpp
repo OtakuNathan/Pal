@@ -801,7 +801,7 @@ Result<Json> encode_assistant_preview_commits(AssistantPreviewRef preview) {
 }
 Result<MessageBatch> NativeValues::seal_messages(std::vector<Message> values) {
   for(auto const& m : values) IR_STATUS(validate_message(m));
-  return MessageBatch(std::make_shared<const std::vector<Message>>(std::move(values)));
+  return MessageBatch(std::move(values));
 }
 Result<MessageBatch> decode_messages(Json v, std::size_t hint) {
   IR_STATUS(array(v));

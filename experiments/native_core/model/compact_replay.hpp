@@ -78,7 +78,7 @@ inline bool matches_successor(ir::RequestRef const& request, replay::CompactMark
   if(request->active_input)
     for(auto slice : request->active_input->slices())
       if(auto found = inspect(slice.messages())) return *found;
-  return inspect(ir::MessageRange(*request->messages)).value_or(false);
+  return inspect(ir::MessageRange(request->messages)).value_or(false);
 }
 
 inline std::variant<std::string, Failure> compact_seed_identity() {

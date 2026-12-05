@@ -421,7 +421,7 @@ class Book {
       auto batch = ir::decode_messages(std::move(std::get<0>(p)));
       if(auto* error = std::get_if<ir::Error>(&batch)) return *error;
       auto source = std::move(std::get<0>(batch));
-      auto facts = segment_facts(*source);
+      auto facts = segment_facts(source);
       if(auto* error = std::get_if<ir::Error>(&facts)) return *error;
       recipe.preamble = std::move(std::get<0>(facts));
       value.stable_prepared = source->size();
@@ -488,7 +488,7 @@ class Book {
         for(auto const& message : *source)
           for(auto const& part : message.parts)
             if(std::holds_alternative<ir::ArtifactRef>(part)) return schema("unresolved artifact at request boundary");
-        auto built = segment_facts(*source);
+        auto built = segment_facts(source);
         if(auto* error = std::get_if<ir::Error>(&built)) return *error;
         facts = std::move(std::get<0>(built));
       }
@@ -528,7 +528,7 @@ class Book {
         if(auto error = value.sequence.append(part.second)) return *error;
     }
     if(!value.request->messages->empty()) {
-      auto facts = segment_facts(*value.request->messages);
+      auto facts = segment_facts(value.request->messages);
       if(auto* error = std::get_if<ir::Error>(&facts)) return *error;
       if(auto error = value.sequence.append(std::move(std::get<0>(facts)))) return *error;
     }

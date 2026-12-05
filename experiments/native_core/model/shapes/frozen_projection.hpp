@@ -403,8 +403,8 @@ ShapeResult<ir::Json> compose_projection_with(EndpointConfig const& config, ir::
   for(auto left = request.left; left; left = left->read([](ir::FrozenLeftData const& data) { return data.parent; })) chain.push_back(left);
   for(auto it = chain.rbegin(); it != chain.rend(); ++it) {
     auto batch = (*it)->read([](ir::FrozenLeftData const& data) { return data.segment; });
-    if(auto error = validate_messages(config, *batch, Converter::features)) return std::move(*error);
-    if(auto error = Converter::append_projection(config, state, *batch)) return std::move(*error);
+    if(auto error = validate_messages(config, batch, Converter::features)) return std::move(*error);
+    if(auto error = Converter::append_projection(config, state, batch)) return std::move(*error);
   }
   if(request.frozen_input)
     for(auto const& slice : request.frozen_input->slices()) {
@@ -416,7 +416,7 @@ ShapeResult<ir::Json> compose_projection_with(EndpointConfig const& config, ir::
       if(auto error = validate_messages(config, slice.messages(), Converter::features)) return std::move(*error);
       if(auto error = Converter::append_projection(config, state, slice.messages())) return std::move(*error);
     }
-  if(auto error = Converter::append_projection(config, state, *request.messages)) return std::move(*error);
+  if(auto error = Converter::append_projection(config, state, request.messages)) return std::move(*error);
   auto payload = Converter::projection_payload(config, request, state);
   if(auto* error = std::get_if<Failure>(&payload)) return std::move(*error);
   if(auto error = finalize(state, std::get<ir::Json>(payload))) return std::move(*error);
@@ -499,8 +499,8 @@ public:
         // Take only the immutable owning batch pin under the read lease.
         // Parsing and storage sealing do not extend that borrow.
         auto batch = (*it)->read([](ir::FrozenLeftData const& data) { return data.segment; });
-        if(auto error = validate(*batch)) return std::move(*error);
-        if(auto error = Converter::append_projection(config, candidate, *batch)) return std::move(*error);
+        if(auto error = validate(batch)) return std::move(*error);
+        if(auto error = Converter::append_projection(config, candidate, batch)) return std::move(*error);
         if(auto error = Converter::freeze_projection(candidate, storage)) return std::move(*error);
       }
       if(request.frozen_input) {
@@ -544,7 +544,7 @@ public:
                     : use == ProjectionUse::inspect && replacement && !request.active_input ? std::move(replacement->state)
                                                                                             : *prefix;
     if(borrowing) adapt_inspection(current, purpose);
-    if(auto error = Converter::append_projection(config, current, *request.messages)) return std::move(*error);
+    if(auto error = Converter::append_projection(config, current, request.messages)) return std::move(*error);
     auto payload = Converter::projection_payload(config, request, current);
     if(auto* error = std::get_if<Failure>(&payload)) return std::move(*error);
     auto result = finish(current, std::get<0>(payload));

@@ -299,3 +299,21 @@ This does not replace the pinned MessageRange/MessageView storage model:
 a frozen batch needs one stable read authority and derived indexed views
 to remove those remaining reference members without per-message pins,
 extra allocations, or independent overlapping roots.
+
+## Sealed message batch authority
+
+A MessageBatch now has one stable immutable vector and one shared read
+lineage owned by its seal. Copying an actual lifetime pin does not mint
+another root. Frozen MessageSlice views contain value coordinates and a
+batch pin, rather than a reference to the source slice; their ranges
+carry the same read authority and retain the exact underlying seal.
+Shape projections, accounting and recovery paths now pass sealed batches
+to these ranges directly, rather than converting them to unpinned STL
+vector borrows. No message/JSON payload is copied. The local STL span
+and iterator representation remains valid only within the retained
+range. The public IR/host image ABI is now 21/79 respectively.
+
+Checked native CTest 55/55 and 479 IR/history/provider/shape regressions
+passed; the range-composition fixture checks overlapping raw/model
+selections preserve storage, and verifies the range survives retirement
+of its originating slice and releases its final seal pin.

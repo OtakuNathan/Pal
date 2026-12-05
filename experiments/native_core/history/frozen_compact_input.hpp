@@ -425,7 +425,7 @@ inline FrozenCompactInput compose_history_ranges(HistoryRanges selected) {
   return out;
 }
 template <class Visit> inline TableOutcome visit_compact_input(CompactInputView const& view, Visit visit) {
-  if(auto* batch = std::get_if<ir::MessageBatch>(&view); batch && *batch) return visit(std::span<ir::Message const>(**batch));
+  if(auto* batch = std::get_if<ir::MessageBatch>(&view); batch && *batch) return visit(ir::MessageRange(*batch));
   if(auto* input = std::get_if<ir::FrozenInput>(&view); input && *input) {
     for(auto const& slice : (*input)->slices())
       if(auto status = visit(slice.messages()); !status) return status;

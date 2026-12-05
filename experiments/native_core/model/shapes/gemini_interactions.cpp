@@ -231,7 +231,7 @@ struct GeminiConverter {
           config, request, *storage, [&](ir::MessageRange batch) { return validate_messages(config, batch, features); }, false, ProjectionUse::encode, finish);
     }
     ProjectionState state;
-    if(auto error = append_projection(config, state, *request.messages)) return std::move(*error);
+    if(auto error = append_projection(config, state, request.messages)) return std::move(*error);
     auto root = projection_payload(config, request, state);
     if(auto* error = std::get_if<Failure>(&root)) return std::move(*error);
     return finish(state, std::get<0>(root));

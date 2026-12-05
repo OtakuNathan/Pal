@@ -76,7 +76,7 @@ ir::Result<std::string> recovery_prefix(ir::RequestRef request) {
     for(auto slice : request->frozen_input->slices()) active.push_back(slice.messages());
   if(request->active_input)
     for(auto slice : request->active_input->slices()) active.push_back(slice.messages());
-  active.emplace_back(*request->messages);
+  active.emplace_back(request->messages);
   bool checked = false, stop = false;
   std::vector<std::string> fragments;
   for(auto it = active.rbegin(); it != active.rend() && !stop; ++it) {
