@@ -344,24 +344,31 @@ class ResponsesDecoder final {
     }
     return {};
   }
-  ir::Status observe_reporting(ir::Json const& value, bool final, bool identity) {
+  void observe_usage(ir::Json const& value, bool final) {
     if(auto found = value.find("usage"); found != value.end() && found->is_object()) {
       usage.observe(*found, final);
       evidence.usage = usage.snapshot();
     }
+  }
+  ir::Status observe_reporting(ir::Json const& value, bool final, bool identity) {
+    observe_usage(value, final);
     return observe_evidence(value, final, identity);
   }
   ir::Status observe(ir::Json const& value, bool final = false) {
-    if(auto error = draft.identity_result(value)) {
-      // Billable counters remain useful evidence even when the semantic
-      // identity guard refuses a receipt. Do not adopt the foreign ID.
-      if(auto found = value.find("usage"); found != value.end() && found->is_object()) {
-        usage.observe(*found, final);
-        evidence.usage = usage.snapshot();
-      }
-      return error;
-    }
-    return observe_reporting(value, final, true);
+    // Preserve counters even if semantic identity is refused. Never adopt
+    // a foreign identity, and never fold the same usage observation twice.
+    observe_usage(value, final);
+    RESP_STATUS(draft.identity_result(value));
+    return observe_evidence(value, final, true);
+  }
+  void observe_terminal_usage(ir::Json const& response, ir::Json const& outer = nullptr) {
+    observe_usage(response, true);
+    observe_usage(outer, true);
+  }
+  ir::Status observe_terminal_identity(ir::Json const& response, ir::Json const& outer) {
+    RESP_STATUS(draft.identity_result(response));
+    RESP_STATUS(observe_evidence(response, true, true));
+    return outer.is_object() ? observe_evidence(outer, true, outer.contains("output")) : ir::Status{};
   }
   ir::Status observe_outer(ir::Json const& value, bool final) {
     if(!value.is_object()) return {};
@@ -397,8 +404,7 @@ class ResponsesDecoder final {
     return {};
   }
   ir::Result<ir::ResponseRef> settle(EndpointConfig const& config, ir::Json const& response, ir::Finish finish, ir::Json const& outer = nullptr) {
-    RESP_STATUS(observe(response, true));
-    RESP_STATUS(observe_outer(outer, true));
+    RESP_STATUS(observe_terminal_identity(response, outer));
     RESP_REQUIRE(!item_open() && !active && (phase.state() == Phase::State::Waiting || phase.state() == Phase::State::BetweenItems),
                  "responses terminal with unclosed item");
     if(present(response, "output")) {
@@ -469,8 +475,7 @@ class ResponsesDecoder final {
       if(reason == "max_output_tokens") finish = ir::Finish::length;
       else if(reason == "content_filter") finish = ir::Finish::content_filter;
       else {
-        RESP_STATUS(observe(response, true));
-        RESP_STATUS(observe_outer(outer, true));
+        RESP_STATUS(observe_terminal_identity(response, outer));
         return Observation(failed(provider_failure(response)));
       }
     }
@@ -534,7 +539,7 @@ class ResponsesDecoder final {
         bool final = value.contains("output") || value.contains("content");
         return ObservationBatchCore(provider_failed(std::move(value), final));
       }
-      RESP_STATUS(observe_reporting(value, true, false));
+      observe_terminal_usage(value);
       RESP_TRY(status, required_text(value, "status"));
       RESP_REQUIRE(status == "completed" || status == "incomplete", "unsupported responses terminal status");
       RESP_REQUIRE(status != "completed" || !responses_evidence(value, "incomplete_details"), "contradictory response status");
@@ -570,10 +575,9 @@ class ResponsesDecoder final {
     }
     if(kind == completed || kind == incomplete) {
       auto const& response = event.payload;
-      RESP_STATUS(observe_reporting(response, true, false));
-      RESP_STATUS(observe_outer(event.evidence, true));
       auto status = kind == completed ? "completed" : "incomplete";
       if(present(response, "error")) return provider_error();
+      observe_terminal_usage(response, event.evidence);
       RESP_REQUIRE(!present(response, "status") || response.at("status") == status, "responses terminal status mismatch");
       RESP_REQUIRE(kind != completed || !responses_evidence(response, "incomplete_details"), "contradictory response status");
       ObservationBatchCore observations;
@@ -731,7 +735,7 @@ class ResponsesDecoder final {
     return semantic_error("unsupported responses event");
   }
   ir::Result<Observation> decode_result(EndpointConfig const& config, ir::Json value) {
-    RESP_STATUS(observe_reporting(value, true, false));
+    observe_terminal_usage(value);
     RESP_TRY(status, required_text(value, "status"));
     RESP_REQUIRE(status == "completed" || status == "incomplete", "unsupported responses terminal status");
     RESP_REQUIRE(status != "completed" || !responses_evidence(value, "incomplete_details"), "contradictory response status");
