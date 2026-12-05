@@ -31,8 +31,8 @@ from pal.llm.contracts import (
 from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
-from pal.llm.native_model_invocation import _failure as native_failure_exception, NativeDelay, NativePull, NativeProgramItem, materialize_presentation
-from pal.llm.native_model_service import RecoveryAction, NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
+from pal.llm.native_model_invocation import _failure as native_failure_exception, NativeDelay, NativePull, NativeProgramItem, materialize_presentation, join_native_recovery_count
+from pal.llm.native_model_service import RecoveryAction, NativeRecoveryBudgetReceipt, NativeStreamReceipt, NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import CacheTurnInvokerPort, KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort, SemanticRequestInvokerPort, SemanticCompactInvokerPort, SemanticRetryInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix, LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent, NativeSwitchPrompt
@@ -3202,7 +3202,8 @@ class LLMRuntime:
         allow_discarded_retry: bool, poll_native: bool, stream_control: LLMStreamControl | None,
         default_attempts: int,
     ) -> Generator[NativePull, None, LLMResponseIR]:
-        if self._native_model_required() and (not host.owns_recovery_requests or first.native_recovery_binding is None):
+        owned_budget = host.owns_recovery_budget and first.native_recovery_binding is not None
+        if self._native_model_required() and not owned_budget:
             raise LLMRequestPreparationError("native output recovery omitted its retained generation binding")
         transaction = host.recovery_transaction(
             endpoint.endpoint_id, recovery_policy_input(endpoint, request, default_attempts=default_attempts),
@@ -3224,20 +3225,46 @@ class LLMRuntime:
                     step = transaction.sanitized(ticket, host.recovery_fragment(current))
                     continue
                 if action in (RecoveryAction.PROBE_ESCALATION, RecoveryAction.PROBE_CONTINUATION):
-                    # Adapter of semantic request values; admission and next
-                    # effect selection are native, never inferred here.
-                    if action == RecoveryAction.PROBE_ESCALATION:
-                        candidate = with_recovery_stage(current_request, stage="escalate", attempt=attempt,
-                                                        max_output_tokens=upper)
+                    # The admitted candidate and exact count are owned by the
+                    # retained model generation; the application mirrors only
+                    # admitted messages for cache/presentation accounting.
+                    if owned_budget:
+                        count_control = stream_control.for_auxiliary_request() if stream_control is not None else None
+                        if count_control is not None:
+                            count_control.raise_if_cancelled()
+                        opening = host.prepare_recovery_budget(
+                            transaction.probe(ticket), timeout_ms=int(self._timeout_seconds(current_request) * 1000), poll=poll_native,
+                        )
+                        if isinstance(opening, NativeStreamReceipt):
+                            yield from join_native_recovery_count(host, opening, poll=poll_native, control=count_control)
+                            opening = host.finish_recovery_budget(
+                                transaction.finish_probe(ticket), cancelled=bool(count_control and count_control.cancelled),
+                            )
+                        if not isinstance(opening, NativeRecoveryBudgetReceipt) or opening.ticket != ticket:
+                            raise LLMRequestPreparationError("native recovery budget omitted its exact decision")
+                        generation_input = None
+                        candidate = None
+                        if opening.admitted:
+                            if action == RecoveryAction.PROBE_ESCALATION:
+                                candidate = with_recovery_stage(current_request, stage="escalate", attempt=attempt, max_output_tokens=upper)
+                            else:
+                                if not opening.instruction_id:
+                                    raise LLMRequestPreparationError("native recovery omitted the continuation observer identity")
+                                candidate = continuation_request(current_request, current, max_output_tokens=upper,
+                                    attempt=attempt, sanitized_message=current.message, instruction_message_id=opening.instruction_id)
+                        step = transaction.budget(ticket, opening.admitted)
                     else:
-                        candidate = continuation_request(current_request, current, max_output_tokens=upper,
-                                                         attempt=attempt, sanitized_message=current.message)
-                    prepared = yield from self._budget_program(
-                        LLMEndpointSpec.from_value(endpoint), candidate, verify=True,
-                        control=stream_control, poll_native=poll_native, retain_for="generate",
-                    )
-                    generation_input = prepared.generation_input
-                    step = transaction.budget(ticket, not prepared.compact_required)
+                        if action == RecoveryAction.PROBE_ESCALATION:
+                            candidate = with_recovery_stage(current_request, stage="escalate", attempt=attempt, max_output_tokens=upper)
+                        else:
+                            candidate = continuation_request(current_request, current, max_output_tokens=upper,
+                                attempt=attempt, sanitized_message=current.message)
+                        prepared = yield from self._budget_program(
+                            LLMEndpointSpec.from_value(endpoint), candidate, verify=True,
+                            control=stream_control, poll_native=poll_native, retain_for="generate",
+                        )
+                        generation_input = prepared.generation_input
+                        step = transaction.budget(ticket, not prepared.compact_required)
                     continue
                 if action in (RecoveryAction.SUBMIT_ESCALATION, RecoveryAction.SUBMIT_CONTINUATION):
                     if candidate is None:

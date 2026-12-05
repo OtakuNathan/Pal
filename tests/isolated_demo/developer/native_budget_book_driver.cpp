@@ -1,4 +1,5 @@
 #include "budget_book.hpp"
+#include "recovery_budget.hpp"
 #include "ir_test_support.hpp"
 #include <cstdlib>
 #include <source_location>
@@ -61,6 +62,73 @@ int main() {
     if(pins.empty()) pins = {stable};
     return b::Input{{"endpoint", "scope"}, "key", preamble, std::move(pins), encode(r)};
   };
+  {
+    namespace rec = pal::native_v1::model::recovery;
+    b::Book recovery_book;
+    auto scoped = text(ir::Role::developer, "scoped", "only until next user", ir::Scope::next_user_message);
+    auto original = request({user, scoped}, {tool});
+    original.request_instructions = "once";
+    auto seed = recovery_book.measure_request(input(original), false, {}, true);
+    check(seed.reply && bool(seed.recovery));
+    auto added = batch({reply, next});
+    b::Limits limits{4096, 0, 128, 1024, 0, 4096, true, true, false};
+    auto owned = ir_test::take(b::recovery_plan(seed.recovery, added, limits));
+    auto combined = original;
+    combined.policy.max_output_tokens = 128;
+    combined.messages = batch({user, scoped, reply, next});
+    auto oracle = recovery_book.measure(input(combined));
+    auto measured = owned.plan.measured;
+    check(oracle && measured && oracle.estimate == measured.estimate && oracle.growth == measured.growth && oracle.baseline == measured.baseline &&
+          oracle.matched == measured.matched && oracle.native_window == measured.native_window && oracle.uncertain == measured.uncertain &&
+          measured.prepared_stable == 0);
+    // A scoped instruction expires as the new user boundary arrives, but
+    // the stable historical facts were never decoded again.
+    auto source = request({user}, {tool});
+    source.request_instructions = "once";
+    auto prior = recovery_book.measure_request(input(source), true);
+    check(prior.reply && prior.usage);
+    check(bool(recovery_book.remember_usage({prior.usage, "key", encode(reply), 250})));
+    auto matched = request({user, reply, next, scoped}, {tool});
+    matched.request_instructions = "once";
+    auto matched_seed = recovery_book.measure_request(input(matched), false, {}, true);
+    check(matched_seed.reply && matched_seed.reply.matched && matched_seed.reply.baseline == 250);
+    auto third = text(ir::Role::assistant, "third", "tail");
+    auto fourth = text(ir::Role::user, "fourth", "continue");
+    auto appended = batch({third, fourth});
+    auto incremental = ir_test::take(b::recovery_plan(matched_seed.recovery, appended, limits));
+    auto matched_full = matched;
+    matched_full.policy.max_output_tokens = 128;
+    matched_full.messages = batch({user, reply, next, scoped, third, fourth});
+    auto measured_full = recovery_book.measure(input(matched_full));
+    check(measured_full && incremental.plan.measured && measured_full.estimate == incremental.plan.measured.estimate &&
+          measured_full.growth == incremental.plan.measured.growth && measured_full.baseline == incremental.plan.measured.baseline &&
+          incremental.plan.measured.matched && incremental.plan.measured.prepared_stable == 0);
+
+    // Exact physically joined count is required before candidate admission.
+    auto counted_plan = incremental;
+    counted_plan.plan.policy.count = b::CountAction::required;
+    counted_plan.plan.policy.terms = b::CountTerms{3000, 3000, 0, 1024, 500, 250, false, true};
+    auto held = ir_test::take(ir::NativeValues::seal_request(matched_full));
+    ir::Response response;
+    response.message = third;
+    response.finish_reason = ir::Finish::length;
+    auto pin = ir_test::take(ir::NativeValues::seal_response(std::move(response)));
+    rec::BudgetAttempt count(5, 1, 128, pin, {held, appended}, counted_plan);
+    check(count.state() == rec::BudgetAttempt::State::Counting);
+    check(std::holds_alternative<pal::native_v1::model::Failure>(count.settle(5)));
+    check(!count.report(4, 10) && count.report(5, 10) && !count.report(5, 11));
+    check(!count.joined(4) && count.joined(5));
+    auto settled = count.settle(5);
+    check(std::holds_alternative<rec::BudgetReceipt>(settled) && std::get<rec::BudgetReceipt>(settled).admitted);
+    check(!count.consume(7, 1, 128, pin));
+    auto admitted = count.consume(6, 1, 128, pin);
+    check(admitted && admitted->request == held && !count.consume(6, 1, 128, pin));
+
+    rec::BudgetAttempt missing(9, 1, 128, pin, {held, appended}, counted_plan);
+    check(missing.joined(9));
+    check(std::holds_alternative<pal::native_v1::model::Failure>(missing.settle(9)));
+    check(!missing.consume(10, 1, 128, pin));
+  }
   {
     b::Book typed_book;
     auto typed = [&](ir::Request const& r, bool suffix = true) {

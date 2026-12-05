@@ -494,6 +494,37 @@ def main() -> int:
             module.write_text(source.replace(before, after, 1))
             module.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, extra_support=recovery_phase)
+        recovery_budget_phase = SPEC / "ModelRecoveryBudgetPhase.tla"
+        recovery_budget_safety = SPEC / "ModelRecoveryBudgetSafety.tla"
+        recovery_budget_emitter = work / recovery_budget_phase.stem
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="recovery_budget_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", recovery_budget_emitter)
+        run(sys.executable, tool, "generate", "--emitter", recovery_budget_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Refused", "Consumed"}')
+        check(recovery_budget_phase, recovery_budget_phase.stem)
+        check(recovery_budget_safety, recovery_budget_safety.stem, extra_support=recovery_budget_phase)
+        recovery_budget_mutants = (
+            ("recovery_budget_join_before_close", " /\\ physical /\\ Next /\\ event'=\"CountJoined\"",
+             " /\\ Next /\\ event'=\"CountJoined\"", "PhysicalBeforeAdmission"),
+            ("recovery_budget_required_missing", r"fits /\ ~cancelled /\ (~required \/ reported)",
+             r"fits /\ ~cancelled", "RequiredCountExact"),
+            ("recovery_budget_cancelled_admission", r"fits /\ ~cancelled /\ (~required \/ reported)",
+             r"fits /\ (~required \/ reported)", "CancellationFence"),
+            ("recovery_budget_over_budget", r"fits /\ ~cancelled /\ (~required \/ reported)",
+             r"~cancelled /\ (~required \/ reported)", "OnlyFits"),
+            ("recovery_budget_wrong_ticket", r"/\ ticket=probe+1 /\ consumedTicket'=ticket",
+             r"/\ consumedTicket'=ticket", "ExactCandidate"),
+        )
+        for name, before, after, invariant in recovery_budget_mutants:
+            path = work / name
+            path.mkdir()
+            source = recovery_budget_safety.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match model")
+            module = path / recovery_budget_safety.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=recovery_budget_phase)
         access_phase = SPEC / "SubscriptionAccessPhase.tla"
         access_safety = SPEC / "SubscriptionAccessSafety.tla"
         access_emitter = work / access_phase.stem

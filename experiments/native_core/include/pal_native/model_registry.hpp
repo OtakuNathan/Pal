@@ -71,6 +71,7 @@ class BoundService {
   bool admits_new() const noexcept;
   BoundInvocation<GenerateResult> continue_generation(Generate value) const;
   BoundInvocation<RecoveryResult> continue_recovery_transform(RecoveryTransform value) const;
+  BoundInvocation<AuxPrepareResult> continue_recovery_count(PrepareAux value) const;
   explicit BoundService(RegistryStatus status) : status_(status) {}
   explicit BoundService(std::shared_ptr<Generation> generation) : generation_(std::move(generation)), status_{} {}
 

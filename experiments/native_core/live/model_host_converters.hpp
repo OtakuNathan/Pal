@@ -1157,6 +1157,68 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryTr
     return m::HostRecoveryTransform{std::move(*endpoint), {static_cast<m::RecoveryOperation>(*op), std::move(*retained), std::move(*discarded)}};
   }
 };
+inline constexpr char recovery_budget_probe_name[] = "pal_live.recovery_budget_probe.v1";
+inline constexpr char recovery_budget_finish_name[] = "pal_live.recovery_budget_finish.v1";
+inline pal_live::RecoveryBudgetProbeCommand* recovery_budget_probe(PyObject* value) {
+  return static_cast<pal_live::RecoveryBudgetProbeCommand*>(PyCapsule_GetPointer(value, recovery_budget_probe_name));
+}
+inline pal_live::RecoveryBudgetFinishCommand* recovery_budget_finish(PyObject* value) {
+  return static_cast<pal_live::RecoveryBudgetFinishCommand*>(PyCapsule_GetPointer(value, recovery_budget_finish_name));
+}
+template <> struct py_backend::converter<pal_live::RecoveryBudgetProbeCommand> {
+  static PyObject* to(context_t&, pal_live::RecoveryBudgetProbeCommand value) {
+    if(!value.value) return Py_NewRef(Py_None);
+    auto owned = std::make_unique<pal_live::RecoveryBudgetProbeCommand>(std::move(value));
+    auto* capsule = PyCapsule_New(owned.get(), recovery_budget_probe_name, [](PyObject* item) { delete recovery_budget_probe(item); });
+    if(capsule) (void)owned.release();
+    return capsule;
+  }
+};
+template <> struct py_backend::converter<pal_live::RecoveryBudgetFinishCommand> {
+  static PyObject* to(context_t&, pal_live::RecoveryBudgetFinishCommand value) {
+    if(!value.ticket) return Py_NewRef(Py_None);
+    auto owned = std::make_unique<pal_live::RecoveryBudgetFinishCommand>(std::move(value));
+    auto* capsule = PyCapsule_New(owned.get(), recovery_budget_finish_name, [](PyObject* item) { delete recovery_budget_finish(item); });
+    if(capsule) (void)owned.release();
+    return capsule;
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryBudgetProbe> {
+  static optional<::pal::native_v1::model::HostRecoveryBudgetProbe> from(context_t&, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 3) || !PyBool_Check(PyTuple_GET_ITEM(value, 2))) return {};
+    auto timeout = history_py_detail::integer(PyTuple_GET_ITEM(value, 1));
+    auto* raw = PyTuple_GET_ITEM(value, 0);
+    if(!timeout || !*timeout || *timeout > 0xffffffffu || !PyCapsule_IsValid(raw, recovery_budget_probe_name)) return {};
+    auto* cmd = recovery_budget_probe(raw);
+    if(!cmd || !cmd->value) return {};
+    auto payload = std::move(cmd->value);
+    cmd->value.reset();
+    auto binding = payload->binding.lock();
+    if(!binding) return {};
+    return m::HostRecoveryBudgetProbe{std::move(binding),
+                                      payload->ticket,
+                                      payload->attempt,
+                                      payload->upper,
+                                      std::move(payload->previous),
+                                      static_cast<std::uint32_t>(*timeout),
+                                      PyTuple_GET_ITEM(value, 2) == Py_True};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryBudgetFinish> {
+  static optional<::pal::native_v1::model::HostRecoveryBudgetFinish> from(context_t&, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 2) || !PyBool_Check(PyTuple_GET_ITEM(value, 1))) return {};
+    auto* raw = PyTuple_GET_ITEM(value, 0);
+    if(!PyCapsule_IsValid(raw, recovery_budget_finish_name)) return {};
+    auto* cmd = recovery_budget_finish(raw);
+    if(!cmd || !cmd->ticket) return {};
+    auto ticket = std::exchange(cmd->ticket, 0);
+    auto binding = cmd->binding.lock();
+    if(!binding) return {};
+    return m::HostRecoveryBudgetFinish{std::move(binding), ticket, PyTuple_GET_ITEM(value, 1) == Py_True};
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryGenerate> {
   static optional<::pal::native_v1::model::HostRecoveryGenerate> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
@@ -1373,6 +1435,19 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostGenerateRe
   static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostGenerateResult const& value) {
     using namespace model_host_py_detail;
     if(auto* opened = std::get_if<m::HostOpened>(&value)) {
+      if(opened->recovery_projection) {
+        auto plain = *opened;
+        auto facts = std::move(*plain.recovery_projection);
+        plain.recovery_projection.reset();
+        auto inner = to(ctx, m::HostGenerateResult(std::move(plain)));
+        auto* access = facts.left_access
+                           ? history_py_detail::checked(Py_BuildValue("(ssK)", facts.left_access->key.endpoint.c_str(), facts.left_access->key.scope.c_str(),
+                                                                      static_cast<unsigned long long>(facts.left_access->token)))
+                           : Py_NewRef(Py_None);
+        return tagged(3, history_py_detail::checked(
+                             Py_BuildValue("(NNNON)", inner, number(facts.left), number(facts.right), facts.active_generation ? Py_True : Py_False, access)));
+      }
+
       if(opened->retry_pending)
         return tagged(0, history_py_detail::checked(Py_BuildValue("(NNiO)", number(opened->id.value), number(opened->wire_bytes), opened->poll_fd, Py_True)));
       if(opened->evidence.anthropic)
@@ -1390,6 +1465,32 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostGenerateRe
       return tagged(0, history_py_detail::checked(Py_BuildValue("(NNiN)", number(opened->id.value), number(opened->wire_bytes), opened->poll_fd, evidence)));
     }
     if(auto* refused = std::get_if<m::MountReply>(&value)) return tagged(2, converter<m::MountReply>::to(ctx, *refused));
+    return tagged(1, failure(ctx, std::get<m::Failure>(value)));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::recovery::BudgetReceipt> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::recovery::BudgetReceipt value) {
+    using namespace model_host_py_detail;
+    auto error = value.count_failure ? failure(ctx, *value.count_failure) : Py_NewRef(Py_None);
+    return history_py_detail::checked(Py_BuildValue("(KOKKIOiNs)", static_cast<unsigned long long>(value.ticket), value.admitted ? Py_True : Py_False,
+                                                    static_cast<unsigned long long>(value.estimate), static_cast<unsigned long long>(value.target),
+                                                    value.estimate_high, value.premium ? Py_True : Py_False, static_cast<int>(value.source), error,
+                                                    value.instruction_id.c_str()));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::recovery::BudgetResult> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::recovery::BudgetResult value) {
+    using namespace model_host_py_detail;
+    if(auto* receipt = std::get_if<m::recovery::BudgetReceipt>(&value)) return tagged(0, converter<m::recovery::BudgetReceipt>::to(ctx, std::move(*receipt)));
+    return tagged(1, failure(ctx, std::get<m::Failure>(value)));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryBudgetOpening> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostRecoveryBudgetOpening value) {
+    using namespace model_host_py_detail;
+    if(auto* opened = std::get_if<m::HostOpened>(&value))
+      return tagged(2, history_py_detail::checked(Py_BuildValue("(NNi)", number(opened->id.value), number(opened->wire_bytes), opened->poll_fd)));
+    if(auto* receipt = std::get_if<m::recovery::BudgetReceipt>(&value)) return tagged(0, converter<m::recovery::BudgetReceipt>::to(ctx, std::move(*receipt)));
     return tagged(1, failure(ctx, std::get<m::Failure>(value)));
   }
 };

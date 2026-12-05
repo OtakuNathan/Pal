@@ -951,3 +951,36 @@ Valgrind: 6,819 allocations and frees, zero retained bytes/errors;
 physical old/old/replacement URL sequence and continuation instruction
 verified. No new state topology; existing verified recovery/physical
 binding guards remain authoritative. No production activation.
+
+### ABI 70: retained recovery budget, count and projection
+
+Each retained native generation now owns its exact budget seed alongside
+the originating request and immutable L/R pins. The recovery candidate
+appends only the new structural facts, preserving the measured boundary,
+usage baseline and scoped-instruction visibility. A native FF plan selects
+local admission or the bound generation's auxiliary count. Jacquard
+tracks the exact candidate ticket through opening, count, physical join,
+admission/refusal and consumption. The count cannot redirect through a
+replacement route; cancellation, required-count failure, over-budget
+and stale candidate receipts cannot authorize a send. Optional count
+failure retains the conservative native decision and typed failure facts.
+A subsequent send consumes exactly the previously admitted candidate.
+Native projection evidence carries the actual L/R lengths and whether its
+generation remains current; a retired generation cannot seed a new
+keepalive candidate. The strict application adapter no longer compiles,
+measures, mounts or projects recovery requests. The admitted instruction
+identity is mirrored in the application observer only, pending migration
+of cache/keepalive observers themselves.
+
+Verification: 386 combined regressions, 39 final focused regressions, ten shape/frozen-prefix
+byte parity cases and explicit/hybrid recovery observer tests; actual
+Anthropic count allowed, over-budget and optional-count-failure fixtures
+replace the published generation before count and prove the old route
+alone owns count and continuation. Exception-disabled native build,
+CTest 48/48, mypy 102 modules, formal inventory and actual full registry
+TLC (67 safe checks and 213 expected mutant counterexamples).
+Native budget driver uses whole-versus-incremental comparison including
+scoped instruction expiry, matched usage baseline, required count
+physical join and exact candidate consumption. Unsuppressed Valgrind:
+82,294 allocations/frees, zero outstanding bytes and zero errors.
+No production activation.

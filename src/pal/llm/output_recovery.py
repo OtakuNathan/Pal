@@ -162,6 +162,7 @@ def continuation_request(
     max_output_tokens: int,
     attempt: int,
     sanitized_message: LLMMessageIR | None = None,
+    instruction_message_id: str | None = None,
 ) -> LLMRequestIR:
     metadata = dict(request.metadata)
     metadata.pop("prompt_budget_snapshot", None)
@@ -172,6 +173,7 @@ def continuation_request(
             role=MessageRole.USER,
             parts=(TextPartIR(OUTPUT_CONTINUATION_INSTRUCTION),),
             semantic_kind="output_continuation",
+            **({"message_id": instruction_message_id} if instruction_message_id is not None else {}),
         ),
     ))
     return with_recovery_stage(

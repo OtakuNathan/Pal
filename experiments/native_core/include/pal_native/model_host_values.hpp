@@ -130,6 +130,12 @@ struct Limits {
   Tokens window, max_input, reserved_output, safety_margin, standard, watermark;
   bool verify, counter, compact;
 };
+struct RecoveryFacts;
+using RecoveryFactsRef = std::shared_ptr<RecoveryFacts const>;
+struct RecoverySeed {
+  RecoveryFactsRef facts;
+  Limits limits;
+};
 struct PlanningInput {
   Input request;
   Limits limits;
@@ -168,8 +174,11 @@ struct MeasuredRequest {
   std::string endpoint;
   UsagePrefix usage{};
   ir::ActiveInput active_input{};
-  MeasuredRequest(Reply result, ir::RequestRef request = {}, std::string binding = {}, UsagePrefix prefix = {}, ir::ActiveInput active = {}) noexcept
-      : reply(result), right(std::move(request)), endpoint(std::move(binding)), usage(std::move(prefix)), active_input(std::move(active)) {}
+  RecoveryFactsRef recovery{};
+  MeasuredRequest(Reply result, ir::RequestRef request = {}, std::string binding = {}, UsagePrefix prefix = {}, ir::ActiveInput active = {},
+                  RecoveryFactsRef facts = {}) noexcept
+      : reply(result), right(std::move(request)), endpoint(std::move(binding)), usage(std::move(prefix)), active_input(std::move(active)),
+        recovery(std::move(facts)) {}
   MeasuredRequest(Code code, std::string_view diagnostic) noexcept : reply{code, diagnostic} {}
 };
 // Only a pending Count retains the measured suffix. Endpoint binding stays
@@ -196,6 +205,7 @@ struct GenerateSeed {
   SourcePrice source_price{};
   compact::Facts compact_facts{};
   ir::ActiveInput active_input{};
+  std::optional<RecoverySeed> recovery{};
 };
 struct PrepareGeneration {
   PlanningInput budget;
@@ -237,6 +247,20 @@ struct Remember {
   ir::ResponseRef response_pin{};
 };
 }
+namespace recovery {
+enum class BudgetSource : std::uint8_t { local, provider, conservative };
+struct BudgetReceipt {
+  std::uint64_t ticket;
+  bool admitted;
+  budget::Tokens estimate, target;
+  unsigned estimate_high;
+  bool premium;
+  BudgetSource source;
+  std::optional<Failure> count_failure{};
+  std::string instruction_id;
+};
+using BudgetResult = std::variant<BudgetReceipt, Failure>;
+}
 using HostCountPolicy = std::variant<budget::CountTerms, budget::SourcePrice, compact::CountTerms>;
 struct HostNumber {
   std::uint64_t value = 0;
@@ -260,6 +284,11 @@ struct PollKey {
   HostNumber stream;
   PollTicket ticket;
 };
+struct RecoveryProjectionFacts {
+  std::uint64_t left, right;
+  bool active_generation;
+  std::optional<LeftAccess> left_access;
+};
 struct HostOpened {
   HostNumber id;
   std::uint64_t wire_bytes = 0;
@@ -267,6 +296,7 @@ struct HostOpened {
   GenerationEvidence evidence{};
   std::optional<std::uint64_t> compact_marker_count{};
   bool retry_pending = false; // initial open was explicitly refused; first poll carries exact receipt
+  std::optional<RecoveryProjectionFacts> recovery_projection{};
 };
 struct RetryOptions {
   std::uint32_t limit = 1;
@@ -380,6 +410,7 @@ struct HostGenerate {
   GenerationContext context{};
   RetryOptions retry{};
   RecoveryOptions recovery{};
+  std::optional<budget::RecoverySeed> recovery_budget{};
 };
 struct HostRecoveryGenerate {
   RecoveryPermit permit;
@@ -389,6 +420,19 @@ struct HostRecoveryGenerate {
   std::optional<HostCacheScope> cache_scope{};
   GenerationContext context{};
 };
+struct HostRecoveryBudgetProbe {
+  RecoveryBindingRef binding;
+  std::uint64_t ticket, attempt, upper;
+  ir::ResponseRef previous;
+  std::uint32_t timeout_ms;
+  bool poll;
+};
+struct HostRecoveryBudgetFinish {
+  RecoveryBindingRef binding;
+  std::uint64_t ticket;
+  bool cancelled;
+};
+using HostRecoveryBudgetOpening = std::variant<HostOpened, recovery::BudgetReceipt, Failure>;
 struct HostAux {
   HostRequest input;
   AuxKind kind;

@@ -243,6 +243,10 @@ BoundInvocation<RecoveryResult> BoundService::continue_recovery_transform(Recove
   return prepare<RecoveryResult, RecoveryTransform, &Service::recover_transform>(generation_, status(), std::move(value), false);
 }
 
+BoundInvocation<AuxPrepareResult> BoundService::continue_recovery_count(PrepareAux value) const {
+  return prepare<AuxPrepareResult, PrepareAux, &Service::prepare_aux>(generation_, status(), std::move(value), false);
+}
+
 struct Registry::State {
   const std::thread::id owner = std::this_thread::get_id();
   execution::OwnerCell<RegistryData> data;

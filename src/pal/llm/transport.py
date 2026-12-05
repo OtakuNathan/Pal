@@ -117,6 +117,17 @@ class DirectEndpointTransport:
             previous.retire(close_transport=previous.transport is not bound.transport)
         return bound
 
+    def detached_native_binding(self, endpoint: LLMEndpointModel | LLMEndpointSpec) -> LLMEndpoint:
+        """Cold observer descriptor; never replace a published endpoint."""
+        spec = LLMEndpointSpec.from_value(endpoint)
+        with self._lock:
+            if not self.native_only:
+                raise LLMTransportError("retained recovery requires a native endpoint descriptor")
+            compiled = compile_endpoint_codec(spec, self.response_hooks, self.model_hooks, native_only=True)
+            auth = NativeEndpointAuth(compiled.spec, _native_credential_fence, force_stream=is_chatgpt(spec))
+            return LLMEndpoint(compiled.spec, compiled.codec, compiled.context, auth, _NATIVE_FRAME_FENCE,
+                               response_hooks=compiled.response_hooks, adapter=compiled.adapter)
+
     def is_current_binding(self, binding: LLMEndpoint) -> bool:
         """Compare identity, without publishing an obsolete binding."""
         with self._lock:

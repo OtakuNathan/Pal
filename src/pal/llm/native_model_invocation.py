@@ -31,7 +31,7 @@ from pal.llm.cache_policy import NativeAnthropicPolicy
 from pal.llm.native_anthropic_evidence import NativeAnthropicSettlement, NativeKeepaliveToken
 from pal.llm.native_model_service import (
     AccessPauseReceipt, BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAttemptOpened, NativeAttemptRejected, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeComplete, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeEndpointConfig, EndpointConfiguration, NativeLeftToken,
-    NativeFailure, NativeInputLayout, NativeItem, NativeKeepaliveCompleted, NativeModelError, NativeModelHost, NativeObservation, NativePollError, NativeDelayTicket, NativeDelayOutcome, PollCode,
+    NativeFailure, NativeInputLayout, NativeItem, NativeKeepaliveCompleted, NativeModelError, NativeModelHost, NativeStreamReceipt, NativeObservation, NativePollError, NativeDelayTicket, NativeDelayOutcome, PollCode,
     NativeReasoning, NativeText, NativeTool, SubmissionExtent, read_native_preview, read_native_preview_commits, NativeCacheMarkerEvidence, NativeWireDescription, NativeAnthropicEvidence, NativeGenerationCacheScope, NativeGenerationContext,
 )
 from pal.llm.request_contracts import NATIVE_LOCAL_REQUEST_FIELDS, NativeGenerationInput
@@ -145,6 +145,7 @@ class NativeProjectionSource(StrEnum):
     CONTIGUOUS = "contiguous"
     EFFECTIVE = "compatibility_effective"
     TABLE = "native_table"
+    RETAINED_RECOVERY = "native_retained_recovery"
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,6 +158,7 @@ class NativePreparedEvidence:
     left: NativeLeftToken | None = None
     wire_description: NativeWireDescription | None = None
     anthropic: NativeAnthropicEvidence | None = None
+    current_generation: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -1310,6 +1312,63 @@ def iterate_native_auxiliary(
                 control.unbind(capability)
 
 
+def join_native_recovery_count(
+    host: NativeModelHost, receipt: NativeStreamReceipt, *, poll: bool, control: LLMStreamControl | None,
+) -> Generator[NativePull, None, None]:
+    """Drain and physically join one owner-admitted count.
+
+    The native binding, not the application, records/counts failures and
+    decides whether a conservative probe result may authorize generation.
+    """
+    try:
+        resource = _Stream(host, receipt.stream_id, receipt.poll_fd)
+        owner = FdLease(resource_kind="llm.native.recovery_count", _resource=resource,
+                        closer_sync=lambda x: x.close(), hard_closer_sync=lambda x: x.close())
+        capability = owner.acquire(operation_id="llm.recovery_count", interrupt=lambda x, reason: x.cancel())
+    except BaseException:
+        if receipt.poll_fd is not None:
+            host.close_poll(receipt.stream_id)
+        host.close_stream(receipt.stream_id)
+        raise
+    bound = False
+    try:
+        if control is not None:
+            control.bind(capability)
+            bound = True
+        while True:
+            if control is not None:
+                control.raise_if_cancelled()
+            if poll:
+                effect = NativePull(capability)
+                yield effect
+                value = effect.result()
+            else:
+                value = capability.call_sync(lambda x: x.pull())
+            if control is not None:
+                control.raise_if_cancelled()
+            if isinstance(value, NativeActivity):
+                if control is not None:
+                    if value.http_status is not None and 200 <= value.http_status < 300:
+                        control.mark_provider_started()
+                    elif value.http_status is None and control.provider_started:
+                        control.touch_network()
+                continue
+            if isinstance(value, (NativeCounted, NativeFailure, NativeCancelled)):
+                return
+            raise LLMProviderStartedError("invalid native recovery count observation")
+    finally:
+        try:
+            primary = sys.exc_info()[1]
+            outcome = capability.release_sync(reuse=False)
+            if outcome is not None and not outcome.is_detached:
+                if primary is None:
+                    raise LLMProviderStartedError("native recovery count close unconfirmed")
+                primary.add_note("native recovery count close unconfirmed")
+        finally:
+            if bound and control is not None:
+                control.unbind(capability)
+
+
 def iterate_native_model(
     host: NativeModelHost, binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedRequest | None,
     *, stream: bool, timeout_seconds: float, response_id: str, chain: bool,
@@ -1344,11 +1403,17 @@ def iterate_native_model(
         raise LLMTransportError("native presentation requires its admitted poll projection")
     if retained_prefix is not None and (encoded is not None or generation_input is not None or projection_bridge is not None or chain):
         raise _unsupported("conflicting retained generation prefix")
-    bound, native_request, proof = _admit(binding, request, encoded, stream=stream, chain=chain,
-                                           split=projection_bridge is not None or retained_prefix is not None, retained=generation_input is not None,
-                                           root_instructions=host.supports_root_instructions, shape_policy=host.supports_shape_policy,
-                                           anthropic_scope=host.supports_anthropic_scope,
-                                           subscription_access=native_subscription_available(host))
+    recovery = recovery_permit is not None
+    if recovery:
+        if not isinstance(binding, LLMEndpoint) or not host.owns_recovery_requests or encoded is not None or retained_prefix is not None:
+            raise _unsupported("native retained recovery binding")
+        bound, native_request, proof = binding, request, None
+    else:
+        bound, native_request, proof = _admit(binding, request, encoded, stream=stream, chain=chain,
+                                               split=projection_bridge is not None or retained_prefix is not None, retained=generation_input is not None,
+                                               root_instructions=host.supports_root_instructions, shape_policy=host.supports_shape_policy,
+                                               anthropic_scope=host.supports_anthropic_scope,
+                                               subscription_access=native_subscription_available(host))
     if control is not None:
         control.raise_if_cancelled()
     spec = bound.spec
@@ -1359,7 +1424,10 @@ def iterate_native_model(
     with admission(bound):
         left = None
         layout = NativeInputLayout()
-        if retained_prefix is not None:
+        if recovery:
+            source = NativeProjectionSource.RETAINED_RECOVERY
+            right_count = 0  # replaced by the exact native opened receipt
+        elif retained_prefix is not None:
             native_request, source = retained_prefix.prepare(spec.endpoint_id, native_request, marker_evidence=host.supports_marker_evidence)
             left = retained_prefix.token
             right_count = len(native_request.messages)
@@ -1394,9 +1462,16 @@ def iterate_native_model(
                 raise _failure(exc.failure) from exc
             raise
     try:
+        current_generation = True
+        left_count = left.count if left is not None else 0
+        if recovery:
+            projection = receipt.recovery_projection
+            if projection is None:
+                raise LLMTransportError("native recovery projection receipt unavailable")
+            left, left_count, right_count, current_generation = projection.left, projection.left_count, projection.right_count, projection.active_generation
         if not receipt.retry_pending:
-            on_prepared(NativePreparedEvidence(receipt.wire_bytes, left.count if left is not None else 0,
-                                               right_count, source, receipt.markers, left, receipt.wire_description, receipt.anthropic))
+            on_prepared(NativePreparedEvidence(receipt.wire_bytes, left_count,
+                                               right_count, source, receipt.markers, left, receipt.wire_description, receipt.anthropic, current_generation))
         elif retry_limit <= 1:
             raise LLMTransportError("unexpected logical retry admission")
         resource = _Stream(host, receipt.stream_id, receipt.poll_fd, response_id if presentation else None)

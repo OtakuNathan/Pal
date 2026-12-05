@@ -691,6 +691,14 @@ class NativeWireDescription:
 
 
 @dataclass(frozen=True, slots=True)
+class NativeRecoveryProjectionEvidence:
+    left_count: int
+    right_count: int
+    active_generation: bool
+    left: NativeLeftToken | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class NativeStreamReceipt:
     stream_id: int
     wire_bytes: int
@@ -700,6 +708,7 @@ class NativeStreamReceipt:
     compact_marker_count: int | None = None
     anthropic: NativeAnthropicEvidence | None = None
     retry_pending: bool = False
+    recovery_projection: NativeRecoveryProjectionEvidence | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -853,6 +862,25 @@ class RecoveryAction(IntEnum):
     ABORTED = 12
 
 
+class RecoveryBudgetSource(IntEnum):
+    LOCAL = 0
+    PROVIDER = 1
+    CONSERVATIVE = 2
+
+
+@dataclass(frozen=True, slots=True)
+class NativeRecoveryBudgetReceipt:
+    ticket: int
+    admitted: bool
+    estimate: int
+    target: int
+    estimate_high: int
+    premium: bool
+    source: RecoveryBudgetSource
+    count_failure: NativeFailure | None = None
+    instruction_id: str = ""
+
+
 RecoveryStep = tuple[int, int, int, int]
 RecoveryFragmentValue = tuple[object, tuple[str, ...]]
 RecoveryOptionsWire = tuple[bool, object | None]
@@ -867,6 +895,8 @@ class NativeRecoveryTransaction(Protocol):
     def abort(self, ticket: int) -> RecoveryStep: ...
     def transform(self, ticket: int) -> object | None: ...
     def permit(self, ticket: int) -> object | None: ...
+    def probe(self, ticket: int) -> object | None: ...
+    def finish_probe(self, ticket: int) -> object | None: ...
 
 
 class NativeModelBinding(Protocol):
@@ -875,6 +905,8 @@ class NativeModelBinding(Protocol):
     def retire(self, endpoint: str) -> tuple[int, int]: ...
     def retain(self, endpoints: tuple[str, ...]) -> tuple[int, int]: ...
     def recover_transform(self, value: object) -> Tagged: ...
+    def prepare_recovery_budget(self, value: tuple[object, int, bool]) -> Tagged: ...
+    def finish_recovery_budget(self, value: tuple[object, bool]) -> Tagged: ...
     def generate_recovery(self, value: tuple[RecoveryOptionsWire, str, bool, int, bool, CacheScopeWireValue | None, GenerationContextWire]) -> Tagged: ...
     def generate(self, value: tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue | None, GenerationContextWire] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue | None, GenerationContextWire, tuple[int, int]] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue | None, GenerationContextWire, tuple[int, int], RecoveryOptionsWire]) -> Tagged: ...
     def prepare_aux(self, value: AuxiliaryValue) -> Tagged: ...
@@ -984,6 +1016,7 @@ class NativeModelModule(Protocol):
     MODEL_RECOVERY_TRANSACTION_ENABLED: int
     MODEL_RECOVERY_BINDING_ENABLED: int
     MODEL_RECOVERY_REQUEST_ENABLED: int
+    MODEL_RECOVERY_BUDGET_ENABLED: int
     def RecoveryTransaction(self, endpoint: str, policy: RecoveryPolicyInput, first: RecoveryFragmentValue, discard: bool, binding: object | None) -> NativeRecoveryTransaction: ...
     def compile_request_policy(self, value: RequestPolicyValue) -> RequestPolicyDecision: ...
     def compile_retained_request_policy(self, value: RequestPolicyValue) -> RetainedPolicyDecision: ...
@@ -1287,6 +1320,10 @@ class NativeModelHost:
             self.owns_recovery_requests = self.owns_recovery_binding and binding_module.MODEL_RECOVERY_REQUEST_ENABLED == 1
         except AttributeError:
             self.owns_recovery_requests = False
+        try:
+            self.owns_recovery_budget = self.owns_recovery_requests and binding_module.MODEL_RECOVERY_BUDGET_ENABLED == 1
+        except AttributeError:
+            self.owns_recovery_budget = False
         self.compile_policy: Callable[[RequestPolicyValue], RequestPolicyDecision | RetainedPolicyDecision] | None
         try:
             self.compile_policy = binding_module.compile_retained_request_policy
@@ -1814,6 +1851,32 @@ class NativeModelHost:
             tuple(self.recovery_fragment(response) for response in retained),
             tuple(self.recovery_fragment(response) for response in discarded)))
 
+    @staticmethod
+    def _recovery_budget_receipt(value: Any) -> NativeRecoveryBudgetReceipt:
+        if type(value) is not tuple or len(value) != 9:
+            raise LLMTransportError("invalid native recovery budget receipt")
+        ticket, admitted, estimate, target, high, premium, source, failure, instruction_id = value
+        if (type(ticket) is not int or ticket <= 0 or type(admitted) is not bool
+                or any(type(n) is not int or n < 0 for n in (estimate, target, high))
+                or type(premium) is not bool or type(source) is not int or source not in (0, 1, 2)
+                or type(instruction_id) is not str):
+            raise LLMTransportError("invalid native recovery budget facts")
+        return NativeRecoveryBudgetReceipt(ticket, admitted, estimate, target, high, premium,
+            RecoveryBudgetSource(source), _failure(failure) if failure is not None else None, instruction_id)
+
+    def prepare_recovery_budget(self, command: object | None, *, timeout_ms: int, poll: bool) -> NativeRecoveryBudgetReceipt | NativeStreamReceipt:
+        if not self.owns_recovery_budget or command is None or type(timeout_ms) is not int or not 0 < timeout_ms <= 0xffffffff:
+            raise LLMTransportError("native recovery budget admission unavailable")
+        tagged = self._require().prepare_recovery_budget((command, timeout_ms, poll))
+        if tagged[0] == 2:
+            return self._opened_receipt(tagged[1], poll)
+        return self._recovery_budget_receipt(_tagged(tagged))
+
+    def finish_recovery_budget(self, command: object | None, *, cancelled: bool = False) -> NativeRecoveryBudgetReceipt:
+        if not self.owns_recovery_budget or command is None:
+            raise LLMTransportError("native recovery budget settlement unavailable")
+        return self._recovery_budget_receipt(_tagged(self._require().finish_recovery_budget((command, cancelled))))
+
     def generate_recovery(self, permit: object, response_id: str, *, stream: bool, timeout_ms: int,
                           poll: bool = False, cache_scope: NativeGenerationCacheScope | None = None,
                           context: NativeGenerationContext | None = None) -> NativeStreamReceipt:
@@ -1823,7 +1886,31 @@ class NativeModelHost:
             raise LLMTransportError("invalid native recovery generation identity")
         tagged = self._require().generate_recovery(((False, permit), response_id, stream, timeout_ms, poll,
             cache_scope.wire() if cache_scope is not None else None, (context or NativeGenerationContext()).wire()))
-        return self._opened_receipt(_tagged(tagged), poll)
+        if tagged[0] != 3:
+            raw = _tagged(tagged)  # Preserve typed refusal before reporting an invalid success.
+            receipt = self._opened_receipt(raw, poll)
+            if poll:
+                self.close_poll(receipt.stream_id)
+            self.close_stream(receipt.stream_id)
+            raise LLMTransportError("native recovery generation omitted projection evidence")
+        inner, left_count, right_count, active, access = tagged[1]
+        receipt = self._opened_receipt(_tagged(inner), poll)
+        try:
+            if (type(left_count) is not int or left_count < 0 or type(right_count) is not int or right_count < 0
+                    or type(active) is not bool):
+                raise LLMTransportError("invalid native recovery projection counts")
+            left = None
+            if access is not None:
+                if (not active or not left_count or type(access) is not tuple or len(access) != 3
+                        or type(access[0]) is not str or type(access[1]) is not str or type(access[2]) is not int or access[2] <= 0):
+                    raise LLMTransportError("invalid native recovery left authority")
+                left = NativeLeftToken(access[0], access[1], access[2], left_count)
+            return replace(receipt, recovery_projection=NativeRecoveryProjectionEvidence(left_count, right_count, active, left))
+        except BaseException:
+            if poll:
+                self.close_poll(receipt.stream_id)
+            self.close_stream(receipt.stream_id)
+            raise
 
     def generate(self, endpoint: str, request: LLMRequestIR, response_id: str, *, stream: bool, timeout_ms: int,
                  expected_wire: Mapping[str, Any] | None = None, config: EndpointConfiguration | None = None,

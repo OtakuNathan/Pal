@@ -66,6 +66,10 @@ struct HostStreamAccess {
   bool poll = false;
   HostNumber heartbeat_token{}; // one-time first-pull authority
 };
+struct RecoveryCountBinding {
+  RecoveryBindingRef binding;
+  std::uint64_t ticket;
+};
 class HostStreams {
   struct AssistantStream {
     ir::AssistantPreviewRef preview{};
@@ -81,6 +85,9 @@ class HostStreams {
     std::optional<Generate> recovery_origin;
     RecoveryBindingRef recovery_binding;
     std::optional<RecoveryPermit> recovery_attempt;
+    std::optional<budget::RecoverySeed> recovery_seed;
+    std::optional<LeftAccess> recovery_left;
+    std::optional<RecoveryCountBinding> recovery_count;
     HostNumber heartbeat_token{};
     std::variant<AssistantStream, HostCountPolicy, compact::AttemptId> payload{std::in_place_index<0>};
   };
@@ -110,7 +117,8 @@ public:
   std::optional<HostNumber> prepare(BoundService service, bool poll, std::optional<HostCountPolicy> terms = {},
                                     std::optional<compact::AttemptId> submission = {}, std::string cache_turn = {}, std::string capture_endpoint = {},
                                     HostNumber heartbeat_token = {}, std::string recovery_endpoint = {}, std::optional<Generate> origin = {},
-                                    std::optional<RecoveryPermit> continuation = {}) {
+                                    std::optional<RecoveryPermit> continuation = {}, std::optional<budget::RecoverySeed> recovery_seed = {},
+                                    std::optional<RecoveryCountBinding> recovery_count = {}, std::optional<LeftAccess> recovery_left = {}) {
     if(!service || !next_ || entries_.size() >= capacity_) return {};
     auto number = next_++;
     auto [where, inserted] = entries_.try_emplace(number);
@@ -123,6 +131,9 @@ public:
     where->second.recovery_endpoint = std::move(recovery_endpoint);
     where->second.recovery_origin = std::move(origin);
     where->second.recovery_attempt = std::move(continuation);
+    where->second.recovery_seed = std::move(recovery_seed);
+    where->second.recovery_count = std::move(recovery_count);
+    where->second.recovery_left = std::move(recovery_left);
     if(terms) where->second.payload.emplace<HostCountPolicy>(*terms);
     if(submission) where->second.payload.emplace<compact::AttemptId>(*submission);
     return HostNumber{number};
@@ -150,6 +161,8 @@ public:
     if(found == entries_.end() || !found->second.phase.dispatch<HostStreamMachine::Event::Refuse>()) host_invariant("native model stream refusal invariant");
     if(auto& attempt = found->second.recovery_attempt; attempt && !attempt->binding->finish(attempt->ticket))
       host_invariant("native recovery refusal ticket changed");
+    if(auto& count = found->second.recovery_count; count && !count->binding->budget_joined(count->ticket))
+      host_invariant("native recovery count refusal lost ticket");
     entries_.erase(found);
   }
   std::optional<HostStreamAccess> lookup(HostNumber number) const {
@@ -177,6 +190,21 @@ public:
     auto found = entries_.find(number.value);
     if(found == entries_.end() || !found->second.phase.dispatch<HostStreamMachine::Event::PullJoined>()) host_invariant("native model pull join invariant");
     auto invalid = [](std::string_view reason) { return HostObservation(host_failure(FailureKind::protocol, Extent::submitted, std::string(reason))); };
+    if(auto& count = found->second.recovery_count; count) {
+      if(auto* reported = std::get_if<Counted>(&value)) {
+        if(!count->binding->budget_report(count->ticket, reported->input_tokens)) return invalid("native recovery count receipt changed");
+      } else if(auto* failed = std::get_if<Failure>(&value)) {
+        if(!count->binding->budget_failed(count->ticket, *failed)) return invalid("native recovery count failure changed");
+      } else if(std::holds_alternative<Cancelled>(value)) {
+        if(!count->binding->budget_failed(count->ticket, host_failure(FailureKind::closed, Extent::unknown, "native recovery count cancelled")))
+          return invalid("native recovery count cancellation changed");
+      } else if(!std::holds_alternative<Activity>(value)) {
+        auto failed = host_failure(FailureKind::protocol, Extent::unknown, "unexpected native recovery count observation");
+        if(!count->binding->budget_failed(count->ticket, failed)) return invalid("native recovery count protocol changed");
+        return HostObservation(std::move(failed));
+      }
+      return HostObservation(std::move(value));
+    }
     if(auto* terms = std::get_if<HostCountPolicy>(&found->second.payload)) {
       if(auto* count = std::get_if<Counted>(&value)) return settle_count<Observed>(*terms, count->input_tokens, Extent::submitted);
       if(std::holds_alternative<Activity>(value) || std::holds_alternative<Failure>(value) || std::holds_alternative<Cancelled>(value))
@@ -233,7 +261,8 @@ public:
       if(auto* completed = std::get_if<Completed>(&result.value);
          completed && completed->response && completed->response->finish_reason == ir::Finish::length && found->second.recovery_origin) {
         result.recovery = std::make_shared<RecoveryBinding const>(recovery_owner_, found->second.service, std::move(found->second.recovery_endpoint),
-                                                                  std::move(*found->second.recovery_origin), completed->response);
+                                                                  std::move(*found->second.recovery_origin), completed->response,
+                                                                  std::move(found->second.recovery_seed), std::move(found->second.recovery_left));
         found->second.recovery_origin.reset();
         found->second.recovery_binding = result.recovery;
       }
@@ -277,6 +306,8 @@ public:
     if(found->second.recovery_binding) found->second.recovery_binding->joined();
     if(auto& attempt = found->second.recovery_attempt; attempt && !attempt->binding->finish(attempt->ticket))
       host_invariant("native recovery physical join ticket changed");
+    if(auto& count = found->second.recovery_count; count && !count->binding->budget_joined(count->ticket))
+      host_invariant("native recovery count physical join lost ticket");
     entries_.erase(found);
   }
   std::vector<HostNumber> open_ids() const {
@@ -678,11 +709,11 @@ public:
     return lefts_.write([input = std::move(input)](LeftTable& table) mutable { return table.synchronize(std::move(input)); });
   }
   budget::Reply measure_budget(budget::Input input) { return measure_request(std::move(input)).reply; }
-  budget::MeasuredRequest measure_request(budget::Input input, bool retain_usage = false, ir::RequestRef retained = {}) {
+  budget::MeasuredRequest measure_request(budget::Input input, bool retain_usage = false, ir::RequestRef retained = {}, bool retain_recovery = false) {
     auto admission = registry_.bind(input.key.endpoint).status();
     if(!admission && admission.code != RegistryCode::missing) return {budget::Code::closed, "native model registry not accepting budget"};
-    return budgets_.write([input = std::move(input), retain_usage, retained = std::move(retained)](budget::Book& book) mutable {
-      return book.measure_request(std::move(input), retain_usage, std::move(retained));
+    return budgets_.write([input = std::move(input), retain_usage, retained = std::move(retained), retain_recovery](budget::Book& book) mutable {
+      return book.measure_request(std::move(input), retain_usage, std::move(retained), retain_recovery);
     });
   }
   budget::Reply remember_budget(budget::Remember input) {
@@ -752,6 +783,63 @@ public:
       }
     });
   }
+  static HostRecoveryBudgetOpening recovery_budget_opening(recovery::BudgetResult value) {
+    return std::visit([](auto item) -> HostRecoveryBudgetOpening { return std::move(item); }, std::move(value));
+  }
+  template <class Done> void prepare_recovery_budget(HostRecoveryBudgetProbe input, Done done) {
+    auto binding = std::move(input.binding);
+    if(!binding || !input.timeout_ms || !binding->belongs(recovery_owner_, binding->endpoint())) {
+      done(HostRecoveryBudgetOpening(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid native recovery budget binding")));
+      return;
+    }
+    auto prepared = binding->prepare_budget(input.ticket, input.attempt, input.upper, std::move(input.previous));
+    if(auto* failed = std::get_if<Failure>(&prepared)) {
+      done(HostRecoveryBudgetOpening(std::move(*failed)));
+      return;
+    }
+    auto ticket = input.ticket;
+    if(!binding->budget_terms(ticket)) {
+      done(recovery_budget_opening(binding->settle_budget(ticket)));
+      return;
+    }
+    auto request = binding->budget_request(ticket);
+    auto service = binding->service();
+    auto number = streams_.write([service, poll = input.poll, binding, ticket](HostStreams& streams) mutable {
+      return streams.prepare(std::move(service), poll, {}, {}, {}, {}, {}, {}, {}, {}, {}, RecoveryCountBinding{std::move(binding), ticket});
+    });
+    if(!number) {
+      if(!binding->budget_failed(ticket, host_failure(FailureKind::unavailable, Extent::not_submitted, "native recovery count capacity")) ||
+         !binding->budget_joined(ticket))
+        host_invariant("native recovery count admission lost ticket");
+      done(recovery_budget_opening(binding->settle_budget(ticket)));
+      return;
+    }
+    bool split = request->has_prefix();
+    auto operation = service.continue_recovery_count({std::move(request), AuxKind::count, CountMode::generation, 0, input.timeout_ms, split});
+    invoke(std::move(operation), Extent::not_submitted,
+           [this, number = *number, binding = std::move(binding), ticket, done = std::move(done)](AuxPrepareResult result) mutable noexcept {
+             if(auto* opened = std::get_if<StreamOpened>(&result)) {
+               streams_.write([number, lower = opened->id](HostStreams& streams) { streams.publish(number, lower); });
+               done(HostRecoveryBudgetOpening(HostOpened{number, opened->wire_bytes, -1, {}, opened->compact_marker_count}));
+               return;
+             }
+             if(auto* counted = std::get_if<Counted>(&result)) {
+               if(!binding->budget_report(ticket, counted->input_tokens)) host_invariant("native recovery immediate count lost ticket");
+             } else if(auto* failed = std::get_if<Failure>(&result)) {
+               if(!binding->budget_failed(ticket, std::move(*failed))) host_invariant("native recovery immediate refusal lost ticket");
+             } else {
+               if(!binding->budget_failed(ticket, host_failure(FailureKind::protocol, Extent::unknown, "unexpected recovery count evidence")))
+                 host_invariant("native recovery count protocol lost ticket");
+             }
+             streams_.write([number](HostStreams& streams) { streams.refuse(number); });
+             done(recovery_budget_opening(binding->settle_budget(ticket)));
+           });
+  }
+  recovery::BudgetResult finish_recovery_budget(HostRecoveryBudgetFinish input) {
+    if(!input.binding || !input.binding->belongs(recovery_owner_, input.binding->endpoint()))
+      return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid native recovery budget settlement");
+    return input.binding->settle_budget(input.ticket, input.cancelled);
+  }
   template <class Done> void generate_recovery(HostRecoveryGenerate input, Done done) {
     auto binding = input.permit.binding;
     if(!binding || !input.timeout_ms || input.response_id.empty() || !binding->belongs(recovery_owner_, binding->endpoint())) {
@@ -764,12 +852,36 @@ public:
       return;
     }
     auto prepared = std::move(std::get<recovery::Candidate>(candidate));
+    RecoveryProjectionFacts facts{0,
+                                  static_cast<std::uint64_t>(prepared.request->messages->size()),
+                                  registry_.bind(std::string(binding->endpoint())).same_generation(binding->service()),
+                                  {}};
+    if(prepared.request->left)
+      facts.left = prepared.request->left->read([](ir::FrozenLeftData const& data) { return static_cast<std::uint64_t>(data.message_count); });
+    if((prepared.request->frozen_input && !budget::add(facts.right, prepared.request->frozen_input->count)) ||
+       (prepared.request->active_input && !budget::add(facts.right, prepared.request->active_input->count))) {
+      done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native recovery projection count overflow")));
+      return;
+    }
+    if(facts.left && facts.active_generation) {
+      if(auto access = binding->original_left()) {
+        auto current = lefts_.read([access = *access, right = prepared.request->messages, active = prepared.request->active_input](
+                                       LeftTable const& table) mutable { return table.resolve(std::move(access), std::move(right), std::move(active)); });
+        if(auto* left = std::get_if<ir::FrozenLeftRef>(&current); left && *left == prepared.request->left) facts.left_access = std::move(access);
+      }
+    }
     HostGenerate command{{std::string(binding->endpoint()), {}, input.timeout_ms}, std::move(input.response_id), input.stream};
     command.poll = input.poll;
     command.cache_scope = std::move(input.cache_scope);
     command.context = std::move(input.context);
     command.recovery.continuation = std::move(input.permit);
-    generate(std::move(command), std::move(done), std::move(prepared.request));
+    generate(
+        std::move(command),
+        [done = std::move(done), facts = std::move(facts)](HostGenerateResult result) mutable noexcept {
+          if(auto* opened = std::get_if<HostOpened>(&result)) opened->recovery_projection = std::move(facts);
+          done(std::move(result));
+        },
+        std::move(prepared.request));
   }
   template <class Done> void generate(HostGenerate input, Done done, ir::RequestRef retained = {}) {
     if(!input.retry.limit || input.retry.entropy > 1000000 ||
@@ -811,6 +923,7 @@ public:
       done(HostGenerateResult(host_failure(FailureKind::closed)));
       return;
     }
+    auto recovery_left = input.recovery.capture ? input.left : std::nullopt;
     auto decoded = retained ? bind_left(std::move(retained), std::move(input.left))
                             : decode_projection(std::move(input.input.request), std::move(input.left), std::move(input.input.right_batch),
                                                 std::move(input.input.frozen_tools), std::move(input.input.frozen_input), std::move(input.input.message_slots),
@@ -820,7 +933,7 @@ public:
       return;
     }
     auto request = std::move(std::get<ir::RequestRef>(decoded));
-    if(continuation && request->policy.max_output_tokens != continuation->upper) {
+    if(continuation && (request->policy.max_output_tokens != continuation->upper || !continuation->binding->owns_candidate(continuation->ticket, request))) {
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native recovery output reservation changed")));
       return;
     }
@@ -857,7 +970,7 @@ public:
                      std::move(scope),   std::move(input.context)};
     if(claim) {
       open_generation(std::move(service), std::move(endpoint), std::move(command), input.poll, true, std::move(done), claim, input.retry,
-                      input.recovery.capture, std::move(continuation));
+                      input.recovery.capture, std::move(continuation), std::move(input.recovery_budget), std::move(recovery_left));
       return;
     }
     if(capture) {
@@ -871,21 +984,23 @@ public:
         auto operation = previous->service.drop_keepalive({std::move(previous->ticket)});
         invoke(std::move(operation), Extent::not_submitted,
                [this, service, endpoint = std::move(endpoint), command = std::move(command), poll = input.poll, done = std::move(done), options = input.retry,
-                retain_recovery = input.recovery.capture, continuation = std::move(continuation)](CloseResult result) mutable noexcept {
+                retain_recovery = input.recovery.capture, continuation = std::move(continuation), recovery_seed = std::move(input.recovery_budget),
+                recovery_left = std::move(recovery_left)](CloseResult result) mutable noexcept {
                  if(auto* error = std::get_if<Failure>(&result)) done(HostGenerateResult(std::move(*error)));
                  else
                    open_generation(std::move(service), std::move(endpoint), std::move(command), poll, true, std::move(done), {}, options, retain_recovery,
-                                   std::move(continuation));
+                                   std::move(continuation), std::move(recovery_seed), std::move(recovery_left));
                });
         return;
       }
     }
     open_generation(std::move(service), std::move(endpoint), std::move(command), input.poll, capture, std::move(done), {}, input.retry, input.recovery.capture,
-                    std::move(continuation));
+                    std::move(continuation), std::move(input.recovery_budget), std::move(recovery_left));
   }
   template <class Done>
   void open_generation(BoundService service, std::string endpoint, Generate command, bool poll, bool capture, Done done, std::optional<HostNumber> claim = {},
-                       RetryOptions options = {}, bool retain_recovery = false, std::optional<RecoveryPermit> continuation = {}) {
+                       RetryOptions options = {}, bool retain_recovery = false, std::optional<RecoveryPermit> continuation = {},
+                       std::optional<budget::RecoverySeed> recovery_seed = {}, std::optional<LeftAccess> recovery_left = {}) {
     if(continuation && !continuation->binding->can_start(continuation->ticket, continuation->previous)) {
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native recovery permit is not current")));
       return;
@@ -903,12 +1018,13 @@ public:
       done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted, "native compact token retired")));
       return;
     }
-    auto number =
-        streams_.write([service, poll, turn = command.cache_scope ? command.cache_scope->turn : std::string{},
-                        capture_endpoint = capture ? endpoint : std::string{}, recovery_endpoint = retain_recovery ? std::move(endpoint) : std::string{},
-                        origin = retain_recovery ? std::optional<Generate>(command) : std::nullopt, continuation](HostStreams& streams) mutable {
+    auto number = streams_.write(
+        [service, poll, turn = command.cache_scope ? command.cache_scope->turn : std::string{}, capture_endpoint = capture ? endpoint : std::string{},
+         recovery_endpoint = retain_recovery ? std::move(endpoint) : std::string{}, origin = retain_recovery ? std::optional<Generate>(command) : std::nullopt,
+         continuation, recovery_seed = retain_recovery ? std::move(recovery_seed) : std::nullopt,
+         recovery_left = retain_recovery ? std::move(recovery_left) : std::nullopt](HostStreams& streams) mutable {
           return streams.prepare(std::move(service), poll, {}, {}, std::move(turn), std::move(capture_endpoint), {}, std::move(recovery_endpoint),
-                                 std::move(origin), std::move(continuation));
+                                 std::move(origin), std::move(continuation), std::move(recovery_seed), {}, std::move(recovery_left));
         });
     if(!number) {
       done(HostGenerateResult(host_failure(FailureKind::unavailable)));
@@ -1786,16 +1902,18 @@ public:
 
 private:
   template <class Done> static void measure_planned(ModelHostState& state, budget::PlanningInput input, bool retain_usage, bool retain_input, Done done) {
-    auto measured = state.measure_request(std::move(input.request), retain_usage);
+    auto measured = state.measure_request(std::move(input.request), retain_usage, {}, retain_input);
     // The constexpr policy runs to completion in this stack frame.
     budget::plan_budget(measured.reply, input.limits, [&measured, &done, retain_input, limits = input.limits](budget::Planned plan) noexcept {
       std::optional<budget::GenerateSeed> generation;
       if(retain_input && plan.measured)
-        generation.emplace(budget::GenerateSeed{measured.endpoint,
-                                                measured.right,
-                                                {limits.standard},
-                                                {limits.window, limits.max_input, limits.standard, plan.measured.estimate, plan.policy.target},
-                                                measured.active_input});
+        generation.emplace(
+            budget::GenerateSeed{measured.endpoint,
+                                 measured.right,
+                                 {limits.standard},
+                                 {limits.window, limits.max_input, limits.standard, plan.measured.estimate, plan.policy.target},
+                                 measured.active_input,
+                                 measured.recovery ? std::optional<budget::RecoverySeed>(budget::RecoverySeed{measured.recovery, limits}) : std::nullopt});
       std::optional<budget::CountSeed> seed;
       if(plan.policy.terms) seed.emplace(budget::CountSeed{std::move(measured.endpoint), std::move(measured.right), *plan.policy.terms, measured.active_input});
       done(budget::PreparedGeneration{{{std::move(plan), std::move(seed)}, std::move(measured.usage)}, std::move(generation)});
@@ -1895,6 +2013,16 @@ public:
     }
     return result;
   }
+  HostRecoveryBudgetOpening prepare_recovery_budget(HostRecoveryBudgetProbe value) noexcept {
+    return open_stream<HostRecoveryBudgetOpening>(std::move(value), [](ModelHostState& state, HostRecoveryBudgetProbe input, auto done) {
+      state.prepare_recovery_budget(std::move(input), std::move(done));
+    });
+  }
+  recovery::BudgetResult finish_recovery_budget(HostRecoveryBudgetFinish value) noexcept {
+    return wait<recovery::BudgetResult>(
+        [value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.finish_recovery_budget(std::move(value))); },
+        host_failure(FailureKind::closed), host_failure(FailureKind::unavailable));
+  }
   HostGenerateResult generate_recovery(HostRecoveryGenerate value) noexcept {
     return open_stream<HostGenerateResult>(
         std::move(value), [](ModelHostState& state, HostRecoveryGenerate input, auto done) { state.generate_recovery(std::move(input), std::move(done)); });
@@ -1932,6 +2060,7 @@ private:
 public:
   HostGenerateResult generate_retained(RetainedGenerate value) noexcept {
     if(value.response_id.empty()) return host_failure(FailureKind::invalid_request, Extent::not_submitted, "missing response identity");
+    auto recovery_seed = value.opening.seed.recovery;
     return open_measured<HostGenerateResult>(std::move(value.opening),
                                              HostGenerate{{},
                                                           std::move(value.response_id),
@@ -1943,7 +2072,8 @@ public:
                                                           std::move(value.cache_scope),
                                                           std::move(value.context),
                                                           value.retry,
-                                                          std::move(value.recovery)},
+                                                          std::move(value.recovery),
+                                                          std::move(recovery_seed)},
                                              [](ModelHostState& state, HostGenerate input, auto done, ir::RequestRef right) {
                                                state.generate(std::move(input), std::move(done), std::move(right));
                                              });

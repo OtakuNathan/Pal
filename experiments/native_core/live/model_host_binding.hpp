@@ -30,6 +30,18 @@ struct RecoveryGenerationCommand {
   };
   std::optional<Payload> value;
 };
+struct RecoveryBudgetProbeCommand {
+  struct Payload {
+    RecoveryWeakBinding binding;
+    std::uint64_t ticket, attempt, upper;
+    ::pal::native_v1::ir::ResponseRef previous;
+  };
+  std::optional<Payload> value;
+};
+struct RecoveryBudgetFinishCommand {
+  RecoveryWeakBinding binding;
+  std::uint64_t ticket = 0;
+};
 class RecoveryTransaction {
   using Binding = ::pal::native_v1::model::RecoveryBindingRef;
   using Action = ::pal::native_v1::model::recovery::Action;
@@ -39,7 +51,7 @@ class RecoveryTransaction {
   std::string endpoint_;
   Binding binding_;
   ::pal::native_v1::model::recovery::Transaction value_;
-  std::uint64_t issued_ = 0;
+  std::uint64_t issued_ = 0, probe_issued_ = 0;
   Step settle(Step step) noexcept {
     if(step.action == Action::complete || step.action == Action::original || step.action == Action::aborted) binding_.reset();
     return step;
@@ -71,6 +83,21 @@ public:
     auto command = value_.transform(ticket.value);
     if(!command || endpoint_.empty()) return {};
     return RecoveryCommand{::pal::native_v1::model::HostRecoveryTransform{endpoint_, std::move(*command), {}}, binding_, bool(binding_)};
+  }
+  RecoveryBudgetProbeCommand probe(Ticket ticket) {
+    auto step = value_.step();
+    if(!binding_ || step.ticket != ticket.value || probe_issued_ == ticket.value ||
+       (step.action != Action::probe_escalation && step.action != Action::probe_continuation))
+      return {};
+    probe_issued_ = ticket.value;
+    return RecoveryBudgetProbeCommand{RecoveryBudgetProbeCommand::Payload{binding_, step.ticket, step.attempt, step.upper, value_.current_response()}};
+  }
+  RecoveryBudgetFinishCommand finish_probe(Ticket ticket) {
+    auto step = value_.step();
+    if(!binding_ || step.ticket != ticket.value || probe_issued_ != ticket.value ||
+       (step.action != Action::probe_escalation && step.action != Action::probe_continuation))
+      return {};
+    return RecoveryBudgetFinishCommand{binding_, step.ticket};
   }
   RecoveryGenerationCommand permit(Ticket ticket) {
     auto step = value_.step();
@@ -252,6 +279,14 @@ public:
   auto recover_transform(::pal::native_v1::model::HostRecoveryTransform value) noexcept {
     Unlock unlock;
     return lane_->recover_transform(std::move(value));
+  }
+  auto prepare_recovery_budget(::pal::native_v1::model::HostRecoveryBudgetProbe value) noexcept {
+    Unlock unlock;
+    return lane_->prepare_recovery_budget(std::move(value));
+  }
+  auto finish_recovery_budget(::pal::native_v1::model::HostRecoveryBudgetFinish value) noexcept {
+    Unlock unlock;
+    return lane_->finish_recovery_budget(std::move(value));
   }
   auto generate_recovery(::pal::native_v1::model::HostRecoveryGenerate value) noexcept {
     Unlock unlock;

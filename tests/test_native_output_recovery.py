@@ -195,6 +195,11 @@ def test_strict_runtime_length_recovery_uses_native_transform_and_preserves_orac
         native_model_host=host,native_model_auto=True,native_model_required=True,native_projection_bridge=NativeProjectionBridge(host,direct=True))
     runtime=LLMRuntime(EndpointResolver(endpoints=(spec,)),Settings("recovery"),endpoint_invoker=invoker)
     try:
+        original_budget = runtime._budget_program
+        def guarded_budget(endpoint, request, **kwargs):
+            assert "max_output_recovery_stage" not in request.metadata, "recovery budget must remain in the native owner"
+            return original_budget(endpoint, request, **kwargs)
+        monkeypatch.setattr(runtime, "_budget_program", guarded_budget)
         original_generate = host.generate
         def external_generate(*args, **kwargs):
             assert kwargs.get("recovery_permit") is None, "native recovery must not pass Python request data to generation"
@@ -473,8 +478,13 @@ def test_native_owned_recovery_request_exact_wire(native_module, shape, scoped, 
             submit = tx.budget(probe[1], True)
             permit = tx.permit(submit[1])
             oracle = continuation_request(oracle, current, max_output_tokens=256, attempt=index)
-            current = terminal(host.generate_recovery(permit, f"next-{index}", stream=False, timeout_ms=3000),
-                               f"next-{index}")
+            opened = host.generate_recovery(permit, f"next-{index}", stream=False, timeout_ms=3000)
+            facts = opened.recovery_projection
+            assert facts is not None and facts.active_generation
+            assert facts.left_count == (3 if frozen else 0)
+            assert facts.right_count == len(full.messages) + 2 * index - facts.left_count
+            assert facts.left == left
+            current = terminal(opened, f"next-{index}")
             assert seen[-1] == expected(oracle)
             if scoped:
                 # The provider owns the visibility boundary, so the prior
@@ -502,6 +512,216 @@ def test_native_owned_recovery_request_exact_wire(native_module, shape, scoped, 
             tx.abort(tx.step()[1])
         host.close()
         oracle_host.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+
+
+@pytest.mark.parametrize("count_mode", ["allowed", "over_budget", "optional_failure"])
+def test_native_recovery_budget_count_is_pinned_and_physically_joined(native_module, monkeypatch, tmp_path, count_mode):
+    import asyncio
+    from pal.llm.contracts import collect_generation
+    from pal.llm.endpoint import ShapeEndpointInvoker
+    from pal.llm.native_model_invocation import NativeProjectionBridge
+    from pal.llm.native_model_service import NativeRecoveryBudgetReceipt, NativeStreamReceipt, RecoveryBudgetSource
+    from pal.llm.runtime import EndpointResolver, LLMRuntime
+    from pal.llm.transport import DirectEndpointTransport
+    from tests.test_model_switch import Settings, endpoint
+
+    requests = []
+    counts = []
+    generations = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            value = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            requests.append((self.path, value))
+            code = 200
+            if self.path.endswith("/count_tokens"):
+                counts.append(value)
+                if len(counts) == 1:
+                    result = {"input_tokens": 10}
+                elif count_mode == "optional_failure":
+                    code, result = 500, {"type":"error", "error":{"type":"overloaded_error","message":"fixture"}}
+                else:
+                    result = {"input_tokens": 10 if count_mode == "allowed" else 5000}
+            else:
+                generations.append(value)
+                result = response_for(WireShape.ANTHROPIC_MESSAGES, "first" if len(generations)==1 else " second",
+                                      len(generations)==1, len(generations))
+            body = json.dumps(result).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host = NativeModelHost(native_module)
+    host.configure_secrets(tmp_path)
+    monkeypatch.setenv("PAL_NATIVE_RECOVERY_COUNT", "synthetic")
+    def forbidden(*_, **__):
+        pytest.fail("native recovery count must not use a Python provider/budget path")
+    config_log = []
+    real_plan = host.prepare_endpoint_plan
+    def local_plan(config):
+        local = replace(config, base_url=f"http://127.0.0.1:{server.server_port}/original/v1")
+        config_log.append(local)
+        return real_plan(local)
+    monkeypatch.setattr(host, "prepare_endpoint_plan", local_plan)
+
+    spec = endpoint("recovery", "claude-offline", provider="anthropic", wire_shape="anthropic_messages",
+                    transport="http", base_url="https://api.anthropic.com", credential_ref="PAL_NATIVE_RECOVERY_COUNT",
+                    context_window=2048, max_output_tokens=128, supports_streaming=False,
+                    supports_response_continuation=False, thinking_levels_blob=["off"], default_thinking_level="off",
+                    capabilities_blob={"prompt_cache":{"enabled":False},
+                        "max_output_recovery":{"enabled":True,"upper_limit":128,"max_continuations":1}})
+    invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden),
+        native_model_host=host, native_model_auto=True, native_model_required=True,
+        native_projection_bridge=NativeProjectionBridge(host,direct=True))
+    runtime = LLMRuntime(EndpointResolver(endpoints=(spec,)),Settings("recovery"),endpoint_invoker=invoker)
+    decisions = []
+    try:
+        bridge = invoker.native_projection_bridge
+        assert bridge is not None
+        original_prepare, original_left = bridge.prepare, bridge.measured_left
+        def guarded_prepare(endpoint, request):
+            assert "max_output_recovery_stage" not in request.metadata, "recovery may not re-materialize the native projection"
+            return original_prepare(endpoint, request)
+        def guarded_left(endpoint, request):
+            assert "max_output_recovery_stage" not in request.metadata, "recovery may not republish L"
+            return original_left(endpoint, request)
+        monkeypatch.setattr(bridge,"prepare",guarded_prepare)
+        monkeypatch.setattr(bridge,"measured_left",guarded_left)
+        published = invoker._binding(spec)
+        generation_receipts = []
+        real_generate = host.generate_recovery
+        def observe_generation(*args, **kwargs):
+            receipt = real_generate(*args, **kwargs)
+            generation_receipts.append(receipt.recovery_projection)
+            return receipt
+        monkeypatch.setattr(host,"generate_recovery",observe_generation)
+        original_budget = runtime._budget_program
+        def guarded_budget(endpoint, request, **kwargs):
+            assert "max_output_recovery_stage" not in request.metadata
+            return original_budget(endpoint, request, **kwargs)
+        monkeypatch.setattr(runtime,"_budget_program",guarded_budget)
+        real_probe = host.prepare_recovery_budget
+        def swap_before_probe(command, **kwargs):
+            assert config_log
+            # Publish a different generation before the recovery count.
+            host.mount(replace(config_log[-1], base_url=f"http://127.0.0.1:{server.server_port}/replacement/v1"))
+            opened = real_probe(command, **kwargs)
+            assert isinstance(opened, NativeStreamReceipt)
+            return opened
+        monkeypatch.setattr(host,"prepare_recovery_budget",swap_before_probe)
+        real_finish = host.finish_recovery_budget
+        def observe_finish(command, **kwargs):
+            result = real_finish(command, **kwargs)
+            decisions.append(result)
+            return result
+        monkeypatch.setattr(host,"finish_recovery_budget",observe_finish)
+        request = LLMRequestIR((LLMMessageIR(MessageRole.USER,(TextPartIR("question"),)),),(),GenerationPolicyIR(128))
+        result = asyncio.run(collect_generation(runtime.generate(request))).response
+        assert len(counts)==2 and len(decisions)==1
+        assert invoker.transport.is_current_binding(published)
+        decision = decisions[0]
+        assert isinstance(decision, NativeRecoveryBudgetReceipt)
+        assert all(path.startswith("/original/") for path, _ in requests)
+        if count_mode == "allowed":
+            assert decision.admitted and decision.source == RecoveryBudgetSource.PROVIDER
+            assert len(generation_receipts) == 1 and generation_receipts[0] is not None
+            assert not generation_receipts[0].active_generation
+            assert result.text=="first second" and result.finish_reason.value=="stop" and len(generations)==2
+            assert "Output limit reached" in json.dumps(generations[1])
+        else:
+            assert not decision.admitted and result.text=="first" and result.finish_reason.value=="length"
+            assert len(generations)==1
+            if count_mode == "optional_failure":
+                assert decision.source == RecoveryBudgetSource.CONSERVATIVE and decision.count_failure is not None
+            else:
+                assert decision.source == RecoveryBudgetSource.PROVIDER and decision.estimate==5000
+    finally:
+        runtime.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+
+
+@pytest.mark.parametrize("mode", ["explicit", "hybrid"])
+def test_native_recovery_cache_receipts_use_exact_observer_message_ids(native_module, monkeypatch, tmp_path, mode):
+    import asyncio
+    from pal.llm.contracts import collect_generation
+    from pal.llm.endpoint import ShapeEndpointInvoker
+    from pal.llm.ir import PromptRegionIR
+    from pal.llm.native_model_invocation import NativeProjectionBridge
+    from pal.llm.runtime import EndpointResolver, LLMRuntime
+    from pal.llm.transport import DirectEndpointTransport
+    from tests.test_model_switch import Settings, endpoint
+
+    wires = []
+    model = "gpt-6.2-sol"
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            wire = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path.endswith("/input_tokens"):
+                value = {"object":"response.input_tokens","input_tokens":1000}
+            else:
+                wires.append(wire)
+                value = response_for(WireShape.OPENAI_RESPONSE, "first" if len(wires)==1 else " second", len(wires)==1,len(wires))
+                value["model"] = model
+            body = json.dumps(value).encode()
+            self.send_response(200)
+            self.send_header("Content-Type","application/json")
+            self.send_header("Content-Length",str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1",0),Handler)
+    thread = threading.Thread(target=server.serve_forever,daemon=True)
+    thread.start()
+    host = NativeModelHost(native_module)
+    host.configure_secrets(tmp_path)
+    monkeypatch.setenv("PAL_NATIVE_MARKER_RECOVERY","synthetic")
+    real_plan=host.prepare_endpoint_plan
+    monkeypatch.setattr(host,"prepare_endpoint_plan",lambda config: real_plan(replace(config,base_url=f"http://127.0.0.1:{server.server_port}/v1")))
+    def forbidden(*_,**__):
+        pytest.fail("native marker recovery must not invoke the Python provider transport")
+    spec=endpoint("recovery-marker",model,provider="openai",wire_shape="openai_response",transport="http",
+                  base_url="https://api.openai.com/v1",credential_ref="PAL_NATIVE_MARKER_RECOVERY",supports_streaming=False,
+                  supports_response_continuation=False,thinking_levels_blob=["high"],default_thinking_level="high",max_output_tokens=512,
+                  capabilities_blob={"prompt_cache":{"mode":mode},"max_output_recovery":{"enabled":True,"upper_limit":512,"max_continuations":1}})
+    bridge=NativeProjectionBridge(host,direct=True)
+    invoker=ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden),
+        native_model_host=host,native_model_auto=True,native_model_required=True,native_projection_bridge=bridge)
+    runtime=LLMRuntime(EndpointResolver(endpoints=(spec,)),Settings("recovery-marker"),endpoint_invoker=invoker)
+    try:
+        material=[LLMMessageIR(MessageRole.SYSTEM,(TextPartIR("stable " * 600),),message_id="system",prompt_region=PromptRegionIR.STABLE_SYSTEM)]
+        for index in range(8):
+            material.extend((
+                LLMMessageIR(MessageRole.USER,(TextPartIR(f"question-{index} " * 100),),message_id=f"u{index}",prompt_region=PromptRegionIR.SETTLED_HISTORY),
+                LLMMessageIR(MessageRole.ASSISTANT,(TextPartIR(f"answer-{index} " * 100),),message_id=f"a{index}",prompt_region=PromptRegionIR.SETTLED_HISTORY),
+            ))
+        material.append(LLMMessageIR(MessageRole.USER,(TextPartIR("continue work"),),message_id="current",prompt_region=PromptRegionIR.ACTIVE_INPUT))
+        request=LLMRequestIR(tuple(material),(),GenerationPolicyIR(512),logical_scope_id="pal:resident",
+                             metadata={"turn_id":"recovery-marker-turn","llm_round_index":1})
+        result=asyncio.run(collect_generation(runtime.generate(request))).response
+        assert result.finish_reason.value=="stop" and result.text=="first second"
+        assert len(wires)==2
+        assert "Output limit reached" in json.dumps(wires[1])
+        recent=invoker.prompt_cache.snapshot()["recent_attempts"]
+        assert any(attempt.get("native_projection_source")=="native_retained_recovery" for attempt in recent)
+    finally:
+        runtime.close()
         server.shutdown()
         server.server_close()
         thread.join(2)

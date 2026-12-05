@@ -252,6 +252,15 @@ class ShapeEndpointInvoker:
                 raise LLMEndpointSpecStaleError("native endpoint composition retired before admission")
             yield
 
+    @contextlib.contextmanager
+    def _native_recovery_admission(self, binding: LLMEndpoint):
+        # The native permit proves the original generation. An observer
+        # descriptor must never republish it into the active route index.
+        with self._binding_lock:
+            if self._native_closing or not isinstance(self.transport, DirectEndpointTransport) or not self.transport.native_only:
+                raise LLMEndpointSpecStaleError("native recovery owner is closing")
+            yield
+
     def _binding(self, endpoint: LLMEndpointModel) -> EndpointCodec:
         with self._binding_lock:
             if isinstance(self.transport, DirectEndpointTransport):
@@ -756,12 +765,17 @@ class ShapeEndpointInvoker:
         retry_limit: int = 1,
         recovery_permit: object | None = None,
     ) -> Iterator[NativeUpdate]:
-        binding = self._binding(endpoint)
+        if recovery_permit is not None:
+            if not isinstance(self.transport, DirectEndpointTransport):
+                raise LLMTransportError("native recovery requires a detached endpoint descriptor")
+            binding = self.transport.detached_native_binding(endpoint)
+        else:
+            binding = self._binding(endpoint)
         if isinstance(binding, LLMEndpoint):
             stream = stream or binding.auth.force_stream
         endpoint = binding.spec
         native_host = self.native_model_host
-        if native_host is not None and self.native_model_auto:
+        if native_host is not None and self.native_model_auto and recovery_permit is None:
             with self._binding_lock:
                 reason = NativeRouteAdmission.select(binding, request, root_instructions=native_host.supports_root_instructions,
                                                    shape_policy=native_host.supports_shape_policy,
@@ -1129,7 +1143,7 @@ class ShapeEndpointInvoker:
                     native_host, binding, request, encoded, stream=stream,
                     timeout_seconds=timeout_seconds, response_id=request_id, chain=chain,
                     control=stream_control, on_head=native_head, on_prepared=native_prepared,
-                    admission=self._native_admission, poll=poll_native,
+                    admission=self._native_recovery_admission if recovery_permit is not None else self._native_admission, poll=poll_native,
                     projection_bridge=self.native_projection_bridge, generation_input=generation_input if native_direct else None,
                     presentation=presentation, on_evidence=lambda value: evidence.observe_native(value), on_parent_head=native_head,
                     on_socket_send=native_socket_send, on_socket_frame=native_socket_frame,
@@ -1300,6 +1314,7 @@ class ShapeEndpointInvoker:
                                     tuple(point.message_id for point in plan.native_markers.points) if plan.native_markers is not None else
                                     plan.native_anthropic.applied if plan.native_anthropic is not None else (), **diag)
                             if (resident and submitted and plan.reminder and plan.mode == "explicit"
+                                    and (prepared_receipt is None or prepared_receipt.current_generation)
                                     and (encoded is not None and encoded.applied_cache_breakpoint_message_ids
                                          or plan.native_markers is not None and plan.native_markers.points or offered_token is not None)):
                                 try:

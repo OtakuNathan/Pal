@@ -939,6 +939,12 @@ BEGIN_CLASS(pal_live, RecoveryTransaction)
     BEGIN_MEMBER_CALLABLE_GROUP(transform)
         DECL_MEMBER_FUNCTION(::portal::pal_live::RecoveryCommand, ::pal::native_v1::model::recovery::Ticket)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(probe)
+        DECL_MEMBER_FUNCTION(::portal::pal_live::RecoveryBudgetProbeCommand, ::pal::native_v1::model::recovery::Ticket)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(finish_probe)
+        DECL_MEMBER_FUNCTION(::portal::pal_live::RecoveryBudgetFinishCommand, ::pal::native_v1::model::recovery::Ticket)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(permit)
         DECL_MEMBER_FUNCTION(::portal::pal_live::RecoveryGenerationCommand, ::pal::native_v1::model::recovery::Ticket)
     END_MEMBER_CALLABLE_GROUP
@@ -1073,6 +1079,12 @@ BEGIN_CLASS(pal_live, ModelHost)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(recover_transform)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::Observed, ::pal::native_v1::model::HostRecoveryTransform)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(prepare_recovery_budget)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostRecoveryBudgetOpening, ::pal::native_v1::model::HostRecoveryBudgetProbe)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(finish_recovery_budget)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::recovery::BudgetResult, ::pal::native_v1::model::HostRecoveryBudgetFinish)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(generate_recovery)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostGenerateResult, ::pal::native_v1::model::HostRecoveryGenerate)
