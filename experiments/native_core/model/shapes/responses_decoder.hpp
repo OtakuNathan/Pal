@@ -215,8 +215,8 @@ inline ir::Result<bool> same_response_content(EndpointConfig const& config, ir::
                   (left.at("arguments").is_string() && left.at("arguments").get_ref<std::string const&>().empty())))
       return true;
     if(!present(left, "arguments")) return call.arguments.empty();
-    if(left.at("arguments").is_string() && present(right, "arguments") && right.at("arguments").is_string())
-      return left.at("arguments") == right.at("arguments");
+    if(left.at("arguments").is_string() && present(right, "arguments") && right.at("arguments").is_string() && left.at("arguments") == right.at("arguments"))
+      return true;
     RESP_TRY(args, decode_arguments_result(left.at("arguments")));
     return equivalent_json(args, call.arguments);
   }
@@ -441,6 +441,45 @@ class ResponsesDecoder final {
     auto result = settle(config, response, finish, outer);
     return response_observation(std::move(result), ReplayProof::exact, std::move(evidence));
   }
+  ir::Result<ObservationBatchCore> close_item(EndpointConfig const& config, ir::Json final) {
+    RESP_REQUIRE(active && item_open(), "responses closure without active item");
+    const bool implicit_block_close = phase.state() == Phase::State::BlockOpen || phase.state() == Phase::State::BlockTextDone;
+    RESP_REQUIRE(phase.state() == Phase::State::ItemOpen || phase.state() == Phase::State::ArgumentsDone || implicit_block_close,
+                 "responses item closed before block");
+    RESP_TRY(a, response_item_id(draft, *active, items.size()));
+    RESP_TRY(id, response_item_id(draft, final, items.size()));
+    RESP_REQUIRE(a == id, "responses item identity changed");
+    if(phase.state() == Phase::State::ArgumentsDone) {
+      RESP_REQUIRE(present(final, "arguments"), "responses completed arguments missing");
+      RESP_TRY(a_args, decode_arguments_result(active->at("arguments")));
+      RESP_TRY(b_args, decode_arguments_result(final.at("arguments")));
+      RESP_REQUIRE(equivalent_json(a_args, b_args), "responses completed arguments changed");
+    }
+    RESP_TRY(same, same_response_content(config, *active, final, true));
+    RESP_REQUIRE(same, "responses item content mismatch");
+    // The upstream SDK accepts the final item as authoritative closure
+    // even when content_part.done is absent. Only an exact verified
+    // final item can close the pending block through the existing
+    // Jacquard CloseBlock transition; no speculative part is committed.
+    if(implicit_block_close) transition<Phase::Event::CloseBlock>();
+    ObservationBatchCore observations;
+    RESP_TRY(item_kind, required_text(final, "type"));
+    if(item_kind == "function_call") {
+      RESP_TRY(call, response_call(final));
+      auto call_id = call.call_id;
+      RESP_TRY(observed, draft.call_result(std::move(call)));
+      RESP_STATUS(observations.add_result(std::move(observed)));
+      RESP_TRY(committed, draft.commit_result(std::move(id), ItemKind::tool_call, std::move(call_id)));
+      RESP_STATUS(observations.add_result(std::move(committed)));
+    } else {
+      RESP_TRY(committed, draft.commit_result(std::move(id), item_kind == "reasoning" ? ItemKind::reasoning : ItemKind::message));
+      RESP_STATUS(observations.add_result(std::move(committed)));
+    }
+    items.push_back(std::move(final));
+    active.reset();
+    transition<Phase::Event::CloseItem>();
+    return observations;
+  }
   ir::Result<ObservationBatchCore> feed_result(EndpointConfig const& config, http::SseEvent const& frame) {
     using enum responses_wire::Kind;
     RESP_REQUIRE(frame.data != "[DONE]", "responses stream lacks semantic terminal");
@@ -498,8 +537,30 @@ class ResponsesDecoder final {
       if(present(response, "error")) return provider_error();
       RESP_REQUIRE(!present(response, "status") || response.at("status") == status, "responses terminal status mismatch");
       RESP_REQUIRE(kind != completed || !responses_evidence(response, "incomplete_details"), "contradictory response status");
+      ObservationBatchCore observations;
+      if(kind == completed && active) {
+        // A terminal snapshot can prove the last item closed even when a
+        // separate output_item.done was omitted. Only admit the complete
+        // observed item, never invent omitted tool arguments or new items.
+        RESP_REQUIRE(present(response, "output") && response.at("output").is_array() && response.at("output").size() == items.size() + 1,
+                     "responses terminal with unclosed item");
+        auto const& final = response.at("output").back();
+        RESP_STATUS(draft.identity_result(response));
+        if(active->at("type") == "function_call") {
+          RESP_REQUIRE(present(*active, "arguments") && !active->at("arguments").empty() && present(final, "arguments"),
+                       "responses terminal lacks proven tool arguments");
+          RESP_TRY(a, decode_arguments_result(active->at("arguments")));
+          RESP_TRY(b, decode_arguments_result(final.at("arguments")));
+          RESP_REQUIRE(equivalent_json(a, b), "responses terminal tool arguments changed");
+        }
+        RESP_TRY(closed, close_item(config, final));
+        observations = std::move(closed);
+      }
       RESP_TRY(result, settle_terminal(config, response, kind == incomplete, event.evidence));
-      return ObservationBatchCore(std::move(result));
+      // Never publish a provisional commitment if terminal validation fails.
+      if(!std::holds_alternative<Completed>(result)) return ObservationBatchCore(std::move(result));
+      RESP_STATUS(observations.add_result(std::move(result)));
+      return observations;
     }
     RESP_REQUIRE(phase.state() != Phase::State::Waiting && phase.state() != Phase::State::Settled, "responses item event outside active response");
     if(event.evidence.is_object()) {
@@ -609,7 +670,11 @@ class ResponsesDecoder final {
         text += event.delta;
         transition<Phase::Event::ArgumentDelta>();
       } else {
-        RESP_REQUIRE(text.empty() || text == event.arguments, "responses argument final mismatch");
+        if(!text.empty() && text != event.arguments) {
+          RESP_TRY(a, parse_arguments_result(text));
+          RESP_TRY(b, parse_arguments_result(event.arguments));
+          RESP_REQUIRE(equivalent_json(a, b), "responses argument final mismatch");
+        }
         text = std::move(event.arguments);
         transition<Phase::Event::ArgumentDone>();
       }
@@ -617,39 +682,7 @@ class ResponsesDecoder final {
     }
     if(kind == item_done) {
       RESP_STATUS(index_check(event));
-      const bool implicit_block_close = phase.state() == Phase::State::BlockOpen || phase.state() == Phase::State::BlockTextDone;
-      RESP_REQUIRE(phase.state() == Phase::State::ItemOpen || phase.state() == Phase::State::ArgumentsDone || implicit_block_close,
-                   "responses item closed before block");
-      auto const& final = event.payload;
-      RESP_TRY(a, response_item_id(draft, *active, items.size()));
-      RESP_TRY(id, response_item_id(draft, final, items.size()));
-      RESP_REQUIRE(a == id, "responses item identity changed");
-      RESP_REQUIRE(phase.state() != Phase::State::ArgumentsDone || (present(final, "arguments") && active->at("arguments") == final.at("arguments")),
-                   "responses completed arguments changed");
-      RESP_TRY(same, same_response_content(config, *active, final, true));
-      RESP_REQUIRE(same, "responses item content mismatch");
-      // The upstream SDK accepts the final item as authoritative closure
-      // even when content_part.done is absent. Only an exact verified
-      // final item can close the pending block through the existing
-      // Jacquard CloseBlock transition; no speculative part is committed.
-      if(implicit_block_close) transition<Phase::Event::CloseBlock>();
-      ObservationBatchCore observations;
-      RESP_TRY(item_kind, required_text(final, "type"));
-      if(item_kind == "function_call") {
-        RESP_TRY(call, response_call(final));
-        auto call_id = call.call_id;
-        RESP_TRY(observed, draft.call_result(std::move(call)));
-        RESP_STATUS(observations.add_result(std::move(observed)));
-        RESP_TRY(committed, draft.commit_result(std::move(id), ItemKind::tool_call, std::move(call_id)));
-        RESP_STATUS(observations.add_result(std::move(committed)));
-      } else {
-        RESP_TRY(committed, draft.commit_result(std::move(id), item_kind == "reasoning" ? ItemKind::reasoning : ItemKind::message));
-        RESP_STATUS(observations.add_result(std::move(committed)));
-      }
-      items.push_back(std::move(event.payload));
-      active.reset();
-      transition<Phase::Event::CloseItem>();
-      return observations;
+      return close_item(config, std::move(event.payload));
     }
     return semantic_error("unsupported responses event");
   }

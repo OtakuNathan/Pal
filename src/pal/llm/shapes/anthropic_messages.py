@@ -289,7 +289,7 @@ class AnthropicMessagesDecoder:
         event_type = str(payload.get("type") or "")
         updates: list[ResponseBlockUpdate] = []
         if event_type == "content_block_start":
-            self._start_block(payload)
+            updates.extend(self._start_block(payload))
         elif event_type == "content_block_delta":
             updates.extend(self._append_delta(payload))
         elif event_type == "content_block_stop":
@@ -384,18 +384,25 @@ class AnthropicMessagesDecoder:
         self.complete = True
         return tuple(updates)
 
-    def _start_block(self, payload: Mapping[str, Any]) -> None:
+    def _start_block(self, payload: Mapping[str, Any]) -> list[ResponseBlockUpdate]:
         index = _block_index(payload)
         block = payload.get("content_block")
         if not isinstance(block, Mapping):
-            return
+            return []
         self.blocks[index] = dict(block)
+        update = None
+        if block.get("type") == "text":
+            update = self.builder.append_text(str(block.get("text") or ""))
+        elif block.get("type") == "thinking":
+            update = self.builder.append_reasoning(str(block.get("thinking") or ""))
         if block.get("type") == "tool_use":
             self.tool_drafts[index] = {
                 "id": str(block.get("id") or ""),
                 "name": str(block.get("name") or ""),
                 "input_json": [],
             }
+        self._refresh_replay()
+        return [update] if update is not None else []
 
     def _append_delta(self, payload: Mapping[str, Any]) -> list[ResponseBlockUpdate]:
         index = _block_index(payload)
@@ -430,7 +437,7 @@ class AnthropicMessagesDecoder:
             self._refresh_replay()
             return [update] if update is not None else []
         if delta_type == "signature_delta":
-            block["signature"] = str(block.get("signature") or "") + str(delta.get("signature") or "")
+            block["signature"] = str(delta.get("signature") or "")
             self._refresh_replay()
             return []
         if delta_type == "citations_delta":

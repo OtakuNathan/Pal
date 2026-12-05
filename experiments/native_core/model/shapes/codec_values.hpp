@@ -84,12 +84,6 @@ inline ir::Result<ir::Json> decode_arguments_result(ir::Json const& wire) {
   if(wire.is_object()) return wire;
   return semantic_error("invalid tool argument representation");
 }
-inline std::string merge_name(std::string current, std::string_view fragment) {
-  if(fragment.empty()) return current;
-  if(fragment.starts_with(current)) return std::string(fragment);
-  if(!current.ends_with(fragment)) current.append(fragment);
-  return current;
-}
 inline std::string message_text(ir::MessageView m) {
   std::string out;
   for(auto const& part : m.parts)

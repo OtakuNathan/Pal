@@ -177,14 +177,33 @@ class GeminiDecoder:
                 parts.append({"type": "text", "text": ""})
             parts[-1]["text"] += delta["text"]
             return self.builder.append_text(delta["text"])
-        if kind == "thought_signature":
-            step["signature"] = delta["signature"]
-        elif kind == "thought_summary":
-            part = delta["content"]
-            step.setdefault("summary", []).append(part)
-            return self.builder.append_reasoning(part.get("text", ""))
+        if kind == "thought_signature" and step["type"] == "thought":
+            if "signature" in delta:
+                if not isinstance(delta["signature"], str):
+                    raise ShapeDecodeError("invalid Gemini thought signature")
+                step["signature"] = delta["signature"]
+        elif kind == "thought_summary" and step["type"] == "thought":
+            if "content" in delta:
+                part = delta["content"]
+                if not isinstance(part, dict) or part.get("type") != "text":
+                    raise ShapeDecodeError("invalid Gemini thought summary")
+                step.setdefault("summary", []).append(part)
+                return self.builder.append_reasoning(part.get("text", ""))
         elif kind == "arguments_delta" and step["type"] == "function_call":
-            self.arguments[index] = self.arguments.get(index, "") + delta["arguments"]
+            if "arguments" in delta:
+                if not isinstance(delta["arguments"], str):
+                    raise ShapeDecodeError("invalid Gemini arguments delta")
+                self.arguments[index] = self.arguments.get(index, "") + delta["arguments"]
+        elif kind == "text_annotation_delta" and step["type"] == "model_output":
+            if "annotations" in delta:
+                annotations = delta["annotations"]
+                if not isinstance(annotations, list):
+                    raise ShapeDecodeError("invalid Gemini annotations")
+                if annotations:
+                    parts = step.setdefault("content", [])
+                    if not parts or parts[-1]["type"] != "text":
+                        parts.append({"type": "text", "text": ""})
+                    parts[-1].setdefault("annotations", []).extend(annotations)
         else:
             raise ShapeDecodeError(f"unsupported Gemini delta {kind}")
         return None

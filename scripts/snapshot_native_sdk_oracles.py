@@ -128,6 +128,87 @@ def gemini_reference(frames):
     return records
 
 
+
+def receipt_edge_cases():
+    """Synthetic variations derived from official accumulator semantics.
+
+    Not upstream raw recordings; each is submitted to the exact SDK parser
+    and accumulator. No request, model call or tool execution is involved.
+    """
+    header = {"id": "fixture", "model": "fixture", "created": 1, "object": "chat.completion.chunk"}
+    def chunk(delta, finish=None):
+        return {**header, "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+
+    completion = [
+        chunk({"role": "assistant", "tool_calls": [{"index": 0, "id": "call-fixture", "type": "function",
+                                                  "function": {"name": "echo", "arguments": "{"}}]}),
+        chunk({"tool_calls": [{"index": 0, "function": {"name": "echo", "arguments": "}"}}]}),
+        chunk({}, "tool_calls"),
+    ]
+    anthropic = [
+        {"type": "message_start", "message": {"type": "message", "id": "fixture", "model": "fixture",
+            "role": "assistant", "content": [], "usage": {"input_tokens": 5, "output_tokens": 0}}},
+        {"type": "content_block_start", "index": 0,
+         "content_block": {"type": "thinking", "thinking": "initial-", "signature": "initial-receipt"}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "thought"}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "final-receipt"}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": "initial-"}},
+        {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "answer"}},
+        {"type": "content_block_stop", "index": 1},
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None}, "usage": {"output_tokens": 4}},
+        {"type": "message_stop"},
+    ]
+    def frames(values):
+        return [{"event": "", "data": json.dumps(value)} for value in values]
+    from copy import deepcopy
+    response_cases = json.loads((CORPUS / "openai/responses_sdk_cases.json").read_text())["cases"]
+    source = next(c["frames"] for c in response_cases if c["id"] == "commentary-plain-supplied-commentary")
+    exact = deepcopy(source)
+    exact[0]["response"]["status"] = "in_progress"
+    del exact[-2]  # final message output_item.done omitted, exact terminal exists
+    formatted = deepcopy(source)
+    formatted[0]["response"]["status"] = "in_progress"
+    call_index = next(i for i, e in enumerate(formatted)
+                      if e["type"] == "response.output_item.added" and e["item"]["type"] == "function_call")
+    call = formatted[call_index]["item"]
+    call["arguments"] = ""
+    keys = {"output_index": formatted[call_index]["output_index"], "item_id": call["id"]}
+    formatted[call_index+1:call_index+1] = [
+        {"type": "response.function_call_arguments.delta", **keys, "delta": '{"a":1, "b":2}'},
+        {"type": "response.function_call_arguments.done", **keys, "arguments": '{"b":2,"a":1}'},
+    ]
+    formatted[call_index+3]["item"]["arguments"] = '{"a": 1, "b": 2}'
+    formatted[-1]["response"]["output"][1]["arguments"] = '{"b": 2, "a": 1}'
+    for index, frame in enumerate(formatted):
+        frame["sequence_number"] = index
+    terminal_tool = deepcopy(formatted[:call_index+3] + [formatted[-1]])
+    terminal_tool[-1]["response"]["output"] = terminal_tool[-1]["response"]["output"][:2]
+    google_cases = json.loads((CORPUS / "google/official_sse_examples.json").read_text())["cases"]
+    google = [deepcopy(f["payload"]) for f in google_cases[0]["frames"]]
+    signature_delta = next(i for i, e in enumerate(google) if e["event_type"] == "step.delta")
+    google[signature_delta:signature_delta] = [
+        {"event_type": "step.delta", "index": 0, "delta": {"type": "thought_summary"}},
+        {"event_type": "step.delta", "index": 0, "delta": {"type": "thought_signature"}},
+    ]
+    google.insert(-2, {"event_type": "step.delta", "index": 1, "delta": {"type": "text_annotation_delta"}})
+    google[-1:-1] = [
+        {"event_type": "step.start", "index": 2,
+         "step": {"type": "function_call", "name": "fixture", "id": "call-fixture", "arguments": {}}},
+        {"event_type": "step.delta", "index": 2, "delta": {"type": "arguments_delta"}},
+        {"event_type": "step.delta", "index": 2, "delta": {"type": "arguments_delta", "arguments": "{}"}},
+        {"event_type": "step.stop", "index": 2},
+    ]
+    google[-1]["interaction"]["status"] = "requires_action"
+    return {
+        "completion_repeated_name_fragment": ("openai_completion", frames(completion) + [{"event": "", "data": "[DONE]"}]),
+        "anthropic_initial_block_and_signature_receipt": ("anthropic_messages", frames(anthropic)),
+        "responses_terminal_exact_message": ("openai_response", frames(exact)),
+        "responses_reformatted_arguments": ("openai_response", frames(formatted)),
+        "responses_terminal_exact_tool": ("openai_response", frames(terminal_tool)),
+        "gemini_optional_delta_payloads": ("gemini_interactions", frames(google)),
+    }
+
 def build() -> dict:
     import openai
     import anthropic
@@ -157,7 +238,19 @@ def build() -> dict:
     source = json.loads((CORPUS / "google/official_sse_examples.json").read_text())
     for case in source["cases"]:
         gemini_cases[case["id"]] = gemini_reference(case["frames"])
+    edge_cases = {}
+    for name, (shape, frames) in receipt_edge_cases().items():
+        if shape == "openai_response":
+            oracle = responses_reference([json.loads(frame["data"]) for frame in frames])
+        elif shape == "openai_completion":
+            oracle = completion_reference(frames)
+        elif shape == "gemini_interactions":
+            oracle = gemini_reference([{"payload": json.loads(frame["data"])} for frame in frames])
+        else:
+            oracle = anthropic_reference(frames)
+        edge_cases[name] = {"shape": shape, "reference": oracle}
     return {"format": 1,
+            "receipt_edge_cases": edge_cases,
             "sdk_versions": {"openai": openai.__version__, "anthropic": anthropic.__version__,
                              "google": genai.__version__},
             "source_commits": {name: manifest["sources"][name]["commit"] for name in ("openai", "anthropic", "google")},

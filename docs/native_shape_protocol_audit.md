@@ -339,3 +339,38 @@ over root-level gateway echoes and survives later partial counters.
 The direct-profile vocabulary includes the official standard Message
 usage and message-delta usage field families and the tier enum. No
 state topology changed; reporting fields remain non-authoritative.
+
+### Snapshot/fragment lifecycle audit across all four shapes
+
+The pinned OpenAI and Anthropic SDK accumulator implementations, not
+only Pal's old portable decoders, exposed additional receipt rules.
+Completion strings are deltas: an identical fragment of a tool name is
+not a duplicate to discard. The standard shape now appends it exactly.
+Anthropic thinking signatures are opaque complete receipts: the SDK
+assigns signature_delta, and official guidance sends one before block
+close. Non-empty initial text/thinking content is also present in the
+block schema and is accumulated by the SDK. The native and portable
+parsers follow those rules; the old synthetic split-signature fixture
+was corrected to a single actual signature receipt.
+
+Responses final function argument receipts may differ in serialization
+but must agree as valid parsed JSON; semantic differences still refuse.
+The pinned SDK also admits a terminal completed snapshot without a
+separate final output_item.done. Native admission is narrower: the
+entire last item must be proven by observed content and stable identity,
+and any tool arguments must already be present and parse to the same
+object. Existing generated CloseBlock/CloseItem transitions are reused;
+no provisional commitments are published if terminal settlement fails.
+Missing terminal output, changed content or arguments, and invented
+tool arguments are still rejected.
+
+Gemini optional thought_summary.content, thought_signature.signature,
+arguments_delta.arguments and text_annotation_delta.annotations can
+be absent in their official union; a missing optional value is a no-op
+only on its valid active step. Missing required text, wrong lanes and
+explicit null payloads are rejected. The exact pinned SDKs were run
+offline on six explicitly labeled derived receipt edge cases (not
+claimed as raw provider recordings), with native positive and negative
+comparisons. The shape driver and 193 boundary tests passed; actual
+TLC for ResponsesItemSafety, AnthropicBlockSafety, InteractionStepSafety,
+and SemanticDraftSafety passed. No topology was changed.

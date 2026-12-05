@@ -222,7 +222,11 @@ class CompletionDecoder final {
         if(dest.is_null()) dest = ir::Json::object();
         if(present(fn, "name")) {
           COMPLETION_TRY(name, required_text(fn, "name"));
-          dest["name"] = merge_name(dest.value("name", std::string{}), name);
+          // OpenAI's SDK appends string deltas byte-for-byte. A repeated
+          // fragment may be part of a different tool name; never guess.
+          auto& accumulated = dest["name"];
+          if(accumulated.is_null()) accumulated = "";
+          accumulated.get_ref<std::string&>() += name;
         }
         if(present(fn, "arguments")) {
           auto const& args = fn.at("arguments");

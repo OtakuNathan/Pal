@@ -446,13 +446,7 @@ class OpenAICompletionDecoder:
                 continue
             name_fragment = str(function.get("name") or "")
             if name_fragment:
-                current = str(draft["name"])
-                if not current:
-                    draft["name"] = name_fragment
-                elif name_fragment.startswith(current):
-                    draft["name"] = name_fragment
-                elif name_fragment != current and not current.endswith(name_fragment):
-                    draft["name"] = current + name_fragment
+                draft["name"] = str(draft["name"]) + name_fragment
             arguments = function.get("arguments")
             if isinstance(arguments, str):
                 draft["arguments"].append(arguments)
@@ -512,10 +506,7 @@ class OpenAICompletionDecoder:
                                 if name == "arguments" and isinstance(fragment, str):
                                     function[name] = str(function.get(name) or "") + fragment
                                 elif name == "name" and isinstance(fragment, str):
-                                    current = str(function.get(name) or "")
-                                    function[name] = (fragment if fragment.startswith(current)
-                                                      else current if current.endswith(fragment)
-                                                      else current + fragment)
+                                    function[name] = str(function.get(name) or "") + fragment
                                 else:
                                     function[name] = thaw_json(fragment)
                         else:

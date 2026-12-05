@@ -282,6 +282,14 @@ class GeminiDecoder final {
     if(wire.kind == step_delta) {
       GEMINI_STATUS(index_check(wire.index));
       auto step_kind = active->at("type").get<std::string>();
+      if(!wire.delta_payload_present) {
+        using enum gemini_wire::DeltaKind;
+        GEMINI_REQUIRE((step_kind == "thought" && (wire.delta_kind == summary || wire.delta_kind == signature)) ||
+                           (step_kind == "model_output" && wire.delta_kind == annotation) || (step_kind == "function_call" && wire.delta_kind == arguments),
+                       "unsupported interaction delta");
+        transition<Phase::Event::Delta>();
+        return ObservationBatchCore(Activity{});
+      }
       Observation observed = Activity{};
       if(wire.delta_kind == gemini_wire::DeltaKind::text && step_kind == "model_output") {
         auto text = std::move(wire.text);

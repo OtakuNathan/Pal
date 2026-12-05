@@ -62,7 +62,7 @@ struct Event {
   std::int64_t index = 0;
   ir::Json payload, usage, diagnostics, nested, sequence;
   ProviderIdentity identity;
-  bool report_payload = false, terminal = false;
+  bool report_payload = false, terminal = false, delta_payload_present = true;
   std::optional<DeltaKind> delta_kind;
   std::string text;
 };
@@ -139,15 +139,18 @@ inline ir::Result<Event> parse(std::string_view input, ir::JsonScanMode mode = i
                                                                 : Delta::arguments;
       auto allowed = sw::mask<Delta, Delta::type> | (sw::Mask{1} << static_cast<unsigned>(field));
       if(!delta.allowed(allowed)) return sw::schema("unsupported provider response feature");
+      // In the official union, only text requires a value. An absent
+      // optional payload is a typed no-op, not a fabricated empty value.
+      if(field != Delta::text && delta.get(field).type == sw::Type::absent) {
+        event.delta_payload_present = false;
+        return event;
+      }
       if(field == Delta::content) {
         if(delta.get(field).type != sw::Type::object) return sw::schema("missing interaction thought summary");
         event.payload = std::move(delta.get(field).retained);
       } else if(field == Delta::annotations) {
-        if(delta.get(field).type == sw::Type::absent) event.payload = ir::Json::array();
-        else {
-          if(delta.get(field).type != sw::Type::array) return sw::schema("invalid interaction text annotation list");
-          event.payload = std::move(delta.get(field).retained);
-        }
+        if(delta.get(field).type != sw::Type::array) return sw::schema("invalid interaction text annotation list");
+        event.payload = std::move(delta.get(field).retained);
       } else {
         if(delta.get(field).type != sw::Type::string) return sw::schema("missing or invalid provider text field");
         event.text = std::move(delta.get(field).text);

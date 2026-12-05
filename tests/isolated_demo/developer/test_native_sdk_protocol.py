@@ -15,7 +15,7 @@ import sys
 
 import pytest
 
-from scripts.snapshot_native_sdk_oracles import sse_frames
+from scripts.snapshot_native_sdk_oracles import sse_frames, receipt_edge_cases
 
 ROOT = Path(__file__).resolve().parents[3]
 CORPUS = ROOT / "tests/fixtures/native_shape_sdk"
@@ -645,3 +645,74 @@ def test_messages_usage_tier_takes_precedence_over_root_echo(driver, usage_tier,
         assert result["response"]["service_tier"] == expected
         assert result["response"]["usage"]["input_tokens"] == 5
         assert result["response"]["usage"]["output_tokens"] == 2
+
+
+@pytest.mark.parametrize("name", sorted(receipt_edge_cases()))
+def test_independent_sdk_receipt_edge_cases(driver, name):
+    shape, frames = receipt_edge_cases()[name]
+    reference = REFERENCE["receipt_edge_cases"][name]
+    assert shape == reference["shape"]
+    result = run(driver, shape, frames)
+    assert result["status"] == "completed", result.get("diagnostic")
+    if shape == "openai_response":
+        assert result["response"]["message"]["replay"]["payload"]["output"] == reference["reference"]["response"]["output"]
+        assert result["text"] == reference["reference"]["output_text"]
+        if name != "responses_terminal_exact_message":
+            assert [p["arguments"] for p in result["response"]["message"]["parts"] if p["kind"] == "tool_call"] == [{"a": 1, "b": 2}]
+    elif shape == "gemini_interactions":
+        assert all(row["status"] == "typed" for row in reference["reference"])
+        steps = result["response"]["message"]["replay"]["payload"]["steps"]
+        assert steps == [
+            {"type": "thought", "signature": "fixture-signature"},
+            {"type": "model_output", "content": [{"type": "text", "text": "fixture-textfixture-text"}]},
+            {"type": "function_call", "name": "fixture", "id": "call-fixture", "arguments": {}},
+        ]
+        assert result["response"]["finish_reason"] == "tool_calls"
+    elif shape == "openai_completion":
+        assert_completion(result, reference["reference"], frames)
+        assert result["response"]["message"]["parts"][0]["name"] == "echoecho"
+    else:
+        assert_anthropic(result, reference["reference"])
+        assert result["reasoning"] == "initial-thought"
+        assert result["text"] == "initial-answer"
+        assert result["response"]["message"]["replay"]["payload"]["content"][0]["signature"] == "final-receipt"
+
+
+@pytest.mark.parametrize("mutation", ["text_changed", "tool_changed", "tool_no_evidence", "prior_changed", "missing_output"])
+def test_responses_terminal_snapshot_cannot_invent_semantics(driver, mutation):
+    name = "responses_terminal_exact_message" if mutation == "text_changed" else "responses_terminal_exact_tool"
+    shape, frames = receipt_edge_cases()[name]
+    events = [json.loads(f["data"]) for f in frames]
+    final = events[-1]["response"]
+    if mutation == "text_changed":
+        final["output"][-1]["content"][0]["text"] = "contradiction"
+    elif mutation == "tool_changed":
+        final["output"][-1]["arguments"] = '{"a":9,"b":2}'
+    elif mutation == "prior_changed":
+        final["output"][0]["content"][0]["text"] = "contradiction"
+    elif mutation == "missing_output":
+        del final["output"]
+    else:
+        events = [e for e in events if e["type"] not in (
+            "response.function_call_arguments.delta", "response.function_call_arguments.done")]
+    result = run(driver, shape, response_frames(events))
+    assert result["status"] == "failed"
+    assert result["extent"] == 2
+
+
+@pytest.mark.parametrize("mutation", ["missing_required_text", "wrong_lane", "null_payload"])
+def test_gemini_optional_delta_payload_is_not_untyped_wildcard(driver, mutation):
+    shape, frames = receipt_edge_cases()["gemini_optional_delta_payloads"]
+    events = [json.loads(f["data"]) for f in frames]
+    if mutation == "missing_required_text":
+        event = next(e for e in events if e.get("delta", {}).get("type") == "text")
+        del event["delta"]["text"]
+    elif mutation == "wrong_lane":
+        event = next(e for e in events if e.get("delta", {}).get("type") == "thought_summary")
+        event["delta"]["type"] = "arguments_delta"
+    else:
+        event = next(e for e in events if e.get("delta", {}).get("type") == "thought_summary")
+        event["delta"]["content"] = None
+    result = run(driver, shape, response_frames(events))
+    assert result["status"] == "failed"
+    assert result["extent"] == 2

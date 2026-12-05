@@ -299,11 +299,14 @@ class AnthropicDecoder final {
       ObservationBatchCore observations;
       if(kind == "text") {
         ANTHROPIC_STATUS(anthropic_text_block(block));
-        ANTHROPIC_REQUIRE(block.contains("text") && block.at("text").is_string() && block.at("text").get_ref<std::string const&>().empty(),
-                          "unsupported text start");
+        ANTHROPIC_TRY(text, required_text(block, "text"));
+        ANTHROPIC_TRY(observed, draft.append_result(std::move(text)));
+        ANTHROPIC_STATUS(observations.add_result(std::move(observed)));
       } else if(kind == "thinking") {
         ANTHROPIC_STATUS(anthropic_thinking(config, block, true));
-        ANTHROPIC_REQUIRE(block.at("thinking").get_ref<std::string const&>().empty(), "unsupported thinking start");
+        ANTHROPIC_TRY(text, required_text(block, "thinking"));
+        ANTHROPIC_TRY(observed, draft.reason_result(std::move(text)));
+        ANTHROPIC_STATUS(observations.add_result(std::move(observed)));
       } else if(kind == "redacted_thinking") {
         ANTHROPIC_STATUS(anthropic_redacted(block));
         ANTHROPIC_TRY(observed, draft.reason_result("", true));
@@ -343,9 +346,9 @@ class AnthropicDecoder final {
           ANTHROPIC_TRY(value, draft.reason_result(std::move(text)));
           observed = std::move(value);
         } else if(kind == "thinking" && wire.delta_kind == anthropic_wire::DeltaKind::signature) {
-          auto& signature = block["signature"];
-          if(signature.is_null()) signature = "";
-          signature.get_ref<std::string&>() += text;
+          // Unlike thinking_delta, signature_delta is an opaque complete
+          // receipt (the pinned SDK assigns it, never concatenates it).
+          block["signature"] = std::move(text);
         } else if(kind == "tool_use" && wire.delta_kind == anthropic_wire::DeltaKind::input_json) {
           ANTHROPIC_REQUIRE(block.at("input").empty(), "mixed messages tool input representations");
           tool_input += text;

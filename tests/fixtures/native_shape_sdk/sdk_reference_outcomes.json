@@ -1887,6 +1887,432 @@
       }
     ]
   },
+  "receipt_edge_cases": {
+    "anthropic_initial_block_and_signature_receipt": {
+      "reference": {
+        "message": {
+          "content": [
+            {
+              "signature": "final-receipt",
+              "thinking": "initial-thought",
+              "type": "thinking"
+            },
+            {
+              "text": "initial-answer",
+              "type": "text"
+            }
+          ],
+          "id": "fixture",
+          "model": "fixture",
+          "role": "assistant",
+          "stop_details": null,
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "type": "message",
+          "usage": {
+            "input_tokens": 5,
+            "output_tokens": 4
+          }
+        },
+        "outcome": "completed"
+      },
+      "shape": "anthropic_messages"
+    },
+    "completion_repeated_name_fragment": {
+      "reference": {
+        "choices": [
+          {
+            "finish_reason": "tool_calls",
+            "index": 0,
+            "message": {
+              "annotations": null,
+              "audio": null,
+              "content": null,
+              "function_call": null,
+              "refusal": null,
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "function": {
+                    "arguments": "{}",
+                    "name": "echoecho"
+                  },
+                  "id": "call-fixture",
+                  "index": 0,
+                  "type": "function"
+                }
+              ]
+            }
+          }
+        ],
+        "outcome": "completed",
+        "usage": null
+      },
+      "shape": "openai_completion"
+    },
+    "gemini_optional_delta_payloads": {
+      "reference": [
+        {
+          "class": "InteractionCreatedEvent",
+          "status": "typed",
+          "wire": {
+            "event_type": "interaction.created",
+            "interaction": {
+              "id": "v1_...",
+              "model": "gemini-4-hydrogen",
+              "object": "interaction",
+              "status": "in_progress"
+            }
+          }
+        },
+        {
+          "class": "InteractionStatusUpdate",
+          "status": "typed",
+          "wire": {
+            "event_type": "interaction.status_update",
+            "interaction_id": "v1_...",
+            "status": "in_progress"
+          }
+        },
+        {
+          "class": "StepStart",
+          "status": "typed",
+          "wire": {
+            "event_type": "step.start",
+            "index": 0,
+            "step": {
+              "type": "thought"
+            }
+          }
+        },
+        {
+          "class": "StepDelta",
+          "status": "typed",
+          "wire": {
+            "delta": {
+              "type": "thought_summary"
+            },
+            "event_type": "step.delta",
+            "index": 0
+          }
+        },
+        {
+          "class": "StepDelta",
+          "status": "typed",
+          "wire": {
+            "delta": {
+              "type": "thought_signature"
+            },
+            "event_type": "step.delta",
+            "index": 0
+          }
+        },
+        {
+          "class": "StepDelta",
+          "status": "typed",
+          "wire": {
+            "delta": {
+              "signature": "fixture-signature",
+              "type": "thought_signature"
+            },
+            "event_type": "step.delta",
+            "index": 0
+          }
+        },
+        {
+          "class": "StepStop",
+          "status": "typed",
+          "wire": {
+            "event_type": "step.stop",
+            "index": 0
+          }
+        },
+        {
+          "class": "StepStart",
+          "status": "typed",
+          "wire": {
+            "event_type": "step.start",
+            "index": 1,
+            "step": {
+              "type": "model_output"
+            }
+          }
+        },
+        {
+          "class": "StepDelta",
+          "status": "typed",
+          "wire": {
+            "delta": {
+              "text": "fixture-text",
+              "type": "text"
+            },
+            "event_type": "step.delta",
+            "index": 1
+          }
+        },
+        {
+          "class": "StepDelta",
+          "status": "typed",
+          "wire": {
+            "delta": {
+              "text": "fixture-text",
+              "type": "text"
+            },
+            "event_type": "step.delta",
+            "index": 1
+          }
+        },
+        {
+          "class": "StepDelta",
+          "status": "typed",
+          "wire": {
+            "delta": {
+              "type": "text_annotation_delta"
+            },
+            "event_type": "step.delta",
+            "index": 1
+          }
+        },
+        {
+          "class": "StepStop",
+          "status": "typed",
+          "wire": {
+            "event_type": "step.stop",
+            "index": 1
+          }
+        },
+        {
+          "class": "StepStart",
+          "status": "typed",
+          "wire": {
+            "event_type": "step.start",
+            "index": 2,
+            "step": {
+              "arguments": {},
+              "id": "call-fixture",
+              "name": "fixture",
+              "type": "function_call"
+            }
+          }
+        },
+        {
+          "class": "StepDelta",
+          "status": "typed",
+          "wire": {
+            "delta": {
+              "type": "arguments_delta"
+            },
+            "event_type": "step.delta",
+            "index": 2
+          }
+        },
+        {
+          "class": "StepDelta",
+          "status": "typed",
+          "wire": {
+            "delta": {
+              "arguments": "{}",
+              "type": "arguments_delta"
+            },
+            "event_type": "step.delta",
+            "index": 2
+          }
+        },
+        {
+          "class": "StepStop",
+          "status": "typed",
+          "wire": {
+            "event_type": "step.stop",
+            "index": 2
+          }
+        },
+        {
+          "class": "InteractionCompletedEvent",
+          "status": "typed",
+          "wire": {
+            "event_type": "interaction.completed",
+            "interaction": {
+              "created": "2026-05-12T18:44:51Z",
+              "id": "v1_...",
+              "model": "gemini-4-hydrogen",
+              "object": "interaction",
+              "service_tier": "standard",
+              "status": "requires_action",
+              "updated": "2026-05-12T18:44:51Z",
+              "usage": {
+                "input_tokens_by_modality": [
+                  {
+                    "modality": "text",
+                    "tokens": 11
+                  }
+                ],
+                "total_cached_tokens": 0,
+                "total_input_tokens": 11,
+                "total_output_tokens": 90,
+                "total_thought_tokens": 245,
+                "total_tokens": 346,
+                "total_tool_use_tokens": 0
+              }
+            }
+          }
+        }
+      ],
+      "shape": "gemini_interactions"
+    },
+    "responses_reformatted_arguments": {
+      "reference": {
+        "outcome": "completed",
+        "output_text": "Preparing.{\"answer\":\"final\"}",
+        "response": {
+          "created_at": 0.0,
+          "id": "resp_test",
+          "model": "test-model",
+          "object": "response",
+          "output": [
+            {
+              "content": [
+                {
+                  "annotations": [],
+                  "logprobs": [],
+                  "text": "Preparing.",
+                  "type": "output_text"
+                }
+              ],
+              "id": "msg_commentary",
+              "phase": "commentary",
+              "role": "assistant",
+              "status": "completed",
+              "type": "message"
+            },
+            {
+              "arguments": "{\"b\": 2, \"a\": 1}",
+              "call_id": "call_test",
+              "id": "fc_test",
+              "name": "lookup",
+              "type": "function_call"
+            },
+            {
+              "content": [
+                {
+                  "annotations": [],
+                  "logprobs": [],
+                  "text": "{\"answer\":\"final\"}",
+                  "type": "output_text"
+                }
+              ],
+              "id": "msg_final_answer",
+              "phase": "final_answer",
+              "role": "assistant",
+              "status": "completed",
+              "type": "message"
+            }
+          ],
+          "parallel_tool_calls": true,
+          "status": "completed",
+          "tool_choice": "auto",
+          "tools": []
+        }
+      },
+      "shape": "openai_response"
+    },
+    "responses_terminal_exact_message": {
+      "reference": {
+        "outcome": "completed",
+        "output_text": "Preparing.{\"answer\":\"final\"}",
+        "response": {
+          "created_at": 0.0,
+          "id": "resp_test",
+          "model": "test-model",
+          "object": "response",
+          "output": [
+            {
+              "content": [
+                {
+                  "annotations": [],
+                  "logprobs": [],
+                  "text": "Preparing.",
+                  "type": "output_text"
+                }
+              ],
+              "id": "msg_commentary",
+              "phase": "commentary",
+              "role": "assistant",
+              "status": "completed",
+              "type": "message"
+            },
+            {
+              "arguments": "{}",
+              "call_id": "call_test",
+              "id": "fc_test",
+              "name": "lookup",
+              "type": "function_call"
+            },
+            {
+              "content": [
+                {
+                  "annotations": [],
+                  "logprobs": [],
+                  "text": "{\"answer\":\"final\"}",
+                  "type": "output_text"
+                }
+              ],
+              "id": "msg_final_answer",
+              "phase": "final_answer",
+              "role": "assistant",
+              "status": "completed",
+              "type": "message"
+            }
+          ],
+          "parallel_tool_calls": true,
+          "status": "completed",
+          "tool_choice": "auto",
+          "tools": []
+        }
+      },
+      "shape": "openai_response"
+    },
+    "responses_terminal_exact_tool": {
+      "reference": {
+        "outcome": "completed",
+        "output_text": "Preparing.",
+        "response": {
+          "created_at": 0.0,
+          "id": "resp_test",
+          "model": "test-model",
+          "object": "response",
+          "output": [
+            {
+              "content": [
+                {
+                  "annotations": [],
+                  "logprobs": [],
+                  "text": "Preparing.",
+                  "type": "output_text"
+                }
+              ],
+              "id": "msg_commentary",
+              "phase": "commentary",
+              "role": "assistant",
+              "status": "completed",
+              "type": "message"
+            },
+            {
+              "arguments": "{\"b\": 2, \"a\": 1}",
+              "call_id": "call_test",
+              "id": "fc_test",
+              "name": "lookup",
+              "type": "function_call"
+            }
+          ],
+          "parallel_tool_calls": true,
+          "status": "completed",
+          "tool_choice": "auto",
+          "tools": []
+        }
+      },
+      "shape": "openai_response"
+    }
+  },
   "responses_cases": {
     "commentary-json-empty-commentary": {
       "outcome": "completed",
