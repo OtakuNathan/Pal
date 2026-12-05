@@ -158,3 +158,17 @@ zero Valgrind errors/leaks for the WebSocket staged-port retirement
 driver. Jacquard generated-relation checks and actual TLC timer and
 WebSocket ownership suites passed, including their expected mutant
 counterexamples.
+
+## Sixth completed batch
+
+The API-key binding context now owns its one credential-read transaction
+in an inline optional. Acquisition returns an owning release command,
+and the terminal receipt consumes the transaction before publishing the
+authorization result. The FF callbacks carry only the explicit Portal
+context and its terminal token; they no longer allocate a shared
+optional handler or a shared ReadRun. The physical release and binding
+Jacquard transitions remain unchanged.
+
+35 API-key/access/model regressions passed against the final direct
+receiver build. Actual TLC ApiKeyAccessSafety exhausted 72 distinct
+states without error.

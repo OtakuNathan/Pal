@@ -49,32 +49,32 @@ using KeyResult = std::variant<std::string, Failure>;
 template <class R>
 inline constexpr auto flow = flux_foundry::make_blueprint<portal::invocation<R>, portal::async_error>() |
                              ff_static::await_inline<portal::ff::invocation_awaitable<portal::invocation<R>>>() | flux_foundry::end();
+template <class R, class Handler> struct InlineReceiver {
+  using value_type = flux_foundry::result_t<R, portal::async_error>;
+  Handler handler;
+  void emplace(value_type&& value) noexcept { handler(std::move(value)); }
+};
 template <class R, class Handler> void invoke(portal::invocation<R> operation, Handler handler) {
-  auto slot = std::make_shared<portal::optional<Handler>>(portal::in_place, std::move(handler));
-  auto runner = flux_foundry::make_fast_runner_view(flow<R>, portal::ff::invocation_sink<R, Handler>{std::move(slot)});
+  static_assert(std::is_nothrow_copy_constructible_v<Handler>, "API key continuation must carry only the context and completion token");
+  auto runner = flux_foundry::make_fast_runner_view(flow<R>, InlineReceiver<R, Handler>{std::move(handler)});
   runner(std::move(operation));
 }
 
-class ReadRun final : public std::enable_shared_from_this<ReadRun> {
+// The binding context owns this state. An FF receipt carries a
+// context lifetime pin, never a second owner of the secret transaction.
+class ReadRun final {
   using Event = ReadMachine::Event;
   using State = ReadMachine::State;
-  using Done = std::function<void(KeyResult)>;
   ReadMachine phase_;
-  std::shared_ptr<security::SecretIo> store_;
-  Done done_;
   security::SecretNumber id_{};
   security::fernet::Cleansed<std::string> key_{std::string{}};
   template <Event E> void advance() noexcept {
     if(!phase_.template dispatch<E>()) std::terminate();
   }
-  void complete(KeyResult value) {
-    auto callback = std::move(done_);
-    callback(std::move(value));
-  }
-  void issue(security::SecretCommand value) {
-    invoke(store_->exchange(std::move(value)), [self = shared_from_this()](auto result) noexcept { self->joined(std::move(result)); });
-  }
-  void joined(flux_foundry::result_t<security::SecretReply, portal::async_error> result) {
+
+public:
+  using Step = std::variant<security::ReleaseSecret, KeyResult>;
+  Step joined(flux_foundry::result_t<security::SecretReply, portal::async_error> result, security::SecretIo& store) {
     if(phase_.state() == State::Acquiring) {
       if(result.has_value()) {
         auto reply = std::move(result.value());
@@ -82,22 +82,19 @@ class ReadRun final : public std::enable_shared_from_this<ReadRun> {
           id_ = acquired->id;
           key_.value = std::move(acquired->value);
           advance<Event::Acquired>();
-          issue(security::ReleaseSecret{id_});
-          return;
+          return security::ReleaseSecret{id_};
         }
         advance<Event::AcquireFailed>();
-        if(auto* failed = std::get_if<security::StoreFailure>(&reply)) complete(store_refused(*failed));
-        else complete(refused("invalid API key acquisition receipt", FailureKind::protocol));
-      } else {
-        advance<Event::AcquireFailed>();
-        complete(refused("native API key acquisition unavailable"));
+        if(auto* failed = std::get_if<security::StoreFailure>(&reply)) return KeyResult(store_refused(*failed));
+        return KeyResult(refused("invalid API key acquisition receipt", FailureKind::protocol));
       }
-      return;
+      advance<Event::AcquireFailed>();
+      return KeyResult(refused("native API key acquisition unavailable"));
     }
     if(phase_.state() != State::Releasing) std::terminate();
     KeyResult outcome = refused("native API key release unavailable");
     if(!result.has_value()) {
-      auto ignored = store_->abandon_unsubmitted(id_);
+      auto ignored = store.abandon_unsubmitted(id_);
       if(ignored) outcome = refused("native API key release unresolved");
     } else {
       auto reply = std::move(result.value());
@@ -107,12 +104,8 @@ class ReadRun final : public std::enable_shared_from_this<ReadRun> {
     }
     id_ = {};
     advance<Event::Settled>();
-    complete(std::move(outcome));
+    return outcome;
   }
-
-public:
-  ReadRun(std::shared_ptr<security::SecretIo> store, Done done) : store_(std::move(store)), done_(std::move(done)) {}
-  void start(security::SecretRef ref) { issue(security::AcquireSecret{std::move(ref), 20000}); }
 };
 
 // Model-owned authorization decorator, below the immutable shape service
@@ -168,6 +161,7 @@ class AccessService final : public Service {
     AccessSpec access;
     OwnedService inner;
     std::deque<Ready> waiting;
+    std::optional<ReadRun> read_run;
     std::size_t forwarding = 0;
     template <Event E> void advance() noexcept {
       if(!phase.template dispatch<E>()) std::terminate();
@@ -193,6 +187,17 @@ class AccessService final : public Service {
       waiting.clear();
       for(auto& callback : pending) callback(failure);
     }
+    void issue_key(security::SecretCommand value) {
+      invoke(secrets->exchange(std::move(value)), [self = shared_from_this()](auto result) noexcept {
+        if(!self->read_run) std::terminate();
+        auto step = self->read_run->joined(std::move(result), *self->secrets);
+        if(auto* release = std::get_if<security::ReleaseSecret>(&step)) self->issue_key(*release);
+        else {
+          self->read_run.reset();
+          self->publish(std::get<KeyResult>(std::move(step)));
+        }
+      });
+    }
     void ready(Ready callback) {
       if(phase.state() == State::Bound) {
         callback({});
@@ -213,10 +218,13 @@ class AccessService final : public Service {
         publish(std::string(value));
         return;
       }
-      auto run = std::make_shared<ReadRun>(secrets, [self = shared_from_this()](KeyResult result) { self->publish(std::move(result)); });
-      run->start(access.ref);
+      if(read_run) std::terminate();
+      read_run.emplace();
+      issue_key(security::AcquireSecret{access.ref, 20000});
     }
-    bool drained() const noexcept { return phase.state() != State::Resolving && waiting.empty() && forwarding == 0 && (!inner || inner->quiescent()); }
+    bool drained() const noexcept {
+      return phase.state() != State::Resolving && !read_run && waiting.empty() && forwarding == 0 && (!inner || inner->quiescent());
+    }
   };
   std::shared_ptr<Context> context_;
   template <class R, class A> portal::invocation<R> route(A command, portal::invocation<R> (Service::*method)(A)) {
