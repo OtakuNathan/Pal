@@ -116,6 +116,14 @@ public:
         },
         terms);
   }
+  template <class Receipt> static Receipt settle_failed_count(HostCountPolicy terms, Failure failure) noexcept {
+    if(auto* budget_terms = std::get_if<budget::CountTerms>(&terms)) {
+      auto settled = budget::settle_count_failure(*budget_terms, std::move(failure));
+      if(auto* receipt = std::get_if<budget::CountSettlement>(&settled)) return Receipt(std::move(*receipt));
+      return Receipt(std::move(std::get<Failure>(settled)));
+    }
+    return Receipt(std::move(failure));
+  }
   std::optional<HostNumber> prepare(BoundService service, bool poll, std::optional<HostCountPolicy> terms = {},
                                     std::optional<compact::AttemptId> submission = {}, std::string cache_turn = {}, std::string capture_endpoint = {},
                                     HostNumber heartbeat_token = {}, std::string recovery_endpoint = {}, std::optional<Generate> origin = {},
@@ -211,8 +219,8 @@ public:
     }
     if(auto* terms = std::get_if<HostCountPolicy>(&found->second.payload)) {
       if(auto* count = std::get_if<Counted>(&value)) return settle_count<Observed>(*terms, count->input_tokens, Extent::submitted);
-      if(std::holds_alternative<Activity>(value) || std::holds_alternative<Failure>(value) || std::holds_alternative<Cancelled>(value))
-        return HostObservation(std::move(value));
+      if(auto* failure = std::get_if<Failure>(&value)) return settle_failed_count<Observed>(*terms, std::move(*failure));
+      if(std::holds_alternative<Activity>(value) || std::holds_alternative<Cancelled>(value)) return HostObservation(std::move(value));
       return invalid("unexpected observation for budget count");
     }
     if(auto* attempt = std::get_if<compact::AttemptId>(&found->second.payload)) {
@@ -1187,7 +1195,7 @@ public:
                              std::visit(
                                  [&done](auto& item) {
                                    using T = std::decay_t<decltype(item)>;
-                                   if constexpr(std::is_same_v<T, budget::ProviderCount> || std::is_same_v<T, budget::SourceTier>)
+                                   if constexpr(std::is_same_v<T, budget::CountSettlement> || std::is_same_v<T, budget::SourceTier>)
                                      done(OwnedSuccessorResult(host_failure(FailureKind::protocol, Extent::unknown, "invalid native successor receipt")));
                                    else done(OwnedSuccessorResult(std::move(item)));
                                  },
@@ -1225,7 +1233,7 @@ public:
             });
             done(std::move(receipt));
           } else if(auto* stream = std::get_if<HostOpened>(&value)) done(HostBudgetOpening(*stream));
-          else if(auto* failure = std::get_if<Failure>(&value)) done(HostBudgetOpening(std::move(*failure)));
+          else if(auto* failure = std::get_if<Failure>(&value)) done(HostStreams::settle_failed_count<HostBudgetOpening>(terms, std::move(*failure)));
           else if(auto* mount = std::get_if<MountReply>(&value)) done(HostBudgetOpening(std::move(*mount)));
           else host_invariant("budget count returned unexpected evidence");
         },

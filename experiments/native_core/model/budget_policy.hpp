@@ -56,7 +56,7 @@ template <class Done> void plan_budget(Reply measured, Limits limits, Done done)
   if(!measured) run(InputResult{flux_foundry::error_tag, measured});
   else run(MeasuredBudget{measured, limits});
 }
-inline ProviderCount settle_provider_count(CountTerms terms, Tokens count) noexcept {
+inline CountSettlement settle_provider_count(CountTerms terms, Tokens count) noexcept {
   auto decision = priced(count, terms.target, terms.premium_threshold, terms.physical);
   return {count, decision.target, decision.premium};
 }
@@ -75,4 +75,14 @@ inline Decision settle_budget(CountResult result) noexcept {
   bound.add_to_estimate(t.margin);
   return bound;
 }
+// The count attempt owns the distinction between provider measurement and
+// conservative local evidence. Cancellation and required counts never
+// produce a successful budget decision from missing provider evidence.
+inline std::variant<CountSettlement, Failure> settle_count_failure(CountTerms terms, Failure failure) noexcept {
+  if(terms.required || failure.kind == FailureKind::closed) return failure;
+  auto decision = settle_budget({terms, {}});
+  if(decision.code != Code::ok) return failure;
+  return CountSettlement{decision.estimate, decision.target, decision.premium, decision.estimate_high, std::move(failure)};
+}
+
 }

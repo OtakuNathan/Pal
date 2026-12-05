@@ -1910,10 +1910,12 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostBudgetCoun
     return m::HostBudgetCount{std::move(*request), *typed};
   }
 };
-template <> struct py_backend::converter<::pal::native_v1::model::budget::ProviderCount> {
-  static PyObject* to(context_t&, ::pal::native_v1::model::budget::ProviderCount value) {
+template <> struct py_backend::converter<::pal::native_v1::model::budget::CountSettlement> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::budget::CountSettlement value) {
     using namespace model_host_py_detail;
-    return history_py_detail::checked(Py_BuildValue("(NNO)", number(value.input_tokens), number(value.target), value.premium ? Py_True : Py_False));
+    auto error = value.count_failure ? failure(ctx, *value.count_failure) : Py_NewRef(Py_None);
+    return history_py_detail::checked(
+        Py_BuildValue("(NNOIN)", number(value.input_tokens), number(value.target), value.premium ? Py_True : Py_False, value.estimate_high, error));
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::HostBudgetOpening> {
@@ -1921,8 +1923,8 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostBudgetOpen
     using namespace model_host_py_detail;
     return std::visit(
         [&](auto const& item) -> PyObject* {
-          if constexpr(std::is_same_v<std::decay_t<decltype(item)>, m::budget::ProviderCount>)
-            return tagged(5, converter<m::budget::ProviderCount>::to(ctx, item));
+          if constexpr(std::is_same_v<std::decay_t<decltype(item)>, m::budget::CountSettlement>)
+            return tagged(5, converter<m::budget::CountSettlement>::to(ctx, item));
           else if constexpr(std::is_same_v<std::decay_t<decltype(item)>, m::budget::SourceTier>) return tagged(7, PyBool_FromLong(item.premium));
           else if constexpr(std::is_same_v<std::decay_t<decltype(item)>, m::compact::CountReceipt>)
             return tagged(8, converter<m::compact::CountReceipt>::to(ctx, item));
@@ -2087,7 +2089,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::PollAdmission>
 template <> struct py_backend::converter<::pal::native_v1::model::Observed> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::model::Observed value) {
     using namespace model_host_py_detail;
-    if(auto* decision = std::get_if<m::budget::ProviderCount>(&value)) return tagged(17, converter<m::budget::ProviderCount>::to(ctx, *decision));
+    if(auto* decision = std::get_if<m::budget::CountSettlement>(&value)) return tagged(17, converter<m::budget::CountSettlement>::to(ctx, *decision));
     if(auto* tier = std::get_if<m::budget::SourceTier>(&value)) return tagged(18, PyBool_FromLong(tier->premium));
     if(auto* compact = std::get_if<m::compact::CountReceipt>(&value)) return tagged(19, converter<m::compact::CountReceipt>::to(ctx, *compact));
     if(auto* proposal = std::get_if<m::OwnedCompactProposal>(&value))

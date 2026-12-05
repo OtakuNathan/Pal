@@ -169,9 +169,11 @@ struct Planned {
   Reply measured;
   Plan policy;
 };
-struct ProviderCount {
+struct CountSettlement {
   Tokens input_tokens, target;
   bool premium;
+  unsigned estimate_high = 0;
+  std::optional<Failure> count_failure;
 };
 struct SourcePrice {
   Tokens standard;
@@ -554,7 +556,7 @@ struct OwnedSuccessorOpening {
   bool poll;
 };
 using OwnedSuccessorResult = std::variant<HostOpened, compact::CountReceipt, Failure, MountReply, budget::Reply>;
-using HostBudgetOpening = std::variant<HostOpened, budget::ProviderCount, Failure, MountReply, budget::SourceTier, compact::CountReceipt>;
+using HostBudgetOpening = std::variant<HostOpened, budget::CountSettlement, Failure, MountReply, budget::SourceTier, compact::CountReceipt>;
 struct OwnedCompactProposal {
   replay::CompactOutputPin output;
   replay::CompactMarkerPin marker;
@@ -562,12 +564,15 @@ struct OwnedCompactProposal {
 };
 static_assert(sizeof(OwnedCompactProposal) <= sizeof(HostObservation), "owned compact receipt must not enlarge common observation storage");
 struct Observed
-    : std::variant<HostObservation, budget::ProviderCount, budget::SourceTier, compact::CountReceipt, OwnedCompactProposal, std::unique_ptr<AttemptNotice>> {
+    : std::variant<HostObservation, budget::CountSettlement, budget::SourceTier, compact::CountReceipt, OwnedCompactProposal, std::unique_ptr<AttemptNotice>> {
   using variant::variant;
   Observed(Failure failure) : variant(HostObservation(std::move(failure))) {}
   HostObservation raw() && {
     if(auto* observation = std::get_if<HostObservation>(this)) return std::move(*observation);
-    if(auto* decision = std::get_if<budget::ProviderCount>(this)) return HostObservation(Counted{decision->input_tokens});
+    if(auto* decision = std::get_if<budget::CountSettlement>(this)) {
+      if(decision->count_failure) return HostObservation(std::move(*decision->count_failure));
+      return HostObservation(Counted{decision->input_tokens});
+    }
     if(auto* tier = std::get_if<budget::SourceTier>(this)) return HostObservation(Counted{tier->input_tokens});
     if(auto* proposal = std::get_if<OwnedCompactProposal>(this)) {
       // Explicit compatibility port: native observed consumers retain the pins.

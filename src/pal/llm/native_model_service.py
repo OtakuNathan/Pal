@@ -419,6 +419,7 @@ class NativeCompactCount:
 class NativeBudgetCounted(NativeCounted):
     target: int
     premium: bool
+    count_failure: NativeFailure | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1107,6 +1108,7 @@ class NativeModelModule(Protocol):
     MODEL_USAGE_PREFIX_ENABLED: int
     MODEL_COUNT_INPUT_ENABLED: int
     MODEL_BUDGET_COUNT_ENABLED: int
+    MODEL_INITIAL_COUNT_SETTLEMENT_ENABLED: int
     MODEL_BUDGET_POLICY_ENABLED: int
     MODEL_SERVICE_ENABLED: int
     MODEL_ROOT_INSTRUCTIONS_ENABLED: int
@@ -1317,6 +1319,10 @@ class NativeModelHost:
             self.joins_budget_count = binding_module.MODEL_BUDGET_COUNT_ENABLED == 1
         except AttributeError:  # Earlier images settle counts separately.
             self.joins_budget_count = False
+        try:
+            self.owns_initial_count_settlement = binding_module.MODEL_INITIAL_COUNT_SETTLEMENT_ENABLED == 1
+        except AttributeError:
+            self.owns_initial_count_settlement = False
         try:
             self.retains_count_input = binding_module.MODEL_COUNT_INPUT_ENABLED == 1
         except AttributeError:
@@ -2171,6 +2177,21 @@ class NativeModelHost:
             raise LLMTransportError("invalid native model stream receipt")
         return NativeStreamReceipt(number, wire_bytes, fd if poll else None, markers, description, anthropic=anthropic)
 
+    @staticmethod
+    def _budget_counted(value: Any) -> NativeBudgetCounted:
+        if type(value) is not tuple:
+            raise LLMTransportError("invalid native budget count receipt")
+        if len(value) == 3:  # Test-only older native ABI.
+            return NativeBudgetCounted(*value)
+        if len(value) != 5:
+            raise LLMTransportError("invalid native budget count receipt")
+        estimate, target, premium, high, failure = value
+        if (any(type(n) is not int or n < 0 for n in (estimate, target, high)) or type(premium) is not bool
+                or high and failure is None):
+            raise LLMTransportError("invalid native budget count settlement")
+        return NativeBudgetCounted((high << 64) | estimate, target, premium,
+                                   _failure(failure) if failure is not None else None)
+
     def open_retained_count(self, request: LLMRequestIR, plan: NativeBudgetPlan, config: EndpointConfiguration, *,
                             timeout_ms: int, poll: bool, left: NativeLeftToken | None, skip: int, preamble: str,
                             leading: tuple[object, ...], active: object | None) -> NativeStreamReceipt | NativeBudgetCounted:
@@ -2181,7 +2202,7 @@ class NativeModelHost:
         tagged = self._require().open_retained_count((plan.terms, self._mount_value(config), timeout_ms, poll,
             left.access if left is not None else None, skip, preamble, leading, active))
         if tagged[0] == 5:
-            return NativeBudgetCounted(*tagged[1])
+            return self._budget_counted(tagged[1])
         if tagged[0] == 2:
             self._mount_receipt(tagged[1])
             raise LLMTransportError("invalid native count mount refusal")
@@ -2295,7 +2316,7 @@ class NativeModelHost:
         if tagged[0] == 5:
             if budget_plan is None:
                 raise LLMTransportError("unexpected settled budget receipt")
-            return NativeBudgetCounted(*tagged[1])
+            return self._budget_counted(tagged[1])
         if tagged[0] == 2:
             self._mount_receipt(tagged[1])
             raise LLMTransportError("invalid native auxiliary mount refusal")
@@ -2519,7 +2540,7 @@ class NativeModelHost:
                 raise LLMTransportError("invalid joined source price receipt")
             return NativeSourceTier(payload)
         if kind == 17:
-            return NativeBudgetCounted(*payload)
+            return NativeModelHost._budget_counted(payload)
         if kind == 8:
             return NativeCounted(int(payload))
         if kind in (9, 16):

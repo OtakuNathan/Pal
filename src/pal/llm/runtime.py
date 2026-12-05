@@ -3187,26 +3187,46 @@ class LLMRuntime:
                    "standard_input_limit": price, "physical_input_budget": physical, "compact_watermark": endpoint.context_window,
                    "budget_source": "usage_delta" if matched else "local"}
         if action is not BudgetCountAction.LOCAL:
-            try:
-                if plan is not None and host.joins_budget_count:
-                    count = yield from self._count_native_program(endpoint, request, control=control, poll_native=poll_native, budget_plan=plan)
-                else:
-                    count = yield from self._count_native_program(endpoint, request, control=control, poll_native=poll_native)
-            except Exception as exc:
-                if action is BudgetCountAction.REQUIRED or (control and control.cancelled):
-                    raise
-                count = None
-                details.update(budget_source="local_after_count_failure", count_error=type(exc).__name__)
-            else:
-                details["budget_source"] = "provider"
-            if isinstance(count, NativeBudgetCounted):
+            if plan is not None and host.owns_initial_count_settlement:
+                # The FF count owner decides from the original admission
+                # terms, retaining both missing-provider and actual-provider
+                # evidence. Neither a Python exception nor an auxiliary
+                # route mismatch is an implicit successful count.
+                count = yield from self._count_native_program(endpoint, request, control=control,
+                                                               poll_native=poll_native, budget_plan=plan)
                 estimate, target, premium = count.input_tokens, count.target, count.premium
-            elif plan is not None:
-                estimate, target, premium = host.settle_budget(plan, count)
-            elif count is not None:
-                estimate = count
+                if count.count_failure is not None:
+                    failure = count.count_failure
+                    details.update(budget_source="local_after_count_failure",
+                                   count_error=type(native_failure_exception(failure)).__name__,
+                                   count_failure_kind=failure.kind.name.lower(),
+                                   count_failure_extent=failure.extent.name.lower(),
+                                   count_http_status=failure.http_status)
+                else:
+                    details["budget_source"] = "provider"
             else:
-                estimate = max(estimate, target + 1) if uncertain else estimate + 3 * growth + margin
+                if self._native_model_required():
+                    raise LLMRequestPreparationError("native-only count settlement unavailable")
+                try:
+                    if plan is not None and host.joins_budget_count:
+                        count = yield from self._count_native_program(endpoint, request, control=control, poll_native=poll_native, budget_plan=plan)
+                    else:
+                        count = yield from self._count_native_program(endpoint, request, control=control, poll_native=poll_native)
+                except Exception as exc:
+                    if action is BudgetCountAction.REQUIRED or (control and control.cancelled):
+                        raise
+                    count = None
+                    details.update(budget_source="local_after_count_failure", count_error=type(exc).__name__)
+                else:
+                    details["budget_source"] = "provider"
+                if isinstance(count, NativeBudgetCounted):
+                    estimate, target, premium = count.input_tokens, count.target, count.premium
+                elif plan is not None:
+                    estimate, target, premium = host.settle_budget(plan, count)
+                elif count is not None:
+                    estimate = count
+                else:
+                    estimate = max(estimate, target + 1) if uncertain else estimate + 3 * growth + margin
         if (plan is None and request.metadata.get("purpose") == "memory_compaction_engine" and request.metadata.get("compaction_policy")
                 and price and estimate > price and details["budget_source"] != "local_after_count_failure"):
             premium, target = True, physical

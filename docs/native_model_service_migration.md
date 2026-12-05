@@ -1157,3 +1157,27 @@ allocations with zero errors. No new state machine topology.
 
 Initial budget count failure settlement and cache anchor/source
 ownership remain open. Production has not been activated.
+
+### ABI 76: first budget count settlement in the native FF owner
+
+The initial retained count now returns a typed count settlement from the
+same FF owner that owns its physical auxiliary request. A successful
+provider count retains the exact provider measurement. An optional
+failed probe produces the existing conservative bound with its original
+failure kind, extent, diagnostic and provider evidence; the raw count
+port cannot misrepresent the conservative estimate as a provider count.
+Required counts and cancellation remain failures. Admission/authority
+refusals are not treated as implicit successful probes. The strict Python
+preflight observer no longer catches count errors to decide pricing or
+fallback, and no longer invokes the separate budget settlement operation.
+
+Verification: six strict real loopback comparisons (sync/async, provider
+success, optional 503, required 503), independent portable behavior oracle,
+with the Python settlement and portable count functions prohibited. 513
+regressions passed, 8 opposite-image skips, CTest 49/49, 102 contract-checked
+source files. The native standalone loopback driver exercised both failure
+classes, the raw count evidence fence, and checked the wide conservative
+integer bound; Valgrind freed 6,689/6,689 allocations with zero errors and
+zero retained bytes. Existing HostStream topology unchanged.
+
+Cache anchor/source ownership and final end-to-end acceptance remain open.

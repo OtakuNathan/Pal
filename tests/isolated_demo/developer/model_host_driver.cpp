@@ -201,6 +201,51 @@ int main(int argc, char** argv) {
     check(bool(host.shutdown()));
     return 0;
   }
+  if(argc == 4 && std::string_view(argv[1]) == "--initial-budget") {
+    std::string request(std::istreambuf_iterator<char>(std::cin), {});
+    m::ModelHostLane host(4);
+    check(bool(host.status()));
+    auto config = mount(argv[2], argv[3]);
+    config.shape = "openai_response";
+    config.options = R"({"count_input":true})";
+    check(bool(host.mount(std::move(config)).status));
+    for(bool required : {false, true}) {
+      m::budget::CountTerms terms{1000, 100, 0, 20, 10, 5, false, required};
+      auto opening = host.prepare_budget_count({{{"endpoint", request, 3000}, m::AuxKind::count}, terms});
+      check(std::holds_alternative<m::HostOpened>(opening));
+      auto id = std::get<m::HostOpened>(opening).id;
+      bool terminal = false;
+      for(unsigned i = 0; i < 100; ++i) {
+        auto value = host.next_observed(id);
+        if(required) {
+          auto* raw = std::get_if<m::HostObservation>(&value);
+          check(raw != nullptr);
+          if(auto* failed = std::get_if<m::Failure>(&raw->value)) {
+            check(failed->http_status == 503 && failed->extent == m::Extent::submitted);
+            terminal = true;
+            break;
+          }
+        } else if(auto* settled = std::get_if<m::budget::CountSettlement>(&value)) {
+          check(settled->input_tokens == 45 && settled->target == 100 && !settled->premium && !settled->estimate_high && settled->count_failure &&
+                settled->count_failure->http_status == 503);
+          auto raw = std::move(value).raw();
+          check(std::holds_alternative<m::Failure>(raw.value)); // raw count must not invent provider evidence.
+          terminal = true;
+          break;
+        }
+        auto* raw = std::get_if<m::HostObservation>(&value);
+        check(raw && std::holds_alternative<m::Activity>(raw->value));
+      }
+      check(terminal && std::holds_alternative<m::Joined>(host.close(id)));
+    }
+    constexpr auto largest = std::numeric_limits<m::budget::Tokens>::max();
+    auto wide = m::budget::settle_count_failure({largest, 1, 0, largest, largest, largest, false, false},
+                                                m::host_failure(m::FailureKind::provider, m::Extent::submitted));
+    auto* wide_receipt = std::get_if<m::budget::CountSettlement>(&wide);
+    check(wide_receipt && wide_receipt->estimate_high == 4 && wide_receipt->input_tokens == largest - 4);
+    check(bool(host.shutdown()));
+    return 0;
+  }
   if(argc == 4 && std::string_view(argv[1]) == "--recovery") {
     std::string request(std::istreambuf_iterator<char>(std::cin), {});
     m::ModelHostLane host(4);

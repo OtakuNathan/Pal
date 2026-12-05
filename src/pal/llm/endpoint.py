@@ -177,7 +177,8 @@ class ShapeEndpointInvoker:
             if (not self.native_model_auto or not self.native_direct_projection or host is None
                     or not host.secret_store_configured or not host.supports_api_key_access
                     or not host.supports_subscription_access or not host.supports_retained_marker_keepalive or not host.owns_cache_lifetime
-                    or not host.owns_binding_policy):
+                    or not host.owns_binding_policy or not host.owns_initial_count_settlement
+                    or not host.plans_budget or not host.joins_budget_count or not host.retains_count_input):
                 raise RuntimeError("native-only model composition is missing its direct access capabilities")
             self.keepalive = NativeCacheKeepalive(host)
             self.prompt_cache.use_native_reminders(host)
