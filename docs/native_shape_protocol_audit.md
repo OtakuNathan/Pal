@@ -144,3 +144,14 @@ Gemini update cases include negative identity/type/status contradictions.
 No new state topology: existing response block text transitions and Gemini
 progress transition retain their modeled semantics. This is not the final
 all-provider compatibility gate.
+
+Known-defect mitigation deployed 03:01 UTC from human-format release
+`81aae96bf8a85348cf57970072f4808b4e48dddd` (development
+`9198192f`). Exactly the Responses and Gemini image binaries changed;
+resident host ABI remained 77. Rebuilt scalar/SIMD shape-validation driver
+passed, CTest 49/49 and configured loopback matrix 22/22 passed on these
+two images. Normal systemd restart while resident and sidecar were idle;
+new resident and native_semantic_v3 Manager are healthy. Existing
+configuration bytes and authenticated Memory module snapshot identical.
+No real provider request was issued as part of this mitigation.
+This is a narrow repair release, not completion of the audit.
