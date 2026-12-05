@@ -1,2 +1,2 @@
-recursive-include experiments/native_core *.cpp *.hpp *.inc *.def CMakeLists.txt
+recursive-include experiments/native_core *.cpp *.hpp *.inc *.def *.cmake CMakeLists.txt
 recursive-include experiments/native_core/dependencies *.patch *.md

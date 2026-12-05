@@ -5,6 +5,18 @@ project(pal_native_core LANGUAGES CXX)
 # builds only _pal_native_resident; the standalone demo remains opt-in.
 # No download happens at configure or build time.
 
+option(PAL_NATIVE_SHAPES_ONLY "Build only the standalone native shape images and codec tests" OFF)
+set(PAL_NATIVE_SHAPE_PYTEST_EXECUTABLE "" CACHE FILEPATH "Optional pytest interpreter for offline shape oracle tests")
+if(PAL_NATIVE_SHAPES_ONLY)
+    # A separate build profile: do not configure any resident, demo, HTTP
+    # transport, Python extension or model assembly targets.
+    set(PAL_NATIVE_BUILD_APP OFF)
+    set(PAL_NATIVE_BUILD_LIVE OFF)
+    set(PAL_NATIVE_BUILD_HTTP OFF)
+    set(PAL_NATIVE_BUILD_IR ON)
+    set(PAL_NATIVE_MODEL_NOEXCEPT ON)
+endif()
+
 option(PAL_NATIVE_BUILD_APP
     "Build the pal-native-demo executable (needs the pinned dependency sources and libraries)" ON)
 option(PAL_NATIVE_BUILD_TESTS "Build the isolated_demo developer tests" ON)
@@ -76,19 +88,6 @@ endif()
 set(PAL_NATIVE_PYTHON_EXECUTABLE "" CACHE FILEPATH
     "Pal Python >=3.11 interpreter used for embedding and the separate reference adapter")
 
-add_library(pal_native_demo_core STATIC
-    demo/demo_input.cpp
-    demo/evidence_compare.cpp
-    demo/observable_compare.cpp
-    demo/memory_metrics.cpp
-    demo/report.cpp
-    demo/run_plan.cpp
-    demo/stale_receipts.cpp
-    demo/supervisor.cpp)
-target_include_directories(pal_native_demo_core PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/demo)
-
 function(pal_native_require variable pin purpose)
     if("${${variable}}" STREQUAL "")
         message(FATAL_ERROR
@@ -101,6 +100,36 @@ function(pal_native_require variable pin purpose)
             "Provide the verified local build of ${purpose} at ${pin}.")
     endif()
 endfunction()
+
+include(cmake/NativeShapes.cmake)
+if(PAL_NATIVE_SHAPES_ONLY)
+    pal_native_require(PAL_NATIVE_LEASE_INCLUDE_DIR "${PAL_NATIVE_LEASE_PIN}" "Lease")
+    pal_native_require(PAL_NATIVE_PORTAL_INCLUDE_DIR "${PAL_NATIVE_PORTAL_PIN}" "Portal")
+    pal_native_require(PAL_NATIVE_JACQUARD_INCLUDE_DIR "${PAL_NATIVE_JACQUARD_PIN}" "Jacquard")
+    pal_native_require(PAL_NATIVE_FF_INCLUDE_DIR "${PAL_NATIVE_FLUX_FOUNDRY_PIN}" "Flux Foundry")
+    find_package(nlohmann_json 3.11 REQUIRED)
+    find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+    pal_native_add_ir()
+    pal_native_add_shape_images()
+    if(PAL_NATIVE_BUILD_TESTS)
+        enable_testing()
+        pal_native_add_shape_tests()
+    endif()
+    return()
+endif()
+
+add_library(pal_native_demo_core STATIC
+    demo/demo_input.cpp
+    demo/evidence_compare.cpp
+    demo/observable_compare.cpp
+    demo/memory_metrics.cpp
+    demo/report.cpp
+    demo/run_plan.cpp
+    demo/stale_receipts.cpp
+    demo/supervisor.cpp)
+target_include_directories(pal_native_demo_core PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/demo)
 
 if(PAL_NATIVE_BUILD_APP OR PAL_NATIVE_BUILD_LIVE)
     pal_native_require(PAL_NATIVE_FF_INCLUDE_DIR "${PAL_NATIVE_FLUX_FOUNDRY_PIN}" "Flux Foundry")
@@ -515,21 +544,7 @@ if(PAL_NATIVE_BUILD_IR)
     pal_native_require(PAL_NATIVE_LEASE_INCLUDE_DIR "${PAL_NATIVE_LEASE_PIN}" "Lease")
     find_package(nlohmann_json 3.11 REQUIRED)
     set(PAL_NATIVE_IR_SOURCES ir/prompt_ir.cpp ir/json_scanner.cpp)
-    add_library(pal_native_ir SHARED ${PAL_NATIVE_IR_SOURCES})
-    set_target_properties(pal_native_ir PROPERTIES SOVERSION 19)
-    set_target_properties(pal_native_ir PROPERTIES POSITION_INDEPENDENT_CODE ON)
-    target_include_directories(pal_native_ir PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${PAL_NATIVE_LEASE_INCLUDE_DIR})
-    target_link_libraries(pal_native_ir PUBLIC nlohmann_json::nlohmann_json)
-    if(PAL_NATIVE_MODEL_NOEXCEPT)
-        # JSON types shared across the value ABI must use one mode. Portal
-        # native invocations live exclusively inside the hidden host/image
-        # libraries; the CPython boundary keeps its own exception policy.
-        target_compile_options(pal_native_ir PRIVATE -fno-exceptions)
-        target_compile_definitions(pal_native_ir PUBLIC JSON_NOEXCEPTION PRIVATE PAL_NATIVE_REQUIRE_IR_NOEXCEPT=1)
-        add_library(pal_native_model_compile_mode INTERFACE)
-        target_compile_options(pal_native_model_compile_mode INTERFACE -fno-exceptions)
-        target_compile_definitions(pal_native_model_compile_mode INTERFACE PORTAL_NO_EXCEPTION_STRICT=1 PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1 PAL_NATIVE_REQUIRE_MODEL_LANE_NOEXCEPT=1)
-    endif()
+    pal_native_add_ir()
     if(PAL_NATIVE_BUILD_TESTS)
         target_compile_definitions(native_turn_guard_driver PRIVATE PAL_NATIVE_HISTORY_PAYLOAD)
         target_link_libraries(native_turn_guard_driver PRIVATE pal_native_ir)
@@ -544,9 +559,6 @@ if(PAL_NATIVE_BUILD_IR)
         elseif(UNIX)
             set_target_properties(_pal_native_resident PROPERTIES BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "$ORIGIN")
         endif()
-    endif()
-    if(PAL_NATIVE_LEASE_CHECKING)
-        target_compile_definitions(pal_native_ir PUBLIC PAL_NATIVE_REQUIRE_LEASE_CHECKS=1)
     endif()
     if(PAL_NATIVE_BUILD_TESTS)
         add_executable(native_ir_driver ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/prompt_ir_driver.cpp)
@@ -702,18 +714,7 @@ if(PAL_NATIVE_BUILD_IR)
         if(PAL_NATIVE_LEASE_CHECKING)
             target_compile_definitions(native_budget_noexcept_driver PRIVATE PAL_NATIVE_REQUIRE_LEASE_CHECKS=1)
         endif()
-        add_executable(native_shape_validation_noexcept_driver ${PAL_NATIVE_IR_SOURCES}
-            ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/shape_validation_noexcept_driver.cpp)
-        target_include_directories(native_shape_validation_noexcept_driver PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/model ${CMAKE_CURRENT_SOURCE_DIR}/model/shapes
-            ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
-        target_link_libraries(native_shape_validation_noexcept_driver PRIVATE nlohmann_json::nlohmann_json pthread)
-        target_compile_options(native_shape_validation_noexcept_driver PRIVATE -fno-exceptions)
-        target_compile_definitions(native_shape_validation_noexcept_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1 JSON_NOEXCEPTION)
-        if(PAL_NATIVE_LEASE_CHECKING)
-            target_compile_definitions(native_shape_validation_noexcept_driver PRIVATE PAL_NATIVE_REQUIRE_LEASE_CHECKS=1)
-        endif()
-        add_test(NAME native_shape_validation_noexcept_test COMMAND native_shape_validation_noexcept_driver)
+        pal_native_add_shape_tests()
         add_executable(native_anthropic_cache_book_driver ${PAL_NATIVE_IR_SOURCES}
             ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/anthropic_cache_book_driver.cpp)
         target_include_directories(native_anthropic_cache_book_driver PRIVATE
@@ -824,23 +825,7 @@ if(PAL_NATIVE_BUILD_IR)
             target_compile_options(pal_model_fixture_strategy PRIVATE -fno-gnu-unique)
         endif()
     endif()
-    foreach(shape IN ITEMS openai_completion anthropic_messages openai_response gemini_interactions)
-        add_library(pal_model_${shape} MODULE model/shapes/${shape}.cpp)
-        target_include_directories(pal_model_${shape} PRIVATE ${PAL_NATIVE_PORTAL_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_FF_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/model)
-        target_link_libraries(pal_model_${shape} PRIVATE pal_native_ir OpenSSL::Crypto)
-        if(PAL_NATIVE_MODEL_NOEXCEPT)
-            target_link_libraries(pal_model_${shape} PRIVATE pal_native_model_compile_mode)
-        endif()
-        set_target_properties(pal_model_${shape} PROPERTIES PREFIX "" CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
-        if(APPLE)
-            set_target_properties(pal_model_${shape} PROPERTIES BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "@loader_path")
-        elseif(UNIX)
-            set_target_properties(pal_model_${shape} PROPERTIES BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "$ORIGIN")
-        endif()
-        if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-            target_compile_options(pal_model_${shape} PRIVATE -fno-gnu-unique)
-        endif()
-    endforeach()
+    pal_native_add_shape_images()
     if(TARGET native_turn_table_noexcept_driver)
         add_dependencies(native_turn_table_noexcept_driver pal_model_openai_completion pal_model_anthropic_messages pal_model_openai_response pal_model_gemini_interactions)
         add_test(NAME native_history_shape_repair_test COMMAND native_turn_table_noexcept_driver --repair-root $<TARGET_FILE_DIR:pal_model_openai_completion>)

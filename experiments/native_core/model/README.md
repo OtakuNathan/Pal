@@ -1,5 +1,8 @@
 # Common native model service and external shape images
 
+The four shape images and their offline codec/image regressions can be built
+and tested independently of the resident. See [standalone shape module](shapes/README.md).
+
 The one schema is `include/pal_native/model_service.def`; `model_import.inc`
 is a projection adapter for Portal's import generator, not a second set of
 method declarations. Every shape uses the same typed Generate, Next, Cancel,
