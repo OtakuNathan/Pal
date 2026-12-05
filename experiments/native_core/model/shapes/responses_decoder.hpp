@@ -252,8 +252,13 @@ inline ir::Result<bool> same_response_content(EndpointConfig const& config, ir::
       if(left.at(key)[i].at("type") != right.at(key)[i].at("type") || a != b || !response_metadata_prefix(left.at(key)[i], right.at(key)[i])) return false;
     }
   }
-  if(reasoning && responses_evidence(left, "encrypted_content") &&
-     (!present(right, "encrypted_content") || left.at("encrypted_content") != right.at("encrypted_content")))
+  // Encrypted reasoning is an opaque receipt, not the item's identity
+  // or visible content. Real provider traces replace it at both item-done
+  // and terminal (even with equal ciphertext length). Keep the final
+  // typed value while requiring exact identity and semantic text above.
+  // A later omission must not silently discard already supplied reasoning.
+  if(reasoning && present(left, "encrypted_content") && !left.at("encrypted_content").get_ref<std::string const&>().empty() &&
+     (!present(right, "encrypted_content") || right.at("encrypted_content").get_ref<std::string const&>().empty()))
     return false;
   return true;
 }

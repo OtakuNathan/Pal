@@ -1,0 +1,280 @@
+{
+  "fixtures": [
+    {
+      "format": "jsonl",
+      "path": "vercel/openai_completion/openai-text.jsonl",
+      "sha256": "335190c22fe076d24f7a5b8303f5b8648505da63878403bf242570a3cf71a2f8",
+      "shape": "openai_completion",
+      "source": "vercel",
+      "stateless": false,
+      "upstream_path": "packages/openai/src/chat/__fixtures__/openai-text.chunks.txt"
+    },
+    {
+      "format": "jsonl",
+      "path": "vercel/openai_completion/openai-refusal.jsonl",
+      "sha256": "ac138fd1e0250ee6902bc5cd8b34d1ba6695cc6d2b0f742ab09da930f161d5a4",
+      "shape": "openai_completion",
+      "source": "vercel",
+      "stateless": false,
+      "upstream_path": "packages/openai/src/chat/__fixtures__/openai-refusal.chunks.txt"
+    },
+    {
+      "format": "jsonl",
+      "path": "vercel/openai_completion/openai-refusal-logprobs.jsonl",
+      "sha256": "ee6cc053072052a54e92b09674dce8079f9cfe53176ac52443a544945b69856f",
+      "shape": "openai_completion",
+      "source": "vercel",
+      "stateless": false,
+      "upstream_path": "packages/openai/src/chat/__fixtures__/openai-refusal-logprobs.chunks.txt"
+    },
+    {
+      "format": "jsonl",
+      "path": "vercel/openai_completion/azure-model-router.1.jsonl",
+      "sha256": "8749f1def5069fc268dcb44d2fd4edc828d57881ae9d708de5261eea69ee68e9",
+      "shape": "openai_completion",
+      "source": "vercel",
+      "stateless": false,
+      "upstream_path": "packages/openai/src/chat/__fixtures__/azure-model-router.1.chunks.txt"
+    },
+    {
+      "format": "jsonl",
+      "path": "vercel/openai_response/openai-phase.1.jsonl",
+      "sha256": "7f5871feba09642b1c1e359878bbe8a75eda607da6dd9d553193e94d816c981c",
+      "shape": "openai_response",
+      "source": "vercel",
+      "stateless": false,
+      "upstream_path": "packages/openai/src/responses/__fixtures__/openai-phase.1.chunks.txt"
+    },
+    {
+      "format": "jsonl",
+      "path": "vercel/openai_response/openai-reasoning-encrypted-content.1.jsonl",
+      "sha256": "a1e8b0e752046299cafe44af4c5fcdcda5ceb9a9ee5c117304b39ef527a58edc",
+      "shape": "openai_response",
+      "source": "vercel",
+      "stateless": false,
+      "upstream_path": "packages/openai/src/responses/__fixtures__/openai-reasoning-encrypted-content.1.chunks.txt"
+    },
+    {
+      "format": "jsonl",
+      "path": "vercel/openai_response/openai-refusal.1.jsonl",
+      "sha256": "9e48afa0e96c96a242c44d6536b9d13ea8a6d5923fcd2bf9dc81b1136bb76e22",
+      "shape": "openai_response",
+      "source": "vercel",
+      "stateless": false,
+      "upstream_path": "packages/openai/src/responses/__fixtures__/openai-refusal.1.chunks.txt"
+    },
+    {
+      "format": "jsonl",
+      "path": "vercel/openai_response/openai-error.1.jsonl",
+      "sha256": "9046a4b9521a02eec098359b70bf8cc89ef1e5338375f91618c73cb650132b25",
+      "shape": "openai_response",
+      "source": "vercel",
+      "stateless": false,
+      "upstream_path": "packages/openai/src/responses/__fixtures__/openai-error.1.chunks.txt"
+    },
+    {
+      "format": "jsonl",
+      "path": "vercel/openai_response/github-copilot-id-rotation.1.jsonl",
+      "sha256": "17444d9c433a3cac6af31b1c699f7dae856889ca982dbdc2a1eff1e705bfd24e",
+      "shape": "openai_response",
+      "source": "vercel",
+      "stateless": false,
+      "upstream_path": "packages/openai/src/responses/__fixtures__/github-copilot-id-rotation.1.chunks.txt"
+    },
+    {
+      "format": "jsonl",
+      "path": "vercel/anthropic_messages/anthropic-text.jsonl",
+      "sha256": "12798adc987ad4bed12408a64c37f9816be3182ebe48c7355f0bf36b29f40095",
+      "shape": "anthropic_messages",
+      "source": "vercel",
+      "stateless": false,
+      "upstream_path": "packages/anthropic/src/__fixtures__/anthropic-text.chunks.txt"
+    },
+    {
+      "format": "jsonl",
+      "path": "vercel/anthropic_messages/anthropic-json-tool.1.jsonl",
+      "sha256": "c8a4f791c08ca46d400b1d1c6b555d687bd8d4ce40f547fc68c531a95df16c9b",
+      "shape": "anthropic_messages",
+      "source": "vercel",
+      "stateless": false,
+      "upstream_path": "packages/anthropic/src/__fixtures__/anthropic-json-tool.1.chunks.txt"
+    },
+    {
+      "format": "jsonl",
+      "path": "vercel/anthropic_messages/anthropic-json-tool.2.jsonl",
+      "sha256": "e134e4f7f48dbb2933c6868b5caa4e29b9152c95153eec53fa87f435f74b7052",
+      "shape": "anthropic_messages",
+      "source": "vercel",
+      "stateless": false,
+      "upstream_path": "packages/anthropic/src/__fixtures__/anthropic-json-tool.2.chunks.txt"
+    },
+    {
+      "format": "jsonl",
+      "path": "vercel/anthropic_messages/anthropic-json-other-tool.1.jsonl",
+      "sha256": "c2b4cff11e8d7f7460890b6af4e46a81c5709f8b1cbc63ea94f337cc48d7e138",
+      "shape": "anthropic_messages",
+      "source": "vercel",
+      "stateless": false,
+      "upstream_path": "packages/anthropic/src/__fixtures__/anthropic-json-other-tool.1.chunks.txt"
+    },
+    {
+      "format": "jsonl",
+      "path": "vercel/anthropic_messages/anthropic-tool-no-args.jsonl",
+      "sha256": "3a9c4fc34c0e6c9afc2bd648ae9d6553da7817c936b7a469f281bdf9688a3433",
+      "shape": "anthropic_messages",
+      "source": "vercel",
+      "stateless": false,
+      "upstream_path": "packages/anthropic/src/__fixtures__/anthropic-tool-no-args.chunks.txt"
+    },
+    {
+      "format": "jsonl",
+      "path": "vercel/anthropic_messages/anthropic-refusal.jsonl",
+      "sha256": "e9d5d6cf72a0c8c067d044086a040d0fc1572459df89557595c3b1cb223fe06d",
+      "shape": "anthropic_messages",
+      "source": "vercel",
+      "stateless": false,
+      "upstream_path": "packages/anthropic/src/__fixtures__/anthropic-refusal.chunks.txt"
+    },
+    {
+      "format": "jsonl",
+      "path": "vercel/anthropic_messages/anthropic-message-delta-input-tokens.jsonl",
+      "sha256": "98c66d799cfb6cc758be6c99928154d9e181ab4d4df9fe5e98ab64e07fd6eb8c",
+      "shape": "anthropic_messages",
+      "source": "vercel",
+      "stateless": false,
+      "upstream_path": "packages/anthropic/src/__fixtures__/anthropic-message-delta-input-tokens.chunks.txt"
+    },
+    {
+      "format": "jsonl",
+      "path": "vercel/anthropic_messages/anthropic-clear-thinking.1.jsonl",
+      "sha256": "6399830f9a6aa97a14dd4ac44e6f73cf92268eb54c745821c064245effdd2973",
+      "shape": "anthropic_messages",
+      "source": "vercel",
+      "stateless": false,
+      "upstream_path": "packages/anthropic/src/__fixtures__/anthropic-clear-thinking.1.chunks.txt"
+    },
+    {
+      "format": "jsonl",
+      "path": "vercel/anthropic_messages/anthropic-clear-tool-uses.1.jsonl",
+      "sha256": "c9a22744a152bf5142f75652463ad99a80705adae2a2c3a5ce91fe21fd0a90d3",
+      "shape": "anthropic_messages",
+      "source": "vercel",
+      "stateless": false,
+      "upstream_path": "packages/anthropic/src/__fixtures__/anthropic-clear-tool-uses.1.chunks.txt"
+    },
+    {
+      "format": "jsonl",
+      "path": "vercel/anthropic_messages/anthropic-json-output-format.1.jsonl",
+      "sha256": "fb521574c5311ce7fe1a55e05b20f0fb7f7012b995060d8c37d484ab50114f56",
+      "shape": "anthropic_messages",
+      "source": "vercel",
+      "stateless": false,
+      "upstream_path": "packages/anthropic/src/__fixtures__/anthropic-json-output-format.1.chunks.txt"
+    },
+    {
+      "format": "jsonl",
+      "path": "vercel/gemini_interactions/basic.jsonl",
+      "sha256": "e4271a25abf286e052926695fc24fc93f9116d30c73f4751d46faf2b0aec9e91",
+      "shape": "gemini_interactions",
+      "source": "vercel",
+      "stateless": false,
+      "upstream_path": "packages/google/src/interactions/__fixtures__/basic.chunks.txt"
+    },
+    {
+      "format": "jsonl",
+      "path": "vercel/gemini_interactions/multi-turn-stateful-turn1.jsonl",
+      "sha256": "94165ed082961d74b9dde7d14cfba0d0c5d25ad4121b374c8098c9ba93d2f843",
+      "shape": "gemini_interactions",
+      "source": "vercel",
+      "stateless": false,
+      "upstream_path": "packages/google/src/interactions/__fixtures__/multi-turn-stateful-turn1.chunks.txt"
+    },
+    {
+      "format": "jsonl",
+      "path": "vercel/gemini_interactions/multi-turn-stateful-turn2.jsonl",
+      "sha256": "64542be29ef482ac4e4354ca1658fcc2f6f54809de156e32d9b551550af8bbc2",
+      "shape": "gemini_interactions",
+      "source": "vercel",
+      "stateless": false,
+      "upstream_path": "packages/google/src/interactions/__fixtures__/multi-turn-stateful-turn2.chunks.txt"
+    },
+    {
+      "format": "jsonl",
+      "path": "vercel/gemini_interactions/multi-turn-stateless-turn1.jsonl",
+      "sha256": "d546251e45cf4388fe38499bbbb1c92506687f37c513f6eef2dfa67b0a0f8797",
+      "shape": "gemini_interactions",
+      "source": "vercel",
+      "stateless": true,
+      "upstream_path": "packages/google/src/interactions/__fixtures__/multi-turn-stateless-turn1.chunks.txt"
+    },
+    {
+      "format": "jsonl",
+      "path": "vercel/gemini_interactions/multi-turn-stateless-turn2.jsonl",
+      "sha256": "58aeddcf7e27f86e61dfefee9a035e9f77df373c85acb7e16e48463efaf62ea3",
+      "shape": "gemini_interactions",
+      "source": "vercel",
+      "stateless": true,
+      "upstream_path": "packages/google/src/interactions/__fixtures__/multi-turn-stateless-turn2.chunks.txt"
+    },
+    {
+      "format": "jsonl",
+      "path": "vercel/gemini_interactions/tool-call-step1.jsonl",
+      "sha256": "0cb5f139f5626a60d04aae95463631ad6528a2ae9aeb085d4951a3eeef34ed52",
+      "shape": "gemini_interactions",
+      "source": "vercel",
+      "stateless": false,
+      "upstream_path": "packages/google/src/interactions/__fixtures__/tool-call-step1.chunks.txt"
+    },
+    {
+      "format": "jsonl",
+      "path": "vercel/gemini_interactions/tool-call-step2.jsonl",
+      "sha256": "b52f7b3b27487521b27efe71e5aacabc84f91a4abfbad226eaab634ca320ab21",
+      "shape": "gemini_interactions",
+      "source": "vercel",
+      "stateless": false,
+      "upstream_path": "packages/google/src/interactions/__fixtures__/tool-call-step2.chunks.txt"
+    },
+    {
+      "format": "sse",
+      "path": "anthropic_ts/basic_response.sse",
+      "sha256": "f61ff74ca19012e9d2aacb9077348cafd95b0e8a7b61f2d63607e3a5c554673d",
+      "shape": "anthropic_messages",
+      "source": "anthropic_ts",
+      "stateless": false,
+      "upstream_path": "tests/lib/fixtures/basic_response.txt"
+    },
+    {
+      "format": "sse",
+      "path": "anthropic_ts/incomplete_partial_json_response.sse",
+      "sha256": "b03cab33ff437588ba7658f4f299e7ccff548da2b00b2e8b65b14bd10978ec4c",
+      "shape": "anthropic_messages",
+      "source": "anthropic_ts",
+      "stateless": false,
+      "upstream_path": "tests/lib/fixtures/incomplete_partial_json_response.txt"
+    },
+    {
+      "format": "sse",
+      "path": "anthropic_ts/tool_use_response.sse",
+      "sha256": "e73bc84f3506bbb4b38ba7fde889024b687d8eb92c1fa9189ba14ab627ed4e12",
+      "shape": "anthropic_messages",
+      "source": "anthropic_ts",
+      "stateless": false,
+      "upstream_path": "tests/lib/fixtures/tool_use_response.txt"
+    }
+  ],
+  "format": 1,
+  "sources": {
+    "anthropic_ts": {
+      "commit": "e63850c48d2718df49897f5767f754b91d3d45c2",
+      "license": "Apache-2.0",
+      "license_sha256": "7fc343be7ec189b803c1872267cbaf0381b12ffdb22d972b8ea7b21b262ba563",
+      "repo": "anthropics/anthropic-sdk-typescript"
+    },
+    "vercel": {
+      "commit": "768cd3ac4d4940cfe989a32d48dd3701d2ab835e",
+      "license": "Apache-2.0",
+      "license_sha256": "b4f9adb7c568904834d0dd6cc98d16c390d21ca32fc17ae7a267715269bd5529",
+      "repo": "vercel/ai"
+    }
+  }
+}

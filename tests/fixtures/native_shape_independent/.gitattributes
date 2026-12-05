@@ -1,0 +1,2 @@
+*.jsonl -text -diff
+*.sse -text -diff

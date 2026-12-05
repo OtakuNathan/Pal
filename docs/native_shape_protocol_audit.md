@@ -403,3 +403,67 @@ The Responses decoder also records terminal accounting before checking
 semantic status/output/identity, including non-stream failure paths,
 without adopting a contradictory generation identity. No request was
 retransmitted during these offline checks.
+
+## Independent provider fixture corpus
+
+The official Python SDK corpus is supplemented by independent public
+test recordings, pinned by exact source revision and SHA-256:
+
+- Vercel AI SDK, `768cd3ac4d4940cfe989a32d48dd3701d2ab835e`:
+  26 JSONL event recordings, spanning all four supported shapes. The
+  upstream `.chunks.txt` files are event objects, not original HTTP
+  byte streams; they are imported unchanged and framed offline.
+- Anthropic TypeScript SDK, `e63850c48d2718df49897f5767f754b91d3d45c2`:
+  three complete SSE fixture files, including one partial tool argument
+  interrupted by max_tokens. These are byte-distinct from the Python
+  SDK recordings.
+- OpenAI TypeScript SDK, `83efc42218d891a37c36c52558241ea6a6bc3306`:
+  reviewed sparse Responses and final-phase accumulator test cases.
+- Google JS GenAI SDK, `4bfaaacefc552d7f02a6c46df597d2ca03a58e61`:
+  reviewed interaction lifecycle and continuation tests, including
+  absence of a server interaction ID on store=false streams.
+
+The first two sources form the imported Apache-2.0 corpus at
+`tests/fixtures/native_shape_independent/`. The other two are reviewed
+corroboration, not additional imported or executed tests. Source
+licenses and hashes accompany the files. The encrypted Responses
+recording contains four generations; each is replayed independently,
+yielding 32 generation cases from 29 fixture files. A malformed JSONL
+parallel-tool wrapper was not imported. Provider-hosted execution and
+unrelated provider profiles are outside this direct client corpus.
+
+`scripts/import_independent_shape_fixtures.py --source-root ... --check`
+verifies the exact external data. The separate
+`scripts/snapshot_independent_shape_oracles.py --check` reproduces
+checked-in semantic outcomes with pinned official offline Python SDKs
+(OpenAI 3.64.0, Anthropic 2.17.0, Google 3.7.0).
+The Google SDK exposes typed events rather than an accumulated step
+list; the independent reference reconstructs that list from those typed
+events. No upstream application code, provider request, or client tool
+is executed. CI compares native effective replay, visible output and
+applicable usage with this reference, and checks scalar, scalar-batch
+and automatic DFA parity.
+
+Two verified discrepancies were corrected:
+
+- Responses encrypted reasoning is an opaque receipt. In the upstream
+  trace it changes from item-added to item-done and again at terminal,
+  while item identity and semantic summary are stable. Keep the final
+  typed nonempty ciphertext; do not allow a later omission or empty
+  string to discard already observed nonempty evidence. Item identity,
+  summary and content remain exact.
+- Gemini flat status updates may carry an empty interaction_id in
+  store=false recordings. The DFA admits that typed string; the semantic
+  guard accepts it only for an explicit stateless request with no parent
+  or established generation ID. Nonempty foreign identities remain
+  contradictions.
+
+Of 32 generation cases, 29 settle and three deliberately refuse:
+the provider error fixture (typed provider failure), a Copilot gateway
+generation-ID rotation (not a direct OpenAI profile), and a Responses
+phase fixture with omitted intermediate deltas (its final text
+contradicts the accumulated prefix). The latter includes sequence
+gaps and cannot establish complete replay. One Azure model-router
+fixture settles natively but is refused by the strict SDK accumulator;
+its direct text, finish and usage are checked against its event data
+instead of claiming SDK semantic agreement.

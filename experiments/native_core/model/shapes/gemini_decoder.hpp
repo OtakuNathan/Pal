@@ -256,6 +256,13 @@ class GeminiDecoder final {
     if(wire.kind == created || wire.kind == progress) {
       GEMINI_REQUIRE((wire.kind != created || phase.state() == Phase::State::Waiting) && phase.state() != Phase::State::Settled, "invalid interaction start");
       auto const& interaction = wire.payload;
+      if(wire.kind == progress && present(interaction, "id") && interaction.at("id") == "") {
+        // Actual store=false interactions can have no server-side ID.
+        // An empty value is not a wildcard for a stateful/bound stream.
+        auto store = config.model_options.find("store");
+        GEMINI_REQUIRE(store != config.model_options.end() && *store == false && !expected_parent && draft.generation_id().empty(),
+                       "empty interaction status id outside stateless request");
+      }
       GEMINI_STATUS(observe(interaction));
       GEMINI_REQUIRE(!interaction_evidence(interaction, "steps"), "unexpected interaction start steps");
       if(wire.kind == created) transition<Phase::Event::Start>();

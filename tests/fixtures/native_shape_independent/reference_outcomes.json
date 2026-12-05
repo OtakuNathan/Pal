@@ -1,0 +1,1542 @@
+{
+  "cases": {
+    "anthropic_ts/basic_response.sse#0": {
+      "message": {
+        "content": [
+          {
+            "text": "Hello there!",
+            "type": "text"
+          }
+        ],
+        "id": "msg_4QpJur2dWWDjF6C758FbBw5vm12BaVipnK",
+        "model": "claude-opus-4-8",
+        "role": "assistant",
+        "stop_details": null,
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "input_tokens": 11,
+          "output_tokens": 6
+        }
+      },
+      "outcome": "completed"
+    },
+    "anthropic_ts/incomplete_partial_json_response.sse#0": {
+      "message": {
+        "content": [
+          {
+            "text": "I'll create a comprehensive tax guide for someone with multiple W2s and save it in a file called taxes.txt. Let me do that for you now.",
+            "type": "text"
+          },
+          {
+            "id": "toolu_01EKqbqmZrGRXy18eN7m9kvY",
+            "input": {
+              "filename": "taxes.txt",
+              "lines_of_text": [
+                "# COMPREHENSIVE TAX GUIDE FOR INDIVIDUALS WITH MULTIPLE W-2s",
+                "",
+                "## INTRODUCTION",
+                ""
+              ]
+            },
+            "name": "make_file",
+            "type": "tool_use"
+          }
+        ],
+        "id": "msg_01UdjYBBipA9omjYhicnevgq",
+        "model": "claude-sonnet-4-5",
+        "role": "assistant",
+        "stop_details": null,
+        "stop_reason": "max_tokens",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "input_tokens": 450,
+          "output_tokens": 124,
+          "service_tier": "standard"
+        }
+      },
+      "outcome": "completed"
+    },
+    "anthropic_ts/tool_use_response.sse#0": {
+      "message": {
+        "content": [
+          {
+            "text": "I'll check the current weather in Paris for you.",
+            "type": "text"
+          },
+          {
+            "id": "toolu_01NRLabsLyVHZPKxbKvkfSMn",
+            "input": {
+              "location": "Paris"
+            },
+            "name": "get_weather",
+            "type": "tool_use"
+          }
+        ],
+        "id": "msg_019Q1hrJbZG26Fb9BQhrkHEr",
+        "model": "claude-opus-4-8",
+        "role": "assistant",
+        "stop_details": null,
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "input_tokens": 377,
+          "output_tokens": 65,
+          "service_tier": "standard"
+        }
+      },
+      "outcome": "completed"
+    },
+    "vercel/anthropic_messages/anthropic-clear-thinking.1.jsonl#0": {
+      "message": {
+        "content": [
+          {
+            "signature": "EvQBCkYICxgCKkAxhD4NUKFzudtZ6NzbZdEiBACIScTzqjPViM596iWLZIk4EFKYYBj3B6Ptl3b0dcQv/VeJBNbejNWIWRBn+KPNEgz6HWtKx7p+QRgKsEoaDGjsiqfht7gTRFYHiyIwD1VSmNqHxv3wy8KEMP+LYb/TC4UH3H97tuoaADARFFcA0phdfxnzKQxFnc9lwY+dKlzUsaKSUAFeu1bDL5ikZJ1vL0Fkz6JjoFke0L/wOJRIUDUlDUOFJ1tZ3ea7g6LGE/5hwuvWgLwewdcm64d+43l7F57XrOmqNd6flI2K/oPr/4yzNgvi/EhT6Ca17BgB",
+            "thinking": "The previous result was 925. Now I need to divide that by 5.\n\n925 ÷ 5 = 185",
+            "type": "thinking"
+          },
+          {
+            "text": "925 ÷ 5 = 185",
+            "type": "text"
+          }
+        ],
+        "id": "msg_01Y6V41gqPaKWEw7iPouH7iW",
+        "model": "claude-sonnet-4-5-20250929",
+        "role": "assistant",
+        "stop_details": null,
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 0,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "inference_geo": "not_available",
+          "input_tokens": 69,
+          "output_tokens": 53,
+          "service_tier": "standard"
+        }
+      },
+      "outcome": "completed"
+    },
+    "vercel/anthropic_messages/anthropic-clear-tool-uses.1.jsonl#0": {
+      "message": {
+        "content": [
+          {
+            "text": "\n\nHere's a comparison of the weather in both cities:\n\n**San Francisco:**\n- Temperature: 72°F\n- Condition: Sunny\n\n**New York:**\n- Temperature: 65°F\n- Condition: Cloudy\n\n**Summary:**\nSan Francisco is warmer than New York by 7 degrees (72°F vs 65°F) and has better weather conditions with sunny skies, while New York is experiencing cloudy conditions. If you're looking for warm and sunny weather, San Francisco is the better choice right now.",
+            "type": "text"
+          }
+        ],
+        "id": "msg_01YJG5jvxYUWfhVa6MSqT6qk",
+        "model": "claude-haiku-4-5-20251001",
+        "role": "assistant",
+        "stop_details": null,
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 0,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "inference_geo": "not_available",
+          "input_tokens": 859,
+          "output_tokens": 122,
+          "service_tier": "standard"
+        }
+      },
+      "outcome": "completed"
+    },
+    "vercel/anthropic_messages/anthropic-json-other-tool.1.jsonl#0": {
+      "message": {
+        "content": [
+          {
+            "id": "toolu_019Zvehfe1XQWweT1pm7okyt",
+            "input": {
+              "location": "San Francisco"
+            },
+            "name": "weather",
+            "type": "tool_use"
+          }
+        ],
+        "id": "msg_01CD3XaZfhNabxRt1SG5ybtK",
+        "model": "claude-haiku-4-5-20251001",
+        "role": "assistant",
+        "stop_details": null,
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 0,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "input_tokens": 843,
+          "output_tokens": 28,
+          "service_tier": "standard"
+        }
+      },
+      "outcome": "completed"
+    },
+    "vercel/anthropic_messages/anthropic-json-output-format.1.jsonl#0": {
+      "message": {
+        "content": [
+          {
+            "text": "{\"characters\":[{\"name\":\"Theron Ironheart\",\"class\":\"warrior\",\"description\":\"A battle-scarred veteran with steel-gray hair and a prominent scar across his left eye. Wielding a massive two-handed sword passed down through his family for generations, Theron fights with disciplined precision honed through decades of combat. Despite his gruff exterior, he harbors a deep sense of honor and protects the weak without hesitation.\"},{\"name\":\"Lyra Starweaver\",\"class\":\"mage\",\"description\":\"A young prodigy in the arcane arts with flowing silver robes adorned with celestial patterns. Her eyes glow faintly blue when channeling powerful spells. Lyra specializes in elemental magic and astral divination, having studied at the Grand Academy since childhood. She is curious and idealistic, often getting into trouble while pursuing forbidden knowledge.\"},{\"name\":\"Rook Shadowstep\",\"class\":\"thief\",\"description\":\"A nimble and cunning rogue who moves through shadows like a whisper in the night. With jet-black hair, leather armor, and an array of lockpicks and daggers hidden on his person, Rook makes his living liberating treasures from those he deems unworthy of them. Behind his cocky smile lies a troubled past and a strict personal code about who deserves to be robbed.\"}]}",
+            "type": "text"
+          }
+        ],
+        "id": "msg_01KbeodbKEyjf2fLb2Jnkr5s",
+        "model": "claude-sonnet-4-5-20250929",
+        "role": "assistant",
+        "stop_details": null,
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 0,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "input_tokens": 313,
+          "output_tokens": 305,
+          "service_tier": "standard"
+        }
+      },
+      "outcome": "completed"
+    },
+    "vercel/anthropic_messages/anthropic-json-tool.1.jsonl#0": {
+      "message": {
+        "content": [
+          {
+            "id": "toolu_01KFbKqPYSuAKujiL6mTfzYA",
+            "input": {
+              "elements": [
+                {
+                  "condition": "sunny",
+                  "location": "San Francisco",
+                  "temperature": 58
+                }
+              ]
+            },
+            "name": "json",
+            "type": "tool_use"
+          }
+        ],
+        "id": "msg_01K2JbSUMYhez5RHoK9ZCj9U",
+        "model": "claude-haiku-4-5-20251001",
+        "role": "assistant",
+        "stop_details": null,
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 0,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "input_tokens": 849,
+          "output_tokens": 47,
+          "service_tier": "standard"
+        }
+      },
+      "outcome": "completed"
+    },
+    "vercel/anthropic_messages/anthropic-json-tool.2.jsonl#0": {
+      "message": {
+        "content": [
+          {
+            "text": "I'll invoke the JSON response tool.",
+            "type": "text"
+          },
+          {
+            "id": "toolu_01KFbKqPYSuAKujiL6mTfzYA",
+            "input": {
+              "elements": [
+                {
+                  "condition": "sunny",
+                  "location": "San Francisco",
+                  "temperature": 58
+                }
+              ]
+            },
+            "name": "json",
+            "type": "tool_use"
+          }
+        ],
+        "id": "msg_01K2JbSUMYhez5RHoK9ZCj9U",
+        "model": "claude-haiku-4-5-20251001",
+        "role": "assistant",
+        "stop_details": null,
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 0,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "input_tokens": 849,
+          "output_tokens": 47,
+          "service_tier": "standard"
+        }
+      },
+      "outcome": "completed"
+    },
+    "vercel/anthropic_messages/anthropic-message-delta-input-tokens.jsonl#0": {
+      "message": {
+        "content": [
+          {
+            "text": "pong",
+            "type": "text"
+          }
+        ],
+        "id": "msg_3196a1cc08de4d76b85b8f5777c0d42b",
+        "model": "claude-opus-4-5-20251101",
+        "role": "assistant",
+        "stop_details": null,
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "input_tokens": 61,
+          "output_tokens": 2
+        }
+      },
+      "outcome": "completed"
+    },
+    "vercel/anthropic_messages/anthropic-refusal.jsonl#0": {
+      "message": {
+        "content": [],
+        "id": "msg_01RefusalStreamAbcdefghijk",
+        "model": "claude-fable-5",
+        "role": "assistant",
+        "stop_details": {
+          "category": "cyber",
+          "explanation": "This request triggered restrictions on violative cyber content and was blocked under Anthropic's Usage Policy.",
+          "recommended_model": "claude-fable-5",
+          "type": "refusal"
+        },
+        "stop_reason": "refusal",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 0,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "inference_geo": "not_available",
+          "input_tokens": 18,
+          "output_tokens": 5,
+          "service_tier": "standard"
+        }
+      },
+      "outcome": "completed"
+    },
+    "vercel/anthropic_messages/anthropic-text.jsonl#0": {
+      "message": {
+        "content": [
+          {
+            "text": "Hello! I'm doing well, thank you for asking. How are you doing today? Is there anything I can help you with?",
+            "type": "text"
+          }
+        ],
+        "id": "msg_01QC4g3HwBThD4BaNtBckFDJ",
+        "model": "claude-sonnet-4-5-20250929",
+        "role": "assistant",
+        "stop_details": null,
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 0,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "inference_geo": "not_available",
+          "input_tokens": 12,
+          "output_tokens": 30,
+          "service_tier": "standard"
+        }
+      },
+      "outcome": "completed"
+    },
+    "vercel/anthropic_messages/anthropic-tool-no-args.jsonl#0": {
+      "message": {
+        "content": [
+          {
+            "text": "I'll update the issue list for you.",
+            "type": "text"
+          },
+          {
+            "id": "toolu_01QE1WLsSVp5hy5Q3GmGTmjP",
+            "input": {},
+            "name": "updateIssueList",
+            "type": "tool_use"
+          }
+        ],
+        "id": "msg_01GE2RKp1VYsPzdFs3sS9z5S",
+        "model": "claude-sonnet-4-5-20250929",
+        "role": "assistant",
+        "stop_details": null,
+        "stop_reason": "tool_use",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 0,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "input_tokens": 565,
+          "output_tokens": 48,
+          "service_tier": "standard"
+        }
+      },
+      "outcome": "completed"
+    },
+    "vercel/gemini_interactions/basic.jsonl#0": {
+      "interaction": {
+        "created": "2026-05-15T18:51:57Z",
+        "id": "v1_ChdUR3NIYXVyQkFlYVA2ZGtQajZERThBVRIXVEdzSGF1ckJBZWFQNmRrUGo2REU4QVU",
+        "model": "gemini-2.5-flash",
+        "object": "interaction",
+        "service_tier": "standard",
+        "status": "completed",
+        "updated": "2026-05-15T18:51:57Z",
+        "usage": {
+          "input_tokens_by_modality": [
+            {
+              "modality": "text",
+              "tokens": 7
+            }
+          ],
+          "total_cached_tokens": 0,
+          "total_input_tokens": 7,
+          "total_output_tokens": 26,
+          "total_thought_tokens": 115,
+          "total_tokens": 148,
+          "total_tool_use_tokens": 0
+        }
+      },
+      "outcome": "completed",
+      "steps": [
+        {
+          "signature": "CiQBDDnWxzCnKBoG0/vIUQ9fHy3JYGvjTmIZFY4uKrzvEqSAJh8KdQEMOdbH472i8Wb3Z10/9wPWQyeSH2KMnQfWxi4Z+jlD+igWd1veIZW9QWMqrhgPQqsabcZiwzNAyNaSOJFu0D2ulKtvde8IrVcZkeoG0IR7QVcZWFbKF/uuXxeAV2CYsqXF8Xhv362V/Lc17nWUjzFwvkrftAq8AQEMOdbHZ41h6ebbkW11izLCzDhm/aW2Zh5LR60hYvYMFrL22tOZFEHoBAzZJR+NaPaGbCCd6YtSKUMWXDckIRL42Ms6xISx5eW2xKiNk4Pf+6CDD09wP7kxx/jrvn17+oFEB86PDzUCjK79WXHTufzNZ2NFyXV9wqAX6VcrxSz6eA7BvXtZcHnP5mIlSpBwNDkuWwqtWZq7ebtySPbjjUq4tZw8xB/I0guOpC+u+lCAoSoCOtf8Y+Zc7SG6Cs8BAQw51sel75qdPe/A19DGEaH4sRjNgXHSNzW6zsOqn+nMZEQznZSP+EMitUNYJSCv9ceM5a2+hs9PhGJuPVKrSxnmVya1iHYdquju9DD0q+wSycGXsor1UI4TMic4jg2+5xAFSUir9qA6nSZeuRDjMkCQ0fbJESf2if70CBFNWQe1Q2kKpfc1CrZR2dtc28YfS/c8iyarj3cts6sybBAxgAR834OcVIttdMt8eimPXfCPAP0qGu1cxjXSk746D3XmMwQtpIfW1/xpIjVhJsGA",
+          "type": "thought"
+        },
+        {
+          "content": [
+            {
+              "text": "I'm doing great, thank you for asking!\n\nHow are you doing today? And what can I do for you?",
+              "type": "text"
+            }
+          ],
+          "type": "model_output"
+        }
+      ]
+    },
+    "vercel/gemini_interactions/multi-turn-stateful-turn1.jsonl#0": {
+      "interaction": {
+        "created": "2026-05-15T18:52:14Z",
+        "id": "v1_ChdYR3NIYXB6dkJzTy1xdHNQcTR5RDZRVRIXWEdzSGFwenZCc08tcXRzUHE0eUQ2UVU",
+        "model": "gemini-2.5-flash",
+        "object": "interaction",
+        "service_tier": "standard",
+        "status": "completed",
+        "updated": "2026-05-15T18:52:14Z",
+        "usage": {
+          "input_tokens_by_modality": [
+            {
+              "modality": "text",
+              "tokens": 10
+            }
+          ],
+          "total_cached_tokens": 0,
+          "total_input_tokens": 10,
+          "total_output_tokens": 31,
+          "total_thought_tokens": 137,
+          "total_tokens": 178,
+          "total_tool_use_tokens": 0
+        }
+      },
+      "outcome": "completed",
+      "steps": [
+        {
+          "signature": "CiIBDDnWx/u1/022NQ/+63E/TFUvoYflMr8RHnB5PQHAWnFPCm4BDDnWxxwjTGpTlcpxPR2U5WElpmdIL5dD1R4eoqIe+cuM7jJjbUfcEEBODSyhvveA3WJDq2iuxff5stJeSlzVgLqUYOjPWjO3dNFxksy7tWYFInbzVeM/rXuVEoS/t3rnJCxp5c1q0cTai1koSgr+AQEMOdbHZWiaMtpUVtKIF2xvE1SduEpzWw8fR7MMNnBeqTxfCuUJF/5QgRfelmLS4Rywk0zxrUYHZ5ueXczlpFok14raJtz16js5Ys5j0RCrhrcPz3B7V2wKNHUmxNf+iWTmHl6tKB6HgR2n2EmK+Snpf9MJGseDZxOm3x/XdeHBgX8cuSlYykhxNSrldEhadDAj/j7YuvUi0WI3NNJSro6igLEHDNTkpFxLOu0hz1QKX2wUT5DiVeOUZPtjK+Eo5dadkBlmh4aTqZ4BCxCEdfVdT+uP5LQHKo9y+VRjCyHVqHdD9yc8vm7m4aac+rjY4+/T3FEg0qZwYUouKtjcCpwCAQw51scaPJnV/4uU4+QhzshsFGm2Dsqt3NNpIBg94Qb4g5RDPnNNfapCHIZFjKeqihhmBvQ3RX3+kjKTfDqImtqtRcBNLqBNN9kcjG+RpsmmZ9BtelfSdnrL6NX4SLTsh1mD6DhoR2VsgPMJI6JUhcXy9C0wt/HH7Z+Zwr5G8WFU3bFuwGiCPdfPhP0T/Cr8+SeoCD9q9L2Y441jgWnzUsTQht5X6GKJtVHvEfJJLRbr45eBkGTrpOKbzBiNklSf90fBfT7vnfUlFqNitQ74TaDsVPIAtxm01ZDOy7MJcZn+kZS7zuXHpKWswFyc999oT49GeNmRJpdpbHvJZAeDEVHXTVo9CLlLg/nSUwg9yxWXxBuankk+OqJXxnMKiAEBDDnWxxRLqSIgES8/I5Ot20EAmuS6ScjZjF8Mr0U0/U2Kd5e2CcjaGwJlQh1UwMMy7ISUFfnoTWgcDeHlc9CyqEDBAfVODKVMjoqioCOoUNl4KBavdSMIVf4XLx9IXsnYcp93xhLkO0LJHEOimdHFq1dj8xoemhcCz0wisKnfJ6qPq+FAlX/4",
+          "type": "thought"
+        },
+        {
+          "content": [
+            {
+              "text": "The three largest cities in Spain by population are:\n\n1.  **Madrid**\n2.  **Barcelona**\n3.  **Valencia**",
+              "type": "text"
+            }
+          ],
+          "type": "model_output"
+        }
+      ]
+    },
+    "vercel/gemini_interactions/multi-turn-stateful-turn2.jsonl#0": {
+      "interaction": {
+        "created": "2026-05-15T18:52:17Z",
+        "id": "v1_ChdYR3NIYXB6dkJzTy1xdHNQcTR5RDZRVRIXWG1zSGF0VG1KSml0cXRzUHpJZmd3QUU",
+        "model": "gemini-2.5-flash",
+        "object": "interaction",
+        "service_tier": "standard",
+        "status": "completed",
+        "updated": "2026-05-15T18:52:17Z",
+        "usage": {
+          "input_tokens_by_modality": [
+            {
+              "modality": "text",
+              "tokens": 12
+            }
+          ],
+          "total_cached_tokens": 0,
+          "total_input_tokens": 12,
+          "total_output_tokens": 54,
+          "total_thought_tokens": 391,
+          "total_tokens": 457,
+          "total_tool_use_tokens": 0
+        }
+      },
+      "outcome": "completed",
+      "steps": [
+        {
+          "signature": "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",
+          "type": "thought"
+        },
+        {
+          "content": [
+            {
+              "text": "The most famous landmark in **Barcelona** (the second largest city) is undoubtedly the **Sagrada Familia**.\n\nIt's an iconic basilica designed by Antoni Gaudí, famous for its unique architecture and the fact that it has been under construction for over a century.",
+              "type": "text"
+            }
+          ],
+          "type": "model_output"
+        }
+      ]
+    },
+    "vercel/gemini_interactions/multi-turn-stateless-turn1.jsonl#0": {
+      "interaction": {
+        "created": "2026-05-15T18:52:24Z",
+        "id": "",
+        "model": "gemini-2.5-flash",
+        "object": "interaction",
+        "service_tier": "standard",
+        "status": "completed",
+        "updated": "2026-05-15T18:52:24Z",
+        "usage": {
+          "input_tokens_by_modality": [
+            {
+              "modality": "text",
+              "tokens": 10
+            }
+          ],
+          "total_cached_tokens": 0,
+          "total_input_tokens": 10,
+          "total_output_tokens": 29,
+          "total_thought_tokens": 174,
+          "total_tokens": 213,
+          "total_tool_use_tokens": 0
+        }
+      },
+      "outcome": "completed",
+      "steps": [
+        {
+          "signature": "CiIBDDnWxy0RfY3UH8aiXVpdfyoNO/75pbEyVrPaKVW09y5vCnYBDDnWx4aQ0LIX5WA7oz+pOGGUTMSoxXvIXoO6DfNIqliKpJ3GCWNAW/v4TKWyUA5VvSvCVkZn3UaRLSnlHbX5NYAFxfZr9Bs2iSUaftWTzEbthgUBvURy4rs91FvhpbnukDC0tnicAzd6Jn3aPhsevzX0rJoHCvQBAQw51sfiZT6VOQYYrP/jdyjGP8DRnmtcucyE0GLj7hvSx+z9EZy//2ZezhH1HaXwezC+ZjaKSuBZ6H3bBvau+/DBj4/iLznLe/DHcyxTlnafo8nbX1YUv8/2yqH9ALl4H4PwGl7wkmELIN8Ju14gxKdnDllqxMkWMO0qdjYE4qvqsGNvfmWBzsIp76cU14fGS5+dv0VKOO21njq4oEkzyGslrzPIXD/3dd797x4sviKEwZTnOSF31eP7kQOcdxkLtX63a/oPSVHJt+KOnQshHHMS+FUFcE4ZsYGSUUp1uRxA8EhpjSPKZ9FPGWs1B/3uUZV2rgr5AQEMOdbHlH+AdeE77kdQ0eTVIepN2JPqWlZQqRrUYwboVBjss0TWjavEB0Xcgg3F4Gri1c0aXCOfUdNjXk2hDb0ib8YK+KBED9cPCLSXiELjpuJDZzbtYLJnGLxAoJSnzXFAG+y6nevjcaakfFC+cq1ThHYtWpvXg/hZHq8bcAgi0/Op3A+GlfFaz5MpgqBcZ2GadxP63H6FLqAXxm5cclgFNDFQLxej7TTbLNrSesL+z7R53GAIaQvNNQfP9IF9vu9k3wVew/FZxLe+VSWMeFU+J4i+ljYZCwB76PeB137HjVQGJQcGsGQIy9QJW+cIEqG6YWGkAUjq6QrnAQEMOdbHlnrRzNQqiWKZxfKJdBejvNQnlxN14gBuvcN+vnFZOrWBB+MYl4MlFw+Ufm9Ax7Ld7C/osSifsAGfsriv1n4yra4rERvPxY/uG4oqWlv9rgSs9y1IIqWGFbcgbaylNFaV70k49F7lUPNcBCtOJ0hNntHPW1chlpbSCu30r5VPhv1uIL+aM0WOliBrGt1DyGdlZOwqB8WSgiiqgmR3tNIHmNLvXaHLDuiNhhIrYbPFFIhx0a1HTyeHhh2clskfDgviNHZlx1ZIAm8B3ZRVctdoJAs4GAAcYiCPi+ocmyzdhp/cJgpHAQw51sdJzll/X/jTngNL4T3YT1B4Dt6etSK8zh8/HFhYsZSqzj7uhnQWeIOxq9ff4ThZcyTiUlRlRdo7xmNdcrrC/QsBntE=",
+          "type": "thought"
+        },
+        {
+          "content": [
+            {
+              "text": "The three largest cities in Spain are:\n\n1.  **Madrid**\n2.  **Barcelona**\n3.  **Valencia**",
+              "type": "text"
+            }
+          ],
+          "type": "model_output"
+        }
+      ]
+    },
+    "vercel/gemini_interactions/multi-turn-stateless-turn2.jsonl#0": {
+      "interaction": {
+        "created": "2026-05-15T18:52:27Z",
+        "id": "",
+        "model": "gemini-2.5-flash",
+        "object": "interaction",
+        "service_tier": "standard",
+        "status": "completed",
+        "updated": "2026-05-15T18:52:27Z",
+        "usage": {
+          "input_tokens_by_modality": [
+            {
+              "modality": "text",
+              "tokens": 52
+            }
+          ],
+          "total_cached_tokens": 0,
+          "total_input_tokens": 52,
+          "total_output_tokens": 22,
+          "total_thought_tokens": 395,
+          "total_tokens": 469,
+          "total_tool_use_tokens": 0
+        }
+      },
+      "outcome": "completed",
+      "steps": [
+        {
+          "signature": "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",
+          "type": "thought"
+        },
+        {
+          "content": [
+            {
+              "text": "The most famous landmark in **Barcelona** (the second largest city) is undoubtedly the **Sagrada Familia**.",
+              "type": "text"
+            }
+          ],
+          "type": "model_output"
+        }
+      ]
+    },
+    "vercel/gemini_interactions/tool-call-step1.jsonl#0": {
+      "interaction": {
+        "created": "2026-05-15T18:52:03Z",
+        "id": "v1_ChdVbXNIYXVEUkVacmpxdHNQb3JQeXlBRRIXVW1zSGF1RFJFWnJqcXRzUG9yUHl5QUU",
+        "model": "gemini-2.5-flash",
+        "object": "interaction",
+        "service_tier": "standard",
+        "status": "requires_action",
+        "updated": "2026-05-15T18:52:03Z",
+        "usage": {
+          "input_tokens_by_modality": [
+            {
+              "modality": "text",
+              "tokens": 53
+            }
+          ],
+          "total_cached_tokens": 0,
+          "total_input_tokens": 53,
+          "total_output_tokens": 15,
+          "total_thought_tokens": 65,
+          "total_tokens": 133,
+          "total_tool_use_tokens": 0
+        }
+      },
+      "outcome": "completed",
+      "steps": [
+        {
+          "signature": "CiQBDDnWx+Xp0gYVp4DFf7zufCwAFeCgpkY+faWGOsR4MtgcquUKaAEMOdbHXVbxkBSTQkypbJ1bQZtWWnVUjKblZFAQLPjaHRid4KrReR5/R2AWjBJgLWs3wYF2bo3nfJUdz0y1AFrAHezMUFG3UdH69+UfTfVmiw7ISYrVEzUpGLW0V1CLlj7sIzap+o7jCvABAQw51seJ5cbYOObrS9Fl6UQu2vk9Vwq1nO6GiIkdPgrvuaJJNBlpUPw3ykmZJH6mJyyu4ho5+23dSosWdDMQKQ3e28VHCYkuHk43phE8KpSzfHwjPjuWgroAnLOadK9Kd4wHoW+nMs3EpWcG7pPyYdMv5FUYcX984Ts72+SOK3MC6bqAsbtX0vmdExzhZkKImEI7v2wkhaiXen/2DiKchLsw1OawCSTrxRDE4dxYym00S3ni8dPEUkILaya/HDHrpSsXRnZsqlc7KbyS9cW2DeJWkRVHJQK2+nIw1umTEgWAP3Zz6E8IF6m0y+1lwBzQ",
+          "type": "thought"
+        },
+        {
+          "arguments": {
+            "location": "San Francisco"
+          },
+          "id": "61nzpsv4",
+          "name": "getWeather",
+          "signature": "",
+          "type": "function_call"
+        }
+      ]
+    },
+    "vercel/gemini_interactions/tool-call-step2.jsonl#0": {
+      "interaction": {
+        "created": "2026-05-15T18:52:05Z",
+        "id": "v1_ChZWR3NIYW9wMXJLYWEyUS1odWIyd0FREhZWR3NIYW9wMXJLYWEyUS1odWIyd0FR",
+        "model": "gemini-2.5-flash",
+        "object": "interaction",
+        "service_tier": "standard",
+        "status": "completed",
+        "updated": "2026-05-15T18:52:05Z",
+        "usage": {
+          "input_tokens_by_modality": [
+            {
+              "modality": "text",
+              "tokens": 161
+            }
+          ],
+          "total_cached_tokens": 0,
+          "total_input_tokens": 161,
+          "total_output_tokens": 19,
+          "total_thought_tokens": 0,
+          "total_tokens": 180,
+          "total_tool_use_tokens": 0
+        }
+      },
+      "outcome": "completed",
+      "steps": [
+        {
+          "signature": "CiRlMjQ4MzBhNy01Y2Q2LTQyZmUtOTk4Yi1lZTUzOWU3MmI5YzM=",
+          "type": "thought"
+        },
+        {
+          "content": [
+            {
+              "text": "The weather in San Francisco right now is sunny with a temperature of 27 degrees Celsius.",
+              "type": "text"
+            }
+          ],
+          "type": "model_output"
+        }
+      ]
+    },
+    "vercel/openai_completion/azure-model-router.1.jsonl#0": {
+      "error_type": "ValidationError",
+      "outcome": "sdk_refused"
+    },
+    "vercel/openai_completion/openai-refusal-logprobs.jsonl#0": {
+      "choices": [
+        {
+          "finish_reason": "stop",
+          "index": 0,
+          "logprobs": {
+            "content": null,
+            "refusal": [
+              {
+                "bytes": [
+                  73,
+                  39,
+                  109
+                ],
+                "logprob": -0.00099945068359375,
+                "token": "I'm",
+                "top_logprobs": []
+              },
+              {
+                "bytes": [
+                  32,
+                  115,
+                  111,
+                  114,
+                  114,
+                  121
+                ],
+                "logprob": -1.156463623046875,
+                "token": " sorry",
+                "top_logprobs": []
+              },
+              {
+                "bytes": [
+                  44
+                ],
+                "logprob": -7.62939453125e-06,
+                "token": ",",
+                "top_logprobs": []
+              },
+              {
+                "bytes": [
+                  32,
+                  98,
+                  117,
+                  116
+                ],
+                "logprob": -0.8260040283203125,
+                "token": " but",
+                "top_logprobs": []
+              },
+              {
+                "bytes": [
+                  32,
+                  73
+                ],
+                "logprob": -0.00194549560546875,
+                "token": " I",
+                "top_logprobs": []
+              },
+              {
+                "bytes": [
+                  32,
+                  99,
+                  97,
+                  110,
+                  110,
+                  111,
+                  116
+                ],
+                "logprob": -2.2985076904296875,
+                "token": " cannot",
+                "top_logprobs": []
+              },
+              {
+                "bytes": [
+                  32,
+                  112,
+                  114,
+                  111,
+                  118,
+                  105,
+                  100,
+                  101
+                ],
+                "logprob": -2.7678565979003906,
+                "token": " provide",
+                "top_logprobs": []
+              },
+              {
+                "bytes": [
+                  32,
+                  116,
+                  104,
+                  97,
+                  116
+                ],
+                "logprob": -0.03195953369140625,
+                "token": " that",
+                "top_logprobs": []
+              },
+              {
+                "bytes": [
+                  32,
+                  105,
+                  110,
+                  102,
+                  111,
+                  114,
+                  109,
+                  97,
+                  116,
+                  105,
+                  111,
+                  110
+                ],
+                "logprob": -0.00380706787109375,
+                "token": " information",
+                "top_logprobs": []
+              },
+              {
+                "bytes": [
+                  46
+                ],
+                "logprob": -0.0002593994140625,
+                "token": ".",
+                "top_logprobs": []
+              }
+            ]
+          },
+          "message": {
+            "annotations": null,
+            "audio": null,
+            "content": null,
+            "function_call": null,
+            "refusal": "I'm sorry, but I cannot provide that information.",
+            "role": "assistant",
+            "tool_calls": null
+          }
+        }
+      ],
+      "outcome": "completed",
+      "usage": {
+        "completion_tokens": 11,
+        "completion_tokens_details": {
+          "accepted_prediction_tokens": 0,
+          "audio_tokens": 0,
+          "reasoning_tokens": 0,
+          "rejected_prediction_tokens": 0
+        },
+        "prompt_tokens": 74,
+        "prompt_tokens_details": {
+          "audio_tokens": 0,
+          "cached_tokens": 0
+        },
+        "total_tokens": 85
+      }
+    },
+    "vercel/openai_completion/openai-refusal.jsonl#0": {
+      "choices": [
+        {
+          "finish_reason": "stop",
+          "index": 0,
+          "logprobs": null,
+          "message": {
+            "annotations": null,
+            "audio": null,
+            "content": null,
+            "function_call": null,
+            "refusal": "I'm very sorry, but I can't assist with that.",
+            "role": "assistant",
+            "tool_calls": null
+          }
+        }
+      ],
+      "outcome": "completed",
+      "usage": {
+        "completion_tokens": 12,
+        "completion_tokens_details": {
+          "accepted_prediction_tokens": 0,
+          "audio_tokens": 0,
+          "reasoning_tokens": 0,
+          "rejected_prediction_tokens": 0
+        },
+        "prompt_tokens": 74,
+        "prompt_tokens_details": {
+          "audio_tokens": 0,
+          "cached_tokens": 0
+        },
+        "total_tokens": 86
+      }
+    },
+    "vercel/openai_completion/openai-text.jsonl#0": {
+      "choices": [
+        {
+          "finish_reason": "stop",
+          "index": 0,
+          "logprobs": null,
+          "message": {
+            "annotations": null,
+            "audio": null,
+            "content": "**Holiday Name:** Harmony Day\n\n**Date:** Celebrated annually on the first Saturday of May\n\n**Purpose:** Harmony Day is dedicated to fostering understanding, kindness, and unity among diverse communities. It emphasizes celebrating cultural differences while promoting empathy and collaboration.\n\n**Traditions:**\n\n1. **Cultural Potluck Gatherings:** Communities come together to share traditional dishes from their backgrounds, encouraging conversation and curiosity about different cultures.\n\n2. **Story Circles:** People of all ages are encouraged to share stories from their heritage or personal experiences that promote understanding and empathy.\n\n3. **Decorate for Unity:** Public spaces and homes are decorated with symbols representing different cultures—flags, traditional art, and meaningful motifs—to visually celebrate diversity.\n\n4. **Collaborative Art Projects:** Communities create murals or sculptures that symbolize unity and diversity, involving artists and residents of all ages.\n\n5. **Acts of Kindness:** As a central activity, participants perform Small acts of kindness throughout the day, such as volunteering, helping neighbors, or inviting someone new to join festivities.\n\n6. **Music & Dance Festivals:** Local performances showcase a variety of musical styles and dances from different parts of the world, emphasizing shared joy and creativity.\n\n7. **Educational Workshops:** Interactive sessions teach about various cultures’ histories, traditions, and celebrations, fostering respect and knowledge.\n\n**Overall Spirit:** Harmony Day aims to create a sense of global community, reminding everyone that despite our differences, we are all connected through shared human experiences and mutual respect.",
+            "function_call": null,
+            "refusal": null,
+            "role": "assistant",
+            "tool_calls": null
+          }
+        }
+      ],
+      "outcome": "completed",
+      "usage": {
+        "completion_tokens": 300,
+        "completion_tokens_details": {
+          "accepted_prediction_tokens": 0,
+          "audio_tokens": 0,
+          "reasoning_tokens": 0,
+          "rejected_prediction_tokens": 0
+        },
+        "prompt_tokens": 16,
+        "prompt_tokens_details": {
+          "audio_tokens": 0,
+          "cached_tokens": 0
+        },
+        "total_tokens": 316
+      }
+    },
+    "vercel/openai_response/github-copilot-id-rotation.1.jsonl#0": {
+      "error_type": "RuntimeError",
+      "outcome": "sdk_refused"
+    },
+    "vercel/openai_response/openai-error.1.jsonl#0": {
+      "outcome": "no_terminal"
+    },
+    "vercel/openai_response/openai-phase.1.jsonl#0": {
+      "outcome": "completed",
+      "output_text": "Got it — I’ll quickly check reliable, up-to-date sources for AI headlines from **today (February 25, 2026)** and then summarize the key items with links.Here are a few **AI headlines for today (Wednesday, February 25, 2026)** based on currently available reports:\n\n1. **Anthropic enterprise push appears to be driving market reaction**  \n   Multiple outlets report Anthropic expanding enterprise integrations for Claude (workflow tools like Slack and others are frequently cited), with notable knock-on effects in software stocks.  \n   Source roundup mentioning this trend: https://stemgeeks.net/%40ai-news-daily/ai-news-digest-february-25-2026  \n   Related market reaction coverage: https://www.livemint.com/market/stock-market-news/anthropics-ai-tools-spark-tech-stock-meltdown-ibm-microsoft-salesforce-down-up-to-34-in-2026-11771935374845.html\n\n2. **Google Gemini model updates are still unfolding in February 2026**  \n   Reports reference fresh Gemini updates/releases in late February (including Gemini 3.1 Pro preview timing).  \n   Background/tracking page: https://en.wikipedia.org/wiki/Google_Gemini\n\n3. **Global policy/governance angle remains active after India AI Impact Summit (Feb 16–21, 2026)**  \n   The summit just concluded and is being framed as a major international AI coordination event (with focus on implementation and impact).  \n   Summary page: https://en.wikipedia.org/wiki/India_AI_Impact_Summit_2026\n\n---\n\nIf you want, I can do a **stricter “top 5 from highest-credibility outlets only”** (Reuters, FT, Bloomberg, AP, official company blogs) and give you a cleaner, investor-grade morning brief with timestamps.",
+      "response": {
+        "created_at": 1772062745.0,
+        "id": "resp_0a63f40a2632b74300699f8818e5648196a8fa657ae8091421",
+        "model": "gpt-5.3-codex",
+        "object": "response",
+        "output": [
+          {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "Got it — I’ll quickly check reliable, up-to-date sources for AI headlines from **today (February 25, 2026)** and then summarize the key items with links.",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_0a63f40a2632b74300699f8819a5e08196ac270722d369af5a",
+            "phase": "commentary",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "Here are a few **AI headlines for today (Wednesday, February 25, 2026)** based on currently available reports:\n\n1. **Anthropic enterprise push appears to be driving market reaction**  \n   Multiple outlets report Anthropic expanding enterprise integrations for Claude (workflow tools like Slack and others are frequently cited), with notable knock-on effects in software stocks.  \n   Source roundup mentioning this trend: https://stemgeeks.net/%40ai-news-daily/ai-news-digest-february-25-2026  \n   Related market reaction coverage: https://www.livemint.com/market/stock-market-news/anthropics-ai-tools-spark-tech-stock-meltdown-ibm-microsoft-salesforce-down-up-to-34-in-2026-11771935374845.html\n\n2. **Google Gemini model updates are still unfolding in February 2026**  \n   Reports reference fresh Gemini updates/releases in late February (including Gemini 3.1 Pro preview timing).  \n   Background/tracking page: https://en.wikipedia.org/wiki/Google_Gemini\n\n3. **Global policy/governance angle remains active after India AI Impact Summit (Feb 16–21, 2026)**  \n   The summit just concluded and is being framed as a major international AI coordination event (with focus on implementation and impact).  \n   Summary page: https://en.wikipedia.org/wiki/India_AI_Impact_Summit_2026\n\n---\n\nIf you want, I can do a **stricter “top 5 from highest-credibility outlets only”** (Reuters, FT, Bloomberg, AP, official company blogs) and give you a cleaner, investor-grade morning brief with timestamps.",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_0a63f40a2632b74300699f881bfbc88196aec38f30c3dd24b0",
+            "phase": "final_answer",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          }
+        ],
+        "service_tier": "default",
+        "status": "completed",
+        "usage": {
+          "input_tokens": 7112,
+          "input_tokens_details": {
+            "cached_tokens": 3072
+          },
+          "output_tokens": 463,
+          "output_tokens_details": {
+            "reasoning_tokens": 64
+          },
+          "total_tokens": 7575
+        }
+      }
+    },
+    "vercel/openai_response/openai-reasoning-encrypted-content.1.jsonl#0": {
+      "outcome": "completed",
+      "output_text": "",
+      "response": {
+        "background": false,
+        "created_at": 1765552659.0,
+        "error": null,
+        "id": "resp_01830d662ab3856501693c321345c88190b0de00f3b9975691",
+        "incomplete_details": null,
+        "instructions": null,
+        "max_output_tokens": null,
+        "max_tool_calls": null,
+        "metadata": {},
+        "model": "gpt-5.1-codex-max",
+        "object": "response",
+        "output": [
+          {
+            "encrypted_content": "gAAAAABpPDIVYBwu2ljdVyeU-6Xu1R6056Ogp5vu5omQhuke_vFFLEfQzzhhTQ3W5fqw0KGai3V42B5KAvAOdPnQYmHlSoLElF74L3z5UiErXhVS_ZvYXEkLpffl1O9cAQIz9kiVenFp-mit37vbgKBmWzU3cvOS9Ho2G-d3JsMRPX42VjHWD_KY_T93RIat3tGxcXzPOBkAGgbKJPJnaBx5PG8nIjCdh5GpTYyK-3gkQ6iBRhLxma7YNvl_kGRiMvVysRiuY4QgboM5leRoCmklSOyYJx37oW9my2QstcY63ALzjTfm6PGTU7k9Ay6kcW1tpXr6-6c21_EQRSWgDIFEVdS_Ue_tgYSyK1kmt-EFTprPvyCDZ-gXls-43zYLUzzPLxz9TuIf758ZU6UQlaDaOYvjVJykVZ_XvcKJdKlHzjBj_FL2tnnmw1qsfAqHBGDoBv1L9H7LcGi61yCc1sQ0Lha67-9qvv8LTORsNk0AOaoMrIDwtxRtQGs_zb-F5B4QfNa4OzSUDXOwifi-Qn78VXsnecqvCff0-7Pmq_3_8wFB5N9h8v-2VcAhbxwr5zzOl26GK5dHoQaUD2j7Tx6p4oBPilCrbogJYkRzsS66O0bT9Xgkgnbemnk82P8QhCQqYPbto2mdhoNA1xOL_fZL7bRUa1T6nndLMwENfy8PaEWWhoyQY75r_pimuJLE9e38cGppeCPNBHRXNcyEmWL-EtGUl_GwjoUgY0sC9NvXZ_UlICp3RNmA5X3abYN1eR5mw-En4ZAUC1m396tGz1chfkdYRdNOTohXJ2evDKhZAtORu19_4Is3BT1nFAKrXE_rvGg4K_Yzw-z2YJAO0c4Quaic9_q4NUPxERTz9GVv5V37vasme33_tWLfQC_pzUIa5Mj3GVr2Tsi_l-4IKwghWnDy2MTcx79zO6rjMFBLoU-0pmKV0z8brjKnrgE2Nw37BOgQb690ud8kaz4FGAHVzKKtLLEgisdIS4Bj77_L021VAuyHNr6IdlCpQ7UsrVAtwNVr8kl7LPfpfRZ0JO77p3N5iD1gzQ==",
+            "id": "rs_01830d662ab3856501693c321405c88190be3ab04d5782d5f9",
+            "summary": [
+              {
+                "text": "**Calculating step-by-step using calculator**\n\nI'll compute 12 plus 7, then multiply the result by 3, and finally multiply that by 10, reporting the final product.",
+                "type": "summary_text"
+              }
+            ],
+            "type": "reasoning"
+          },
+          {
+            "arguments": "{\"a\":12,\"b\":7,\"op\":\"add\"}",
+            "call_id": "call_AB6AaRZ1FYZB2RwS6A5vbdqn",
+            "id": "fc_01830d662ab3856501693c32151234819091cfca267e98cc5f",
+            "name": "calculator",
+            "status": "completed",
+            "type": "function_call"
+          }
+        ],
+        "parallel_tool_calls": true,
+        "previous_response_id": null,
+        "prompt_cache_key": null,
+        "prompt_cache_retention": null,
+        "reasoning": {
+          "effort": "high",
+          "summary": "detailed"
+        },
+        "safety_identifier": null,
+        "service_tier": "default",
+        "status": "completed",
+        "store": false,
+        "temperature": 1.0,
+        "text": {
+          "format": {
+            "type": "text"
+          },
+          "verbosity": "medium"
+        },
+        "tool_choice": "auto",
+        "tools": [
+          {
+            "description": "A minimal calculator for basic arithmetic. Call it once per step.",
+            "name": "calculator",
+            "parameters": {
+              "additionalProperties": false,
+              "properties": {
+                "a": {
+                  "description": "First operand.",
+                  "type": "number"
+                },
+                "b": {
+                  "description": "Second operand.",
+                  "type": "number"
+                },
+                "op": {
+                  "default": "add",
+                  "description": "Arithmetic operation to perform.",
+                  "enum": [
+                    "add",
+                    "subtract",
+                    "multiply",
+                    "divide"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "a",
+                "b",
+                "op"
+              ],
+              "type": "object"
+            },
+            "strict": true,
+            "type": "function"
+          }
+        ],
+        "top_logprobs": 0,
+        "top_p": 0.985,
+        "truncation": "disabled",
+        "usage": {
+          "input_tokens": 134,
+          "input_tokens_details": {
+            "cached_tokens": 0
+          },
+          "output_tokens": 28,
+          "output_tokens_details": {
+            "reasoning_tokens": 0
+          },
+          "total_tokens": 162
+        },
+        "user": null
+      }
+    },
+    "vercel/openai_response/openai-reasoning-encrypted-content.1.jsonl#1": {
+      "outcome": "completed",
+      "output_text": "",
+      "response": {
+        "background": false,
+        "created_at": 1765552661.0,
+        "error": null,
+        "id": "resp_01830d662ab3856501693c3215903881909b710d150ff65014",
+        "incomplete_details": null,
+        "instructions": null,
+        "max_output_tokens": null,
+        "max_tool_calls": null,
+        "metadata": {},
+        "model": "gpt-5.1-codex-max",
+        "object": "response",
+        "output": [
+          {
+            "arguments": "{\"a\":19,\"b\":3,\"op\":\"multiply\"}",
+            "call_id": "call_Q6pW65MUgW9vF59BmItYGos3",
+            "id": "fc_01830d662ab3856501693c32165be4819098c08f205f8932ef",
+            "name": "calculator",
+            "status": "completed",
+            "type": "function_call"
+          }
+        ],
+        "parallel_tool_calls": true,
+        "previous_response_id": null,
+        "prompt_cache_key": null,
+        "prompt_cache_retention": null,
+        "reasoning": {
+          "effort": "high",
+          "summary": "detailed"
+        },
+        "safety_identifier": null,
+        "service_tier": "default",
+        "status": "completed",
+        "store": false,
+        "temperature": 1.0,
+        "text": {
+          "format": {
+            "type": "text"
+          },
+          "verbosity": "medium"
+        },
+        "tool_choice": "auto",
+        "tools": [
+          {
+            "description": "A minimal calculator for basic arithmetic. Call it once per step.",
+            "name": "calculator",
+            "parameters": {
+              "additionalProperties": false,
+              "properties": {
+                "a": {
+                  "description": "First operand.",
+                  "type": "number"
+                },
+                "b": {
+                  "description": "Second operand.",
+                  "type": "number"
+                },
+                "op": {
+                  "default": "add",
+                  "description": "Arithmetic operation to perform.",
+                  "enum": [
+                    "add",
+                    "subtract",
+                    "multiply",
+                    "divide"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "a",
+                "b",
+                "op"
+              ],
+              "type": "object"
+            },
+            "strict": true,
+            "type": "function"
+          }
+        ],
+        "top_logprobs": 0,
+        "top_p": 0.985,
+        "truncation": "disabled",
+        "usage": {
+          "input_tokens": 221,
+          "input_tokens_details": {
+            "cached_tokens": 0
+          },
+          "output_tokens": 26,
+          "output_tokens_details": {
+            "reasoning_tokens": 0
+          },
+          "total_tokens": 247
+        },
+        "user": null
+      }
+    },
+    "vercel/openai_response/openai-reasoning-encrypted-content.1.jsonl#2": {
+      "outcome": "completed",
+      "output_text": "",
+      "response": {
+        "background": false,
+        "created_at": 1765552662.0,
+        "error": null,
+        "id": "resp_01830d662ab3856501693c3216bef88190bf0e034cff24137b",
+        "incomplete_details": null,
+        "instructions": null,
+        "max_output_tokens": null,
+        "max_tool_calls": null,
+        "metadata": {},
+        "model": "gpt-5.1-codex-max",
+        "object": "response",
+        "output": [
+          {
+            "arguments": "{\"a\":57,\"b\":10,\"op\":\"multiply\"}",
+            "call_id": "call_Zl5vIMnD7dVAjgU6FkhmiCZh",
+            "id": "fc_01830d662ab3856501693c32173d5081908f2121e1c3ff2901",
+            "name": "calculator",
+            "status": "completed",
+            "type": "function_call"
+          }
+        ],
+        "parallel_tool_calls": true,
+        "previous_response_id": null,
+        "prompt_cache_key": null,
+        "prompt_cache_retention": null,
+        "reasoning": {
+          "effort": "high",
+          "summary": "detailed"
+        },
+        "safety_identifier": null,
+        "service_tier": "default",
+        "status": "completed",
+        "store": false,
+        "temperature": 1.0,
+        "text": {
+          "format": {
+            "type": "text"
+          },
+          "verbosity": "medium"
+        },
+        "tool_choice": "auto",
+        "tools": [
+          {
+            "description": "A minimal calculator for basic arithmetic. Call it once per step.",
+            "name": "calculator",
+            "parameters": {
+              "additionalProperties": false,
+              "properties": {
+                "a": {
+                  "description": "First operand.",
+                  "type": "number"
+                },
+                "b": {
+                  "description": "Second operand.",
+                  "type": "number"
+                },
+                "op": {
+                  "default": "add",
+                  "description": "Arithmetic operation to perform.",
+                  "enum": [
+                    "add",
+                    "subtract",
+                    "multiply",
+                    "divide"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "a",
+                "b",
+                "op"
+              ],
+              "type": "object"
+            },
+            "strict": true,
+            "type": "function"
+          }
+        ],
+        "top_logprobs": 0,
+        "top_p": 0.985,
+        "truncation": "disabled",
+        "usage": {
+          "input_tokens": 260,
+          "input_tokens_details": {
+            "cached_tokens": 0
+          },
+          "output_tokens": 26,
+          "output_tokens_details": {
+            "reasoning_tokens": 0
+          },
+          "total_tokens": 286
+        },
+        "user": null
+      }
+    },
+    "vercel/openai_response/openai-reasoning-encrypted-content.1.jsonl#3": {
+      "outcome": "completed",
+      "output_text": "The final result is **570**.",
+      "response": {
+        "background": false,
+        "created_at": 1765552663.0,
+        "error": null,
+        "id": "resp_01830d662ab3856501693c3217ba4c8190a3ddf6c839d4f12a",
+        "incomplete_details": null,
+        "instructions": null,
+        "max_output_tokens": null,
+        "max_tool_calls": null,
+        "metadata": {},
+        "model": "gpt-5.1-codex-max",
+        "object": "response",
+        "output": [
+          {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "The final result is **570**.",
+                "type": "output_text"
+              }
+            ],
+            "id": "msg_01830d662ab3856501693c32183a488190a612c410a0a39823",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          }
+        ],
+        "parallel_tool_calls": true,
+        "previous_response_id": null,
+        "prompt_cache_key": null,
+        "prompt_cache_retention": null,
+        "reasoning": {
+          "effort": "high",
+          "summary": "detailed"
+        },
+        "safety_identifier": null,
+        "service_tier": "default",
+        "status": "completed",
+        "store": false,
+        "temperature": 1.0,
+        "text": {
+          "format": {
+            "type": "text"
+          },
+          "verbosity": "medium"
+        },
+        "tool_choice": "auto",
+        "tools": [
+          {
+            "description": "A minimal calculator for basic arithmetic. Call it once per step.",
+            "name": "calculator",
+            "parameters": {
+              "additionalProperties": false,
+              "properties": {
+                "a": {
+                  "description": "First operand.",
+                  "type": "number"
+                },
+                "b": {
+                  "description": "Second operand.",
+                  "type": "number"
+                },
+                "op": {
+                  "default": "add",
+                  "description": "Arithmetic operation to perform.",
+                  "enum": [
+                    "add",
+                    "subtract",
+                    "multiply",
+                    "divide"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "a",
+                "b",
+                "op"
+              ],
+              "type": "object"
+            },
+            "strict": true,
+            "type": "function"
+          }
+        ],
+        "top_logprobs": 0,
+        "top_p": 0.985,
+        "truncation": "disabled",
+        "usage": {
+          "input_tokens": 299,
+          "input_tokens_details": {
+            "cached_tokens": 0
+          },
+          "output_tokens": 12,
+          "output_tokens_details": {
+            "reasoning_tokens": 0
+          },
+          "total_tokens": 311
+        },
+        "user": null
+      }
+    },
+    "vercel/openai_response/openai-refusal.1.jsonl#0": {
+      "outcome": "completed",
+      "output_text": "",
+      "response": {
+        "access_programs": null,
+        "background": false,
+        "completed_at": 1793848230.0,
+        "created_at": 1793848229.0,
+        "error": null,
+        "frequency_penalty": 0,
+        "id": "resp_0c23285ace96282b006aebf3a5d14487d0a7209e6699450427",
+        "image": {
+          "context_compression": "disabled"
+        },
+        "incomplete_details": null,
+        "instructions": null,
+        "max_output_tokens": null,
+        "max_tool_calls": null,
+        "metadata": {},
+        "model": "gpt-4o-2024-08-06",
+        "moderation": null,
+        "object": "response",
+        "output": [
+          {
+            "content": [
+              {
+                "refusal": "I'm very sorry, but I can't assist with that.",
+                "type": "refusal"
+              }
+            ],
+            "id": "msg_0c23285ace96282b006aebf3a6877887d095e452766dc4c948",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          }
+        ],
+        "parallel_tool_calls": true,
+        "presence_penalty": 0,
+        "previous_response_id": null,
+        "prompt_cache_key": null,
+        "prompt_cache_retention": "in_memory",
+        "reasoning": {
+          "context": null,
+          "effort": null,
+          "summary": null
+        },
+        "safety_identifier": null,
+        "service_tier": "default",
+        "status": "completed",
+        "store": true,
+        "temperature": 1.0,
+        "text": {
+          "format": {
+            "description": null,
+            "name": "response",
+            "schema_": {
+              "additionalProperties": false,
+              "properties": {
+                "steps": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "steps"
+              ],
+              "type": "object"
+            },
+            "strict": true,
+            "type": "json_schema"
+          },
+          "verbosity": "medium"
+        },
+        "tool_choice": "auto",
+        "tool_usage": {
+          "image_gen": {
+            "input_tokens": 0,
+            "input_tokens_details": {
+              "image_tokens": 0,
+              "text_tokens": 0
+            },
+            "output_tokens": 0,
+            "output_tokens_details": {
+              "image_tokens": 0,
+              "text_tokens": 0
+            },
+            "total_tokens": 0
+          },
+          "web_search": {
+            "num_requests": 0
+          }
+        },
+        "tools": [],
+        "top_logprobs": 0,
+        "top_p": 1.0,
+        "truncation": "disabled",
+        "usage": {
+          "input_tokens": 55,
+          "input_tokens_details": {
+            "cache_write_tokens": 0,
+            "cached_tokens": 0
+          },
+          "output_tokens": 13,
+          "output_tokens_details": {
+            "reasoning_tokens": 0
+          },
+          "total_tokens": 68
+        },
+        "user": null
+      }
+    }
+  },
+  "format": 1,
+  "sdk_versions": {
+    "anthropic": "2.17.0",
+    "google": "3.7.0",
+    "openai": "3.64.0"
+  },
+  "source_commits": {
+    "anthropic_ts": "e63850c48d2718df49897f5767f754b91d3d45c2",
+    "vercel": "768cd3ac4d4940cfe989a32d48dd3701d2ab835e"
+  }
+}

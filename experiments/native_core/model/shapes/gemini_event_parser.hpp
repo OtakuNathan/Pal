@@ -106,7 +106,7 @@ inline ir::Result<Event> parse(std::string_view input, ir::JsonScanMode mode = i
     // Retain the older nested provider extension without granting it
     // authority to contradict the documented interaction identity.
     if(id.type != sw::Type::absent || status.type != sw::Type::absent) {
-      if(id.type != sw::Type::string || id.text.empty() || status.type != sw::Type::string) return sw::schema("invalid interaction status update");
+      if(id.type != sw::Type::string || status.type != sw::Type::string) return sw::schema("invalid interaction status update");
       if(!official_wire::GeminiStatus::match(status.text)) return sw::schema("unknown interaction status update");
       if(nested.type != sw::Type::absent) return sw::schema("ambiguous interaction status update");
       event.payload = {{"id", std::move(id.text)}, {"status", std::move(status.text)}};

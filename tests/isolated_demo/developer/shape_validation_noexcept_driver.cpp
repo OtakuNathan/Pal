@@ -841,13 +841,17 @@ template <class Decoder> ir::Json sdk_fixture(m::EndpointConfig config, ir::Json
           {"tool_observations", tool_observations},
           {"tool_commits", tool_commits}};
 }
-int sdk_fixture_main(std::string shape) {
+int sdk_fixture_main(std::string shape, bool stateless = false) {
   std::string input(std::istreambuf_iterator<char>(std::cin), {});
   auto parsed = ir::parse_json(input);
   check(std::holds_alternative<ir::Json>(parsed));
   auto events = std::move(std::get<ir::Json>(parsed));
   check(events.is_array());
   m::EndpointConfig config{"fixture", "fixture", "http://example.invalid", {shape}, {}, ir::Json::object()};
+  if(stateless) {
+    check(shape == "gemini_interactions");
+    config.model_options["store"] = false;
+  }
   ir::Json output;
   if(shape == "openai_response") output = sdk_fixture<s::ResponsesDecoder>(std::move(config), events);
   else if(shape == "openai_completion") output = sdk_fixture<s::CompletionDecoder>(std::move(config), events);
@@ -887,6 +891,7 @@ int sdk_wire_main(std::string_view shape, ir::JsonScanMode mode) {
 }
 int main(int argc, char** argv) {
   if(argc == 3 && std::string_view(argv[1]) == "--sdk-fixture") return sdk_fixture_main(argv[2]);
+  if(argc == 4 && std::string_view(argv[1]) == "--sdk-fixture" && std::string_view(argv[3]) == "stateless") return sdk_fixture_main(argv[2], true);
   if(argc == 4 && std::string_view(argv[1]) == "--sdk-wire") {
     auto mode = std::string_view(argv[3]);
     if(mode == "scalar") return sdk_wire_main(argv[2], ir::JsonScanMode::scalar);
