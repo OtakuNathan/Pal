@@ -7,6 +7,8 @@ struct BindingPolicyQuery {
   std::string provider, model, shape, url;
   ir::Json capabilities;
   std::uint64_t minimum = 1024, threshold = 1024;
+  std::string auth = "api_key_ref", transport = "http";
+  std::uint64_t context_window = 0;
 };
 struct BindingEconomics {
   bool gateway = false;
@@ -18,6 +20,10 @@ struct BindingMarker {
   bool gateway = false;
   std::uint64_t limit = 0;
 };
+struct BindingRoutePolicy {
+  std::string counter, compact = "semantic_checkpoint";
+  std::uint64_t physical_window = 0, max_input = 0, standard_input = 0;
+};
 struct BindingPolicy {
   bool valid = false;
   std::string diagnostic;
@@ -25,5 +31,6 @@ struct BindingPolicy {
   std::optional<BindingMarker> marker;
   std::optional<BindingEconomics> economic;
   ir::Json wire_options = ir::Json::object();
+  BindingRoutePolicy route;
 };
 }

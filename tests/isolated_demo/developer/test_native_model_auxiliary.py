@@ -1363,7 +1363,10 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
         else:
             hook = ModelHook(ep.model_id, developer_instructions=("Authored adapter instruction",))
         hooks = ModelHookRegistry({ep.model_id: hook})
-        monkeypatch.setattr(ModelHookRegistry, "load", classmethod(lambda *_: hooks))
+        def load_oracle_hooks(cls, runtime_root, *, native_only=False):
+            assert not native_only, "authored Python hook fixture is portable-only"
+            return hooks
+        monkeypatch.setattr(ModelHookRegistry, "load", classmethod(load_oracle_hooks))
     legacy_transport = Legacy()
     legacy = LLMRuntime(EndpointResolver(endpoints=(ep,)), legacy_settings,
                         endpoint_invoker=ShapeEndpointInvoker(transport=legacy_transport))

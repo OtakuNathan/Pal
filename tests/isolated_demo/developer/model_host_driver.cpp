@@ -81,8 +81,10 @@ int main(int argc, char** argv) {
     auto original_policy = host.binding_policy({argv[2], binding});
     auto replacement_policy = host.binding_policy({argv[3], std::move(binding)});
     check(bool(original_policy) && original_policy.value.valid && original_policy.value.mode == "explicit" && original_policy.value.marker &&
-          original_policy.value.marker->limit == 52);
-    check(bool(replacement_policy) && replacement_policy.value.valid && replacement_policy.value.mode == "disabled" && !replacement_policy.value.marker);
+          original_policy.value.marker->limit == 52 && original_policy.value.route.compact == "openai_responses" &&
+          original_policy.value.route.standard_input == 272000);
+    check(bool(replacement_policy) && replacement_policy.value.valid && replacement_policy.value.mode == "disabled" && !replacement_policy.value.marker &&
+          replacement_policy.value.route.physical_window == 777000 && replacement_policy.value.route.standard_input == 1000);
     check(bool(host.shutdown()));
     return 0;
   }

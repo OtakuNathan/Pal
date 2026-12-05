@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Any, Mapping
+from typing import Any, Mapping, TYPE_CHECKING
 
 from pal.llm.context_budget import count_payload, counting_shape
 from pal.llm.endpoint_spec import LLMEndpointSpec
@@ -10,6 +10,9 @@ from pal.llm.ir import LLMRequestIR, WireShape
 from pal.llm.model_hooks import ModelHook, ModelHookRegistry
 from pal.llm.response_hook_contracts import BoundResponseHooks
 from pal.llm.response_hooks import ProviderResponseHookRegistry
+
+if TYPE_CHECKING:
+    from pal.llm.native_model_service import NativeRoutePolicy
 
 COMPACTION_STRATEGIES = ("auto", "semantic_checkpoint", "openai_responses")
 NATIVE_MODELS = frozenset({
@@ -31,6 +34,7 @@ class BoundModelAdapter:
     compaction_strategy: str
     response_revision: str = "builtin-v1"
     input_counter: WireShape | None = None
+    native_route: NativeRoutePolicy | None = None
 
     @property
     def input_count_field(self) -> str:
@@ -69,18 +73,27 @@ def supports_native_compaction(spec: LLMEndpointSpec) -> bool:
 
 def bind_model_adapter(
     spec: LLMEndpointSpec, models: ModelHookRegistry | None = None,
-    responses: ProviderResponseHookRegistry | None = None,
+    responses: ProviderResponseHookRegistry | None = None, *, native_only: bool = False,
 ) -> BoundModelAdapter:
     hook = models.hooks.get(spec.model_id) if models is not None else None
     hook = hook or ModelAdapter(spec.model_id)
-    strategy = spec.capabilities_blob.get("compaction_strategy", hook.compaction_strategy)
-    if strategy not in COMPACTION_STRATEGIES:
-        raise ValueError(f"invalid compaction strategy: {strategy}")
-    supported = supports_native_compaction(spec)
-    if strategy == "auto":
-        strategy = "openai_responses" if supported else "semantic_checkpoint"
-    if strategy == "openai_responses" and not supported:
-        raise ValueError(f"{spec.endpoint_id}: native compaction requires a verified official OpenAI HTTP Responses model")
+    if native_only:
+        if models is not None and models.hooks:
+            raise ValueError("native model identity refuses Python model hooks")
+        # The shape/assembly identity is needed before the erased image
+        # descriptor is available. No portable route policy runs here.
+        strategy = "semantic_checkpoint"
+        counter = None
+    else:
+        strategy = spec.capabilities_blob.get("compaction_strategy", hook.compaction_strategy)
+        if strategy not in COMPACTION_STRATEGIES:
+            raise ValueError(f"invalid compaction strategy: {strategy}")
+        supported = supports_native_compaction(spec)
+        if strategy == "auto":
+            strategy = "openai_responses" if supported else "semantic_checkpoint"
+        if strategy == "openai_responses" and not supported:
+            raise ValueError(f"{spec.endpoint_id}: native compaction requires a verified official OpenAI HTTP Responses model")
+        counter = counting_shape(spec)
     registry = responses or ProviderResponseHookRegistry.builtin()
     response_hooks = registry.bind(endpoint_id=spec.endpoint_id, provider_id=spec.provider)
     if (image := spec.native_model) is not None:
@@ -91,4 +104,4 @@ def bind_model_adapter(
             native_omits_unsigned_reasoning="unsigned_reasoning" in image.features,
             native_private_recovery_replay="private_recovery_replay" in image.features)
     return BoundModelAdapter(spec, hook, response_hooks, str(strategy), registry.revision,
-                             input_counter=counting_shape(spec))
+                             input_counter=counter)

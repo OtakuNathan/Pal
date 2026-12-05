@@ -1129,3 +1129,31 @@ Remaining in the cold request entry: counter/compact/pricing policy
 ownership. Native cache-source selection, initial budget settlement,
 and complete production-path acceptance also remain open. The resident
 has not been activated.
+
+### ABI 75: native route capabilities and context pricing
+
+The erased model descriptor also owns the exact input counting operation,
+standalone compact availability/selection, verified physical capacity,
+provider maximum input and standard-price boundary. The immutable typed
+route receipt is shared by strict runtime preflight/compaction and model
+mount construction. Strict endpoint identity composition no longer calls
+the portable adapter's count/compact decision functions. The independent
+portable adapter remains only as an oracle and portable test path.
+
+Verification: exception-disabled ABI 75 build, 119 additional route
+policy parity cases (including explicit unsupported compaction, capacity
+caps, pricing override, OAuth/HTTP/WS), 271 descriptor tests in total,
+532 focused regressions, 163 broader regressions (8 opposite-image test
+skips), 49/49 CTest, 102 checked contract files. The two earlier authored
+hook fixture failures were stale `ModelHookRegistry.load` calls; their
+updated portable-only fixtures passed independently. The actual 22/22
+enabled endpoint configuration rows from the read-only runtime database
+selected strict direct native admission and matched the portable count,
+compact, pricing and capacity oracle; no credential or provider request
+was issued. The independent fixture model image changed compact and
+pricing results at the actual runtime entry without portable policy;
+Valgrind of the standalone owner/descriptor path freed 1,508/1,508
+allocations with zero errors. No new state machine topology.
+
+Initial budget count failure settlement and cache anchor/source
+ownership remain open. Production has not been activated.

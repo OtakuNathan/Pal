@@ -65,7 +65,7 @@ def compile_endpoint_codec(
     if not native_only and isinstance(codec, OpenAIResponseCodec):
         codec = replace(codec, subscription=is_chatgpt(spec))
     registry = response_hooks if response_hooks is not None else ProviderResponseHookRegistry.builtin()
-    adapter = bind_model_adapter(spec, model_hooks, registry)
+    adapter = bind_model_adapter(spec, model_hooks, registry, native_only=native_only)
     return EndpointCodec(spec, codec, ShapeContext(
         route_origin=native_origin(spec),
         wire_shape=shape, endpoint_id=spec.endpoint_id, model_id=spec.model_id,

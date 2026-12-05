@@ -904,10 +904,20 @@ KeepaliveTermsValue = tuple[float, float, float, float, int, int]
 KeepaliveUsageValue = tuple[int, int, int, int, int, bool, bool, bool, bool, bool, float]
 KeepaliveAccountCommand = tuple[int, int, str, str, float, float, KeepaliveTermsValue, KeepaliveUsageValue, bool, str, str]
 KeepaliveAccountValue = tuple[int, bool, int, int, int, int, int, int, float, float, float, KeepaliveTermsValue, int, str, bool, bool, bool]
-BindingPolicyCommand = tuple[str, str, str, str, str, str, int, int]
+BindingPolicyCommand = tuple[str, str, str, str, str, str, int, int, str, str, int]
 BindingMarkerValue = tuple[bool, int]
 BindingEconomicValue = tuple[bool, int, int, float, float, float, str]
-BindingPolicyValue = tuple[int, int, bool, str, str, str, str, str, str, str, BindingMarkerValue | None, BindingEconomicValue | None, str]
+BindingRouteValue = tuple[str, str, int, int, int]
+BindingPolicyValue = tuple[int, int, bool, str, str, str, str, str, str, str, BindingMarkerValue | None, BindingEconomicValue | None, str, BindingRouteValue]
+
+
+@dataclass(frozen=True, slots=True)
+class NativeRoutePolicy:
+    counter: WireShape | None
+    compact: str
+    physical_window: int
+    max_input: int | None
+    standard_input: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -921,6 +931,7 @@ class NativeBindingPolicy:
     marker: BindingMarkerValue | None
     economic: BindingEconomicValue | None
     wire_options: Mapping[str, Any]
+    route: NativeRoutePolicy
 
 
 CacheLifetimeCommand = tuple[str, str, str, str, str, str, str, tuple[str, ...], int | None, bool]
@@ -1932,18 +1943,19 @@ class NativeModelHost:
             RecoveryBudgetSource(source), _failure(failure) if failure is not None else None, instruction_id)
 
     def binding_policy(self, assembly: str, *, provider: str, model: str, shape: str, url: str,
-                       capabilities: Mapping[str, Any], minimum: int, threshold: int) -> NativeBindingPolicy:
+                       capabilities: Mapping[str, Any], minimum: int, threshold: int,
+                       auth: str = "api_key_ref", transport: str = "http", context_window: int = 0) -> NativeBindingPolicy:
         from pal.shared.json_values import freeze_json_mapping, thaw_json
         from pal.llm.cache_policy import CacheProfileError
         if not self.owns_binding_policy:
             raise RuntimeError("native model endpoint binding policy unavailable")
         key: BindingPolicyCommand = (str(self._image(assembly)), provider, model, shape, url,
             json.dumps(thaw_json(capabilities), ensure_ascii=False, sort_keys=True,
-                       allow_nan=False, separators=(",", ":")), minimum, threshold)
+                       allow_nan=False, separators=(",", ":")), minimum, threshold, auth, transport, context_window)
         cached = self._binding_policies.get(key)
         if cached is not None:
             return cached
-        code, system, valid, why, mode, dialect, profile, strategy, affinity, affinity_profile, marker, economic, options = self._require().binding_policy(key)
+        code, system, valid, why, mode, dialect, profile, strategy, affinity, affinity_profile, marker, economic, options, route = self._require().binding_policy(key)
         if code != RegistryCode.OK:
             raise NativeModelMountError(RegistryCode(code), system)
         if not valid:
@@ -1951,8 +1963,14 @@ class NativeModelHost:
         wire = json.loads(options)
         if not isinstance(wire, dict) or mode not in {"disabled", "implicit", "hybrid", "explicit"}:
             raise LLMTransportError("invalid native model endpoint policy")
+        counter, compact, physical_window, max_input, standard_input = route
+        if (counter and counter != shape or compact not in {"semantic_checkpoint", "openai_responses"}
+                or any(type(n) is not int or n < 0 for n in (physical_window, max_input, standard_input))):
+            raise LLMTransportError("invalid native auxiliary route descriptor")
         value = NativeBindingPolicy(mode, dialect, profile, strategy, affinity, affinity_profile,
-                                    marker, economic, freeze_json_mapping(wire))
+                                    marker, economic, freeze_json_mapping(wire),
+                                    NativeRoutePolicy(WireShape(counter) if counter else None, compact,
+                                                      physical_window, max_input or None, standard_input or None))
         if len(self._binding_policies) >= 256:
             self._binding_policies.clear()
         self._binding_policies[key] = value

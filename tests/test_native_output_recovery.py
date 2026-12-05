@@ -193,8 +193,14 @@ def test_strict_runtime_length_recovery_uses_native_transform_and_preserves_orac
                   credential_ref="PAL_NATIVE_RECOVERY_TEST",supports_streaming=False,max_output_tokens=128,capabilities_blob=caps)
     invoker=ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden),
         native_model_host=host,native_model_auto=True,native_model_required=True,native_projection_bridge=NativeProjectionBridge(host,direct=True))
+    for name in (
+        "pal.llm.model_adapter.counting_shape", "pal.llm.model_adapter.supports_native_compaction",
+        "pal.llm.runtime.standard_input_limit", "pal.llm.runtime.provider_input_maximum", "pal.llm.runtime.physical_window",
+    ):
+        monkeypatch.setattr(name, forbidden)
     runtime=LLMRuntime(EndpointResolver(endpoints=(spec,)),Settings("recovery"),endpoint_invoker=invoker)
     try:
+        assert runtime.model_adapters[spec.endpoint_id].native_route is not None
         original_budget = runtime._budget_program
         def guarded_budget(endpoint, request, **kwargs):
             assert "max_output_recovery_stage" not in request.metadata, "recovery budget must remain in the native owner"

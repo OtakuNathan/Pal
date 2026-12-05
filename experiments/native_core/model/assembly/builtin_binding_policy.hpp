@@ -103,6 +103,66 @@ inline bool parameter(J const& capabilities, std::string name) {
 inline bool model_in(std::string_view model, std::initializer_list<std::string_view> values) {
   return std::find(values.begin(), values.end(), model) != values.end();
 }
+inline bool name_suffix(std::string_view value) {
+  return !value.empty() && std::all_of(value.begin(), value.end(), [](char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-';
+  });
+}
+inline bool dated_model(std::string_view model, std::string_view base) {
+  if(model == base) return true;
+  return model.starts_with(base) && model.size() == base.size() + 9 && model[base.size()] == '-' &&
+         std::all_of(model.begin() + base.size() + 1, model.end(), [](char c) { return c >= '0' && c <= '9'; });
+}
+inline bool standard_gpt(std::string_view model) {
+  return model_in(model, {"gpt-6-astra", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol"});
+}
+inline std::optional<BindingRoutePolicy> route_policy(BindingPolicyQuery query) {
+  BindingRoutePolicy result;
+  auto url = query.url;
+  while(!url.empty() && url.back() == '/') url.pop_back();
+  auto counter_url = url;
+  bool key = query.auth == "api_key_ref" && !truth_field(query.capabilities, "access_profile");
+  if(query.transport == "websocket") {
+    if(model_in(url, {"https://api.openai.com/v1", "https://api.openai.com/v1/responses", "wss://api.openai.com/v1", "wss://api.openai.com/v1/responses"}))
+      counter_url = "https://api.openai.com/v1";
+    else key = false;
+  }
+  auto model = std::string_view(query.model);
+  bool responses = query.shape == "openai_response", messages = query.shape == "anthropic_messages", gemini = query.shape == "gemini_interactions";
+  bool openai_model =
+      (model.starts_with("gpt-") && name_suffix(model.substr(4))) ||
+      (model.size() >= 2 && model[0] == 'o' && model[1] >= '1' && model[1] <= '9' && (model.size() == 2 || (model[2] == '-' && name_suffix(model.substr(3)))));
+  if(key && responses && counter_url == "https://api.openai.com/v1" && openai_model) result.counter = query.shape;
+  if(key && messages && model_in(counter_url, {"https://api.anthropic.com", "https://api.anthropic.com/v1"}) && model.starts_with("claude-"))
+    result.counter = query.shape;
+  if(key && gemini && counter_url == "https://generativelanguage.googleapis.com/v1beta" && model.starts_with("gemini-") && name_suffix(model.substr(7)))
+    result.counter = query.shape;
+  bool direct = result.counter == "openai_response" && standard_gpt(model);
+  bool gateway = url == "https://openrouter.ai/api/v1" && model.starts_with("openai/") && standard_gpt(model.substr(7));
+  bool native_compact = key && responses && query.transport == "http" && url == "https://api.openai.com/v1" && standard_gpt(model);
+  auto strategy = string_field(query.capabilities, "compaction_strategy", "auto");
+  if(query.capabilities.contains("compaction_strategy") && !query.capabilities.at("compaction_strategy").is_string()) return {};
+  if(strategy == "auto") strategy = native_compact ? "openai_responses" : "semantic_checkpoint";
+  if(strategy != "semantic_checkpoint" && !(strategy == "openai_responses" && native_compact)) return {};
+  result.compact = std::move(strategy);
+  if(gateway || (result.counter == "openai_response" && model_in(model, {"gpt-6.2-sol", "gpt-6.2-astra"}))) result.max_input = 922000;
+  if(!truth_field(query.capabilities, "allow_long_context_pricing")) {
+    if(gateway || direct) result.standard_input = 272000;
+    else if(result.counter == "anthropic_messages" && dated_model(model, "claude-haiku-5-5")) result.standard_input = 100000;
+    else if(result.counter == "gemini_interactions" && model == "gemini-3.1-pro-preview") result.standard_input = 200000;
+  }
+  auto configured = integer(query.capabilities, "physical_context_window", 0);
+  if(!configured) return {};
+  std::uint64_t known = 0;
+  if(direct || gateway) known = 1050000;
+  else if(result.counter == "anthropic_messages" && (dated_model(model, "claude-haiku-5-5") || dated_model(model, "claude-sonnet-5-5") ||
+                                                     dated_model(model, "claude-opus-5-5") || dated_model(model, "claude-fable-5-2")))
+    known = 1000000;
+  else if(result.counter == "gemini_interactions" && model_in(model, {"gemini-3.1-pro-preview", "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon"}))
+    known = 1048576;
+  result.physical_window = known ? (*configured ? std::min(*configured, known) : known) : (*configured ? *configured : query.context_window);
+  return result;
+}
 inline J shape_options(BindingPolicyQuery query) {
   auto& caps = query.capabilities;
   auto shape = query.shape, model = query.model, url = query.url;
@@ -272,7 +332,10 @@ inline BindingPolicy compile(BindingPolicyQuery query) {
     result.affinity = gateway ? "session" : "none";
   } else return refuse("unsupported explicit cache policy");
   result.strategy = mode == "explicit" && !result.economic ? "openai_session_chase_tail_v2" : mode == "hybrid" ? "fixed_anchors" : legacy;
-  result.wire_options = shape_options(query);
+  auto route = route_policy(query);
+  if(!route) return refuse("invalid native compact route policy");
+  result.route = std::move(*route);
+  result.wire_options = shape_options(std::move(query));
   result.valid = true;
   return result;
 }

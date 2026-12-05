@@ -968,7 +968,8 @@ def native_binding_policy(host: NativeModelHost, binding: EndpointCodec, metadat
     spec = binding.spec
     return host.binding_policy(_native_model_assembly(binding) or "default_assembly",
         provider=spec.provider, model=spec.model_id, shape=spec.wire_shape, url=spec.base_url,
-        capabilities=native_policy_capabilities(binding, metadata), minimum=minimum, threshold=threshold)
+        capabilities=native_policy_capabilities(binding, metadata), minimum=minimum, threshold=threshold,
+        auth=spec.auth_kind, transport=spec.transport, context_window=spec.context_window or 0)
 
 
 def native_observer_context(binding: EndpointCodec, metadata: Mapping[str, Any], policy: NativeBindingPolicy) -> ShapeContext:
@@ -1104,7 +1105,7 @@ def _bound_native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLM
         options["cache_marker_policy"]={"mode":marker.mode,"gateway":marker.gateway,"lookup_limit":marker.lookup_limit}
         if marker.mode=="explicit" and marker_keepalive_supported(host,bound):
             options["response_keepalive"]=True
-        if marker.mode=="explicit" and not marker.gateway and bound.adapter is not None and bound.adapter.compaction_strategy=="openai_responses":
+        if marker.mode=="explicit" and not marker.gateway and policy.route.compact == "openai_responses":
             compact_scope=str(request.metadata.get("prompt_cache_scope_id") or "pal:resident") if not request.logical_scope_id else "pal:resident"
             options["compact_cache_marker_policy"]={"lookup_limit":marker.lookup_limit,"profile":marker.affinity.profile,"empty_scope":compact_scope}
     if "effort_updates" in options:
@@ -1126,11 +1127,10 @@ def _bound_native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLM
         accepted=sorted({identity[1] for identity in compatible if identity[2]==spec.model_id and aliases.get(identity[1])==origin})
         if accepted:
             options["replay_aliases"]=accepted
-    if bound.adapter is not None:
-        if bound.adapter.input_counter is not None:
-            options["count_input"]=True
-        if bound.adapter.compaction_strategy=="openai_responses":
-            options["compact"]=True
+    if policy.route.counter is not None:
+        options["count_input"] = True
+    if policy.route.compact == "openai_responses":
+        options["compact"] = True
     image=spec.native_model
     if image is not None and image.options:
         options["assembly_options"]=thaw_json(image.options)
@@ -1388,11 +1388,12 @@ def iterate_native_auxiliary(
     spec = binding.spec
     if (spec.transport != "http" or spec.auth_kind != "api_key_ref" or not _supports_native_policy(binding, shape_policy=host.supports_shape_policy)):
         raise _unsupported("native auxiliary endpoint-specific policy")
-    if (kind is NativeAuxKind.COUNT and binding.adapter.input_counter is None
-            or kind in (NativeAuxKind.COMPACT, NativeAuxKind.DESCRIBE_COMPACT)
-            and binding.adapter.compaction_strategy != "openai_responses"):
+    policy = native_binding_policy(host, binding, request.metadata) if isinstance(binding.codec, NativeCodecFence) else None
+    counter = policy.route.counter if policy is not None else binding.adapter.input_counter
+    compact = policy.route.compact if policy is not None else binding.adapter.compaction_strategy
+    if (kind is NativeAuxKind.COUNT and counter is None
+            or kind in (NativeAuxKind.COMPACT, NativeAuxKind.DESCRIBE_COMPACT) and compact != "openai_responses"):
         raise _unsupported("native auxiliary operation")
-    policy=native_binding_policy(host,binding,request.metadata) if isinstance(binding.codec,NativeCodecFence) else None
     if ((request.request_instructions and not (bool(policy.wire_options.get("instructions")) if policy is not None else
                                                _native_request_instructions(binding,host.supports_root_instructions)))
             or set(request.metadata) - _LOCAL_REQUEST):

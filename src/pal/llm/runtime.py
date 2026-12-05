@@ -31,8 +31,8 @@ from pal.llm.contracts import (
 from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
-from pal.llm.native_model_invocation import _failure as native_failure_exception, NativeDelay, NativePull, NativeProgramItem, materialize_presentation, join_native_recovery_count
-from pal.llm.native_model_service import RecoveryAction, NativeRecoveryBudgetReceipt, NativeStreamReceipt, NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeModelMountError, NativePollError, SubmissionExtent
+from pal.llm.native_model_invocation import _failure as native_failure_exception, NativeDelay, NativePull, NativeProgramItem, materialize_presentation, join_native_recovery_count, native_binding_policy
+from pal.llm.native_model_service import RecoveryAction, NativeRecoveryBudgetReceipt, NativeStreamReceipt, NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeRoutePolicy, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import CacheTurnInvokerPort, KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort, SemanticRequestInvokerPort, SemanticCompactInvokerPort, SemanticRetryInvokerPort, SemanticGenerationInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix, LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent, NativeSwitchPrompt
@@ -78,6 +78,7 @@ from pal.llm.context_budget import (
     physical_window, provider_input_maximum, standard_input_limit,
 )
 from pal.llm.model_adapter import BoundModelAdapter, ModelAdapter, bind_model_adapter
+from pal.llm.endpoint_components import compile_endpoint_codec
 from pal.llm.invocation_contracts import ModelAdapterInvokerPort
 from pal.llm.ir import ReplayEnvelope
 from pal.llm.compaction import (NATIVE_WINDOW_KEY, is_native_window, native_origin, request_has_native_window,
@@ -108,6 +109,7 @@ from pal.llm.transport import (
     LLMProviderStartedError,
     LLMStreamControl,
     LLMStreamCancelledError,
+    LLMTransportError,
 )
 from pal.shared import LLMPreflightStatus
 from pal.shared.json_values import thaw_json
@@ -318,10 +320,45 @@ class LLMRuntime:
         )
         self.refresh_runtime_settings()
 
-    @staticmethod
-    def _bind_model_adapters(endpoints, models, responses) -> dict[str, BoundModelAdapter]:
-        return {endpoint.endpoint_id: bind_model_adapter(LLMEndpointSpec.from_value(endpoint), models, responses)
-                for endpoint in endpoints}
+    def _bind_model_adapters(self, endpoints, models, responses) -> dict[str, BoundModelAdapter]:
+        if not self._native_model_required():
+            return {endpoint.endpoint_id: bind_model_adapter(LLMEndpointSpec.from_value(endpoint), models, responses)
+                    for endpoint in endpoints}
+        invoker = self.endpoint_invoker
+        assert isinstance(invoker, ShapeEndpointInvoker)
+        host = invoker.native_model_host
+        if host is None:
+            raise LLMTransportError("native endpoint route policy owner unavailable")
+        result = {}
+        for endpoint in endpoints:
+            binding = compile_endpoint_codec(LLMEndpointSpec.from_value(endpoint), responses, models, native_only=True)
+            policy = native_binding_policy(host, binding, {}, minimum=invoker.prompt_cache.minimum_prefix_tokens,
+                                           threshold=invoker.prompt_cache.rolling_net_threshold_tokens)
+            if binding.adapter is None:
+                raise LLMTransportError("native endpoint omitted its model identity")
+            result[endpoint.endpoint_id] = replace(binding.adapter, compaction_strategy=policy.route.compact,
+                                                   input_counter=policy.route.counter, native_route=policy.route)
+        return result
+
+    def _native_route(self, endpoint) -> NativeRoutePolicy | None:
+        if not self._native_model_required():
+            return None
+        route = self.model_adapters[endpoint.endpoint_id].native_route
+        if route is None:
+            raise LLMTransportError("native endpoint omitted its route policy")
+        return route
+
+    def _route_standard_input(self, endpoint) -> int | None:
+        route = self._native_route(endpoint)
+        return route.standard_input if route is not None else standard_input_limit(endpoint)
+
+    def _route_physical_window(self, endpoint) -> int:
+        route = self._native_route(endpoint)
+        return route.physical_window if route is not None else physical_window(endpoint)
+
+    def _route_max_input(self, endpoint) -> int | None:
+        route = self._native_route(endpoint)
+        return route.max_input if route is not None else provider_input_maximum(endpoint)
 
     def plan_compaction(self, endpoint_id: str | None = None, *, force_semantic: bool = False) -> LLMCompactionPlan:
         adapter = self.model_adapters.get(endpoint_id or self.active_endpoint_id or "")
@@ -403,7 +440,7 @@ class LLMRuntime:
         if not endpoints:
             raise LLMRequestPreparationError("Selected compact endpoint is unavailable")
         endpoint = LLMEndpointSpec.from_value(endpoints[0])
-        limit = standard_input_limit(endpoint)
+        limit = self._route_standard_input(endpoint)
         if limit is None:
             return False
         control = LLMStreamControl()
@@ -549,8 +586,8 @@ class LLMRuntime:
                 source_tokens = yield from self._count_native_program(endpoint, prepared.request, control=control,
                     compact_source=True, poll_native=poll_native, measured_input=prepared.generation_input)
                 if factory is not None:
-                    gate = factory(physical_window(endpoint), provider_input_maximum(endpoint) or 0,
-                                   standard_input_limit(endpoint) or 0, next_request is not None,
+                    gate = factory(self._route_physical_window(endpoint), self._route_max_input(endpoint) or 0,
+                                   self._route_standard_input(endpoint) or 0, next_request is not None,
                                    bool(request.metadata.get("compact_includes_right_tail")))
                     action, _ = _compact_step(gate.source(source_tokens, prepared.target_input_budget),
                                               CompactAction.PREPARE_PENDING, CompactAction.DESCRIBE)
@@ -562,14 +599,14 @@ class LLMRuntime:
                             exact = yield from count_pending(pending)
                             _compact_step(gate.pending_count(exact), CompactAction.DESCRIBE)
                 else:
-                    if (source_tokens > (provider_input_maximum(endpoint) or physical_window(endpoint))
-                            or source_tokens >= physical_window(endpoint)):
+                    if (source_tokens > (self._route_max_input(endpoint) or self._route_physical_window(endpoint))
+                            or source_tokens >= self._route_physical_window(endpoint)):
                         raise LLMRequestPreparationError("Native compact source exceeds the model context window")
                     if next_request is not None:
                         pending = yield from compile_pending()
                         if pending.compact_required and (yield from count_pending(pending)) >= pending.target_input_budget:
                             raise LLMRequestPreparationError("Pending input already fills the next request budget")
-                    price = standard_input_limit(endpoint)
+                    price = self._route_standard_input(endpoint)
                     above_tier = price is not None and source_tokens > price
                     if above_tier and request.metadata.get("compact_includes_right_tail"):
                         raise LLMRequestPreparationError("Native compact tail exceeds the standard input tier")
@@ -2968,7 +3005,7 @@ class LLMRuntime:
 
     def _native_budget_limits(self, endpoint, request, *, verify: bool, price, counter) -> NativeBudgetLimits:
         return NativeBudgetLimits(
-            window=physical_window(endpoint), max_input=provider_input_maximum(endpoint) or 0,
+            window=self._route_physical_window(endpoint), max_input=self._route_max_input(endpoint) or 0,
             reserved_output=min(request.policy.max_output_tokens, OUTPUT_LIMIT), safety_margin=self.safety_margin_tokens,
             standard=price or 0, watermark=endpoint.context_window or 0, verify=verify, counter=bool(counter),
             compact=request.metadata.get("purpose") == "memory_compaction_engine" and bool(request.metadata.get("compaction_policy")),
@@ -3008,7 +3045,7 @@ class LLMRuntime:
         host = self._native_budget_host(endpoint, compiled)
         scope, boundary = self._native_budget_key(endpoint, compiled, host)
         limits = self._native_budget_limits(endpoint, compiled, verify=False,
-            price=standard_input_limit(endpoint), counter=adapter.input_counter)
+            price=self._route_standard_input(endpoint), counter=adapter.input_counter)
         effort_updates=(bool(self.endpoint_invoker.model_binding_policy(endpoint,compiled.metadata).wire_options.get("effort_updates"))
                         if self._native_model_required() and isinstance(self.endpoint_invoker,ShapeEndpointInvoker) else None)
         return NativeCompactSuccessorContext(scope,boundary,self._native_replay_policy(endpoint,bindings,check_replay=True,host=host,
@@ -3103,7 +3140,7 @@ class LLMRuntime:
                         poll_native: bool, replay_policy=None, retain_for: Literal["generate", "auxiliary"] | None = None,
                         compact_preparation: NativeCompactPreparation | None = None,
                         switch_advice_host: NativeModelHost | None = None) -> Generator[NativePull, None, PreparedLLMRequest]:
-        price = standard_input_limit(endpoint)
+        price = self._route_standard_input(endpoint)
         counter = self.model_adapters[endpoint.endpoint_id].input_counter
         host = switch_advice_host or self._native_budget_host(endpoint, request)
         if compact_preparation is not None and host is None:
@@ -3138,7 +3175,7 @@ class LLMRuntime:
         else:
             physical = self._physical_input_budget(endpoint, request.policy.max_output_tokens)
             target = min((cap for cap in (physical, price, endpoint.context_window) if cap), default=0)
-            margin = min(self.safety_margin_tokens, max(1024, physical_window(endpoint) // 20))
+            margin = min(self.safety_margin_tokens, max(1024, self._route_physical_window(endpoint) // 20))
             near = target and estimate + 3 * growth >= max(1, target - margin)
             action = BudgetCountAction.LOCAL
             if verify and counter and (near or uncertain or (native and not matched)):
@@ -3232,16 +3269,16 @@ class LLMRuntime:
         return self._budget_request(LLMEndpointSpec.from_value(endpoint), request, verify=True).compact_required
 
     def _physical_input_budget(self, endpoint, output_tokens: int) -> int:
-        window = physical_window(endpoint)
+        window = self._route_physical_window(endpoint)
         if not window:
             return 0
         margin = min(self.safety_margin_tokens, max(1024, window // 20))
-        return min(provider_input_maximum(endpoint) or window,
+        return min(self._route_max_input(endpoint) or window,
                    max(1, window - min(output_tokens, OUTPUT_LIMIT) - margin))
 
     def _target_input_budget(self, endpoint, output_tokens: int) -> int:
         limits = (endpoint.context_window, self._physical_input_budget(endpoint, output_tokens),
-                  standard_input_limit(endpoint))
+                  self._route_standard_input(endpoint))
         return min((limit for limit in limits if limit), default=0)
 
     def _compact_required_result(self, endpoint: LLMEndpointModel, request: LLMRequestIR) -> LLMGenerationResult:
