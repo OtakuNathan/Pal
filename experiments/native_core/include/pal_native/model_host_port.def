@@ -60,5 +60,6 @@ PAL_HOST_CALL(keepalive_account, keepalive::Receipt, keepalive::Command)
 
 PAL_HOST_CALL(cache_lifetime, HostCacheLifetimeReply, HostCacheLifetimeQuery)
 PAL_HOST_CALL(cache_reminder, reminder::Receipt, reminder::Command)
+PAL_HOST_CALL(cache_anchor, anchor::Reply, anchor::Query)
 
 PAL_HOST_CALL(binding_policy, HostBindingPolicyReply, HostBindingPolicyQuery)

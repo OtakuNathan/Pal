@@ -4,6 +4,7 @@
 #include "pal_native/cache_reminder_values.hpp"
 #include "pal_native/model_cache_lifetime.hpp"
 #include "pal_native/model_binding_policy.hpp"
+#include "pal_native/cache_anchor_values.hpp"
 #include "pal_native/batch_series.hpp"
 #include "pal_native/compact_admission_values.hpp"
 #include "pal_native/compact_request.hpp"
@@ -408,6 +409,7 @@ struct HostCacheScope {
   std::string turn, frontier_turn;
   bool keepalive_requested = false;
   std::optional<HostNumber> compact_token{};
+  std::optional<anchor::Context> anchor_context{};
 };
 struct HostRecoveryTransform {
   std::string endpoint;

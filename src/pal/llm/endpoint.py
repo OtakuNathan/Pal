@@ -177,10 +177,10 @@ class ShapeEndpointInvoker:
             if (not self.native_model_auto or not self.native_direct_projection or host is None
                     or not host.secret_store_configured or not host.supports_api_key_access
                     or not host.supports_subscription_access or not host.supports_retained_marker_keepalive or not host.owns_cache_lifetime
-                    or not host.owns_binding_policy or not host.owns_initial_count_settlement
+                    or not host.owns_binding_policy or not host.owns_initial_count_settlement or not host.owns_anchor_source
                     or not host.plans_budget or not host.joins_budget_count or not host.retains_count_input):
                 raise RuntimeError("native-only model composition is missing its direct access capabilities")
-            self.keepalive = NativeCacheKeepalive(host)
+            self.keepalive = NativeCacheKeepalive(host, strict_carrier=True)
             self.prompt_cache.use_native_reminders(host)
             self.response_hooks = self.response_hooks.native_only()
             if self.model_hooks.hooks:
@@ -1193,7 +1193,8 @@ class ShapeEndpointInvoker:
                     on_socket_send=native_socket_send, on_socket_frame=native_socket_frame,
                     on_failure_frames=observe_native_failure,
                     anthropic_policy=plan.native_anthropic_policy,
-                    on_settlement=joined_generation if plan.native_anthropic_policy is not None or keepalive_requested else None,
+                    on_settlement=joined_generation if (plan.native_anthropic_policy is not None or keepalive_requested
+                        or self.native_model_required and plan.native_marker_policy is not None) else None,
                     keepalive_requested=keepalive_requested, compact_token=compact_token,
                     retry_limit=retry_limit, retry_entropy=random.randrange(1_000_001) if retry_limit > 1 else 0,
                     on_retry_opened=retry_opened if retry_limit > 1 else None,

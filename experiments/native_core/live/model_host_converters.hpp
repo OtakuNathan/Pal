@@ -133,7 +133,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::keepalive::Com
   using Command = ::pal::native_v1::model::keepalive::Command;
   static optional<Command> from(context_t& ctx, PyObject* value) {
     namespace k = ::pal::native_v1::model::keepalive;
-    if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 11) return {};
+    if(!PyTuple_CheckExact(value) || (PyTuple_GET_SIZE(value) != 11 && PyTuple_GET_SIZE(value) != 12)) return {};
     auto item = [value](int i) { return PyTuple_GET_ITEM(value, i); };
     auto integer = [](PyObject* v) { return history_py_detail::integer(v); };
     auto real = [](PyObject* v) -> std::optional<double> {
@@ -161,6 +161,8 @@ template <> struct py_backend::converter<::pal::native_v1::model::keepalive::Com
     for(int n = 5; n < 10; ++n)
       if(!PyBool_Check(PyTuple_GET_ITEM(usage, n))) return {};
     auto b = [usage](int n) { return PyTuple_GET_ITEM(usage, n) == Py_True; };
+    auto carrier = PyTuple_GET_SIZE(value) == 12 ? integer(item(11)) : optional<std::uint64_t>(0);
+    if(!carrier) return {};
     return Command{static_cast<k::Action>(*action),
                    *id,
                    std::move(*epoch),
@@ -171,7 +173,8 @@ template <> struct py_backend::converter<::pal::native_v1::model::keepalive::Com
                    {*in, *uncached, *cached, *written, *out, b(5), b(6), b(7), b(8), b(9), *cost},
                    item(8) == Py_True,
                    std::move(*provider),
-                   std::move(*rejection)};
+                   std::move(*rejection),
+                   *carrier};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::keepalive::Receipt> {
@@ -1173,7 +1176,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Decisi
 template <> struct py_backend::converter<::pal::native_v1::model::HostCacheScope> {
   static optional<::pal::native_v1::model::HostCacheScope> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
-    if(!tuple(value, 2) && !tuple(value, 3) && !tuple(value, 4)) return {};
+    if(!tuple(value, 2) && !tuple(value, 3) && !tuple(value, 4) && !tuple(value, 7)) return {};
     auto turn = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 0));
     auto frontier = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
     if(!turn || !frontier) return {};
@@ -1184,14 +1187,48 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCacheScope
       requested = flag == Py_True;
     }
     std::optional<m::HostNumber> token;
-    if(tuple(value, 4)) {
+    if(tuple(value, 4) || (tuple(value, 7) && PyTuple_GET_ITEM(value, 3) != Py_None)) {
       auto* raw = PyTuple_GET_ITEM(value, 3);
       if(!requested || PyBool_Check(raw) || !PyLong_Check(raw)) return {};
       auto number = PyLong_AsUnsignedLongLong(raw);
       if(PyErr_Occurred() || !number) return {};
       token = m::HostNumber{number};
     }
-    return m::HostCacheScope{std::move(*turn), std::move(*frontier), requested, token};
+    std::optional<m::anchor::Context> anchor;
+    if(tuple(value, 7)) {
+      auto* transient = PyTuple_GET_ITEM(value, 4);
+      auto metadata = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 5));
+      if(!PyBool_Check(transient) || !metadata || !PyBool_Check(PyTuple_GET_ITEM(value, 6))) return {};
+      auto parsed = ir::parse_json(*metadata);
+      auto* object = std::get_if<ir::Json>(&parsed);
+      if(!object || !object->is_object()) return {};
+      anchor.emplace(m::anchor::Context{transient == Py_True, std::move(*object), PyTuple_GET_ITEM(value, 6) == Py_True});
+    }
+    return m::HostCacheScope{std::move(*turn), std::move(*frontier), requested, token, std::move(anchor)};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::anchor::Query> {
+  static optional<::pal::native_v1::model::anchor::Query> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 3) || !PyBool_Check(PyTuple_GET_ITEM(value, 2))) return {};
+    auto scope = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 0));
+    auto endpoint = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 1));
+    if(!scope || !endpoint) return {};
+    return m::anchor::Query{std::move(*scope), std::move(*endpoint), PyTuple_GET_ITEM(value, 2) == Py_True};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::anchor::Reply> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::anchor::Reply value) {
+    using namespace model_host_py_detail;
+    if(auto* error = std::get_if<m::Failure>(&value)) return tagged(1, failure(ctx, *error));
+    auto* anchor = std::get_if<m::anchor::Selection>(&value);
+    if(!anchor) return tagged(0, Py_NewRef(Py_None));
+    auto count = anchor->prefix->count;
+    auto* input = history_py_detail::checked(converter<ir::FrozenInput>::to(ctx, std::move(anchor->prefix)));
+    auto* tools = anchor->tools ? history_py_detail::checked(converter<ir::ToolBatch>::to(ctx, std::move(anchor->tools))) : Py_NewRef(Py_None);
+    return tagged(0, history_py_detail::checked(Py_BuildValue("(ssssNKNOO)", anchor->shell.c_str(), anchor->message_id.c_str(), anchor->dialect.c_str(),
+                                                              anchor->shape.c_str(), input, static_cast<unsigned long long>(count), tools,
+                                                              anchor->read_confirmed ? Py_True : Py_False, anchor->compact_scope_safe ? Py_True : Py_False)));
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::GenerationContext> {

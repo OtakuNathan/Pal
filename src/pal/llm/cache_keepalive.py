@@ -314,25 +314,28 @@ class CacheKeepalive:
 class NativeCacheKeepalive(CacheKeepalive):
     """Native FF account owns the paid actions; Python retains carrier/UI values only."""
 
-    def __init__(self, host: NativeModelHost) -> None:
+    def __init__(self, host: NativeModelHost, *, strict_carrier: bool = False) -> None:
         super().__init__()
         if not host.owns_keepalive_account:
             raise RuntimeError("native-only model requires the native keepalive account")
         self.host = host
+        self.strict_carrier = strict_carrier
 
     def _apply(self, action: int, *, anchor: KeepaliveAnchor | None = None, epoch: str = "", binding: str = "",
                now: float | None = None, started_at: float = 0., profile: KeepaliveProfile | None = None,
-               usage: LLMUsageIR | None = None, accepted: bool = False, provider: str = "", rejection: str = "") -> KeepaliveAccountValue:
+               usage: LLMUsageIR | None = None, accepted: bool = False, provider: str = "", rejection: str = "",
+               carrier: NativeKeepaliveToken | None = None) -> KeepaliveAccountValue:
         terms = (profile.read_multiplier, profile.write_multiplier, profile.output_multiplier, profile.input_price,
                  profile.ttl_seconds, profile.output_limit) if profile else (0., 0., 0., 0., 0, 0)
         facts = usage or LLMUsageIR()
+        token = carrier or (anchor.native.token if anchor is not None and isinstance(anchor.native, NativeRetainedKeepaliveMaterial) else 0)
         return self.host.keepalive_account((action, anchor.account_id if anchor else 0,
             anchor.epoch if anchor else epoch, anchor.binding if anchor else binding,
             time.monotonic() if now is None else now, started_at, terms,
             (facts.input_tokens, facts.uncached_input_tokens, facts.cached_input_tokens, facts.cache_write_input_tokens,
              facts.output_tokens, facts.final, facts.cache_partition_reported, facts.has("output_tokens"),
              bool(facts.usage_anomaly), facts.cost_reported, facts.cost),
-            accepted, provider, rejection))
+            accepted, provider, rejection, int(token) if self.strict_carrier else 0))
 
     @staticmethod
     def _sync(anchor: KeepaliveAnchor, value: KeepaliveAccountValue) -> None:
@@ -350,7 +353,7 @@ class NativeCacheKeepalive(CacheKeepalive):
             raise ValueError("native keepalive requires an opaque retained carrier")
         with self.lock:
             value = self._apply(0, epoch=epoch, binding=binding, started_at=started_at,
-                                profile=profile, usage=usage, provider=provider)
+                                profile=profile, usage=usage, provider=provider, carrier=native.token)
             self.anchor = None
             if not value[1]:
                 return False

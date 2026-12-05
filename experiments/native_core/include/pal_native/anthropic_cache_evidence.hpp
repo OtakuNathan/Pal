@@ -118,5 +118,6 @@ struct Evidence {
   std::uint64_t estimated_context_tokens = 0;
   std::array<std::size_t, 3> lookup_probes{};
   LedgerObservation observation;
+  bool gateway = false;
 };
 }

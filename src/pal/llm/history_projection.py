@@ -815,6 +815,10 @@ class HistoryProjection:
             )
         except Exception:
             return None, "", ""
+        # The native source owner retains the exact model-facing prefix.
+        # Hidden turn-authored metadata is not proof of a reusable scope.
+        if replay.get("compact_scope_safe") is False:
+            return None, "", ""
         anchor_request = replay.get("request")
         anchor_message_id = str(
             replay.get("anchor_message_id") or ""

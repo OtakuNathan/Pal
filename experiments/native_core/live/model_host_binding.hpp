@@ -168,6 +168,10 @@ public:
     Unlock unlock;
     return lane_->cache_lifetime(std::move(value));
   }
+  auto cache_anchor(::pal::native_v1::model::anchor::Query value) noexcept {
+    Unlock unlock;
+    return lane_->cache_anchor(std::move(value));
+  }
   auto cache_reminder(::pal::native_v1::model::reminder::Command value) noexcept {
     Unlock unlock;
     return lane_->cache_reminder(std::move(value));

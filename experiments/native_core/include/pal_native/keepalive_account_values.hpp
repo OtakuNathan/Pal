@@ -24,6 +24,7 @@ struct Command {
   Usage usage;
   bool accepted = false;
   std::string provider, rejection;
+  std::uint64_t carrier = 0;
 };
 struct Receipt {
   Code code = Code::ok;

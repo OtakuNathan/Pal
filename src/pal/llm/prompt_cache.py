@@ -286,6 +286,7 @@ class PromptCacheCoordinator:
     )
     _last_plan: PromptCachePlan | None = field(default=None, init=False, repr=False)
     _reminders: CacheReminderTracker = field(default_factory=CacheReminderTracker, init=False, repr=False)
+    _native_anchor_host: NativeModelHost | None = field(default=None, init=False, repr=False)
     _attempt_records: deque[dict[str, Any]] = field(
         default_factory=deque,
         init=False,
@@ -295,6 +296,10 @@ class PromptCacheCoordinator:
 
     def use_native_reminders(self, host: NativeModelHost) -> None:
         self._reminders = NativeCacheReminderTracker(host)
+        if not host.owns_anchor_source:
+            raise RuntimeError("native-only cache source owner unavailable")
+        self._native_anchor_host = host
+        self._anchor_evidence.clear()
 
     def plan(
         self,
@@ -1449,6 +1454,9 @@ class PromptCacheCoordinator:
         matches.  Submitted marker bytes alone authorize nothing.
         """
 
+        if self._native_anchor_host is not None:
+            return self._native_anchor_host.cache_anchor_source(logical_scope_id=logical_scope_id, endpoint_id=endpoint_id,
+                                                                 confirmed_only=True)
         wanted_scope = str(logical_scope_id or "pal:resident").strip()
         with self._lock:
             now = time.monotonic()
@@ -1487,6 +1495,9 @@ class PromptCacheCoordinator:
         the anchor as input, never a cache-dependent guarantee.
         """
 
+        if self._native_anchor_host is not None:
+            return self._native_anchor_host.cache_anchor_source(logical_scope_id=logical_scope_id, endpoint_id=endpoint_id,
+                                                                 confirmed_only=False)
         wanted_scope = str(logical_scope_id or "pal:resident").strip()
         with self._lock:
             now = time.monotonic()
@@ -1540,8 +1551,8 @@ class PromptCacheCoordinator:
         if retain:
             with self._lock:
                 self._last_plan = plan
-                self._retain_anchor_evidence_locked(
-                    plan, request=request, context=context)
+                if self._native_anchor_host is None:
+                    self._retain_anchor_evidence_locked(plan, request=request, context=context)
         return plan
 
     def _retain_anchor_evidence_locked(

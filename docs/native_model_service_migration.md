@@ -1181,3 +1181,45 @@ integer bound; Valgrind freed 6,689/6,689 allocations with zero errors and
 zero retained bytes. Existing HostStream topology unchanged.
 
 Cache anchor/source ownership and final end-to-end acceptance remain open.
+
+### ABI 77: owner-pinned cache anchor sources
+
+The strict model host now retains the exact native projected request and
+closed marker/economic anchor coordinate. The FF owner keeps a bounded
+source evidence ledger; original writer identity and later provider read
+confirmation are distinct. Stale generation, transient scope, expiry and
+out-of-order receipts cannot replace or confirm the current source. A
+selected compact source is cut from retained native L/active/R ranges and
+returned as immutable history/tool pins, not another Python-owned request
+body. Native scope safety explicitly refuses possibly expired authored
+instructions hidden by a model view. The existing Memory-owned suffix
+composer and L replacement contract are unchanged. The strict Python
+cache observer no longer retains `_AnchorReadEvidence` or selects from it.
+Provider-level cache scope and host-local source acceptance are separate,
+including stateless Completion and hybrid Responses. Real paid heartbeat
+accounts bind the native carrier token and validate the current permit;
+only a successful native renewal can update that source's lifetime.
+
+Verification: eight strict live local Responses/Completion cases (direct
+and retained runtime, scope-safe and unsafe), exact independent portable
+anchor cut, no source/body materialization during native suffix composition,
+transient isolation, later reported read, retirement and original writer
+identity. Two hybrid/explicit recovery receipts also passed. 410 joint
+cache/keepalive/recovery/Memory/compact/architecture regressions passed.
+The deterministic native source book tested stale/duplicate/absent evidence,
+expiry and renewal; Valgrind freed all 1,793 allocations, zero errors.
+Exception-disabled build; CTest 49/49; 102 contract-checked source files.
+No native lifecycle topology was changed; source recency and confirmation
+are evidence facts rather than new control states.
+
+The actual read-only runtime catalogue's 22 enabled endpoints passed
+strict end-to-end generation through local SSE (19 API-key endpoints) and
+closed exact-host TLS WebSocket (3 subscription endpoints), including
+native retained generation and native response pins. This test never
+uses an actual credential or dials an external provider. Reproduce with
+`scripts/verify_native_endpoint_matrix.py --runtime-root <dir>` using the
+coherent native build/test environment on PYTHONPATH.
+
+Final local CI and formal suite are running; production has not been
+activated. Exact paid compact-claim linkage and final acceptance remain
+required.

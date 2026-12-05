@@ -1644,8 +1644,13 @@ def iterate_native_model(
         context = NativeGenerationContext.from_request(request) if spec.supports_response_continuation else None
         if context == NativeGenerationContext():
             context = None
+        anchor_context = (bool(request.metadata.get("transient_history")),
+                          {key: value for key, value in request.metadata.items() if key != "failure_context"},
+                          anthropic_policy is not None or keepalive_requested) if (
+                              isinstance(bound.codec, NativeCodecFence) and on_settlement is not None) else None
         scope = NativeGenerationCacheScope(str(request.metadata.get("turn_id") or request.metadata.get("artifact_turn_id") or ""),
-            str(request.metadata.get("turn_id", "")), keepalive_requested, compact_token) if anthropic_policy is not None or keepalive_requested else None
+            str(request.metadata.get("turn_id", "")), keepalive_requested, compact_token, anchor_context) if (
+                anthropic_policy is not None or keepalive_requested or anchor_context is not None) else None
         try:
             if recovery_permit is not None:
                 if not host.owns_recovery_requests or proof is not None or compact_token is not None:
@@ -1855,7 +1860,7 @@ def iterate_native_model(
                     on_evidence(value.evidence)
                 if value.response.finish_reason is LLMFinishReason.ERROR and on_failure_frames is not None:
                     on_failure_frames(value.diagnostic_frames)
-                if (anthropic_policy is not None or keepalive_requested) and value.response.finish_reason is not LLMFinishReason.ERROR:
+                if on_settlement is not None and value.response.finish_reason is not LLMFinishReason.ERROR:
                     assert on_settlement is not None
                     on_settlement(NativeGenerationSettlement(capability))
                     handed_off = True

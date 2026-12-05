@@ -1,4 +1,5 @@
 #pragma once
+#include "cache_anchor_book.hpp"
 #include "pal_native/model_host_values.hpp"
 #include "pal_native/model_registry.hpp"
 #include "pal_native/static_flow.hpp"
@@ -91,6 +92,10 @@ class HostStreams {
     std::optional<LeftAccess> recovery_left, capture_left;
     std::optional<RecoveryCountBinding> recovery_count;
     HostNumber heartbeat_token{};
+    bool host_anchor_only = false;
+    std::optional<anchor::Candidate> anchor_candidate;
+    std::optional<anchor::Attempt> anchor_attempt;
+    std::optional<anchor::Read> anchor_read;
     std::variant<AssistantStream, HostCountPolicy, compact::AttemptId> payload{std::in_place_index<0>};
   };
   std::map<std::uint64_t, Entry> entries_;
@@ -100,6 +105,7 @@ class HostStreams {
 
 public:
   compact::Attempts compacts;
+  anchor::Book anchors;
   explicit HostStreams(std::size_t capacity, RecoveryOwnerPin recovery_owner)
       : capacity_(capacity), recovery_owner_(std::move(recovery_owner)), compacts(capacity) {}
   template <class Receipt> Receipt settle_count(HostCountPolicy terms, budget::Tokens count, Extent extent) noexcept {
@@ -129,7 +135,7 @@ public:
                                     HostNumber heartbeat_token = {}, std::string recovery_endpoint = {}, std::optional<Generate> origin = {},
                                     std::optional<RecoveryPermit> continuation = {}, std::optional<budget::RecoverySeed> recovery_seed = {},
                                     std::optional<RecoveryCountBinding> recovery_count = {}, std::optional<LeftAccess> recovery_left = {},
-                                    std::optional<LeftAccess> capture_left = {}) {
+                                    std::optional<LeftAccess> capture_left = {}, std::optional<anchor::Candidate> candidate = {}) {
     if(!service || !next_ || entries_.size() >= capacity_) return {};
     auto number = next_++;
     auto [where, inserted] = entries_.try_emplace(number);
@@ -146,6 +152,8 @@ public:
     where->second.recovery_count = std::move(recovery_count);
     where->second.recovery_left = std::move(recovery_left);
     where->second.capture_left = std::move(capture_left);
+    where->second.host_anchor_only = candidate && !candidate->context.provider_scope;
+    where->second.anchor_candidate = std::move(candidate);
     if(terms) where->second.payload.emplace<HostCountPolicy>(*terms);
     if(submission) where->second.payload.emplace<compact::AttemptId>(*submission);
     return HostNumber{number};
@@ -156,11 +164,33 @@ public:
       host_invariant("native model stream publication invariant");
     found->second.lower = lower;
   }
+  void anchor_prepared(HostNumber number, GenerationEvidence const& evidence) {
+    auto found = entries_.find(number.value);
+    if(found == entries_.end()) host_invariant("native anchor receipt lost stream");
+    auto& entry = found->second;
+    if(!entry.anchor_candidate) return;
+    entry.anchor_read.reset();
+    entry.anchor_attempt = anchors.prepared(number.value, *entry.anchor_candidate, evidence, anchor::now());
+  }
+  bool host_anchor_only(HostNumber number) const {
+    auto found = entries_.find(number.value);
+    return found != entries_.end() && found->second.host_anchor_only;
+  }
+  void erase_anchor_endpoint(std::string endpoint) {
+    anchors.erase_endpoint(endpoint);
+    for(auto& [id, entry] : entries_)
+      if(entry.anchor_candidate && entry.anchor_candidate->endpoint == endpoint) {
+        entry.anchor_candidate.reset();
+        entry.anchor_attempt.reset();
+        entry.anchor_read.reset();
+      }
+  }
   Observed retry_joined(HostNumber number, StreamId lower, std::unique_ptr<AttemptNotice> value) noexcept {
     auto found = entries_.find(number.value);
     if(found == entries_.end() || !value || !found->second.phase.dispatch<HostStreamMachine::Event::PullJoined>())
       host_invariant("native logical retry observation join invariant");
     found->second.lower = lower;
+    if(auto* opened = std::get_if<AttemptOpened>(value.get())) anchor_prepared(number, opened->evidence);
     return Observed(std::move(value));
   }
   void replace_lower(HostNumber number, StreamId lower) noexcept {
@@ -266,6 +296,9 @@ public:
     }
     if(!delta) {
       HostObservation result(std::move(value));
+      if(auto* complete = std::get_if<Completed>(&result.value);
+         found->second.anchor_attempt && complete && complete->response && complete->response->finish_reason != ir::Finish::error)
+        found->second.anchor_read = anchor::read_fact(complete->response->usage);
       if(auto& attempt = found->second.recovery_attempt; attempt) {
         if(auto* completed = std::get_if<Completed>(&result.value); completed && !attempt->binding->accept(attempt->ticket, completed->response))
           host_invariant("native recovery response ticket changed");
@@ -316,9 +349,11 @@ public:
     if(found == entries_.end() || !found->second.phase.dispatch<HostStreamMachine::Event::CloseFailed>())
       host_invariant("native model stream close failure invariant");
   }
-  void join(HostNumber number) noexcept {
+  void join(HostNumber number, bool accepted = false) noexcept {
     auto found = entries_.find(number.value);
     if(found == entries_.end() || !found->second.phase.dispatch<HostStreamMachine::Event::Join>()) host_invariant("native model stream join invariant");
+    if(accepted && found->second.anchor_attempt && found->second.anchor_read)
+      anchors.observe(std::move(*found->second.anchor_attempt), *found->second.anchor_read, anchor::now());
     if(found->second.recovery_binding) found->second.recovery_binding->joined();
     if(auto& attempt = found->second.recovery_attempt; attempt && !attempt->binding->finish(attempt->ticket))
       host_invariant("native recovery physical join ticket changed");
@@ -363,6 +398,11 @@ class ModelHostState {
   Executor& ff_;
   DelayBook delays_;
   keepalive::Book keepalive_account_;
+  struct PaidCarrier {
+    std::uint64_t account, token;
+    std::string epoch, binding;
+  };
+  std::optional<PaidCarrier> paid_carrier_;
   reminder::Book reminders_;
 
   std::shared_ptr<HostWireStorage> storage_ = std::make_shared<HostWireStorage>();
@@ -593,8 +633,35 @@ public:
   HostCacheLifetimeReply cache_lifetime(HostCacheLifetimeQuery value) noexcept {
     return registry_.describe_cache(std::move(value.image), std::move(value.query));
   }
+  anchor::Reply cache_anchor(anchor::Query query) {
+    return streams_.write([query = std::move(query)](HostStreams& streams) mutable { return streams.anchors.select(std::move(query), anchor::now()); });
+  }
   reminder::Receipt cache_reminder(reminder::Command value) noexcept { return reminders_.apply(std::move(value)); }
-  keepalive::Receipt keepalive_account(keepalive::Command value) noexcept { return keepalive_account_.apply(std::move(value)); }
+  keepalive::Receipt keepalive_account(keepalive::Command value) noexcept {
+    auto action = value.action;
+    auto id = value.id, token = value.carrier;
+    bool linked = paid_carrier_ && paid_carrier_->account == id && paid_carrier_->token == token;
+    if(action == keepalive::Action::capture) {
+      if(token && !heartbeat_current({token})) return {keepalive::Code::invalid};
+      auto epoch = value.epoch, binding = value.binding;
+      auto receipt = keepalive_account_.apply(std::move(value));
+      if(receipt.code == keepalive::Code::ok) {
+        paid_carrier_.reset();
+        if(receipt.accepted && token) paid_carrier_.emplace(PaidCarrier{receipt.id, token, std::move(epoch), std::move(binding)});
+      }
+      return receipt;
+    }
+    if(action == keepalive::Action::settle && linked && !heartbeat_current({token})) value.accepted = false;
+    auto elapsed = std::max(0., value.now - value.started);
+    auto receipt = keepalive_account_.apply(std::move(value));
+    if(action == keepalive::Action::clear && receipt.code == keepalive::Code::ok) paid_carrier_.reset();
+    if(action == keepalive::Action::settle && linked && receipt.accepted) {
+      auto at = anchor::now();
+      auto duration = static_cast<anchor::Tick>(std::min<double>(elapsed * 1000., static_cast<double>(at)));
+      streams_.write([token, at = at - std::min(at, duration)](HostStreams& streams) { streams.anchors.renew(token, at); });
+    }
+    return receipt;
+  }
   DelayOpened begin_delay(DelayMilliseconds value) {
     if(registry_.bind("").status().code != RegistryCode::missing) return {{PollCode::unavailable}};
     return delays_.begin(value);
@@ -673,6 +740,7 @@ public:
                                    std::move(config), {std::move(transport), std::move(socket), storage_, secrets_});
     if(status) {
       invalidate_keepalive_endpoint(input.endpoint_id);
+      streams_.write([endpoint = input.endpoint_id](HostStreams& streams) { streams.erase_anchor_endpoint(endpoint); });
       mounts_.write([&prepared](MountIndex& index) {
         index.erase(prepared.begin()->first);
         index.merge(prepared);
@@ -684,6 +752,7 @@ public:
     auto status = registry_.retire(endpoint);
     if(status) {
       invalidate_keepalive_endpoint(endpoint);
+      streams_.write([endpoint](HostStreams& streams) { streams.erase_anchor_endpoint(endpoint); });
       mounts_.write([&endpoint](MountIndex& index) { index.erase(endpoint); });
       lefts_.write([&endpoint](LeftTable& table) { table.erase_endpoint(endpoint); });
       budgets_.write([&endpoint](budget::Book& table) { table.erase_endpoint(endpoint); });
@@ -718,7 +787,10 @@ public:
       mounts_.write([](MountIndex& index) { index.clear(); });
       lefts_.write([](LeftTable& table) { table.clear(); });
       budgets_.write([](budget::Book& table) { table.clear(); });
-      streams_.write([](HostStreams& streams) { streams.compacts.clear(); });
+      streams_.write([](HostStreams& streams) {
+        streams.compacts.clear();
+        streams.anchors.clear();
+      });
     }
     return status;
   }
@@ -994,15 +1066,21 @@ public:
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native compact claim requires resident capture")));
       return;
     }
+    std::optional<anchor::Candidate> anchor_candidate;
+    if(input.cache_scope && input.cache_scope->anchor_context) {
+      anchor_candidate.emplace(anchor::Candidate{endpoint, input.cache_scope->turn, request, std::move(*input.cache_scope->anchor_context)});
+      if(!registry_.bind(endpoint).same_generation(service)) anchor_candidate->context.transient = true;
+    }
     std::optional<GenerationCacheScope> scope;
-    if(input.cache_scope)
+    if(input.cache_scope && (!input.cache_scope->anchor_context || input.cache_scope->anchor_context->provider_scope))
       scope.emplace(
           GenerationCacheScope{std::move(input.cache_scope->turn), std::move(input.cache_scope->frontier_turn), input.cache_scope->keepalive_requested});
     Generate command{std::move(request), std::move(input.response_id), input.stream, input.input.timeout_ms, std::move(expected),
                      std::move(scope),   std::move(input.context)};
     if(claim) {
       open_generation(std::move(service), std::move(endpoint), std::move(command), input.poll, true, std::move(done), claim, input.retry,
-                      input.recovery.capture, std::move(continuation), std::move(input.recovery_budget), std::move(recovery_left), std::move(capture_left));
+                      input.recovery.capture, std::move(continuation), std::move(input.recovery_budget), std::move(recovery_left), std::move(capture_left),
+                      std::move(anchor_candidate));
       return;
     }
     if(capture) {
@@ -1017,23 +1095,25 @@ public:
         invoke(std::move(operation), Extent::not_submitted,
                [this, service, endpoint = std::move(endpoint), command = std::move(command), poll = input.poll, done = std::move(done), options = input.retry,
                 retain_recovery = input.recovery.capture, continuation = std::move(continuation), recovery_seed = std::move(input.recovery_budget),
-                recovery_left = std::move(recovery_left), capture_left = std::move(capture_left)](CloseResult result) mutable noexcept {
+                recovery_left = std::move(recovery_left), capture_left = std::move(capture_left),
+                anchor_candidate = std::move(anchor_candidate)](CloseResult result) mutable noexcept {
                  if(auto* error = std::get_if<Failure>(&result)) done(HostGenerateResult(std::move(*error)));
                  else
                    open_generation(std::move(service), std::move(endpoint), std::move(command), poll, true, std::move(done), {}, options, retain_recovery,
-                                   std::move(continuation), std::move(recovery_seed), std::move(recovery_left), std::move(capture_left));
+                                   std::move(continuation), std::move(recovery_seed), std::move(recovery_left), std::move(capture_left),
+                                   std::move(anchor_candidate));
                });
         return;
       }
     }
     open_generation(std::move(service), std::move(endpoint), std::move(command), input.poll, capture, std::move(done), {}, input.retry, input.recovery.capture,
-                    std::move(continuation), std::move(input.recovery_budget), std::move(recovery_left), std::move(capture_left));
+                    std::move(continuation), std::move(input.recovery_budget), std::move(recovery_left), std::move(capture_left), std::move(anchor_candidate));
   }
   template <class Done>
   void open_generation(BoundService service, std::string endpoint, Generate command, bool poll, bool capture, Done done, std::optional<HostNumber> claim = {},
                        RetryOptions options = {}, bool retain_recovery = false, std::optional<RecoveryPermit> continuation = {},
                        std::optional<budget::RecoverySeed> recovery_seed = {}, std::optional<LeftAccess> recovery_left = {},
-                       std::optional<LeftAccess> capture_left = {}) {
+                       std::optional<LeftAccess> capture_left = {}, std::optional<anchor::Candidate> anchor_candidate = {}) {
     if(continuation && !continuation->binding->can_start(continuation->ticket, continuation->previous)) {
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native recovery permit is not current")));
       return;
@@ -1052,13 +1132,17 @@ public:
       return;
     }
     auto number = streams_.write(
-        [service, poll, turn = command.cache_scope ? command.cache_scope->turn : std::string{}, capture_endpoint = capture ? endpoint : std::string{},
-         recovery_endpoint = retain_recovery ? std::move(endpoint) : std::string{}, origin = retain_recovery ? std::optional<Generate>(command) : std::nullopt,
-         continuation, recovery_seed = retain_recovery ? std::move(recovery_seed) : std::nullopt,
-         recovery_left = retain_recovery ? std::move(recovery_left) : std::nullopt,
-         capture_left = capture ? std::move(capture_left) : std::nullopt](HostStreams& streams) mutable {
+        [service, poll,
+         turn = command.cache_scope ? command.cache_scope->turn
+                : anchor_candidate  ? anchor_candidate->turn
+                                    : std::string{},
+         capture_endpoint = capture ? endpoint : std::string{}, recovery_endpoint = retain_recovery ? std::move(endpoint) : std::string{},
+         origin = retain_recovery ? std::optional<Generate>(command) : std::nullopt, continuation,
+         recovery_seed = retain_recovery ? std::move(recovery_seed) : std::nullopt, recovery_left = retain_recovery ? std::move(recovery_left) : std::nullopt,
+         capture_left = capture ? std::move(capture_left) : std::nullopt, anchor_candidate = std::move(anchor_candidate)](HostStreams& streams) mutable {
           return streams.prepare(std::move(service), poll, {}, {}, std::move(turn), std::move(capture_endpoint), {}, std::move(recovery_endpoint),
-                                 std::move(origin), std::move(continuation), std::move(recovery_seed), {}, std::move(recovery_left), std::move(capture_left));
+                                 std::move(origin), std::move(continuation), std::move(recovery_seed), {}, std::move(recovery_left), std::move(capture_left),
+                                 std::move(anchor_candidate));
         });
     if(!number) {
       done(HostGenerateResult(host_failure(FailureKind::unavailable)));
@@ -1080,7 +1164,10 @@ public:
            [this, number = *number, claimed = std::move(claimed), done = std::move(done)](GenerateResult result) mutable noexcept {
              if(auto* opened = std::get_if<StreamOpened>(&result)) {
                if(auto* slot = retry_slot(number)) slot->attempt.opened(opened->id);
-               streams_.write([number, lower = opened->id](HostStreams& streams) { streams.publish(number, lower); });
+               streams_.write([number, lower = opened->id, &evidence = opened->evidence](HostStreams& streams) {
+                 streams.publish(number, lower);
+                 streams.anchor_prepared(number, evidence);
+               });
                done(HostGenerateResult(HostOpened{number, opened->wire_bytes, -1, std::move(opened->evidence)}));
              } else {
                auto error = std::move(std::get<Failure>(result));
@@ -1587,16 +1674,20 @@ public:
                      keepalive_.read([number](KeepaliveState const& value) { return value.latest_capture.value == number.value; });
     auto capture_left = authorize ? streams_.read([number](HostStreams const& streams) { return streams.capture_left(number); }) : std::nullopt;
     auto service = entry->service;
-    auto operation = service.close({entry->lower, disposition, authorize});
+    // Stateless shape streams physically join on terminal presentation.
+    // Acceptance of host-local cache source evidence is not shape-level
+    // carrier acceptance; the latter is reserved for real provider scope.
+    auto host_only = streams_.read([number](HostStreams const& streams) { return streams.host_anchor_only(number); });
+    auto operation = service.close({entry->lower, host_only ? GenerationDisposition::discard : disposition, authorize && !host_only});
     invoke(std::move(operation), Extent::unknown,
-           [this, number, endpoint = std::move(endpoint), service = std::move(service), authorize, capture_left = std::move(capture_left),
+           [this, number, endpoint = std::move(endpoint), service = std::move(service), authorize, capture_left = std::move(capture_left), disposition,
             done = std::move(done)](CloseResult result) mutable noexcept {
              if(auto* joined = std::get_if<Joined>(&result)) {
                if(auto* slot = retry_slot(number)) {
                  slot->attempt.retire(true);
                  retries_.erase(number.value);
                }
-               streams_.write([number](HostStreams& streams) { streams.join(number); });
+               streams_.write([number, disposition](HostStreams& streams) { streams.join(number, disposition == GenerationDisposition::accept); });
                if(joined->carrier) {
                  auto left = joined->carrier_requires_current_left ? std::move(capture_left) : std::nullopt;
                  bool current = authorize && registry_.bind(endpoint).same_generation(service) && left_current(left) &&
@@ -1631,6 +1722,14 @@ public:
     close(number, std::move(done), GenerationDisposition::accept);
   }
   template <class Done> void prepare_keepalive(HostKeepaliveOpen input, Done done) {
+    if(paid_carrier_ && paid_carrier_->token == input.token.value) {
+      auto permit =
+          keepalive_account_.apply({keepalive::Action::current, paid_carrier_->account, paid_carrier_->epoch, paid_carrier_->binding, anchor::now() / 1000.});
+      if(!permit.accepted) {
+        done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted, "native paid keepalive permit unavailable")));
+        return;
+      }
+    }
     auto slot = keepalive_.read([&](KeepaliveState const& value) -> std::optional<KeepaliveSlot> {
       if(!value.slot || value.slot->token.value != input.token.value || value.slot->endpoint != input.endpoint) return {};
       return value.slot;
@@ -2018,6 +2117,10 @@ public:
   HostCacheLifetimeReply cache_lifetime(HostCacheLifetimeQuery value) noexcept {
     return wait<HostCacheLifetimeReply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.cache_lifetime(std::move(value))); },
                                         {{RegistryCode::closed}}, {{RegistryCode::capacity}});
+  }
+  anchor::Reply cache_anchor(anchor::Query value) noexcept {
+    return wait<anchor::Reply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.cache_anchor(std::move(value))); },
+                               host_failure(FailureKind::closed, Extent::not_submitted), host_failure(FailureKind::unavailable, Extent::not_submitted));
   }
   reminder::Receipt cache_reminder(reminder::Command value) noexcept {
     return wait<reminder::Receipt>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.cache_reminder(std::move(value))); },

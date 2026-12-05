@@ -538,7 +538,7 @@ struct AnthropicConverter {
       auto observation = owner.book.observe(value.ticket, cache_now());
       if(!observation) return invalid_shape_request("Anthropic prepared economic observation unavailable");
       evidence.anthropic.emplace(
-          anthropic_cache::Evidence{std::move(value), attempt.applied, attempt.count, std::get<0>(context), index.probes(), *observation});
+          anthropic_cache::Evidence{std::move(value), attempt.applied, attempt.count, std::get<0>(context), index.probes(), *observation, policy->gateway});
       body["messages"] = std::move(state.messages.tail);
       if(body.contains("system")) body["system"] = std::move(state.system.tail);
       if(auto error = finalize_generation(config, request, body)) return std::move(*error);

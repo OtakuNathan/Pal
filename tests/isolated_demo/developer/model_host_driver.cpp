@@ -39,6 +39,55 @@ ir::Json finish(m::ModelHostLane& host, m::HostNumber id) {
   std::abort();
 }
 int main(int argc, char** argv) {
+  if(argc == 2 && std::string_view(argv[1]) == "--anchor-book") {
+    namespace a = m::anchor;
+    auto batch = [](std::string id) {
+      auto sealed = ir::NativeValues::seal_messages({ir::Message{ir::Role::user, {ir::Text{"fixture"}}, std::move(id)}});
+      check(std::holds_alternative<ir::MessageBatch>(sealed));
+      return std::get<ir::MessageBatch>(std::move(sealed));
+    };
+    auto left = ir::NativeValues::seal_left({"fixture", "cut", 1, 1}, batch("L"));
+    check(std::holds_alternative<ir::FrozenLeftRef>(left));
+    auto request = ir::NativeValues::seal_request(
+        {batch("R"), {}, ir::Policy{128}, "offline", "pal:resident", ir::Json::object(), "", std::get<ir::FrozenLeftRef>(std::move(left))});
+    check(std::holds_alternative<ir::RequestRef>(request));
+    auto source = std::get<ir::RequestRef>(std::move(request));
+    auto candidate = [&](std::string continuity, bool transient = false) {
+      return a::Candidate{"endpoint", "turn", source, {transient, {{"continuity_id", std::move(continuity)}}}};
+    };
+    m::GenerationEvidence evidence;
+    evidence.markers.emplace(m::CacheMarkerEvidence{m::CacheMarkerMode::explicit_tail, false, 52, "cache", 100, 100, false, {}});
+    m::CacheMarkerPoint point{m::CacheMarkerLabel::anchor_fixed, m::CacheMarkerLane::output, 0, 0, 0, true, "L", "fingerprint", 100, "message"};
+    evidence.markers->points.push_back(point);
+    a::Book book;
+    auto read = [&](bool confirmed = false, a::Tick at = 101) { return book.select({"pal:resident", "endpoint", confirmed}, at); };
+    auto first = book.prepared(1, candidate("first"), evidence, 100);
+    check(bool(first));
+    auto selected = read();
+    auto* material = std::get_if<a::Selection>(&selected);
+    check(material && material->prefix->count == 1 && material->message_id == "L" && material->compact_scope_safe && !material->read_confirmed);
+    book.observe(*first, {100, true}, 101); // own write cannot confirm
+    check(std::holds_alternative<std::monostate>(read(true)));
+    check(!book.prepared(2, candidate("side", true), evidence, 102));
+    auto later = book.prepared(3, candidate("later"), evidence, 103);
+    check(bool(later) && !book.prepared(2, candidate("stale"), evidence, 104));
+    book.observe(*later, {100, false}, 105); // missing provider field is not a read
+    check(std::holds_alternative<std::monostate>(read(true, 106)));
+    later = book.prepared(4, candidate("later"), evidence, 107);
+    book.observe(*later, {100, true}, 108);
+    selected = read(true, 109);
+    material = std::get_if<a::Selection>(&selected);
+    check(material && material->read_confirmed && material->shell.find("first") != std::string::npos);
+    book.renew(3, 1000000); // stale stream cannot renew
+    check(std::holds_alternative<std::monostate>(read(false, 1800101)));
+    later = book.prepared(5, candidate("new"), evidence, 1800102);
+    check(bool(later));
+    book.renew(5, 2000000);
+    check(std::holds_alternative<a::Selection>(read(false, 3800000)));
+    book.erase_endpoint("endpoint");
+    check(std::holds_alternative<std::monostate>(read(false, 3800000)));
+    return 0;
+  }
   if(argc == 2 && std::string_view(argv[1]) == "--delay") {
     {
       m::ModelHostLane host(2);

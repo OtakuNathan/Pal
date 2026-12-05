@@ -20,14 +20,14 @@ from pal.llm.compaction import native_origin
 from pal.llm.native_message_envelope import NativeMessageEnvelopeError, native_message_shell
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.output_recovery import RecoveryPolicyInput, OutputRecoverySettings
-from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, LLMResponseDeltaKind, NativePresentationUpdate, NativeFrozenPreamble, NativeProjectedMessages, NativeCompactBatch, NativeCompactOutput, NativeCompactPayload, NativeCompactPrefix, NativeSealedCompactMarker, NativeHistoryBatch, NativeHistoryProjection, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
+from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, LLMResponseDeltaKind, NativePresentationUpdate, NativeFrozenPreamble, NativeProjectedMessages, NativeCompactBatch, NativeCompactOutput, NativeCompactPayload, NativeCompactPrefix, NativeSealedCompactMarker, NativeHistoryBatch, NativeHistoryFacts, NativeHistoryProjection, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
 from pal.llm.request_contracts import NATIVE_LOCAL_REQUEST_FIELDS, NativeGenerationInput, NativeUsagePrefix
-from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, request_envelope, response_from_native_facts, response_from_payload
+from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, request_from_payload, request_envelope, response_from_native_facts, response_from_payload
 from pal.llm.transport_contracts import LLMTransportError
 from pal.llm.response_evidence import NativeProviderEvidence
 from pal.llm.native_diagnostic_values import NativeDiagnosticFrames
 from pal.llm.native_anthropic_evidence import NativeAnthropicEvidence, NativeAnthropicSettlement, NativeKeepaliveToken
-from pal.shared.tool_protocol import ToolCallIR
+from pal.shared.tool_protocol import NativeFrozenTools, ToolCallIR
 
 
 class RegistryCode(IntEnum):
@@ -320,7 +320,7 @@ class NativeModelMountError(LLMTransportError):
         super().__init__(f"native model registry {code.name.lower()}; system={system}; pool={pool_code}/{pool_system}")
 
 
-CacheScopeWireValue = tuple[str, str] | tuple[str, str, bool] | tuple[str, str, bool, NativeKeepaliveToken]
+CacheScopeWireValue = tuple[str, str] | tuple[str, str, bool] | tuple[str, str, bool, NativeKeepaliveToken] | tuple[str, str, bool, NativeKeepaliveToken | None, bool, str, bool]
 GenerationContextWire = tuple[int, str]
 
 
@@ -356,8 +356,14 @@ class NativeGenerationCacheScope:
     frontier_turn: str
     keepalive_requested: bool = False
     compact_token: NativeKeepaliveToken | None = None
+    anchor_context: tuple[bool, Mapping[str, Any], bool] | None = None
 
     def wire(self) -> CacheScopeWireValue:
+        if self.anchor_context is not None:
+            from pal.shared.json_values import thaw_json
+            transient, metadata, provider_scope = self.anchor_context
+            return (self.turn, self.frontier_turn, self.keepalive_requested, self.compact_token, transient,
+                    json.dumps(thaw_json(metadata), ensure_ascii=False, allow_nan=False, separators=(",", ":")), provider_scope)
         if self.compact_token is not None:
             return (self.turn, self.frontier_turn, self.keepalive_requested, self.compact_token)
         return (self.turn, self.frontier_turn, True) if self.keepalive_requested else (self.turn, self.frontier_turn)
@@ -903,7 +909,7 @@ class NativeRecoveryTransaction(Protocol):
 
 KeepaliveTermsValue = tuple[float, float, float, float, int, int]
 KeepaliveUsageValue = tuple[int, int, int, int, int, bool, bool, bool, bool, bool, float]
-KeepaliveAccountCommand = tuple[int, int, str, str, float, float, KeepaliveTermsValue, KeepaliveUsageValue, bool, str, str]
+KeepaliveAccountCommand = tuple[int, int, str, str, float, float, KeepaliveTermsValue, KeepaliveUsageValue, bool, str, str] | tuple[int, int, str, str, float, float, KeepaliveTermsValue, KeepaliveUsageValue, bool, str, str, int]
 KeepaliveAccountValue = tuple[int, bool, int, int, int, int, int, int, float, float, float, KeepaliveTermsValue, int, str, bool, bool, bool]
 BindingPolicyCommand = tuple[str, str, str, str, str, str, int, int, str, str, int]
 BindingMarkerValue = tuple[bool, int]
@@ -959,6 +965,7 @@ class NativeModelBinding(Protocol):
     def binding_policy(self, command: BindingPolicyCommand) -> BindingPolicyValue: ...
     def cache_lifetime(self, command: CacheLifetimeCommand) -> CacheLifetimeValue: ...
     def cache_reminder(self, command: CacheReminderCommand) -> CacheReminderValue: ...
+    def cache_anchor(self, query: tuple[str, str, bool]) -> Tagged: ...
     def mount(self, value: MountWireValue) -> tuple[int, int, int, int]: ...
     def retire(self, endpoint: str) -> tuple[int, int]: ...
     def retain(self, endpoints: tuple[str, ...]) -> tuple[int, int]: ...
@@ -1109,6 +1116,12 @@ class NativeModelModule(Protocol):
     MODEL_COUNT_INPUT_ENABLED: int
     MODEL_BUDGET_COUNT_ENABLED: int
     MODEL_INITIAL_COUNT_SETTLEMENT_ENABLED: int
+    MODEL_ANCHOR_SOURCE_ENABLED: int
+    HISTORY_RANGE_COMPOSITION_ENABLED: int
+    HISTORY_COMPACT_PROJECTION_FACTS_ENABLED: int
+    def compose_history_ranges(self, ranges: tuple[tuple[object, object, int, int, None], ...]) -> tuple[int, str, tuple[str, ...], object, object, tuple[bool, bool, bool, bool, tuple[tuple[str, str, str], ...], bool]]: ...
+    def read_compact_input(self, pin: object) -> tuple[int, str, str]: ...
+    def compact_conversation_ids(self, pin: object) -> tuple[int, str, int, tuple[str, ...]]: ...
     MODEL_BUDGET_POLICY_ENABLED: int
     MODEL_SERVICE_ENABLED: int
     MODEL_ROOT_INSTRUCTIONS_ENABLED: int
@@ -1363,6 +1376,12 @@ class NativeModelHost:
             self.owns_binding_policy = binding_module.MODEL_BINDING_POLICY_ENABLED == 1
         except AttributeError:
             self.owns_binding_policy = False
+        try:
+            self.owns_anchor_source = (binding_module.MODEL_ANCHOR_SOURCE_ENABLED == 1
+                                       and binding_module.HISTORY_RANGE_COMPOSITION_ENABLED == 1
+                                       and binding_module.HISTORY_COMPACT_PROJECTION_FACTS_ENABLED == 1)
+        except AttributeError:
+            self.owns_anchor_source = False
         try:
             self.owns_cache_lifetime = binding_module.MODEL_CACHE_LIFETIME_ENABLED == 1
         except AttributeError:
@@ -2009,6 +2028,44 @@ class NativeModelHost:
         if value[0] != 0:
             raise RuntimeError(f"native cache reminder refused: {value[0]}")
         return value
+
+    def cache_anchor_source(self, *, logical_scope_id: str, endpoint_id: str, confirmed_only: bool) -> dict[str, Any]:
+        if not self.owns_anchor_source:
+            raise LLMTransportError("native cache source owner unavailable")
+        value = _tagged(self._require().cache_anchor((logical_scope_id, endpoint_id, confirmed_only)))
+        if value is None:
+            return {}
+        shell, message_id, dialect, shape, prefix, count, tool_pin, confirmed, scope_safe = value
+        if (prefix is None or type(count) is not int or count <= 0 or not message_id or type(confirmed) is not bool
+                or confirmed_only and not confirmed or type(scope_safe) is not bool):
+            raise LLMTransportError("invalid native cache anchor source receipt")
+        request = request_from_payload(json.loads(shell))
+        if request.messages or request.request_instructions:
+            raise LLMTransportError("native anchor shell contains request body")
+        module = self._binding_module
+        code, detail, ids, wire, raw, facts = module.compose_history_ranges(((prefix, prefix, 0, count, None),))
+        if code or wire is None or raw is None or len(ids) != count or ids[-1] != message_id:
+            raise LLMTransportError("native anchor prefix receipt disagrees with its boundary")
+
+        def read_messages() -> tuple[LLMMessageIR, ...]:
+            status, diagnostic, body = module.read_compact_input(raw)
+            if status:
+                raise LLMTransportError("native anchor prefix read refused")
+            return tuple(message_from_payload(message) for message in json.loads(body))
+
+        def conversation_ids(pin: object) -> tuple[str, ...]:
+            status, diagnostic, extent, selected = module.compact_conversation_ids(pin)
+            if status or extent != len(selected):
+                raise LLMTransportError("native anchor conversation identity changed")
+            return selected
+
+        batch = NativeCompactBatch(ids, wire, raw, NativeHistoryFacts(*facts, compact_scope_clean=scope_safe), conversation_ids)
+        request = replace(request, messages=NativeRightMessages(batch, (), read_messages),
+                          native_tools=NativeFrozenTools(request.tools, tool_pin) if tool_pin is not None else None)
+        reply = {"request": request, "anchor_message_id": message_id, "dialect": dialect, "wire_shape": shape, "compact_scope_safe": scope_safe}
+        if not confirmed_only:
+            reply["read_confirmed"] = confirmed
+        return reply
 
     def keepalive_account(self, command: KeepaliveAccountCommand) -> KeepaliveAccountValue:
         if not self.owns_keepalive_account:
