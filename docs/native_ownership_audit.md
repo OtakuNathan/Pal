@@ -130,3 +130,31 @@ suite passed 6/6. Valgrind reported zero errors and no definite,
 indirect or possible leaks for the HTTP pool, publication and blocking
 reply drivers. These are focused driver results, not a whole-service
 leak-freedom claim.
+
+## Fifth completed batch
+
+- WebSocket transport state has a single unique owner; staged FF ports
+  are lane-checked non-reusable value identities, not a shared state
+  handle. Revocation is synchronous; on wrapper destruction the last
+  joined libuv handle takes the retired owner. A stale port cannot
+  submit into a replacement connection even before old handles join.
+- Resident admission and timer cancellation compatibility calls use
+  the same exact boundary reply slots. Owner-local callbacks never wait.
+  The timer registry now contains the sole record; arm commands,
+  deadlines and due-callback FIFO entries carry only the accepted ID.
+  Settlement moves the receiver out before calling it, and a late arm
+  of an already settled ID is inert. Existing Jacquard timer operations
+  and disposition rules are preserved.
+- FF model host invocation receivers that need a noexcept copy now use
+  incarnation-stamped, reusable owner slots for their move-only
+  continuations. The handler is taken before re-entering model code;
+  the previously direct noexcept-copyable path remains direct. The
+  slots grow only with peak concurrent move-only invocations, not the
+  number of requests.
+
+Verified local native CTest 55/55, 109 timer/model/access regressions
+(8 skipped), 33 WebSocket port tests with actual driver paths, and
+zero Valgrind errors/leaks for the WebSocket staged-port retirement
+driver. Jacquard generated-relation checks and actual TLC timer and
+WebSocket ownership suites passed, including their expected mutant
+counterexamples.

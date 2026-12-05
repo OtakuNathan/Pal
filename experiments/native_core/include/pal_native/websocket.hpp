@@ -1,5 +1,6 @@
 #pragma once
 #include "pal_native/http.hpp"
+#include <thread>
 
 namespace pal::native_v1::ws {
 
@@ -110,20 +111,21 @@ struct InitFailure {
 // libuv handle close callbacks own their storage until the loop drains.
 class Connection final {
   struct State;
-  explicit Connection(std::shared_ptr<State>) noexcept;
-  std::shared_ptr<State> state_;
+  explicit Connection(std::unique_ptr<State>) noexcept;
+  std::unique_ptr<State> state_;
 
 public:
-  // An owning submission capability can be staged in FF's frame without
-  // borrowing the Connection wrapper across a suspension.
+  // A non-reusable value capability can be staged in an FF frame. It
+  // resolves only on the owning lane; destruction revokes admission.
   class Port {
     friend class Connection;
-    std::shared_ptr<State> state_;
-    explicit Port(std::shared_ptr<State> state) noexcept : state_(std::move(state)) {}
+    std::uint64_t identity_ = 0;
+    std::thread::id owner_{};
+    explicit Port(std::uint64_t identity, std::thread::id owner) noexcept : identity_(identity), owner_(owner) {}
 
   public:
     Port() noexcept = default;
-    explicit operator bool() const noexcept { return bool(state_); }
+    explicit operator bool() const noexcept { return identity_ != 0; }
     Admission submit(Action, ReceiverPin) const noexcept;
   };
   using Creation = std::variant<std::unique_ptr<Connection>, InitFailure>;
@@ -131,7 +133,7 @@ public:
   ~Connection();
   Connection(Connection const&) = delete;
   Connection& operator=(Connection const&) = delete;
-  Port port() const noexcept { return Port(state_); }
+  Port port() const noexcept;
   Admission submit(Action action, ReceiverPin pin) noexcept { return port().submit(std::move(action), std::move(pin)); }
   void shutdown() noexcept;
 };

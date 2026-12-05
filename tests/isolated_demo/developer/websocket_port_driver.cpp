@@ -306,11 +306,21 @@ int main(int argc, char** argv) {
       auto receiver = std::make_shared<LifetimeReceiver>(receipts, destroyed);
       auto submission = owner->port();
       check(submission.submit(Probe{}, ReceiverPin{}) == Admission::invalid);
+      std::thread other([submission] { check(submission.submit(Probe{}, ReceiverPin{}) == Admission::closed); });
+      other.join();
       check(submission.submit(Open{}, ReceiverPin(receiver)) == Admission::queued);
       receiver.reset();
       check(!destroyed);
-      owner.reset(); // no live Connection wrapper; the receipt and uv handles own their pins
+      owner.reset(); // no live wrapper; the final uv close owns retirement
       check(submission.submit(Probe{}, ReceiverPin{}) == Admission::closed);
+      Connect replacement;
+      replacement.url = argv[1];
+      auto next = Connection::create(loop, std::move(replacement));
+      check(std::holds_alternative<std::unique_ptr<Connection>>(next));
+      auto replacement_owner = std::move(std::get<std::unique_ptr<Connection>>(next));
+      check(replacement_owner->port().submit(Probe{}, ReceiverPin{}) == Admission::invalid);
+      check(submission.submit(Probe{}, ReceiverPin{}) == Admission::closed);
+      replacement_owner.reset();
       ff.close();
       uv_run(&loop, UV_RUN_DEFAULT);
       check(receipts == 1 && destroyed == 1);

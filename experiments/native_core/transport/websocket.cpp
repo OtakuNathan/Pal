@@ -11,6 +11,7 @@
 #include <curl/websockets.h>
 #include <uv.h>
 #include <array>
+#include <atomic>
 #include <charconv>
 #include <limits>
 #include <map>
@@ -35,7 +36,7 @@ struct HandlePhase final : jacquard::WebSocketHandlePhase::Machine<HandlePhase> 
 };
 static_assert(OperationPhase::validate_rulebook());
 static_assert(HandlePhase::validate_rulebook());
-struct Connection::State : std::enable_shared_from_this<State> {
+struct Connection::State {
   using Phase = phase_detail::ConnectionPhase::State;
   using Event = phase_detail::ConnectionPhase::Event;
   struct Poll {
@@ -61,7 +62,44 @@ struct Connection::State : std::enable_shared_from_this<State> {
   uv_timer_t timer{}, deadline{};
   std::map<curl_socket_t, Poll*> polls;
   std::size_t handles = 0;
-  std::shared_ptr<State> anchor;
+  // A live port is resolved by its value identity on this owner alone.
+  // The intrusive registry owns nothing and is revoked before shutdown.
+  static inline std::atomic<std::uint64_t> next_identity{1};
+  static inline thread_local State* live = nullptr;
+  std::uint64_t identity = 0;
+  State* linked = nullptr;
+  std::unique_ptr<State> retired_owner;
+  bool register_port() noexcept {
+    auto id = next_identity.load(std::memory_order_relaxed);
+    do {
+      if(id == std::numeric_limits<std::uint64_t>::max()) return false;
+    } while(!next_identity.compare_exchange_weak(id, id + 1, std::memory_order_relaxed));
+    identity = id;
+    linked = live;
+    live = this;
+    return true;
+  }
+  void revoke_port() noexcept {
+    if(!identity) return;
+    auto cursor = &live;
+    while(*cursor && *cursor != this) cursor = &(*cursor)->linked;
+    if(*cursor != this) std::terminate();
+    *cursor = linked;
+    linked = nullptr;
+    identity = 0;
+  }
+  static State* resolve(std::uint64_t id) noexcept {
+    if(!id) return nullptr;
+    for(auto current = live; current; current = current->linked)
+      if(current->identity == id) return current;
+    return nullptr;
+  }
+  static void retire(std::unique_ptr<State> state) noexcept {
+    if(state->handles) {
+      auto* address = state.get();
+      address->retired_owner = std::move(state);
+    }
+  }
   curl_socket_t socket = CURL_SOCKET_BAD;
   ReceiverPin receiver;
   std::optional<Action> action;
@@ -76,7 +114,7 @@ struct Connection::State : std::enable_shared_from_this<State> {
   std::optional<MessageKind> assembled_kind;
   explicit State(uv_loop_t& l, Connect c) : loop(l), config(std::move(c)) {}
   ~State() {
-    if(easy || multi || headers || handles || anchor) std::terminate();
+    if(easy || multi || headers || handles || retired_owner || identity || linked) std::terminate();
   }
   void notify() noexcept {
     if(wake_ready && !uv_is_closing(reinterpret_cast<uv_handle_t*>(&wake))) (void)uv_async_send(&wake);
@@ -94,7 +132,7 @@ struct Connection::State : std::enable_shared_from_this<State> {
     else advance_handle<HEvent::Add>();
     ++handles;
   }
-  std::shared_ptr<State> release_handle() noexcept {
+  std::unique_ptr<State> release_handle() noexcept {
     if(!handles) std::terminate();
     --handles;
     if(handles) {
@@ -102,7 +140,7 @@ struct Connection::State : std::enable_shared_from_this<State> {
       return {};
     }
     advance_handle<HEvent::LastClose>();
-    return std::move(anchor);
+    return std::move(retired_owner);
   }
   static void handle_closed(uv_handle_t* h) noexcept {
     auto& s = *static_cast<State*>(h->data);
@@ -179,10 +217,8 @@ struct Connection::State : std::enable_shared_from_this<State> {
       advance_handle<HEvent::Refuse>();
       return InitFailure{InitCode::backend};
     }
-    anchor = shared_from_this();
     if(auto status = uv_async_init(&loop, &wake, [](uv_async_t* h) noexcept { static_cast<State*>(h->data)->pump(); }); status) {
       advance_handle<HEvent::Refuse>();
-      anchor.reset();
       return InitFailure{InitCode::wake, status};
     }
     wake_ready = true;
@@ -626,22 +662,38 @@ struct Connection::State : std::enable_shared_from_this<State> {
     } else if(operation.state() != OpState::Retired) std::terminate();
   }
 };
-Connection::Connection(std::shared_ptr<State> state) noexcept : state_(std::move(state)) {}
+Connection::Connection(std::unique_ptr<State> state) noexcept : state_(std::move(state)) {}
 Connection::Creation Connection::create(uv_loop_t& loop, Connect config) noexcept {
-  auto state = std::shared_ptr<State>(new(std::nothrow) State(loop, std::move(config)));
+  auto state = std::unique_ptr<State>(new(std::nothrow) State(loop, std::move(config)));
   if(!state) return InitFailure{InitCode::allocation};
-  if(auto refused = state->initialize()) return *refused;
-  auto connection = std::unique_ptr<Connection>(new(std::nothrow) Connection(state));
-  if(!connection) {
+  if(auto refused = state->initialize()) {
+    State::retire(std::move(state));
+    return *refused;
+  }
+  if(!state->register_port()) {
     state->shutdown();
+    State::retire(std::move(state));
+    return InitFailure{InitCode::capacity};
+  }
+  auto connection = std::unique_ptr<Connection>(new(std::nothrow) Connection(std::move(state)));
+  if(!connection) {
+    state->revoke_port();
+    state->shutdown();
+    State::retire(std::move(state));
     return InitFailure{InitCode::allocation};
   }
   return connection;
 }
-Connection::~Connection() { shutdown(); }
+Connection::~Connection() {
+  shutdown();
+  State::retire(std::move(state_));
+}
+Connection::Port Connection::port() const noexcept { return Port(state_->identity, state_->owner); }
 Admission Connection::Port::submit(Action action, ReceiverPin receiver) const noexcept {
-  if(!state_ || !state_->on_owner() || state_->phase.state() == State::Phase::Stopping) return Admission::closed;
-  auto& s = *state_;
+  if(owner_ != std::this_thread::get_id()) return Admission::closed;
+  auto* state = State::resolve(identity_);
+  if(!state || state->phase.state() == State::Phase::Stopping) return Admission::closed;
+  auto& s = *state;
   if(s.operation.state() != State::OpState::Idle) return Admission::busy;
   if(!receiver) return Admission::invalid;
   s.action.emplace(std::move(action));
@@ -652,6 +704,7 @@ Admission Connection::Port::submit(Action action, ReceiverPin receiver) const no
 }
 void Connection::shutdown() noexcept {
   if(!state_->on_owner()) std::terminate();
+  state_->revoke_port();
   state_->shutdown();
 }
 }

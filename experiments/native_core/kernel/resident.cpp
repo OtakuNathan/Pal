@@ -21,6 +21,7 @@
 #include "resident_phase.hpp"
 #include "foreground.hpp"
 #include "../detail/published_slots.hpp"
+#include "../detail/blocking_replies.hpp"
 #define SM_DEF "turn_program_phase.inc"
 #include "jacquard/machine.hpp"
 #define SM_DEF "tool_loop_mode.inc"
@@ -49,7 +50,6 @@
 #include <optional>
 #include <new>
 #include <pthread.h>
-#include <semaphore>
 #if defined(__cpp_exceptions)
 #include <stdexcept>
 #endif
@@ -310,8 +310,9 @@ class Resident::State {
 
 public:
   State(Limits limits, EffectPort& port, Observer& observer, OwnerWorkPort* owner_work, LoopService* service)
-      : limits_(limits), port_(port), observer_(observer), owner_work_port_(owner_work), loop_service_(service),
-        receipt_route_(std::make_shared<ReceiptRoute>(this)) {}
+      : replies_(std::min<std::size_t>(256, std::max<std::size_t>(8, limits.queued_events))), limits_(limits), port_(port), observer_(observer),
+        owner_work_port_(owner_work), loop_service_(service), receipt_route_(std::make_shared<ReceiptRoute>(this)) {}
+  bool reply_capacity_ready() const noexcept { return bool(replies_); }
   static bool valid_limits(Limits limits) noexcept {
     return limits.queued_users && limits.queued_events && limits.outstanding_effects &&
            limits.outstanding_effects <= std::numeric_limits<std::size_t>::max() - kDrainBudget - 8 &&
@@ -456,19 +457,15 @@ public:
     }
     // Legacy synchronous callers wait only at the outer boundary; the
     // FF owner never shares or waits on the producer's identity registry.
-    struct Reply {
-      std::binary_semaphore ready{0};
-      Enqueue result = Enqueue::invalid;
-    };
-    auto reply = std::make_shared<Reply>();
-    auto submitted = post_user_async(std::move(input), [reply](UserAdmissionReceipt value) noexcept {
-      reply->result = value.outcome;
-      reply->ready.release();
-    });
-    if(submitted != AdmissionSubmission::queued)
+    auto ticket = replies_.try_reserve();
+    if(!ticket) return Enqueue::full;
+    auto submitted =
+        post_user_async(std::move(input), [this, ticket = *ticket](UserAdmissionReceipt value) noexcept { replies_.complete(ticket, value.outcome); });
+    if(submitted != AdmissionSubmission::queued) {
+      replies_.refuse(*ticket);
       return submitted == AdmissionSubmission::closed ? Enqueue::closed : submitted == AdmissionSubmission::invalid ? Enqueue::invalid : Enqueue::full;
-    reply->ready.acquire();
-    return reply->result;
+    }
+    return replies_.take<Enqueue>(*ticket);
   }
 
   bool notify_sources() {
@@ -576,30 +573,31 @@ public:
     if(!offer.identity || !offer.receive || offer.delay_ms > (std::numeric_limits<std::uint64_t>::max() - now) / kNanosecondsPerMillisecond) return {};
     return now + offer.delay_ms * kNanosecondsPerMillisecond;
   }
-  Enqueue stage_timer(std::shared_ptr<Deadline> const& record) {
+  Enqueue stage_timer(TimerOffer offer, std::uint64_t expires) {
     if(closing_.load(std::memory_order_acquire) || loop_done_.load(std::memory_order_acquire)) return Enqueue::closed;
-    if(record->offer.identity <= last_timer_id_) return Enqueue::invalid;
+    if(offer.identity <= last_timer_id_) return Enqueue::invalid;
     if(timers_.size() >= limits_.queued_events) return Enqueue::full;
-    timers_.emplace(record->offer.identity, record);
+    auto id = offer.identity;
+    if(!timers_.try_emplace(id, std::move(offer), expires).second) std::terminate();
     return Enqueue::queued;
   }
   AdmissionSubmission schedule_timer_async(TimerOffer offer, ReceiptSink<TimerAdmissionReceipt> receive) {
     auto expires = expiry(offer);
     if(!receive || !expires) return AdmissionSubmission::invalid;
     if(closing_.load(std::memory_order_acquire)) return AdmissionSubmission::closed;
-    auto record = std::make_shared<Deadline>(std::move(offer), *expires);
     return enqueue_timer_command(
-        [this, record = std::move(record), receive = std::move(receive)]() mutable noexcept {
-          auto outcome = stage_timer(record);
+        [this, offer = std::move(offer), expires = *expires, receive = std::move(receive)]() mutable noexcept {
+          auto id = offer.identity;
+          auto outcome = stage_timer(std::move(offer), expires);
           auto previous = last_timer_id_;
-          if(outcome == Enqueue::queued) last_timer_id_ = record->offer.identity;
+          if(outcome == Enqueue::queued) last_timer_id_ = id;
           if(receive(TimerAdmissionReceipt{outcome}) != ReceiptDelivery::delivered) {
             if(outcome == Enqueue::queued) {
-              timers_.erase(record->offer.identity);
-              if(last_timer_id_ == record->offer.identity) last_timer_id_ = previous;
+              timers_.erase(id);
+              if(last_timer_id_ == id) last_timer_id_ = previous;
             }
             unresolved_.push_back({FaultKind::transport, Extent::not_applied, "timer admission receiver refused"});
-          } else if(outcome == Enqueue::queued) arm_timer(record);
+          } else if(outcome == Enqueue::queued) arm_timer(id);
           after_item();
         },
         timer_admissions_in_flight_);
@@ -608,12 +606,11 @@ public:
     auto expires = expiry(offer);
     if(!expires) return Enqueue::invalid;
     if(active_owner_ == this) {
-      auto record = std::make_shared<Deadline>(std::move(offer), *expires);
-      auto outcome = stage_timer(record);
+      auto id = offer.identity;
+      auto outcome = stage_timer(std::move(offer), *expires);
       if(outcome != Enqueue::queued) return outcome;
-      auto id = record->offer.identity;
-      flux_foundry::task_wrapper_sbo task{[this, record]() noexcept {
-        arm_timer(record);
+      flux_foundry::task_wrapper_sbo task{[this, id]() noexcept {
+        arm_timer(id);
         after_item();
       }};
       if(!executor_ || executor_->try_dispatch_batch(&task, 1) != 1) {
@@ -623,24 +620,20 @@ public:
       last_timer_id_ = id;
       return Enqueue::queued;
     }
-    struct Reply {
-      std::binary_semaphore ready{0};
-      Enqueue result = Enqueue::invalid;
-    };
-    auto reply = std::make_shared<Reply>();
-    auto submitted = schedule_timer_async(std::move(offer), [reply](TimerAdmissionReceipt value) noexcept {
-      reply->result = value.outcome;
-      reply->ready.release();
-    });
-    if(submitted != AdmissionSubmission::queued)
+    auto ticket = replies_.try_reserve();
+    if(!ticket) return Enqueue::full;
+    auto submitted =
+        schedule_timer_async(std::move(offer), [this, ticket = *ticket](TimerAdmissionReceipt value) noexcept { replies_.complete(ticket, value.outcome); });
+    if(submitted != AdmissionSubmission::queued) {
+      replies_.refuse(*ticket);
       return submitted == AdmissionSubmission::closed ? Enqueue::closed : submitted == AdmissionSubmission::invalid ? Enqueue::invalid : Enqueue::full;
-    reply->ready.acquire();
-    return reply->result;
+    }
+    return replies_.take<Enqueue>(*ticket);
   }
   bool cancel_timer_owner(std::uint64_t identity) {
     auto it = timers_.find(identity);
     if(it == timers_.end()) return false;
-    if(std::exchange(it->second->cancelled, true)) return true;
+    if(std::exchange(it->second.cancelled, true)) return true;
     if(!closing_.load(std::memory_order_acquire) && !std::exchange(timer_cancel_tick_, true)) {
       flux_foundry::task_wrapper_sbo task{[this]() noexcept {
         timer_cancel_tick_ = false;
@@ -667,18 +660,15 @@ public:
   }
   bool cancel_timer(std::uint64_t identity) {
     if(active_owner_ == this) return cancel_timer_owner(identity);
-    struct Reply {
-      std::binary_semaphore ready{0};
-      bool result = false;
-    };
-    auto reply = std::make_shared<Reply>();
-    auto submitted = cancel_timer_async(identity, [reply](TimerCancellationReceipt value) noexcept {
-      reply->result = value.accepted;
-      reply->ready.release();
-    });
-    if(submitted != AdmissionSubmission::queued) return false;
-    reply->ready.acquire();
-    return reply->result;
+    auto ticket = replies_.try_reserve();
+    if(!ticket) return false;
+    auto submitted =
+        cancel_timer_async(identity, [this, ticket = *ticket](TimerCancellationReceipt value) noexcept { replies_.complete(ticket, value.accepted); });
+    if(submitted != AdmissionSubmission::queued) {
+      replies_.refuse(*ticket);
+      return false;
+    }
+    return replies_.take<bool>(*ticket);
   }
 
   std::uint64_t admission_revision() const noexcept {
@@ -859,9 +849,10 @@ private:
   // chat lease. Producers submit owning commands, not table aliases.
   std::set<std::string, std::less<>> user_identities_;
   ::pal::native_v1::detail::PublishedSlots<PublishedView> view_;
+  ::pal::native_v1::detail::BlockingReplies<256, 16> replies_;
   // Deadline identity registration is separate from turn admission. The
   // registry owns an accepted timer until its only receipt is emitted.
-  std::map<std::uint64_t, std::shared_ptr<Deadline>> timers_;
+  std::map<std::uint64_t, Deadline> timers_;
   std::uint64_t last_timer_id_ = 0;
   bool timer_cancel_tick_ = false;
   std::atomic<std::size_t> timer_admissions_in_flight_{0}, timer_cancels_in_flight_{0};
@@ -905,9 +896,12 @@ private:
   bool timer_shutdown_ = false;
   bool timer_due_tick_ = false;
   std::optional<std::uint64_t> armed_deadline_;
-  std::map<std::pair<std::uint64_t, std::uint64_t>, std::shared_ptr<Deadline>> deadlines_;
+  std::set<std::pair<std::uint64_t, std::uint64_t>> deadlines_;
 
-  using OwnerQueueItem = std::variant<OwnerEventRef, std::shared_ptr<Deadline>>;
+  struct DueTimer {
+    std::uint64_t identity;
+  };
+  using OwnerQueueItem = std::variant<OwnerEventRef, DueTimer>;
   using OwnerOperation = std::variant<ScanSources, DispatchOwnerEvent, RunTimerCallback>;
   struct ActiveOwnerWork {
     std::uint64_t attempt;
@@ -2036,12 +2030,12 @@ private:
     } else (void)result;
   }
 
-  void retire_due_callback(std::shared_ptr<Deadline> const& record) {
-    {
-      if(timers_.erase(record->offer.identity) != 1) std::terminate();
-      record->advance<TimerEvent::DiscardCallback>();
-    }
-    owner_work_port_->discard_timer_callback(record->offer.identity);
+  void retire_due_callback(std::uint64_t id) {
+    auto record = timers_.find(id);
+    if(record == timers_.end()) std::terminate();
+    record->second.advance<TimerEvent::DiscardCallback>();
+    timers_.erase(record);
+    owner_work_port_->discard_timer_callback(id);
   }
 
   void pump_owner_work() {
@@ -2075,19 +2069,19 @@ private:
         if(issue_owner_work(DispatchOwnerEvent{event, room}, room)) owner_queue_.erase(next);
         return;
       }
-      auto record = std::get<std::shared_ptr<Deadline>>(*next);
-      if(record->cancelled) {
+      auto id = std::get<DueTimer>(*next).identity;
+      auto it = timers_.find(id);
+      if(it == timers_.end()) std::terminate();
+      if(it->second.cancelled) {
         owner_queue_.erase(next);
-        retire_due_callback(record);
+        retire_due_callback(id);
         next = std::find_if(owner_queue_.begin(), owner_queue_.end(), eligible);
         continue;
       }
       // Release the deadline slot atomically with callback transfer;
       // its owner may schedule a replacement from inside the callback.
-      auto it = timers_.find(record->offer.identity);
-      if(it == timers_.end()) std::terminate();
-      if(issue_owner_work(RunTimerCallback{record->offer.identity}, 0)) {
-        record->advance<TimerEvent::TransferCallback>();
+      if(issue_owner_work(RunTimerCallback{id}, 0)) {
+        it->second.advance<TimerEvent::TransferCallback>();
         timers_.erase(it);
         owner_queue_.erase(next);
       }
@@ -2101,71 +2095,73 @@ private:
       auto item = std::move(owner_queue_.front());
       owner_queue_.pop_front();
       if(auto* ref = std::get_if<OwnerEventRef>(&item)) forget_owner_event(*ref, true);
-      else retire_due_callback(std::get<std::shared_ptr<Deadline>>(item));
+      else retire_due_callback(std::get<DueTimer>(item).identity);
     }
     sources_dirty_ = sources_more_ = unscanned_users_possible_ = false;
   }
 
   // ---- deadline ownership, only on the resident owner loop ----
-  void finish_timer(std::shared_ptr<Deadline> const& record, TimerDisposition disposition) {
-    {
-      auto it = timers_.find(record->offer.identity);
-      if(it == timers_.end() || it->second != record) std::terminate();
-      if(record->cancelled) disposition = TimerDisposition::cancelled;
-      else if(disposition == TimerDisposition::due && closing_.load(std::memory_order_acquire)) disposition = TimerDisposition::shutdown;
-      if(disposition == TimerDisposition::due && owner_work_port_) record->advance<TimerEvent::ReportDue>();
-      else {
-        record->advance<TimerEvent::ReportTerminal>();
-        timers_.erase(it);
-      } // native owner callbacks retain the slot until transfer
-    }
-    if(record->offer.receive(TimerReceipt{record->offer.identity, disposition}) != ReceiptDelivery::delivered) {
+  void finish_timer(std::uint64_t id, TimerDisposition disposition) {
+    auto it = timers_.find(id);
+    if(it == timers_.end()) std::terminate();
+    if(it->second.cancelled) disposition = TimerDisposition::cancelled;
+    else if(disposition == TimerDisposition::due && closing_.load(std::memory_order_acquire)) disposition = TimerDisposition::shutdown;
+    auto receive = std::move(it->second.offer.receive);
+    if(disposition == TimerDisposition::due && owner_work_port_) it->second.advance<TimerEvent::ReportDue>();
+    else {
+      it->second.advance<TimerEvent::ReportTerminal>();
+      timers_.erase(it);
+    } // native owner callbacks retain the identity until transfer
+    if(receive(TimerReceipt{id, disposition}) != ReceiptDelivery::delivered) {
       unresolved_.push_back({FaultKind::transport, Extent::uncertain, "timer receipt receiver failed"});
       if(disposition == TimerDisposition::due && owner_work_port_) {
-        retire_due_callback(record);
+        retire_due_callback(id);
         return;
       }
     }
-    if(disposition == TimerDisposition::due && owner_work_port_) owner_queue_.emplace_back(record);
+    if(disposition == TimerDisposition::due && owner_work_port_) owner_queue_.emplace_back(DueTimer{id});
   }
 
-  void arm_timer(std::shared_ptr<Deadline> const& record) {
+  void arm_timer(std::uint64_t id) {
     // Shutdown can settle a transferred record before this queued arm
-    // reduces. Its original receipt is already delivered exactly once.
-    if(record->phase.state() == TimerState::Settled) return;
-    if(record->phase.state() != TimerState::Transferred) std::terminate();
+    // reduces. Its non-reusable accepted ID is then inert.
+    auto it = timers_.find(id);
+    if(it == timers_.end()) return;
+    if(it->second.phase.state() != TimerState::Transferred) std::terminate();
     if(closing_.load(std::memory_order_acquire) || timer_shutdown_) {
-      finish_timer(record, TimerDisposition::shutdown);
+      finish_timer(id, TimerDisposition::shutdown);
       return;
     }
-    if(record->cancelled) {
-      finish_timer(record, TimerDisposition::cancelled);
+    if(it->second.cancelled) {
+      finish_timer(id, TimerDisposition::cancelled);
       return;
     }
-    if(!deadlines_.emplace(std::pair{record->expires, record->offer.identity}, record).second) std::terminate();
-    record->advance<TimerEvent::Arm>();
+    if(!deadlines_.emplace(it->second.expires, id).second) std::terminate();
+    it->second.advance<TimerEvent::Arm>();
     rearm_timer();
   }
 
   void prune_cancelled_timers() {
     for(auto it = deadlines_.begin(); it != deadlines_.end();) {
-      if(!it->second->cancelled) {
+      auto id = it->second;
+      auto record = timers_.find(id);
+      if(record == timers_.end()) std::terminate();
+      if(!record->second.cancelled) {
         ++it;
         continue;
       }
-      auto record = std::move(it->second);
       it = deadlines_.erase(it);
-      finish_timer(record, TimerDisposition::cancelled);
+      finish_timer(id, TimerDisposition::cancelled);
     }
     rearm_timer();
   }
 
   void expire_timers() {
     auto const now = uv_hrtime();
-    while(!deadlines_.empty() && deadlines_.begin()->first.first <= now) {
-      auto record = std::move(deadlines_.begin()->second);
+    while(!deadlines_.empty() && deadlines_.begin()->first <= now) {
+      auto id = deadlines_.begin()->second;
       deadlines_.erase(deadlines_.begin());
-      finish_timer(record, TimerDisposition::due);
+      finish_timer(id, TimerDisposition::due);
     }
     rearm_timer();
   }
@@ -2177,7 +2173,7 @@ private:
       armed_deadline_.reset();
       return;
     }
-    auto const next = deadlines_.begin()->first.first;
+    auto const next = deadlines_.begin()->first;
     if(armed_deadline_ == next) return;
     auto const now = uv_hrtime();
     auto const delta = next > now ? next - now : 0;
@@ -2209,9 +2205,9 @@ private:
     armed_deadline_.reset();
     unresolved_.push_back({FaultKind::unavailable, Extent::not_applied, "cannot arm resident deadline"});
     while(!deadlines_.empty()) {
-      auto record = std::move(deadlines_.begin()->second);
+      auto id = deadlines_.begin()->second;
       deadlines_.erase(deadlines_.begin());
-      finish_timer(record, TimerDisposition::unavailable);
+      finish_timer(id, TimerDisposition::unavailable);
     }
   }
 
@@ -2223,22 +2219,18 @@ private:
       uv_close(reinterpret_cast<uv_handle_t*>(&deadline_timer_), nullptr);
     }
     while(!deadlines_.empty()) {
-      auto record = std::move(deadlines_.begin()->second);
+      auto id = deadlines_.begin()->second;
       deadlines_.erase(deadlines_.begin());
-      finish_timer(record, TimerDisposition::shutdown);
+      finish_timer(id, TimerDisposition::shutdown);
     }
     // The owner registry, not a queued arm, owns the receipt. Closing
     // fences further owner admission. Settle unarmed records now, then
     // late arm commands observe Settled and are inert. Due callbacks have
     // already reported their timer receipt and are retired separately.
     for(;;) {
-      std::shared_ptr<Deadline> pending;
-      {
-        auto found = std::find_if(timers_.begin(), timers_.end(), [](auto const& item) { return item.second->phase.state() == TimerState::Transferred; });
-        if(found == timers_.end()) break;
-        pending = found->second;
-      }
-      finish_timer(pending, TimerDisposition::shutdown);
+      auto found = std::find_if(timers_.begin(), timers_.end(), [](auto const& item) { return item.second.phase.state() == TimerState::Transferred; });
+      if(found == timers_.end()) break;
+      finish_timer(found->first, TimerDisposition::shutdown);
     }
   }
 
@@ -2421,7 +2413,7 @@ Resident::Creation Resident::create(Limits limits, EffectPort& port, Observer& o
                                     std::shared_ptr<ForegroundLoop> foreground) noexcept {
   if(!State::valid_limits(limits)) return ResidentCreateFailure{ResidentCreateCode::invalid_limits};
   auto state = std::unique_ptr<State>(new(std::nothrow) State(limits, port, observer, owner_work, service));
-  if(!state) return ResidentCreateFailure{ResidentCreateCode::allocation};
+  if(!state || !state->reply_capacity_ready()) return ResidentCreateFailure{ResidentCreateCode::allocation};
   auto resident = std::unique_ptr<Resident>(new(std::nothrow) Resident(std::move(state)));
   if(!resident) return ResidentCreateFailure{ResidentCreateCode::allocation};
   auto code = resident->state_->start(std::move(foreground));

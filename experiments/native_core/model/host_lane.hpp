@@ -494,22 +494,62 @@ class ModelHostState {
     Handler handler;
     void emplace(value_type&& value) noexcept { handler(std::move(value)); }
   };
+  // Move-only continuations live in reusable owner cells. FF's required
+  // noexcept-copyable receiver contains just the exact ticket, not a
+  // shared handler. Take the handler before resuming any next BP.
+  struct InvocationTicket {
+    std::size_t slot;
+    std::uint64_t incarnation;
+  };
+  using InvocationValue = ::pal::native_v1::detail::ReplyValue<1024>;
+  struct InvocationSlot {
+    std::uint64_t incarnation = 0;
+    std::optional<InvocationValue> value;
+  };
+  execution::OwnerCell<std::vector<InvocationSlot>> invocation_slots_;
+  std::uint64_t next_invocation_ = 1;
+  template <class R, class Handler> struct TicketInvocationReceiver {
+    using value_type = flux_foundry::result_t<R, portal::async_error>;
+    ModelHostState* owner;
+    InvocationTicket ticket;
+    void emplace(value_type&& result) noexcept {
+      auto handler = owner->invocation_slots_.write([ticket = ticket](auto& slots) {
+        if(ticket.slot >= slots.size()) host_invariant("native invocation ticket outside registry");
+        auto& slot = slots[ticket.slot];
+        if(!slot.value || slot.incarnation != ticket.incarnation) host_invariant("native invocation ticket not owned");
+        auto handler = std::move(*slot.value).template take<Handler>();
+        slot.value.reset();
+        return handler;
+      });
+      handler(std::move(result));
+    }
+  };
   template <class R, class Done> void invoke(BoundInvocation<R> operation, Extent extent, Done done) {
+    // This refusal precedes Portal submission, including for pull/close.
+    if constexpr(!std::is_nothrow_copy_constructible_v<Done>) {
+      if(next_invocation_ == std::numeric_limits<std::uint64_t>::max()) {
+        done(R(host_failure(FailureKind::unavailable, Extent::not_submitted, "native invocation ticket exhausted")));
+        return;
+      }
+    }
     auto handler = [extent, done = std::move(done)](flux_foundry::result_t<R, portal::async_error> value) mutable noexcept {
       if(value.has_value()) done(std::move(value).value());
       else done(R(portal_failure(std::move(value).error(), extent)));
     };
     using Handler = decltype(handler);
     if constexpr(std::is_nothrow_copy_constructible_v<Handler>) {
-      // FF promises one terminal receiver invocation. A nothrow-copyable
-      // receiver needs no additional shared completion allocation.
       auto runner = flux_foundry::make_fast_runner_view(invocation_flow<R>, InlineInvocationReceiver<R, Handler>{std::move(handler)});
       runner(std::move(operation));
     } else {
-      // FF's receiver contract requires a noexcept copy; a move-only
-      // callback retains the existing Portal exactly-once slot adapter.
-      auto slot = std::make_shared<portal::optional<Handler>>(portal::in_place, std::move(handler));
-      auto runner = flux_foundry::make_fast_runner_view(invocation_flow<R>, portal::ff::invocation_sink<R, Handler>{std::move(slot)});
+      auto ticket = invocation_slots_.write([id = next_invocation_++, handler = std::move(handler)](auto& slots) mutable {
+        auto it = std::find_if(slots.begin(), slots.end(), [](auto const& slot) { return !slot.value; });
+        auto index = static_cast<std::size_t>(it - slots.begin());
+        if(it == slots.end()) slots.emplace_back();
+        slots[index].incarnation = id;
+        slots[index].value.emplace(std::move(handler));
+        return InvocationTicket{index, id};
+      });
+      auto runner = flux_foundry::make_fast_runner_view(invocation_flow<R>, TicketInvocationReceiver<R, Handler>{this, ticket});
       runner(std::move(operation));
     }
   }
