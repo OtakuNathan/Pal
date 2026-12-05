@@ -550,8 +550,8 @@
     "CompletionRootFields": {
       "names": {
         "echo": "created metadata moderation object system_fingerprint",
-        "metadata": "usage",
-        "semantic": "choices id model service_tier"
+        "metadata": "usage service_tier",
+        "semantic": "choices id model"
       },
       "official_fields": [],
       "required_fields": [
@@ -565,8 +565,8 @@
     "CompletionStreamRootFields": {
       "names": {
         "echo": "created moderation obfuscation object system_fingerprint",
-        "metadata": "usage",
-        "semantic": "choices id model service_tier"
+        "metadata": "usage service_tier",
+        "semantic": "choices id model"
       },
       "official_fields": [],
       "required_fields": [
@@ -880,9 +880,9 @@
     "GeminiInteractionFields": {
       "names": {
         "echo": "agent agent_config background continuation_token created environment environment_id generation_config input labels max_total_tokens response_format response_mime_type response_modalities safety_settings store stream system_instruction tools updated webhook_config",
-        "metadata": "usage",
+        "metadata": "usage service_tier",
         "provider_failure": "errors",
-        "semantic": "id model previous_interaction_id service_tier status steps"
+        "semantic": "id model previous_interaction_id status steps"
       },
       "official_fields": [],
       "required_fields": [
@@ -2088,9 +2088,9 @@
     "ResponsesRootFields": {
       "names": {
         "echo": "access_programs background completed_at conversation created_at image instructions max_output_tokens max_tool_calls metadata moderation object output_text parallel_tool_calls previous_response_id prompt prompt_cache_key prompt_cache_options prompt_cache_retention safety_identifier temperature text tool_choice tool_usage tools top_logprobs top_p truncation user",
-        "metadata": "usage prompt_cache_diagnostics reasoning input_transformations",
+        "metadata": "usage prompt_cache_diagnostics reasoning input_transformations service_tier",
         "provider_failure": "error",
-        "semantic": "id model status output incomplete_details service_tier"
+        "semantic": "id model status output incomplete_details"
       },
       "official_fields": [],
       "required_fields": [

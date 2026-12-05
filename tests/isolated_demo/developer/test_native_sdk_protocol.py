@@ -548,3 +548,32 @@ def test_messages_documented_stop_metadata_combinations(driver, variant):
     else:
         assert result["status"] == "failed"
         assert result["extent"] == 2
+
+
+@pytest.mark.parametrize("mutation, diagnostic", [
+    (None, None),
+    ("id", "provider generation id changed inside stream"),
+    ("model", "provider model changed inside stream"),
+    ("provider", "provider route changed inside stream"),
+    ("service_tier", "invalid provider identity"),
+])
+def test_responses_effective_service_tier_is_not_stream_identity(driver, mutation, diagnostic):
+    # Sanitized reproduction of the captured real Responses stream: created
+    # and in_progress reported auto, completed reported default. No user text,
+    # request echoes, live IDs, credentials, or tool data are stored.
+    events, _ = documented_responses_reasoning_and_annotations()
+    for event in events:
+        if "response" in event:
+            response = event["response"]
+            response["provider"] = "fixture"
+            response["service_tier"] = "default" if event["type"] == "response.completed" else "auto"
+    if mutation:
+        events[-1]["response"][mutation] = 17 if mutation == "service_tier" else "different"
+    result = run(driver, "openai_response", response_frames(events))
+    if diagnostic is None:
+        assert result["status"] == "completed", result.get("diagnostic")
+        assert result["response"]["service_tier"] == "default"
+    else:
+        assert result["status"] == "failed"
+        assert result["extent"] == 2
+        assert result["diagnostic"] == diagnostic

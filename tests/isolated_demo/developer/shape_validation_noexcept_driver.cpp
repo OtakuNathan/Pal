@@ -898,7 +898,10 @@ int main(int argc, char** argv) {
     check(!draft.identity_result({{"id", "generation"}}));
     check(draft.identity_result({{"model", "m"}, {"service_tier", 17}}).has_value());
     check(draft.generation_id() == "generation");
-    check(!draft.identity_result({{"model", "different"}})); // no partial publication
+    check(!draft.identity_result({{"model", "different"}, {"service_tier", "auto"}, {"provider", "fixture"}})); // no partial publication
+    check(!draft.identity_result({{"service_tier", "default"}}));
+    check(draft.identity_result({{"model", "other"}, {"service_tier", "priority"}}).has_value());
+    check(draft.identity_result({{"provider", "other"}, {"service_tier", "flex"}}).has_value());
     check(draft.identity_result({{"id", "different"}}).has_value());
     check(std::holds_alternative<m::Observation>(draft.append_result("hello")));
     ir::ToolCall tool{"call", "test", ir::Json::object()};
@@ -915,7 +918,8 @@ int main(int argc, char** argv) {
     auto result = std::move(draft).seal_result(config, ir::Json::object(), {});
     auto* value = std::get_if<ir::ResponseRef>(&result);
     check(value && (*value)->finish_reason == ir::Finish::tool_calls && (*value)->message.parts.size() == 2);
-    check((*value)->provider_generation_id == "generation" && (*value)->returned_model == "different");
+    check((*value)->provider_generation_id == "generation" && (*value)->returned_model == "different" && (*value)->service_tier == "default" &&
+          (*value)->actual_provider == "fixture");
     check(draft.identity_result({{"id", "generation"}}).has_value());
     check(draft.mark_result(ir::Finish::tool_calls).has_value());
     check(std::holds_alternative<ir::Error>(draft.commit_result("late", m::ItemKind::message)));

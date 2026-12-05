@@ -308,3 +308,19 @@ evidence establishes official direct-client protocol coverage and
 offline behavior, not exhaustive interoperability with arbitrary
 gateway extensions, hosted tools, beta-only capabilities or all
 possible live provider responses.
+
+### Live service-tier resolution follow-up
+
+A complete 27-frame Responses capture on the deployed release showed
+a stable response generation and model but service_tier resolving
+from auto at creation/in-progress to default at completion. The official
+Responses API defines the response tier as effective processing mode,
+which can differ from the requested mode. Tier is therefore typed
+reporting evidence, not immutable semantic identity. The common draft
+retains the last nonempty tier while generation, model and provider
+route still reject changes, with field-specific diagnostics. No
+state-machine topology changes. The actual capture was replayed
+privately offline before and after the fix; the new decoder completed
+with exact terminal output and effective tier. The checked-in
+regression is synthetic and contains no user/provider capture content.
+No original request was retransmitted.

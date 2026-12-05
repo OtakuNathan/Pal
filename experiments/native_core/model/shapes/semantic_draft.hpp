@@ -184,9 +184,13 @@ public:
     if(phase_.state() != SemanticDraftMachine::State::Open && phase_.state() != SemanticDraftMachine::State::Finished)
       return semantic_error("identity after semantic settlement");
     auto compatible = [](std::string const& prior, std::string const& next) { return next.empty() || prior.empty() || prior == next; };
-    if(!compatible(response.provider_generation_id, identity.generation) || !compatible(response.returned_model, identity.model) ||
-       !compatible(response.service_tier, identity.tier) || !compatible(response.actual_provider, identity.provider))
-      return semantic_error("provider identity changed inside stream");
+    // Service tier is reporting evidence, not generation identity: a stream
+    // may start with the requested "auto" and settle with the effective tier.
+    // Retain the latest nonempty, typed receipt without relaxing the stable
+    // generation/model/provider guard.
+    if(!compatible(response.provider_generation_id, identity.generation)) return semantic_error("provider generation id changed inside stream");
+    if(!compatible(response.returned_model, identity.model)) return semantic_error("provider model changed inside stream");
+    if(!compatible(response.actual_provider, identity.provider)) return semantic_error("provider route changed inside stream");
     if(!identity.generation.empty()) response.provider_generation_id = std::move(identity.generation);
     if(!identity.model.empty()) response.returned_model = std::move(identity.model);
     if(!identity.tier.empty()) response.service_tier = std::move(identity.tier);
