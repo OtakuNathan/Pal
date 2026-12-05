@@ -18,6 +18,7 @@
 #include <optional>
 #include <variant>
 #include <semaphore>
+#include "../detail/blocking_replies.hpp"
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -131,14 +132,44 @@ class GateLane final {
       std::fputs("native execution gate loop close failed\n", stderr);
     }
   }
-  template <class R, class Context = std::monostate> struct BlockingReceipt {
-    std::binary_semaphore done{0};
-    std::optional<R> result;
-    // Only the FF owner touches context. It is never returned to the caller.
-    std::optional<Context> context;
-    void deliver(R value) noexcept {
-      result.emplace(std::move(value));
-      done.release();
+  // The number of synchronous ABI callers is a separate bounded
+  // transport reservation, not the number of logical execution gates.
+  static constexpr std::size_t boundary_capacity(std::size_t capacity, std::size_t workers) noexcept {
+    return capacity && capacity <= max_capacity && workers <= capacity ? std::min<std::size_t>(256, capacity + workers * 2 + 48) : 0;
+  }
+  using ReplyPool = ::pal::native_v1::detail::BlockingReplies<256, 1024>;
+  using ReplyTicket = ReplyPool::Ticket;
+  ReplyPool replies_;
+  struct ContextSlot {
+    std::uint64_t incarnation;
+    ::pal::native_v1::detail::ReplyValue<256> value;
+    template <class Context> ContextSlot(std::uint64_t id, Context context) noexcept : incarnation(id), value(std::move(context)) {}
+  };
+  using ContextSlots = std::vector<std::optional<ContextSlot>>;
+  OwnerCell<ContextSlots> contexts_;
+
+  template <class R, class Context = std::monostate> struct BoundaryReceipt {
+    GateLane* owner;
+    ReplyTicket ticket;
+    void set_context(Context context) const noexcept {
+      owner->contexts_.write([ticket = ticket, context = std::move(context)](auto& slots) mutable {
+        if(slots[ticket.slot]) std::terminate();
+        slots[ticket.slot].emplace(ticket.incarnation, std::move(context));
+      });
+    }
+    Context take_context() const noexcept {
+      return owner->contexts_.write([ticket = ticket](auto& slots) {
+        auto& slot = slots[ticket.slot];
+        if(!slot || slot->incarnation != ticket.incarnation) std::terminate();
+        auto result = std::move(slot->value).template take<Context>();
+        slot.reset();
+        return result;
+      });
+    }
+    void deliver(R value) const noexcept {
+      // File context must have returned to the owner before publication.
+      if(owner->contexts_.read([ticket = ticket](auto const& slots) { return bool(slots[ticket.slot]); })) std::terminate();
+      owner->replies_.complete(ticket, std::move(value));
     }
   };
   template <class R, class Context = std::monostate, class Start, class Refuse>
@@ -146,21 +177,24 @@ class GateLane final {
     if(init_ != GateCode::ok || closing()) return refuse(true);
     auto bound = shift == completions_shift ? capacity_ + worker_capacity_ * 2 : 16;
     if(!reserve(shift, bound)) return refuse(closing());
-    // A blocking Portal caller can wake before semaphore release returns.
-    // The boundary receiver alone shares lifetime with that caller.
-    auto receipt = std::make_shared<BlockingReceipt<R, Context>>();
-    Task task{[receipt, start = std::move(start)]() mutable noexcept { start(std::move(receipt)); }};
-    if(executor_->try_dispatch_batch(&task, 1) != 1) {
+    auto ticket = replies_.try_reserve();
+    if(!ticket) {
       return_credit(shift);
       return refuse(closing());
     }
-    receipt->done.acquire();
+    Task task{[this, ticket = *ticket, start = std::move(start)]() mutable noexcept { start(BoundaryReceipt<R, Context>{this, ticket}); }};
+    if(executor_->try_dispatch_batch(&task, 1) != 1) {
+      replies_.refuse(*ticket);
+      return_credit(shift);
+      return refuse(closing());
+    }
+    auto result = replies_.template take<R>(*ticket);
     return_credit(shift);
-    return std::move(*receipt->result);
+    return result;
   }
   template <class R, class F> [[nodiscard]] R command(F fn, R closed, R busy, unsigned shift) noexcept {
     return boundary_command<R>(
-        [this, fn = std::move(fn)](auto receipt) mutable noexcept { receipt->deliver(fn(authority_)); },
+        [this, fn = std::move(fn)](auto receipt) mutable noexcept { receipt.deliver(fn(authority_)); },
         [closed = std::move(closed), busy = std::move(busy)](bool stopped) mutable -> R { return stopped ? std::move(closed) : std::move(busy); }, shift);
   }
   using CaptureReply = snapshots::files::CaptureReply;
@@ -181,22 +215,21 @@ class GateLane final {
   template <class R, class Work, auto Settle> struct FileReceiver {
     using value_type = FileResult;
     GateLane* owner;
-    std::shared_ptr<BlockingReceipt<R, Work>> receipt;
+    BoundaryReceipt<R, Work> receipt;
     void emplace(FileResult&& result) noexcept {
-      auto work = std::move(*receipt->context);
-      receipt->context.reset();
-      receipt->deliver((owner->*Settle)(std::move(work), std::move(result)));
+      auto work = receipt.take_context();
+      receipt.deliver((owner->*Settle)(std::move(work), std::move(result)));
     }
   };
-  using CaptureReceipt = BlockingReceipt<CaptureCompletion, CaptureWork>;
-  void start_capture_work(snapshots::files::WorkPlan plan, std::shared_ptr<CaptureReceipt> receipt, bool begin) noexcept {
+  using CaptureReceipt = BoundaryReceipt<CaptureCompletion, CaptureWork>;
+  void start_capture_work(snapshots::files::WorkPlan plan, CaptureReceipt receipt, bool begin) noexcept {
     using namespace snapshots::files;
     if(plan.code != CaptureCode::ok || !plan.operation) {
       auto code = plan.code == CaptureCode::ok ? CaptureCode::invariant : plan.code;
-      receipt->deliver({{code, plan.number, plan.number.value && code != CaptureCode::stale && code != CaptureCode::closed}, begin});
+      receipt.deliver({{code, plan.number, plan.number.value && code != CaptureCode::stale && code != CaptureCode::closed}, begin});
       return;
     }
-    receipt->context.emplace(CaptureWork{plan.number, plan.ticket});
+    receipt.set_context(CaptureWork{plan.number, plan.ticket});
     start_file_operation(std::move(*plan.operation), FileReceiver<CaptureCompletion, CaptureWork, &GateLane::settle_capture_work>{this, std::move(receipt)});
   }
   template <class Receiver> void start_file_operation(snapshots::files::Operation operation, Receiver receiver) noexcept {
@@ -234,32 +267,32 @@ class GateLane final {
     snapshots::LedgerNumber ledger{};
     std::vector<snapshots::files::RemovalTicket> expected{};
   };
-  void start_reap_work(snapshots::LedgerNumber id, std::shared_ptr<BlockingReceipt<ReapReply, ReapWork>> receipt) noexcept {
+  void start_reap_work(snapshots::LedgerNumber id, BoundaryReceipt<ReapReply, ReapWork> receipt) noexcept {
     using namespace snapshots::files;
     auto root = snapshots_.location(id);
     if(root.code != snapshots::Code::ok) {
-      receipt->deliver({ReapCode::ledger_refused, root.code});
+      receipt.deliver({ReapCode::ledger_refused, root.code});
       return;
     }
     auto claims = snapshots_.apply(id, snapshots::ClaimReap{});
     if(claims.code != snapshots::Code::ok) {
-      receipt->deliver({ReapCode::ledger_refused, claims.code});
+      receipt.deliver({ReapCode::ledger_refused, claims.code});
       return;
     }
     auto* batch = std::get_if<std::vector<snapshots::Claim>>(&claims.value);
     if(!batch) {
       auto disabled = snapshots_.apply(id, snapshots::Disable{});
-      receipt->deliver({ReapCode::invariant, disabled.code});
+      receipt.deliver({ReapCode::invariant, disabled.code});
       return;
     }
     if(batch->empty()) {
-      receipt->deliver({ReapCode::ok});
+      receipt.deliver({ReapCode::ok});
       return;
     }
     std::vector<RemovalTicket> expected;
     expected.reserve(batch->size());
     for(auto const& claim : *batch) expected.push_back({claim.ticket, claim.ref.id});
-    receipt->context.emplace(ReapWork{id, std::move(expected)});
+    receipt.set_context(ReapWork{id, std::move(expected)});
     start_file_operation(RemoveBatch{std::move(root.value), std::move(*batch)},
                          FileReceiver<ReapReply, ReapWork, &GateLane::settle_reap_work>{this, std::move(receipt)});
   }
@@ -306,23 +339,23 @@ class GateLane final {
     snapshots::LedgerNumber ledger{};
     snapshots::SweepNumber ticket{};
   };
-  void start_sweep_work(snapshots::LedgerNumber id, std::shared_ptr<BlockingReceipt<SweepReply, SweepWork>> receipt) noexcept {
+  void start_sweep_work(snapshots::LedgerNumber id, BoundaryReceipt<SweepReply, SweepWork> receipt) noexcept {
     using namespace snapshots::files;
     if(captures_.has_ledger(id)) {
-      receipt->deliver({ReapCode::ledger_refused, snapshots::Code::busy});
+      receipt.deliver({ReapCode::ledger_refused, snapshots::Code::busy});
       return;
     }
     auto begun = snapshots_.begin_sweep(id);
     if(begun.code != snapshots::Code::ok) {
-      receipt->deliver({ReapCode::ledger_refused, begun.code});
+      receipt.deliver({ReapCode::ledger_refused, begun.code});
       return;
     }
     if(!begun.value) {
-      receipt->deliver({ReapCode::ok});
+      receipt.deliver({ReapCode::ok});
       return;
     }
     auto plan = std::move(*begun.value);
-    receipt->context.emplace(SweepWork{id, plan.number});
+    receipt.set_context(SweepWork{id, plan.number});
     start_file_operation(SweepJob{std::move(plan.root), std::move(plan.retained)},
                          FileReceiver<SweepReply, SweepWork, &GateLane::settle_sweep_work>{this, std::move(receipt)});
   }
@@ -361,16 +394,15 @@ class GateLane final {
     snapshots::LedgerNumber ledger{};
     std::optional<snapshots::OwnerKey> loan{};
   };
-  void start_preview_work(snapshots::LedgerNumber id, snapshots::files::PreviewRequest request,
-                          std::shared_ptr<BlockingReceipt<PreviewReply, PreviewWork>> receipt) noexcept {
+  void start_preview_work(snapshots::LedgerNumber id, snapshots::files::PreviewRequest request, BoundaryReceipt<PreviewReply, PreviewWork> receipt) noexcept {
     using namespace snapshots::files;
     auto pinned = snapshots_.preview_pin(id, std::move(request.ref));
     if(pinned.code != snapshots::Code::ok) {
-      receipt->deliver({ReapCode::ledger_refused, pinned.code});
+      receipt.deliver({ReapCode::ledger_refused, pinned.code});
       return;
     }
     auto access = std::move(pinned.value);
-    receipt->context.emplace(PreviewWork{id, std::move(access.loan)});
+    receipt.set_context(PreviewWork{id, std::move(access.loan)});
     start_file_operation(PreviewJob{std::move(access.root), std::move(access.ref), request.budget},
                          FileReceiver<PreviewReply, PreviewWork, &GateLane::settle_preview_work>{this, std::move(receipt)});
   }
@@ -431,9 +463,15 @@ class GateLane final {
   }
 
 public:
-  explicit GateLane(std::size_t capacity, std::size_t worker_capacity = 0) noexcept : capacity_(capacity), worker_capacity_(worker_capacity) {
+  explicit GateLane(std::size_t capacity, std::size_t worker_capacity = 0) noexcept
+      : capacity_(capacity), worker_capacity_(worker_capacity), replies_(boundary_capacity(capacity, worker_capacity)),
+        contexts_(boundary_capacity(capacity, worker_capacity)) {
     if(!capacity_ || capacity_ > max_capacity || worker_capacity_ > capacity_) {
       init_ = GateCode::invalid;
+      return;
+    }
+    if(!replies_) {
+      init_ = GateCode::full;
       return;
     }
     if(uv_thread_create(&thread_, &GateLane::thread_entry, this) != 0) return;
@@ -489,7 +527,7 @@ public:
         [this, ledger, request = std::move(request)](auto receipt) mutable noexcept {
           auto root = snapshots_.capture_location(ledger);
           if(root.code != snapshots::Code::ok) {
-            receipt->deliver({{root.code == snapshots::Code::busy ? CaptureCode::busy : CaptureCode::closed}, true});
+            receipt.deliver({{root.code == snapshots::Code::busy ? CaptureCode::busy : CaptureCode::closed}, true});
             return;
           }
           start_capture_work(captures_.begin(ledger, std::move(root.value), std::move(request)), std::move(receipt), true);

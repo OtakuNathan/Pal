@@ -84,3 +84,20 @@ checking exclusive ownership, publication authority, and no early credit
 return. This models the FF queue/permit resource protocol, not a new
 business state machine. The full native CTest suite and 393 related
 pytest checks passed on the coherent development build.
+
+## Third completed batch
+
+- The synchronous journal compatibility path now reuses the FF reply
+  slots. Its resident asynchronous journal path is unchanged: it already
+  submits an owning command and consumes a typed SPSC receipt.
+- The execution file awaitable receiver stores only the lane and the exact
+  reply ticket. The lane's Lease-protected context slots own the file
+  work, including preview/reap/sweep/capture context; settlement consumes
+  that context before the result is moved to the caller. The FF blueprint
+  still suspends the owner rather than blocking it. The remaining
+  synchronous external command boundary has a separate bound of at most
+  256 callers, in addition to the existing logical credits. Rejection
+  returns the original typed full/closed result and releases the credit.
+
+All 71 execution/logical/snapshot checks and 40 journal/snapshot checks
+passed. Native CTest: 54/54, including the concurrent reply pool test.

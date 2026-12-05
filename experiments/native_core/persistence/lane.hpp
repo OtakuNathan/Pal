@@ -2,6 +2,7 @@
 #include "journal.hpp"
 #include "async_slot.hpp"
 #include "../execution/owner_cell.hpp"
+#include "../detail/blocking_replies.hpp"
 #if __has_include(<flux_foundry/executor/uv_executor.h>)
 #include <flux_foundry/executor/uv_executor.h>
 #else
@@ -25,6 +26,7 @@ class Lane {
   };
   std::optional<Start> start_;
   std::unique_ptr<AsyncTransport> async_;
+  ::pal::native_v1::detail::BlockingReplies<32, 256> replies_;
   uv_loop_t loop_{};
   uv_thread_t thread_{};
   std::binary_semaphore ready_{0};
@@ -59,20 +61,14 @@ class Lane {
   template <class F> Reply dispatch(F fn) noexcept {
     if(!init_.ok()) return {init_};
     if(async_) return {{Code::unavailable}};
-    struct Receipt {
-      std::binary_semaphore done{0};
-      Reply reply;
-    };
-    // Both parties retain this one completion receipt until semaphore
-    // release returns. There is no shared journal or escaping Lease.
-    auto receipt = std::make_shared<Receipt>();
-    Task task{[this, receipt, fn = std::move(fn)]() mutable noexcept {
-      receipt->reply = cell_->write(std::move(fn));
-      receipt->done.release();
-    }};
-    if(executor_->try_dispatch_batch(&task, 1) != 1) return {{Code::busy}};
-    receipt->done.acquire();
-    return std::move(receipt->reply);
+    auto ticket = replies_.try_reserve();
+    if(!ticket) return {{Code::busy}};
+    Task task{[this, ticket = *ticket, fn = std::move(fn)]() mutable noexcept { replies_.complete(ticket, cell_->write(std::move(fn))); }};
+    if(executor_->try_dispatch_batch(&task, 1) != 1) {
+      replies_.refuse(*ticket);
+      return {{Code::busy}};
+    }
+    return replies_.take<Reply>(*ticket);
   }
   template <class F> Admission submit(F fn) noexcept {
     if(!init_.ok()) return {init_};
@@ -92,7 +88,12 @@ class Lane {
   }
 
 public:
-  Lane(std::string root, Key key, bool read_only, bool async_mode = false) : start_(Start{std::move(root), std::move(key), read_only}) {
+  Lane(std::string root, Key key, bool read_only, bool async_mode = false)
+      : start_(Start{std::move(root), std::move(key), read_only}), replies_(async_mode ? 0 : 32) {
+    if(!async_mode && !replies_) {
+      init_.system = UV_ENOMEM;
+      return;
+    }
     if(async_mode) {
       async_ = std::make_unique<AsyncTransport>();
       init_ = async_->status();
