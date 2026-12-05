@@ -231,10 +231,7 @@ class GeminiDecoder final {
         step["arguments"] = ir::Json::object();
       }
     auto accounting = reporting.usage();
-    auto result =
-        status == "incomplete" && !draft.has_parts()
-            ? std::move(draft).seal_empty_length_result(config, std::move(steps), std::move(accounting), reporting.reported_identity())
-            : std::move(draft).seal_result(config, {{"steps", std::move(steps)}}, std::move(accounting), std::move(source), reporting.reported_identity());
+    auto result = std::move(draft).seal_result(config, {{"steps", std::move(steps)}}, std::move(accounting), std::move(source), reporting.reported_identity());
     if(std::holds_alternative<ir::ResponseRef>(result)) transition<Phase::Event::Settle>();
     return response_observation(std::move(result), ReplayProof::exact, reporting.take());
   }

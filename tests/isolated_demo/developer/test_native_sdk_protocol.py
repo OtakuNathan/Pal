@@ -300,8 +300,15 @@ def test_sdk_websocket_wire_scenarios_are_not_false_semantic_successes(driver, c
         # coherent assistant item lifecycle. Transport receipt success
         # is deliberately distinct from semantic response acceptance.
         result = run(driver, "openai_response", frames)
-        assert result["status"] == "failed"
-        assert result["extent"] == 2
+        if case["id"] == "incomplete_then_completed" and turn["frames"][-1].get("type") == "response.incomplete":
+            # Independent shape decoder preserves the explicit length receipt.
+            # The subscription assembly still requires response.completed.
+            assert result["status"] == "completed"
+            assert result["response"]["finish_reason"] == "length"
+            assert result["response"]["message"]["parts"] == []
+        else:
+            assert result["status"] == "failed"
+            assert result["extent"] == 2
 
 
 def documented_responses_reasoning_and_annotations():
@@ -716,3 +723,110 @@ def test_gemini_optional_delta_payload_is_not_untyped_wildcard(driver, mutation)
     result = run(driver, shape, response_frames(events))
     assert result["status"] == "failed"
     assert result["extent"] == 2
+
+
+@pytest.mark.parametrize("shape", ["openai_response", "openai_completion", "anthropic_messages", "gemini_interactions"])
+def test_explicit_empty_length_receipt_keeps_accounting_without_inventing_content(driver, shape):
+    if shape == "openai_response":
+        events = [{"type": "response.incomplete", "response": {
+            "id": "fixture", "status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"},
+            "output": [], "usage": {"input_tokens": 7, "output_tokens": 5}}}]
+    elif shape == "openai_completion":
+        events = [{"id": "fixture", "choices": [{"index": 0, "delta": {"role": "assistant", "content": None},
+                                               "finish_reason": "length"}]},
+                  {"id": "fixture", "choices": [], "usage": {"prompt_tokens": 7, "completion_tokens": 5}}]
+    elif shape == "anthropic_messages":
+        events = [{"type": "message_start", "message": {"id": "fixture", "role": "assistant", "content": [],
+                                                       "usage": {"input_tokens": 7, "output_tokens": 0}}},
+                  {"type": "message_delta", "delta": {"stop_reason": "max_tokens"}, "usage": {"output_tokens": 5}},
+                  {"type": "message_stop"}]
+    else:
+        events = [{"event_type": "interaction.completed", "interaction": {"id": "fixture", "status": "incomplete",
+                     "steps": [], "usage": {"total_input_tokens": 7, "total_output_tokens": 5}}}]
+    frames = response_frames(events)
+    if shape == "openai_completion":
+        frames.append({"event": "", "data": "[DONE]"})
+    result = run(driver, shape, frames)
+    assert result["status"] == "completed", result.get("diagnostic")
+    assert result["response"]["finish_reason"] == "length"
+    assert result["response"]["message"]["parts"] == []
+    assert not result["response"]["message"].get("replay")
+    assert result["response"]["usage"]["input_tokens"] == 7
+    assert result["response"]["usage"]["output_tokens"] == 5
+    assert result["tool_observations"] == result["tool_commits"] == 0
+
+
+@pytest.mark.parametrize("arguments", ['{"a":', '{}'])
+@pytest.mark.parametrize("mode", ["item_done", "terminal_only", "open_item", "contradictory_success", "changed_receipt"])
+def test_responses_explicit_incomplete_tool_is_never_authorized(driver, arguments, mode):
+    item = {"type": "function_call", "id": "item", "name": "fixture", "call_id": "call-fixture",
+            "arguments": arguments, "status": "incomplete"}
+    response = {"id": "fixture", "status": "incomplete",
+                "incomplete_details": {"reason": "max_output_tokens"}, "output": [item],
+                "usage": {"input_tokens": 7, "output_tokens": 5}}
+    events = [
+        {"type": "response.created", "response": {"id": "fixture", "status": "in_progress", "output": []}},
+        {"type": "response.output_item.added", "output_index": 0,
+         "item": {**item, "status": "in_progress", "arguments": ""}},
+        {"type": "response.function_call_arguments.delta", "output_index": 0, "item_id": "item", "delta": arguments},
+    ]
+    if mode != "open_item":
+        events.append({"type": "response.output_item.done", "output_index": 0, "item": dict(item)})
+    if mode == "contradictory_success":
+        response["status"] = "completed"
+        response.pop("incomplete_details")
+    if mode == "changed_receipt":
+        response["output"] = [{**item, "arguments": "changed"}]
+    events.append({"type": "response.completed" if mode == "contradictory_success" else "response.incomplete",
+                   "response": response})
+    if mode == "terminal_only":
+        events = events[-1:]
+    result = run(driver, "openai_response", response_frames(events))
+    assert result["tool_observations"] == result["tool_commits"] == 0
+    if mode in ("contradictory_success", "changed_receipt"):
+        assert result["status"] == "failed"
+        assert result["extent"] == 2
+        assert result["reported_output_tokens"] == 5
+    else:
+        assert result["status"] == "completed", result.get("diagnostic")
+        message = result["response"]["message"]
+        assert result["response"]["finish_reason"] == "length"
+        assert message["parts"] == []
+        assert message["replay"]["payload"]["output"] == []
+        assert message["replay"]["source_payload"]["output"] == [item]
+        assert result["response"]["usage"]["output_tokens"] == 5
+
+
+def test_responses_explicit_length_can_close_exact_partial_text(driver):
+    item = {"type": "message", "id": "item", "role": "assistant", "status": "incomplete",
+            "content": [{"type": "output_text", "text": "partial"}]}
+    events = [
+        {"type": "response.created", "response": {"id": "fixture", "status": "in_progress", "output": []}},
+        {"type": "response.output_item.added", "output_index": 0,
+         "item": {**item, "status": "in_progress", "content": []}},
+        {"type": "response.content_part.added", "output_index": 0, "item_id": "item", "content_index": 0,
+         "part": {"type": "output_text", "text": ""}},
+        {"type": "response.output_text.delta", "output_index": 0, "item_id": "item", "content_index": 0,
+         "delta": "partial"},
+        {"type": "response.incomplete", "response": {"id": "fixture", "status": "incomplete",
+         "incomplete_details": {"reason": "max_output_tokens"}, "output": [item]}},
+    ]
+    result = run(driver, "openai_response", response_frames(events))
+    assert result["status"] == "completed", result.get("diagnostic")
+    assert result["response"]["finish_reason"] == "length"
+    assert result["response"]["message"]["replay"]["payload"]["output"] == [item]
+    assert result["text"] == "partial"
+
+
+def test_anthropic_truncated_sdk_tool_keeps_raw_partial_evidence(driver):
+    path = CORPUS / "anthropic/incomplete_partial_json_response.sse"
+    frames = sse_frames(path.read_bytes())
+    raw = "".join(json.loads(f["data"])["delta"]["partial_json"] for f in frames
+                  if json.loads(f["data"]).get("delta", {}).get("type") == "input_json_delta")
+    result = run(driver, "anthropic_messages", frames)
+    assert result["status"] == "completed", result.get("diagnostic")
+    assert result["response"]["finish_reason"] == "length"
+    assert result["tool_observations"] == result["tool_commits"] == 0
+    replay = result["response"]["message"]["replay"]
+    assert replay["source_payload"]["content"][-1]["input"] == raw
+    assert all(item["type"] != "tool_use" for item in replay["payload"]["content"])

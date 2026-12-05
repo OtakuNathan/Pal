@@ -142,8 +142,12 @@ inline ir::Status response_call_header(ir::Json const& item, bool active = false
                "invalid responses argument representation");
   return {};
 }
+inline bool response_incomplete_call(ir::Json const& item) {
+  return item.is_object() && item.contains("type") && item.at("type") == "function_call" && item.contains("status") && item.at("status") == "incomplete";
+}
 inline ir::Result<ir::ToolCall> response_call(ir::Json const& item) {
   RESP_STATUS(response_call_header(item));
+  RESP_REQUIRE(!response_incomplete_call(item), "incomplete responses call has no execution authority");
   ir::Json args = ir::Json::object();
   if(present(item, "arguments")) {
     RESP_TRY(decoded, decode_arguments_result(item.at("arguments")));
@@ -209,6 +213,17 @@ inline ir::Result<bool> same_response_content(EndpointConfig const& config, ir::
   if(kind != right_kind) return false;
   if(kind == "function_call") {
     RESP_STATUS(response_call_header(left, active));
+    if(response_incomplete_call(right)) {
+      // Partial function arguments may not be valid JSON. They have no
+      // execution authority; validate identity and raw evidence only.
+      RESP_STATUS(response_call_header(right));
+      RESP_REQUIRE(present(right, "arguments"), "incomplete responses call has no argument receipt");
+      if(!active && !response_incomplete_call(left)) return false;
+      if(left.at("call_id") != right.at("call_id") || left.at("name") != right.at("name")) return false;
+      return (active && (!present(left, "arguments") || left.at("arguments").empty())) ||
+             (present(left, "arguments") && left.at("arguments") == right.at("arguments"));
+    }
+    if(response_incomplete_call(left)) return false;
     RESP_TRY(call, response_call(right));
     if(left.at("call_id") != call.call_id || left.at("name") != call.name) return false;
     if(active && (!present(left, "arguments") || left.at("arguments").empty() ||
@@ -330,15 +345,22 @@ class ResponsesDecoder final {
     return {};
   }
   ir::Status observe_reporting(ir::Json const& value, bool final, bool identity) {
-    RESP_STATUS(observe_evidence(value, final, identity));
     if(auto found = value.find("usage"); found != value.end() && found->is_object()) {
       usage.observe(*found, final);
       evidence.usage = usage.snapshot();
     }
-    return {};
+    return observe_evidence(value, final, identity);
   }
   ir::Status observe(ir::Json const& value, bool final = false) {
-    RESP_STATUS(draft.identity_result(value));
+    if(auto error = draft.identity_result(value)) {
+      // Billable counters remain useful evidence even when the semantic
+      // identity guard refuses a receipt. Do not adopt the foreign ID.
+      if(auto found = value.find("usage"); found != value.end() && found->is_object()) {
+        usage.observe(*found, final);
+        evidence.usage = usage.snapshot();
+      }
+      return error;
+    }
     return observe_reporting(value, final, true);
   }
   ir::Status observe_outer(ir::Json const& value, bool final) {
@@ -384,8 +406,15 @@ class ResponsesDecoder final {
       RESP_REQUIRE(final.is_array(), "invalid responses output");
       if(items.empty()) {
         for(auto const& item : final) {
-          RESP_TRY(read, read_response_item(config, draft, item, items.size()));
-          (void)read;
+          if(response_incomplete_call(item)) {
+            RESP_REQUIRE(finish == ir::Finish::length || finish == ir::Finish::content_filter, "incomplete response item in successful terminal");
+            RESP_STATUS(validate_model_item(config, item));
+            RESP_STATUS(response_call_header(item));
+            RESP_REQUIRE(present(item, "arguments"), "incomplete responses call has no argument receipt");
+          } else {
+            RESP_TRY(read, read_response_item(config, draft, item, items.size()));
+            (void)read;
+          }
           items.push_back(item);
         }
       } else {
@@ -405,8 +434,15 @@ class ResponsesDecoder final {
         RESP_REQUIRE(!present(item, "status") || item.at("status") == "completed", "incomplete response item in successful terminal");
     if(finish == ir::Finish::stop && draft.has_tools()) finish = ir::Finish::tool_calls;
     RESP_STATUS(draft.mark_result(finish));
+    std::optional<ir::Json> source;
+    if(finish == ir::Finish::length || finish == ir::Finish::content_filter) {
+      if(std::any_of(items.begin(), items.end(), response_incomplete_call)) {
+        source = ir::Json{{"output", items}};
+        items.erase(std::remove_if(items.begin(), items.end(), response_incomplete_call), items.end());
+      }
+    }
     auto accounting = usage.snapshot();
-    auto result = std::move(draft).seal_result(config, {{"output", std::move(items)}}, std::move(accounting));
+    auto result = std::move(draft).seal_result(config, {{"output", std::move(items)}}, std::move(accounting), std::move(source));
     if(std::holds_alternative<ir::ResponseRef>(result)) {
       terminal_output_proven_ = (finish == ir::Finish::stop || finish == ir::Finish::tool_calls) && present(response, "output") &&
                                 response.at("output").is_array() && !response.at("output").empty();
@@ -449,7 +485,7 @@ class ResponsesDecoder final {
     RESP_TRY(a, response_item_id(draft, *active, items.size()));
     RESP_TRY(id, response_item_id(draft, final, items.size()));
     RESP_REQUIRE(a == id, "responses item identity changed");
-    if(phase.state() == Phase::State::ArgumentsDone) {
+    if(phase.state() == Phase::State::ArgumentsDone && !response_incomplete_call(final)) {
       RESP_REQUIRE(present(final, "arguments"), "responses completed arguments missing");
       RESP_TRY(a_args, decode_arguments_result(active->at("arguments")));
       RESP_TRY(b_args, decode_arguments_result(final.at("arguments")));
@@ -464,14 +500,14 @@ class ResponsesDecoder final {
     if(implicit_block_close) transition<Phase::Event::CloseBlock>();
     ObservationBatchCore observations;
     RESP_TRY(item_kind, required_text(final, "type"));
-    if(item_kind == "function_call") {
+    if(item_kind == "function_call" && !response_incomplete_call(final)) {
       RESP_TRY(call, response_call(final));
       auto call_id = call.call_id;
       RESP_TRY(observed, draft.call_result(std::move(call)));
       RESP_STATUS(observations.add_result(std::move(observed)));
       RESP_TRY(committed, draft.commit_result(std::move(id), ItemKind::tool_call, std::move(call_id)));
       RESP_STATUS(observations.add_result(std::move(committed)));
-    } else {
+    } else if(item_kind != "function_call") {
       RESP_TRY(committed, draft.commit_result(std::move(id), item_kind == "reasoning" ? ItemKind::reasoning : ItemKind::message));
       RESP_STATUS(observations.add_result(std::move(committed)));
     }
@@ -498,6 +534,7 @@ class ResponsesDecoder final {
         bool final = value.contains("output") || value.contains("content");
         return ObservationBatchCore(provider_failed(std::move(value), final));
       }
+      RESP_STATUS(observe_reporting(value, true, false));
       RESP_TRY(status, required_text(value, "status"));
       RESP_REQUIRE(status == "completed" || status == "incomplete", "unsupported responses terminal status");
       RESP_REQUIRE(status != "completed" || !responses_evidence(value, "incomplete_details"), "contradictory response status");
@@ -533,12 +570,17 @@ class ResponsesDecoder final {
     }
     if(kind == completed || kind == incomplete) {
       auto const& response = event.payload;
+      RESP_STATUS(observe_reporting(response, true, false));
+      RESP_STATUS(observe_outer(event.evidence, true));
       auto status = kind == completed ? "completed" : "incomplete";
       if(present(response, "error")) return provider_error();
       RESP_REQUIRE(!present(response, "status") || response.at("status") == status, "responses terminal status mismatch");
       RESP_REQUIRE(kind != completed || !responses_evidence(response, "incomplete_details"), "contradictory response status");
       ObservationBatchCore observations;
-      if(kind == completed && active) {
+      const bool explicit_length = kind == incomplete && present(response, "incomplete_details") && response.at("incomplete_details").is_object() &&
+                                   present(response.at("incomplete_details"), "reason") &&
+                                   response.at("incomplete_details").at("reason") == "max_output_tokens";
+      if((kind == completed || explicit_length) && active) {
         // A terminal snapshot can prove the last item closed even when a
         // separate output_item.done was omitted. Only admit the complete
         // observed item, never invent omitted tool arguments or new items.
@@ -546,7 +588,9 @@ class ResponsesDecoder final {
                      "responses terminal with unclosed item");
         auto const& final = response.at("output").back();
         RESP_STATUS(draft.identity_result(response));
-        if(active->at("type") == "function_call") {
+        if(explicit_length && active->at("type") == "function_call")
+          RESP_REQUIRE(response_incomplete_call(final), "responses length terminal lacks incomplete tool receipt");
+        if(active->at("type") == "function_call" && !response_incomplete_call(final)) {
           RESP_REQUIRE(present(*active, "arguments") && !active->at("arguments").empty() && present(final, "arguments"),
                        "responses terminal lacks proven tool arguments");
           RESP_TRY(a, decode_arguments_result(active->at("arguments")));
@@ -686,12 +730,12 @@ class ResponsesDecoder final {
     }
     return semantic_error("unsupported responses event");
   }
-  static ir::Result<Observation> decode_result(EndpointConfig const& config, ir::Json value, std::string id) {
+  ir::Result<Observation> decode_result(EndpointConfig const& config, ir::Json value) {
+    RESP_STATUS(observe_reporting(value, true, false));
     RESP_TRY(status, required_text(value, "status"));
     RESP_REQUIRE(status == "completed" || status == "incomplete", "unsupported responses terminal status");
     RESP_REQUIRE(status != "completed" || !responses_evidence(value, "incomplete_details"), "contradictory response status");
-    ResponsesDecoder decoder(std::move(id));
-    return decoder.settle_terminal(config, value, status == "incomplete");
+    return settle_terminal(config, value, status == "incomplete");
   }
 
 public:
@@ -710,13 +754,13 @@ public:
   }
   Observation finish(EndpointConfig const&) && { return failed(ir_protocol_failure(semantic_error("responses stream missing semantic terminal"))); }
   static Observation decode(EndpointConfig const& config, ir::Json value, std::string id) {
+    ResponsesDecoder decoder(std::move(id));
     if(present(value, "error") || (present(value, "status") && (value.at("status") == "failed" || value.at("status") == "cancelled"))) {
-      ResponsesDecoder decoder(std::move(id));
       bool final = value.contains("output") || value.contains("content");
       return decoder.provider_failed(std::move(value), final);
     }
-    auto result = decode_result(config, std::move(value), std::move(id));
-    if(auto* failed = std::get_if<ir::Error>(&result)) return ir_protocol_failure(*failed);
+    auto result = decoder.decode_result(config, std::move(value));
+    if(auto* error = std::get_if<ir::Error>(&result)) return decoder.failed(ir_protocol_failure(*error));
     return std::move(std::get<Observation>(result));
   }
 };

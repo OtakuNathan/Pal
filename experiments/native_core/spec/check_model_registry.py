@@ -1038,6 +1038,8 @@ def main() -> int:
             ("responses_block_content_differs", r"evidence'=TRUE", r"evidence' \in BOOLEAN", "CloseBlockExact", "CloseBlock =="),
             ("responses_item_content_differs", r"evidence'=TRUE", r"evidence' \in BOOLEAN", "CloseItemExact", "CloseItem =="),
             ("responses_terminal_unverified", r"evidence'=TRUE", r"evidence' \in BOOLEAN", "SettledExact", "Settle =="),
+            ("responses_incomplete_tool_authority", r'IF kind="tool" /\ ~incomplete THEN', r'IF kind="tool" THEN', "NoIncompleteAuthority", "CloseItem =="),
+            ("responses_incomplete_success", r'(withheld={} \/ reason \in {"length","filter"})', r'TRUE', "TerminalWithheld", "Settle =="),
         ):
             path = work / name
             path.mkdir()

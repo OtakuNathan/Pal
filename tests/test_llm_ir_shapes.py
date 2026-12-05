@@ -780,7 +780,7 @@ class LLMIRShapeTests(unittest.TestCase):
                 JSONFrame(0, {"type": "response.output_text.delta", "delta": "partial"}),
                 JSONFrame(1, {"type": "response.output_item.added", "output_index": 1, "item": {"type": "function_call", "call_id": "call-1", "name": "read", "arguments": ""}}),
                 JSONFrame(2, {"type": "response.output_item.done", "output_index": 1, "item": {"type": "function_call", "call_id": "call-1", "name": "read", "arguments": '{"path":"a"}'}}),
-                JSONFrame(3, {"type": "response.incomplete", "response": {"usage": {}}}),
+                JSONFrame(3, {"type": "response.incomplete", "response": {"usage": {}, "incomplete_details": {"reason": "max_output_tokens"}}}),
             ],
             WireShape.ANTHROPIC_MESSAGES: [
                 JSONFrame(0, {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),

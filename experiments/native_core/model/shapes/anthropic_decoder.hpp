@@ -19,7 +19,7 @@ namespace pal::native_v1::model::shapes {
   if(auto* error = std::get_if<ir::Error>(&name##_result)) return *error;                                                                                      \
   auto name = std::move(std::get<0>(name##_result))
 
-inline ir::Result<ir::ToolCall> anthropic_call(EndpointConfig const& config, ir::Json const& block) {
+inline ir::Status anthropic_call_header(ir::Json const& block) {
   ANTHROPIC_STATUS(require_fields_result(block, {"type", "id", "name", "input", "caller", "toolset_name"}));
   if(present(block, "caller")) {
     auto const& caller = block.at("caller");
@@ -29,6 +29,13 @@ inline ir::Result<ir::ToolCall> anthropic_call(EndpointConfig const& config, ir:
   ANTHROPIC_REQUIRE(!present(block, "toolset_name") || (block.at("toolset_name").is_string() && block.at("toolset_name").get_ref<std::string const&>().empty()),
                     "messages toolset is not bound to the client tool surface");
   ANTHROPIC_REQUIRE(block.contains("type") && block.at("type") == "tool_use" && block.contains("input"), "invalid tool block");
+  ANTHROPIC_TRY(id, required_text(block, "id"));
+  ANTHROPIC_TRY(name, required_text(block, "name"));
+  ANTHROPIC_REQUIRE(!blank(id) && !blank(name), "invalid tool block identity");
+  return {};
+}
+inline ir::Result<ir::ToolCall> anthropic_call(EndpointConfig const& config, ir::Json const& block) {
+  ANTHROPIC_STATUS(anthropic_call_header(block));
   ANTHROPIC_TRY(id, required_text(block, "id"));
   ANTHROPIC_TRY(name, required_text(block, "name"));
   auto input = block.at("input");
@@ -153,6 +160,7 @@ class AnthropicDecoder final {
   bool usage_tier_reported = false;
   ir::Json blocks = ir::Json::array();
   std::string tool_input;
+  std::optional<ir::Json> abandoned_source;
   std::uint64_t unknown_activity_count = 0;
   bool refusal_details_seen = false;
   std::optional<std::string> stop_sequence, raw_stop_reason;
@@ -400,6 +408,8 @@ class AnthropicDecoder final {
         // Only this explicit terminal may abandon a speculative tool draft.
         ANTHROPIC_REQUIRE(wire.stop_reason && *wire.stop_reason == "max_tokens" && !blocks.empty() && blocks.back().at("type") == "tool_use",
                           "message delta before block stop");
+        abandoned_source = ir::Json{{"content", blocks}};
+        if(!tool_input.empty()) (*abandoned_source)["content"].back()["input"] = tool_input;
         blocks.erase(blocks.end() - 1);
         tool_input.clear();
         transition<Phase::Event::Abandon>();
@@ -443,22 +453,28 @@ class AnthropicDecoder final {
     ANTHROPIC_TRY(matches, replay.matches_result(draft));
     ANTHROPIC_REQUIRE(matches, "messages replay semantics changed");
     auto accounting = evidence.usage.value_or(ir::Usage{});
-    if(!draft.has_parts() && draft.finish_reason() == ir::Finish::length)
-      return std::move(draft).seal_empty_length_result(config, ir::Json::array(), std::move(accounting), reporting_identity());
-    return std::move(draft).seal_result(config, {{"content", std::move(blocks)}}, std::move(accounting), {}, reporting_identity());
+    return std::move(draft).seal_result(config, {{"content", std::move(blocks)}}, std::move(accounting), std::move(abandoned_source), reporting_identity());
   }
   ir::Result<ir::ResponseRef> decode_result(EndpointConfig const& config, ir::Json value) {
     ANTHROPIC_REQUIRE(value.is_object() && value.contains("role") && value.at("role") == "assistant", "non-assistant response");
     ANTHROPIC_REQUIRE(value.contains("content") && value.at("content").is_array(), "invalid message content");
     ANTHROPIC_STATUS(draft.identity_result(value));
-    auto const& content = value.at("content");
+    ANTHROPIC_TRY(raw, required_text(value, "stop_reason"));
+    auto content = std::move(value.at("content"));
+    std::optional<ir::Json> source;
+    // A non-stream truncated last tool block has no separate block-stop
+    // proof. Even a parseable partial object cannot establish authority.
+    if(raw == "max_tokens" && !content.empty() && content.back().is_object() && content.back().contains("type") && content.back().at("type") == "tool_use") {
+      ANTHROPIC_STATUS(anthropic_call_header(content.back()));
+      source = ir::Json{{"content", content}};
+      content.erase(content.end() - 1);
+    }
     for(std::size_t i = 0; i < content.size(); ++i) {
       auto result = read_anthropic_block(config, draft, content[i], i);
       if(auto* error = std::get_if<ir::Error>(&result)) return *error;
     }
     if(present(value, "stop_details")) ANTHROPIC_STATUS(anthropic_terminal_metadata(draft, value.at("stop_details"), true));
     if(present(value, "container")) ANTHROPIC_STATUS(anthropic_terminal_metadata(draft, value.at("container"), false));
-    ANTHROPIC_TRY(raw, required_text(value, "stop_reason"));
     ANTHROPIC_REQUIRE(!present(value, "stop_details") || raw == "refusal", "messages refusal details contradict stop reason");
     if(present(value, "stop_sequence")) {
       ANTHROPIC_REQUIRE(value.at("stop_sequence").is_string() && raw == "stop_sequence", "invalid messages stop sequence");
@@ -467,7 +483,7 @@ class AnthropicDecoder final {
     ANTHROPIC_TRY(reason, anthropic_finish(raw, draft.has_tools()));
     ANTHROPIC_STATUS(draft.mark_result(reason));
     auto accounting = evidence.usage.value_or(ir::Usage{});
-    return std::move(draft).seal_result(config, {{"content", content}}, std::move(accounting), {}, reporting_identity());
+    return std::move(draft).seal_result(config, {{"content", std::move(content)}}, std::move(accounting), std::move(source), reporting_identity());
   }
 
 public:

@@ -126,7 +126,10 @@ class ResponseBlockBuilder:
 
     def snapshot(self) -> ResponseBlockSnapshot:
         replay = None
-        if self.replay_payload:
+        if self.replay_payload and (
+            self.parts or self.finish_reason != LLMFinishReason.LENGTH or self.replay_source_payload
+            or any(self.replay_payload.get(key) for key in ("output", "content", "steps"))
+        ):
             replay = ReplayEnvelope(
                 wire_shape=self.context.wire_shape,
                 endpoint_id=self.context.endpoint_id,
@@ -180,9 +183,9 @@ class ResponseBlockBuilder:
         if not self.complete:
             self.complete = True
         response = self.snapshot()
-        if not response.message.parts and not (
-            response.finish_reason == LLMFinishReason.ERROR and self.metadata.get("provider_error")
-        ):
+        if not response.message.parts and response.finish_reason not in {
+            LLMFinishReason.LENGTH, LLMFinishReason.CONTENT_FILTER,
+        } and not (response.finish_reason == LLMFinishReason.ERROR and self.metadata.get("provider_error")):
             raise ShapeDecodeError("LLM response contained no assistant content or tool calls")
         return response
 

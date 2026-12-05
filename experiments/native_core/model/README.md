@@ -199,9 +199,12 @@ Terminal-only JSON frames produce a sealed result, not synthetic previews.
 
 Completion supports clean EOF after a known finish; Messages requires a
 valid message_stop following closed blocks and finish evidence. Responses
-and Interactions require a semantic terminal and matching closed item/step
-content and identity, including arguments and reasoning evidence. Gemini
-preserves an empty length receipt without inventing text. A provider failure
+and Interactions require a semantic terminal and matching item/step content
+and identity, including arguments and reasoning evidence. All four shapes
+preserve explicit empty length receipts without inventing text. An incomplete
+Responses function item, or the last non-stream Messages tool block without
+a closure proof on max_tokens, is retained as source evidence only and
+never receives tool authority. A provider failure
 carried inside successful HTTP status is distinct from a schema/protocol
 failure. These intentionally bounded policies do not imply support for
 arbitrary compatibility-provider extensions or malformed-argument recovery.

@@ -304,6 +304,14 @@ class AnthropicMessagesDecoder:
                     LLMFinishReason.ERROR,
                     LLMFinishReason.CONTENT_FILTER,
                 }:
+                    if reason == LLMFinishReason.LENGTH and self.tool_drafts:
+                        source = [dict(self.blocks[index]) for index in sorted(self.blocks)]
+                        for position, index in enumerate(sorted(self.blocks)):
+                            if index in self.tool_drafts:
+                                raw = "".join(self.tool_drafts[index].get("input_json", ()))
+                                if raw:
+                                    source[position]["input"] = raw
+                        self.builder.replay_source_payload = {"content": source}
                     self._discard_open_tools()
                     if reason in {
                         LLMFinishReason.ERROR,
@@ -339,6 +347,9 @@ class AnthropicMessagesDecoder:
         content = list(payload.get("content") or [])
         reason = canonical_finish_reason(payload.get("stop_reason") or "stop", has_tools=False)
         self.blocks = {index: dict(block) for index, block in enumerate(content) if isinstance(block, Mapping)}
+        if reason == LLMFinishReason.LENGTH and self.blocks and self.blocks[max(self.blocks)].get("type") == "tool_use":
+            self.builder.replay_source_payload = {"content": [self.blocks[index] for index in sorted(self.blocks)]}
+            self.blocks.pop(max(self.blocks))
         for index in sorted(self.blocks):
             block = self.blocks[index]
             block_type = str(block.get("type") or "")

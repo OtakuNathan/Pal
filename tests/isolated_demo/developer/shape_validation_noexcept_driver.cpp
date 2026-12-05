@@ -793,10 +793,13 @@ void anthropic_compact_contract() {
 template <class Decoder> ir::Json sdk_fixture(m::EndpointConfig config, ir::Json const& events) {
   Decoder decoder("sdk-fixture");
   std::string text, reasoning;
+  std::size_t tool_observations = 0, tool_commits = 0;
   std::optional<m::Observation> terminal;
   auto consume = [&](m::Observation value) {
     if(auto* delta = std::get_if<m::TextDelta>(&value)) text += delta->text;
     if(auto* delta = std::get_if<m::ReasoningDelta>(&value)) reasoning += delta->text;
+    if(std::holds_alternative<m::ToolDelta>(value)) ++tool_observations;
+    if(auto* commit = std::get_if<m::ItemCommitted>(&value); commit && commit->kind == m::ItemKind::tool_call) ++tool_commits;
     if(s::semantic_terminal(value)) {
       check(!terminal);
       terminal.emplace(std::move(value));
@@ -815,16 +818,28 @@ template <class Decoder> ir::Json sdk_fixture(m::EndpointConfig config, ir::Json
   if(auto* done = std::get_if<m::Completed>(&*terminal)) {
     auto encoded = ir::encode_response(*done->response);
     check(std::holds_alternative<ir::Json>(encoded));
-    return {{"status", "completed"}, {"response", std::move(std::get<ir::Json>(encoded))}, {"text", std::move(text)}, {"reasoning", std::move(reasoning)}};
+    return {{"status", "completed"},
+            {"response", std::move(std::get<ir::Json>(encoded))},
+            {"text", std::move(text)},
+            {"reasoning", std::move(reasoning)},
+            {"tool_observations", tool_observations},
+            {"tool_commits", tool_commits}};
   }
   if(auto* failure = std::get_if<m::Failure>(&*terminal))
     return {{"status", "failed"},
             {"kind", static_cast<int>(failure->kind)},
             {"extent", static_cast<int>(failure->extent)},
             {"diagnostic", failure->diagnostic},
+            {"reported_output_tokens", failure->evidence.usage ? ir::Json(failure->evidence.usage->output_tokens) : ir::Json(nullptr)},
             {"text", std::move(text)},
-            {"reasoning", std::move(reasoning)}};
-  return {{"status", "other_terminal"}, {"text", std::move(text)}, {"reasoning", std::move(reasoning)}};
+            {"reasoning", std::move(reasoning)},
+            {"tool_observations", tool_observations},
+            {"tool_commits", tool_commits}};
+  return {{"status", "other_terminal"},
+          {"text", std::move(text)},
+          {"reasoning", std::move(reasoning)},
+          {"tool_observations", tool_observations},
+          {"tool_commits", tool_commits}};
 }
 int sdk_fixture_main(std::string shape) {
   std::string input(std::istreambuf_iterator<char>(std::cin), {});
@@ -928,7 +943,7 @@ int main(int argc, char** argv) {
   {
     s::SemanticDraftCore draft("empty");
     check(!draft.mark_result(ir::Finish::length));
-    auto result = std::move(draft).seal_empty_length_result(config, ir::Json::array(), {});
+    auto result = std::move(draft).seal_empty_length_result(config, nullptr, {});
     auto* value = std::get_if<ir::ResponseRef>(&result);
     check(value && (*value)->finish_reason == ir::Finish::length && (*value)->message.parts.empty() && !(*value)->message.replay);
   }
@@ -1123,6 +1138,15 @@ int main(int argc, char** argv) {
       auto* refused = std::get_if<m::Failure>(&batch.first);
       check(refused && refused->diagnostic == "invalid messages usage service tier" && refused->evidence.usage && refused->evidence.usage->input_tokens == 5 &&
             refused->extent == m::Extent::submitted);
+    }
+    {
+      auto truncated = s::AnthropicDecoder::decode(config2, parse(R"({"role":"assistant","id":"g","stop_reason":"max_tokens",
+        "content":[{"type":"tool_use","id":"call-fixture","name":"fixture","input":{"partial":true}}],"usage":{"output_tokens":4}})"),
+                                                   "assistant");
+      auto* receipt = std::get_if<m::Completed>(&truncated);
+      check(receipt && receipt->response->finish_reason == ir::Finish::length && receipt->response->message.parts.empty() &&
+            receipt->response->message.replay && receipt->response->message.replay->payload.at("content").empty() &&
+            receipt->response->message.replay->source_payload && receipt->response->message.replay->source_payload->at("content").size() == 1);
     }
     auto start = R"({"type":"message_start","message":{"role":"assistant","content":[],"id":"g","usage":{"input_tokens":5}}})";
     s::AnthropicDecoder decoder("assistant");

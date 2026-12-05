@@ -231,7 +231,18 @@ public:
   }
   ir::Result<ir::ResponseRef> seal_result(EndpointConfig const& config, ir::Json replay, ir::Usage usage, std::optional<ir::Json> source = {},
                                           std::optional<ProviderIdentity> reporting = {}) && {
-    if(phase_.state() != SemanticDraftMachine::State::Finished || !finish_ || (response.message.parts.empty() && *finish_ != ir::Finish::content_filter))
+    if(phase_.state() != SemanticDraftMachine::State::Finished || !finish_) return terminal_refusal(semantic_error("stream has no semantic finish"));
+    if(response.message.parts.empty() && *finish_ == ir::Finish::length) {
+      // A documented output limit can be reached before visible content.
+      // Retain opaque replay items or explicitly withheld source evidence,
+      // but don't manufacture an assistant replay for an empty receipt.
+      bool retain = source.has_value();
+      for(auto key : {"output", "content", "steps"})
+        if(auto field = replay.find(key); field != replay.end() && field->is_array() && !field->empty()) retain = true;
+      return std::move(*this).seal_empty_length_result(config, retain ? std::move(replay) : ir::Json{}, std::move(usage), std::move(reporting),
+                                                       std::move(source));
+    }
+    if(response.message.parts.empty() && *finish_ != ir::Finish::content_filter)
       return terminal_refusal(semantic_error("stream has no completed assistant parts"));
     // LENGTH may contain closed or speculative calls. Their commitment
     // evidence, not the stop reason, controls output recovery and exposure.
@@ -251,8 +262,8 @@ public:
     response.usage = std::move(usage);
     return std::move(*this).publish(std::move(response));
   }
-  ir::Result<ir::ResponseRef> seal_empty_length_result(EndpointConfig const& config, ir::Json steps, ir::Usage usage,
-                                                       std::optional<ProviderIdentity> reporting = {}) && {
+  ir::Result<ir::ResponseRef> seal_empty_length_result(EndpointConfig const& config, ir::Json replay, ir::Usage usage,
+                                                       std::optional<ProviderIdentity> reporting = {}, std::optional<ir::Json> source = {}) && {
     if(phase_.state() != SemanticDraftMachine::State::Finished || finish_ != ir::Finish::length || !response.message.parts.empty())
       return terminal_refusal(semantic_error("invalid empty length settlement"));
     if(reporting) {
@@ -263,7 +274,7 @@ public:
     }
     response.finish_reason = ir::Finish::length;
     response.message.state = ir::State::complete;
-    if(!steps.empty()) response.message.replay = ir::Replay{config.shape, config.endpoint_id, config.model_id, {{"steps", std::move(steps)}}, {}};
+    if(!replay.is_null()) response.message.replay = ir::Replay{config.shape, config.endpoint_id, config.model_id, std::move(replay), std::move(source)};
     response.usage = std::move(usage);
     return std::move(*this).publish(std::move(response));
   }

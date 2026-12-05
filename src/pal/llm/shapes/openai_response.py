@@ -232,6 +232,20 @@ class OpenAIResponseCodec(ShapeCodecBase):
         return OpenAIResponseDecoder(context, subscription=self.subscription)
 
 
+def _incomplete_response_call(item: Mapping[str, Any]) -> bool:
+    return item.get("type") == "function_call" and item.get("status") == "incomplete"
+
+
+def _response_incomplete_reason(payload: Mapping[str, Any]) -> str:
+    details = payload.get("incomplete_details")
+    reason = details.get("reason") if isinstance(details, Mapping) else None
+    if reason == "max_output_tokens":
+        return "length"
+    if reason == "content_filter":
+        return "content_filter"
+    return "error"
+
+
 class OpenAIResponseDecoder:
     def __init__(self, context: ShapeContext, *, subscription: bool | None = None) -> None:
         self.context = context
@@ -297,7 +311,10 @@ class OpenAIResponseDecoder:
             updates.extend(self._finish_item(payload))
         elif event_type in {"response.completed", "response.incomplete", "response.failed"}:
             if isinstance(response, Mapping) and not self.builder.parts:
-                return self._feed_complete_response(dict(response))
+                final = dict(response)
+                if event_type != "response.completed":
+                    final.setdefault("status", "incomplete" if event_type == "response.incomplete" else "failed")
+                return self._feed_complete_response(final)
             if isinstance(response, Mapping) and isinstance(response.get("output"), (list, tuple)):
                 # Final items can carry opaque fields absent from deltas.
                 self.replay_items = {
@@ -305,7 +322,7 @@ class OpenAIResponseDecoder:
                     if isinstance(item, Mapping)
                 }
             status_reason = (
-                "length"
+                _response_incomplete_reason(response if isinstance(response, Mapping) else {})
                 if event_type == "response.incomplete"
                 else "error"
                 if event_type == "response.failed"
@@ -313,10 +330,14 @@ class OpenAIResponseDecoder:
                 if self.builder.has_tools
                 else "stop"
             )
-            if status_reason in {"length", "error"}:
+            if event_type == "response.completed" and any(_incomplete_response_call(item) for item in self.replay_items.values()):
+                status_reason = "error"
+            if status_reason in {"length", "error", "content_filter"}:
                 self._discard_open_tools()
-                if status_reason == "error":
+                if status_reason != "length":
                     self.builder.discard_tool_calls()
+                if status_reason == "error":
+                    self.builder.metadata["provider_error"] = json.dumps(diagnostic_value(thaw_json(response or {})), ensure_ascii=False)
             else:
                 updates.extend(self._finalize_tools())
             self._refresh_replay()
@@ -343,9 +364,13 @@ class OpenAIResponseDecoder:
         output = list(payload.get("output") or [])
         status = str(payload.get("status") or "").strip().lower()
         failed = status in {"failed", "error", "cancelled", "canceled"}
+        incomplete = bool(payload.get("incomplete_details") or status == "incomplete")
+        incomplete_finish = _response_incomplete_reason(payload) if incomplete else None
+        failed = failed or incomplete_finish == "error" or (
+            status == "completed" and any(isinstance(item, Mapping) and _incomplete_response_call(item) for item in output)
+        )
         if failed:
             self.builder.metadata["provider_error"] = json.dumps(diagnostic_value(thaw_json(payload)), ensure_ascii=False)
-        incomplete = payload.get("incomplete_details") or status == "incomplete"
         self.replay_items = {
             index: dict(item)
             for index, item in enumerate(output)
@@ -381,8 +406,10 @@ class OpenAIResponseDecoder:
                 if committed is not None:
                     updates.append(committed)
                 continue
-            item_complete = not incomplete or str(item.get("status") or "").lower() == "completed"
-            if kind == "function_call" and item_complete and not failed:
+            item_complete = not _incomplete_response_call(item) and (
+                not incomplete or str(item.get("status") or "").lower() == "completed"
+            )
+            if kind == "function_call" and item_complete and not failed and incomplete_finish != "content_filter":
                 call_id = str(item.get("call_id") or "").strip()
                 if not call_id:
                     self.replay_items.pop(index, None)
@@ -404,7 +431,7 @@ class OpenAIResponseDecoder:
         finish = (
             "error"
             if failed
-            else "length"
+            else incomplete_finish
             if incomplete
             else "tool_calls"
             if self.builder.has_tools
@@ -446,6 +473,10 @@ class OpenAIResponseDecoder:
         item = payload.get("item")
         if isinstance(item, Mapping):
             self.replay_items[index] = dict(item)
+            if _incomplete_response_call(item):
+                self.tool_drafts.pop(index, None)
+                self._refresh_replay()
+                return []
             if item.get("type") == "function_call":
                 draft = self.tool_drafts.setdefault(index, {"arguments": []})
                 draft["call_id"] = str(item.get("call_id") or draft.get("call_id") or "")
@@ -514,6 +545,9 @@ class OpenAIResponseDecoder:
             output = [self.replay_items[index] for index in sorted(self.replay_items)]
         else:
             output = _semantic_response_items(self.builder.parts)
+        if any(_incomplete_response_call(item) for item in output):
+            self.builder.replay_source_payload = {"output": output}
+            output = [item for item in output if not _incomplete_response_call(item)]
         self.builder.replay_payload = {"output": output}
 
 

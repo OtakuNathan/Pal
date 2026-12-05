@@ -167,6 +167,7 @@ ITEM_CASES = (
     pytest.param(gemini, case, id=f"{case}-{'gemini' if gemini else 'responses'}")
     for gemini in (False, True) for case in ITEM_CASES
 ] + [pytest.param(True, "empty_length", id="empty_length-gemini"),
+     pytest.param(False, "empty_length", id="empty_length-responses"),
      pytest.param(False, "sequence_malformed", id="sequence_malformed-responses"),
      *(pytest.param(True, case, id=f"{case}-gemini") for case in (
          "progress_flat", "progress_id_malformed", "progress_status_malformed", "progress_ambiguous_malformed",
@@ -212,7 +213,8 @@ def test_native_items(build, gemini, case):
             frames = events(gemini, status="incomplete" if case == "length" else "completed",
                             final=case != "no_final_items")
             if case == "empty_length":
-                frames = [{"event_type": "interaction.completed", "interaction": envelope(True, status="incomplete", output=[])}]
+                frames = ([{"event_type": "interaction.completed", "interaction": envelope(True, status="incomplete", output=[])}]
+                          if gemini else [{"type": "response.incomplete", "response": envelope(False, status="incomplete", output=[])}])
             elif case == "raw_sse":
                 frames = [envelope(gemini)]
             elif case == "terminal_only":

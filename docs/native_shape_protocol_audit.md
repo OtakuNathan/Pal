@@ -374,3 +374,32 @@ claimed as raw provider recordings), with native positive and negative
 comparisons. The shape driver and 193 boundary tests passed; actual
 TLC for ResponsesItemSafety, AnthropicBlockSafety, InteractionStepSafety,
 and SemanticDraftSafety passed. No topology was changed.
+
+### Terminal receipt and truncation audit
+
+OpenAI's reasoning guide explicitly permits max_output_tokens to end
+a response before visible output. Every shape now routes a proven empty
+length receipt through the existing SemanticDraft SealEmpty guard,
+preserving usage and explicit finish without inventing assistant text or
+an empty outbound replay. The application still refuses empty ordinary
+successful assistant turns; this is separate from provider wire syntax.
+
+A Responses function item explicitly marked incomplete is never a
+semantic call or commitment, even if its partial arguments happen to
+parse as an object. Its raw item is withheld in source_payload and
+removed from effective replay. A matching incomplete terminal may
+close the last raw item without granting authority. Completed terminal
+with incomplete items, mismatched partial evidence, or unproven tool
+arguments still fails. This rule is also modeled in ResponsesItemSafety:
+withheld and authorized item identities are disjoint, and a withheld item
+cannot settle as ordinary success. Both corresponding mutants are checked.
+
+Messages max_tokens may end before the last tool is complete. The
+streaming abandonment path now preserves the original partial argument
+bytes in source evidence; non-stream last tool items have no separate
+closure receipt, so max_tokens withholds that last call conservatively.
+Previously closed tools retain their original commitment evidence.
+The Responses decoder also records terminal accounting before checking
+semantic status/output/identity, including non-stream failure paths,
+without adopting a contradictory generation identity. No request was
+retransmitted during these offline checks.
