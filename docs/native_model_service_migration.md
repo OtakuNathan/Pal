@@ -55,7 +55,7 @@ automatic engine fallback is allowed at the final cutover.
   missing usage, reset and reload. Full local pytest batches, CTest,
   contract checks and actual TLC with relevant negative mutants; no-exception
   build, Valgrind and performance measurements. No GitHub pushes.
-- [ ] Derive human-format release from exact development commit. Externally
+- [x] Derive human-format release from exact development commit. Externally
   activate only the verified coherent generation while idle, protect
   configuration and L1; subsequent compatible peripheral hot reloads do
   not require host restart. No unauthorized paid provider probes.
@@ -1291,7 +1291,48 @@ The exact candidate was staged outside the working tree; all 13 native
 artifact paths matched build bytes and local shared-library linkage.
 Using the production system interpreter with the staged source and
 an isolated stub runtime successfully composed the native resident
-and a Bunshin Manager with the required semantic service. The final exact release full local pytest result is 10,756 passed, 183
-skipped, zero failed: core-a 3,545/2; core-b 3,561/11; bunshin-a
+and a Bunshin Manager with the required semantic service. The final exact
+release full local pytest result is 10,756 passed, 183 skipped, zero failed: core-a 3,545/2; core-b 3,561/11; bunshin-a
 1,976/70; bunshin-b 1,674/100 (pass/skip). Local CTest, contract and
 formal gates above are complete. Only live activation remains pending.
+
+
+### Live activation receipt (2026-12-05 02:42 UTC)
+
+Deployed the coherent human-format release
+`c422fdc1cd3dead0e2e896ae0e9be3613161d78d`, derived solely by formatting
+development commit `bc7b32547d6f16ac6470205d1cd7788fd0be28b7`. Relative to
+the exact tested code candidate `b40cdfe3`, the release changes only three
+documentation files and the independently smoke-tested benchmark script;
+all native and Python runtime source bytes and native artifacts are
+identical. Both parent and sidecar import and map the staged ABI 77 host,
+IR ABI 19 and resident extension from that release directory.
+
+Before externally restarting the service, the resident reported idle,
+zero active turns and zero queued messages. Bunshin reported zero active
+or materialized roles, zero pending events and zero unexpired leases;
+the existing operator-wait workflow was not changed. Restricted backup
+captured seven SQLite databases (each quick-check passed), encrypted
+resident checkpoint, result snapshots, configuration and prior service
+drop-in. The regular systemd restart completed with Result=success,
+resident PID 304811 (old 4084437), Manager PID 304817. Resident startup
+declares model=true, projection=true, direct=true, model_required=true;
+Manager live health declares `native_semantic_v3`. The real `/status`
+and control registry (14 commands, including model and refresh) are
+available; the startup log contained no error or traceback. The new
+resident reports the same active model and no new provider attempts.
+No real provider probe was submitted by this release procedure.
+
+The runtime configuration hash and all 22 enabled endpoint identities,
+wire and capability declarations are unchanged. Both previous and
+post-restart encrypted checkpoints authenticate and validate; the Memory
+module snapshot is exactly equal and the runtime identity is preserved
+(sequence 31699 to 31701, normal exit/execution state changes only).
+The current databases pass quick_check. Existing legacy checkpoint
+storage remains selected until explicit migration; no memory conversion
+or model switch was performed. The previous coherent release and protected
+rollback backup remain available. No GitHub push was made.
+
+This receipt is a post-deployment documentation commit on the development
+branch; the verified deployed human release stays pinned to its exact
+development parent and is not merged back.
