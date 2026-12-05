@@ -377,9 +377,9 @@ public:
     Unlock unlock;
     return lane_->drop_keepalive(std::move(value));
   }
-  auto resume_access(std::string value) noexcept {
+  auto user_selected(::pal::native_v1::model::HostAccessSelection value) noexcept {
     Unlock unlock;
-    return lane_->resume_access(std::move(value));
+    return lane_->user_selected(std::move(value));
   }
   auto activate_endpoint(std::string value) noexcept {
     Unlock unlock;

@@ -632,9 +632,6 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       s.pending_index = 0;
       return complete<CancelResult>(done, CancelSignalled{});
     }
-    template <class Done> portal::async_submission execute(ResumeAccess, Done done) {
-      return complete<CloseResult>(done, unsupported_request("model access resume unavailable"));
-    }
     template <class Done> portal::async_submission execute(DeactivateTransport, Done done) { return complete<CloseResult>(done, Joined{}); }
     template <class Done> portal::async_submission execute(RetireCacheTurn cmd, Done done) {
       if(cmd.turn.empty()) return complete<CacheRetireResult>(done, invalid_shape_request("empty cache turn retirement"));

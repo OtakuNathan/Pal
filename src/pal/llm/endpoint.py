@@ -36,8 +36,8 @@ from pal.llm.model_hooks import ModelHookRegistry
 from pal.llm.native_model_service import NativeCarrierSettlement, NativeCacheLifetime, NativeBindingPolicy
 from pal.llm.native_model_service import NativeAttemptRejected, NativeAuxKind, NativeBudgetPlan, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeModelHost, NativeModelError, NativeFailure, FailureKind, SubmissionExtent
 from pal.llm.request_contracts import NativeGenerationInput
-from pal.llm.native_model_invocation import marker_keepalive_supported, native_cache_lifetime, native_binding_policy, native_observer_context
-from pal.llm.native_model_invocation import _failure as native_failure_exception, native_subscription_account, native_subscription_available, resume_native_subscription, NativePreparedEvidence, NativeGenerationSettlement, NativeProjectionBridge, NativePull, NativeRouteAdmission, NativeRouteReason, NativeRetainedPrefix, NativeUpdate, anthropic_keepalive_supported, invoke_native_anthropic_keepalive, iterate_native_auxiliary, iterate_native_model
+from pal.llm.native_model_invocation import marker_keepalive_supported, native_cache_lifetime, native_binding_policy, native_observer_context, apply_native_user_selection
+from pal.llm.native_model_invocation import _failure as native_failure_exception, native_subscription_available, NativePreparedEvidence, NativeGenerationSettlement, NativeProjectionBridge, NativePull, NativeRouteAdmission, NativeRouteReason, NativeRetainedPrefix, NativeUpdate, anthropic_keepalive_supported, invoke_native_anthropic_keepalive, iterate_native_auxiliary, iterate_native_model
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint, compile_endpoint_codec
 from pal.llm.endpoint_spec import LLMEndpointSpec, endpoint_spec_fingerprint
 from pal.llm.prompt_cache import PromptCacheCoordinator
@@ -180,7 +180,7 @@ class ShapeEndpointInvoker:
             host = self.native_model_host
             if (not self.native_model_auto or not self.native_direct_projection or host is None
                     or not host.secret_store_configured or not host.supports_api_key_access
-                    or not host.supports_subscription_access or not host.supports_retained_marker_keepalive or not host.owns_cache_lifetime
+                    or not host.supports_subscription_access or not host.supports_user_selection or not host.supports_retained_marker_keepalive or not host.owns_cache_lifetime
                     or not host.owns_binding_policy or not host.owns_initial_count_settlement or not host.owns_anchor_source
                     or not host.plans_budget or not host.joins_budget_count or not host.retains_count_input):
                 raise RuntimeError("native-only model composition is missing its direct access capabilities")
@@ -218,18 +218,23 @@ class ShapeEndpointInvoker:
                         self.native_model_host.activate_endpoint("")
             return refreshed
 
-    def resume_subscription(self, endpoint: LLMEndpointModel) -> None:
+    def user_selected(self, endpoint: LLMEndpointModel) -> None:
         with self._binding_lock:
             host = self.native_model_host
-            if host is not None and self.native_direct_projection and native_subscription_available(host):
-                binding = self._binding(endpoint)
-                if isinstance(binding, LLMEndpoint) and native_subscription_account(binding) is not None:
-                    resume_native_subscription(host, binding)
-                    return
             if self.native_model_required:
-                raise self._native_required_error("compatibility subscription resume")
+                if host is None or not self.native_direct_projection:
+                    raise self._native_required_error("model access selection")
+                apply_native_user_selection(host, self._binding(endpoint))
+                return
+            if host is not None and self.native_direct_projection and host.supports_user_selection:
+                apply_native_user_selection(host, self._binding(endpoint))
+                return
             if isinstance(self.transport, DirectEndpointTransport):
                 self.transport.resume_subscription(endpoint)
+
+    def resume_subscription(self, endpoint: LLMEndpointModel) -> None:
+        """Legacy explicit user-action spelling; not used by the control plane."""
+        self.user_selected(endpoint)
 
     def activate_endpoint(self, endpoint_id: str) -> None:
         if self.native_model_host is not None and self.native_model_host.supports_transport_retirement:

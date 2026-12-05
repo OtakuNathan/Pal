@@ -66,7 +66,9 @@ Python 的冷绑定入口为 [`src/pal/llm/endpoint_spec.py`](../src/pal/llm/end
 
 ## 3. 为什么需要类型擦除，而不是模板实例化整个系统
 
-唯一 `.def` 使用 `PAL_MODEL_RPC(name, Result, Argument, start_or_settle)`。当前包括 generate、prepare_aux、recover_transform、next、cancel、close、resume_access、deactivate_transport、retire_cache_turn、prepare/drop_keepalive、compact、count。
+唯一 `.def` 使用 `PAL_MODEL_RPC(name, Result, Argument, start_or_settle)`。当前包括 generate、prepare_aux、recover_transform、next、cancel、close、deactivate_transport、retire_cache_turn、prepare/drop_keepalive、compact、count。
+
+ABI 80 增加模型 assembly 的冷访问选择契约：ModelHost `user_selected` 接收经过校验的 Endpoint Descriptor（不含已解析密钥），由 `ModelAssembler::on_user_selected` 返回 `not_applicable` / `no_change` / `rearmed` 或 typed failure。选择不构建请求、不挂载 Shape、不刷新 OAuth Token；订阅模型自身可通过原 SecretIo 事务解除 usage pause。常规 `activate_endpoint` 仍仅处理 transport 退役，不调用访问选择。旧 `ResumeAccess` 已从 Shape Service 删除。异步冷访问调用的 image pin 由 Model Registry 保留至回调返回和 owner-lane collection；生成关系与 `ModelColdAccessSafety` 验证独立的回收义务。
 
 - `model_import.inc` 是 Portal 投影，不是重复定义。
 - `Service` 的虚方法由同一个 `.def` 生成；每个方法的参数、结果仍有静态类型。

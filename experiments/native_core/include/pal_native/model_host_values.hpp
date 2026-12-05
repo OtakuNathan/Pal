@@ -15,6 +15,10 @@
 #include <string_view>
 
 namespace pal::native_v1::model {
+struct HostAccessSelection {
+  std::string image;
+  ColdAccessSelection input;
+};
 struct HostCacheLifetimeQuery {
   std::string image;
   CacheLifetimeQuery query;

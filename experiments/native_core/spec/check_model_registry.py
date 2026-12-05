@@ -57,6 +57,19 @@ def main() -> int:
             check(SPEC / f"{name}.tla", name)
         safety = SPEC / "ModelRegistrySafety.tla"
         check(safety, safety.stem, support=True)
+        cold_access = SPEC / "ModelColdAccessSafety.tla"
+        check(cold_access, cold_access.stem, support=True)
+        cold_mutant = work / "cold_access_early_unload"
+        cold_mutant.mkdir()
+        cold_source = cold_access.read_text()
+        guard = r'/\ generation="Retired" /\ ~pin /\ ~running /\ ~callback'
+        if guard not in cold_source:
+            raise AssertionError("cold access reclaim guard missing")
+        mutant = cold_mutant / cold_access.name
+        mutant.write_text(cold_source.replace(guard, r'/\ generation="Retired"', 1))
+        (cold_mutant / "ModelColdAccessSafety.cfg").write_text(
+            "SPECIFICATION Spec\nINVARIANT NoUnloadLive\nCHECK_DEADLOCK FALSE\n")
+        check(mutant, cold_mutant.name, support=True, invariant="NoUnloadLive")
         mutants = (
             ("stale_start", r'/\ generation="Active" /\ pending>0 /\ stack<Limit',
              r'/\ generation \in {"Active","Retired"} /\ pending>0 /\ stack<Limit', "NewOnlyActive"),

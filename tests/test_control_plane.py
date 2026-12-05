@@ -180,7 +180,7 @@ class _FakeLLMRuntime(NonStreamingLLM):
     def close(self) -> None:
         pass
 
-    def resume_subscription(self, endpoint_id: str) -> bool:
+    def user_selected(self, endpoint_id: str) -> bool:
         return False
 
     def refresh_runtime_settings(self) -> None:

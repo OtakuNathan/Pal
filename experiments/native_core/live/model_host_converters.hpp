@@ -1,5 +1,20 @@
 #pragma once
 namespace portal {
+template <> struct py_backend::converter<::pal::native_v1::model::HostAccessSelection> {
+  using Input = ::pal::native_v1::model::HostAccessSelection;
+  static optional<Input> from(context_t& ctx, PyObject* value) {
+    if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 9) return {};
+    std::array<std::string, 9> fields;
+    for(int i = 0; i < 9; ++i) {
+      auto text = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, i));
+      if(!text) return {};
+      fields[i] = std::move(*text);
+    }
+    return Input{std::move(fields[0]),
+                 {std::move(fields[1]), std::move(fields[2]), std::move(fields[3]), std::move(fields[4]), std::move(fields[5]), std::move(fields[6]),
+                  std::move(fields[7]), std::move(fields[8])}};
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::HostBindingPolicyQuery> {
   using Input = ::pal::native_v1::model::HostBindingPolicyQuery;
   static optional<Input> from(context_t& ctx, PyObject* value) {
@@ -2196,6 +2211,13 @@ template <> struct py_backend::converter<pal_live::PresentationPoll> {
 };
 template <> struct py_backend::converter<::pal::native_v1::model::CancelResult> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::model::CancelResult const& value) { return model_host_py_detail::acknowledgement(ctx, value); }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::AccessSelectionResult> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::AccessSelectionResult const& value) {
+    using namespace model_host_py_detail;
+    if(auto* error = std::get_if<m::Failure>(&value)) return tagged(1, failure(ctx, *error));
+    return tagged(0, history_py_detail::checked(PyLong_FromLong(static_cast<long>(std::get<m::AccessSelectionDisposition>(value)))));
+  }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::CloseResult> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::model::CloseResult const& value) {

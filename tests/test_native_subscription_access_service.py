@@ -7,6 +7,7 @@ import time
 import pytest
 
 from pal.llm.chatgpt import API_URL, QUOTA_CODE, ChatGPTError
+from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.native_model_service import (AccessPauseReceipt, NativeModelError, NativeModelHost,
     NativeModelMountError, RegistryCode, SubmissionExtent)
 from pal.llm.native_model_invocation import (NativeRouteAdmission, NativeRouteReason, NativeProjectionBridge,
@@ -38,7 +39,7 @@ def test_native_subscription_model_owns_profile_and_paused_admission(native_modu
         assert failure.access is not None and failure.access.code == QUOTA_CODE
         assert failure.access.pause is AccessPauseReceipt.PERSISTED
         assert failure.provider_detail is None
-        host.resume_access("chatgpt")
+        assert host.user_selected("chatgpt_assembly", LLMEndpointSpec.from_value(endpoint())) == "rearmed"
         assert json.loads(store.get_secret(REF))["usage_paused"] is False
         opened = host.generate("chatgpt", authored_request(), "admitted", stream=True, timeout_ms=1000, config=config())
         # The socket is lazy: disposing an unpulled generation submits no provider request.
@@ -120,12 +121,42 @@ def test_native_subscription_authorization_applies_to_retained_generation(native
             host.generate("chatgpt", req, "retained", stream=True, timeout_ms=1000,
                           config=config(), generation_input=retained)
         assert refused.value.failure.access.code == QUOTA_CODE
-        host.resume_access("chatgpt")
+        assert host.user_selected("chatgpt_assembly", LLMEndpointSpec.from_value(endpoint())) == "rearmed"
         retained = host.measure_budget("chatgpt", req.logical_scope_id, "", req,
                                        limits=limits, retain_generate=True).generation_input
         opened = host.generate("chatgpt", req, "retained", stream=True, timeout_ms=1000,
                                config=config(), generation_input=retained)
         host.close_stream(opened.stream_id)
+        assert host.shutdown()
+    finally:
+        host.close()
+
+
+def test_cold_user_selection_rearms_without_mount_or_refresh(native_module, tmp_path, monkeypatch):
+    from pal.llm.endpoint_spec import LLMEndpointSpec
+    from pal.llm.native_model_invocation import apply_native_user_selection
+
+    store = EncryptedFileSecretStore(tmp_path / "secrets.json")
+    value = seed(store, expiry=time.time() - 600)
+    value["usage_paused"] = True
+    store.set_secret(REF, json.dumps(value))
+    host = NativeModelHost(native_module)
+    try:
+        host.configure_secrets(tmp_path)
+        def forbidden(*args, **kwargs):
+            raise AssertionError("cold selection must not mount a shape or resume a live stream")
+        monkeypatch.setattr(host, "mount", forbidden)
+        assert not hasattr(host, "resume_access")
+        bound = DirectEndpointTransport(credential_resolver=forbidden).bind(endpoint())
+        assert apply_native_user_selection(host, bound) == "rearmed"
+        after = json.loads(store.get_secret(REF))
+        assert after == {**value, "usage_paused": False}
+        assert apply_native_user_selection(host, bound) == "no_change"
+        invalid = replace(LLMEndpointSpec.from_value(endpoint()), base_url="https://example.invalid/v1")
+        with pytest.raises(NativeModelError) as refused:
+            host.user_selected("chatgpt_assembly", invalid)
+        assert refused.value.failure.extent is SubmissionExtent.NOT_SUBMITTED
+        assert json.loads(store.get_secret(REF)) == after
         assert host.shutdown()
     finally:
         host.close()

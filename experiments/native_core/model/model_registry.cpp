@@ -53,6 +53,7 @@ public:
   void* strategy_library = nullptr;
   ServiceDestroy destroy_service{};
   Service* service = nullptr;
+  bool access_only = false;
   bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
   ~Generation() {
     if(!on_owner()) {
@@ -92,7 +93,7 @@ public:
   bool idle_retired() const noexcept {
     return on_owner() && state_.read([](GenerationState const& s) { return s.phase.state() == GenerationMachine::State::Retired && s.on_stack == 0; });
   }
-  bool quiescent() const noexcept { return idle_retired() && service && service->quiescent(); }
+  bool quiescent() const noexcept { return idle_retired() && (access_only || (service && service->quiescent())); }
   bool reclaim() noexcept {
     return on_owner() && state_.write([](GenerationState& s) { return s.on_stack == 0 && s.phase.dispatch<GenerationMachine::Event::Reclaim>(); });
   }
@@ -324,6 +325,44 @@ RegistryValue<Result> describe_assembly(std::filesystem::path image, Query query
   if(!owner) return {{RegistryCode::bind_refused}};
   return {{}, describe(*owner, std::move(query))};
 }
+}
+Registry::AccessSelection Registry::on_user_selected(std::filesystem::path image, ColdAccessSelection input, IoPorts ports) noexcept {
+  auto fail = [](FailureKind kind, std::string diagnostic) -> AccessSelection {
+    return AccessSelectionResult(Failure{kind, Extent::not_submitted, std::move(diagnostic), {}});
+  };
+  if(!state_->on_owner() || !state_->data.read([](RegistryData const& d) { return d.phase.state() == RegistryMachine::State::Open; }))
+    return fail(FailureKind::closed, "model access selection registry unavailable");
+  if(input.endpoint.empty() || input.model.empty() || input.url.empty() || input.shape.empty())
+    return fail(FailureKind::invalid_request, "invalid cold endpoint selection");
+  std::error_code error;
+  if(!image.is_absolute() || !std::filesystem::is_regular_file(image, error)) return fail(FailureKind::invalid_request, "invalid model access image");
+  auto generation = std::make_shared<Generation>();
+  generation->assembly_library = ::dlopen(image.c_str(), RTLD_NOW | RTLD_LOCAL);
+  if(!generation->assembly_library) return fail(FailureKind::unavailable, "model access image open failed");
+  ::dlerror();
+  auto entry = reinterpret_cast<AssemblyEntry>(::dlsym(generation->assembly_library, "pal_model_assembly_v1"));
+  if(::dlerror() || !entry) return fail(FailureKind::unsupported, "model access image entry missing");
+  auto* model = entry();
+  if(!model || model->version != module_abi || model->size != sizeof(ModelAssemblyV1) || !model->identity || !*model->identity || !model->create ||
+     !model->destroy)
+    return fail(FailureKind::unsupported, "model access image ABI mismatch");
+  auto owner = std::unique_ptr<ModelAssembler, void (*)(ModelAssembler*) noexcept>(model->create(), model->destroy);
+  if(!owner) return fail(FailureKind::unavailable, "model access image construction refused");
+  auto prepared = owner->on_user_selected(std::move(input), std::move(ports));
+  if(auto* immediate = std::get_if<AccessSelectionResult>(&prepared)) return std::move(*immediate);
+  // An access-only operation has no active generation mapping. Anchor its
+  // image as retired for the same joined collection boundary as stream work.
+  // The one prepared invocation is the only settlement authority.
+  generation->access_only = true;
+  if(!state_->data.write([generation](RegistryData& data) {
+       if(data.phase.state() != RegistryMachine::State::Open || data.retired.size() == data.retired.max_size()) return false;
+       data.retired.reserve(data.retired.size() + 1);
+       if(!generation->publish() || !generation->retire()) invariant("model access selection generation relation violated");
+       data.retired.push_back(generation);
+       return true;
+     }))
+    return fail(FailureKind::unavailable, "model access selection capacity");
+  return BoundInvocation<AccessSelectionResult>(std::move(generation), std::move(std::get<portal::invocation<AccessSelectionResult>>(prepared)), false);
 }
 RegistryValue<CacheLifetime> Registry::describe_cache(std::filesystem::path image, CacheLifetimeQuery query) const noexcept {
   if(!state_->on_owner()) return {{RegistryCode::wrong_owner}};

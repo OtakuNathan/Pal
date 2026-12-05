@@ -1338,16 +1338,14 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
             if host.retains_mount_plan else config)
 
 
+def apply_native_user_selection(host: NativeModelHost, binding: EndpointCodec) -> str:
+    # Cold image selection is data composition, not a provider access decision.
+    return host.user_selected(_native_model_assembly(binding) or "default_assembly", binding.spec)
+
+
 def resume_native_subscription(host: NativeModelHost, binding: LLMEndpoint) -> None:
-    account = native_subscription_account(binding)
-    if account is None or not native_subscription_available(host):
-        raise _unsupported("native subscription resume binding")
-    config = host.cached_access_plan(binding.spec.endpoint_id, binding.lineage_generation, "subscription:" + account)
-    if config is None:
-        from pal.llm.ir import GenerationPolicyIR
-        config = _native_config(host, binding, LLMRequestIR((), (), GenerationPolicyIR(1)))
-    host.mount(config)
-    host.resume_access(binding.spec.endpoint_id)
+    # Compatibility spelling for an explicit user selection; no dummy mount.
+    apply_native_user_selection(host, binding)
 
 
 def _measured_layout(endpoint: str, request: LLMRequestIR, bridge: NativeProjectionBridge | None) -> tuple[NativeLeftToken | None, NativeInputLayout]:

@@ -1295,12 +1295,16 @@ class LLMRuntime:
             "credentials_refreshed": credentials_refreshed,
         }
 
-    def resume_subscription(self, endpoint_id: str) -> None:
-        """Explicit user action, deliberately separate from endpoint activation."""
+    def user_selected(self, endpoint_id: str) -> None:
+        """Explicit user intent; only the endpoint access owner interprets it."""
         endpoint = self._endpoint_by_id(endpoint_id)
         invoker = self._managed_invoker()
         if endpoint is not None and invoker is not None:
-            invoker.resume_subscription(endpoint)
+            invoker.user_selected(endpoint)
+
+    def resume_subscription(self, endpoint_id: str) -> None:
+        """Legacy explicit user action spelling."""
+        self.user_selected(endpoint_id)
 
     def set_active_endpoint(self, endpoint_id: str) -> str:
         normalized = str(endpoint_id or "").strip()
@@ -1331,7 +1335,7 @@ class LLMRuntime:
                     raise ValueError("Active model configuration changed during selection.")
                 self.set_think_level(think_level, endpoint_id=endpoint_id)
                 self.set_active_endpoint(endpoint_id)
-                self.resume_subscription(endpoint_id)
+                self.user_selected(endpoint_id)
         except Exception:
             self.active_endpoint_id, self.think_level = previous, previous_think
             self._observed_configured_selection = observed

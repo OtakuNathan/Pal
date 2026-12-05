@@ -1014,3 +1014,40 @@ def test_native_control_selection_refuses_scoped_or_active_history_before_using_
     assert memory.native_control_history() is None
     assert store.select_native_history("").batches[0].message_ids == ("u",)
     assert selection.read_left()[0].text == "fixed"
+
+
+def test_strict_native_selection_commit_uses_cold_model_access(native_module, tmp_path, monkeypatch):
+    from pal.core.runtime_config import RuntimeConfig
+    from pal.llm.endpoint import ShapeEndpointInvoker
+    from pal.llm.native_model_service import NativeModelHost
+    from pal.llm.native_model_invocation import NativeProjectionBridge
+    from pal.llm.transport import DirectEndpointTransport
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("selection must not mount a generation or access provider credentials")
+
+    source = endpoint()
+    targets = tuple(endpoint(name, f"fixture-{name}", provider=provider, wire_shape=shape,
+                             base_url="https://example.invalid/v1", supports_vision=False)
+                    for name, provider, shape in (("response", "openai", "openai_response"),
+                        ("completion", "deepseek", "openai_completion"),
+                        ("messages", "anthropic", "anthropic_messages"),
+                        ("interactions", "google", "gemini_interactions")))
+    host = NativeModelHost(native_module)
+    host.configure_secrets(tmp_path)
+    invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden),
+        native_model_host=host, native_model_auto=True, native_model_required=True,
+        native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    settings = Settings()
+    runtime = LLMRuntime(EndpointResolver(endpoints=(source, *targets)), settings,
+        config=RuntimeConfig(runtime_root=tmp_path), endpoint_invoker=invoker)
+    try:
+        monkeypatch.setattr(host, "mount", forbidden)
+        assert not hasattr(host, "resume_access")
+        monkeypatch.setattr(invoker.transport, "frames", forbidden)
+        for target in targets:
+            runtime.apply_model_selection(target.endpoint_id, "low")
+            assert settings.active == runtime.active_endpoint_id == target.endpoint_id
+            runtime.resume_subscription(target.endpoint_id)
+    finally:
+        runtime.close()

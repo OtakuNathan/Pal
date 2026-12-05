@@ -1,0 +1,56 @@
+# Native human control plane migration
+
+Baseline: development `b7be3b5a`, legacy control behavior as oracle. Keep the
+native model-facing tool surface and human-only control namespace separate.
+Unknown slash-prefixed user text remains ordinary user input; recognized
+commands and structured interactions never become model tool calls. Preserve
+existing plugin API, reply route, user scope, source provenance and lifecycle.
+
+## Phases and admission gates
+
+1. **Model access boundary** (current implementation): ABI 80, cold typed
+   `user_selected` assembly operation; no shape mount, dummy request or network
+   authentication on model selection. API-key/local default access policy returns
+   `not_applicable`. Subscription image owns local usage-pause rearm; actual
+   authorization/expiry refresh stays at generation admission. Shape service
+   no longer has `ResumeAccess`. The current Python selection transaction calls
+   the generic intent as an intermediate facade, not a provider-specific branch.
+2. Native envelope, trusted ingress classification, native slash lexer; preserve
+   actual user/interaction and ordinary-event accounting and route authority.
+3. Native control registry, generation-qualified route IDs, FF/Portal dispatch,
+   plugin publication/withdrawal and exact joined receipts using the existing
+   lifecycle machinery. No new model-visible route or tool capability.
+4. Native resident control domain: pending built-in requests, scope/expiry,
+   model selection advice + compact + settings CAS, reset/compact/think/status/
+   interrupt/log/btw/catalog. Existing SQLite and memory-domain cold I/O stay
+   behind typed effects; plugin domain state stays with plugin owners. Only one
+   authority for resident selection, no Python state-machine mirror.
+5. Remove old routing and built-in transaction authority from strict native
+   production path. Explicit Python-core remains the comparison/rollback path.
+   Validate native and Python parity, generated Jacquard relation and full TLC,
+   local CI, private resident workflow and shutdown with Valgrind. Do not claim
+   release or touch the live process before the complete gates pass.
+
+## Phase 1 evidence
+
+The assembly-only access invocation's image lifetime uses the existing generated
+ModelGenerationPhase with an owner-anchored retired pin (not an active shape
+mapping). `ModelColdAccessSafety` checks the joined reclamation dependency and
+rejects an early-unload mutant. A synchronous no-op creates no mounted service.
+The Python strict composition requires the new capability flag. Control
+selection/reselection dispatches `user_selected`; the old spelling remains only
+as a Python compatibility API. Subsequent native transaction migration must
+capture configuration generation and exact selection scope, preserve successful
+Compact independently of selection failure, and distinguish committed access
+mutation, settings commit and delivery outcomes. No live activation.
+
+Local phase-1 checks: full native build (including exception-disabled model
+targets, checked Lease), CTest 55/55, focused Python regression 204 passed,
+architecture regression 22 passed, both generated relations checked and
+cold-access TLC positive/early-unload mutant verified. Standalone registry
+Memcheck: zero definite/indirect/possible loss and zero errors. Python fixture
+Memcheck: 2,664 definite bytes (23 blocks), zero indirect; 2,360 bytes (19
+blocks) independently reproduced by import-only cryptography, 64 bytes from
+glibc `_dl_close_worker` during assembly unload, and three 80-byte unresolved
+records. No invalid memory accesses reported. Do not interpret this as
+whole-process leak freedom; repeat private resident Memcheck at final acceptance.

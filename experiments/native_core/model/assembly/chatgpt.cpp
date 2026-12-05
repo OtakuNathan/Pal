@@ -52,6 +52,20 @@ public:
   BindingPolicy describe_binding(BindingPolicyQuery query) const noexcept override { return assembly::binding::compile(std::move(query)); }
   CacheLifetime describe_cache(CacheLifetimeQuery query) const noexcept override { return assembly::builtin_cache_lifetime(std::move(query)); }
 
+  PreparedAccessSelection on_user_selected(ColdAccessSelection input, IoPorts io) noexcept override {
+    if(input.auth != "oauth") return ModelAssembler::on_user_selected(std::move(input), std::move(io));
+    constexpr std::string_view prefix = "pal.chatgpt:";
+    while(input.url.ends_with('/')) input.url.pop_back();
+    if(input.shape != "openai_response" || input.transport != "websocket" || input.url != subscription::api_url || input.profile != subscription::profile ||
+       !input.credential_ref.starts_with(prefix) || input.credential_ref.size() == prefix.size() || !io.secrets)
+      return AccessSelectionResult(subscription::access_failure("invalid_access_selection", FailureKind::invalid_request));
+    auto account = input.credential_ref.substr(prefix.size());
+    if(account.find_first_of(" \t\r\n") != std::string::npos || account.find('\0') != std::string::npos)
+      return AccessSelectionResult(subscription::access_failure("invalid_access_selection", FailureKind::invalid_request));
+    // Resume only mutates the local pause bit; no HTTP authority is needed.
+    auto access = std::make_shared<subscription::SubscriptionAccess>(std::move(io.secrets), nullptr, std::move(account));
+    return access->user_selected();
+  }
   ServiceBinding bind(EndpointConfig config, IoPorts io, std::unique_ptr<ShapeFactory> shape, StrategyAccess strategy) noexcept override {
     if(!shape || config.shape.value != "openai_response" || config.model_id.empty() || config.base_url.empty()) return {{RegistryCode::bind_refused}};
     // Subscription's public profile has semantic checkpoint only and no

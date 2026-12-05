@@ -891,6 +891,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MODEL_VISION_PROJECTION_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_API_KEY_ACCESS_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_SUBSCRIPTION_ACCESS_ENABLED", model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_USER_SELECTION_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_SECRET_STORE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_TRANSPORT_RETIREMENT_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_GENERATION_CONTEXT_ENABLED", model_enabled) != 0 ||

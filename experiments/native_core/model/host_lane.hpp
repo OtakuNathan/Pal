@@ -1884,13 +1884,13 @@ public:
     }
     invoke(slot->service.drop_keepalive({std::move(slot->ticket)}), Extent::not_submitted, std::move(done));
   }
-  template <class Done> void resume_access(std::string endpoint, Done done) {
-    auto service = registry_.bind(std::move(endpoint));
-    if(!service) {
-      done(CloseResult(host_failure(FailureKind::closed, Extent::not_submitted, "native model access binding unavailable")));
+  template <class Done> void user_selected(HostAccessSelection input, Done done) {
+    auto selected = registry_.on_user_selected(std::move(input.image), std::move(input.input), {{}, {}, {}, secrets_});
+    if(auto* immediate = std::get_if<AccessSelectionResult>(&selected)) {
+      done(std::move(*immediate));
       return;
     }
-    invoke(service.resume_access({}), Extent::not_submitted, std::move(done));
+    invoke(std::move(std::get<BoundInvocation<AccessSelectionResult>>(selected)), Extent::not_submitted, std::move(done));
   }
   template <class Done> void activate_endpoint(std::string endpoint, Done done) {
     auto services = registry_.settlement_services();
@@ -2505,7 +2505,7 @@ public:
   HOST_OPERATION(accept_stream, HostNumber, CloseResult, unknown)
   HOST_OPERATION(drop_keepalive, HostDropKeepalive, CloseResult, not_submitted)
   HOST_OPERATION(activate_endpoint, std::string, CloseResult, not_submitted)
-  HOST_OPERATION(resume_access, std::string, CloseResult, not_submitted)
+  HOST_OPERATION(user_selected, HostAccessSelection, AccessSelectionResult, not_submitted)
   HOST_OPERATION(retire_cache_turn, RetireCacheTurn, CacheRetireResult, not_submitted)
   HOST_OPERATION(count, HostRequest, CountResult, not_submitted)
   HOST_OPERATION(compact, HostCompact, CompactResult, not_submitted)

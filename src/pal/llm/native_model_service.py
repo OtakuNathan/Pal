@@ -1015,7 +1015,7 @@ class NativeModelBinding(Protocol):
     def prepare_keepalive(self, value: tuple[int, str, int, bool]) -> Tagged: ...
     def drop_keepalive(self, token: int) -> Tagged: ...
     def configure_secrets(self, value: tuple[str, str, str]) -> Tagged: ...
-    def resume_access(self, endpoint: str) -> Tagged: ...
+    def user_selected(self, value: tuple[str, str, str, str, str, str, str, str, str]) -> Tagged: ...
     def activate_endpoint(self, endpoint: str) -> Tagged: ...
     def retire_cache_turn(self, turn: str) -> Tagged: ...
     def count(self, value: RequestValue) -> Tagged: ...
@@ -1135,6 +1135,7 @@ class NativeModelModule(Protocol):
     MODEL_TRANSPORT_RETIREMENT_ENABLED: int
     MODEL_SECRET_STORE_ENABLED: int
     MODEL_SUBSCRIPTION_ACCESS_ENABLED: int
+    MODEL_USER_SELECTION_ENABLED: int
     MODEL_VISION_PROJECTION_ENABLED: int
     MODEL_ANTHROPIC_SCOPE_RETIREMENT_ENABLED: int
     MODEL_ANTHROPIC_LEDGER_OBSERVATION_ENABLED: int
@@ -1249,6 +1250,10 @@ class NativeModelHost:
             self.supports_subscription_access = binding_module.MODEL_SUBSCRIPTION_ACCESS_ENABLED == 1
         except AttributeError:
             self.supports_subscription_access = False
+        try:
+            self.supports_user_selection = binding_module.MODEL_USER_SELECTION_ENABLED == 1
+        except AttributeError:
+            self.supports_user_selection = False
         try:
             self.supports_secret_store = binding_module.MODEL_SECRET_STORE_ENABLED == 1
         except AttributeError:
@@ -1534,13 +1539,6 @@ class NativeModelHost:
         if (cached is not None and cached.generation is generation and cached.credential == credential
                 and self._exact_plan_bindings(bindings) and cached.bindings == bindings
                 and cached.cache_affinity == cache_affinity):
-            return cached.plan
-        return None
-
-    def cached_access_plan(self, endpoint: str, generation: object, identity: str) -> NativeEndpointPlan | None:
-        """Cold model-access control only; no request admission authority."""
-        cached = self._endpoint_plans.get(endpoint)
-        if cached is not None and cached.generation is generation and cached.credential == identity:
             return cached.plan
         return None
 
@@ -2700,10 +2698,18 @@ class NativeModelHost:
             raise LLMTransportError("native keepalive host unavailable")
         _tagged(self._require().drop_keepalive(token))
 
-    def resume_access(self, endpoint: str) -> None:
-        if not self.supports_subscription_access:
-            raise LLMTransportError("native model access unavailable")
-        _tagged(self._require().resume_access(endpoint))
+    def user_selected(self, assembly: str, spec: LLMEndpointSpec) -> str:
+        """Explicit user selection through the model image, without generation admission."""
+        if not self.supports_user_selection:
+            raise LLMTransportError("native model user-selection contract unavailable")
+        profile = spec.capabilities_blob.get("access_profile") or ""
+        if not isinstance(profile, str):
+            raise LLMTransportError("invalid cold endpoint access profile")
+        value = _tagged(self._require().user_selected((str(self._image(assembly)), spec.endpoint_id, spec.model_id,
+            spec.base_url, spec.wire_shape, spec.auth_kind, spec.transport, spec.credential_ref, profile)))
+        if type(value) is not int or value not in (0, 1, 2):
+            raise LLMTransportError("invalid native access selection receipt")
+        return ("not_applicable", "no_change", "rearmed")[value]
 
     def activate_endpoint(self, endpoint: str) -> None:
         if not self.supports_transport_retirement:

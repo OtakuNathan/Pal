@@ -59,7 +59,6 @@ struct Close {
 };
 // Cold transport retirement preserves accepted semantic/projection state.
 struct DeactivateTransport {};
-struct ResumeAccess {};
 // Turn close is an owner-lifecycle action, not a provider operation.
 struct RetireCacheTurn {
   std::string turn;
@@ -342,6 +341,12 @@ struct Joined {
   bool carrier_requires_current_left = false;
 };
 using CloseResult = std::variant<Joined, Failure>;
+// A cold, explicitly user-initiated selection has no generation admission.
+struct ColdAccessSelection {
+  std::string endpoint, model, url, shape, auth, transport, credential_ref, profile;
+};
+enum class AccessSelectionDisposition : std::uint8_t { not_applicable, no_change, rearmed };
+using AccessSelectionResult = std::variant<AccessSelectionDisposition, Failure>;
 using CacheRetireResult = std::variant<CacheTurnRetired, Failure>;
 enum class GenerationTransport : std::uint8_t { http, websocket };
 struct EndpointConfig {

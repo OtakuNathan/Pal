@@ -32,7 +32,7 @@ class IndependentInvoker:
         self.prepared = tuple(endpoints)
         self.delegate.prepare_endpoints(self.prepared)
 
-    def resume_subscription(self, endpoint):
+    def user_selected(self, endpoint):
         self.subscriptions.append(endpoint.endpoint_id)
 
     def invoke(self, endpoint, request, **kwargs):

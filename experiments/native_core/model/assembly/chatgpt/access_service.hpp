@@ -175,26 +175,9 @@ class AccessService final : public Service {
       return portal::async_submission::accept();
     }));
   }
-  portal::invocation<CloseResult> resume() {
-    return portal::erase_invocation(portal::make_invocation<CloseResult>(context_, [](Context& ctx, auto done) mutable noexcept {
-      invoke(ctx.access->exchange(AccessIntent::resume),
-             [owner = ctx.shared_from_this(), done = std::move(done)](flux_foundry::result_t<AccessReply, portal::async_error> value) mutable noexcept {
-               if(!value.has_value()) {
-                 done.finish(portal::async_result<CloseResult>(CloseResult(access_failure("secret_store_unavailable", FailureKind::unavailable))));
-                 return;
-               }
-               auto result = std::move(value.value());
-               if(auto* failure = std::get_if<Failure>(&result)) done.finish(portal::async_result<CloseResult>(CloseResult(std::move(*failure))));
-               else if(std::holds_alternative<AccessChanged>(result)) done.finish(portal::async_result<CloseResult>(CloseResult(Joined{})));
-               else done.finish(portal::async_result<CloseResult>(CloseResult(access_failure("invalid_access_receipt", FailureKind::protocol))));
-             });
-      return portal::async_submission::accept();
-    }));
-  }
   template <class R, class A> portal::invocation<R> route(A command, portal::invocation<R> (Service::*method)(A)) {
     if constexpr(std::is_same_v<A, Generate>) return authorize(std::move(command));
     else if constexpr(std::is_same_v<A, Next>) return observe(std::move(command));
-    else if constexpr(std::is_same_v<A, ResumeAccess>) return resume();
     else if constexpr(std::is_same_v<A, Close> || std::is_same_v<A, Cancel>) {
       // Check at invocation start, not at preparation: a lower terminal
       // may have joined and started its durable quota effect in between.

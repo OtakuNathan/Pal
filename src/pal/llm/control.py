@@ -136,9 +136,12 @@ class LLMControl:
             return
         if target_id == llm.active_endpoint_id:
             self._discard_model_selection_draft(action.route.control_scope_key)
-            # Explicitly reselecting a subscription endpoint is also its
-            # existing usage-pause recovery action.
-            llm.resume_subscription(target_id)
+            # Explicit user selection is interpreted only by the endpoint.
+            try:
+                llm.user_selected(target_id)
+            except Exception as exc:
+                await self._host.reply(action, f"Cannot reselect model: {exception_reason(exc)}")
+                return
             await self._host.deliver(presentation.think_panel_delivery(
                 action.route, llm.thinking_status(target_id), back_to_models=True,
             ))

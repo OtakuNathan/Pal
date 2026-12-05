@@ -6,7 +6,6 @@ PAL_MODEL_RPC(recover_transform, pal::native_v1::model::RecoveryResult, pal::nat
 PAL_MODEL_RPC(next, pal::native_v1::model::Observation, pal::native_v1::model::Next, settle)
 PAL_MODEL_RPC(cancel, pal::native_v1::model::CancelResult, pal::native_v1::model::Cancel, settle)
 PAL_MODEL_RPC(close, pal::native_v1::model::CloseResult, pal::native_v1::model::Close, settle)
-PAL_MODEL_RPC(resume_access, pal::native_v1::model::CloseResult, pal::native_v1::model::ResumeAccess, start)
 PAL_MODEL_RPC(deactivate_transport, pal::native_v1::model::CloseResult, pal::native_v1::model::DeactivateTransport, settle)
 PAL_MODEL_RPC(retire_cache_turn, pal::native_v1::model::CacheRetireResult, pal::native_v1::model::RetireCacheTurn, settle)
 PAL_MODEL_RPC(prepare_keepalive, pal::native_v1::model::GenerateResult, pal::native_v1::model::PrepareKeepalive, start)

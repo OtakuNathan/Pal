@@ -94,7 +94,7 @@ class ManagerSemanticInvoker:
     def prepare_endpoints(self, _endpoints: Iterable[LLMEndpointModel]) -> None:
         pass
 
-    def resume_subscription(self, _endpoint: LLMEndpointModel) -> None:
+    def user_selected(self, _endpoint: LLMEndpointModel) -> None:
         raise PermissionError("role cannot resume a host subscription")
 
     def refresh_credentials(self) -> bool:

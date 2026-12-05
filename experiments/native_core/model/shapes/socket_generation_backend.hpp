@@ -471,9 +471,6 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
       return complete<GenerateResult>(done, unsupported_request("socket keepalive operation"));
     }
     template <class Done> portal::async_submission execute(DropKeepalive, Done done) { return complete<CloseResult>(done, Joined{}); }
-    template <class Done> portal::async_submission execute(ResumeAccess, Done done) {
-      return complete<CloseResult>(done, unsupported_request("model access resume unavailable"));
-    }
     template <class Done> portal::async_submission execute(DeactivateTransport, Done done) {
       // A cleared binding cannot return an old active carrier to idle.
       // Its next acquisition advances the epoch before publishing a new carrier.

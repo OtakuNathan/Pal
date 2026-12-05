@@ -15,6 +15,7 @@ struct ServiceDestroy {
 };
 using OwnedService = std::unique_ptr<Service, ServiceDestroy>;
 using ServiceBinding = RegistryValue<OwnedService>;
+using PreparedAccessSelection = std::variant<AccessSelectionResult, portal::invocation<AccessSelectionResult>>;
 
 // Factories consume configuration and IO capabilities by value. There is no
 // templated composition or provider-name dispatch in the resident.
@@ -33,6 +34,12 @@ public:
     BindingPolicy refused;
     refused.diagnostic = "model image did not declare endpoint binding policy";
     return refused;
+  }
+  // The assembly owns access behavior; default key/local strategies do not
+  // read credentials for an explicit user selection. No shape is mounted.
+  virtual PreparedAccessSelection on_user_selected(ColdAccessSelection input, IoPorts) noexcept {
+    if(input.auth == "api_key_ref" || input.auth == "local_provider_auth") return AccessSelectionResult(AccessSelectionDisposition::not_applicable);
+    return AccessSelectionResult(Failure{FailureKind::unsupported, Extent::not_submitted, "model image has no access selection policy", {}});
   }
   virtual ~ModelAssembler() = default;
 };

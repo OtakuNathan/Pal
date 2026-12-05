@@ -238,7 +238,7 @@ class AccessService final : public Service {
         }
       }
       if constexpr(std::is_same_v<A, Next> || std::is_same_v<A, Close> || std::is_same_v<A, Cancel> || std::is_same_v<A, DropKeepalive> ||
-                   std::is_same_v<A, ResumeAccess> || std::is_same_v<A, PrepareKeepalive>) {
+                   std::is_same_v<A, PrepareKeepalive>) {
         if(ctx.phase.state() != BindingMachine::State::Bound) {
           done.finish(portal::async_result<R>(R(refused("native API key service has no admitted operation", FailureKind::invalid_request))));
           return portal::async_submission::accept();

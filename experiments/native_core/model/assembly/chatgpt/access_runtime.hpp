@@ -286,6 +286,14 @@ class AccessRun final : public std::enable_shared_from_this<AccessRun> {
         release(access_failure("reauthorization_required"));
         return;
       }
+      if(!valid_flag(record_, "usage_paused")) {
+        release(access_failure("reauthorization_required"));
+        return;
+      }
+      if(intent_ == AccessIntent::resume && !flag(record_, "usage_paused")) {
+        release(AccessChanged{});
+        return;
+      }
       commit(AccessChanged{true}, change_pause(std::move(record_), intent_ == AccessIntent::pause));
       return;
     }
@@ -352,6 +360,21 @@ class SubscriptionAccess final : public std::enable_shared_from_this<Subscriptio
 public:
   SubscriptionAccess(std::shared_ptr<SecretIo> store, std::shared_ptr<HttpIo> http, std::string account)
       : store_(std::move(store)), http_(std::move(http)), account_(std::move(account)) {}
+  portal::invocation<AccessSelectionResult> user_selected() {
+    return portal::erase_invocation(
+        portal::make_invocation<AccessSelectionResult>(shared_from_this(), [](SubscriptionAccess& owner, auto token) mutable noexcept {
+          auto run = std::make_shared<AccessRun>(owner.store_, owner.http_, owner.account_, AccessIntent::resume,
+                                                 [token = std::move(token)](AccessReply result) mutable noexcept {
+                                                   AccessSelectionResult selection = access_failure("invalid_access_receipt", FailureKind::protocol);
+                                                   if(auto* failure = std::get_if<Failure>(&result)) selection = std::move(*failure);
+                                                   else if(auto* changed = std::get_if<AccessChanged>(&result))
+                                                     selection = changed->changed ? AccessSelectionDisposition::rearmed : AccessSelectionDisposition::no_change;
+                                                   token.finish(portal::async_result<AccessSelectionResult>(std::move(selection)));
+                                                 });
+          run->start();
+          return portal::async_submission::accept();
+        }));
+  }
   portal::invocation<AccessReply> exchange(AccessIntent intent) {
     return portal::erase_invocation(portal::make_invocation<AccessReply>(shared_from_this(), [intent](SubscriptionAccess& owner, auto token) mutable noexcept {
       auto run =
