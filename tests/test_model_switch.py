@@ -910,6 +910,81 @@ def test_native_model_switch_uses_exact_control_history_without_materializing(na
         runtime.close()
 
 
+def test_strict_native_switch_refusal_is_compaction_advice_not_generate_admission(native_module, tmp_path, monkeypatch):
+    import pytest
+    from pal.core.runtime_config import RuntimeConfig
+    from pal.llm.endpoint import ShapeEndpointInvoker
+    from pal.llm.ir import ThinkingLevel
+    from pal.llm.native_model_service import NativeModelHost
+    from pal.llm.native_model_invocation import NativeProjectionBridge
+    from pal.llm.request_contracts import NativeSwitchPrompt
+    from pal.llm.transport import DirectEndpointTransport
+    from pal.memory.native_turn_storage import native_turn_table_factory, NativeTurnTable
+    from pal.memory.native_selection import NativeSelectedTurn
+    from pal.memory.turn_ir import L1TurnStore, L1TurnIR, L1TurnState
+    from pal.memory.service import InMemoryL1Store, MemoryService
+
+    if not getattr(native_module, "HISTORY_CONTROL_SELECTION_ENABLED", False) or not getattr(native_module, "MODEL_BUDGET_POLICY_ENABLED", False):
+        pytest.skip("native control selection and model budget required")
+    source, target = endpoint(), endpoint("b", "gpt-6-astra")
+    other_service = endpoint("other", credential_ref="OTHER_TEST_KEY")
+    host = NativeModelHost(native_module)
+    host.configure_secrets(tmp_path)
+    monkeypatch.setenv("SHARED_TEST_KEY", "synthetic-offline")
+    def fail(*args, **kwargs):
+        pytest.fail("switch advice materialized native L or attempted provider I/O")
+    invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=fail),
+        native_model_host=host, native_model_auto=True, native_model_required=True,
+        native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    settings = Settings()
+    runtime = LLMRuntime(EndpointResolver(endpoints=(source, target, other_service)), settings,
+                         config=RuntimeConfig(runtime_root=tmp_path), endpoint_invoker=invoker)
+    initial_selection = settings.active, dict(settings.think)
+    fixed = LLMRequestIR((LLMMessageIR(MessageRole.SYSTEM, (TextPartIR("fixed"),), message_id="fixed"),),
+                         (), GenerationPolicyIR(max_output_tokens=100, thinking_level=ThinkingLevel.LOW))
+    opaque = reasoning_message()
+    ordinary_replay = replace(opaque, replay=replace(opaque.replay, payload={
+        "output": [{"id": "m1", "type": "message", "role": "assistant",
+                    "content": [{"type": "output_text", "text": "answer"}]}],
+    }))
+    def capture(messages):
+        turns = (L1TurnIR("L", messages, L1TurnState.SETTLED),) if messages else ()
+        memory = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(turns, table_factory=native_turn_table_factory(native_module))))
+        return NativeSwitchPrompt(fixed, memory.native_control_history())
+    user = LLMMessageIR(MessageRole.USER, (TextPartIR("question"),), message_id="u")
+    continuity = replace(user, semantic_kind="conversation_continuity")
+    try:
+        assert runtime.supports_native_switch_advice("b")
+        monkeypatch.setattr(invoker.transport, "frames", fail)
+        monkeypatch.setattr(runtime, "_count_native_program", fail)
+        monkeypatch.setattr(runtime, "_count_payload", fail)
+        monkeypatch.setattr(NativeTurnTable, "get", fail)
+        monkeypatch.setattr(NativeSelectedTurn, "materialize", fail)
+        monkeypatch.setattr(NativeSwitchPrompt, "compatibility_request", fail)
+        assert not runtime.model_switch_advice("b", capture(())).compact_required
+        assert not runtime.model_switch_advice("b", capture((continuity,))).compact_required
+        for message in (opaque, ordinary_replay):
+            prompt = capture((user, message))
+            assert not runtime.model_switch_advice("a", prompt).compact_required
+            advice = runtime.model_switch_advice("b", prompt)
+            assert advice.compact_required
+            assert advice.target_input_budget > 0
+            with pytest.raises(LLMRequestPreparationError, match="history_features"):
+                runtime._compile_request(target, prompt.budget_request())
+            # A generic compile without replay validation is NOT switch advice.
+            with pytest.raises(LLMRequestPreparationError, match="history_features"):
+                runtime._compile_request(target, prompt.budget_request(), check_replay=False)
+        # No cross-model handoff and no opaque reasoning: admission alone
+        # requires Compact when the same model has a different access identity.
+        assert runtime.model_switch_advice("other", capture((user, ordinary_replay))).compact_required
+        invalid_fixed = replace(fixed, messages=(replace(fixed.messages[0], metadata={"unknown_field": True}),))
+        with pytest.raises(LLMRequestPreparationError, match="history_features"):
+            runtime.model_switch_advice("b", replace(capture((user, opaque)), fixed=invalid_fixed))
+        assert (settings.active, settings.think) == initial_selection
+    finally:
+        runtime.close()
+
+
 def test_native_control_selection_refuses_scoped_or_active_history_before_using_settled_pin(native_module):
     import pytest
     from pal.llm.ir import InstructionScopeIR

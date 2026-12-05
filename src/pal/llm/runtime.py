@@ -31,7 +31,7 @@ from pal.llm.contracts import (
 from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
-from pal.llm.native_model_invocation import _failure as native_failure_exception, NativeDelay, NativePull, NativeProgramItem, materialize_presentation, join_native_recovery_count, native_binding_policy
+from pal.llm.native_model_invocation import _failure as native_failure_exception, NativeDelay, NativePull, NativeProgramItem, materialize_presentation, join_native_recovery_count, native_binding_policy, NativeRouteReason
 from pal.llm.native_model_service import RecoveryAction, NativeRecoveryBudgetReceipt, NativeStreamReceipt, NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeRoutePolicy, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import CacheTurnInvokerPort, KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort, SemanticRequestInvokerPort, SemanticCompactInvokerPort, SemanticRetryInvokerPort, SemanticGenerationInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
@@ -1357,6 +1357,10 @@ class LLMRuntime:
             return None
         host = self._native_budget_host(endpoint, fixed)
         if host is None:
+            if self._native_model_required():
+                assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
+                reason = self.endpoint_invoker.native_model_route(endpoint, self._native_route_request(endpoint, fixed))
+                raise LLMRequestPreparationError(f"native-only request route is not admitted ({reason.value})")
             return None
         request = capture.budget_request()
         # Advice never sends. A history binding refusal is the answer to this
@@ -1369,6 +1373,14 @@ class LLMRuntime:
                         if self._native_model_required() and isinstance(self.endpoint_invoker,ShapeEndpointInvoker) else None)
         guard = without_replay_payload(self._native_replay_policy(endpoint,bindings,check_replay=True,host=host,effort_updates=effort_updates))
         incompatible = capture.history.unbound_opaque
+        if self._native_model_required():
+            assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
+            # Admission also covers nonopaque replay, images and other history
+            # features outside the narrower opaque-replay guard below.
+            reason = self.endpoint_invoker.native_model_route(endpoint, prepared.request)
+            if reason not in {NativeRouteReason.DIRECT, NativeRouteReason.HISTORY}:
+                raise LLMRequestPreparationError(f"native-only request route is not admitted ({reason.value})")
+            incompatible = incompatible or reason is NativeRouteReason.HISTORY
         try:
             host.measure_budget(endpoint.endpoint_id, _SWITCH_HISTORY_SCOPE, "", prepared.request, replay_policy=guard)
         except NativeBudgetError as exc:
@@ -2762,7 +2774,20 @@ class LLMRuntime:
             if self._native_model_required():
                 assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
                 reason = self.endpoint_invoker.native_model_route(endpoint, prepared)
-                raise LLMRequestPreparationError(f"native-only request route is not admitted ({reason.value})")
+                if not (
+                    switch_advice_host is not None
+                    and reason is NativeRouteReason.HISTORY
+                    and prepared.messages is request.messages
+                    and isinstance(prepared.messages, NativeProjectedMessages)
+                    and prepared.native_history_projection is not None
+                    and prepared.native_history_projection.source_messages is prepared.messages
+                    and self._native_direct_for(endpoint, replace(
+                        prepared, messages=prepared.messages.preamble, native_history_projection=None))
+                ):
+                    raise LLMRequestPreparationError(f"native-only request route is not admitted ({reason.value})")
+                # Only an exact read-only switch projection may measure refused
+                # history. The fixed prompt must still pass strict admission.
+                # The caller converts HISTORY into a mandatory Compact result.
             if (poll_native and isinstance(self.endpoint_invoker, ShapeEndpointInvoker) and self.endpoint_invoker.native_model_auto):
                 raise LLMEndpointSpecStaleError("native request route changed during compilation")
         native_host = switch_advice_host or self._native_budget_host(endpoint, prepared)
