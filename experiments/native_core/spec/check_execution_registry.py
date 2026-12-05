@@ -56,6 +56,14 @@ def main() -> int:
         check(SPEC / f"{phase}.tla", phase)
         check(SPEC / "ExecutionMountSafety.tla", "mount_safety", SPEC / f"{phase}.tla")
         check(SPEC / "ExecutionRegistrySafety.tla", "registry_safety", SPEC / f"{phase}.tla")
+        human = SPEC / "HumanControlRegistrySafety.tla"
+        check(human, "human_control_registry_safety", SPEC / f"{phase}.tla")
+        human_mutant = work / "human_stale_dispatch"
+        human_mutant.mkdir()
+        (human_mutant / human.name).write_text(human.read_text().replace(
+            "granted'=(pinned=routes[\"action\"])", "granted'=(routes[\"action\"]#0)"))
+        (human_mutant / human.with_suffix(".cfg").name).write_text(human.with_suffix(".cfg").read_text())
+        check(human_mutant / human.name, "human_stale_dispatch", SPEC / f"{phase}.tla", "NoStaleDispatch")
 
         mutant = work / "revive"
         mutant.mkdir()

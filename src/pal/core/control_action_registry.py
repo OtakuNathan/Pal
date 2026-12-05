@@ -4,7 +4,8 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from contextlib import nullcontext
-from typing import Any
+from typing import Any, cast
+from pal.control.native_routes import ControlRouteKind, NativeControlRoutes
 
 from pal.control.contracts import ControlAction
 from pal.execution.tool_facade import LifecycleAccess
@@ -27,6 +28,7 @@ class ControlActionHandlerRegistry:
     handlers: dict[str, tuple[str, ControlActionSpec]] = field(default_factory=dict)
     status_providers: dict[str, Callable[[], str]] = field(default_factory=dict)
     observers: dict[str, dict[str, ControlObserver]] = field(default_factory=dict)
+    native_routes: NativeControlRoutes | None = field(default=None, repr=False)
 
     def register(self, module_id: str, action_kind: str, spec: ControlActionSpec) -> None:
         module_id, action_kind = module_id.strip(), action_kind.strip()
@@ -40,6 +42,9 @@ class ControlActionHandlerRegistry:
         self.handlers[action_kind] = (module_id, spec)
 
     def resolve(self, action_kind: str) -> ControlActionSpec | None:
+        if self.native_routes is not None:
+            pin = self.native_routes.resolve(ControlRouteKind.ACTION, action_kind)
+            return None if pin is None else cast(ControlActionSpec, pin.payload)
         entry = self.handlers.get(action_kind)
         return entry[1] if entry is not None else None
 
@@ -69,16 +74,30 @@ class ControlActionHandlerRegistry:
         return errors
 
     async def handle(self, action: ControlAction) -> bool:
-        entry = self.handlers.get(action.action_kind)
-        if entry is None:
-            return False
-        spec = entry[1]
+        pin = None
+        entry = None
+        if self.native_routes is not None:
+            pin = self.native_routes.resolve(ControlRouteKind.ACTION, action.action_kind)
+            if pin is None:
+                return False
+            if (action.native_action_binding is not None
+                    and action.native_action_binding != (pin.mount, pin.slot)):
+                return False
+            spec = cast(ControlActionSpec, pin.payload)
+        else:
+            entry = self.handlers.get(action.action_kind)
+            if entry is None:
+                return False
+            spec = entry[1]
         access = spec.lifecycle_access
         gate = (nullcontext() if access is LifecycleAccess.OWNER_MANAGED
                 else self.lifecycle_gate.write_async() if access is LifecycleAccess.EXCLUSIVE
                 else self.lifecycle_gate.read_async())
         async with gate:
-            if self.handlers.get(action.action_kind) is not entry:
+            if self.native_routes is not None:
+                if pin is None or not self.native_routes.matches(pin):
+                    return False
+            elif self.handlers.get(action.action_kind) is not entry:
                 return False
             await spec.handler(action)
         return True

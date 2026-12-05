@@ -1,0 +1,72 @@
+#pragma once
+namespace portal {
+namespace control_route_py {
+inline optional<::pal::native_v1::control::RouteKind> kind(PyObject* value) {
+  auto number = history_py_detail::integer(value);
+  if(!number || *number > 2) return {};
+  return static_cast<::pal::native_v1::control::RouteKind>(*number);
+}
+}
+template <> struct py_backend::converter<::pal::native_v1::control::Contribution> {
+  using Input = ::pal::native_v1::control::Contribution;
+  static optional<Input> from(context_t& ctx, PyObject* value) {
+    if(!catalog_py_detail::tuple(value, 2)) return {};
+    auto owner = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(value, 0));
+    auto* rows = PyTuple_GET_ITEM(value, 1);
+    if(!owner || !PyTuple_CheckExact(rows)) return {};
+    Input result{std::move(*owner), {}};
+    result.routes.reserve(PyTuple_GET_SIZE(rows));
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(rows); ++i) {
+      auto* row = PyTuple_GET_ITEM(rows, i);
+      if(!catalog_py_detail::tuple(row, 3)) return {};
+      auto kind = control_route_py::kind(PyTuple_GET_ITEM(row, 0));
+      auto key = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(row, 1));
+      auto slot = history_py_detail::integer(PyTuple_GET_ITEM(row, 2));
+      if(!kind || !key || !slot) return {};
+      result.routes.push_back({*kind, std::move(*key), *slot});
+    }
+    return result;
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::control::RouteQuery> {
+  using Input = ::pal::native_v1::control::RouteQuery;
+  static optional<Input> from(context_t& ctx, PyObject* value) {
+    if(!catalog_py_detail::tuple(value, 2)) return {};
+    auto kind = control_route_py::kind(PyTuple_GET_ITEM(value, 0));
+    auto key = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(value, 1));
+    if(!kind || !key) return {};
+    return Input{*kind, std::move(*key)};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::control::ExactRoute> {
+  using Input = ::pal::native_v1::control::ExactRoute;
+  static optional<Input> from(context_t& ctx, PyObject* value) {
+    if(!catalog_py_detail::tuple(value, 4)) return {};
+    auto kind = control_route_py::kind(PyTuple_GET_ITEM(value, 0));
+    auto key = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(value, 1));
+    auto mount = history_py_detail::integer(PyTuple_GET_ITEM(value, 2));
+    auto slot = history_py_detail::integer(PyTuple_GET_ITEM(value, 3));
+    if(!kind || !key || !mount || !slot) return {};
+    return Input{{*kind, std::move(*key)}, *mount, *slot};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::control::MountNumber> {
+  static optional<::pal::native_v1::control::MountNumber> from(context_t&, PyObject* value) {
+    auto number = history_py_detail::integer(value);
+    if(!number) return {};
+    return ::pal::native_v1::control::MountNumber{*number};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::control::Published> {
+  static PyObject* to(context_t&, ::pal::native_v1::control::Published value) {
+    return history_py_detail::checked(
+        Py_BuildValue("(iKK)", static_cast<int>(value.code), static_cast<unsigned long long>(value.generation), static_cast<unsigned long long>(value.mount)));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::control::RoutePin> {
+  static PyObject* to(context_t&, ::pal::native_v1::control::RoutePin value) {
+    return history_py_detail::checked(
+        Py_BuildValue("(iKK)", static_cast<int>(value.code), static_cast<unsigned long long>(value.mount), static_cast<unsigned long long>(value.slot)));
+  }
+};
+}

@@ -59,6 +59,8 @@ class ControlAction:
     delivery: ControlDelivery | None = None
     notes: str = ""
     trusted_actor: str = ""
+    # Owner-issued mount/slot. Never decoded from a channel action payload.
+    native_action_binding: tuple[int, int] | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)

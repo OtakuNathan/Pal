@@ -47,7 +47,8 @@ class ControlEventHandler(EventHandler):
             action = self.control_plane.handle_interaction(interaction_result)
             if action is None:
                 return []
-            action = replace(action, trusted_actor=interaction_result.trusted_actor if isinstance(event.payload, ChannelEnvelope) else "")
+            action = self.control_plane.pin_action(replace(
+                action, trusted_actor=interaction_result.trusted_actor if isinstance(event.payload, ChannelEnvelope) else ""))
             return [
                 EventEnvelope(
                     event_kind=EventKind.CONTROL_ACTION,
@@ -83,7 +84,7 @@ class ControlEventHandler(EventHandler):
             EventEnvelope(
                 event_kind=EventKind.CONTROL_ACTION,
                 source_kind=SourceKind.CONTROL,
-                payload=action,
+                payload=self.control_plane.pin_action(action),
                 correlation_id=event.correlation_id or event.event_id,
             )
         ]

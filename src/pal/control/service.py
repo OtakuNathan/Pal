@@ -4,7 +4,7 @@ import shlex
 import re
 from threading import RLock
 from typing import Callable, Protocol
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from pal.control.contracts import (
     ControlAction,
@@ -18,12 +18,15 @@ from pal.control.contracts import (
 )
 from pal.shared import EventKind
 from pal.control.presentation import markdown_literal
+from pal.control.native_routes import ControlRouteKind, NativeControlRoutes
+from typing import cast
 
 @dataclass
 class ControlCommandRegistry:
     commands: dict[str, ControlCommandSpec] = field(default_factory=dict)
     aliases: dict[str, str] = field(default_factory=dict)
     lock: RLock = field(default_factory=RLock, repr=False)
+    native_routes: NativeControlRoutes | None = field(default=None, repr=False)
 
     def register(self, spec: ControlCommandSpec) -> None:
         normalized = _normalize_command_name(spec.name)
@@ -68,6 +71,9 @@ class ControlCommandRegistry:
             self.aliases.pop(alias, None)
 
     def resolve(self, name: str) -> ControlCommandSpec | None:
+        if self.native_routes is not None:
+            route = self.native_routes.resolve(ControlRouteKind.COMMAND, _normalize_command_name(name))
+            return None if route is None else cast(ControlCommandSpec, route.payload)
         with self.lock:
             return self._resolve(name)
 
@@ -179,6 +185,15 @@ class ControlPlane(ControlPlanePort):
             lines.append(f"- **{markdown_literal(usage)}** — {markdown_literal(description)}")
         return "\n".join(lines).strip()
 
+    def pin_action(self, action: ControlAction) -> ControlAction:
+        if self.registry.native_routes is None or action.delivery is not None:
+            return action
+        pin = self.registry.native_routes.resolve(ControlRouteKind.ACTION, action.action_kind)
+        # (0, 0) is an explicit unresolved receipt; it may not gain a handler
+        # later just because a module happened to register the same name.
+        binding = (0, 0) if pin is None else (pin.mount, pin.slot)
+        return replace(action, native_action_binding=binding)
+
     def parse_event(self, event: ControlEvent) -> ControlAction | None:
         if event.event_kind != EventKind.SLASH_COMMAND:
             return None
@@ -215,7 +230,11 @@ class ControlPlane(ControlPlanePort):
 
     def handle_interaction(self, result: InteractionResult) -> ControlAction | None:
         key = result.action_key.strip()
-        spec = self.interaction_handlers.get(key)
+        if self.registry.native_routes is None:
+            spec = self.interaction_handlers.get(key)
+        else:
+            pin = self.registry.native_routes.resolve(ControlRouteKind.INTERACTION, key)
+            spec = None if pin is None else cast(ControlInteractionSpec, pin.payload)
         if spec is not None:
             action = spec.handler(result)
             return _with_interaction_context(action, result) if action is not None else None

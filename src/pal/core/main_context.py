@@ -22,6 +22,7 @@ T = TypeVar("T")
 if TYPE_CHECKING:
     from pal.control.configuration_contracts import ConfigurationHandler
     from pal.control.contracts import ControlPlanePort
+    from pal.control.native_routes import NativeControlRoutes
 
 
 @dataclass
@@ -40,6 +41,7 @@ class MainContext:
     port_registry: PortRegistry = field(default_factory=PortRegistry)
     configuration_operations: dict[str, tuple[str, ConfigurationHandler]] = field(default_factory=dict)
     native_model_service: bool = False
+    native_control_routes: NativeControlRoutes | None = field(default=None, repr=False)
     _command_router: ControlPlanePort | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self):
@@ -249,12 +251,22 @@ class MainContext:
                 self.control_action_registry.status_providers[handle.module_id] = handle.control_status_provider
             for topic, callback in handle.control_observers.items():
                 self.control_action_registry.observers.setdefault(topic, {})[handle.module_id] = callback
+            if self.native_control_routes is not None:
+                handle.native_control_mount = self.native_control_routes.install(
+                    handle.module_id, handle.control_commands, handle.control_interactions,
+                    dict(handle.control_action_handlers))
         except Exception:
             self.withdraw_module_control(handle)
             raise
         handle.control_published = True
 
     def withdraw_module_control(self, handle: ModuleHandle) -> None:
+        # Stop new native resolutions before withdrawing the language payloads.
+        if handle.native_control_mount is not None:
+            if self.native_control_routes is None:
+                raise RuntimeError("native control mount has no owner")
+            self.native_control_routes.withdraw(handle.native_control_mount)
+            handle.native_control_mount = None
         if handle.timer_scope is not None:
             handle.timer_scope.close()
         for name, operation in handle.configuration_handlers.items():

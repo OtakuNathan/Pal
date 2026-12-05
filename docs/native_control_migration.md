@@ -77,3 +77,21 @@ Local validation: native full build, targeted ingress/control/transaction/plugin
 regression 139 passed (including the private runtime startup/turn/temporary
 dialogue/shutdown), architecture checks 22 passed, mypy 102 source files
 passed. No release activation.
+
+## Phase 3 (route membership slice)
+
+Human command aliases, interaction keys and action names are separate tagged
+namespaces in one native contribution. Publication stages the existing
+Jacquard RegistryAuthority, checks the complete contribution, and commits its
+mount and keys together. Exact mount/slot receipts survive parsing and are
+checked again at action admission; a queued old command cannot run a replacement
+handler. The Python owner retains callback payloads and compatibility catalog
+projections, not the strict route selection decision. Existing lifecycle gate
+still fences callback execution.
+
+Native/legacy control fixtures: 143 passed, native registry-specific 2 passed.
+The generated `ExecutionMountPhase`, mount and registry composition passed
+TLC; `HumanControlRegistrySafety` verifies atomic membership and exact pin
+dispatch, and the deliberate stale-dispatch mutant violates NoStaleDispatch.
+The catalog projections and native event-envelope ownership remain further
+migration work.

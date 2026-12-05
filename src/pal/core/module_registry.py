@@ -46,6 +46,7 @@ class ModuleHandle:
     timer_scope: TimerScopePort | None = None
     control_published: bool = field(default=False, init=False, repr=False)
     control_command_lease: ControlCommandLease | None = field(default=None, init=False, repr=False)
+    native_control_mount: int | None = field(default=None, init=False, repr=False)
     provider_refs: list[str] = field(default_factory=list)
     l3_provider: L3ProviderPort | None = None
     ports: dict[str, Any] = field(default_factory=dict)

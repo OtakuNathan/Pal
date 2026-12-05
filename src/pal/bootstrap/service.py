@@ -285,8 +285,15 @@ def compose_runtime(
     )
     if native_core:
         from pal.control.native_lexer import NativeCommandLexer
+        from pal.control.native_routes import NativeControlRoutes
+        from pal.control.service import ControlCommandRegistry
         control_lexer = NativeCommandLexer(native_module)
-        control_plane = ControlPlane(lexer=control_lexer)
+        control_routes = NativeControlRoutes(native_module)
+        control_plane = ControlPlane(registry=ControlCommandRegistry(native_routes=control_routes),
+                                     lexer=control_lexer)
+        context.native_control_routes = control_routes
+        context.control_action_registry.native_routes = control_routes
+        context.install_command_router(control_plane)
         channel_runtime.control_candidate = control_lexer.candidate
     else:
         control_plane = ControlPlane()

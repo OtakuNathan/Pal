@@ -9,6 +9,22 @@ BEGIN_CALLABLE_GROUP(lex_explicit_control)
     DECL_CALLABLE(::pal::native_v1::control::CommandLexeme, ::pal::native_v1::control::ExplicitCommand)
 END_CALLABLE_GROUP
 
+BEGIN_CLASS(pal_live, HumanControlRoutes)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(install)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::control::Published, ::pal::native_v1::control::Contribution)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(withdraw)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::control::Published, ::pal::native_v1::control::MountNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(resolve)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::control::RoutePin, ::pal::native_v1::control::RouteQuery)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(matches)
+        DECL_MEMBER_FUNCTION(bool, ::pal::native_v1::control::ExactRoute)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 // Portal exports the owner-loop transport. Every call is synchronous and
 // bounded; none waits for a Python owner effect or calls Python on FF.
 BEGIN_CLASS(pal_live, LiveSession)
