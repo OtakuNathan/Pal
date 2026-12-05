@@ -36,8 +36,9 @@ public:
     auto store = config.model_options.find("store");
     if(store == config.model_options.end() || !store->is_boolean() || !store->get<bool>()) return {{RegistryCode::bind_refused}};
     static const InteractionFactory factory;
+    static const auto factory_root = lease::access::make_ro(static_cast<ContinuationFactory const&>(factory));
     config.strategy.emplace(std::move(strategy));
-    config.continuation.emplace(lease::access::make_ro(static_cast<ContinuationFactory const&>(factory)));
+    config.continuation.emplace(factory_root);
     return api_key::bind(std::move(config), std::move(ports), std::move(shape));
   }
 };

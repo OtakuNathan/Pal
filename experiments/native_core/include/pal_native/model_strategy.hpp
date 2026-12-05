@@ -40,7 +40,7 @@ struct StrategyModuleV1 {
   std::uint32_t version;
   std::size_t size;
   char const* identity;
-  CommonStrategy const* (*policy)() noexcept;
+  StrategyAccess (*policy)() noexcept;
 };
 using StrategyEntry = StrategyModuleV1 const* (*)() noexcept;
 }

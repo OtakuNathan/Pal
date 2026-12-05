@@ -241,3 +241,36 @@ audit aid, not an allocation, leak, or performance measurement. The
 only reference_wrapper spelling left is the OwnerCell prohibition
 trait. There are retained hot view members and externally owned port
 references; this is not a claim of literal zero C++ reference tokens.
+
+## Dynamic-image Lease boundary correction
+
+The independent full-core checking profile exposed a real dependency
+defect after the compact and human builds had passed all ordinary tests:
+the old header-only Lease disposer consulted the receiving image's
+provenance registry (and potentially its slab) when a moved proxy was
+finally released. GDB located the abort in the assembly's EndpointConfig
+destruction. A separate Lease worktree, without modifying the user's
+dirty main checkout, reproduces the old failure with two hidden
+RTLD_LOCAL images and fixes it in the origin-disposer commit 8491399.
+The follow-up f99738a gives unloadable images an explicit no-TLS-cache
+allocator profile: otherwise the TLS cache destructor would keep the
+image resident even after dlclose. The checked registry in such an image
+is actually destroyed once all roots have joined. Both checked and
+release DSO tests prove bidirectional transfer, final disposal, and
+RTLD_NOLOAD retirement; all five Lease tests passed, and both DSO tests
+report zero Valgrind errors/definite/indirect/possible losses.
+
+The Pal dependency pin is now the exact local Lease revision
+`f99738a73fdfef0fcd3684b6e63e746273283345` on
+`fix/dso-lineage-disposal`. No remote publish was performed; consumers
+must have that revision locally until the two repositories are published.
+Every hot-loadable model image opts into the unloadable allocator mode.
+The common strategy descriptor returns the originating image's read
+authority rather than a raw policy address, and static hook/factory
+policies each retain one root and distribute copies. The test image
+keeps the strategy Lease through overlap of the old and new generations.
+This avoids independent lineages over the same static object. Model
+module/host ABI is 78, IR shared-library soname is 20; old images must not
+be mixed with the new host. Both release and checked builds must use the
+same dependency revision, and an image's code must remain loaded until
+every transferred Lease is joined.

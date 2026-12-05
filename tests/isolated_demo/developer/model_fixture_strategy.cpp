@@ -12,9 +12,10 @@ public:
     return {{}, std::move(paths)};
   }
 };
-m::CommonStrategy const* policy() noexcept {
+m::StrategyAccess policy() noexcept {
   static const StableOnly instance;
-  return &instance;
+  static const auto root = lease::access::make_ro(static_cast<m::CommonStrategy const&>(instance));
+  return root;
 }
 }
 extern "C" [[gnu::visibility("default")]] m::StrategyModuleV1 const* pal_model_strategy_v1() noexcept {

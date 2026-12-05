@@ -16,8 +16,12 @@ template <class R, class F> portal::invocation<R> call(std::shared_ptr<Context> 
 m::Failure invalid() { return {m::FailureKind::invalid_request, m::Extent::not_submitted, "stub invalid", {}, nullptr, {}}; }
 class Stub final : public m::Service {
   std::shared_ptr<Context> context_ = std::make_shared<Context>();
+  // Keep the common policy across old/new generation overlap, rather
+  // than dropping its access on the assembly call stack.
+  std::optional<m::StrategyAccess> strategy_;
 
 public:
+  explicit Stub(std::optional<m::StrategyAccess> strategy) : strategy_(std::move(strategy)) {}
   portal::invocation<m::GenerateResult> generate(m::Generate) override {
     return call<m::GenerateResult>(context_, [](Context& c) -> m::GenerateResult {
       if(c.open) return invalid();
@@ -75,7 +79,7 @@ public:
 };
 m::Service* create(m::EndpointConfig const& config, m::IoPorts) noexcept {
   if(config.model_id != "valid") return nullptr;
-  return new Stub;
+  return new Stub(config.strategy);
 }
 void destroy(m::Service* service) noexcept { delete service; }
 }

@@ -179,9 +179,9 @@ RegistryValue<Pin> load(std::filesystem::path assembly, std::filesystem::path pa
     auto* common = policies();
     if(!common || common->version != module_abi || common->size != sizeof(StrategyModuleV1) || !common->identity || !*common->identity || !common->policy)
       return {{RegistryCode::abi_mismatch}};
-    auto* policy = common->policy();
+    auto policy = common->policy();
     if(!policy) return {{RegistryCode::bind_refused}};
-    binding = owner->bind(std::move(config), std::move(ports), std::move(factory), lease::access::make_ro(*policy));
+    binding = owner->bind(std::move(config), std::move(ports), std::move(factory), std::move(policy));
   }
   // A broken trusted image must not make the registry call a null
   // destructor or unload executable code from a service it cannot join.

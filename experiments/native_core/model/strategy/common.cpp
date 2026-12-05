@@ -21,9 +21,10 @@ public:
     return {anchor, std::move(paths)};
   }
 };
-CommonStrategy const* policy() noexcept {
+StrategyAccess policy() noexcept {
   static const CommonPolicies instance;
-  return &instance;
+  static const auto root = lease::access::make_ro(static_cast<CommonStrategy const&>(instance));
+  return root;
 }
 }
 }

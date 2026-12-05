@@ -547,8 +547,9 @@ public:
     // This model image currently certifies the Messages raw tool grammar.
     if(config.shape.value != "anthropic_messages") return {{RegistryCode::bind_refused}};
     static const DeepSeekHooks hooks;
+    static const auto hooks_root = lease::access::make_ro(static_cast<ModelResponseHooks const&>(hooks));
     config.strategy.emplace(std::move(strategy));
-    config.response_hooks.emplace(lease::access::make_ro(static_cast<ModelResponseHooks const&>(hooks)));
+    config.response_hooks.emplace(hooks_root);
     return api_key::bind(std::move(config), std::move(ports), std::move(shape));
   }
 };

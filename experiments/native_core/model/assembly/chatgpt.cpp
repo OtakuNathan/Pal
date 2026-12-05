@@ -76,7 +76,8 @@ public:
     }
     if(continuation && config.generation_transport == GenerationTransport::websocket) {
       static const ResponseParentFactory parents;
-      config.continuation.emplace(lease::access::make_ro(static_cast<ContinuationFactory const&>(parents)));
+      static const auto parents_root = lease::access::make_ro(static_cast<ContinuationFactory const&>(parents));
+      config.continuation.emplace(parents_root);
     }
     std::shared_ptr<subscription::SubscriptionAccess> access;
     if(auto account = config.model_options.find("access_account"); account != config.model_options.end()) {
@@ -87,8 +88,9 @@ public:
       config.model_options.erase(account);
     }
     static const SubscriptionWire policy;
+    static const auto policy_root = lease::access::make_ro(static_cast<ModelWirePolicy const&>(policy));
     config.strategy.emplace(std::move(strategy));
-    config.wire_policy.emplace(lease::access::make_ro(static_cast<ModelWirePolicy const&>(policy)));
+    config.wire_policy.emplace(policy_root);
     auto bound = shape->bind(std::move(config), std::move(io));
     if(!bound || !access) return bound;
     return {{}, OwnedService(new subscription::AccessService(std::move(bound.value), std::move(access)), ServiceDestroy{subscription::destroy_access_service})};
