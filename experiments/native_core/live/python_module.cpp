@@ -28,8 +28,12 @@
 #endif
 #include <Python.h>
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
-bool portal::pal_live::stamp_printable(std::uint32_t scalar) noexcept { return Py_UNICODE_ISPRINTABLE(scalar); }
-bool portal::pal_live::catalog_word_alnum(std::uint32_t scalar) noexcept { return Py_UNICODE_ISALNUM(scalar); }
+bool portal::pal_live::stamp_printable(std::uint32_t scalar) noexcept {
+    return Py_UNICODE_ISPRINTABLE(scalar);
+}
+bool portal::pal_live::catalog_word_alnum(std::uint32_t scalar) noexcept {
+    return Py_UNICODE_ISALNUM(scalar);
+}
 #endif
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
 #include "pal_native/wire_diagnostics.hpp"
@@ -43,182 +47,279 @@ namespace portal::pal_live {
 using ::pal::native_v1::history::InterjectionMember;
 using ::pal::native_v1::history::RegisteredBody;
 #ifdef PAL_NATIVE_MODEL_SERVICE
-inline std::string read_compact_output(::pal::native_v1::model::replay::CompactOutputPin pin) { return pin.value->dump(); }
+inline std::string read_compact_output(::pal::native_v1::model::replay::CompactOutputPin pin) {
+    return pin.value->dump();
+}
 #endif
 struct PinnedBody {
-  RegisteredBody value;
+    RegisteredBody value;
 };
 struct BodyRead {
-  RegisteredBody value;
+    RegisteredBody value;
 };
 // Allocate the detached value before any FF offer can transfer the input.
 inline PinnedBody pin_interjection_body(std::string event_id, InterjectionMember input) {
-  return {std::make_shared<const ::pal::native_v1::history::RegisteredIngress>(std::move(event_id), std::move(input))};
+    return {std::make_shared<const ::pal::native_v1::history::RegisteredIngress>(
+        std::move(event_id), std::move(input))};
 }
-inline BodyRead read_interjection_body(RegisteredBody body) { return {std::move(body)}; }
+inline BodyRead read_interjection_body(RegisteredBody body) {
+    return {std::move(body)};
+}
 class ChannelPreview : public ::pal::native_v1::presentation::ChannelPreview {
-public:
-  using ::pal::native_v1::presentation::ChannelPreview::ChannelPreview;
+  public:
+    using ::pal::native_v1::presentation::ChannelPreview::ChannelPreview;
 };
 class RoundResource : public ::pal::native_v1::RoundResource {
-public:
-  using ::pal::native_v1::RoundResource::RoundResource;
+  public:
+    using ::pal::native_v1::RoundResource::RoundResource;
 };
 class PromptLayout {
-  const ::pal::native_v1::prompt::Layout layout_;
+    const ::pal::native_v1::prompt::Layout layout_;
 
-public:
-  explicit PromptLayout(unsigned version) : layout_(version) {}
-  ::pal::native_v1::prompt::Plan compile(::pal::native_v1::prompt::Manifest manifest) const { return layout_.compile(std::move(manifest)); }
-  ::pal::native_v1::prompt::SurfacePlan plan_surface(::pal::native_v1::prompt::SurfaceManifest manifest) const {
-    return ::pal::native_v1::prompt::plan_surface(std::move(manifest));
-  }
-  ::pal::native_v1::prompt::CompiledSurface compile_surface(::pal::native_v1::prompt::SurfaceCompileInput input) const {
-    return ::pal::native_v1::prompt::compile_surface(layout_, std::move(input));
-  }
-  ::pal::native_v1::prompt::RenderGroups group(::pal::native_v1::prompt::RenderBlocks blocks) const {
-    return ::pal::native_v1::prompt::group_blocks(std::move(blocks));
-  }
-  ::pal::native_v1::prompt::Rendered render(::pal::native_v1::prompt::RenderGroups groups) const {
-    return ::pal::native_v1::prompt::render_groups(std::move(groups));
-  }
+  public:
+    explicit PromptLayout(unsigned version) : layout_(version) {}
+    ::pal::native_v1::prompt::Plan compile(::pal::native_v1::prompt::Manifest manifest) const {
+        return layout_.compile(std::move(manifest));
+    }
+    ::pal::native_v1::prompt::SurfacePlan
+    plan_surface(::pal::native_v1::prompt::SurfaceManifest manifest) const {
+        return ::pal::native_v1::prompt::plan_surface(std::move(manifest));
+    }
+    ::pal::native_v1::prompt::CompiledSurface
+    compile_surface(::pal::native_v1::prompt::SurfaceCompileInput input) const {
+        return ::pal::native_v1::prompt::compile_surface(layout_, std::move(input));
+    }
+    ::pal::native_v1::prompt::RenderGroups
+    group(::pal::native_v1::prompt::RenderBlocks blocks) const {
+        return ::pal::native_v1::prompt::group_blocks(std::move(blocks));
+    }
+    ::pal::native_v1::prompt::Rendered render(::pal::native_v1::prompt::RenderGroups groups) const {
+        return ::pal::native_v1::prompt::render_groups(std::move(groups));
+    }
 };
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
 class CompactCheckpoint {
-  const unsigned version_;
+    const unsigned version_;
 
-public:
-  explicit CompactCheckpoint(unsigned version) : version_(version) {}
-  ::pal::native_v1::history::checkpoint::Validated validate(std::string raw, std::string policy, std::string kind, bool candidates,
-                                                            std::string references) const {
-    if(version_)
-      return ::pal::native_v1::history::checkpoint::refused("unsupported checkpoint contract version", ::pal::native_v1::history::checkpoint::Code::capture);
-    return ::pal::native_v1::history::checkpoint::validate(std::move(raw), std::move(policy), std::move(kind), candidates, std::move(references));
-  }
+  public:
+    explicit CompactCheckpoint(unsigned version) : version_(version) {}
+    ::pal::native_v1::history::checkpoint::Validated validate(std::string raw, std::string policy,
+                                                              std::string kind, bool candidates,
+                                                              std::string references) const {
+        if (version_)
+            return ::pal::native_v1::history::checkpoint::refused(
+                "unsupported checkpoint contract version",
+                ::pal::native_v1::history::checkpoint::Code::capture);
+        return ::pal::native_v1::history::checkpoint::validate(
+            std::move(raw), std::move(policy), std::move(kind), candidates, std::move(references));
+    }
 };
 #endif
 struct WithoutGil {
-  PyThreadState* state = PyEval_SaveThread();
-  ~WithoutGil() { PyEval_RestoreThread(state); }
-  WithoutGil() = default;
-  WithoutGil(WithoutGil const&) = delete;
+    PyThreadState* state = PyEval_SaveThread();
+    ~WithoutGil() {
+        PyEval_RestoreThread(state);
+    }
+    WithoutGil() = default;
+    WithoutGil(WithoutGil const&) = delete;
 };
 using Foreground = ::pal::native_v1::ForegroundLoop;
 using ForegroundRef = std::shared_ptr<Foreground>;
 constexpr char foreground_capsule[] = "pal.resident.foreground.v1";
 struct SessionPlacement {
-  bool persistence;
-  ForegroundRef foreground;
+    bool persistence;
+    ForegroundRef foreground;
 };
 class LiveSession {
-public:
-  LiveSession(unsigned users, unsigned events, bool owner_work, SessionPlacement placement) : session_(open(users, events, owner_work, std::move(placement))) {}
-  int wake_fd() const { return session_.wake_fd(); }
-  std::string post_user(std::string const& id, std::string const& text, std::string const& binding) { return session_.post_user(id, text, binding); }
-  std::string post_user_reference(std::string const& id, std::string const& reference) { return session_.post_user_reference(id, reference); }
-  std::string post_registered_body(std::string const& reference, ::pal::native_v1::history::RegisteredBody body) {
-    return session_.post_registered_body(reference, std::move(body));
-  }
-  std::string post_user_reference_async(std::string const& id, std::string const& reference) { return session_.post_user_reference_async(id, reference); }
-  std::string post_registered_body_async(std::string const& reference, ::pal::native_v1::history::RegisteredBody body) {
-    return session_.post_registered_body_async(reference, std::move(body));
-  }
-  std::string offer_background(std::string const& turn, std::string const& ref) { return session_.offer_background(turn, ref); }
-  std::string interrupt(std::string const& turn, std::string const& kind, std::string const& generation) { return session_.interrupt(turn, kind, generation); }
-  std::string barrier(std::string const& name, bool enabled) { return session_.barrier(name, enabled); }
-  std::string set_serving(bool enabled) { return session_.set_serving(enabled); }
-  std::string schedule_timer(std::string const& ref, std::string const& delay) { return session_.schedule_timer(ref, delay); }
-  bool cancel_timer(std::string const& ref) { return session_.cancel_timer(ref); }
-  bool ack_timer(std::string const& ref) { return session_.ack_timer(ref); }
-  bool notify_sources() { return session_.notify_sources(); }
-  std::string post_owner_event(std::string const& ref, std::string const& kind) { return session_.post_owner_event(ref, kind); }
-  bool complete_owner_work(std::string const& attempt, std::string const& result) { return session_.complete_owner_work(attempt, result); }
-  bool complete_owner_value(std::string const& attempt, ::pal::native_v1::live::OwnerReceiptValue value) {
-    return session_.complete_owner_value(attempt, std::move(value));
-  }
-  std::string claim_control(std::string const& ref, std::string const& kind, std::string const& origin) { return session_.claim_control(ref, kind, origin); }
-  std::string release_control(std::string const& ref, std::string const& kind) { return session_.release_control(ref, kind); }
-  bool withdraw_control_claim(std::string const& ref) { return session_.withdraw_control_claim(ref); }
-  std::string release_reset(std::string const& ref, bool committed) { return session_.release_reset(ref, committed); }
-  ::pal::native_v1::live::AdmissionRevision admission_revision() const noexcept { return {session_.admission_revision()}; }
-  ::pal::native_v1::ControlFacts control_status() const noexcept { return session_.control_facts(); }
-  ::pal::native_v1::live::ActiveOwnerValue active_owner() const { return session_.active_owner(); }
-  bool control_probe(::pal::native_v1::live::ControlProbe query) const noexcept { return session_.control_probe(query); }
-  bool control_matches(std::string const& reference, std::string const& kind) const noexcept { return session_.control_matches(reference, kind); }
-  ::pal::native_v1::View snapshot_value() const { return session_.snapshot_value(); }
-  std::string snapshot_json() const { return session_.snapshot_json(); }
-  std::string drain_json() { return session_.drain_json(); }
-  ::pal::native_v1::live::NoticeBatchValue drain_values() { return session_.drain_values(); }
-  bool complete(std::string const& attempt, std::string const& result) { return session_.complete(attempt, result); }
-  bool complete_effect_value(std::string const& attempt, ::pal::native_v1::live::EffectReceiptValue value) {
-    return session_.complete_effect_value(attempt, std::move(value));
-  }
-  bool http_enabled() const { return session_.http_enabled(); }
-  bool transport_values_enabled() const noexcept { return session_.transport_values_enabled(); }
-  bool http_idle_timeout_enabled() const noexcept { return session_.http_enabled(); }
-  std::string http_submit_value(std::string const& pool, ::pal::native_v1::http::Request value) {
-    WithoutGil unlock;
-    return session_.http_submit_value(pool, std::move(value));
-  }
-  ::pal::native_v1::http::Observation http_next_value(std::string const& id) {
-    WithoutGil unlock;
-    return session_.http_next_value(id);
-  }
-  std::string ws_stage_value(::pal::native_v1::ws::Connect value) {
-    WithoutGil unlock;
-    return session_.ws_stage_value(std::move(value));
-  }
-  ::pal::native_v1::ws::Result ws_perform_value(std::string const& id, ::pal::native_v1::ws::Action value) {
-    WithoutGil unlock;
-    return session_.ws_perform_value(id, std::move(value));
-  }
-  std::string http_open_pool(bool direct, std::string const& ca) {
-    WithoutGil unlock;
-    return session_.http_open_pool(direct, ca);
-  }
-  std::string http_submit(std::string const& pool, std::string const& request) {
-    WithoutGil unlock;
-    return session_.http_submit(pool, request);
-  }
-  std::string http_next(std::string const& request) {
-    WithoutGil unlock;
-    return session_.http_next(request);
-  }
-  bool http_cancel(std::string const& request) { return session_.http_cancel(request); }
-  bool http_close(std::string const& request) {
-    WithoutGil unlock;
-    return session_.http_close(request);
-  }
-  bool http_retire(std::string const& pool) { return session_.http_retire(pool); }
-  std::string ws_stage(std::string const& config) {
-    WithoutGil unlock;
-    return session_.ws_stage(config);
-  }
-  std::string ws_perform(std::string const& id, std::string const& action) {
-    WithoutGil unlock;
-    return session_.ws_perform(id, action);
-  }
-  bool ws_cancel(std::string const& id) { return session_.ws_cancel(id); }
-  bool ws_close(std::string const& id) {
-    WithoutGil unlock;
-    return session_.ws_close(id);
-  }
-  void abandon_owner() {
-    WithoutGil unlock;
-    session_.abandon_owner();
-  }
-  void request_stop() { session_.request_stop(); }
-  std::string join_json() {
-    WithoutGil unlock;
-    return session_.join_json();
-  }
+  public:
+    LiveSession(unsigned users, unsigned events, bool owner_work, SessionPlacement placement)
+        : session_(open(users, events, owner_work, std::move(placement))) {}
+    int wake_fd() const {
+        return session_.wake_fd();
+    }
+    std::string post_user(std::string const& id, std::string const& text,
+                          std::string const& binding) {
+        return session_.post_user(id, text, binding);
+    }
+    std::string post_user_reference(std::string const& id, std::string const& reference) {
+        return session_.post_user_reference(id, reference);
+    }
+    std::string post_registered_body(std::string const& reference,
+                                     ::pal::native_v1::history::RegisteredBody body) {
+        return session_.post_registered_body(reference, std::move(body));
+    }
+    std::string post_user_reference_async(std::string const& id, std::string const& reference) {
+        return session_.post_user_reference_async(id, reference);
+    }
+    std::string post_registered_body_async(std::string const& reference,
+                                           ::pal::native_v1::history::RegisteredBody body) {
+        return session_.post_registered_body_async(reference, std::move(body));
+    }
+    std::string offer_background(std::string const& turn, std::string const& ref) {
+        return session_.offer_background(turn, ref);
+    }
+    std::string interrupt(std::string const& turn, std::string const& kind,
+                          std::string const& generation) {
+        return session_.interrupt(turn, kind, generation);
+    }
+    std::string barrier(std::string const& name, bool enabled) {
+        return session_.barrier(name, enabled);
+    }
+    std::string set_serving(bool enabled) {
+        return session_.set_serving(enabled);
+    }
+    std::string schedule_timer(std::string const& ref, std::string const& delay) {
+        return session_.schedule_timer(ref, delay);
+    }
+    bool cancel_timer(std::string const& ref) {
+        return session_.cancel_timer(ref);
+    }
+    bool ack_timer(std::string const& ref) {
+        return session_.ack_timer(ref);
+    }
+    bool notify_sources() {
+        return session_.notify_sources();
+    }
+    std::string post_owner_event(std::string const& ref, std::string const& kind) {
+        return session_.post_owner_event(ref, kind);
+    }
+    bool complete_owner_work(std::string const& attempt, std::string const& result) {
+        return session_.complete_owner_work(attempt, result);
+    }
+    bool complete_owner_value(std::string const& attempt,
+                              ::pal::native_v1::live::OwnerReceiptValue value) {
+        return session_.complete_owner_value(attempt, std::move(value));
+    }
+    std::string claim_control(std::string const& ref, std::string const& kind,
+                              std::string const& origin) {
+        return session_.claim_control(ref, kind, origin);
+    }
+    std::string release_control(std::string const& ref, std::string const& kind) {
+        return session_.release_control(ref, kind);
+    }
+    bool withdraw_control_claim(std::string const& ref) {
+        return session_.withdraw_control_claim(ref);
+    }
+    std::string release_reset(std::string const& ref, bool committed) {
+        return session_.release_reset(ref, committed);
+    }
+    ::pal::native_v1::live::AdmissionRevision admission_revision() const noexcept {
+        return {session_.admission_revision()};
+    }
+    ::pal::native_v1::ControlFacts control_status() const noexcept {
+        return session_.control_facts();
+    }
+    ::pal::native_v1::live::ActiveOwnerValue active_owner() const {
+        return session_.active_owner();
+    }
+    bool control_probe(::pal::native_v1::live::ControlProbe query) const noexcept {
+        return session_.control_probe(query);
+    }
+    bool control_matches(std::string const& reference, std::string const& kind) const noexcept {
+        return session_.control_matches(reference, kind);
+    }
+    ::pal::native_v1::View snapshot_value() const {
+        return session_.snapshot_value();
+    }
+    std::string snapshot_json() const {
+        return session_.snapshot_json();
+    }
+    std::string drain_json() {
+        return session_.drain_json();
+    }
+    ::pal::native_v1::live::NoticeBatchValue drain_values() {
+        return session_.drain_values();
+    }
+    bool complete(std::string const& attempt, std::string const& result) {
+        return session_.complete(attempt, result);
+    }
+    bool complete_effect_value(std::string const& attempt,
+                               ::pal::native_v1::live::EffectReceiptValue value) {
+        return session_.complete_effect_value(attempt, std::move(value));
+    }
+    bool http_enabled() const {
+        return session_.http_enabled();
+    }
+    bool transport_values_enabled() const noexcept {
+        return session_.transport_values_enabled();
+    }
+    bool http_idle_timeout_enabled() const noexcept {
+        return session_.http_enabled();
+    }
+    std::string http_submit_value(std::string const& pool, ::pal::native_v1::http::Request value) {
+        WithoutGil unlock;
+        return session_.http_submit_value(pool, std::move(value));
+    }
+    ::pal::native_v1::http::Observation http_next_value(std::string const& id) {
+        WithoutGil unlock;
+        return session_.http_next_value(id);
+    }
+    std::string ws_stage_value(::pal::native_v1::ws::Connect value) {
+        WithoutGil unlock;
+        return session_.ws_stage_value(std::move(value));
+    }
+    ::pal::native_v1::ws::Result ws_perform_value(std::string const& id,
+                                                  ::pal::native_v1::ws::Action value) {
+        WithoutGil unlock;
+        return session_.ws_perform_value(id, std::move(value));
+    }
+    std::string http_open_pool(bool direct, std::string const& ca) {
+        WithoutGil unlock;
+        return session_.http_open_pool(direct, ca);
+    }
+    std::string http_submit(std::string const& pool, std::string const& request) {
+        WithoutGil unlock;
+        return session_.http_submit(pool, request);
+    }
+    std::string http_next(std::string const& request) {
+        WithoutGil unlock;
+        return session_.http_next(request);
+    }
+    bool http_cancel(std::string const& request) {
+        return session_.http_cancel(request);
+    }
+    bool http_close(std::string const& request) {
+        WithoutGil unlock;
+        return session_.http_close(request);
+    }
+    bool http_retire(std::string const& pool) {
+        return session_.http_retire(pool);
+    }
+    std::string ws_stage(std::string const& config) {
+        WithoutGil unlock;
+        return session_.ws_stage(config);
+    }
+    std::string ws_perform(std::string const& id, std::string const& action) {
+        WithoutGil unlock;
+        return session_.ws_perform(id, action);
+    }
+    bool ws_cancel(std::string const& id) {
+        return session_.ws_cancel(id);
+    }
+    bool ws_close(std::string const& id) {
+        WithoutGil unlock;
+        return session_.ws_close(id);
+    }
+    void abandon_owner() {
+        WithoutGil unlock;
+        session_.abandon_owner();
+    }
+    void request_stop() {
+        session_.request_stop();
+    }
+    std::string join_json() {
+        WithoutGil unlock;
+        return session_.join_json();
+    }
 
-private:
-  static ::pal::native_v1::live::LiveSession open(unsigned users, unsigned events, bool owner_work, SessionPlacement placement) {
-    WithoutGil unlock;
-    return ::pal::native_v1::live::LiveSession(users, events, owner_work, placement.persistence, std::move(placement.foreground));
-  }
-  ::pal::native_v1::live::LiveSession session_;
+  private:
+    static ::pal::native_v1::live::LiveSession open(unsigned users, unsigned events,
+                                                    bool owner_work, SessionPlacement placement) {
+        WithoutGil unlock;
+        return ::pal::native_v1::live::LiveSession(users, events, owner_work, placement.persistence,
+                                                   std::move(placement.foreground));
+    }
+    ::pal::native_v1::live::LiveSession session_;
 };
 }
 
@@ -227,12 +328,15 @@ private:
 #include "portal/backends/python.h"
 namespace portal {
 template <> struct py_backend::converter<pal_live::SessionPlacement> {
-  static optional<pal_live::SessionPlacement> from(context_t&, PyObject* value) {
-    if(PyBool_Check(value)) return pal_live::SessionPlacement{value == Py_True, {}};
-    if(!PyCapsule_IsValid(value, pal_live::foreground_capsule)) return {};
-    auto handle = static_cast<pal_live::ForegroundRef*>(PyCapsule_GetPointer(value, pal_live::foreground_capsule));
-    return pal_live::SessionPlacement{true, *handle};
-  }
+    static optional<pal_live::SessionPlacement> from(context_t&, PyObject* value) {
+        if (PyBool_Check(value))
+            return pal_live::SessionPlacement{value == Py_True, {}};
+        if (!PyCapsule_IsValid(value, pal_live::foreground_capsule))
+            return {};
+        auto handle = static_cast<pal_live::ForegroundRef*>(
+            PyCapsule_GetPointer(value, pal_live::foreground_capsule));
+        return pal_live::SessionPlacement{true, *handle};
+    }
 };
 }
 #include "history_cut_converters.hpp"
@@ -277,749 +381,974 @@ template <> struct py_backend::converter<pal_live::SessionPlacement> {
 
 namespace {
 struct ModuleState {
-  portal::py_backend::export_context_t* context;
+    portal::py_backend::export_context_t* context;
 };
 int traverse(PyObject* module, visitproc visit, void* arg) {
-  auto* state = static_cast<ModuleState*>(PyModule_GetState(module));
-  return state && state->context ? state->context->traverse(visit, arg) : 0;
+    auto* state = static_cast<ModuleState*>(PyModule_GetState(module));
+    return state && state->context ? state->context->traverse(visit, arg) : 0;
 }
 void free_module(void* raw) {
-  auto* state = static_cast<ModuleState*>(PyModule_GetState(static_cast<PyObject*>(raw)));
-  if(state) delete std::exchange(state->context, nullptr);
+    auto* state = static_cast<ModuleState*>(PyModule_GetState(static_cast<PyObject*>(raw)));
+    if (state)
+        delete std::exchange(state->context, nullptr);
 }
 // Only the explicitly sealed, immutable IR pin kinds may leave an fd
 // capability result. A generic capsule is not detached value authority.
 PyObject* verify_ir_pin(PyObject*, PyObject* args) {
-  PyObject* value = nullptr;
-  int kind = 0;
-  if(!PyArg_ParseTuple(args, "Oi", &value, &kind)) return nullptr;
+    PyObject* value = nullptr;
+    int kind = 0;
+    if (!PyArg_ParseTuple(args, "Oi", &value, &kind))
+        return nullptr;
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
-  if(kind == 1 && PyCapsule_IsValid(value, portal::native_response_py_detail::capsule_name)) {
-    using namespace portal::native_response_py_detail;
-    auto* pin = static_cast<Response*>(PyCapsule_GetPointer(value, capsule_name));
-    return PyBool_FromLong(pin && bool(*pin));
-  }
-  if(kind == 2 && PyCapsule_IsValid(value, portal::native_delta_py_detail::capsule_name)) {
-    using namespace portal::native_delta_py_detail;
-    auto* pin = static_cast<Delta*>(PyCapsule_GetPointer(value, capsule_name));
-    return PyBool_FromLong(pin && bool(*pin));
-  }
-  if(kind == 3 && PyCapsule_IsValid(value, portal::native_preview_py_detail::capsule_name)) {
-    using namespace portal::native_preview_py_detail;
-    auto* pin = static_cast<Preview*>(PyCapsule_GetPointer(value, capsule_name));
-    return PyBool_FromLong(pin && bool(*pin));
-  }
-  if(kind == 4) return PyBool_FromLong(portal::compact_output_py_detail::get(value) != nullptr);
-  if(kind == 5) return PyBool_FromLong(portal::compact_marker_py_detail::get(value) != nullptr);
-  if(kind == 6) return PyBool_FromLong(portal::native_wire_description_py_detail::get(value) != nullptr);
+    if (kind == 1 && PyCapsule_IsValid(value, portal::native_response_py_detail::capsule_name)) {
+        using namespace portal::native_response_py_detail;
+        auto* pin = static_cast<Response*>(PyCapsule_GetPointer(value, capsule_name));
+        return PyBool_FromLong(pin && bool(*pin));
+    }
+    if (kind == 2 && PyCapsule_IsValid(value, portal::native_delta_py_detail::capsule_name)) {
+        using namespace portal::native_delta_py_detail;
+        auto* pin = static_cast<Delta*>(PyCapsule_GetPointer(value, capsule_name));
+        return PyBool_FromLong(pin && bool(*pin));
+    }
+    if (kind == 3 && PyCapsule_IsValid(value, portal::native_preview_py_detail::capsule_name)) {
+        using namespace portal::native_preview_py_detail;
+        auto* pin = static_cast<Preview*>(PyCapsule_GetPointer(value, capsule_name));
+        return PyBool_FromLong(pin && bool(*pin));
+    }
+    if (kind == 4)
+        return PyBool_FromLong(portal::compact_output_py_detail::get(value) != nullptr);
+    if (kind == 5)
+        return PyBool_FromLong(portal::compact_marker_py_detail::get(value) != nullptr);
+    if (kind == 6)
+        return PyBool_FromLong(portal::native_wire_description_py_detail::get(value) != nullptr);
 #endif
-  return PyBool_FromLong(0);
+    return PyBool_FromLong(0);
 }
 // A model-generation lifetime pin is not an fd or stream handle. The
 // exact capsule is an owner-issued, single-use detached receipt.
 PyObject* verify_recovery_binding(PyObject*, PyObject* value) {
 #ifdef PAL_NATIVE_MODEL_SERVICE
-  if(PyCapsule_IsValid(value, portal::recovery_binding_name)) {
-    auto* pin = portal::recovery_binding(value);
-    return PyBool_FromLong(pin && bool(*pin));
-  }
+    if (PyCapsule_IsValid(value, portal::recovery_binding_name)) {
+        auto* pin = portal::recovery_binding(value);
+        return PyBool_FromLong(pin && bool(*pin));
+    }
 #endif
-  return PyBool_FromLong(0);
+    return PyBool_FromLong(0);
 }
 PyObject* release_recovery_binding(PyObject*, PyObject* value) {
 #ifdef PAL_NATIVE_MODEL_SERVICE
-  if(PyCapsule_IsValid(value, portal::recovery_binding_name)) {
-    auto* pin = portal::recovery_binding(value);
-    if(pin) {
-      pin->reset();
-      Py_RETURN_TRUE;
+    if (PyCapsule_IsValid(value, portal::recovery_binding_name)) {
+        auto* pin = portal::recovery_binding(value);
+        if (pin) {
+            pin->reset();
+            Py_RETURN_TRUE;
+        }
     }
-  }
 #endif
-  Py_RETURN_FALSE;
+    Py_RETURN_FALSE;
 }
 PyObject* compare_wire_diagnostics(PyObject*, PyObject* args) {
-  PyObject* before = nullptr;
-  PyObject* after = nullptr;
-  if(!PyArg_ParseTuple(args, "OO", &before, &after)) return nullptr;
-#if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
-  namespace ir = ::pal::native_v1::ir;
-  using portal::native_wire_description_py_detail::get;
-  auto* current = get(after);
-  auto* previous = before == Py_None ? nullptr : get(before);
-  if(current && (before == Py_None || previous)) {
-    auto comparison = ir::compare_wire_descriptions(previous ? *previous : ir::WireDescriptionRef{}, *current);
-    auto summary =
-        (*current)->read([](ir::WireDescriptionData const& d) { return ir::WireDescriptionSummary{d.components, d.parameters, d.count, d.non_dynamic}; });
-    auto hex = [](ir::WireHash const& hash) {
-      static constexpr char digits[] = "0123456789abcdef";
-      std::array<char, 64> text{};
-      for(std::size_t i = 0; i < hash.size(); ++i) {
-        text[2 * i] = digits[hash[i] >> 4];
-        text[2 * i + 1] = digits[hash[i] & 15];
-      }
-      return PyUnicode_FromStringAndSize(text.data(), static_cast<Py_ssize_t>(text.size()));
-    };
-    auto number = [](std::uint64_t n) { return PyLong_FromUnsignedLongLong(n); };
-    auto components = PyTuple_New(static_cast<Py_ssize_t>(summary.components.size()));
-    if(!components) return nullptr;
-    for(std::size_t i = 0; i < summary.components.size(); ++i) {
-      auto* item = Py_BuildValue("(NN)", hex(summary.components[i].hash), number(summary.components[i].bytes));
-      if(!item) {
-        Py_DECREF(components);
+    PyObject* before = nullptr;
+    PyObject* after = nullptr;
+    if (!PyArg_ParseTuple(args, "OO", &before, &after))
         return nullptr;
-      }
-      PyTuple_SET_ITEM(components, static_cast<Py_ssize_t>(i), item);
+#if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
+    namespace ir = ::pal::native_v1::ir;
+    using portal::native_wire_description_py_detail::get;
+    auto* current = get(after);
+    auto* previous = before == Py_None ? nullptr : get(before);
+    if (current && (before == Py_None || previous)) {
+        auto comparison = ir::compare_wire_descriptions(
+            previous ? *previous : ir::WireDescriptionRef{}, *current);
+        auto summary = (*current)->read([](ir::WireDescriptionData const& d) {
+            return ir::WireDescriptionSummary{d.components, d.parameters, d.count, d.non_dynamic};
+        });
+        auto hex = [](ir::WireHash const& hash) {
+            static constexpr char digits[] = "0123456789abcdef";
+            std::array<char, 64> text{};
+            for (std::size_t i = 0; i < hash.size(); ++i) {
+                text[2 * i] = digits[hash[i] >> 4];
+                text[2 * i + 1] = digits[hash[i] & 15];
+            }
+            return PyUnicode_FromStringAndSize(text.data(), static_cast<Py_ssize_t>(text.size()));
+        };
+        auto number = [](std::uint64_t n) { return PyLong_FromUnsignedLongLong(n); };
+        auto components = PyTuple_New(static_cast<Py_ssize_t>(summary.components.size()));
+        if (!components)
+            return nullptr;
+        for (std::size_t i = 0; i < summary.components.size(); ++i) {
+            auto* item = Py_BuildValue("(NN)", hex(summary.components[i].hash),
+                                       number(summary.components[i].bytes));
+            if (!item) {
+                Py_DECREF(components);
+                return nullptr;
+            }
+            PyTuple_SET_ITEM(components, static_cast<Py_ssize_t>(i), item);
+        }
+        auto facts = Py_BuildValue(
+            "(iONNNNNNNNN)", static_cast<int>(comparison.reason),
+            comparison.prefix_preserved ? Py_True : Py_False,
+            comparison.dynamic_unchanged ? PyBool_FromLong(*comparison.dynamic_unchanged)
+                                         : Py_NewRef(Py_None),
+            comparison.first_different_item ? number(*comparison.first_different_item)
+                                            : Py_NewRef(Py_None),
+            comparison.first_different_component
+                ? number(static_cast<unsigned>(*comparison.first_different_component))
+                : Py_NewRef(Py_None),
+            number(comparison.compared_units), number(comparison.shared_units_skipped),
+            number(summary.count), number(summary.non_dynamic), components,
+            hex(summary.parameters));
+        return facts ? Py_BuildValue("(isN)", 0, "", facts) : nullptr;
     }
-    auto facts = Py_BuildValue("(iONNNNNNNNN)", static_cast<int>(comparison.reason), comparison.prefix_preserved ? Py_True : Py_False,
-                               comparison.dynamic_unchanged ? PyBool_FromLong(*comparison.dynamic_unchanged) : Py_NewRef(Py_None),
-                               comparison.first_different_item ? number(*comparison.first_different_item) : Py_NewRef(Py_None),
-                               comparison.first_different_component ? number(static_cast<unsigned>(*comparison.first_different_component)) : Py_NewRef(Py_None),
-                               number(comparison.compared_units), number(comparison.shared_units_skipped), number(summary.count), number(summary.non_dynamic),
-                               components, hex(summary.parameters));
-    return facts ? Py_BuildValue("(isN)", 0, "", facts) : nullptr;
-  }
 #endif
-  return Py_BuildValue("(isO)", 1, "invalid native wire description pin", Py_None);
+    return Py_BuildValue("(isO)", 1, "invalid native wire description pin", Py_None);
 }
 // Only used at a route transition. The exported inventory contains no
 // provider text, schema, or history payload, merely the old diagnostic units.
 PyObject* read_wire_diagnostics(PyObject*, PyObject* value) {
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
-  namespace ir = ::pal::native_v1::ir;
-  if(auto* pin = portal::native_wire_description_py_detail::get(value)) {
-    auto exported = (*pin)->read([](ir::WireDescriptionData const& d) {
-      ir::WireDescriptionExport out{{d.components, d.parameters, d.count, d.non_dynamic}, {}};
-      out.units.reserve(static_cast<std::size_t>(d.count));
-      for(auto const& slice : d.slices)
-        for(auto i = slice.begin; i < slice.end; ++i) out.units.push_back(slice.at(i));
-      return out;
-    });
-    auto hex = [](ir::WireHash const& hash) {
-      static constexpr char digits[] = "0123456789abcdef";
-      std::array<char, 64> text{};
-      for(std::size_t i = 0; i < hash.size(); ++i) {
-        text[2 * i] = digits[hash[i] >> 4];
-        text[2 * i + 1] = digits[hash[i] & 15];
-      }
-      return PyUnicode_FromStringAndSize(text.data(), static_cast<Py_ssize_t>(text.size()));
-    };
-    auto* units = PyTuple_New(static_cast<Py_ssize_t>(exported.units.size()));
-    if(!units) return nullptr;
-    for(std::size_t i = 0; i < exported.units.size(); ++i) {
-      auto const& u = exported.units[i];
-      auto* row = Py_BuildValue("(iNK)", static_cast<int>(u.region), hex(u.digest.hash), static_cast<unsigned long long>(u.digest.bytes));
-      if(!row) {
-        Py_DECREF(units);
-        return nullptr;
-      }
-      PyTuple_SET_ITEM(units, static_cast<Py_ssize_t>(i), row);
+    namespace ir = ::pal::native_v1::ir;
+    if (auto* pin = portal::native_wire_description_py_detail::get(value)) {
+        auto exported = (*pin)->read([](ir::WireDescriptionData const& d) {
+            ir::WireDescriptionExport out{{d.components, d.parameters, d.count, d.non_dynamic}, {}};
+            out.units.reserve(static_cast<std::size_t>(d.count));
+            for (auto const& slice : d.slices)
+                for (auto i = slice.begin; i < slice.end; ++i)
+                    out.units.push_back(slice.at(i));
+            return out;
+        });
+        auto hex = [](ir::WireHash const& hash) {
+            static constexpr char digits[] = "0123456789abcdef";
+            std::array<char, 64> text{};
+            for (std::size_t i = 0; i < hash.size(); ++i) {
+                text[2 * i] = digits[hash[i] >> 4];
+                text[2 * i + 1] = digits[hash[i] & 15];
+            }
+            return PyUnicode_FromStringAndSize(text.data(), static_cast<Py_ssize_t>(text.size()));
+        };
+        auto* units = PyTuple_New(static_cast<Py_ssize_t>(exported.units.size()));
+        if (!units)
+            return nullptr;
+        for (std::size_t i = 0; i < exported.units.size(); ++i) {
+            auto const& u = exported.units[i];
+            auto* row = Py_BuildValue("(iNK)", static_cast<int>(u.region), hex(u.digest.hash),
+                                      static_cast<unsigned long long>(u.digest.bytes));
+            if (!row) {
+                Py_DECREF(units);
+                return nullptr;
+            }
+            PyTuple_SET_ITEM(units, static_cast<Py_ssize_t>(i), row);
+        }
+        auto* components = PyTuple_New(static_cast<Py_ssize_t>(exported.summary.components.size()));
+        if (!components) {
+            Py_DECREF(units);
+            return nullptr;
+        }
+        for (std::size_t i = 0; i < exported.summary.components.size(); ++i) {
+            auto const& d = exported.summary.components[i];
+            auto* row =
+                Py_BuildValue("(NK)", hex(d.hash), static_cast<unsigned long long>(d.bytes));
+            if (!row) {
+                Py_DECREF(components);
+                Py_DECREF(units);
+                return nullptr;
+            }
+            PyTuple_SET_ITEM(components, static_cast<Py_ssize_t>(i), row);
+        }
+        auto* facts = Py_BuildValue("(NNN)", units, components, hex(exported.summary.parameters));
+        return facts ? Py_BuildValue("(isN)", 0, "", facts) : nullptr;
     }
-    auto* components = PyTuple_New(static_cast<Py_ssize_t>(exported.summary.components.size()));
-    if(!components) {
-      Py_DECREF(units);
-      return nullptr;
-    }
-    for(std::size_t i = 0; i < exported.summary.components.size(); ++i) {
-      auto const& d = exported.summary.components[i];
-      auto* row = Py_BuildValue("(NK)", hex(d.hash), static_cast<unsigned long long>(d.bytes));
-      if(!row) {
-        Py_DECREF(components);
-        Py_DECREF(units);
-        return nullptr;
-      }
-      PyTuple_SET_ITEM(components, static_cast<Py_ssize_t>(i), row);
-    }
-    auto* facts = Py_BuildValue("(NNN)", units, components, hex(exported.summary.parameters));
-    return facts ? Py_BuildValue("(isN)", 0, "", facts) : nullptr;
-  }
 #endif
-  return Py_BuildValue("(isO)", 1, "invalid native wire description pin", Py_None);
+    return Py_BuildValue("(isO)", 1, "invalid native wire description pin", Py_None);
 }
 PyObject* seal_wire_diagnostics(PyObject*, PyObject* args) {
-  PyObject *rows = nullptr, *groups = nullptr, *parameters = nullptr;
-  if(!PyArg_ParseTuple(args, "OOO", &rows, &groups, &parameters)) return nullptr;
+    PyObject *rows = nullptr, *groups = nullptr, *parameters = nullptr;
+    if (!PyArg_ParseTuple(args, "OOO", &rows, &groups, &parameters))
+        return nullptr;
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
-  namespace ir = ::pal::native_v1::ir;
-  auto refuse = []() {
-    PyErr_Clear();
-    return Py_BuildValue("(isO)", 1, "invalid portable diagnostic metadata", Py_None);
-  };
-  auto read_hash = [](PyObject* value, ir::WireHash& out) {
-    if(!PyUnicode_CheckExact(value)) return false;
-    Py_ssize_t size = 0;
-    auto* text = PyUnicode_AsUTF8AndSize(value, &size);
-    if(!text || size != 64) return false;
-    auto nibble = [](char c) -> int { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; };
-    for(std::size_t i = 0; i < out.size(); ++i) {
-      auto a = nibble(text[2 * i]), b = nibble(text[2 * i + 1]);
-      if(a < 0 || b < 0) return false;
-      out[i] = static_cast<std::uint8_t>((a << 4) | b);
+    namespace ir = ::pal::native_v1::ir;
+    auto refuse = []() {
+        PyErr_Clear();
+        return Py_BuildValue("(isO)", 1, "invalid portable diagnostic metadata", Py_None);
+    };
+    auto read_hash = [](PyObject* value, ir::WireHash& out) {
+        if (!PyUnicode_CheckExact(value))
+            return false;
+        Py_ssize_t size = 0;
+        auto* text = PyUnicode_AsUTF8AndSize(value, &size);
+        if (!text || size != 64)
+            return false;
+        auto nibble = [](char c) -> int {
+            return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+        };
+        for (std::size_t i = 0; i < out.size(); ++i) {
+            auto a = nibble(text[2 * i]), b = nibble(text[2 * i + 1]);
+            if (a < 0 || b < 0)
+                return false;
+            out[i] = static_cast<std::uint8_t>((a << 4) | b);
+        }
+        return true;
+    };
+    auto read_number = [](PyObject* value, std::uint64_t& out) {
+        if (!PyLong_CheckExact(value))
+            return false;
+        auto n = PyLong_AsUnsignedLongLong(value);
+        if (PyErr_Occurred())
+            return false;
+        out = n;
+        return true;
+    };
+    ir::WireDescriptionData data;
+    if (!PyTuple_CheckExact(rows) || !PyTuple_CheckExact(groups) ||
+        PyTuple_GET_SIZE(groups) != static_cast<Py_ssize_t>(data.components.size()) ||
+        !read_hash(parameters, data.parameters))
+        return refuse();
+    std::vector<ir::WireUnit> units;
+    units.reserve(static_cast<std::size_t>(PyTuple_GET_SIZE(rows)));
+    for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(rows); ++i) {
+        auto* row = PyTuple_GET_ITEM(rows, i);
+        if (!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 3)
+            return refuse();
+        std::uint64_t region = 0;
+        ir::WireDigest digest;
+        if (!read_number(PyTuple_GET_ITEM(row, 0), region) ||
+            region > static_cast<unsigned>(ir::WireComponent::unknown) ||
+            !read_hash(PyTuple_GET_ITEM(row, 1), digest.hash) ||
+            !read_number(PyTuple_GET_ITEM(row, 2), digest.bytes) || !digest.bytes)
+            return refuse();
+        auto component = static_cast<ir::WireComponent>(region);
+        units.push_back({component, digest});
+        ++data.count;
+        data.non_dynamic += component != ir::WireComponent::dynamic;
     }
-    return true;
-  };
-  auto read_number = [](PyObject* value, std::uint64_t& out) {
-    if(!PyLong_CheckExact(value)) return false;
-    auto n = PyLong_AsUnsignedLongLong(value);
-    if(PyErr_Occurred()) return false;
-    out = n;
-    return true;
-  };
-  ir::WireDescriptionData data;
-  if(!PyTuple_CheckExact(rows) || !PyTuple_CheckExact(groups) || PyTuple_GET_SIZE(groups) != static_cast<Py_ssize_t>(data.components.size()) ||
-     !read_hash(parameters, data.parameters))
-    return refuse();
-  std::vector<ir::WireUnit> units;
-  units.reserve(static_cast<std::size_t>(PyTuple_GET_SIZE(rows)));
-  for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(rows); ++i) {
-    auto* row = PyTuple_GET_ITEM(rows, i);
-    if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 3) return refuse();
-    std::uint64_t region = 0;
-    ir::WireDigest digest;
-    if(!read_number(PyTuple_GET_ITEM(row, 0), region) || region > static_cast<unsigned>(ir::WireComponent::unknown) ||
-       !read_hash(PyTuple_GET_ITEM(row, 1), digest.hash) || !read_number(PyTuple_GET_ITEM(row, 2), digest.bytes) || !digest.bytes)
-      return refuse();
-    auto component = static_cast<ir::WireComponent>(region);
-    units.push_back({component, digest});
-    ++data.count;
-    data.non_dynamic += component != ir::WireComponent::dynamic;
-  }
-  for(std::size_t i = 0; i < data.components.size(); ++i) {
-    auto* row = PyTuple_GET_ITEM(groups, static_cast<Py_ssize_t>(i));
-    if(!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 2 || !read_hash(PyTuple_GET_ITEM(row, 0), data.components[i].hash) ||
-       !read_number(PyTuple_GET_ITEM(row, 1), data.components[i].bytes))
-      return refuse();
-  }
-  if(!units.empty()) {
-    auto count = units.size();
-    auto batch = ir::NativeValues::seal_wire_units(std::move(units));
-    if(!std::holds_alternative<ir::WireUnitBatchRef>(batch)) return refuse();
-    data.slices.push_back({std::move(std::get<0>(batch)), 0, count, false});
-  }
-  auto sealed = ir::NativeValues::seal_wire_description(std::move(data));
-  if(!std::holds_alternative<ir::WireDescriptionRef>(sealed)) return refuse();
-  auto pin = std::unique_ptr<ir::WireDescriptionRef>(new(std::nothrow) ir::WireDescriptionRef(std::move(std::get<0>(sealed))));
-  if(!pin) return PyErr_NoMemory();
-  auto* capsule = PyCapsule_New(pin.get(), portal::native_wire_description_py_detail::capsule_name, portal::native_wire_description_py_detail::destroy);
-  if(!capsule) return nullptr;
-  (void)pin.release();
-  return Py_BuildValue("(isN)", 0, "", capsule);
+    for (std::size_t i = 0; i < data.components.size(); ++i) {
+        auto* row = PyTuple_GET_ITEM(groups, static_cast<Py_ssize_t>(i));
+        if (!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 2 ||
+            !read_hash(PyTuple_GET_ITEM(row, 0), data.components[i].hash) ||
+            !read_number(PyTuple_GET_ITEM(row, 1), data.components[i].bytes))
+            return refuse();
+    }
+    if (!units.empty()) {
+        auto count = units.size();
+        auto batch = ir::NativeValues::seal_wire_units(std::move(units));
+        if (!std::holds_alternative<ir::WireUnitBatchRef>(batch))
+            return refuse();
+        data.slices.push_back({std::move(std::get<0>(batch)), 0, count, false});
+    }
+    auto sealed = ir::NativeValues::seal_wire_description(std::move(data));
+    if (!std::holds_alternative<ir::WireDescriptionRef>(sealed))
+        return refuse();
+    auto pin = std::unique_ptr<ir::WireDescriptionRef>(
+        new (std::nothrow) ir::WireDescriptionRef(std::move(std::get<0>(sealed))));
+    if (!pin)
+        return PyErr_NoMemory();
+    auto* capsule =
+        PyCapsule_New(pin.get(), portal::native_wire_description_py_detail::capsule_name,
+                      portal::native_wire_description_py_detail::destroy);
+    if (!capsule)
+        return nullptr;
+    (void)pin.release();
+    return Py_BuildValue("(isN)", 0, "", capsule);
 #endif
-  return Py_BuildValue("(isO)", 1, "native wire diagnostic metadata unavailable", Py_None);
+    return Py_BuildValue("(isO)", 1, "native wire diagnostic metadata unavailable", Py_None);
 }
 template <bool Commits> PyObject* read_preview(PyObject*, PyObject* value) {
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
-  using namespace portal::native_preview_py_detail;
-  using namespace ::pal::native_v1::ir;
-  if(PyCapsule_IsValid(value, capsule_name)) {
-    auto* pin = static_cast<Preview*>(PyCapsule_GetPointer(value, capsule_name));
-    if(pin && *pin) {
-      auto result = Commits ? encode_assistant_preview_commits(*pin) : encode_assistant_preview_parts(*pin);
-      if(auto* err = std::get_if<Error>(&result)) {
-        auto diagnostic = std::string(err->diagnostic);
-        return Py_BuildValue("(iss)", 1, diagnostic.c_str(), "");
-      }
-      auto encoded = std::get<Json>(result).dump();
-      return Py_BuildValue("(iss)", 0, "", encoded.c_str());
+    using namespace portal::native_preview_py_detail;
+    using namespace ::pal::native_v1::ir;
+    if (PyCapsule_IsValid(value, capsule_name)) {
+        auto* pin = static_cast<Preview*>(PyCapsule_GetPointer(value, capsule_name));
+        if (pin && *pin) {
+            auto result = Commits ? encode_assistant_preview_commits(*pin)
+                                  : encode_assistant_preview_parts(*pin);
+            if (auto* err = std::get_if<Error>(&result)) {
+                auto diagnostic = std::string(err->diagnostic);
+                return Py_BuildValue("(iss)", 1, diagnostic.c_str(), "");
+            }
+            auto encoded = std::get<Json>(result).dump();
+            return Py_BuildValue("(iss)", 0, "", encoded.c_str());
+        }
     }
-  }
 #endif
-  return Py_BuildValue("(iss)", 1, "invalid assistant preview pin", "");
+    return Py_BuildValue("(iss)", 1, "invalid assistant preview pin", "");
 }
 PyObject* read_response_replay(PyObject*, PyObject* args) {
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
-  using namespace portal::native_response_py_detail;
-  PyObject* value = nullptr;
-  PyObject* source = nullptr;
-  if(!PyArg_ParseTuple(args, "OO", &value, &source)) return nullptr;
-  if(PyBool_Check(source) && PyCapsule_IsValid(value, capsule_name)) {
-    auto* pin = static_cast<Response*>(PyCapsule_GetPointer(value, capsule_name));
-    if(pin && *pin && (*pin)->message.replay) {
-      auto const& replay = *(*pin)->message.replay;
-      if(source == Py_False || replay.source_payload) {
-        try {
-          auto encoded = (source == Py_True ? *replay.source_payload : replay.payload).dump();
-          return Py_BuildValue("(iss)", 0, "", encoded.c_str());
-        } catch(std::exception const& error) {
-          PyErr_SetString(PyExc_RuntimeError, error.what());
-          return nullptr;
+    using namespace portal::native_response_py_detail;
+    PyObject* value = nullptr;
+    PyObject* source = nullptr;
+    if (!PyArg_ParseTuple(args, "OO", &value, &source))
+        return nullptr;
+    if (PyBool_Check(source) && PyCapsule_IsValid(value, capsule_name)) {
+        auto* pin = static_cast<Response*>(PyCapsule_GetPointer(value, capsule_name));
+        if (pin && *pin && (*pin)->message.replay) {
+            auto const& replay = *(*pin)->message.replay;
+            if (source == Py_False || replay.source_payload) {
+                try {
+                    auto encoded =
+                        (source == Py_True ? *replay.source_payload : replay.payload).dump();
+                    return Py_BuildValue("(iss)", 0, "", encoded.c_str());
+                } catch (std::exception const& error) {
+                    PyErr_SetString(PyExc_RuntimeError, error.what());
+                    return nullptr;
+                }
+            }
         }
-      }
     }
-  }
 #endif
-  return Py_BuildValue("(iss)", 1, "invalid native response replay receipt", "");
+    return Py_BuildValue("(iss)", 1, "invalid native response replay receipt", "");
 }
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
 ::pal::native_v1::ir::ResponseRef response_pin(PyObject* value) noexcept {
-  using namespace portal::native_response_py_detail;
-  if(!PyCapsule_IsValid(value, capsule_name)) return {};
-  auto* pin = static_cast<Response*>(PyCapsule_GetPointer(value, capsule_name));
-  return pin && *pin ? *pin : Response{};
+    using namespace portal::native_response_py_detail;
+    if (!PyCapsule_IsValid(value, capsule_name))
+        return {};
+    auto* pin = static_cast<Response*>(PyCapsule_GetPointer(value, capsule_name));
+    return pin && *pin ? *pin : Response{};
 }
 PyObject* response_member(::pal::native_v1::ir::Result<::pal::native_v1::ir::Json> value) {
-  namespace ir = ::pal::native_v1::ir;
-  if(auto* error = std::get_if<ir::Error>(&value)) {
-    auto diagnostic = std::string(error->diagnostic);
-    return Py_BuildValue("(iss)", 1, diagnostic.c_str(), "");
-  }
-  try {
-    auto encoded = std::get<ir::Json>(value).dump();
-    return Py_BuildValue("(iss)", 0, "", encoded.c_str());
-  } catch(std::exception const& error) {
-    PyErr_SetString(PyExc_RuntimeError, error.what());
-    return nullptr;
-  }
+    namespace ir = ::pal::native_v1::ir;
+    if (auto* error = std::get_if<ir::Error>(&value)) {
+        auto diagnostic = std::string(error->diagnostic);
+        return Py_BuildValue("(iss)", 1, diagnostic.c_str(), "");
+    }
+    try {
+        auto encoded = std::get<ir::Json>(value).dump();
+        return Py_BuildValue("(iss)", 0, "", encoded.c_str());
+    } catch (std::exception const& error) {
+        PyErr_SetString(PyExc_RuntimeError, error.what());
+        return nullptr;
+    }
 }
 #endif
 PyObject* response_replay_contains(PyObject*, PyObject* args) {
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
-  namespace ir = ::pal::native_v1::ir;
-  PyObject *value, *source, *key;
-  if(!PyArg_ParseTuple(args, "OOO", &value, &source, &key)) return nullptr;
-  if(PyBool_Check(source) && PyUnicode_CheckExact(key)) {
-    Py_ssize_t size = 0;
-    PyObject* encoded = nullptr;
-    char const* bytes;
-    if(PyUnicode_IS_ASCII(key)) bytes = PyUnicode_AsUTF8AndSize(key, &size);
-    else {
-      // A Python key may include an isolated surrogate. Its surrogatepass
-      // spelling cannot match an admitted UTF-8 JSON key.
-      encoded = PyUnicode_AsEncodedString(key, "utf-8", "surrogatepass");
-      if(!encoded) return nullptr;
-      bytes = PyBytes_AS_STRING(encoded);
-      size = PyBytes_GET_SIZE(encoded);
+    namespace ir = ::pal::native_v1::ir;
+    PyObject *value, *source, *key;
+    if (!PyArg_ParseTuple(args, "OOO", &value, &source, &key))
+        return nullptr;
+    if (PyBool_Check(source) && PyUnicode_CheckExact(key)) {
+        Py_ssize_t size = 0;
+        PyObject* encoded = nullptr;
+        char const* bytes;
+        if (PyUnicode_IS_ASCII(key))
+            bytes = PyUnicode_AsUTF8AndSize(key, &size);
+        else {
+            // A Python key may include an isolated surrogate. Its surrogatepass
+            // spelling cannot match an admitted UTF-8 JSON key.
+            encoded = PyUnicode_AsEncodedString(key, "utf-8", "surrogatepass");
+            if (!encoded)
+                return nullptr;
+            bytes = PyBytes_AS_STRING(encoded);
+            size = PyBytes_GET_SIZE(encoded);
+        }
+        if (!bytes)
+            return nullptr;
+        auto result = ir::response_replay_contains(
+            response_pin(value),
+            source == Py_True ? ir::ReplayMember::source : ir::ReplayMember::canonical,
+            std::string_view(bytes, static_cast<std::size_t>(size)));
+        Py_XDECREF(encoded);
+        if (auto* error = std::get_if<ir::Error>(&result))
+            return Py_BuildValue("(isO)", 1, error->diagnostic.data(), Py_None);
+        return Py_BuildValue("(isO)", 0, "", std::get<bool>(result) ? Py_True : Py_False);
     }
-    if(!bytes) return nullptr;
-    auto result = ir::response_replay_contains(response_pin(value), source == Py_True ? ir::ReplayMember::source : ir::ReplayMember::canonical,
-                                               std::string_view(bytes, static_cast<std::size_t>(size)));
-    Py_XDECREF(encoded);
-    if(auto* error = std::get_if<ir::Error>(&result)) return Py_BuildValue("(isO)", 1, error->diagnostic.data(), Py_None);
-    return Py_BuildValue("(isO)", 0, "", std::get<bool>(result) ? Py_True : Py_False);
-  }
 #endif
-  return Py_BuildValue("(isO)", 1, "invalid native replay key query", Py_None);
+    return Py_BuildValue("(isO)", 1, "invalid native replay key query", Py_None);
 }
 PyObject* response_part_facts(PyObject*, PyObject* value) {
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
-  namespace ir = ::pal::native_v1::ir;
-  if(auto pin = response_pin(value)) {
-    bool image = false, reasoning = false;
-    for(auto const& part : pin->message.parts) {
-      image |= std::holds_alternative<ir::Image>(part);
-      reasoning |= std::holds_alternative<ir::Reasoning>(part);
+    namespace ir = ::pal::native_v1::ir;
+    if (auto pin = response_pin(value)) {
+        bool image = false, reasoning = false;
+        for (auto const& part : pin->message.parts) {
+            image |= std::holds_alternative<ir::Image>(part);
+            reasoning |= std::holds_alternative<ir::Reasoning>(part);
+        }
+        return Py_BuildValue("(is(OO))", 0, "", image ? Py_True : Py_False,
+                             reasoning ? Py_True : Py_False);
     }
-    return Py_BuildValue("(is(OO))", 0, "", image ? Py_True : Py_False, reasoning ? Py_True : Py_False);
-  }
 #endif
-  return Py_BuildValue("(isO)", 1, "invalid native response part query", Py_None);
+    return Py_BuildValue("(isO)", 1, "invalid native response part query", Py_None);
 }
 PyObject* response_has_image(PyObject*, PyObject* value) {
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
-  namespace ir = ::pal::native_v1::ir;
-  if(auto pin = response_pin(value)) {
-    auto found = std::any_of(pin->message.parts.begin(), pin->message.parts.end(), [](auto const& part) { return std::holds_alternative<ir::Image>(part); });
-    return Py_BuildValue("(isO)", 0, "", found ? Py_True : Py_False);
-  }
+    namespace ir = ::pal::native_v1::ir;
+    if (auto pin = response_pin(value)) {
+        auto found =
+            std::any_of(pin->message.parts.begin(), pin->message.parts.end(),
+                        [](auto const& part) { return std::holds_alternative<ir::Image>(part); });
+        return Py_BuildValue("(isO)", 0, "", found ? Py_True : Py_False);
+    }
 #endif
-  return Py_BuildValue("(isO)", 1, "invalid native response image query", Py_None);
+    return Py_BuildValue("(isO)", 1, "invalid native response image query", Py_None);
 }
 PyObject* read_response_parts(PyObject*, PyObject* value) {
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
-  return response_member(::pal::native_v1::ir::read_response_parts(response_pin(value)));
+    return response_member(::pal::native_v1::ir::read_response_parts(response_pin(value)));
 #else
-  return Py_BuildValue("(iss)", 1, "native response parts unavailable", "");
+    return Py_BuildValue("(iss)", 1, "native response parts unavailable", "");
 #endif
 }
 PyObject* read_accepted_output(PyObject*, PyObject* args) {
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
-  namespace ir = ::pal::native_v1::ir;
-  PyObject *pin, *size, *terminal;
-  if(!PyArg_ParseTuple(args, "OOO", &pin, &size, &terminal)) return nullptr;
-  if(PyBool_Check(terminal) && PyLong_CheckExact(size)) {
-    auto bytes = PyLong_AsSsize_t(size);
-    if(PyErr_Occurred()) return nullptr;
-    if(bytes >= 0) {
-      auto result = ir::present_terminal_text(response_pin(pin), static_cast<std::size_t>(bytes), terminal == Py_True,
-                                              [](std::string_view text, std::string_view reason) {
-                                                auto* rendered = PyUnicode_DecodeUTF8(text.data(), static_cast<Py_ssize_t>(text.size()), "strict");
-                                                return rendered ? Py_BuildValue("(isNs)", 0, "", rendered, reason.data()) : nullptr;
-                                              });
-      if(auto* error = std::get_if<ir::Error>(&result))
-        return Py_BuildValue("(isss)", error->kind == ir::ErrorKind::limit ? 2 : 1, error->diagnostic.data(), "", "");
-      return std::get<PyObject*>(result);
+    namespace ir = ::pal::native_v1::ir;
+    PyObject *pin, *size, *terminal;
+    if (!PyArg_ParseTuple(args, "OOO", &pin, &size, &terminal))
+        return nullptr;
+    if (PyBool_Check(terminal) && PyLong_CheckExact(size)) {
+        auto bytes = PyLong_AsSsize_t(size);
+        if (PyErr_Occurred())
+            return nullptr;
+        if (bytes >= 0) {
+            auto result = ir::present_terminal_text(
+                response_pin(pin), static_cast<std::size_t>(bytes), terminal == Py_True,
+                [](std::string_view text, std::string_view reason) {
+                    auto* rendered = PyUnicode_DecodeUTF8(
+                        text.data(), static_cast<Py_ssize_t>(text.size()), "strict");
+                    return rendered ? Py_BuildValue("(isNs)", 0, "", rendered, reason.data())
+                                    : nullptr;
+                });
+            if (auto* error = std::get_if<ir::Error>(&result))
+                return Py_BuildValue("(isss)", error->kind == ir::ErrorKind::limit ? 2 : 1,
+                                     error->diagnostic.data(), "", "");
+            return std::get<PyObject*>(result);
+        }
     }
-  }
 #endif
-  return Py_BuildValue("(isss)", 1, "invalid accepted output reference", "", "");
+    return Py_BuildValue("(isss)", 1, "invalid accepted output reference", "", "");
 }
 PyObject* read_response_text(PyObject*, PyObject* args) {
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
-  namespace ir = ::pal::native_v1::ir;
-  PyObject *value, *reasoning, *length;
-  if(!PyArg_ParseTuple(args, "OOO", &value, &reasoning, &length)) return nullptr;
-  if(PyBool_Check(reasoning) && PyLong_CheckExact(length)) {
-    auto size = PyLong_AsSsize_t(length);
-    if(PyErr_Occurred()) return nullptr;
-    if(size >= 0) {
-      auto decode = [](std::string_view bytes) { return PyUnicode_DecodeUTF8(bytes.data(), static_cast<Py_ssize_t>(bytes.size()), "strict"); };
-      auto result = reasoning == Py_True ? ir::read_terminal_text<ir::Reasoning>(response_pin(value), size, decode)
-                                         : ir::read_terminal_text<ir::Text>(response_pin(value), size, decode);
-      if(auto* error = std::get_if<ir::Error>(&result)) return Py_BuildValue("(iss)", 1, error->diagnostic.data(), "");
-      auto* text = std::get<PyObject*>(result);
-      return text ? Py_BuildValue("(isN)", 0, "", text) : nullptr;
+    namespace ir = ::pal::native_v1::ir;
+    PyObject *value, *reasoning, *length;
+    if (!PyArg_ParseTuple(args, "OOO", &value, &reasoning, &length))
+        return nullptr;
+    if (PyBool_Check(reasoning) && PyLong_CheckExact(length)) {
+        auto size = PyLong_AsSsize_t(length);
+        if (PyErr_Occurred())
+            return nullptr;
+        if (size >= 0) {
+            auto decode = [](std::string_view bytes) {
+                return PyUnicode_DecodeUTF8(bytes.data(), static_cast<Py_ssize_t>(bytes.size()),
+                                            "strict");
+            };
+            auto result =
+                reasoning == Py_True
+                    ? ir::read_terminal_text<ir::Reasoning>(response_pin(value), size, decode)
+                    : ir::read_terminal_text<ir::Text>(response_pin(value), size, decode);
+            if (auto* error = std::get_if<ir::Error>(&result))
+                return Py_BuildValue("(iss)", 1, error->diagnostic.data(), "");
+            auto* text = std::get<PyObject*>(result);
+            return text ? Py_BuildValue("(isN)", 0, "", text) : nullptr;
+        }
     }
-  }
 #endif
-  return Py_BuildValue("(iss)", 1, "invalid native terminal text read", "");
+    return Py_BuildValue("(iss)", 1, "invalid native terminal text read", "");
 }
 template <bool Typed> PyObject* read_response_tool_call(PyObject*, PyObject* args) {
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
-  PyObject* value = nullptr;
-  PyObject* position = nullptr;
-  PyObject* call_id = nullptr;
-  if(!PyArg_ParseTuple(args, "OOO", &value, &position, &call_id)) return nullptr;
-  if(PyLong_CheckExact(position) && PyUnicode_CheckExact(call_id)) {
-    auto index = PyLong_AsUnsignedLongLong(position);
-    if(PyErr_Occurred()) return nullptr;
-    Py_ssize_t size = 0;
-    auto* text = PyUnicode_AsUTF8AndSize(call_id, &size);
-    if(!text) return nullptr;
-    if(index <= std::numeric_limits<std::size_t>::max()) {
-      namespace ir = ::pal::native_v1::ir;
-      std::string_view id(text, static_cast<std::size_t>(size));
-      if constexpr(Typed) {
-        auto result = ir::visit_response_tool_call(response_pin(value), static_cast<std::size_t>(index), id, ::pal::native_v1::live::tool_value::read);
-        if(auto* error = std::get_if<ir::Error>(&result)) return Py_BuildValue("(isO)", 1, error->diagnostic.data(), Py_None);
-        auto* fields = std::get<PyObject*>(result);
-        return fields ? Py_BuildValue("(isN)", 0, "", fields) : nullptr;
-      } else return response_member(ir::read_response_tool_call(response_pin(value), static_cast<std::size_t>(index), std::string(id)));
+    PyObject* value = nullptr;
+    PyObject* position = nullptr;
+    PyObject* call_id = nullptr;
+    if (!PyArg_ParseTuple(args, "OOO", &value, &position, &call_id))
+        return nullptr;
+    if (PyLong_CheckExact(position) && PyUnicode_CheckExact(call_id)) {
+        auto index = PyLong_AsUnsignedLongLong(position);
+        if (PyErr_Occurred())
+            return nullptr;
+        Py_ssize_t size = 0;
+        auto* text = PyUnicode_AsUTF8AndSize(call_id, &size);
+        if (!text)
+            return nullptr;
+        if (index <= std::numeric_limits<std::size_t>::max()) {
+            namespace ir = ::pal::native_v1::ir;
+            std::string_view id(text, static_cast<std::size_t>(size));
+            if constexpr (Typed) {
+                auto result = ir::visit_response_tool_call(
+                    response_pin(value), static_cast<std::size_t>(index), id,
+                    ::pal::native_v1::live::tool_value::read);
+                if (auto* error = std::get_if<ir::Error>(&result))
+                    return Py_BuildValue("(isO)", 1, error->diagnostic.data(), Py_None);
+                auto* fields = std::get<PyObject*>(result);
+                return fields ? Py_BuildValue("(isN)", 0, "", fields) : nullptr;
+            } else
+                return response_member(ir::read_response_tool_call(
+                    response_pin(value), static_cast<std::size_t>(index), std::string(id)));
+        }
     }
-  }
 #endif
-  return Py_BuildValue("(iss)", 1, "invalid native response tool locator", "");
+    return Py_BuildValue("(iss)", 1, "invalid native response tool locator", "");
 }
 PyObject* make_foreground(PyObject*, PyObject*) {
-  using namespace portal::pal_live;
-  try {
-    auto handle = std::make_unique<ForegroundRef>(std::make_shared<Foreground>());
-    auto* result = PyCapsule_New(handle.get(), foreground_capsule,
-                                 [](PyObject* obj) { delete static_cast<ForegroundRef*>(PyCapsule_GetPointer(obj, foreground_capsule)); });
-    if(result) handle.release();
-    return result;
-  } catch(std::bad_alloc const&) { return PyErr_NoMemory(); } catch(std::system_error const& error) {
-    PyErr_SetString(PyExc_OSError, error.what());
-    return nullptr;
-  }
+    using namespace portal::pal_live;
+    try {
+        auto handle = std::make_unique<ForegroundRef>(std::make_shared<Foreground>());
+        auto* result = PyCapsule_New(handle.get(), foreground_capsule, [](PyObject* obj) {
+            delete static_cast<ForegroundRef*>(PyCapsule_GetPointer(obj, foreground_capsule));
+        });
+        if (result)
+            handle.release();
+        return result;
+    } catch (std::bad_alloc const&) {
+        return PyErr_NoMemory();
+    } catch (std::system_error const& error) {
+        PyErr_SetString(PyExc_OSError, error.what());
+        return nullptr;
+    }
 }
 template <bool Drive> PyObject* foreground_action(PyObject*, PyObject* capsule) {
-  using namespace portal::pal_live;
-  auto* handle = static_cast<ForegroundRef*>(PyCapsule_GetPointer(capsule, foreground_capsule));
-  if(!handle) return nullptr;
-  if constexpr(Drive) {
-    bool ok;
-    {
-      WithoutGil unlocked;
-      ok = (*handle)->drive();
-    }
-    if(!ok) {
-      PyErr_SetString(PyExc_RuntimeError, "invalid foreground resident driver");
-      return nullptr;
-    }
-  } else (*handle)->withdraw();
-  Py_RETURN_NONE;
+    using namespace portal::pal_live;
+    auto* handle = static_cast<ForegroundRef*>(PyCapsule_GetPointer(capsule, foreground_capsule));
+    if (!handle)
+        return nullptr;
+    if constexpr (Drive) {
+        bool ok;
+        {
+            WithoutGil unlocked;
+            ok = (*handle)->drive();
+        }
+        if (!ok) {
+            PyErr_SetString(PyExc_RuntimeError, "invalid foreground resident driver");
+            return nullptr;
+        }
+    } else
+        (*handle)->withdraw();
+    Py_RETURN_NONE;
 }
-PyMethodDef module_methods[] = {{"make_foreground", make_foreground, METH_NOARGS, nullptr},
-                                {"drive_foreground", foreground_action<true>, METH_O, nullptr},
-                                {"withdraw_foreground", foreground_action<false>, METH_O, nullptr},
-                                {"verify_ir_pin", verify_ir_pin, METH_VARARGS, nullptr},
-                                {"verify_recovery_binding", verify_recovery_binding, METH_O, nullptr},
-                                {"release_recovery_binding", release_recovery_binding, METH_O, nullptr},
-                                {"compare_wire_diagnostics", compare_wire_diagnostics, METH_VARARGS, nullptr},
-                                {"read_wire_diagnostics", read_wire_diagnostics, METH_O, nullptr},
-                                {"seal_wire_diagnostics", seal_wire_diagnostics, METH_VARARGS, nullptr},
-                                {"read_preview_parts", read_preview<false>, METH_O, nullptr},
-                                {"read_preview_commits", read_preview<true>, METH_O, nullptr},
-                                {"response_replay_contains", response_replay_contains, METH_VARARGS, nullptr},
-                                {"read_response_replay", read_response_replay, METH_VARARGS, nullptr},
-                                {"read_accepted_output", read_accepted_output, METH_VARARGS, nullptr},
-                                {"read_response_text", read_response_text, METH_VARARGS, nullptr},
-                                {"read_response_parts", read_response_parts, METH_O, nullptr},
-                                {"response_has_image", response_has_image, METH_O, nullptr},
-                                {"response_part_facts", response_part_facts, METH_O, nullptr},
-                                {"read_response_tool_value", read_response_tool_call<true>, METH_VARARGS, nullptr},
-                                {"read_response_tool_call", read_response_tool_call<false>, METH_VARARGS, nullptr},
-                                {nullptr, nullptr, 0, nullptr}};
-PyModuleDef definition = {PyModuleDef_HEAD_INIT, "_pal_native_resident", nullptr, sizeof(ModuleState), module_methods, nullptr, traverse, nullptr, free_module};
+PyMethodDef module_methods[] = {
+    {"make_foreground", make_foreground, METH_NOARGS, nullptr},
+    {"drive_foreground", foreground_action<true>, METH_O, nullptr},
+    {"withdraw_foreground", foreground_action<false>, METH_O, nullptr},
+    {"verify_ir_pin", verify_ir_pin, METH_VARARGS, nullptr},
+    {"verify_recovery_binding", verify_recovery_binding, METH_O, nullptr},
+    {"release_recovery_binding", release_recovery_binding, METH_O, nullptr},
+    {"compare_wire_diagnostics", compare_wire_diagnostics, METH_VARARGS, nullptr},
+    {"read_wire_diagnostics", read_wire_diagnostics, METH_O, nullptr},
+    {"seal_wire_diagnostics", seal_wire_diagnostics, METH_VARARGS, nullptr},
+    {"read_preview_parts", read_preview<false>, METH_O, nullptr},
+    {"read_preview_commits", read_preview<true>, METH_O, nullptr},
+    {"response_replay_contains", response_replay_contains, METH_VARARGS, nullptr},
+    {"read_response_replay", read_response_replay, METH_VARARGS, nullptr},
+    {"read_accepted_output", read_accepted_output, METH_VARARGS, nullptr},
+    {"read_response_text", read_response_text, METH_VARARGS, nullptr},
+    {"read_response_parts", read_response_parts, METH_O, nullptr},
+    {"response_has_image", response_has_image, METH_O, nullptr},
+    {"response_part_facts", response_part_facts, METH_O, nullptr},
+    {"read_response_tool_value", read_response_tool_call<true>, METH_VARARGS, nullptr},
+    {"read_response_tool_call", read_response_tool_call<false>, METH_VARARGS, nullptr},
+    {nullptr, nullptr, 0, nullptr}};
+PyModuleDef definition = {PyModuleDef_HEAD_INIT,
+                          "_pal_native_resident",
+                          nullptr,
+                          sizeof(ModuleState),
+                          module_methods,
+                          nullptr,
+                          traverse,
+                          nullptr,
+                          free_module};
 } // namespace
 
 PyMODINIT_FUNC PyInit__pal_native_resident() {
-  auto* object = PyModule_Create(&definition);
-  if(!object) return nullptr;
-  auto* state = static_cast<ModuleState*>(PyModule_GetState(object));
-  if(!state) {
-    Py_DECREF(object);
-    PyErr_SetString(PyExc_RuntimeError, "native module state unavailable");
-    return nullptr;
-  }
-  try {
-    portal::py_backend::module_t module(object, portal::py_backend::ref_policy::borrowed);
-    state->context = new portal::py_backend::export_context_t(module);
-    portal::exports::LiveSession::register_all(*state->context, module);
-    portal::exports::HumanControlRoutes::register_all(*state->context, module);
-    portal::exports::PendingControlOwner::register_all(*state->context, module);
-    portal::exports::OwnerEventRefs::register_all(*state->context, module);
-    portal::exports::ModelSelectionCommit::register_all(*state->context, module);
-    portal::export_compile_switch_advice(*state->context, module, ::pal::native_v1::control::switch_advice);
-    portal::export_is_control_candidate(*state->context, module, ::pal::native_v1::control::slash_candidate);
-    portal::export_lex_control_text(*state->context, module, ::pal::native_v1::control::lex_command);
-    portal::export_lex_explicit_control(*state->context, module, ::pal::native_v1::control::explicit_command);
-    portal::exports::HistoryCut::register_all(*state->context, module);
-    portal::exports::ExecutionRoutes::register_all(*state->context, module);
-    portal::exports::ExecutionCatalog::register_all(*state->context, module);
-    portal::exports::FrozenToolSurface::register_all(*state->context, module);
-    portal::exports::ChannelPreview::register_all(*state->context, module);
-    portal::exports::RoundResource::register_all(*state->context, module);
-    portal::exports::TurnStagnation::register_all(*state->context, module);
-    portal::exports::PromptLayout::register_all(*state->context, module);
-    portal::exports::ExecutionSearchRank::register_all(*state->context, module);
-    portal::exports::ExecutionGate::register_all(*state->context, module);
-    portal::exports::ExecutionResultPolicy::register_all(*state->context, module);
-    portal::exports::ExecutionOutputRules::register_all(*state->context, module);
-    portal::exports::ResidentJournal::register_all(*state->context, module);
-    portal::exports::AsyncResidentJournal::register_all(*state->context, module);
+    auto* object = PyModule_Create(&definition);
+    if (!object)
+        return nullptr;
+    auto* state = static_cast<ModuleState*>(PyModule_GetState(object));
+    if (!state) {
+        Py_DECREF(object);
+        PyErr_SetString(PyExc_RuntimeError, "native module state unavailable");
+        return nullptr;
+    }
+    try {
+        portal::py_backend::module_t module(object, portal::py_backend::ref_policy::borrowed);
+        state->context = new portal::py_backend::export_context_t(module);
+        portal::exports::LiveSession::register_all(*state->context, module);
+        portal::exports::HumanControlRoutes::register_all(*state->context, module);
+        portal::exports::PendingControlOwner::register_all(*state->context, module);
+        portal::exports::OwnerEventRefs::register_all(*state->context, module);
+        portal::exports::ModelSelectionCommit::register_all(*state->context, module);
+        portal::export_compile_switch_advice(*state->context, module,
+                                             ::pal::native_v1::control::switch_advice);
+        portal::export_is_control_candidate(*state->context, module,
+                                            ::pal::native_v1::control::slash_candidate);
+        portal::export_lex_control_text(*state->context, module,
+                                        ::pal::native_v1::control::lex_command);
+        portal::export_lex_explicit_control(*state->context, module,
+                                            ::pal::native_v1::control::explicit_command);
+        portal::exports::HistoryCut::register_all(*state->context, module);
+        portal::exports::ExecutionRoutes::register_all(*state->context, module);
+        portal::exports::ExecutionCatalog::register_all(*state->context, module);
+        portal::exports::FrozenToolSurface::register_all(*state->context, module);
+        portal::exports::ChannelPreview::register_all(*state->context, module);
+        portal::exports::RoundResource::register_all(*state->context, module);
+        portal::exports::TurnStagnation::register_all(*state->context, module);
+        portal::exports::PromptLayout::register_all(*state->context, module);
+        portal::exports::ExecutionSearchRank::register_all(*state->context, module);
+        portal::exports::ExecutionGate::register_all(*state->context, module);
+        portal::exports::ExecutionResultPolicy::register_all(*state->context, module);
+        portal::exports::ExecutionOutputRules::register_all(*state->context, module);
+        portal::exports::ResidentJournal::register_all(*state->context, module);
+        portal::exports::AsyncResidentJournal::register_all(*state->context, module);
 #ifdef PAL_NATIVE_MODEL_SERVICE
-    portal::export_compile_model_retry_policy(*state->context, module, ::pal::native_v1::model::retry::compile);
-    portal::export_compile_model_recovery_policy(*state->context, module, ::pal::native_v1::model::recovery_policy::compile);
-    portal::export_model_recovery_committed_tools(*state->context, module, ::pal::native_v1::model::recovery_policy::response_committed_tools);
-    portal::export_compile_retained_request_policy(*state->context, module, ::pal::native_v1::model::policy::compile_retained);
-    portal::export_compile_request_policy(*state->context, module, ::pal::native_v1::model::policy::compile);
-    portal::export_settle_budget_count(*state->context, module, ::pal::native_v1::model::settle_budget_count);
-    portal::export_read_compact_prefix(*state->context, module, portal::pal_live::read_compact_prefix);
-    portal::export_select_compact_prefix(*state->context, module, portal::pal_live::select_compact_prefix);
-    // Capture the interpreter's decimal classification at bootstrap, never on
-    // the FF lane or in the first compact attempt.
-    (void)portal::model_host_py_detail::compact_decimals();
-    portal::export_seal_compact_marker(*state->context, module, portal::pal_live::seal_compact_marker);
-    portal::export_bound_compact_marker(*state->context, module, portal::pal_live::bound_compact_marker);
-    portal::export_read_compact_marker_fields(*state->context, module, portal::pal_live::read_compact_marker_fields);
-    portal::export_read_compact_marker_prefix(*state->context, module, portal::pal_live::read_compact_marker_prefix);
-    portal::export_read_compact_output(*state->context, module, portal::pal_live::read_compact_output);
-    portal::exports::RecoveryTransaction::register_all(*state->context, module);
-    portal::exports::CompactAdmission::register_all(*state->context, module);
-    portal::export_prepare_replay_policy(*state->context, module, portal::pal_live::prepare_replay_policy);
-    portal::export_prepare_model_mount(*state->context, module, portal::pal_live::prepare_model_mount);
-    portal::exports::ModelHost::register_all(*state->context, module);
-    constexpr int model_enabled = 1;
+        portal::export_compile_model_retry_policy(*state->context, module,
+                                                  ::pal::native_v1::model::retry::compile);
+        portal::export_compile_model_recovery_policy(
+            *state->context, module, ::pal::native_v1::model::recovery_policy::compile);
+        portal::export_model_recovery_committed_tools(
+            *state->context, module,
+            ::pal::native_v1::model::recovery_policy::response_committed_tools);
+        portal::export_compile_retained_request_policy(
+            *state->context, module, ::pal::native_v1::model::policy::compile_retained);
+        portal::export_compile_request_policy(*state->context, module,
+                                              ::pal::native_v1::model::policy::compile);
+        portal::export_settle_budget_count(*state->context, module,
+                                           ::pal::native_v1::model::settle_budget_count);
+        portal::export_read_compact_prefix(*state->context, module,
+                                           portal::pal_live::read_compact_prefix);
+        portal::export_select_compact_prefix(*state->context, module,
+                                             portal::pal_live::select_compact_prefix);
+        // Capture the interpreter's decimal classification at bootstrap, never on
+        // the FF lane or in the first compact attempt.
+        (void)portal::model_host_py_detail::compact_decimals();
+        portal::export_seal_compact_marker(*state->context, module,
+                                           portal::pal_live::seal_compact_marker);
+        portal::export_bound_compact_marker(*state->context, module,
+                                            portal::pal_live::bound_compact_marker);
+        portal::export_read_compact_marker_fields(*state->context, module,
+                                                  portal::pal_live::read_compact_marker_fields);
+        portal::export_read_compact_marker_prefix(*state->context, module,
+                                                  portal::pal_live::read_compact_marker_prefix);
+        portal::export_read_compact_output(*state->context, module,
+                                           portal::pal_live::read_compact_output);
+        portal::exports::RecoveryTransaction::register_all(*state->context, module);
+        portal::exports::CompactAdmission::register_all(*state->context, module);
+        portal::export_prepare_replay_policy(*state->context, module,
+                                             portal::pal_live::prepare_replay_policy);
+        portal::export_prepare_model_mount(*state->context, module,
+                                           portal::pal_live::prepare_model_mount);
+        portal::exports::ModelHost::register_all(*state->context, module);
+        constexpr int model_enabled = 1;
 #else
-    constexpr int model_enabled = 0;
+        constexpr int model_enabled = 0;
 #endif
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
-    portal::exports::HistoryTable::register_all(*state->context, module);
-    portal::exports::CompactCheckpoint::register_all(*state->context, module);
-    portal::export_pin_interjection_body(*state->context, module, portal::pal_live::pin_interjection_body);
-    portal::export_read_interjection_body(*state->context, module, portal::pal_live::read_interjection_body);
-    portal::export_read_submission(*state->context, module, portal::pal_live::read_submission);
-    portal::export_read_tool_references(*state->context, module, portal::pal_live::read_tool_references);
-    portal::export_complete_frozen_source(*state->context, module, portal::pal_live::complete_frozen_source);
-    portal::export_read_frozen_turn(*state->context, module, portal::pal_live::read_frozen_turn);
-    portal::export_read_diagnostic_right(*state->context, module, portal::pal_live::read_diagnostic_right);
-    portal::export_read_frozen_ids(*state->context, module, portal::pal_live::read_frozen_ids);
-    portal::export_project_frozen_compact(*state->context, module, portal::pal_live::project_frozen_compact);
-    portal::export_insert_pinned_compact_seed(*state->context, module, portal::pal_live::insert_pinned_compact_seed);
-    portal::export_insert_compact_seed(*state->context, module, portal::pal_live::insert_compact_seed);
-    portal::export_read_compact_input(*state->context, module, portal::pal_live::read_compact_input);
-    portal::export_read_frozen_compact_refs(*state->context, module, portal::pal_live::read_frozen_compact_refs);
-    portal::export_compact_conversation_ids(*state->context, module, portal::pal_live::compact_input_conversation_ids);
-    portal::export_compose_history_ranges(*state->context, module, portal::pal_live::compose_history_ranges);
-    portal::export_read_selected_turn(*state->context, module, portal::pal_live::read_selected_turn);
-    portal::export_read_selected_metadata(*state->context, module, portal::pal_live::read_selected_metadata);
-    portal::export_read_selected_message(*state->context, module, portal::pal_live::read_selected_message);
-    constexpr int payload_enabled = 1;
+        portal::exports::HistoryTable::register_all(*state->context, module);
+        portal::exports::CompactCheckpoint::register_all(*state->context, module);
+        portal::export_pin_interjection_body(*state->context, module,
+                                             portal::pal_live::pin_interjection_body);
+        portal::export_read_interjection_body(*state->context, module,
+                                              portal::pal_live::read_interjection_body);
+        portal::export_read_submission(*state->context, module, portal::pal_live::read_submission);
+        portal::export_read_tool_references(*state->context, module,
+                                            portal::pal_live::read_tool_references);
+        portal::export_complete_frozen_source(*state->context, module,
+                                              portal::pal_live::complete_frozen_source);
+        portal::export_read_frozen_turn(*state->context, module,
+                                        portal::pal_live::read_frozen_turn);
+        portal::export_read_diagnostic_right(*state->context, module,
+                                             portal::pal_live::read_diagnostic_right);
+        portal::export_read_frozen_ids(*state->context, module, portal::pal_live::read_frozen_ids);
+        portal::export_project_frozen_compact(*state->context, module,
+                                              portal::pal_live::project_frozen_compact);
+        portal::export_insert_pinned_compact_seed(*state->context, module,
+                                                  portal::pal_live::insert_pinned_compact_seed);
+        portal::export_insert_compact_seed(*state->context, module,
+                                           portal::pal_live::insert_compact_seed);
+        portal::export_read_compact_input(*state->context, module,
+                                          portal::pal_live::read_compact_input);
+        portal::export_read_frozen_compact_refs(*state->context, module,
+                                                portal::pal_live::read_frozen_compact_refs);
+        portal::export_compact_conversation_ids(*state->context, module,
+                                                portal::pal_live::compact_input_conversation_ids);
+        portal::export_compose_history_ranges(*state->context, module,
+                                              portal::pal_live::compose_history_ranges);
+        portal::export_read_selected_turn(*state->context, module,
+                                          portal::pal_live::read_selected_turn);
+        portal::export_read_selected_metadata(*state->context, module,
+                                              portal::pal_live::read_selected_metadata);
+        portal::export_read_selected_message(*state->context, module,
+                                             portal::pal_live::read_selected_message);
+        constexpr int payload_enabled = 1;
 #else
-    constexpr int payload_enabled = 0;
+        constexpr int payload_enabled = 0;
 #endif
 #ifdef PAL_NATIVE_HTTP
-    constexpr int http_enabled = 1;
+        constexpr int http_enabled = 1;
 #else
-    constexpr int http_enabled = 0;
+        constexpr int http_enabled = 0;
 #endif
 #ifdef PAL_NATIVE_MODEL_HOST_NOEXCEPT
-    constexpr int model_noexcept = 1;
+        constexpr int model_noexcept = 1;
 #else
-    constexpr int model_noexcept = 0;
+        constexpr int model_noexcept = 0;
 #endif
-    if(PyModule_AddIntConstant(object, "OWNER_EVENT_REFS_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "MODEL_SELECTION_COMMIT_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "PENDING_CONTROL_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "CONTROL_ROUTES_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "CONTROL_LEXER_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "REGISTERED_USER_INPUT_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "USER_ASYNC_ADMISSION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "CHANNEL_PREVIEW_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "PERSISTENCE_V2_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_ASYNC_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "FROZEN_MODEL_TOOLS_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_NOEXCEPT_ENABLED", model_noexcept) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_BATCH_SERIES_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_REPLAY_GUARD_PIN_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_BUDGET_SURFACE_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_BOUNDARY_PROFILE_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_PRESENTATION_POLL_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_FILTERED_PRESENTATION_POLL_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_PREVIEW_COMMITS_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_MOUNT_PIN_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_SERVICE_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_ROOT_INSTRUCTIONS_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_RETRY_POLICY_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_RETRY_DELAY_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_KEEPALIVE_ACCOUNT_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_RETAINED_MARKER_KEEPALIVE_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_CACHE_LIFETIME_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_BINDING_POLICY_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_INITIAL_COUNT_SETTLEMENT_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_ANCHOR_SOURCE_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_LOGICAL_RETRY_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_RECOVERY_TRANSFORM_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_RECOVERY_TRANSACTION_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_RECOVERY_BINDING_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_RECOVERY_REQUEST_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_RECOVERY_BUDGET_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_SHAPE_POLICY_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_ANTHROPIC_SCOPE_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_AUTOMATIC_CACHE_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_RESPONSE_MARKER_WIRE_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_RESPONSE_MARKER_EVIDENCE_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_RESPONSE_PROVIDER_EVIDENCE_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_RESPONSE_COMPLETE_EVIDENCE_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_FAILURE_FRAME_CAPTURE_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_WIRE_DIAGNOSTICS_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_COMPACT_CACHE_MARKERS_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_MARKER_AUX_MOUNT_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_COMPLETION_MARKER_WIRE_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_COMPLETION_MARKER_EVIDENCE_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_COMPLETION_WIRE_DIAGNOSTICS_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_COMPLETION_PROVIDER_EVIDENCE_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_BUDGET_POLICY_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_COMPACT_SLOTS_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_PINNED_MESSAGE_SLOTS_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_COMPACT_SUCCESSOR_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_COMPACT_REPLAY_OWNER_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_ANTHROPIC_ECONOMIC_WIRE_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_ANTHROPIC_ACCEPTANCE_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_ANTHROPIC_SCOPE_RETIREMENT_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_ANTHROPIC_LEDGER_OBSERVATION_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_ANTHROPIC_KEEPALIVE_HOST_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_ANTHROPIC_COMPACT_CLAIM_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_ANTHROPIC_PROVIDER_EVIDENCE_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_GEMINI_PROVIDER_EVIDENCE_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_VISION_PROJECTION_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_API_KEY_ACCESS_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_SUBSCRIPTION_ACCESS_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_USER_SELECTION_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_SECRET_STORE_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_TRANSPORT_RETIREMENT_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_GENERATION_CONTEXT_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_ANTHROPIC_WIRE_DIAGNOSTICS_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_COMPACT_MARKER_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_COMPACT_PREPARE_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_COMPACT_SUBMIT_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_COMPACT_OWNER_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_SOURCE_PRICE_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_AUX_INPUT_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_GENERATE_INPUT_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_USAGE_PREFIX_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_COUNT_INPUT_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_BUDGET_COUNT_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HTTP_IDLE_TIMEOUT_ENABLED", http_enabled) != 0 || PyModule_AddIntConstant(object, "HTTP_ENABLED", http_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "WS_ENABLED", http_enabled) != 0 || PyModule_AddIntConstant(object, "HISTORY_CUT_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_RUN_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "HISTORY_PAYLOAD_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_PROJECTION_FACTS_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_INITIAL_SNAPSHOT_REFERENCES_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_COMPACT_REFERENCES_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_CONVERSATION_MEMBERSHIP_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_LEGACY_PREAMBLE_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_SCOPED_PROMPT_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_GENERATION_FACTS_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_EFFORT_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_TOOL_SUCCESS_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_PREAMBLE_BATCH_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_PREAMBLE_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_CONTEXT_FACTS_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_SELECTION_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_CONTROL_SELECTION_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_SUBMISSION_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_MIXED_SOURCE_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_COMPACT_PREFIX_ENABLED", model_enabled && payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_COMPACT_SUCCESSOR_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_FROZEN_COMPACT_INPUT_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_FROZEN_COMPACT_REFS_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_COMPACT_PROJECTION_FACTS_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_RANGE_COMPOSITION_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_PINNED_RANGE_ENABLED", model_enabled && payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_FROZEN_SOURCE_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_FROZEN_SPAN_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_DIAGNOSTIC_RIGHT_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_BOUNDARY_READ_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_COMPACT_RESTRICTION_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_COMPACT_INSTALL_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_REFERENCE_BATCH_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_INTERJECTION_PROJECTION_ENABLED", payload_enabled && model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_ACTIVE_PROJECTION_ENABLED", payload_enabled && model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_SCOPED_PROJECTION_ENABLED", payload_enabled && model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "NATIVE_ACCEPTED_OUTPUT_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "TERMINAL_ANSWER_CLASSIFICATION_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "NATIVE_BATCH_PIN_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_RIGHT_PIN_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_RESPONSE_PIN_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_RESPONSE_PIN_ENABLED", payload_enabled && model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_DELTA_PIN_ENABLED", payload_enabled && model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_TOOL_MUTATION_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_TOOL_HINT_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_TYPED_TOOL_RESULT_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_OPENING_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_REGISTERED_OPENING_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "REGISTERED_INTERJECTION_BODY_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_INTERJECTION_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_CONTEXT_MUTATION_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_TOOL_CONTEXT_ENABLED", payload_enabled && model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "COMPACT_CHECKPOINT_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_PROMPT_PLAN_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_TEXT_CONTEXT_DIGEST_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_RECORD_ACTION_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_REPLAY_REPAIR_ENABLED", payload_enabled && model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_ACTIVE_RECORD_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_REFERENCE_TURN_ID_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_ROUND_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_CHECKPOINT_DELTA_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "EXECUTION_ROUTES_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_CATALOG_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "EXECUTION_CATALOG_PRESENTATION_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "TURN_STAGNATION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "TURN_STAGNATION_AUTHORED_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "TURN_STAGNATION_ACCEPTED_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "FROZEN_TOOL_SURFACE_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PROMPT_LAYOUT_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "PROMPT_SURFACE_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_RANK_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "EXECUTION_LOGICAL_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_CAPTURE_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_REAP_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_SWEEP_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_PREVIEW_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_GATE_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "EXECUTION_REGISTRY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_WORKER_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "EXECUTION_RESULT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_OUTPUT_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "EFFECT_VALUES_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "TURN_FINALIZATION_OWNER_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "ROUND_RESOURCE_OWNER_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "TURN_POSITION_OWNER_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "RESIDENT_CONTROL_FACTS_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "RESIDENT_VIEW_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "NOTICE_VALUES_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "OWNER_VALUES_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "CONTRACT_VERSION", 2) != 0) {
-      Py_DECREF(object);
-      return nullptr;
+        if (PyModule_AddIntConstant(object, "OWNER_EVENT_REFS_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_SELECTION_COMMIT_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "PENDING_CONTROL_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "CONTROL_ROUTES_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "CONTROL_LEXER_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "REGISTERED_USER_INPUT_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "USER_ASYNC_ADMISSION_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "CHANNEL_PREVIEW_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "PERSISTENCE_V2_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "PERSISTENCE_ASYNC_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "FROZEN_MODEL_TOOLS_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_NOEXCEPT_ENABLED", model_noexcept) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_BATCH_SERIES_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_REPLAY_GUARD_PIN_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_BUDGET_SURFACE_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_BOUNDARY_PROFILE_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_PRESENTATION_POLL_ENABLED", model_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "MODEL_FILTERED_PRESENTATION_POLL_ENABLED",
+                                    model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_PREVIEW_COMMITS_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_MOUNT_PIN_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_SERVICE_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_ROOT_INSTRUCTIONS_ENABLED", model_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "MODEL_RETRY_POLICY_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_RETRY_DELAY_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_KEEPALIVE_ACCOUNT_ENABLED", model_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "MODEL_RETAINED_MARKER_KEEPALIVE_ENABLED",
+                                    model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_CACHE_LIFETIME_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_BINDING_POLICY_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_INITIAL_COUNT_SETTLEMENT_ENABLED",
+                                    model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_ANCHOR_SOURCE_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_LOGICAL_RETRY_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_RECOVERY_TRANSFORM_ENABLED", model_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "MODEL_RECOVERY_TRANSACTION_ENABLED", model_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "MODEL_RECOVERY_BINDING_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_RECOVERY_REQUEST_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_RECOVERY_BUDGET_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_SHAPE_POLICY_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_ANTHROPIC_SCOPE_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_AUTOMATIC_CACHE_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_RESPONSE_MARKER_WIRE_ENABLED", model_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "MODEL_RESPONSE_MARKER_EVIDENCE_ENABLED",
+                                    model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_RESPONSE_PROVIDER_EVIDENCE_ENABLED",
+                                    model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_RESPONSE_COMPLETE_EVIDENCE_ENABLED",
+                                    model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_FAILURE_FRAME_CAPTURE_ENABLED", model_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "MODEL_WIRE_DIAGNOSTICS_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_COMPACT_CACHE_MARKERS_ENABLED", model_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "MODEL_MARKER_AUX_MOUNT_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_COMPLETION_MARKER_WIRE_ENABLED",
+                                    model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_COMPLETION_MARKER_EVIDENCE_ENABLED",
+                                    model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_COMPLETION_WIRE_DIAGNOSTICS_ENABLED",
+                                    model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_COMPLETION_PROVIDER_EVIDENCE_ENABLED",
+                                    model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_BUDGET_POLICY_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_COMPACT_SLOTS_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_PINNED_MESSAGE_SLOTS_ENABLED", model_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "MODEL_COMPACT_SUCCESSOR_ENABLED", model_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "MODEL_COMPACT_REPLAY_OWNER_ENABLED", model_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "MODEL_ANTHROPIC_ECONOMIC_WIRE_ENABLED",
+                                    model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_ANTHROPIC_ACCEPTANCE_ENABLED", model_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "MODEL_ANTHROPIC_SCOPE_RETIREMENT_ENABLED",
+                                    model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_ANTHROPIC_LEDGER_OBSERVATION_ENABLED",
+                                    model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_ANTHROPIC_KEEPALIVE_HOST_ENABLED",
+                                    model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_ANTHROPIC_COMPACT_CLAIM_ENABLED",
+                                    model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_ANTHROPIC_PROVIDER_EVIDENCE_ENABLED",
+                                    model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_GEMINI_PROVIDER_EVIDENCE_ENABLED",
+                                    model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_VISION_PROJECTION_ENABLED", model_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "MODEL_API_KEY_ACCESS_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_SUBSCRIPTION_ACCESS_ENABLED", model_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "MODEL_USER_SELECTION_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_SECRET_STORE_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_TRANSPORT_RETIREMENT_ENABLED", model_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "MODEL_GENERATION_CONTEXT_ENABLED", model_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "MODEL_ANTHROPIC_WIRE_DIAGNOSTICS_ENABLED",
+                                    model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_COMPACT_MARKER_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_COMPACT_PREPARE_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_COMPACT_SUBMIT_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_COMPACT_OWNER_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_SOURCE_PRICE_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_AUX_INPUT_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_GENERATE_INPUT_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_USAGE_PREFIX_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_COUNT_INPUT_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_BUDGET_COUNT_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HTTP_IDLE_TIMEOUT_ENABLED", http_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HTTP_ENABLED", http_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "WS_ENABLED", http_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_CUT_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_RUN_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_PAYLOAD_ENABLED", payload_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_PROJECTION_FACTS_ENABLED", payload_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "HISTORY_INITIAL_SNAPSHOT_REFERENCES_ENABLED",
+                                    payload_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_COMPACT_REFERENCES_ENABLED",
+                                    payload_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_CONVERSATION_MEMBERSHIP_ENABLED",
+                                    payload_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_LEGACY_PREAMBLE_ENABLED", payload_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "HISTORY_SCOPED_PROMPT_ENABLED", payload_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "HISTORY_GENERATION_FACTS_ENABLED", payload_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "HISTORY_EFFORT_ENABLED", payload_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_TOOL_SUCCESS_ENABLED", payload_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_PREAMBLE_BATCH_ENABLED", payload_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "HISTORY_PREAMBLE_ENABLED", payload_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_CONTEXT_FACTS_ENABLED", payload_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "HISTORY_SELECTION_ENABLED", payload_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_CONTROL_SELECTION_ENABLED", payload_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "HISTORY_SUBMISSION_ENABLED", payload_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_MIXED_SOURCE_ENABLED", payload_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_COMPACT_PREFIX_ENABLED",
+                                    model_enabled && payload_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_COMPACT_SUCCESSOR_ENABLED", payload_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "HISTORY_FROZEN_COMPACT_INPUT_ENABLED",
+                                    payload_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_FROZEN_COMPACT_REFS_ENABLED",
+                                    payload_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_COMPACT_PROJECTION_FACTS_ENABLED",
+                                    payload_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_RANGE_COMPOSITION_ENABLED", payload_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "HISTORY_PINNED_RANGE_ENABLED",
+                                    model_enabled && payload_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_FROZEN_SOURCE_ENABLED", payload_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "HISTORY_FROZEN_SPAN_ENABLED", payload_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_DIAGNOSTIC_RIGHT_ENABLED", payload_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "HISTORY_BOUNDARY_READ_ENABLED", payload_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "HISTORY_COMPACT_RESTRICTION_ENABLED",
+                                    payload_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_COMPACT_INSTALL_ENABLED", payload_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "HISTORY_REFERENCE_BATCH_ENABLED", payload_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "HISTORY_INTERJECTION_PROJECTION_ENABLED",
+                                    payload_enabled && model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_ACTIVE_PROJECTION_ENABLED",
+                                    payload_enabled && model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_SCOPED_PROJECTION_ENABLED",
+                                    payload_enabled && model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "NATIVE_ACCEPTED_OUTPUT_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "TERMINAL_ANSWER_CLASSIFICATION_ENABLED",
+                                    model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "NATIVE_BATCH_PIN_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_RIGHT_PIN_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "MODEL_RESPONSE_PIN_ENABLED", model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_RESPONSE_PIN_ENABLED",
+                                    payload_enabled && model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_DELTA_PIN_ENABLED",
+                                    payload_enabled && model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_TOOL_MUTATION_ENABLED", payload_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "HISTORY_TOOL_HINT_ENABLED", payload_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_TYPED_TOOL_RESULT_ENABLED", payload_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "HISTORY_OPENING_ENABLED", payload_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_REGISTERED_OPENING_ENABLED",
+                                    payload_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "REGISTERED_INTERJECTION_BODY_ENABLED",
+                                    payload_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_INTERJECTION_ENABLED", payload_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_CONTEXT_MUTATION_ENABLED", payload_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "HISTORY_TOOL_CONTEXT_ENABLED",
+                                    payload_enabled && model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "COMPACT_CHECKPOINT_ENABLED", payload_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_PROMPT_PLAN_ENABLED", payload_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_TEXT_CONTEXT_DIGEST_ENABLED",
+                                    payload_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_RECORD_ACTION_ENABLED", payload_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "HISTORY_REPLAY_REPAIR_ENABLED",
+                                    payload_enabled && model_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_ACTIVE_RECORD_ENABLED", payload_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "HISTORY_REFERENCE_TURN_ID_ENABLED", payload_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "HISTORY_ROUND_ENABLED", payload_enabled) != 0 ||
+            PyModule_AddIntConstant(object, "HISTORY_CHECKPOINT_DELTA_ENABLED", payload_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "EXECUTION_ROUTES_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "EXECUTION_CATALOG_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "EXECUTION_CATALOG_PRESENTATION_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "TURN_STAGNATION_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "TURN_STAGNATION_AUTHORED_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "TURN_STAGNATION_ACCEPTED_ENABLED", payload_enabled) !=
+                0 ||
+            PyModule_AddIntConstant(object, "FROZEN_TOOL_SURFACE_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "PROMPT_LAYOUT_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "PROMPT_SURFACE_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "EXECUTION_RANK_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "EXECUTION_LOGICAL_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_CAPTURE_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_REAP_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_SWEEP_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_PREVIEW_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "EXECUTION_GATE_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "EXECUTION_REGISTRY_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "EXECUTION_WORKER_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "EXECUTION_RESULT_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "EXECUTION_OUTPUT_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "EFFECT_VALUES_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "TURN_FINALIZATION_OWNER_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "ROUND_RESOURCE_OWNER_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "TURN_POSITION_OWNER_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "RESIDENT_CONTROL_FACTS_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "RESIDENT_VIEW_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "NOTICE_VALUES_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "OWNER_VALUES_ENABLED", 1) != 0 ||
+            PyModule_AddIntConstant(object, "CONTRACT_VERSION", 2) != 0) {
+            Py_DECREF(object);
+            return nullptr;
+        }
+        return object;
+    } catch (portal::py_backend::python_error const& error) {
+        Py_DECREF(object);
+        error.restore();
+        return nullptr;
+    } catch (std::exception const& error) {
+        Py_DECREF(object);
+        PyErr_SetString(PyExc_RuntimeError, error.what());
+        return nullptr;
+    } catch (...) {
+        Py_DECREF(object);
+        PyErr_SetString(PyExc_RuntimeError, "native resident export failed");
+        return nullptr;
     }
-    return object;
-  } catch(portal::py_backend::python_error const& error) {
-    Py_DECREF(object);
-    error.restore();
-    return nullptr;
-  } catch(std::exception const& error) {
-    Py_DECREF(object);
-    PyErr_SetString(PyExc_RuntimeError, error.what());
-    return nullptr;
-  } catch(...) {
-    Py_DECREF(object);
-    PyErr_SetString(PyExc_RuntimeError, "native resident export failed");
-    return nullptr;
-  }
 }

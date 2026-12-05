@@ -7,39 +7,65 @@
 
 namespace pal::native_v1::model {
 class ModelHostPort::Impl {
-public:
-  ModelHostLane lane;
-  explicit Impl(unsigned capacity) : lane(capacity) {}
+  public:
+    ModelHostLane lane;
+    explicit Impl(unsigned capacity) : lane(capacity) {}
 };
-ModelHostPort::ModelHostPort(unsigned capacity) noexcept : impl_(new(std::nothrow) Impl(capacity)) {}
+ModelHostPort::ModelHostPort(unsigned capacity) noexcept
+    : impl_(new(std::nothrow) Impl(capacity)) {}
 ModelHostPort::~ModelHostPort() = default;
-HostInit ModelHostPort::status() const noexcept { return impl_ ? impl_->lane.status() : HostInit{HostInitCode::executor, UV_ENOMEM}; }
-RegistryJoin ModelHostPort::shutdown() noexcept { return impl_ ? impl_->lane.shutdown() : RegistryJoin{{RegistryCode::closed}}; }
-budget::Decision settle_budget_count(budget::CountResult result) noexcept { return budget::settle_budget(result); }
+HostInit ModelHostPort::status() const noexcept {
+    return impl_ ? impl_->lane.status() : HostInit{HostInitCode::executor, UV_ENOMEM};
+}
+RegistryJoin ModelHostPort::shutdown() noexcept {
+    return impl_ ? impl_->lane.shutdown() : RegistryJoin{{RegistryCode::closed}};
+}
+budget::Decision settle_budget_count(budget::CountResult result) noexcept {
+    return budget::settle_budget(result);
+}
 namespace {
 template <class T> T no_lane() noexcept {
-  if constexpr(std::is_same_v<T, MountReply>) return {{RegistryCode::closed}};
-  else if constexpr(std::is_same_v<T, RegistryStatus>) return {RegistryCode::closed};
-  else if constexpr(std::is_same_v<T, LeftReceipt>) return {LeftCode::stale, "native model host unavailable"};
-  else if constexpr(std::is_same_v<T, budget::GenerationBudget> || std::is_same_v<T, budget::PreparedGeneration>)
-    return {budget::Code::closed, "native model host unavailable"};
-  else if constexpr(std::is_same_v<T, budget::CountPlan>) return {{{budget::Code::closed, "native model host unavailable"}, {}}, {}};
-  else if constexpr(std::is_same_v<T, budget::Planned>) return {{budget::Code::closed, "native model host unavailable"}, {}};
-  else if constexpr(std::is_same_v<T, budget::Reply>) return {budget::Code::closed, "native model host unavailable"};
-  else if constexpr(std::is_same_v<T, compact::Step>) return {compact::Action::refused, 0, "native compact owner unavailable"};
-  else if constexpr(std::is_same_v<T, compact::FailureDisposition>) return compact::FailureDisposition::invalid;
-  else if constexpr(std::is_same_v<T, keepalive::Receipt>) return {keepalive::Code::closed};
-  else if constexpr(std::is_same_v<T, reminder::Receipt>) return {reminder::Code::closed};
-  else if constexpr(std::is_same_v<T, HostCacheLifetimeReply> || std::is_same_v<T, HostBindingPolicyReply>) return {{RegistryCode::closed}};
-  else if constexpr(std::is_same_v<T, PollStatus>) return {PollCode::unavailable};
-  else if constexpr(std::is_same_v<T, PollAdmission> || std::is_same_v<T, PollTaken> || std::is_same_v<T, ObservedPoll> || std::is_same_v<T, DelayOpened> ||
-                    std::is_same_v<T, DelayTaken>)
-    return {{PollCode::unavailable}};
-  else return T(host_failure(FailureKind::unavailable, Extent::not_submitted, "native model host unavailable"));
+    if constexpr (std::is_same_v<T, MountReply>)
+        return {{RegistryCode::closed}};
+    else if constexpr (std::is_same_v<T, RegistryStatus>)
+        return {RegistryCode::closed};
+    else if constexpr (std::is_same_v<T, LeftReceipt>)
+        return {LeftCode::stale, "native model host unavailable"};
+    else if constexpr (std::is_same_v<T, budget::GenerationBudget> ||
+                       std::is_same_v<T, budget::PreparedGeneration>)
+        return {budget::Code::closed, "native model host unavailable"};
+    else if constexpr (std::is_same_v<T, budget::CountPlan>)
+        return {{{budget::Code::closed, "native model host unavailable"}, {}}, {}};
+    else if constexpr (std::is_same_v<T, budget::Planned>)
+        return {{budget::Code::closed, "native model host unavailable"}, {}};
+    else if constexpr (std::is_same_v<T, budget::Reply>)
+        return {budget::Code::closed, "native model host unavailable"};
+    else if constexpr (std::is_same_v<T, compact::Step>)
+        return {compact::Action::refused, 0, "native compact owner unavailable"};
+    else if constexpr (std::is_same_v<T, compact::FailureDisposition>)
+        return compact::FailureDisposition::invalid;
+    else if constexpr (std::is_same_v<T, keepalive::Receipt>)
+        return {keepalive::Code::closed};
+    else if constexpr (std::is_same_v<T, reminder::Receipt>)
+        return {reminder::Code::closed};
+    else if constexpr (std::is_same_v<T, HostCacheLifetimeReply> ||
+                       std::is_same_v<T, HostBindingPolicyReply>)
+        return {{RegistryCode::closed}};
+    else if constexpr (std::is_same_v<T, PollStatus>)
+        return {PollCode::unavailable};
+    else if constexpr (std::is_same_v<T, PollAdmission> || std::is_same_v<T, PollTaken> ||
+                       std::is_same_v<T, ObservedPoll> || std::is_same_v<T, DelayOpened> ||
+                       std::is_same_v<T, DelayTaken>)
+        return {{PollCode::unavailable}};
+    else
+        return T(host_failure(FailureKind::unavailable, Extent::not_submitted,
+                              "native model host unavailable"));
 }
 }
-#define PAL_HOST_CALL(Name, Result, Argument)                                                                                                                  \
-  Result ModelHostPort::Name(Argument value) noexcept { return impl_ ? impl_->lane.Name(std::move(value)) : no_lane<Result>(); }
+#define PAL_HOST_CALL(Name, Result, Argument)                                                      \
+    Result ModelHostPort::Name(Argument value) noexcept {                                          \
+        return impl_ ? impl_->lane.Name(std::move(value)) : no_lane<Result>();                     \
+    }
 #include "pal_native/model_host_port.def"
 #undef PAL_HOST_CALL
 }

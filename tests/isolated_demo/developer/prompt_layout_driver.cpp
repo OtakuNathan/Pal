@@ -6,43 +6,69 @@
 #endif
 using namespace pal::native_v1::prompt;
 int main() {
-  Layout layout(1);
-  auto plan = layout.compile({{{"persona", "developer", "", "", 3, 1000, true, false, false},
-                               {"rules", "system", "", "", 1, 1000, true, false, false},
-                               {"memory", "user_context", "", "memory_current_summary", 2, 1000, true, false, false},
-                               {"task_flow", "runtime_reminder", "", "", 4, 1000, true, false, false}}});
-  if(plan.code != Code::ok || plan.blocks.size() != 4 || plan.blocks[0].id != "operating_rules" || plan.blocks[1].id != "persona" ||
-     plan.blocks[2].id != "memory_current_summary" || plan.blocks[3].id != "task_flow")
-    return 1;
-  auto bad = layout.compile({{{"persona", "system", "", "", 3, 1000, true, false, false}}});
-  if(bad.code != Code::invalid_target || !bad.blocks.empty()) return 2;
-  auto unknown = layout.compile({{{"unknown", "system", "", "", 0, 1000, false, false, false}}});
-  if(unknown.code != Code::unknown_section) return 3;
-  auto groups = group_blocks({{{"persona", "persona", "one"}, {"persona", "persona", "two"}, {"identity", "identity", "name"}}});
-  auto result = render_groups(std::move(groups));
-  if(result.code != RenderCode::ok || result.text.find("<pal_defaults key=\"persona\">\none\n</pal_defaults>\n\n<pal_defaults") == std::string::npos) return 4;
-  if(render_groups({{{"invalid tag", "data"}}}).code != RenderCode::invalid_tag) return 5;
-  auto surface = plan_surface({true,
-                               {{Region::developer, "persona", "persona", "identity", "", false},
-                                {Region::developer, "tool_routing", "routing", "tools", "", false},
-                                {Region::user, "l1_recent_context_call", "old", "memory", "", false},
-                                {Region::user, "reference", "Ref", "plugin", "", false},
-                                {Region::reminder, "checklist", "Check", "module", "checklist", true},
-                                {Region::reminder, "memory_guide", "Guide", "memory", "memory_guide", false}}});
-  if(surface.code != Code::ok || surface.entries.size() != 3 || surface.entries[0].ordinal != 1 ||
-     surface.entries[0].key != "instruction:tools:tool_routing:routing" || surface.entries[1].kind != CandidateKind::reference ||
-     surface.entries[1].ordinal != 3 || surface.entries[2].reminder_tag != "memory_guidance" || surface.entries[2].ordinal != 5)
-    return 6;
-  auto unordered = plan_surface({false, {{Region::reminder, "one", "", "", "one", false}, {Region::developer, "persona", "", "", "", false}}});
-  if(unordered.code != Code::invalid_manifest || unordered.ordinal != 1 || !unordered.entries.empty()) return 7;
-  auto combined = compile_surface(layout, {{{{"task_flow", "runtime_reminder", "flow", "", 5, 3, true, false, false},
-                                             {"persona", "developer", "persona", "", 1, 1000, true, false, false},
-                                             {"artifact", "user_context", "ref", "artifact-ref", 2, 1000, true, false, false}}},
-                                           {{"core", "", false, false}, {"identity", "", false, false}, {"artifact", "artifact-ref", true, false}},
-                                           true});
-  if(combined.layout.code != Code::ok || combined.surface.code != Code::ok || combined.surface.entries.size() != 2 ||
-     combined.surface.entries[0].ordinal != 1 || combined.surface.entries[0].key != "reference:artifact:artifact-ref:ref" ||
-     combined.surface.entries[1].ordinal != 2 || combined.surface.entries[1].reminder_tag != "task_flow")
-    return 8;
-  if(compile_surface(layout, {{{{"persona", "developer", "", "", 1, 1000, true, false, false}}}, {}, false}).layout.code != Code::invalid_manifest) return 9;
+    Layout layout(1);
+    auto plan = layout.compile(
+        {{{"persona", "developer", "", "", 3, 1000, true, false, false},
+          {"rules", "system", "", "", 1, 1000, true, false, false},
+          {"memory", "user_context", "", "memory_current_summary", 2, 1000, true, false, false},
+          {"task_flow", "runtime_reminder", "", "", 4, 1000, true, false, false}}});
+    if (plan.code != Code::ok || plan.blocks.size() != 4 ||
+        plan.blocks[0].id != "operating_rules" || plan.blocks[1].id != "persona" ||
+        plan.blocks[2].id != "memory_current_summary" || plan.blocks[3].id != "task_flow")
+        return 1;
+    auto bad = layout.compile({{{"persona", "system", "", "", 3, 1000, true, false, false}}});
+    if (bad.code != Code::invalid_target || !bad.blocks.empty())
+        return 2;
+    auto unknown = layout.compile({{{"unknown", "system", "", "", 0, 1000, false, false, false}}});
+    if (unknown.code != Code::unknown_section)
+        return 3;
+    auto groups = group_blocks({{{"persona", "persona", "one"},
+                                 {"persona", "persona", "two"},
+                                 {"identity", "identity", "name"}}});
+    auto result = render_groups(std::move(groups));
+    if (result.code != RenderCode::ok ||
+        result.text.find("<pal_defaults key=\"persona\">\none\n</pal_defaults>\n\n<pal_defaults") ==
+            std::string::npos)
+        return 4;
+    if (render_groups({{{"invalid tag", "data"}}}).code != RenderCode::invalid_tag)
+        return 5;
+    auto surface = plan_surface(
+        {true,
+         {{Region::developer, "persona", "persona", "identity", "", false},
+          {Region::developer, "tool_routing", "routing", "tools", "", false},
+          {Region::user, "l1_recent_context_call", "old", "memory", "", false},
+          {Region::user, "reference", "Ref", "plugin", "", false},
+          {Region::reminder, "checklist", "Check", "module", "checklist", true},
+          {Region::reminder, "memory_guide", "Guide", "memory", "memory_guide", false}}});
+    if (surface.code != Code::ok || surface.entries.size() != 3 ||
+        surface.entries[0].ordinal != 1 ||
+        surface.entries[0].key != "instruction:tools:tool_routing:routing" ||
+        surface.entries[1].kind != CandidateKind::reference || surface.entries[1].ordinal != 3 ||
+        surface.entries[2].reminder_tag != "memory_guidance" || surface.entries[2].ordinal != 5)
+        return 6;
+    auto unordered = plan_surface({false,
+                                   {{Region::reminder, "one", "", "", "one", false},
+                                    {Region::developer, "persona", "", "", "", false}}});
+    if (unordered.code != Code::invalid_manifest || unordered.ordinal != 1 ||
+        !unordered.entries.empty())
+        return 7;
+    auto combined = compile_surface(
+        layout,
+        {{{{"task_flow", "runtime_reminder", "flow", "", 5, 3, true, false, false},
+           {"persona", "developer", "persona", "", 1, 1000, true, false, false},
+           {"artifact", "user_context", "ref", "artifact-ref", 2, 1000, true, false, false}}},
+         {{"core", "", false, false},
+          {"identity", "", false, false},
+          {"artifact", "artifact-ref", true, false}},
+         true});
+    if (combined.layout.code != Code::ok || combined.surface.code != Code::ok ||
+        combined.surface.entries.size() != 2 || combined.surface.entries[0].ordinal != 1 ||
+        combined.surface.entries[0].key != "reference:artifact:artifact-ref:ref" ||
+        combined.surface.entries[1].ordinal != 2 ||
+        combined.surface.entries[1].reminder_tag != "task_flow")
+        return 8;
+    if (compile_surface(
+            layout, {{{{"persona", "developer", "", "", 1, 1000, true, false, false}}}, {}, false})
+            .layout.code != Code::invalid_manifest)
+        return 9;
 }

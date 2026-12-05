@@ -16,595 +16,660 @@
 
 namespace pal::native_v1::model {
 struct HostAccessSelection {
-  std::string image;
-  ColdAccessSelection input;
+    std::string image;
+    ColdAccessSelection input;
 };
 struct HostCacheLifetimeQuery {
-  std::string image;
-  CacheLifetimeQuery query;
+    std::string image;
+    CacheLifetimeQuery query;
 };
 using HostCacheLifetimeReply = RegistryValue<CacheLifetime>;
 struct HostBindingPolicyQuery {
-  std::string image;
-  BindingPolicyQuery query;
+    std::string image;
+    BindingPolicyQuery query;
 };
 using HostBindingPolicyReply = RegistryValue<BindingPolicy>;
 class RecoveryBinding;
 using RecoveryBindingRef = std::shared_ptr<RecoveryBinding const>;
 struct RecoveryPermit {
-  RecoveryBindingRef binding;
-  std::uint64_t ticket, attempt, upper;
-  ir::ResponseRef previous;
+    RecoveryBindingRef binding;
+    std::uint64_t ticket, attempt, upper;
+    ir::ResponseRef previous;
 };
 struct RecoveryOptions {
-  bool capture = false;
-  std::optional<RecoveryPermit> continuation;
+    bool capture = false;
+    std::optional<RecoveryPermit> continuation;
 };
 struct LeftKey {
-  std::string endpoint, scope;
-  auto operator<=>(LeftKey const&) const = default;
+    std::string endpoint, scope;
+    auto operator<=>(LeftKey const&) const = default;
 };
 struct LeftAccess {
-  LeftKey key;
-  std::uint64_t token = 0;
+    LeftKey key;
+    std::uint64_t token = 0;
 };
 enum class LeftCode { ok, invalid, stale, capacity, syntax, schema, limit, exhausted };
 struct LeftReceipt {
-  LeftCode code = LeftCode::ok;
-  std::string_view diagnostic{};
-  std::uint64_t token = 0;
-  std::size_t count = 0;
-  explicit operator bool() const noexcept { return code == LeftCode::ok; }
+    LeftCode code = LeftCode::ok;
+    std::string_view diagnostic{};
+    std::uint64_t token = 0;
+    std::size_t count = 0;
+    explicit operator bool() const noexcept {
+        return code == LeftCode::ok;
+    }
 };
 enum class LeftChange { replace, append };
 struct LeftUpdate {
-  LeftAccess base;
-  LeftChange change = LeftChange::replace;
-  std::string segment;
-  std::vector<replay::MessageSlot> message_slots{};
+    LeftAccess base;
+    LeftChange change = LeftChange::replace;
+    std::string segment;
+    std::vector<replay::MessageSlot> message_slots{};
 };
 struct LeftSync {
-  LeftAccess base;
-  std::string preamble;
-  ir::StableBatchList batches;
+    LeftAccess base;
+    std::string preamble;
+    ir::StableBatchList batches;
 };
 enum class PollRetire { closed, abandoned, unresolved };
 enum class PollCode { ok, wrong_owner, unavailable, missing, busy, stale, overflow, io, refused };
 struct PollStatus {
-  PollCode code = PollCode::ok;
-  int system = 0;
-  explicit operator bool() const noexcept { return code == PollCode::ok; }
+    PollCode code = PollCode::ok;
+    int system = 0;
+    explicit operator bool() const noexcept {
+        return code == PollCode::ok;
+    }
 };
 struct PollOpened {
-  PollStatus status{};
-  int fd = -1;
+    PollStatus status{};
+    int fd = -1;
 };
 struct PollTicket {
-  std::uint64_t value = 0;
-  friend bool operator==(PollTicket, PollTicket) = default;
+    std::uint64_t value = 0;
+    friend bool operator==(PollTicket, PollTicket) = default;
 };
 struct PollAdmission {
-  PollStatus status{};
-  PollTicket ticket{};
+    PollStatus status{};
+    PollTicket ticket{};
 };
 // Host-only receipt: the independently loaded shape ABI stays unchanged.
 struct HostObservation {
-  Observation value;
-  ir::AssistantDeltaRef delta{};
-  ir::AssistantPreviewRef preview{};
-  std::size_t committed_count = 0;
-  ir::AssistantDeltaRef linked_call{};
-  RecoveryBindingRef recovery{};
-  HostObservation(Observation v, ir::AssistantDeltaRef d = {}, ir::AssistantPreviewRef p = {}, std::size_t commits = 0,
-                  ir::AssistantDeltaRef call = {}) noexcept
-      : value(std::move(v)), delta(std::move(d)), preview(std::move(p)), committed_count(commits), linked_call(std::move(call)) {}
+    Observation value;
+    ir::AssistantDeltaRef delta{};
+    ir::AssistantPreviewRef preview{};
+    std::size_t committed_count = 0;
+    ir::AssistantDeltaRef linked_call{};
+    RecoveryBindingRef recovery{};
+    HostObservation(Observation v, ir::AssistantDeltaRef d = {}, ir::AssistantPreviewRef p = {},
+                    std::size_t commits = 0, ir::AssistantDeltaRef call = {}) noexcept
+        : value(std::move(v)), delta(std::move(d)), preview(std::move(p)), committed_count(commits),
+          linked_call(std::move(call)) {}
 };
 struct PollTaken {
-  PollStatus status{};
-  std::optional<HostObservation> value{};
+    PollStatus status{};
+    std::optional<HostObservation> value{};
 };
 namespace budget {
-enum class Code { ok, invalid, syntax, schema, limit, closed, capacity, effort_binding, window_schema, window_origin, opaque_binding, replay_payload };
+enum class Code {
+    ok,
+    invalid,
+    syntax,
+    schema,
+    limit,
+    closed,
+    capacity,
+    effort_binding,
+    window_schema,
+    window_origin,
+    opaque_binding,
+    replay_payload
+};
 struct Reply {
-  Code code = Code::ok;
-  std::string_view diagnostic{};
-  std::uint64_t estimate = 0, growth = 0, baseline = 0;
-  bool matched = false, uncertain = false, native_window = false;
-  std::size_t prepared_stable = 0;
-  explicit operator bool() const noexcept { return code == Code::ok; }
+    Code code = Code::ok;
+    std::string_view diagnostic{};
+    std::uint64_t estimate = 0, growth = 0, baseline = 0;
+    bool matched = false, uncertain = false, native_window = false;
+    std::size_t prepared_stable = 0;
+    explicit operator bool() const noexcept {
+        return code == Code::ok;
+    }
 };
 // Only cold configuration facts cross the owner boundary. The budget
 // owner partitions by the actual admitted request's effective settings.
 struct BoundaryProfile {
-  std::uint64_t generation;
-  std::string configuration;
-  auto operator<=>(BoundaryProfile const&) const = default;
+    std::uint64_t generation;
+    std::string configuration;
+    auto operator<=>(BoundaryProfile const&) const = default;
 };
 using BoundarySelection = std::variant<std::string, BoundaryProfile>;
 // Typed projected request surface. Metadata owned by the facade never
 // enters this budget/retained-model value; tools must be an owner pin or empty.
 struct Surface {
-  ir::Policy policy;
-  std::optional<std::string> model_hint;
-  std::string logical_scope_id, request_instructions;
-  std::string suffix; // JSON array of newly authored messages only; empty means no suffix.
+    ir::Policy policy;
+    std::optional<std::string> model_hint;
+    std::string logical_scope_id, request_instructions;
+    std::string suffix; // JSON array of newly authored messages only; empty means no suffix.
 };
 struct Input {
-  LeftKey key;
-  BoundarySelection boundary;
-  std::string preamble;
-  ir::StableBatchList stable;
-  std::string right;
-  replay::GuardRequest replay_policy{};
-  ir::MessageBatch right_batch{};
-  ir::ToolBatch frozen_tools{};
-  ir::FrozenInput frozen_input{};
-  std::vector<replay::MessageSlot> message_slots{};
-  std::optional<ir::ResolvedPolicy> resolved_policy{};
-  std::optional<Surface> surface{};
-  ir::ActiveInput active_input{};
+    LeftKey key;
+    BoundarySelection boundary;
+    std::string preamble;
+    ir::StableBatchList stable;
+    std::string right;
+    replay::GuardRequest replay_policy{};
+    ir::MessageBatch right_batch{};
+    ir::ToolBatch frozen_tools{};
+    ir::FrozenInput frozen_input{};
+    std::vector<replay::MessageSlot> message_slots{};
+    std::optional<ir::ResolvedPolicy> resolved_policy{};
+    std::optional<Surface> surface{};
+    ir::ActiveInput active_input{};
 };
 using Tokens = std::uint64_t;
 struct Limits {
-  Tokens window, max_input, reserved_output, safety_margin, standard, watermark;
-  bool verify, counter, compact;
+    Tokens window, max_input, reserved_output, safety_margin, standard, watermark;
+    bool verify, counter, compact;
 };
 struct RecoveryFacts;
 using RecoveryFactsRef = std::shared_ptr<RecoveryFacts const>;
 struct RecoverySeed {
-  RecoveryFactsRef facts;
-  Limits limits;
+    RecoveryFactsRef facts;
+    Limits limits;
 };
 struct PlanningInput {
-  Input request;
-  Limits limits;
+    Input request;
+    Limits limits;
 };
 enum class CountAction { local, probe, required };
 struct CountTerms {
-  Tokens physical, target, premium_threshold, margin, estimate, growth;
-  bool uncertain, required;
+    Tokens physical, target, premium_threshold, margin, estimate, growth;
+    bool uncertain, required;
 };
 struct Plan {
-  Tokens physical{}, target{};
-  bool premium{};
-  CountAction count = CountAction::local;
-  std::optional<CountTerms> terms{};
+    Tokens physical{}, target{};
+    bool premium{};
+    CountAction count = CountAction::local;
+    std::optional<CountTerms> terms{};
 };
 struct Planned {
-  Reply measured;
-  Plan policy;
+    Reply measured;
+    Plan policy;
 };
 struct CountSettlement {
-  Tokens input_tokens, target;
-  bool premium;
-  unsigned estimate_high = 0;
-  std::optional<Failure> count_failure;
+    Tokens input_tokens, target;
+    bool premium;
+    unsigned estimate_high = 0;
+    std::optional<Failure> count_failure;
 };
 struct SourcePrice {
-  Tokens standard;
+    Tokens standard;
 };
 struct SourceTier {
-  Tokens input_tokens;
-  bool premium;
+    Tokens input_tokens;
+    bool premium;
 };
 struct UsageFacts;
 using UsagePrefix = std::shared_ptr<UsageFacts const>;
 struct MeasuredRequest {
-  Reply reply;
-  ir::RequestRef right{};
-  std::string endpoint;
-  UsagePrefix usage{};
-  ir::ActiveInput active_input{};
-  RecoveryFactsRef recovery{};
-  MeasuredRequest(Reply result, ir::RequestRef request = {}, std::string binding = {}, UsagePrefix prefix = {}, ir::ActiveInput active = {},
-                  RecoveryFactsRef facts = {}) noexcept
-      : reply(result), right(std::move(request)), endpoint(std::move(binding)), usage(std::move(prefix)), active_input(std::move(active)),
-        recovery(std::move(facts)) {}
-  MeasuredRequest(Code code, std::string_view diagnostic) noexcept : reply{code, diagnostic} {}
+    Reply reply;
+    ir::RequestRef right{};
+    std::string endpoint;
+    UsagePrefix usage{};
+    ir::ActiveInput active_input{};
+    RecoveryFactsRef recovery{};
+    MeasuredRequest(Reply result, ir::RequestRef request = {}, std::string binding = {},
+                    UsagePrefix prefix = {}, ir::ActiveInput active = {},
+                    RecoveryFactsRef facts = {}) noexcept
+        : reply(result), right(std::move(request)), endpoint(std::move(binding)),
+          usage(std::move(prefix)), active_input(std::move(active)), recovery(std::move(facts)) {}
+    MeasuredRequest(Code code, std::string_view diagnostic) noexcept : reply{code, diagnostic} {}
 };
 // Only a pending Count retains the measured suffix. Endpoint binding stays
 // part of the ticket, including for requests without a published left.
 struct CountSeed {
-  std::string endpoint;
-  ir::RequestRef right;
-  CountTerms terms;
-  ir::ActiveInput active_input{};
+    std::string endpoint;
+    ir::RequestRef right;
+    CountTerms terms;
+    ir::ActiveInput active_input{};
 };
 struct CountPlan {
-  Planned plan;
-  std::optional<CountSeed> seed;
+    Planned plan;
+    std::optional<CountSeed> seed;
 };
 struct GenerationBudget {
-  CountPlan count;
-  UsagePrefix usage{};
-  GenerationBudget(CountPlan p, UsagePrefix u) noexcept : count(std::move(p)), usage(std::move(u)) {}
-  GenerationBudget(Code error, std::string_view diagnostic) noexcept : count{{{error, diagnostic}, {}}, {}} {}
+    CountPlan count;
+    UsagePrefix usage{};
+    GenerationBudget(CountPlan p, UsagePrefix u) noexcept
+        : count(std::move(p)), usage(std::move(u)) {}
+    GenerationBudget(Code error, std::string_view diagnostic) noexcept
+        : count{{{error, diagnostic}, {}}, {}} {}
 };
 struct GenerateSeed {
-  std::string endpoint;
-  ir::RequestRef right;
-  SourcePrice source_price{};
-  compact::Facts compact_facts{};
-  ir::ActiveInput active_input{};
-  std::optional<RecoverySeed> recovery{};
+    std::string endpoint;
+    ir::RequestRef right;
+    SourcePrice source_price{};
+    compact::Facts compact_facts{};
+    ir::ActiveInput active_input{};
+    std::optional<RecoverySeed> recovery{};
 };
 struct PrepareGeneration {
-  PlanningInput budget;
-  bool retain_usage;
+    PlanningInput budget;
+    bool retain_usage;
 };
 struct PreparedGeneration {
-  GenerationBudget budget;
-  std::optional<GenerateSeed> input;
-  PreparedGeneration(GenerationBudget b, std::optional<GenerateSeed> i) noexcept : budget(std::move(b)), input(std::move(i)) {}
-  PreparedGeneration(Code code, std::string_view why) noexcept : budget(code, why) {}
+    GenerationBudget budget;
+    std::optional<GenerateSeed> input;
+    PreparedGeneration(GenerationBudget b, std::optional<GenerateSeed> i) noexcept
+        : budget(std::move(b)), input(std::move(i)) {}
+    PreparedGeneration(Code code, std::string_view why) noexcept : budget(code, why) {}
 };
 struct RememberUsage {
-  UsagePrefix prefix;
-  BoundarySelection boundary;
-  std::string response;
-  Tokens tokens;
-  ir::ResponseRef response_pin{};
+    UsagePrefix prefix;
+    BoundarySelection boundary;
+    std::string response;
+    Tokens tokens;
+    ir::ResponseRef response_pin{};
 };
 struct CountResult {
-  CountTerms terms;
-  std::optional<Tokens> provider;
+    CountTerms terms;
+    std::optional<Tokens> provider;
 };
 struct Decision {
-  Code code = Code::ok;
-  Tokens estimate{}, target{};
-  bool premium{};
-  // The conservative bound can reach five times the largest measured token count.
-  unsigned estimate_high{};
-  void add_to_estimate(Tokens increment) noexcept {
-    auto previous = estimate;
-    estimate += increment;
-    estimate_high += estimate < previous;
-  }
+    Code code = Code::ok;
+    Tokens estimate{}, target{};
+    bool premium{};
+    // The conservative bound can reach five times the largest measured token count.
+    unsigned estimate_high{};
+    void add_to_estimate(Tokens increment) noexcept {
+        auto previous = estimate;
+        estimate += increment;
+        estimate_high += estimate < previous;
+    }
 };
 struct Remember {
-  Input input;
-  std::string response;
-  std::uint64_t tokens = 0;
-  ir::ResponseRef response_pin{};
+    Input input;
+    std::string response;
+    std::uint64_t tokens = 0;
+    ir::ResponseRef response_pin{};
 };
 }
 namespace recovery {
 enum class BudgetSource : std::uint8_t { local, provider, conservative };
 struct BudgetReceipt {
-  std::uint64_t ticket;
-  bool admitted;
-  budget::Tokens estimate, target;
-  unsigned estimate_high;
-  bool premium;
-  BudgetSource source;
-  std::optional<Failure> count_failure{};
-  std::string instruction_id;
+    std::uint64_t ticket;
+    bool admitted;
+    budget::Tokens estimate, target;
+    unsigned estimate_high;
+    bool premium;
+    BudgetSource source;
+    std::optional<Failure> count_failure{};
+    std::string instruction_id;
 };
 using BudgetResult = std::variant<BudgetReceipt, Failure>;
 }
 using HostCountPolicy = std::variant<budget::CountTerms, budget::SourcePrice, compact::CountTerms>;
 struct HostNumber {
-  std::uint64_t value = 0;
+    std::uint64_t value = 0;
 };
 struct DelayMilliseconds {
-  std::uint32_t value = 0;
+    std::uint32_t value = 0;
 };
 enum class DelayOutcome : std::uint8_t { elapsed, cancelled, failed };
 struct DelayOpened {
-  PollStatus status{};
-  HostNumber id{};
-  int fd = -1;
+    PollStatus status{};
+    HostNumber id{};
+    int fd = -1;
 };
 struct DelayTaken {
-  PollStatus status{};
-  DelayOutcome outcome = DelayOutcome::failed;
-  int system = 0;
+    PollStatus status{};
+    DelayOutcome outcome = DelayOutcome::failed;
+    int system = 0;
 };
 
 struct PollKey {
-  HostNumber stream;
-  PollTicket ticket;
+    HostNumber stream;
+    PollTicket ticket;
 };
 struct RecoveryProjectionFacts {
-  std::uint64_t left, right;
-  bool active_generation;
-  std::optional<LeftAccess> left_access;
+    std::uint64_t left, right;
+    bool active_generation;
+    std::optional<LeftAccess> left_access;
 };
 struct HostOpened {
-  HostNumber id;
-  std::uint64_t wire_bytes = 0;
-  int poll_fd = -1;
-  GenerationEvidence evidence{};
-  std::optional<std::uint64_t> compact_marker_count{};
-  bool retry_pending = false; // initial open was explicitly refused; first poll carries exact receipt
-  std::optional<RecoveryProjectionFacts> recovery_projection{};
+    HostNumber id;
+    std::uint64_t wire_bytes = 0;
+    int poll_fd = -1;
+    GenerationEvidence evidence{};
+    std::optional<std::uint64_t> compact_marker_count{};
+    bool retry_pending =
+        false; // initial open was explicitly refused; first poll carries exact receipt
+    std::optional<RecoveryProjectionFacts> recovery_projection{};
 };
 struct RetryOptions {
-  std::uint32_t limit = 1;
-  std::uint32_t entropy = 0;
+    std::uint32_t limit = 1;
+    std::uint32_t entropy = 0;
 };
 struct AttemptRejected {
-  std::string response_id;
-  std::uint32_t index, delay_ms;
-  std::uint8_t reason;
-  Failure failure;
+    std::string response_id;
+    std::uint32_t index, delay_ms;
+    std::uint8_t reason;
+    Failure failure;
 };
 struct AttemptOpened {
-  std::string response_id;
-  std::uint32_t index;
-  std::uint64_t wire_bytes;
-  GenerationEvidence evidence;
+    std::string response_id;
+    std::uint32_t index;
+    std::uint64_t wire_bytes;
+    GenerationEvidence evidence;
 };
 using AttemptNotice = std::variant<AttemptRejected, AttemptOpened>;
 struct MountInput {
-  std::string image, endpoint_id, model_id, base_url, shape, scope, options, ca;
-  std::vector<http::Header> headers;
-  bool direct = false;
-  std::string assembly_image, strategy_image;
-  bool operator==(MountInput const&) const = default;
+    std::string image, endpoint_id, model_id, base_url, shape, scope, options, ca;
+    std::vector<http::Header> headers;
+    bool direct = false;
+    std::string assembly_image, strategy_image;
+    bool operator==(MountInput const&) const = default;
 };
 // A pin owns configuration values only, not endpoint publication or send authority.
 class MountPin {
-  friend class MountRequest;
-  std::shared_ptr<const MountInput> value_;
+    friend class MountRequest;
+    std::shared_ptr<const MountInput> value_;
 
-public:
-  explicit MountPin(MountInput value) : value_(std::make_shared<const MountInput>(std::move(value))) {}
-  bool valid() const noexcept { return bool(value_); }
-  // Synchronous owner-local view, never retained.
-  MountInput const& spec() const noexcept { return *value_; }
+  public:
+    explicit MountPin(MountInput value)
+        : value_(std::make_shared<const MountInput>(std::move(value))) {}
+    bool valid() const noexcept {
+        return bool(value_);
+    }
+    // Synchronous owner-local view, never retained.
+    MountInput const& spec() const noexcept {
+        return *value_;
+    }
 };
 class MountRequest {
-  std::variant<MountInput, MountPin> value_;
+    std::variant<MountInput, MountPin> value_;
 
-public:
-  MountRequest() = default;
-  MountRequest(MountInput input) : value_(std::move(input)) {}
-  MountRequest(MountPin pin) : value_(std::move(pin)) {}
-  bool valid() const noexcept {
-    auto* pin = std::get_if<MountPin>(&value_);
-    return !pin || pin->valid();
-  }
-  // Local implementation borrow, never returned across the owner boundary.
-  MountInput const& spec() const noexcept {
-    if(auto* input = std::get_if<MountInput>(&value_)) return *input;
-    return std::get<MountPin>(value_).spec();
-  }
-  std::string_view endpoint() const noexcept { return valid() ? std::string_view(spec().endpoint_id) : std::string_view{}; }
-  std::string_view model() const noexcept { return valid() ? std::string_view(spec().model_id) : std::string_view{}; }
-  bool matches(MountPin const& old) const noexcept {
-    if(!valid() || !old.valid()) return false;
-    if(auto* pin = std::get_if<MountPin>(&value_); pin && pin->value_ == old.value_) return true;
-    return spec() == old.spec();
-  }
-  MountPin retain() && {
-    if(auto* pin = std::get_if<MountPin>(&value_)) return std::move(*pin);
-    return MountPin(std::move(std::get<MountInput>(value_)));
-  }
+  public:
+    MountRequest() = default;
+    MountRequest(MountInput input) : value_(std::move(input)) {}
+    MountRequest(MountPin pin) : value_(std::move(pin)) {}
+    bool valid() const noexcept {
+        auto* pin = std::get_if<MountPin>(&value_);
+        return !pin || pin->valid();
+    }
+    // Local implementation borrow, never returned across the owner boundary.
+    MountInput const& spec() const noexcept {
+        if (auto* input = std::get_if<MountInput>(&value_))
+            return *input;
+        return std::get<MountPin>(value_).spec();
+    }
+    std::string_view endpoint() const noexcept {
+        return valid() ? std::string_view(spec().endpoint_id) : std::string_view{};
+    }
+    std::string_view model() const noexcept {
+        return valid() ? std::string_view(spec().model_id) : std::string_view{};
+    }
+    bool matches(MountPin const& old) const noexcept {
+        if (!valid() || !old.valid())
+            return false;
+        if (auto* pin = std::get_if<MountPin>(&value_); pin && pin->value_ == old.value_)
+            return true;
+        return spec() == old.spec();
+    }
+    MountPin retain() && {
+        if (auto* pin = std::get_if<MountPin>(&value_))
+            return std::move(*pin);
+        return MountPin(std::move(std::get<MountInput>(value_)));
+    }
 };
 struct EndpointIds {
-  std::vector<std::string> values;
+    std::vector<std::string> values;
 };
 struct MountReply {
-  RegistryStatus status{};
-  http::PoolInitStatus pool{};
+    RegistryStatus status{};
+    http::PoolInitStatus pool{};
 };
 using HostGenerateResult = std::variant<HostOpened, Failure, MountReply>;
 struct HostKeepaliveOpen {
-  HostNumber token;
-  std::string endpoint;
-  std::uint32_t timeout_ms = 0;
-  bool poll = false;
+    HostNumber token;
+    std::string endpoint;
+    std::uint32_t timeout_ms = 0;
+    bool poll = false;
 };
 struct HostDropKeepalive {
-  HostNumber token;
+    HostNumber token;
 };
 struct HostRequest {
-  std::string endpoint, request;
-  std::uint32_t timeout_ms = 0;
-  ir::MessageBatch right_batch{};
-  ir::ToolBatch frozen_tools{};
-  ir::FrozenInput frozen_input{};
-  std::vector<replay::MessageSlot> message_slots{};
-  std::optional<ir::ResolvedPolicy> resolved_policy{};
-  ir::ActiveInput active_input{};
+    std::string endpoint, request;
+    std::uint32_t timeout_ms = 0;
+    ir::MessageBatch right_batch{};
+    ir::ToolBatch frozen_tools{};
+    ir::FrozenInput frozen_input{};
+    std::vector<replay::MessageSlot> message_slots{};
+    std::optional<ir::ResolvedPolicy> resolved_policy{};
+    ir::ActiveInput active_input{};
 };
 struct HostCacheScope {
-  std::string turn, frontier_turn;
-  bool keepalive_requested = false;
-  std::optional<HostNumber> compact_token{};
-  std::optional<anchor::Context> anchor_context{};
+    std::string turn, frontier_turn;
+    bool keepalive_requested = false;
+    std::optional<HostNumber> compact_token{};
+    std::optional<anchor::Context> anchor_context{};
 };
 struct HostRecoveryTransform {
-  std::string endpoint;
-  RecoveryTransform command;
-  RecoveryBindingRef binding{};
+    std::string endpoint;
+    RecoveryTransform command;
+    RecoveryBindingRef binding{};
 };
 struct HostGenerate {
-  HostRequest input;
-  std::string response_id;
-  bool stream = false;
-  std::string expected_wire{};
-  std::optional<MountRequest> mount{};
-  bool poll = false;
-  std::optional<LeftAccess> left{};
-  std::optional<HostCacheScope> cache_scope{};
-  GenerationContext context{};
-  RetryOptions retry{};
-  RecoveryOptions recovery{};
-  std::optional<budget::RecoverySeed> recovery_budget{};
+    HostRequest input;
+    std::string response_id;
+    bool stream = false;
+    std::string expected_wire{};
+    std::optional<MountRequest> mount{};
+    bool poll = false;
+    std::optional<LeftAccess> left{};
+    std::optional<HostCacheScope> cache_scope{};
+    GenerationContext context{};
+    RetryOptions retry{};
+    RecoveryOptions recovery{};
+    std::optional<budget::RecoverySeed> recovery_budget{};
 };
 struct HostRecoveryGenerate {
-  RecoveryPermit permit;
-  std::string response_id;
-  std::uint32_t timeout_ms;
-  bool stream, poll;
-  std::optional<HostCacheScope> cache_scope{};
-  GenerationContext context{};
+    RecoveryPermit permit;
+    std::string response_id;
+    std::uint32_t timeout_ms;
+    bool stream, poll;
+    std::optional<HostCacheScope> cache_scope{};
+    GenerationContext context{};
 };
 struct HostRecoveryBudgetProbe {
-  RecoveryBindingRef binding;
-  std::uint64_t ticket, attempt, upper;
-  ir::ResponseRef previous;
-  std::uint32_t timeout_ms;
-  bool poll;
+    RecoveryBindingRef binding;
+    std::uint64_t ticket, attempt, upper;
+    ir::ResponseRef previous;
+    std::uint32_t timeout_ms;
+    bool poll;
 };
 struct HostRecoveryBudgetFinish {
-  RecoveryBindingRef binding;
-  std::uint64_t ticket;
-  bool cancelled;
+    RecoveryBindingRef binding;
+    std::uint64_t ticket;
+    bool cancelled;
 };
 using HostRecoveryBudgetOpening = std::variant<HostOpened, recovery::BudgetReceipt, Failure>;
 struct HostAux {
-  HostRequest input;
-  AuxKind kind;
-  CountMode mode = CountMode::generation;
-  std::uint64_t target = 0;
-  std::optional<MountRequest> mount;
-  bool poll = false;
-  std::optional<LeftAccess> left;
+    HostRequest input;
+    AuxKind kind;
+    CountMode mode = CountMode::generation;
+    std::uint64_t target = 0;
+    std::optional<MountRequest> mount;
+    bool poll = false;
+    std::optional<LeftAccess> left;
 };
-using HostAuxResult = std::variant<HostOpened, Counted, Failure, MountReply, CompactionEvidence, compact::Step>;
+using HostAuxResult =
+    std::variant<HostOpened, Counted, Failure, MountReply, CompactionEvidence, compact::Step>;
 struct HostBudgetCount {
-  HostAux request;
-  budget::CountTerms terms;
+    HostAux request;
+    budget::CountTerms terms;
 };
 struct CountProjection {
-  std::size_t skip{};
-  std::string preamble;
-  ir::StableBatchList leading;
-  ir::MessageBatch active{};
-  ir::FrozenInput detached{};
-  ir::ActiveInput active_input{};
+    std::size_t skip{};
+    std::string preamble;
+    ir::StableBatchList leading;
+    ir::MessageBatch active{};
+    ir::FrozenInput detached{};
+    ir::ActiveInput active_input{};
 };
 struct RetainedCount {
-  budget::CountSeed seed;
-  CountProjection projection;
-  MountRequest mount;
-  std::optional<LeftAccess> left;
-  std::uint32_t timeout_ms;
-  bool poll;
+    budget::CountSeed seed;
+    CountProjection projection;
+    MountRequest mount;
+    std::optional<LeftAccess> left;
+    std::uint32_t timeout_ms;
+    bool poll;
 };
 struct GenerateOpening {
-  budget::GenerateSeed seed;
-  CountProjection projection;
-  MountRequest mount;
-  std::optional<LeftAccess> left;
-  std::uint32_t timeout_ms;
-  bool poll;
+    budget::GenerateSeed seed;
+    CountProjection projection;
+    MountRequest mount;
+    std::optional<LeftAccess> left;
+    std::uint32_t timeout_ms;
+    bool poll;
 };
 struct RetainedGenerate {
-  GenerateOpening opening;
-  std::string response_id;
-  bool stream;
-  std::optional<HostCacheScope> cache_scope{};
-  GenerationContext context{};
-  RetryOptions retry{};
-  RecoveryOptions recovery{};
+    GenerateOpening opening;
+    std::string response_id;
+    bool stream;
+    std::optional<HostCacheScope> cache_scope{};
+    GenerationContext context{};
+    RetryOptions retry{};
+    RecoveryOptions recovery{};
 };
 struct RetainedAux {
-  GenerateOpening opening;
-  AuxKind kind;
-  CountMode mode;
-  std::uint64_t target;
+    GenerateOpening opening;
+    AuxKind kind;
+    CountMode mode;
+    std::uint64_t target;
 };
 struct OwnedCompactOpening {
-  GenerateOpening opening;
-  compact::AttemptId attempt;
-  compact::OwnedOp operation;
+    GenerateOpening opening;
+    compact::AttemptId attempt;
+    compact::OwnedOp operation;
 };
 namespace compact {
 using DecimalRanges = std::vector<std::pair<std::uint32_t, std::uint32_t>>;
 struct MarkerRoute {
-  std::string model, origin, adapter;
-  std::shared_ptr<const DecimalRanges> decimals;
+    std::string model, origin, adapter;
+    std::shared_ptr<const DecimalRanges> decimals;
 };
 struct MarkerFacts {
-  std::string endpoint, model, origin, adapter;
-  std::optional<std::string> base, effective;
+    std::string endpoint, model, origin, adapter;
+    std::optional<std::string> base, effective;
 };
 using MarkerResult = std::variant<replay::CompactMarkerPin, Failure>;
 struct CompleteReplay {
-  AttemptId attempt;
-  bool same_adapter;
+    AttemptId attempt;
+    bool same_adapter;
 };
 using ReplayCompleted = std::variant<replay::CompactMarkerPin, Step, Failure>;
 }
 struct PrepareCompactGeneration {
-  budget::PlanningInput budget;
-  bool pending, tail;
-  std::optional<compact::MarkerRoute> replay{};
+    budget::PlanningInput budget;
+    bool pending, tail;
+    std::optional<compact::MarkerRoute> replay{};
 };
 struct PreparedCompactGeneration {
-  budget::PreparedGeneration prepared;
-  compact::AttemptId attempt{0};
+    budget::PreparedGeneration prepared;
+    compact::AttemptId attempt{0};
 };
 using PreparedCompact = std::variant<PreparedCompactGeneration, Failure>;
 struct CompactStart {
-  budget::GenerateSeed seed;
-  bool pending, tail;
-  std::optional<compact::MarkerRoute> replay{};
+    budget::GenerateSeed seed;
+    bool pending, tail;
+    std::optional<compact::MarkerRoute> replay{};
 };
 using CompactStarted = std::variant<compact::AttemptId, Failure>;
 struct CompactCountOpening {
-  GenerateOpening opening;
-  compact::AttemptId attempt;
-  compact::CountStage stage;
+    GenerateOpening opening;
+    compact::AttemptId attempt;
+    compact::CountStage stage;
 };
 struct OwnedSuccessorOpening {
-  compact::AttemptId attempt;
-  MountRequest mount;
-  std::string scope;
-  budget::BoundarySelection boundary;
-  replay::GuardRequest guard;
-  budget::Limits limits;
-  std::uint32_t timeout_ms;
-  bool poll;
+    compact::AttemptId attempt;
+    MountRequest mount;
+    std::string scope;
+    budget::BoundarySelection boundary;
+    replay::GuardRequest guard;
+    budget::Limits limits;
+    std::uint32_t timeout_ms;
+    bool poll;
 };
-using OwnedSuccessorResult = std::variant<HostOpened, compact::CountReceipt, Failure, MountReply, budget::Reply>;
-using HostBudgetOpening = std::variant<HostOpened, budget::CountSettlement, Failure, MountReply, budget::SourceTier, compact::CountReceipt>;
+using OwnedSuccessorResult =
+    std::variant<HostOpened, compact::CountReceipt, Failure, MountReply, budget::Reply>;
+using HostBudgetOpening = std::variant<HostOpened, budget::CountSettlement, Failure, MountReply,
+                                       budget::SourceTier, compact::CountReceipt>;
 struct OwnedCompactProposal {
-  replay::CompactOutputPin output;
-  replay::CompactMarkerPin marker;
-  ir::Json usage, diagnostics;
+    replay::CompactOutputPin output;
+    replay::CompactMarkerPin marker;
+    ir::Json usage, diagnostics;
 };
-static_assert(sizeof(OwnedCompactProposal) <= sizeof(HostObservation), "owned compact receipt must not enlarge common observation storage");
+static_assert(sizeof(OwnedCompactProposal) <= sizeof(HostObservation),
+              "owned compact receipt must not enlarge common observation storage");
 struct Observed
-    : std::variant<HostObservation, budget::CountSettlement, budget::SourceTier, compact::CountReceipt, OwnedCompactProposal, std::unique_ptr<AttemptNotice>> {
-  using variant::variant;
-  Observed(Failure failure) : variant(HostObservation(std::move(failure))) {}
-  HostObservation raw() && {
-    if(auto* observation = std::get_if<HostObservation>(this)) return std::move(*observation);
-    if(auto* decision = std::get_if<budget::CountSettlement>(this)) {
-      if(decision->count_failure) return HostObservation(std::move(*decision->count_failure));
-      return HostObservation(Counted{decision->input_tokens});
+    : std::variant<HostObservation, budget::CountSettlement, budget::SourceTier,
+                   compact::CountReceipt, OwnedCompactProposal, std::unique_ptr<AttemptNotice>> {
+    using variant::variant;
+    Observed(Failure failure) : variant(HostObservation(std::move(failure))) {}
+    HostObservation raw() && {
+        if (auto* observation = std::get_if<HostObservation>(this))
+            return std::move(*observation);
+        if (auto* decision = std::get_if<budget::CountSettlement>(this)) {
+            if (decision->count_failure)
+                return HostObservation(std::move(*decision->count_failure));
+            return HostObservation(Counted{decision->input_tokens});
+        }
+        if (auto* tier = std::get_if<budget::SourceTier>(this))
+            return HostObservation(Counted{tier->input_tokens});
+        if (auto* proposal = std::get_if<OwnedCompactProposal>(this)) {
+            // Explicit compatibility port: native observed consumers retain the pins.
+            if (!proposal->output.value)
+                return HostObservation(Failure{FailureKind::protocol,
+                                               Extent::submitted,
+                                               "missing owned compact output",
+                                               {},
+                                               nullptr,
+                                               {}});
+            return HostObservation(CompactionProposal{*proposal->output.value,
+                                                      std::move(proposal->usage),
+                                                      std::move(proposal->diagnostics)});
+        }
+        if (auto* count = std::get_if<compact::CountReceipt>(this))
+            return HostObservation(Counted{count->input_tokens});
+        return HostObservation(Failure{FailureKind::unsupported,
+                                       Extent::unknown,
+                                       "logical retry receipt requires typed observation",
+                                       {},
+                                       nullptr,
+                                       {}});
     }
-    if(auto* tier = std::get_if<budget::SourceTier>(this)) return HostObservation(Counted{tier->input_tokens});
-    if(auto* proposal = std::get_if<OwnedCompactProposal>(this)) {
-      // Explicit compatibility port: native observed consumers retain the pins.
-      if(!proposal->output.value) return HostObservation(Failure{FailureKind::protocol, Extent::submitted, "missing owned compact output", {}, nullptr, {}});
-      return HostObservation(CompactionProposal{*proposal->output.value, std::move(proposal->usage), std::move(proposal->diagnostics)});
-    }
-    if(auto* count = std::get_if<compact::CountReceipt>(this)) return HostObservation(Counted{count->input_tokens});
-    return HostObservation(Failure{FailureKind::unsupported, Extent::unknown, "logical retry receipt requires typed observation", {}, nullptr, {}});
-  }
 };
 struct ObservedPoll {
-  PollStatus status{};
-  std::optional<Observed> value{};
-  PollTaken raw() && { return {status, value ? std::optional{std::move(*value).raw()} : std::nullopt}; }
+    PollStatus status{};
+    std::optional<Observed> value{};
+    PollTaken raw() && {
+        return {status, value ? std::optional{std::move(*value).raw()} : std::nullopt};
+    }
 };
 struct HostCompact {
-  HostRequest input;
-  std::uint64_t target = 0;
+    HostRequest input;
+    std::uint64_t target = 0;
 };
 enum class HostInitCode { ok, thread, loop, executor, identity };
 struct HostInit {
-  HostInitCode code = HostInitCode::thread;
-  int system = 0;
-  explicit operator bool() const noexcept { return code == HostInitCode::ok; }
+    HostInitCode code = HostInitCode::thread;
+    int system = 0;
+    explicit operator bool() const noexcept {
+        return code == HostInitCode::ok;
+    }
 };
-inline Failure host_failure(FailureKind kind, Extent extent = Extent::not_submitted, std::string diagnostic = {}) {
-  return {kind, extent, std::move(diagnostic), {}, nullptr, {}};
+inline Failure host_failure(FailureKind kind, Extent extent = Extent::not_submitted,
+                            std::string diagnostic = {}) {
+    return {kind, extent, std::move(diagnostic), {}, nullptr, {}};
 }
 }
