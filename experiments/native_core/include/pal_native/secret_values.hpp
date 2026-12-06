@@ -2,11 +2,11 @@
 #include <string>
 namespace pal::native_v1::security {
 struct SecretRef {
-  std::string service, account;
+    std::string service, account;
 };
 struct SecretStoreSetup {
-  std::string root, username, hostname;
-  bool operator==(SecretStoreSetup const&) const = default;
+    std::string root, username, hostname;
+    bool operator==(SecretStoreSetup const&) const = default;
 };
 struct SecretIo;
 }

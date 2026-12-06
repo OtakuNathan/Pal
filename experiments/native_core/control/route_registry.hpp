@@ -13,126 +13,143 @@ namespace pal::native_v1::control {
 // shared mechanism is the generated (Jacquard) mount/publication authority.
 enum class RouteKind : unsigned { command, interaction, action };
 struct RouteDeclaration {
-  RouteKind kind;
-  std::string key;
-  std::uint64_t slot;
+    RouteKind kind;
+    std::string key;
+    std::uint64_t slot;
 };
 struct Contribution {
-  std::string owner;
-  std::vector<RouteDeclaration> routes;
+    std::string owner;
+    std::vector<RouteDeclaration> routes;
 };
 struct Published {
-  execution::GateCode code = execution::GateCode::invalid;
-  std::uint64_t generation = 0, mount = 0;
+    execution::GateCode code = execution::GateCode::invalid;
+    std::uint64_t generation = 0, mount = 0;
 };
 struct RouteQuery {
-  RouteKind kind;
-  std::string key;
+    RouteKind kind;
+    std::string key;
 };
 struct MountNumber {
-  std::uint64_t value;
+    std::uint64_t value;
 };
 struct RoutePin {
-  execution::GateCode code = execution::GateCode::withdrawn;
-  std::uint64_t mount = 0, slot = 0;
+    execution::GateCode code = execution::GateCode::withdrawn;
+    std::uint64_t mount = 0, slot = 0;
 };
 struct ExactRoute {
-  RouteQuery route;
-  std::uint64_t mount, slot;
+    RouteQuery route;
+    std::uint64_t mount, slot;
 };
 
 class RouteRegistry final {
-  using Code = execution::GateCode;
-  using Key = std::pair<RouteKind, std::string>;
-  struct Mounted {
-    std::string owner;
-    std::vector<Key> keys;
-  };
-  execution::RegistryAuthority authority_;
-  std::map<std::uint64_t, Mounted> mounted_;
-  std::map<Key, RoutePin> routes_;
+    using Code = execution::GateCode;
+    using Key = std::pair<RouteKind, std::string>;
+    struct Mounted {
+        std::string owner;
+        std::vector<Key> keys;
+    };
+    execution::RegistryAuthority authority_;
+    std::map<std::uint64_t, Mounted> mounted_;
+    std::map<Key, RoutePin> routes_;
 
-  static bool valid_key(RouteKind kind, std::string_view key) noexcept {
-    if(key.empty() || key.find('\0') != key.npos) return false;
-    if(kind == RouteKind::command) {
-      if(key.size() > 32) return false;
-      for(auto c : key)
-        if(!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
-      return true;
+    static bool valid_key(RouteKind kind, std::string_view key) noexcept {
+        if (key.empty() || key.find('\0') != key.npos)
+            return false;
+        if (kind == RouteKind::command) {
+            if (key.size() > 32)
+                return false;
+            for (auto c : key)
+                if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'))
+                    return false;
+            return true;
+        }
+        if (kind == RouteKind::interaction)
+            return key != "control.command.run" && key != "control.action.dispatch";
+        return kind == RouteKind::action;
     }
-    if(kind == RouteKind::interaction) return key != "control.command.run" && key != "control.action.dispatch";
-    return kind == RouteKind::action;
-  }
-  std::vector<execution::MountNumber> retained(std::uint64_t except = 0) const {
-    std::vector<execution::MountNumber> result;
-    result.reserve(mounted_.size() + 1);
-    for(auto const& [mount, _] : mounted_)
-      if(mount != except) result.push_back({mount});
-    return result;
-  }
-
-public:
-  // Owner-lane methods are bounded synchronous publication transactions. The
-  // language facade retains callback payloads by mount/slot, not by name.
-  [[nodiscard]] Published install(Contribution contribution) {
-    auto current = authority_.snapshot().generation;
-    if(contribution.owner.empty() || contribution.routes.empty() || current == std::numeric_limits<std::uint64_t>::max()) return {Code::invalid, current};
-    std::set<Key> unique;
-    for(auto const& row : contribution.routes) {
-      if(!row.slot || !valid_key(row.kind, row.key)) return {Code::invalid, current};
-      Key key{row.kind, row.key};
-      if(routes_.contains(key) || !unique.insert(std::move(key)).second) return {Code::conflict, current};
+    std::vector<execution::MountNumber> retained(std::uint64_t except = 0) const {
+        std::vector<execution::MountNumber> result;
+        result.reserve(mounted_.size() + 1);
+        for (auto const& [mount, _] : mounted_)
+            if (mount != except)
+                result.push_back({mount});
+        return result;
     }
-    auto children = retained();
-    // Stage even the mount authority. An allocation failure at the language
-    // boundary cannot leave an orphan Prepared mount in the live registry.
-    auto candidate_authority = authority_;
-    auto prepared = candidate_authority.prepare();
-    if(prepared.code != Code::ok) return {prepared.code, current};
-    auto id = prepared.mount.value;
-    children.push_back(prepared.mount);
-    auto candidate = routes_;
-    auto candidate_mounts = mounted_;
-    Mounted entry{std::move(contribution.owner), {}};
-    entry.keys.reserve(contribution.routes.size());
-    for(auto& row : contribution.routes) {
-      Key key{row.kind, std::move(row.key)};
-      entry.keys.push_back(key);
-      candidate.emplace(std::move(key), RoutePin{Code::ok, id, row.slot});
+
+  public:
+    // Owner-lane methods are bounded synchronous publication transactions. The
+    // language facade retains callback payloads by mount/slot, not by name.
+    [[nodiscard]] Published install(Contribution contribution) {
+        auto current = authority_.snapshot().generation;
+        if (contribution.owner.empty() || contribution.routes.empty() ||
+            current == std::numeric_limits<std::uint64_t>::max())
+            return {Code::invalid, current};
+        std::set<Key> unique;
+        for (auto const& row : contribution.routes) {
+            if (!row.slot || !valid_key(row.kind, row.key))
+                return {Code::invalid, current};
+            Key key{row.kind, row.key};
+            if (routes_.contains(key) || !unique.insert(std::move(key)).second)
+                return {Code::conflict, current};
+        }
+        auto children = retained();
+        // Stage even the mount authority. An allocation failure at the language
+        // boundary cannot leave an orphan Prepared mount in the live registry.
+        auto candidate_authority = authority_;
+        auto prepared = candidate_authority.prepare();
+        if (prepared.code != Code::ok)
+            return {prepared.code, current};
+        auto id = prepared.mount.value;
+        children.push_back(prepared.mount);
+        auto candidate = routes_;
+        auto candidate_mounts = mounted_;
+        Mounted entry{std::move(contribution.owner), {}};
+        entry.keys.reserve(contribution.routes.size());
+        for (auto& row : contribution.routes) {
+            Key key{row.kind, std::move(row.key)};
+            entry.keys.push_back(key);
+            candidate.emplace(std::move(key), RoutePin{Code::ok, id, row.slot});
+        }
+        candidate_mounts.emplace(id, std::move(entry));
+        auto published = candidate_authority.publish({current, current + 1, std::move(children)});
+        if (published.code != Code::ok)
+            return {published.code, published.generation};
+        authority_ = std::move(candidate_authority);
+        routes_.swap(candidate);
+        mounted_.swap(candidate_mounts);
+        return {Code::ok, published.generation, id};
     }
-    candidate_mounts.emplace(id, std::move(entry));
-    auto published = candidate_authority.publish({current, current + 1, std::move(children)});
-    if(published.code != Code::ok) return {published.code, published.generation};
-    authority_ = std::move(candidate_authority);
-    routes_.swap(candidate);
-    mounted_.swap(candidate_mounts);
-    return {Code::ok, published.generation, id};
-  }
 
-  [[nodiscard]] Published withdraw(std::uint64_t mount) {
-    auto current = authority_.snapshot().generation;
-    auto it = mounted_.find(mount);
-    if(it == mounted_.end()) return {Code::withdrawn, current};
-    if(current == std::numeric_limits<std::uint64_t>::max()) return {Code::unavailable, current};
-    auto receipt = authority_.publish({current, current + 1, retained(mount)});
-    if(receipt.code != Code::ok) return {receipt.code, receipt.generation};
-    // Keys are exactly those admitted with this mount. No removal by owner
-    // name can accidentally erase a later generation.
-    for(auto const& key : it->second.keys) routes_.erase(key);
-    mounted_.erase(it);
-    return {Code::ok, receipt.generation, mount};
-  }
+    [[nodiscard]] Published withdraw(std::uint64_t mount) {
+        auto current = authority_.snapshot().generation;
+        auto it = mounted_.find(mount);
+        if (it == mounted_.end())
+            return {Code::withdrawn, current};
+        if (current == std::numeric_limits<std::uint64_t>::max())
+            return {Code::unavailable, current};
+        auto receipt = authority_.publish({current, current + 1, retained(mount)});
+        if (receipt.code != Code::ok)
+            return {receipt.code, receipt.generation};
+        // Keys are exactly those admitted with this mount. No removal by owner
+        // name can accidentally erase a later generation.
+        for (auto const& key : it->second.keys)
+            routes_.erase(key);
+        mounted_.erase(it);
+        return {Code::ok, receipt.generation, mount};
+    }
 
-  [[nodiscard]] RoutePin resolve(RouteQuery query) const {
-    auto it = routes_.find(Key{query.kind, std::move(query.key)});
-    if(it == routes_.end()) return {};
-    auto pin = it->second;
-    if(auto code = authority_.admit({pin.mount}); code != Code::ok) return {code};
-    return pin;
-  }
-  [[nodiscard]] bool matches(ExactRoute exact) const {
-    auto pin = resolve(std::move(exact.route));
-    return pin.code == Code::ok && pin.mount == exact.mount && pin.slot == exact.slot;
-  }
+    [[nodiscard]] RoutePin resolve(RouteQuery query) const {
+        auto it = routes_.find(Key{query.kind, std::move(query.key)});
+        if (it == routes_.end())
+            return {};
+        auto pin = it->second;
+        if (auto code = authority_.admit({pin.mount}); code != Code::ok)
+            return {code};
+        return pin;
+    }
+    [[nodiscard]] bool matches(ExactRoute exact) const {
+        auto pin = resolve(std::move(exact.route));
+        return pin.code == Code::ok && pin.mount == exact.mount && pin.slot == exact.slot;
+    }
 };
 }
