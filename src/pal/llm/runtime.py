@@ -1215,15 +1215,18 @@ class LLMRuntime:
 
         return self._binding_is_current(plan.binding, endpoint)
 
-    def refresh_runtime_settings(self) -> None:
-        previous = self.active_endpoint()
+    def _observe_runtime_selection(self) -> None:
         configured = self.settings_repository.get_active_llm_endpoint_id()
         self._observed_configured_selection = configured
+        # External settings refresh cannot perform a history handoff. Keep the
+        # admitted source model until the idle control path commits a selection.
         if not self._selection_loaded:
             self.active_endpoint_id = configured
             self._selection_loaded = True
-        # External settings refresh cannot perform a history handoff. Keep the
-        # admitted source model until the idle control path commits a selection.
+
+    def refresh_runtime_settings(self) -> None:
+        previous = self.active_endpoint()
+        self._observe_runtime_selection()
         endpoint = self.active_endpoint()
         level = self._effective_thinking_level(endpoint) or ""
         self.think_level = level
@@ -1570,27 +1573,38 @@ class LLMRuntime:
             "choices": [{"id": level, "label": level.replace("xhigh", "extra high").title()} for level in levels],
         }
 
-    def thinking_levels_snapshot(self) -> dict[str, str]:
+    def _native_effort_batch_snapshot(
+        self, settings: NativeRuntimeSettingsRepository,
+        *, active_first: str | None = None,
+    ) -> dict[str, str]:
         endpoints = self.endpoint_resolver.enabled()
+        # Resolve the active model first, as the former separate refresh did.
+        # The returned snapshot retains the catalogue's original order.
+        ordered = (sorted(endpoints, key=lambda endpoint: endpoint.endpoint_id != active_first)
+                   if active_first is not None else endpoints)
+        entries: tuple[EffortDeclaration, ...] = tuple(
+            self._effort_declaration(endpoint) for endpoint in ordered)
+        decisions = settings.resolve_model_effort_batch(entries, persist=True)
+        levels = {}
+        for entry, (code, effective, _) in zip(entries, decisions):
+            endpoint_id, _, allowed, _ = entry
+            if code != 0:
+                raise ValueError(f"endpoint {endpoint_id} declares unsupported thinking levels; allowed: {', '.join(allowed or ())}")
+            if effective is not None:
+                levels[endpoint_id] = effective
+        if len(decisions) != len(entries):
+            raise RuntimeError("native effort snapshot omitted a setting")
+        return {endpoint.endpoint_id: levels[endpoint.endpoint_id]
+                for endpoint in endpoints if endpoint.endpoint_id in levels}
+
+    def thinking_levels_snapshot(self) -> dict[str, str]:
         settings = self.settings_repository
         if (self._native_model_required() and isinstance(settings, NativeRuntimeSettingsRepository)
                 and settings.owns_effort_batch):
-            entries: tuple[EffortDeclaration, ...] = tuple(
-                self._effort_declaration(endpoint) for endpoint in endpoints)
-            decisions = settings.resolve_model_effort_batch(entries, persist=True)
-            levels = {}
-            for entry, (code, effective, _) in zip(entries, decisions):
-                endpoint_id, _, allowed, _ = entry
-                if code != 0:
-                    raise ValueError(f"endpoint {endpoint_id} declares unsupported thinking levels; allowed: {', '.join(allowed or ())}")
-                if effective is not None:
-                    levels[endpoint_id] = effective
-            if len(decisions) != len(entries):
-                raise RuntimeError("native effort snapshot omitted a setting")
-            return levels
+            return self._native_effort_batch_snapshot(settings)
         return {
             endpoint.endpoint_id: level
-            for endpoint in endpoints
+            for endpoint in self.endpoint_resolver.enabled()
             if (level := self._effective_thinking_level(endpoint)) is not None
         }
 
@@ -1727,8 +1741,21 @@ class LLMRuntime:
         }
 
     def snapshot_turn_settings(self) -> LLMTurnSettings:
-        self.refresh_runtime_settings()
-        return LLMTurnSettings(thinking_levels=self.thinking_levels_snapshot(), cache_policy=self.cache_policy_snapshot())
+        settings = self.settings_repository
+        if (self._selection_loaded and self._native_model_required()
+                and isinstance(settings, NativeRuntimeSettingsRepository)
+                and settings.owns_effort_batch):
+            # Selection is already admitted. Observe external configuration
+            # but derive active effort and inventory from the same result.
+            self._observe_runtime_selection()
+            active = self.active_endpoint()
+            active_id = active.endpoint_id if active is not None else None
+            levels = self._native_effort_batch_snapshot(settings, active_first=active_id)
+            self.think_level = levels.get(active_id, "") if active_id is not None else ""
+        else:
+            self.refresh_runtime_settings()
+            levels = self.thinking_levels_snapshot()
+        return LLMTurnSettings(thinking_levels=levels, cache_policy=self.cache_policy_snapshot())
 
     def resolve_output_budget(self, *, preferred_endpoint_id: str | None = None,
         preferred_endpoint_source: str | None = None, requested: int | None = None) -> int:

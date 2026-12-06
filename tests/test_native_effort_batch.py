@@ -74,7 +74,7 @@ def test_strict_runtime_snapshot_uses_one_batch_without_split_settings_reads(nat
     host = NativeModelHost(native_module)
     host.configure_secrets(tmp_path)
     settings = NativeRuntimeSettingsRepository(host, path)
-    settings.set_active_llm_endpoint_id("a")
+    settings.set_active_llm_endpoint_id("b")
     invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden),
         native_model_host=host, native_model_auto=True, native_model_required=True,
         native_projection_bridge=NativeProjectionBridge(host, direct=True))
@@ -94,5 +94,31 @@ def test_strict_runtime_snapshot_uses_one_batch_without_split_settings_reads(nat
         monkeypatch.setattr(settings, "set_think_level", forbidden)
         assert runtime.thinking_levels_snapshot() == {"a": "low", "b": "low", "c": "low"}
         assert calls == [("a", "b", "c")]
+
+        # An out-of-band selection update is observed but doesn't perform a
+        # history handoff. The admitted model's effort is captured once.
+        settings.set_active_llm_endpoint_id("c")
+        with sqlite3.connect(path) as db:
+            db.execute("UPDATE pal_runtime_settings SET setting_value='high' WHERE setting_key='think_level:b'")
+        snapshot = runtime.snapshot_turn_settings()
+        assert list(snapshot.thinking_levels.items()) == [("a", "low"), ("b", "high"), ("c", "low")]
+        assert snapshot.cache_policy == runtime.cache_policy_snapshot()
+        assert runtime.think_level == "high"
+        assert runtime.active_endpoint_id == "b"
+        assert runtime._observed_configured_selection == "c"
+        assert calls == [("a", "b", "c"), ("b", "a", "c")]
+
+        # A refused later setting never publishes a partial in-memory
+        # snapshot. The active model's default repair still precedes it.
+        with sqlite3.connect(path) as db:
+            db.execute("DELETE FROM pal_runtime_settings WHERE setting_key='think_level:b'")
+            db.execute("UPDATE pal_runtime_settings SET setting_value=CAST(X'FF' AS TEXT) WHERE setting_key='think_level:a'")
+        with pytest.raises(NativeSettingsError) as refused:
+            runtime.snapshot_turn_settings()
+        assert refused.value.status is SettingsCode.INVALID
+        assert runtime.think_level == "high"
+        with sqlite3.connect(path) as db:
+            assert db.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='think_level:b'").fetchone() == ("low",)
+        assert calls[-1] == ("b", "a", "c")
     finally:
         runtime.close()
