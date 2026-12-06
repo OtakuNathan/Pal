@@ -198,7 +198,8 @@ def test_helper_native_completion_refusal_keeps_confirmed_applied_receipt(bindin
         registry.close()
 
 
-def test_cancelled_helper_waits_for_physical_callback_before_close(binding, tmp_path, monkeypatch):
+@pytest.mark.parametrize('host_failure', [False, True])
+def test_cancelled_helper_waits_for_physical_callback_before_close(binding, tmp_path, monkeypatch, host_failure):
     path = tmp_path/'source'
     registry = FileRegistry(native_registry=NativeFileRegistry(binding, capacity=64))
     entered, release, closed = threading.Event(), threading.Event(), threading.Event()
@@ -211,6 +212,9 @@ def test_cancelled_helper_waits_for_physical_callback_before_close(binding, tmp_
                 commit(target, **fields)
                 entered.set()
                 assert release.wait(5)
+                if host_failure:
+                    raise ToolExecutionError('host cleanup failed after replacement', error_code='HOST_CLEANUP_FAILED',
+                        effect_receipt=EffectReceipt(outcome=EffectOutcome.APPLIED), details={'directory_synced':True})
             def execute():
                 token = file_commit_port.set(held)
                 try:
@@ -245,6 +249,9 @@ def test_cancelled_helper_waits_for_physical_callback_before_close(binding, tmp_
             assert result['structured']['error_code'] == 'FILE_CANCELLED'
             assert result['structured']['applied'] and result['structured']['directory_synced']
             assert result['effect_receipt']['outcome'] == 'applied' and not result.get('context_delivery')
+            if host_failure:
+                assert result['structured']['host_error_code'] == 'HOST_CLEANUP_FAILED'
+                assert 'host cleanup failed' in result['structured']['host_error']
     finally:
         release.set()
         for thread in (caller, closer):

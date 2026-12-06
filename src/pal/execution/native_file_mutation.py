@@ -168,6 +168,10 @@ def mutate(binding: NativeMutationBinding, store: int, path: Path, *, session: s
         try:
             NativeFileCommit.check(path, lock_root, bucket, effect)
         except ToolExecutionError as exc:
+            if host_error is not None:
+                exc.details['host_error'] = str(host_error)
+                if isinstance(host_error, ToolExecutionError):
+                    exc.details['host_error_code'] = host_error.error_code
             _annotate_edit_failure(exc, value, edits)
             raise
         except FileContentChangedError as exc:
