@@ -79,4 +79,31 @@ template <> struct py_backend::converter<::pal::native_v1::model::settings::Repl
         Py_BuildValue("(iiiiN)", static_cast<int>(value.code), value.sqlite_code, value.cleanup_code, static_cast<int>(value.extent), setting));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::settings::EffortQuery> {
+  using Value = ::pal::native_v1::model::settings::EffortQuery;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 6)) return {};
+    auto endpoint = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 0));
+    auto declared = catalog_py_detail::strings(ctx, PyTuple_GET_ITEM(raw, 1));
+    std::optional<std::vector<std::string>> allowed;
+    if(auto* value = PyTuple_GET_ITEM(raw, 2); value != Py_None) {
+      auto parsed = catalog_py_detail::strings(ctx, value);
+      if(!parsed) return {};
+      allowed.emplace(std::move(*parsed));
+    }
+    auto fallback = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 3));
+    auto* persist = PyTuple_GET_ITEM(raw, 4);
+    auto stamp = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 5));
+    if(!endpoint || !declared || !fallback || !PyBool_Check(persist) || !stamp) return {};
+    return Value{std::move(*endpoint), std::move(*declared), std::move(allowed), std::move(*fallback), persist == Py_True, std::move(*stamp)};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::settings::EffortResolution> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::settings::EffortResolution value) {
+    using namespace ::pal::native_v1::model::settings;
+    auto* effective = value.effective ? history_py_detail::checked(converter<std::string>::to(ctx, std::move(*value.effective))) : Py_NewRef(Py_None);
+    return history_py_detail::checked(Py_BuildValue("(NONO)", converter<Reply>::to(ctx, std::move(value.storage)), value.declaration_valid ? Py_True : Py_False,
+                                                    effective, value.needs_persistence ? Py_True : Py_False));
+  }
+};
 }

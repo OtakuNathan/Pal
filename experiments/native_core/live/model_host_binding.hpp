@@ -168,6 +168,10 @@ public:
     Unlock unlock;
     return lane_->read_endpoint_catalog(value);
   }
+  auto resolve_configured_effort(::pal::native_v1::model::settings::EffortQuery value) noexcept {
+    Unlock unlock;
+    return lane_->resolve_configured_effort(std::move(value));
+  }
   auto apply_settings(::pal::native_v1::model::settings::Command value) noexcept {
     Unlock unlock;
     return lane_->apply_settings(std::move(value));

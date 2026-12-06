@@ -66,6 +66,7 @@ PAL_HOST_CALL(cache_anchor, anchor::Reply, anchor::Query)
 PAL_HOST_CALL(binding_policy, HostBindingPolicyReply, HostBindingPolicyQuery)
 
 PAL_HOST_CALL(apply_settings, settings::Reply, settings::Command)
+PAL_HOST_CALL(resolve_configured_effort, settings::EffortResolution, settings::EffortQuery)
 
 PAL_HOST_CALL(read_endpoint_catalog, endpoints::Inventory, endpoints::Query)
 

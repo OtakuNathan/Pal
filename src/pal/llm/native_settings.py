@@ -6,7 +6,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import IntEnum
 from pathlib import Path
-from typing import Iterator, Protocol
+from typing import Callable, Iterator, Protocol
 
 from pal.foundation import utc_now
 
@@ -38,10 +38,17 @@ SettingsCommand = (
     | tuple[int, tuple[tuple[str, str | None], ...], tuple[tuple[str, str], ...], str]
 )
 SettingsReceipt = tuple[int, int, int, int, str | None]
+EffortQuery = tuple[str, tuple[str, ...], tuple[str, ...] | None, str, bool, str]
+EffortReceipt = tuple[SettingsReceipt, bool, str | None, bool]
+EffortSelectionInput = tuple[tuple[str, ...], tuple[str, ...] | None, str, str]
+EffortSelection = tuple[int, str | None, bool]
 
 
 class ModelSettingsHost(Protocol):
     owns_settings_store: bool
+    owns_effort_resolution: bool
+    resolve_effort_setting: Callable[[EffortSelectionInput], EffortSelection] | None
+    def resolve_configured_effort(self, value: EffortQuery) -> EffortReceipt: ...
     def apply_settings(self, value: SettingsCommand) -> SettingsReceipt: ...
 
 
@@ -69,6 +76,7 @@ class NativeRuntimeSettingsRepository:
         if not host.owns_settings_store:
             raise RuntimeError("native model settings store contract unavailable")
         self._host = host
+        self.owns_effort_resolution = getattr(host, "owns_effort_resolution", False)
         # The old plugin transaction context contributes detached values.
         # It has no ownership of the SQLite connection or any durable state.
         self._batches: ContextVar[tuple[_PendingBatch, ...]] = ContextVar("native_settings_batch", default=())
@@ -139,6 +147,36 @@ class NativeRuntimeSettingsRepository:
         if not endpoint:
             raise ValueError("endpoint_id must be non-empty")
         return endpoint
+
+    def resolve_model_effort(self, endpoint_id: str, declared: tuple[str, ...],
+                             allowed: tuple[str, ...] | None, default: str, *, persist: bool) -> EffortSelection:
+        endpoint = self._endpoint(endpoint_id)
+        if not self.owns_effort_resolution:
+            raise RuntimeError("native effort settings owner unavailable")
+        if self._batches.get():
+            # The plugin's explicitly staged transaction owns its pending
+            # values. Run the same native policy against that view, never
+            # commit an independent default repair inside it.
+            resolve = self._host.resolve_effort_setting
+            if resolve is None:
+                raise RuntimeError("native effort policy unavailable")
+            persisted = str(self.get_think_level(endpoint) or "").strip().lower()
+            decision = resolve((declared, allowed, persisted, default))
+            code, effective, needs = decision
+            if code == 0 and persist and needs and effective is not None:
+                self.set_think_level(endpoint, effective)
+            return decision
+        storage, valid, effective, needs = self._host.resolve_configured_effort(
+            (endpoint, declared, allowed, default, persist, utc_now() if persist else ""))
+        code, sqlite_code, cleanup, applied, _ = storage
+        status, extent = SettingsCode(code), SettingsExtent(applied)
+        if status is not SettingsCode.OK:
+            raise NativeSettingsError(status, sqlite_code, cleanup, extent)
+        committed = valid and persist and needs and effective is not None
+        expected = SettingsExtent.COMMITTED if committed else SettingsExtent.NOT_APPLIED
+        if extent is not expected:
+            raise NativeSettingsError(SettingsCode.INVALID, sqlite_code, cleanup, extent)
+        return (0 if valid else 1, effective, needs)
 
     def get_think_level(self, endpoint_id: str) -> str | None:
         endpoint = self._endpoint(endpoint_id)

@@ -49,5 +49,20 @@ struct Batch {
   std::vector<Entry> writes;
   std::string timestamp;
 };
+// Cold settings facts; model strategy supplies the admitted vocabulary.
+struct EffortQuery {
+  std::string endpoint;
+  std::vector<std::string> declared;
+  std::optional<std::vector<std::string>> allowed;
+  std::string default_level;
+  bool persist = false;
+  std::string timestamp;
+};
+struct EffortResolution {
+  Reply storage;
+  bool declaration_valid = true;
+  std::optional<std::string> effective;
+  bool needs_persistence = false;
+};
 using Command = std::variant<Configure, Read, Write, Commit, Batch>;
 }

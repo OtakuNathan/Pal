@@ -3406,7 +3406,7 @@ class LLMRuntime:
         endpoint = self._endpoint_by_id(selected)
         return [endpoint] if endpoint is not None else []
 
-    def _native_effort_setting(self, endpoint: LLMEndpointModel, persisted: str) -> tuple[tuple[str, ...], str | None, bool]:
+    def _native_effort_setting(self, endpoint: LLMEndpointModel, persisted: str | None, *, persist: bool = False) -> tuple[tuple[str, ...], str | None, bool]:
         invoker = self.endpoint_invoker
         assert isinstance(invoker, ShapeEndpointInvoker)
         host = invoker.native_model_host
@@ -3415,7 +3415,12 @@ class LLMRuntime:
         declared = LLMEndpointSpec.from_value(endpoint).thinking_levels_blob
         allowed = invoker.model_binding_policy(endpoint, {}).effort_allowed_levels
         default = str(getattr(endpoint, "default_thinking_level", None) or "")
-        code, effective, needs_persistence = host.resolve_effort_setting((declared, allowed, persisted, default))
+        if persisted is None:
+            assert isinstance(self.settings_repository, NativeRuntimeSettingsRepository)
+            code, effective, needs_persistence = self.settings_repository.resolve_model_effort(
+                endpoint.endpoint_id, declared, allowed, default, persist=persist)
+        else:
+            code, effective, needs_persistence = host.resolve_effort_setting((declared, allowed, persisted, default))
         if code != 0:
             raise ValueError(f"endpoint {endpoint.endpoint_id} declares unsupported thinking levels; allowed: {', '.join(allowed or ())}")
         return declared, effective, needs_persistence
@@ -3424,6 +3429,10 @@ class LLMRuntime:
         if endpoint is None:
             return None
         if self._native_model_required() and not _is_stub_endpoint(endpoint):
+            if (isinstance(self.settings_repository, NativeRuntimeSettingsRepository)
+                    and self.settings_repository.owns_effort_resolution):
+                _, effective, _ = self._native_effort_setting(endpoint, None, persist=persist)
+                return effective
             persisted = str(self.settings_repository.get_think_level(endpoint.endpoint_id) or "").strip().lower()
             _, effective, needs_persistence = self._native_effort_setting(endpoint, persisted)
             if persist and needs_persistence and effective is not None:
