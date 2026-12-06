@@ -43,4 +43,8 @@ int main() {
          .extent != Extent::committed)
     return 10;
   if(store.commit({std::string("a"), "c", "high", "stamp"}).extent != Extent::committed || store.read({{Kind::active, ""}}).value != "c") return 11;
+  auto batch = store.batch({{}, {{"reminder", "on"}, {"lead", "90"}}, "stamp"});
+  if(batch.extent != Extent::committed || store.read({{Kind::literal, "lead"}}).value != "90") return 12;
+  auto conflict = store.batch({{{"reminder", std::string("off")}}, {{"lead", "30"}}, "stamp"});
+  if(conflict.code != Code::stale || store.read({{Kind::literal, "lead"}}).value != "90") return 13;
 }
