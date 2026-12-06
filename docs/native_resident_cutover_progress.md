@@ -987,3 +987,31 @@ but the integrated branch was not rebuilt/claimed accepted here.
   inventory, not whole-turn performance.
 
 No new state topology, full-stage gate or production activation.
+
+## 2026-12-06 — Single admitted-effort capture per turn settings snapshot
+
+Implementation 59a8d1bc. The strict native facade no longer resolves
+the admitted model's configured effort separately immediately before
+the existing native effort inventory batch. Observe the configured
+selection without performing a handoff, process the admitted endpoint
+first in the batch (retaining the preceding default-repair order),
+return the map in original catalogue order, and publish the active
+effort from the successful batch result. Explicit refresh and initial
+selection retain their original control path. If a later preference
+is refused, the already committed default repairs remain, but no
+partial in-memory effort snapshot is published.
+
+- Tested exact isolated Python source b5f511e8 on the previously
+  verified native artifact 938b7dd7; no native source change in this
+  cut. Nine focused tests passed without skips: native effort batch,
+  single native effort settings owner, actual SQLite selection and
+  portable turn settings snapshots. The actual strict runtime fixture
+  forbids split effort operations and credential I/O, checks active-first
+  repair, observes external selection without changing the admitted ID,
+  and verifies a malformed later row refuses the snapshot.
+- Mypy 116 sources clean.
+- Eliminates one configured-effort owner receipt and duplicate active
+  policy lookup per ordinary native turn settings snapshot. No latency
+  extrapolation, whole-stage acceptance, or activation. The Python
+  cache-policy composition and remaining LLMRuntime authority are still
+  migration debt.
