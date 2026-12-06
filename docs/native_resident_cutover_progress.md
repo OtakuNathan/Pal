@@ -637,3 +637,39 @@ to ed0d2183 and then 78a5d459 for the Python-only fixes.
   from ORM rows vs 1.00 ms from sealed specs. This measures avoidance
   of repeated validation/conversion only, not provider or turn latency.
 No state topology or production activation change.
+
+## 2026-12-06 — Native resident usage ledger
+
+Implementation 6ab5c321. Strict native composition binds the native
+usage statistics ledger on the existing model FF owner lane; it no
+longer creates a Python LLMUsageLedger/RLock aggregate. Typed detached
+receipt facts preserve logical request versus physical attempt counts,
+exact identity deduplication, provider-reported field intersection,
+latest request footprint, unknown cost/cache partition counts and
+separate keepalive accounting. The 39-field report schema generates
+the native report and Portal conversion; status readers receive the
+same dictionary surface. C++ precomputes endpoint/total candidates
+and checks numeric overflow before publishing either. Invalid or
+unavailable accounting is a typed refusal, not a portable fallback.
+Existing Python effect receipts still invoke the typed adapter;
+provider submission, access, retry and execution behavior were not
+changed. This migrates passive resident statistics, not the remaining
+Bunshin or high-level generation controller.
+
+ABI 87 extension rebuilt at exact 6ab5c321 (includes independent
+file-cancellation commit 02adb8f0):
+- Native ledger, portable usage, keepalive, strict model, Responses
+  route and independent legacy resident: 106 passed, no skips.
+- Independent legacy ledger parity across 240 deterministic mixed
+  events with a full snapshot comparison after every event, including
+  duplicates, unknown report fields, keepalive, negative counters,
+  multiple endpoints and failure receipts. Four concurrent producer
+  threads verify one native owner deduplicates exact attempts.
+  Overflow/invalid-fact refusal preserves both published aggregates.
+- Mypy 114 files clean. Exception-disabled usage driver CTest and
+  Memcheck passed, zero live blocks and zero errors.
+- Seven interleaved runs of 2,000 synthetic attempt receipts plus one
+  snapshot, excluding host construction/shutdown: median 24.67 ms
+  portable, 17.91 ms native (~27% less component latency). This is not
+  provider or whole-turn performance.
+No state topology or production activation change.

@@ -35,6 +35,16 @@ receives sealed immutable snapshots, not Peewee model objects; refresh
 prepares the entire candidate before publication. CLI/provisioning
 edits continue to use the existing administrative database contract.
 
+The strict resident also binds the native usage ledger on the existing
+model FF lane. Successful logical requests, separate provider attempts,
+failed requests and keepalive attempts contribute typed accounting
+facts. The owner deduplicates attempt identities and publishes endpoint
+and total aggregates together; reported-field completeness and latest
+usage are preserved, including explicitly unknown cost/cache counters.
+The Python adapter retains neither a second aggregate nor an RLock.
+The existing DTO/status surface remains unchanged. This does not
+change how requests are submitted or retried.
+
 Responses diagnostics record provider-reported `input_transformations` at
 attempt settlement, including native compact and keepalive as separate
 operations. The `llm_input_transformations` service-log event contains item
