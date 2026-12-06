@@ -1392,7 +1392,7 @@ int main(int argc, char** argv) {
   request.policy.max_output_tokens = 1;
   auto valid = ir::NativeValues::seal_request(request);
   check(std::holds_alternative<ir::RequestRef>(valid) && !s::validate_basic(config, std::get<ir::RequestRef>(valid)));
-  request.metadata["unsupported"] = true;
+  request.request_instructions = "unsupported root instructions";
   auto invalid = ir::NativeValues::seal_request(std::move(request));
   auto refused = s::validate_basic(config, std::get<ir::RequestRef>(invalid));
   check(refused && refused->kind == m::FailureKind::unsupported && refused->extent == m::Extent::not_submitted);
