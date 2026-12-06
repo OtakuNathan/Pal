@@ -34,6 +34,24 @@ model-service integration remain subsequent steps. Do not claim a whole-Pal memo
 isolated typed value roundtrip.
 
 
+## Request owner boundary (IR 22 / model ABI 81)
+
+The native semantic Request has no generic metadata member. Selected
+model input consists of the sealed messages/semantic policy, tools,
+explicit instructions and projection/affinity identities. A legacy
+serialized request can retain local owner data in the separate
+LegacyRequestRecord codec (pal_native/legacy_request_record.hpp).
+The semantic decoder validates the legacy metadata container but never
+retains its content; explicit record import/export preserves it without
+passing it to any shape. The Python native input adapter emits the
+semantic envelope only. Unknown local request annotations cannot affect
+native route or budget selection. Real provider policy and protocol
+validation remains in effect.
+
+Message-level owner data and model-control separation is still in
+progress; do not infer completion of that migration from Request
+layout or the independent wire oracle.
+
 ## Frozen effective L and current R
 
 A native `Request` optionally carries a `FrozenLeftRef`; when present its

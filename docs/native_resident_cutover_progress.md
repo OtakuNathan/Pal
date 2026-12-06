@@ -78,3 +78,45 @@ ctest.log). This is the baseline before changing Request layout.
 Message-level history and response satellites have not yet been separated;
 the remaining message metadata checks, Python service ownership, and all
 remaining cutover gates are open.
+
+### Coherent snapshot verification
+
+Source: c1e7ec3956454330acdd66088123c0c2654b67fa, frozen detached
+checkout build/native-cutover-source-5e306dc6 (advanced from the original
+5e306dc6 request-layout commit only for the subsequent test-driver fixes).
+Independent legacy source: 278746586f47da59a16db6e36b60e8378a3792bf,
+clean detached checkout build/native-cutover-legacy-27874658. Build:
+build/native-cutover-request-5e306dc6, GCC Release, Lease checking,
+exception-disabled model ABI. Loaded dependencies resolve IR SONAME 22
+and model host SONAME 81 from this build. Neither source nor binaries use
+the concurrent execution work in the live development worktree.
+
+- Full CTest: **57/57**, including existing private resident/control
+  socket dogfood and all four actual shape image fixtures. Each image
+  now generates the same bytes with and without arbitrary owner data.
+- Focused strict model, anchor, and typed budget tests from this same
+  new ABI: **30 passed**.
+- IR, independent legacy wire, SDK/independent protocol corpora,
+  model service, auxiliary, ABI and L/R projection pytest:
+  **476 passed, 9 skipped**. Eight skips were non-Responses compact
+  cases; the incompatible image test was separately rerun with
+  the previous ABI 80 image root, and the ABI suite passed 2/2.
+  This directly demonstrates previous-layout rejection before mounting.
+- New independent process oracle: **4/4** (one per shape).
+  legacy_wire_oracle.py invokes the pinned legacy codec in an isolated
+  Python interpreter, verifies every imported pal module belongs to
+  that checkout, and receives only canonical fixture input. The actual
+  native projection driver submits to a local fixture provider. Full,
+  sealed and reused L/R inputs have byte-identical native wire with
+  different request owner annotations; decoded wire matches the
+  independent legacy output. This is a wire-level oracle, not yet a
+  full independent legacy resident process comparison.
+- Valgrind Memcheck: all four actual shape images passed (error exit
+  for invalid accesses and definite/indirect loss, real DSO lifecycle).
+  No claim of whole-process leak freedom.
+- No state topology was changed; these tests are not a new TLC proof.
+
+No production activation, provider credentials or real provider
+submissions. The next structural cutover is message-level model
+controls/owner records and their history projection, followed by the
+native service/turn ownership switch.
