@@ -480,10 +480,10 @@ void frozen_span_contract() {
   auto const& raw_range = split.raw->slices().front();
   check(!model_range.identity().matches(raw_range));
   auto selected = model_range.messages(), logical = raw_range.messages();
-  check(selected.size() == 2 && selected[0].metadata.size() == 0 && logical[0].metadata.size() == 2);
+  check(selected.size() == 2 && selected[0].metadata.size() == 0 && logical[0].metadata.size() == 1);
   for(std::size_t i = 0; i < selected.size(); ++i) check(selected[i].parts.data() == logical[i].parts.data() && selected[i].same_replay_storage(logical[i]));
   check(selected[1].metadata.same_visible_field(logical[1].metadata, "committed_items"));
-  check(!selected[1].metadata.contains("conversation_origin") && logical[1].metadata.contains("conversation_origin"));
+  check(!selected[1].legacy_owner_fields().contains("conversation_origin") && logical[1].legacy_owner_fields().contains("conversation_origin"));
   auto wire_json = ir::encode_message(selected[1]);
   check(std::get<ir::Json>(wire_json).at("metadata") == ir::Json{{"committed_items", ir::Json::array()}});
   auto rebuilt = project_frozen_compact(marked.pin, "[]", true, pal::native_v1::model::replay::window_schema);
@@ -652,7 +652,7 @@ void context_publication_and_active_facts() {
   check(original_wire.active->slices().front().identity().matches(current_wire.active->slices().front()));
 
   check(current.revision == 1 && current.raw_ids.size() == 2);
-  check(current.raw.value->messages->back().metadata["conversation_timestamp"] == "stamp");
+  check(std::get<std::string>(current.raw.value->messages->back().owner.conversation.timestamp) == "stamp");
   check(original.raw.value->messages->size() == 1);
   check(current.raw.value->messages.shared_prefix(original.raw.value->messages, 2) == 1);
   check(std::addressof(current.raw.value->messages->front()) == std::addressof(original.raw.value->messages->front()));
@@ -880,7 +880,7 @@ void frozen_preamble_batches() {
   auto token = table.frozen_preamble("a", {}).token;
   auto pinned = table.preamble_batch("a", token);
   check(bool(pinned.outcome) && pinned.plain_instruction && pinned.messages->size() == 1 && pinned.wire->size() == 1);
-  check(pinned.messages->front().metadata.contains("conversation_origin") && pinned.wire->front().metadata.empty());
+  check(pinned.messages->front().owner.conversation.present() && !pinned.wire->front().owner.conversation.present() && pinned.wire->front().metadata.empty());
   source["revision"] = 1u;
   auto revised = table.prepare(TableChange::replace, {{source.dump()}});
   check(bool(revised.outcome) && bool(table.publish(revised.ticket)));
@@ -976,7 +976,7 @@ void pinned_history_range_contract() {
   auto r = (*composed.raw->slices().begin()).messages();
   auto w = (*composed.wire->slices().begin()).messages();
   check(r[0].parts.data() == w[0].parts.data() && r[0].same_replay_storage(w[0]));
-  check(r[0].metadata.contains("conversation_timestamp") && !w[0].metadata.contains("conversation_timestamp"));
+  check(r[0].legacy_owner_fields().contains("conversation_timestamp") && !w[0].legacy_owner_fields().contains("conversation_timestamp"));
   check(r[0].prompt_region == ir::Region::active_history && same_range_message(r[0], w[0]));
   check(std::get<ir::Text>(w[0].parts[0]).text.size() == 1024 * 1024 &&
         w[0].read_replay([&](ir::Replay const& replay) { return replay.payload == owner->message.replay->payload; }));

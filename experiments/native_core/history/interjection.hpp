@@ -39,6 +39,7 @@ inline ir::Result<ir::Message> read_ingress_message(Input&& input) {
     message = std::get<ir::Message>(std::move(decoded));
     if(message.role != ir::Role::user) return ir::Error{ir::ErrorKind::schema, "initial message requires user role"};
   }
+  if(auto error = ir::import_conversation_record(message)) return *error;
   return message;
 }
 template <class Member>
@@ -51,8 +52,8 @@ inline ir::Result<ir::Message> read_interjection_member(Member&& member, bool tr
   message.semantic_kind = "user_interjection";
   if(track_sources) {
     if(!ir::valid_utf8(member.created_at)) return ir::Error{ir::ErrorKind::schema, "invalid interjection timestamp"};
-    message.metadata["conversation_origin"] = "user";
-    message.metadata["conversation_timestamp"] = std::move(member.created_at);
+    message.owner.conversation.origin = std::string("user");
+    message.owner.conversation.timestamp = std::move(member.created_at);
   }
   return message;
 }

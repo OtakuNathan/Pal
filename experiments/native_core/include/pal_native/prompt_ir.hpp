@@ -123,11 +123,36 @@ struct MessageModelControls {
   [[nodiscard]] bool has_effort() const noexcept { return !std::holds_alternative<std::monostate>(effort); }
   bool operator==(MessageModelControls const&) const = default;
 };
+// A normal conversation annotation has a typed string value. Old records
+// containing non-string values keep their original representation for
+// durable roundtrip, including the distinction between null and absent.
+using ConversationAnnotation = std::variant<std::monostate, std::string, Json>;
+struct ConversationRecord {
+  ConversationAnnotation origin, timestamp;
+  [[nodiscard]] bool present() const noexcept { return origin.index() != 0 || timestamp.index() != 0; }
+};
+inline ConversationAnnotation conversation_annotation(Json value) {
+  if(value.is_string()) return std::move(value.get_ref<std::string&>());
+  return value;
+}
+inline bool conversation_truthy(ConversationAnnotation const& annotation) noexcept {
+  if(auto* value = std::get_if<std::string>(&annotation)) return !value->empty();
+  auto* value = std::get_if<Json>(&annotation);
+  if(!value || value->is_null()) return false;
+  if(value->is_boolean()) return value->get<bool>();
+  if(value->is_number()) return value->get<double>() != 0;
+  return !value->empty();
+}
+inline void export_conversation_annotation(Json& fields, char const* key, ConversationAnnotation const& annotation) {
+  if(auto* value = std::get_if<std::string>(&annotation)) fields[key] = *value;
+  else if(auto* legacy = std::get_if<Json>(&annotation)) fields[key] = *legacy;
+}
 // Diagnostics and noncanonical old record spelling are not wire authority.
 struct MessageOwnerRecord {
   std::optional<Json> provider_diagnostics;
   std::optional<Json> legacy_effort_record;
   std::optional<Json> legacy_continuity_record;
+  ConversationRecord conversation;
 };
 struct Message {
   Role role = Role::user;
@@ -142,6 +167,19 @@ struct Message {
   MessageOwnerRecord owner{};
   MessageModelControls controls{};
 };
+// The legacy metadata map is the input of this converter only.
+inline Status import_conversation_record(Message& message) {
+  auto import = [&](char const* key, ConversationAnnotation& destination) -> Status {
+    auto found = message.metadata.find(key);
+    if(found == message.metadata.end()) return {};
+    if(destination.index() != 0) return Error{ErrorKind::schema, "duplicate conversation record"};
+    destination = conversation_annotation(std::move(*found));
+    message.metadata.erase(found);
+    return {};
+  };
+  if(auto error = import("conversation_origin", message.owner.conversation.origin)) return error;
+  return import("conversation_timestamp", message.owner.conversation.timestamp);
+}
 enum class MetadataSelection { all, model };
 inline bool history_local_field(std::string_view key) noexcept {
   return key == "conversation_origin" || key == "conversation_timestamp" || key == "result_snapshots" || key == "continuity_part_index" ||
@@ -459,6 +497,8 @@ struct MessageView {
     auto fields = semantic_fields();
     if(metadata.selection_ == MetadataSelection::all)
       return metadata.read_message([fields = std::move(fields)](Message const& message) mutable {
+        export_conversation_annotation(fields, "conversation_origin", message.owner.conversation.origin);
+        export_conversation_annotation(fields, "conversation_timestamp", message.owner.conversation.timestamp);
         if(message.owner.provider_diagnostics) fields["provider_response_metadata"] = *message.owner.provider_diagnostics;
         if(message.owner.legacy_effort_record) fields["pal_effort_update"] = *message.owner.legacy_effort_record;
         if(message.owner.legacy_continuity_record) fields["continuity_part_index"] = *message.owner.legacy_continuity_record;

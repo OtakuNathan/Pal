@@ -178,6 +178,12 @@ template <class Equal> inline bool part_equal_with(ir::Part const& a, ir::Part c
       a);
 }
 inline bool part_equal(ir::Part const& a, ir::Part const& b) noexcept { return part_equal_with(a, b, json_equal); }
+template <class Equal> inline bool conversation_equal(ir::ConversationAnnotation const& a, ir::ConversationAnnotation const& b, Equal equal) noexcept {
+  if(a.index() != b.index()) return false;
+  if(auto* value = std::get_if<std::string>(&a)) return *value == std::get<std::string>(b);
+  if(auto* value = std::get_if<ir::Json>(&a)) return equal(*value, std::get<ir::Json>(b));
+  return true;
+}
 enum class MessageEquality { record, model };
 template <class Equal, class MetadataEqual>
 inline bool message_equal_with(ir::Message const& a, ir::Message const& b, Equal equal, MetadataEqual metadata_equal,
@@ -187,7 +193,9 @@ inline bool message_equal_with(ir::Message const& a, ir::Message const& b, Equal
          a.instruction_scope == b.instruction_scope && a.controls == b.controls && metadata_equal(a.metadata, b.metadata) &&
          (scope == MessageEquality::model || (optional_equal(a.owner.provider_diagnostics, b.owner.provider_diagnostics, equal) &&
                                               optional_equal(a.owner.legacy_effort_record, b.owner.legacy_effort_record, equal) &&
-                                              optional_equal(a.owner.legacy_continuity_record, b.owner.legacy_continuity_record, equal))) &&
+                                              optional_equal(a.owner.legacy_continuity_record, b.owner.legacy_continuity_record, equal) &&
+                                              conversation_equal(a.owner.conversation.origin, b.owner.conversation.origin, equal) &&
+                                              conversation_equal(a.owner.conversation.timestamp, b.owner.conversation.timestamp, equal))) &&
          optional_equal(a.replay, b.replay, [&](auto const& x, auto const& y) { return replay_equal_with(x, y, equal); }) && a.parts.size() == b.parts.size() &&
          std::equal(a.parts.begin(), a.parts.end(), b.parts.begin(), [&](auto const& x, auto const& y) { return part_equal_with(x, y, equal); });
 }

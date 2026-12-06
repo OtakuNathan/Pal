@@ -132,6 +132,20 @@ def test_legacy_cache_boundary_is_typed_or_owner_only(driver, old, semantic):
     assert run(driver, "semantic_request", request)["messages"][0]["metadata"] == semantic
 
 
+@pytest.mark.parametrize("origin,timestamp", [
+    ("user", "2026-12-06T09:00:00+00:00"), ("", ""), (None, False), ({"old": True}, [1, 2]),
+])
+def test_conversation_annotations_are_durable_owner_data(driver, origin, timestamp):
+    msg = LLMMessageIR(MessageRole.USER, (TextPartIR("正文 🌚"),), message_id="conversation")
+    payload = request_to_payload(LLMRequestIR((msg,), (), GenerationPolicyIR(128)))
+    record = payload["messages"][0]
+    record["metadata"] = {"conversation_origin": origin, "conversation_timestamp": timestamp}
+    assert run(driver, "request", payload) == payload
+    assert run(driver, "messages", [record]) == [record]
+    semantic = run(driver, "semantic_request", payload)
+    assert semantic["messages"][0] == {**record, "metadata": {}}
+
+
 def test_native_boundary_rejects_invalid_authority_and_numeric_loss(driver):
     source = message_to_payload(messages()[3]); source["role"] = "user"
     run(driver, "messages", [source], valid=False)

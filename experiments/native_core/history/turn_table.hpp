@@ -929,7 +929,9 @@ class TurnTable final {
         for(auto const& message : *messages)
           if(message.role != ir::Role::system && message.role != ir::Role::developer) return {TableCode::schema, "non-instruction in frozen prompt"};
         auto wire = messages;
-        if(std::any_of(messages->begin(), messages->end(), [](auto const& message) { return !message.metadata.empty() || message.controls.has_effort(); })) {
+        if(std::any_of(messages->begin(), messages->end(), [](auto const& message) {
+             return !message.metadata.empty() || message.controls.has_effort() || message.owner.conversation.present();
+           })) {
           std::vector<ir::Message> projected;
           projected.reserve(messages->size());
           ProjectionFacts facts;
@@ -1514,7 +1516,7 @@ public:
     bool tool_context = ir::authored_tool_context(message);
     facts.effort_update |= message.controls.has_effort();
     facts.observe_replay(message);
-    bool normalize = false;
+    bool normalize = message.owner.conversation.present();
     for(auto it = message.metadata.begin(); it != message.metadata.end(); ++it) {
       if(!tool_context && it.key() == "committed_items") continue;
       if(!ir::model_local_field(message, it.key())) return TableOutcome{TableCode::unsupported, "projection requires model metadata"};
@@ -2334,7 +2336,7 @@ public:
       message.semantic_kind = "assistant_reply";
       message.state = ir::State::in_progress;
       message.metadata["committed_items"] = ir::Json::array();
-      if(!timestamp.empty()) message.metadata["conversation_timestamp"] = timestamp;
+      if(!timestamp.empty()) message.owner.conversation.timestamp = timestamp;
       // An item commitment for a tool cannot be the first fragment.
       if(auto* item = std::get_if<ir::AssistantItemCommit>(&*delta); item && item->tool_call_id)
         return {{TableCode::schema, "assistant item has no observed call"}, {}};
@@ -2351,9 +2353,9 @@ public:
        round.message.state != ir::State::in_progress)
       return {{TableCode::stale, "assistant delta sequence changed"}, {}};
     if(round.revision == std::numeric_limits<std::uint64_t>::max()) return {{TableCode::exhausted, "turn revision exhausted"}, {}};
-    auto old_timestamp = round.message.metadata.find("conversation_timestamp");
-    if((timestamp.empty() && old_timestamp != round.message.metadata.end()) ||
-       (!timestamp.empty() && (old_timestamp == round.message.metadata.end() || *old_timestamp != timestamp)))
+    auto const& old_timestamp = round.message.owner.conversation.timestamp;
+    auto text_timestamp = std::get_if<std::string>(&old_timestamp);
+    if((timestamp.empty() && old_timestamp.index() != 0) || (!timestamp.empty() && (!text_timestamp || *text_timestamp != timestamp)))
       return {{TableCode::stale, "assistant delta timestamp changed"}, {}};
     if(auto* call = std::get_if<ir::ToolCall>(&*delta); call && (round.calls.contains(call->call_id) || round.delta_calls.contains(call->call_id)))
       return {{TableCode::schema, "duplicate assistant delta call"}, {}};
@@ -2381,7 +2383,7 @@ public:
     auto has_calls = std::any_of(value.parts.begin(), value.parts.end(), [](ir::Part const& part) { return std::holds_alternative<ir::ToolCall>(part); });
     if(value.semantic_kind.empty()) value.semantic_kind = has_calls ? "assistant_tool_call" : "assistant_reply";
     if(provisional && has_calls) value.state = ir::State::in_progress;
-    if(!timestamp.empty()) value.metadata["conversation_timestamp"] = std::move(timestamp);
+    if(!timestamp.empty()) value.owner.conversation.timestamp = std::move(timestamp);
     return accept_fragment(record, std::move(value));
   }
 
@@ -2517,8 +2519,8 @@ public:
       if(input.timestamp) {
         if(!ir::valid_utf8(*input.timestamp)) return {{TableCode::schema, "invalid opening timestamp"}};
         if(message.semantic_kind.empty()) message.semantic_kind = "user_request";
-        message.metadata["conversation_origin"] = "user";
-        message.metadata["conversation_timestamp"] = std::move(*input.timestamp);
+        message.owner.conversation.origin = std::string("user");
+        message.owner.conversation.timestamp = std::move(*input.timestamp);
       }
       if(policy) {
         auto retained = [&](bool include_window) { return has_effort_update(policy->route, include_window); };
@@ -2618,18 +2620,16 @@ private:
       if(kind == ContextAppendKind::user) {
         auto tracking = record.turn.metadata.find("conversation_tracking");
         if(tracking != record.turn.metadata.end() && visibility::truthy(*tracking)) {
-          message.metadata["conversation_origin"] = "user";
-          auto prior_timestamp = message.metadata.find("conversation_timestamp");
-          if(prior_timestamp == message.metadata.end() || !visibility::truthy(*prior_timestamp)) {
+          message.owner.conversation.origin = std::string("user");
+          if(!ir::conversation_truthy(message.owner.conversation.timestamp)) {
             // A public append timestamp is generated once. On an interjection
             // retry compare against its original timestamp and all actual input.
-            auto& stamp = message.metadata["conversation_timestamp"];
-            stamp = timestamp;
+            auto stamp = timestamp;
             if(replay_interjection && found != identities.end()) {
-              auto const& metadata = visible_at(record, found->second.position).metadata;
-              auto original = metadata.find("conversation_timestamp");
-              if(original != metadata.end() && original->is_string()) stamp = *original;
+              auto const& original = visible_at(record, found->second.position).owner.conversation.timestamp;
+              if(auto text = std::get_if<std::string>(&original)) stamp = *text;
             }
+            message.owner.conversation.timestamp = std::move(stamp);
           }
         }
       }
@@ -3233,7 +3233,7 @@ private:
     message.semantic_kind = "tool_result";
     message.parts.emplace_back(std::move(result));
     auto tracking = record.turn.metadata.find("conversation_tracking");
-    if(tracking != record.turn.metadata.end() && visibility::truthy(*tracking)) message.metadata["conversation_timestamp"] = std::move(timestamp);
+    if(tracking != record.turn.metadata.end() && visibility::truthy(*tracking)) message.owner.conversation.timestamp = std::move(timestamp);
     std::vector<ir::Message> added;
     added.emplace_back(std::move(message));
     auto sealed = source.append_to_prefix(source->size(), std::move(added));

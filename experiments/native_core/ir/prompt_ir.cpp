@@ -701,6 +701,7 @@ Result<Message> decode_message(Json v) {
     }
   }
   if(auto it = v.find("instruction_scope"); it != v.end()) IR_ASSIGN(m.instruction_scope, parse_enum(*it, Scope_names));
+  IR_STATUS(import_conversation_record(m));
   IR_STATUS(import_legacy_model_controls(m));
   IR_STATUS(validate_message_record(m));
   return m;
@@ -895,6 +896,7 @@ Result<Json> encode_assistant_preview_commits(AssistantPreviewRef preview) {
 }
 Result<MessageBatch> NativeValues::seal_messages(std::vector<Message> values) {
   for(auto& m : values) {
+    IR_STATUS(import_conversation_record(m));
     IR_STATUS(import_legacy_model_controls(m));
     IR_STATUS(validate_message_record(m));
   }
@@ -1373,6 +1375,7 @@ Result<WireDescriptionRef> NativeValues::seal_wire_description(WireDescriptionDa
   return WireDescriptionRef(std::make_shared<const WireDescription>(std::move(data)));
 }
 Result<ResponseRef> NativeValues::seal_response(Response response) {
+  IR_STATUS(import_conversation_record(response.message));
   IR_STATUS(validate_response(response));
   return ResponseRef(std::make_shared<const Response>(std::move(response)));
 }
