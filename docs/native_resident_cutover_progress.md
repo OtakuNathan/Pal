@@ -1015,3 +1015,39 @@ partial in-memory effort snapshot is published.
   extrapolation, whole-stage acceptance, or activation. The Python
   cache-policy composition and remaining LLMRuntime authority are still
   migration debt.
+
+## 2026-12-06 — Shared native resident snapshot header validation
+
+Implementation 0546530e. Native resident snapshot manifest now exposes
+a read-only typed Portal header command. The command carries only the
+small outer header with a module-shape marker and optional expected
+identity, never module payloads. Both the mapped journal and the native
+manifest use the same strict C++ identity predicate and bounded
+MessagePack reader. Unknown/missing fields, invalid UTF-8 and blank
+identity, invalid version/sequence/fence, non-object modules, duplicate
+wire keys, and changed expected identity refuse explicitly. The strict
+native coordinator no longer invokes the portable coercing header
+validator, and a missing native contract fails at composition.
+Legacy portable snapshot validation remains unchanged; the native
+coordinator now applies the already-existing native disk header contract,
+rather than coercing corrupt header values. Module/schema validation
+remains before any payload callback. No payload codec or restore
+installation behavior was changed.
+
+Exact isolated integration on b5f511e8: 2bd7430b. The actual Native
+extension and manifest library were rebuilt; the manifest target and
+standalone driver compile without exceptions. This isolated image does
+not include the parallel file-helper changes, so integrated branch
+acceptance is not claimed.
+- 24 focused pytest cases passed, no skips: native manifest and actual
+  Portal strict header fixtures, runtime state and resident checkpoint,
+  native journal validation, portable/native disk parity and explicit
+  legacy import, native profile. Tests forbid portable header validation
+  on the native path and verify an opaque module payload is not serialized
+  into the header. They cover zero and maximal unsigned sequence,
+  invalid shape, truncation, duplicate keys and identity mismatch.
+- Manifest standalone CTest passed; Valgrind: zero remaining heap
+  blocks, zero memory errors. Mypy 116 sources clean.
+- This is migration of a data validation authority, not a performance
+  optimization. Python module preparation/coordination remains debt.
+  No new state topology or full-stage acceptance, no production deployment.
