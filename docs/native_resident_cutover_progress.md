@@ -1315,3 +1315,42 @@ native extension. Parallel file-helper changes are not included.
   still enumerates history at this cold boundary.
 
 No new state topology, full-stage gate, remote CI or activation.
+
+## 2026-12-06 — Identity-only archive reconciliation projection
+
+Implementation fb11b9d9. Native journal archive saves now select the
+identity-index mode of the same native archive projector. The shared
+visibility predicate emits first-occurrence message IDs and legacy
+timestamp comparison facts; lazy full-row producers are not called
+in index mode. Thus no visible dialogue body or preview-hint text is
+copied into the reconciliation receipt, decoded as Python archive
+rows, or redacted merely to derive keys. The same full current compact
+summary index and revision-bound recovery capture are retained.
+Full-row mode still uses the existing privacy/redaction boundary
+for actual archival content and pre-reset staging. The legacy
+timestamp comparability check (including duplicate-first behavior)
+is preserved on the small index. Malformed relevant projection
+data still refuses archive reconciliation independently of storage.
+Native L1 binding requires the v4 archive receipt.
+
+Exact isolated integration a327958c on 63a59517; actual native
+extension rebuilt. Parallel file-helper changes are not included.
+- 71 focused pytest cases passed, no skips: full native/frozen
+  archive vs identity projection over legacy, tracked, interjection,
+  reply, preview and right-side records; duplicate IDs and mixed
+  legacy timestamps; real native mapped archive saves, existing
+  archive transactions, journal cursor validation and daily history.
+  The native save fixture forbids full-history materialization and
+  full-row redaction on the index-only path.
+- Mypy 116 sources clean.
+- Seven interleaved trials with unchanged recovery cursor, 2 synthetic
+  visible text messages per turn (about 1 KiB each), full archive
+  rows plus redaction/key extraction vs identity index:
+  100 turns: row/index JSON bytes 203,461 -> 2,581,
+  median 20.7132 -> 0.2070 ms;
+  1,000 turns: 2,038,561 -> 27,781 bytes,
+  median 203.3621 -> 2.4556 ms.
+  This measures archive-key projection, not provider, disk or
+  whole-turn performance. An index traversal remains.
+
+No new state topology, full-stage gate, remote CI or activation.
