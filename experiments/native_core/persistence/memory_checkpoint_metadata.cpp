@@ -51,6 +51,57 @@ Receipt refuse(Code code, std::string_view field = {}) {
   out.field = field;
   return out;
 }
+// The resident has no L2 owner. Historical projection bytes are checked
+// for structural integrity but never become L2/HeatState runtime objects.
+std::optional<std::string_view> retired_projection_issue(Json const& value) {
+  std::set<std::string, std::less<>> entries, top_seen;
+  auto l2 = value.find("l2_entries");
+  if(l2 != value.end() && !l2->is_null()) {
+    if(!l2->is_array()) return "l2_entries";
+    for(auto const& row : *l2) {
+      if(!row.is_object()) return "l2_entries";
+      auto id = text_field(row, "entry_id");
+      if(!id.failure.ok() || id.value.empty() || !entries.insert(std::move(id.value)).second) return "l2_entries";
+      auto payload = row.find("payload");
+      if(payload != row.end() && !payload->is_null() && !payload->is_object()) return "l2_entries";
+    }
+  }
+  auto top = value.find("l2_top_of_mind_refs");
+  if(top != value.end() && !top->is_null()) {
+    if(!top->is_array()) return "l2_top_of_mind_refs";
+    for(auto const& ref : *top) {
+      if(!ref.is_string()) return "l2_top_of_mind_refs";
+      auto id = ref.get<std::string>();
+      if(!entries.contains(id) || !top_seen.insert(std::move(id)).second) return "l2_top_of_mind_refs";
+    }
+  }
+  auto heat = value.find("l2_heat");
+  if(heat != value.end() && !heat->is_null()) {
+    if(!heat->is_object()) return "l2_heat";
+    for(auto it = heat->begin(); it != heat->end(); ++it) {
+      auto const& row = it.value();
+      if(!row.is_object() || !entries.contains(it.key())) return "l2_heat";
+      auto key = text_field(row, "key");
+      if(!key.failure.ok() || (!key.value.empty() && key.value != it.key())) return "l2_heat";
+      auto level = text_field(row, "heat_level");
+      if(!level.failure.ok() || (level.value != "DORMANT" && level.value != "HOT" && level.value != "GHOST")) return "l2_heat";
+      for(auto field : {"hot_ttl", "ghost_ttl", "renewal_count"}) {
+        auto ttl = row.find(field);
+        if(ttl != row.end() && !ttl->is_null() && !ttl->is_number_integer()) return "l2_heat";
+      }
+    }
+  }
+  auto roles = value.find("role_recall_refs");
+  if(roles != value.end()) {
+    if(!roles->is_object()) return "role_recall_refs";
+    for(auto it = roles->begin(); it != roles->end(); ++it) {
+      if(it.key().empty() || !it.value().is_string()) return "role_recall_refs";
+      std::string_view ref = it.value().get_ref<std::string const&>();
+      if(!ref.starts_with("fact:") && !ref.starts_with("case:")) return "role_recall_refs";
+    }
+  }
+  return {};
+}
 }
 
 Receipt decode(Query query) noexcept {
@@ -72,6 +123,8 @@ Receipt decode(Query query) noexcept {
     if(!ids.failure.ok()) return refuse(Code::invalid_background);
     out.background_ids = std::move(ids.value);
   }
+  if(query.projection == Projection::retired)
+    if(auto field = retired_projection_issue(value)) return refuse(Code::invalid_legacy_projection, *field);
   auto ledger = value.find("compaction_receipts");
   if(ledger == value.end() || ledger->is_null()) return out;
   if(!ledger->is_object()) return refuse(Code::invalid_receipts);

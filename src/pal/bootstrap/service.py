@@ -230,7 +230,7 @@ def compose_runtime(
             from pal.memory.native_turn_storage import native_turn_table_factory
             from pal.memory.native_checkpoint_metadata import NativeMemoryCheckpointMetadata
             turn_table_factory = native_turn_table_factory(native_module)
-            checkpoint_metadata = NativeMemoryCheckpointMetadata(native_module)
+            checkpoint_metadata = NativeMemoryCheckpointMetadata(native_module, retire_legacy_projection=native_core)
     if native_http_requested or native_ws_requested:
         from pal.core.native_backend import load_native_features
         features = load_native_features()

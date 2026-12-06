@@ -92,3 +92,74 @@ def test_native_metadata_wire_errors_are_typed_and_empty(native_module):
     # No successful prefix of a refused receipt map crosses the boundary.
     malformed = msgpack.packb({"compaction_receipts": {"op": record(), "z": record(op_id="wrong")}})
     assert decode(malformed) == (MetadataCode.IDENTITY_MISMATCH, "", 0, (), ())
+
+
+def test_retired_native_projection_restores_legacy_data_without_l2_objects(native_module, table_factory, monkeypatch):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.contracts import L2Entry
+    from pal.memory.turn_ir import L1TurnIR, L1TurnState
+
+    legacy = MemoryService()
+    legacy.l1_store.turns.append(L1TurnIR(
+        "dialogue", (LLMMessageIR(MessageRole.USER, (TextPartIR("preserve"),), message_id="u"),),
+        L1TurnState.SETTLED))
+    legacy.project_l3_entries([L2Entry("row", "case", "project", "old title", "old body",
+                                      source_ref="case:7", payload={"nested": ["old"]})], touch=True)
+    payload = MemoryRuntimeStatePort(legacy).snapshot_state()
+    assert payload["l2_entries"] and payload["l2_heat"]
+    assert MemoryRuntimeStatePort(legacy).prepare_restore_state(payload).entries
+
+    native = NativeMemoryCheckpointMetadata(native_module, retire_legacy_projection=True)
+    # Discarded historical content never crosses the Portal, only its
+    # structural facts. The opaque objects would fail MessagePack encoding.
+    assert native.decode({"l2_entries": [{"entry_id": "row", "summary": object(),
+                                          "payload": {"ignored": object()}}]}).context_epoch == 0
+    service = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)), l2_store=None)
+    port = MemoryRuntimeStatePort(service, native_checkpoint_metadata=native)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("retired projection was reconstructed in Python")
+
+    monkeypatch.setattr("pal.memory.runtime_state._portable_checkpoint_projection", forbidden)
+    monkeypatch.setattr("pal.memory.runtime_state._entry_from_payload", forbidden)
+    monkeypatch.setattr("pal.memory.runtime_state.HeatState", forbidden)
+    prepared = port.prepare_restore_state({**payload, "role_recall_refs": {"row": "case:7"}})
+    assert (prepared.entries, prepared.top_of_mind_refs, prepared.heat, prepared.role_refs) == ({}, (), {}, {})
+    port.install_prepared_state(prepared)
+    assert service.l1_store.turns.get("dialogue").messages[0].text == "preserve"
+    saved = port.snapshot_state()
+    assert "l1_turns" in saved
+    assert not set(saved).intersection({"l2_entries", "l2_top_of_mind_refs", "l2_heat", "role_recall_refs"})
+
+
+@pytest.mark.parametrize("field,bad", [
+    ("l2_entries", [{"entry_id": "row"}, {"entry_id": "row"}]),
+    ("l2_entries", [{"entry_id": ""}]),
+    ("l2_entries", [{"entry_id": "row", "payload": ["bad"]}]),
+    ("l2_entries", [None]),
+    ("l2_top_of_mind_refs", ["missing"]),
+    ("l2_top_of_mind_refs", ["row", "row"]),
+    ("l2_heat", {"missing": {"heat_level": "HOT"}}),
+    ("l2_heat", {"row": {"key": "other", "heat_level": "HOT"}}),
+    ("l2_heat", {"row": {"heat_level": "invalid"}}),
+    ("l2_heat", {"row": {"heat_level": "HOT", "hot_ttl": []}}),
+    ("role_recall_refs", {"row": "other:7"}),
+    ("role_recall_refs", None),
+])
+def test_retired_native_projection_refuses_invalid_legacy_records(native_module, table_factory, monkeypatch, field, bad):
+    native = NativeMemoryCheckpointMetadata(native_module, retire_legacy_projection=True)
+    service = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)), l2_store=None)
+    port = MemoryRuntimeStatePort(service, native_checkpoint_metadata=native)
+    monkeypatch.setattr("pal.memory.runtime_state._turn_from_payload",
+                        lambda *args: pytest.fail("history decoded after legacy projection refusal"))
+    payload = {"l1_turns": [{}], "l2_entries": [{"entry_id": "row"}], field: bad}
+    with pytest.raises(ValueError, match=field):
+        port.prepare_restore_state(payload)
+    assert not service.l1_store.turns.turns
+
+
+def test_retired_native_projection_cannot_bind_a_real_l2_or_role_owner(native_module):
+    native = NativeMemoryCheckpointMetadata(native_module, retire_legacy_projection=True)
+    for service in (MemoryService(), MemoryService(l2_store=None, role_recall_refs={})):
+        with pytest.raises(ValueError, match="without L2 or a role ledger"):
+            MemoryRuntimeStatePort(service, native_checkpoint_metadata=native)

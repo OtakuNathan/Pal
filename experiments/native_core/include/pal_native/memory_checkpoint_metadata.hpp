@@ -4,8 +4,10 @@
 #include <vector>
 
 namespace pal::native_v1::persistence::memory_metadata {
+enum class Projection { opaque, retired };
 struct Query {
   std::vector<unsigned char> bytes;
+  Projection projection = Projection::opaque;
 };
 // Detached durable facts only; no compaction or publication operation.
 struct CompactionRecord {
@@ -16,7 +18,18 @@ struct CompactionRecord {
   std::vector<std::string> removed_turn_ids, removed_result_refs;
   std::string cleanup_status, created_at;
 };
-enum class Code { ok, invalid_wire, unknown_field, invalid_epoch, invalid_background, invalid_receipts, invalid_receipt, invalid_field, identity_mismatch };
+enum class Code {
+  ok,
+  invalid_wire,
+  unknown_field,
+  invalid_epoch,
+  invalid_background,
+  invalid_receipts,
+  invalid_receipt,
+  invalid_field,
+  identity_mismatch,
+  invalid_legacy_projection
+};
 struct Receipt {
   Code code = Code::ok;
   std::string field;

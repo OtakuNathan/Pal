@@ -19,6 +19,7 @@ class MetadataCode(IntEnum):
     INVALID_RECEIPT = 6
     INVALID_FIELD = 7
     IDENTITY_MISMATCH = 8
+    INVALID_LEGACY_PROJECTION = 9
 
 
 CompactionRecord = tuple[str, str, int, int, str, str, str, int,
@@ -28,6 +29,7 @@ MetadataReceipt = tuple[int, str, int, tuple[str, ...], tuple[CompactionRecord, 
 
 class MetadataModule(Protocol):
     def decode_memory_checkpoint_metadata(self, value: bytes) -> MetadataReceipt: ...
+    def decode_retired_memory_checkpoint_metadata(self, value: bytes) -> MetadataReceipt: ...
 
 
 @dataclass(frozen=True)
@@ -37,18 +39,52 @@ class MemoryCheckpointFacts:
     background_handoff_ids: frozenset[str]
 
 
+def _retired_entry_facts(value: Any) -> Any:
+    # Only the identity and payload object shape mattered to the old
+    # projection decoder after the resident retired L2. Do not serialize
+    # discarded title, body, source content or nested payload values.
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        return False
+    rows: list[dict[str, Any] | bool] = []
+    for item in value:
+        if not isinstance(item, Mapping):
+            rows.append(False)
+            continue
+        identity = item.get("entry_id")
+        payload = item.get("payload")
+        rows.append({"entry_id": identity if isinstance(identity, str) else None,
+                     "payload": None if payload is None else {} if isinstance(payload, Mapping) else False})
+    return rows
+
+
 class NativeMemoryCheckpointMetadata:
-    def __init__(self, module: object) -> None:
-        if not callable(getattr(module, "decode_memory_checkpoint_metadata", None)):
+    def __init__(self, module: object, *, retire_legacy_projection: bool = False) -> None:
+        symbol = ("decode_retired_memory_checkpoint_metadata" if retire_legacy_projection
+                  else "decode_memory_checkpoint_metadata")
+        if not callable(getattr(module, symbol, None)):
             raise RuntimeError("native memory checkpoint metadata contract unavailable")
-        self._module = cast(MetadataModule, module)
+        native = cast(MetadataModule, module)
+        self._decode = (native.decode_retired_memory_checkpoint_metadata if retire_legacy_projection
+                        else native.decode_memory_checkpoint_metadata)
+        self._retires_legacy_projection = retire_legacy_projection
+        self._fields = frozenset(("context_epoch", "compaction_receipts", "background_handoff_ids"))
+        if retire_legacy_projection:
+            self._fields |= frozenset(("l2_entries", "l2_top_of_mind_refs", "l2_heat", "role_recall_refs"))
+
+    @property
+    def retires_legacy_projection(self) -> bool:
+        return self._retires_legacy_projection
 
     def decode(self, payload: Mapping[str, Any]) -> MemoryCheckpointFacts:
         # Preserve all top-level keys for native schema admission, while
         # leaving other owners' potentially large payloads completely opaque.
-        header = {key: value if key in ("context_epoch", "compaction_receipts", "background_handoff_ids") else None
+        header = {key: value if key in self._fields else None
                   for key, value in payload.items()}
-        raw, field, epoch, background, rows = self._module.decode_memory_checkpoint_metadata(_pack_native(header))
+        if self._retires_legacy_projection and "l2_entries" in header:
+            header["l2_entries"] = _retired_entry_facts(header["l2_entries"])
+        raw, field, epoch, background, rows = self._decode(_pack_native(header))
         code = MetadataCode(raw)
         if code is MetadataCode.UNKNOWN_FIELD:
             raise ValueError("compaction receipt has unknown fields" if field else "memory runtime snapshot has unknown fields")
@@ -64,6 +100,8 @@ class NativeMemoryCheckpointMetadata:
             raise ValueError(f"compaction receipt field {field} is invalid")
         if code is MetadataCode.IDENTITY_MISMATCH:
             raise ValueError("memory runtime snapshot receipt identity mismatch")
+        if code is MetadataCode.INVALID_LEGACY_PROJECTION:
+            raise ValueError(f"memory runtime snapshot retired projection {field} is invalid")
         if code is not MetadataCode.OK:
             raise ValueError("memory runtime snapshot metadata is invalid")
         return MemoryCheckpointFacts(epoch, {row[0]: CompactionReceipt(*row) for row in rows},

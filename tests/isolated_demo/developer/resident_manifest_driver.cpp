@@ -87,4 +87,11 @@ int main() {
   if(decoded.code != meta::Code::ok || decoded.context_epoch != 7 || !decoded.receipts.empty()) return 15;
   auto refused = meta::decode({{metadata, metadata + sizeof(metadata) - 2}});
   if(refused.code != meta::Code::invalid_wire || refused.context_epoch || !refused.receipts.empty()) return 16;
+  constexpr char invalid_projection[] = "\x81"
+                                        "\xaa"
+                                        "l2_entries"
+                                        "\x91"
+                                        "\x80";
+  auto legacy = meta::decode({{invalid_projection, invalid_projection + sizeof(invalid_projection) - 1}, meta::Projection::retired});
+  if(legacy.code != meta::Code::invalid_legacy_projection || legacy.field != "l2_entries") return 17;
 }

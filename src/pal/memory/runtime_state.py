@@ -136,6 +136,58 @@ def _portable_checkpoint_metadata(value: dict[str, Any]) -> tuple[int, dict[str,
     return context_epoch, receipts, frozenset(background_ids)
 
 
+def _portable_checkpoint_projection(value: dict[str, Any], *, keep_role_refs: bool) -> tuple[
+    dict[str, L2Entry], tuple[str, ...], dict[str, HeatState], dict[str, str],
+]:
+    entries: dict[str, L2Entry] = {}
+    for raw in list(value.get("l2_entries") or ()):
+        if not isinstance(raw, Mapping):
+            raise ValueError("memory runtime snapshot contains an invalid L2 entry")
+        entry = _entry_from_payload(dict(raw))
+        if not entry.entry_id or entry.entry_id in entries:
+            raise ValueError(
+                "memory runtime snapshot contains a duplicate/empty L2 entry"
+            )
+        entries[entry.entry_id] = entry
+    top_of_mind_refs = tuple(
+        str(item) for item in list(value.get("l2_top_of_mind_refs") or ())
+    )
+    if len(set(top_of_mind_refs)) != len(top_of_mind_refs) or any(
+        not item or item not in entries for item in top_of_mind_refs
+    ):
+        raise ValueError(
+            "memory runtime snapshot contains invalid top-of-mind references"
+        )
+    heat: dict[str, HeatState] = {}
+    for key, raw in dict(value.get("l2_heat") or {}).items():
+        if not isinstance(raw, Mapping) or str(key) not in entries:
+            raise ValueError(
+                "memory runtime snapshot contains invalid heat state"
+            )
+        item = dict(raw)
+        if str(item.get("key") or key) != str(key):
+            raise ValueError(
+                "memory runtime snapshot heat identity mismatch"
+            )
+        heat[str(key)] = HeatState(
+            key=str(item.get("key") or key),
+            heat_level=HeatLevel(str(item.get("heat_level") or "dormant")),
+            hot_ttl=max(0, int(item.get("hot_ttl") or 0)),
+            ghost_ttl=max(0, int(item.get("ghost_ttl") or 0)),
+            renewal_count=max(0, int(item.get("renewal_count") or 0)),
+        )
+    role_refs: dict[str, str] = {}
+    if "role_recall_refs" in value:
+        raw_refs = value["role_recall_refs"]
+        if not isinstance(raw_refs, dict) or any(not isinstance(key, str) or not key or
+                not isinstance(ref, str) or not ref.startswith(("fact:", "case:")) for key, ref in raw_refs.items()):
+            raise ValueError("invalid role recall references")
+        role_refs = dict(raw_refs)
+    elif keep_role_refs:
+        role_refs = {key: entry.source_ref for key, entry in entries.items() if entry.source_ref.startswith(("fact:", "case:"))}
+    return entries, top_of_mind_refs, heat, role_refs
+
+
 @dataclass(frozen=True)
 class _PreparedMemoryState:
     turns: L1TurnStore
@@ -160,6 +212,11 @@ class MemoryRuntimeStatePort:
     readable_schema_versions = ("1", "2", "3", "4", "5", "6")
     state_order: int = 100
     native_checkpoint_metadata: NativeMemoryCheckpointMetadata | None = None
+
+    def __post_init__(self) -> None:
+        if (self.native_checkpoint_metadata is not None and self.native_checkpoint_metadata.retires_legacy_projection
+                and (self.service.l2_store is not None or self.service.role_recall_refs is not None)):
+            raise ValueError("retired checkpoint projection requires a resident without L2 or a role ledger")
 
     def finish_restore_state(self, ports) -> None:
         """This owner has no deferred links after all prepared states install."""
@@ -250,52 +307,13 @@ class MemoryRuntimeStatePort:
         # The candidate has no listeners and is private until install.
         # Publish its complete validated inventory in one table transaction.
         turns = self.service.l1_store.turns.new_like(restored_turns)
-        entries: dict[str, L2Entry] = {}
-        for raw in list(value.get("l2_entries") or ()):
-            if not isinstance(raw, Mapping):
-                raise ValueError("memory runtime snapshot contains an invalid L2 entry")
-            entry = _entry_from_payload(dict(raw))
-            if not entry.entry_id or entry.entry_id in entries:
-                raise ValueError(
-                    "memory runtime snapshot contains a duplicate/empty L2 entry"
-                )
-            entries[entry.entry_id] = entry
-        top_of_mind_refs = tuple(
-            str(item) for item in list(value.get("l2_top_of_mind_refs") or ())
-        )
-        if len(set(top_of_mind_refs)) != len(top_of_mind_refs) or any(
-            not item or item not in entries for item in top_of_mind_refs
-        ):
-            raise ValueError(
-                "memory runtime snapshot contains invalid top-of-mind references"
-            )
-        heat: dict[str, HeatState] = {}
-        for key, raw in dict(value.get("l2_heat") or {}).items():
-            if not isinstance(raw, Mapping) or str(key) not in entries:
-                raise ValueError(
-                    "memory runtime snapshot contains invalid heat state"
-                )
-            item = dict(raw)
-            if str(item.get("key") or key) != str(key):
-                raise ValueError(
-                    "memory runtime snapshot heat identity mismatch"
-                )
-            heat[str(key)] = HeatState(
-                key=str(item.get("key") or key),
-                heat_level=HeatLevel(str(item.get("heat_level") or "dormant")),
-                hot_ttl=max(0, int(item.get("hot_ttl") or 0)),
-                ghost_ttl=max(0, int(item.get("ghost_ttl") or 0)),
-                renewal_count=max(0, int(item.get("renewal_count") or 0)),
-            )
-        role_refs: dict[str, str] = {}
-        if "role_recall_refs" in value:
-            raw_refs = value["role_recall_refs"]
-            if not isinstance(raw_refs, dict) or any(not isinstance(key, str) or not key or
-                    not isinstance(ref, str) or not ref.startswith(("fact:", "case:")) for key, ref in raw_refs.items()):
-                raise ValueError("invalid role recall references")
-            role_refs = dict(raw_refs)
-        elif self.service.role_recall_refs is not None:
-            role_refs = {key: entry.source_ref for key, entry in entries.items() if entry.source_ref.startswith(("fact:", "case:"))}
+        if self.native_checkpoint_metadata is not None and self.native_checkpoint_metadata.retires_legacy_projection:
+            # The native checkpoint codec already checked the retired
+            # projection. The resident has no L2 or role ledger to install.
+            entries, top_of_mind_refs, heat, role_refs = {}, (), {}, {}
+        else:
+            entries, top_of_mind_refs, heat, role_refs = _portable_checkpoint_projection(
+                value, keep_role_refs=self.service.role_recall_refs is not None)
         return _PreparedMemoryState(
             turns=turns,
             conversation_turns=frozenset(conversation_turns),
