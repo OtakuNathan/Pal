@@ -14,6 +14,7 @@ from pal.llm.serde import message_from_payload, message_to_payload
 from pal.llm.replay_acceptance import is_legacy_uncommitted_reasoning
 from pal.memory.contracts import CompactionReceipt, L2Entry
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
+from pal.memory.persistence.journal_wire import unpack_complete_history
 from pal.memory.service import MemoryService
 from pal.memory.turn_ir import L1TurnIR, L1TurnState, L1TurnStore, _repair_replay, retain_assistant_drafts
 from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
@@ -112,6 +113,9 @@ class MemoryRuntimeStatePort:
         """This owner has no deferred links after all prepared states install."""
 
     def snapshot_state(self) -> Mapping[str, Any]:
+        capture = self.service.l1_store.turns.capture_complete_native_history()
+        if capture is not None:
+            return self._snapshot_shell(unpack_complete_history(capture))
         return self._snapshot_shell([
             {
                 "turn_id": turn.turn_id,

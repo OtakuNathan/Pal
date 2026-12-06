@@ -5,6 +5,7 @@ from typing import Any
 import math
 import msgpack  # type: ignore[import-untyped]  # Bound and checked at the wire boundary.
 from pal.memory.persistence.checkpoint import ResidentCheckpointError
+from pal.memory.persistence.contracts import NativeHistoryCapture
 
 MAX_RECORD = 256 * 1024 * 1024
 MAX_NODES = 4_000_000
@@ -95,6 +96,28 @@ def _unpack_native(data: bytes) -> Any:
     except (ValueError, TypeError, OverflowError) as exc:
         raise MappedJournalError(JournalCode.INVALID) from exc
 
+
+
+def unpack_complete_history(capture: NativeHistoryCapture) -> list[dict[str, Any]]:
+    """Convert a full owner receipt into the established checkpoint DTO.
+
+    The history owner has already encoded each turn. Check only the detached
+    receipt identity, complete extent and ordering; do not decode message IR.
+    Partial captures cannot be used here.
+    """
+    value = _unpack_native(capture.payload)
+    table, keys = capture.cursor
+    if (not isinstance(value, dict) or
+            set(value) != {"table", "prior_table", "prior", "keys", "changed"} or
+            not table or value["table"] != table or value["prior_table"] != 0 or
+            value["prior"] != [] or value["keys"] != [list(key) for key in keys]):
+        raise MappedJournalError(JournalCode.INVALID)
+    rows = value["changed"]
+    if (not isinstance(rows, list) or len(rows) != len(keys) or
+            any(not isinstance(row, dict) or row.get("turn_id") != key[0]
+                for row, key in zip(rows, keys, strict=True))):
+        raise MappedJournalError(JournalCode.INVALID)
+    return rows
 
 
 def _unpack(data: bytes) -> Any:
