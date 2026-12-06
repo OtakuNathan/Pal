@@ -419,8 +419,8 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
     def restored_cut_extent(self, position: int, include_boundary: bool) -> tuple[int, int]:
         return self._records.restored_cut_extent(position, include_boundary)
 
-    def prepare_restored_stamp(self, original: list[Mapping[str, Any]], stamp: StampTuple) -> StampTuple | None:
-        return self._records.prepare_restored_stamp(original, stamp)
+    def prepare_restored_root(self, original: list[Mapping[str, Any]], raw: Any) -> StampTuple | None:
+        return self._records.prepare_restored_root(original, raw)
 
     def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture:
         capture = self._records.checkpoint_native(prior)

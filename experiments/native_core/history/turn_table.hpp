@@ -2277,6 +2277,47 @@ public:
     }
     return {{}, std::move(stamp)};
   }
+  // Cold legacy root import; normalized string representations from the
+  // compatibility edge are values only. Shape, extent and generation
+  // decisions belong to the same native owner as the prepared stamp.
+  [[nodiscard]] TableRestoreStamp prepare_restored_root(TurnInputs original, std::string payload) const {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    auto parsed = ir::parse_json(payload);
+    if(auto* error = std::get_if<ir::Error>(&parsed)) return {table_error(*error)};
+    auto root = std::get<ir::Json>(std::move(parsed));
+    auto invalid = [](std::string_view reason) -> TableRestoreStamp { return {{TableCode::schema, reason}}; };
+    if(!root.is_object()) return invalid("memory runtime snapshot history_root is invalid");
+    for(auto const& item : root.items())
+      if(item.key() != "incarnation" && item.key() != "left_generation" && item.key() != "cut" && item.key() != "abandoned_run")
+        return invalid("memory runtime snapshot history_root has unknown fields");
+    auto incarnation = root.find("incarnation"), cut = root.find("cut");
+    if(incarnation == root.end() || !incarnation->is_string() || incarnation->get_ref<std::string const&>().empty())
+      return invalid("memory runtime snapshot history_root has no incarnation");
+    if(cut == root.end() || !cut->is_object()) return invalid("memory runtime snapshot history_root has no cut");
+    for(auto const& item : cut->items())
+      if(item.key() != "turn_count" && item.key() != "intra_messages" && item.key() != "revision" && item.key() != "cut_id")
+        return invalid("memory runtime snapshot history_root cut has unknown fields");
+    auto natural = [](ir::Json const& object, char const* key) -> std::optional<std::uint64_t> {
+      auto value = object.find(key);
+      if(value == object.end() || !value->is_number_integer()) return {};
+      if(!value->is_number_unsigned() && value->get<std::int64_t>() < 0) return {};
+      return value->get<std::uint64_t>();
+    };
+    auto generation = natural(root, "left_generation");
+    auto whole = natural(*cut, "turn_count"), intra = natural(*cut, "intra_messages"), revision = natural(*cut, "revision");
+    auto cut_id = cut->find("cut_id");
+    if(!generation) return invalid("memory runtime snapshot history_root left_generation is invalid");
+    if(!whole || !intra || !revision) return invalid("memory runtime snapshot history_root cut counters are invalid");
+    if(cut_id == cut->end() || !cut_id->is_string() || cut_id->get_ref<std::string const&>().empty())
+      return invalid("memory runtime snapshot history_root cut has no cut_id");
+    if(auto abandoned = root.find("abandoned_run"); abandoned != root.end() && !abandoned->is_null()) {
+      if(!abandoned->is_object()) return invalid("memory runtime snapshot history_root abandoned_run is invalid");
+      auto run_id = abandoned->find("run_id");
+      if(run_id == abandoned->end() || !run_id->is_string() || run_id->get_ref<std::string const&>().empty())
+        return invalid("memory runtime snapshot history_root abandoned_run is invalid");
+    }
+    return prepare_restored_stamp(std::move(original), {incarnation->get<std::string>(), cut_id->get<std::string>(), *whole, *intra, *revision, *generation});
+  }
   // The table owner exclusively refreshes derived reference caches. Only
   // detached values survive this call; no borrowed record crosses the lane.
   [[nodiscard]] TableCheckpoint checkpoint(CheckpointCursor prior) {

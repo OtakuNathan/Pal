@@ -2449,6 +2449,46 @@ def test_native_restore_stamp_exhaustion_is_detected_before_install(native_modul
     assert [m.text for m in original.get("active").messages] == ["present"]
 
 
+@pytest.mark.parametrize("raw", [
+    "invalid",
+    {"incarnation": "old", "left_generation": 0, "cut": {}, "extra": True},
+    {"incarnation": "old", "left_generation": True, "cut": {"turn_count": 0, "intra_messages": 0, "revision": 0, "cut_id": "cut"}},
+    {"incarnation": "old", "left_generation": 0, "cut": {"turn_count": 1, "intra_messages": 1, "revision": 0, "cut_id": "cut"}},
+    {"incarnation": "old", "left_generation": 0, "cut": {"turn_count": 0, "intra_messages": 9, "revision": 0, "cut_id": "cut"}},
+    {"incarnation": "old", "left_generation": 0, "cut": {"turn_count": 0, "intra_messages": 0, "revision": 0, "cut_id": "cut"}, "abandoned_run": {}},
+])
+def test_native_cold_root_rejects_corrupt_records_before_install(table_factory, raw):
+    from pal.memory.runtime_state import MemoryRuntimeStatePort
+    from pal.memory.service import InMemoryL1Store, MemoryService
+
+    for store in (L1TurnStore(), L1TurnStore(table_factory=table_factory)):
+        memory = MemoryService(l1_store=InMemoryL1Store(store))
+        memory.begin_l1_turn("active", user_text="present")
+        port = MemoryRuntimeStatePort(memory)
+        snapshot = {**port.snapshot_state(), "history_root": raw}
+        with pytest.raises(ValueError):
+            port.prepare_restore_state(snapshot)
+        assert memory.l1_store.turns is store
+        assert store.get("active").messages[0].text == "present"
+
+
+def test_native_cold_root_preserves_legacy_identity_coercion(table_factory):
+    from pal.memory.runtime_state import MemoryRuntimeStatePort
+    from pal.memory.service import InMemoryL1Store, MemoryService
+
+    for store in (L1TurnStore(), L1TurnStore(table_factory=table_factory)):
+        memory = MemoryService(l1_store=InMemoryL1Store(store))
+        memory.begin_l1_turn("active", user_text="present")
+        port = MemoryRuntimeStatePort(memory)
+        snapshot = {**port.snapshot_state(), "history_root": {
+            "incarnation": 123, "left_generation": 7,
+            "cut": {"turn_count": 0, "intra_messages": 1, "revision": 8, "cut_id": "\u3000cut\u3000"},
+            "abandoned_run": {"run_id": 42},
+        }}
+        restored = port.prepare_restore_state(snapshot).history_root
+        assert restored == ("123", {"turn_count": 0, "intra_messages": 1, "revision": 8, "cut_id": "cut"}, 7)
+
+
 @pytest.mark.parametrize("window", [False, True])
 def test_postcompact_ordinary_prompt_uses_native_continuity_pin(native_module, table_factory, monkeypatch, window):
     from contextlib import closing

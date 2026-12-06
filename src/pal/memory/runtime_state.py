@@ -341,6 +341,10 @@ def _prepared_history_root(
 
     if raw is None:
         return None
+    native = turns.prepare_restored_root(original_turns, raw)
+    if native is not None:
+        identity, restored_cut, whole, intra, revision, generation = native
+        return identity, {"turn_count": whole, "intra_messages": intra, "revision": revision, "cut_id": restored_cut}, generation
     if not isinstance(raw, Mapping):
         raise ValueError("memory runtime snapshot history_root is invalid")
     value = dict(raw)
@@ -411,11 +415,6 @@ def _prepared_history_root(
     # Validate the saved cut against original message positions first,
     # then translate it by identity after recovery removed draft records.
     # Repaired LEFT gets a new generation; clean prefixes remain identical.
-    stamp = (incarnation, cut_id, counters["turn_count"], counters["intra_messages"], counters["revision"], raw_generation)
-    native = turns.prepare_restored_stamp(original_turns, stamp)
-    if native is not None:
-        identity, restored_cut, whole, intra, revision, generation = native
-        return identity, {"turn_count": whole, "intra_messages": intra, "revision": revision, "cut_id": restored_cut}, generation
     changed_left = False
     frozen_count = counters["turn_count"] + bool(counters["intra_messages"])
     frozen_turns = turns.read_range(0, frozen_count)[1] if frozen_count else ()

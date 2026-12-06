@@ -195,7 +195,7 @@ class NativeTableBinding(Protocol):
     def select_scoped_history(self, input_id: str, known: int) -> SelectionWire: ...
     def control_selection(self, token: int) -> tuple[int, str, bool, bool]: ...
     def restored_cut_extent(self, position: int, include_boundary: bool) -> tuple[int, str, int, int]: ...
-    def prepare_restored_stamp(self, original: tuple[str, ...], stamp: StampTuple) -> tuple[int, str, StampTuple | None]: ...
+    def prepare_restored_root(self, original: tuple[str, ...], payload: str) -> tuple[int, str, StampTuple | None]: ...
     def checkpoint(self, prior: HistoryCursor) -> tuple[int, str, int, tuple[tuple[str, int], ...], bytes, str]: ...
     def index(self) -> tuple[int, str, tuple[tuple[str, int], ...]]: ...
     def is_active(self, turn_id: str) -> tuple[int, str, bool]: ...
@@ -1099,12 +1099,31 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         _check("restored cut extent", code, diagnostic)
         return total, count
 
-    def prepare_restored_stamp(self, original: list[Mapping[str, Any]], stamp: StampTuple) -> StampTuple:
-        whole, intra = stamp[2:4]
+    def prepare_restored_root(self, original: list[Mapping[str, Any]], raw: Any) -> StampTuple:
+        # Preserve the legacy string coercion at the language boundary;
+        # native validates the complete root and owns all stamp decisions.
+        payload = thaw_json(raw)
+        frozen = 0
+        if isinstance(payload, dict):
+            if "incarnation" in payload:
+                payload["incarnation"] = str(payload["incarnation"] or "").strip()
+            cut = payload.get("cut")
+            if isinstance(cut, dict):
+                if "cut_id" in cut:
+                    cut["cut_id"] = str(cut["cut_id"] or "").strip()
+                whole, intra = cut.get("turn_count"), cut.get("intra_messages")
+                if type(whole) is int and type(intra) is int and whole >= 0 and intra >= 0:
+                    frozen = whole + bool(intra)
+            abandoned = payload.get("abandoned_run")
+            if isinstance(abandoned, dict) and "run_id" in abandoned:
+                abandoned["run_id"] = str(abandoned["run_id"] or "").strip()
         payloads = tuple(json.dumps(thaw_json(record), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-                         for record in original[:whole + bool(intra)])
-        code, diagnostic, restored = self._native.prepare_restored_stamp(payloads, stamp)
-        _check("prepare restored stamp", code, diagnostic)
+                         for record in original[:frozen])
+        code, diagnostic, restored = self._native.prepare_restored_root(
+            payloads, json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
+        if code in (TableCode.SCHEMA, TableCode.INVALID, TableCode.SYNTAX):
+            raise ValueError(diagnostic)
+        _check("prepare restored root", code, diagnostic)
         if restored is None:
             raise L1TurnProtocolError("native restore omitted its prepared owner stamp")
         return restored
