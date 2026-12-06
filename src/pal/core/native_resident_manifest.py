@@ -6,6 +6,8 @@ from enum import IntEnum
 from typing import Any, Mapping, Protocol, TYPE_CHECKING, cast
 
 from pal.memory.persistence.checkpoint import ResidentCheckpointError
+from pal.memory.persistence.contracts import RuntimeSnapshotIdentity, RUNTIME_SNAPSHOT_SCHEMA_VERSION
+from pal.memory.persistence.journal_wire import _pack_native
 
 if TYPE_CHECKING:
     from pal.core.runtime_state import RuntimeStatePort
@@ -29,6 +31,12 @@ class ManifestCode(IntEnum):
     HASH_MISMATCH = 8
 
 
+class HeaderCode(IntEnum):
+    OK = 0
+    INVALID = 1
+    IDENTITY_MISMATCH = 2
+
+
 ModuleValue = tuple[str, str, tuple[str, ...], int]
 StoredValue = tuple[str, str, bool, bool]
 ManifestQuery = tuple[str, tuple[ModuleValue, ...], int, str, tuple[StoredValue, ...]]
@@ -38,6 +46,7 @@ ManifestReceipt = tuple[int, str, str, bool, tuple[str, ...], str, tuple[str, ..
 class ManifestModule(Protocol):
     RESIDENT_MANIFEST_ENABLED: int
     def plan_resident_manifest(self, value: ManifestQuery) -> ManifestReceipt: ...
+    def validate_resident_header(self, value: tuple[bytes, bytes]) -> int: ...
 
 
 @dataclass(frozen=True)
@@ -52,10 +61,29 @@ class NativeResidentManifest:
 
     def __init__(self, module: object, *, host: str) -> None:
         native = cast(ManifestModule, module)
-        if getattr(native, "RESIDENT_MANIFEST_ENABLED", 0) != 1:
+        if (getattr(native, "RESIDENT_MANIFEST_ENABLED", 0) != 1
+                or not callable(getattr(native, "validate_resident_header", None))):
             raise RuntimeError("native resident manifest contract unavailable")
         self._module = native
         self._host = host
+
+    def validate_header(self, snapshot: Mapping[str, Any], *,
+                        expected_identity: RuntimeSnapshotIdentity | None = None) -> None:
+        # Erase payload contents, not field names. Invalid containers remain
+        # invalid shape markers; the native journal's header contract alone
+        # interprets the fields. No traversal of module payloads is needed.
+        header: dict[str, Any] = {key: ({} if isinstance(value, Mapping) else None) if key == "modules"
+                  else value if type(value) in (str, int, bool) else None
+                  for key, value in snapshot.items()}
+        expected = (b"" if expected_identity is None else _pack_native({
+            "schema_version": RUNTIME_SNAPSHOT_SCHEMA_VERSION,
+            **expected_identity.to_dict(), "modules": {},
+        }))
+        code = HeaderCode(self._module.validate_resident_header((_pack_native(header), expected)))
+        if code is HeaderCode.IDENTITY_MISMATCH:
+            raise ValueError("runtime snapshot identity does not match the requested incarnation")
+        if code is not HeaderCode.OK:
+            raise ValueError("runtime snapshot header is invalid")
 
     @staticmethod
     def _ports(registry: Any) -> list[RuntimeStatePort]:

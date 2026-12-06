@@ -1,5 +1,23 @@
 #pragma once
 namespace portal {
+template <> struct py_backend::converter<::pal::native_v1::persistence::manifest::HeaderQuery> {
+  using Value = ::pal::native_v1::persistence::manifest::HeaderQuery;
+  static optional<Value> from(context_t&, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 2)) return {};
+    auto* snapshot = PyTuple_GET_ITEM(raw, 0);
+    auto* expected = PyTuple_GET_ITEM(raw, 1);
+    if(!PyBytes_CheckExact(snapshot) || !PyBytes_CheckExact(expected)) return {};
+    if(static_cast<std::uint64_t>(PyBytes_GET_SIZE(snapshot)) > ::pal::native_v1::persistence::max_record ||
+       static_cast<std::uint64_t>(PyBytes_GET_SIZE(expected)) > ::pal::native_v1::persistence::max_record)
+      return {};
+    auto* first = reinterpret_cast<unsigned char const*>(PyBytes_AS_STRING(snapshot));
+    auto* second = reinterpret_cast<unsigned char const*>(PyBytes_AS_STRING(expected));
+    return Value{{first, first + PyBytes_GET_SIZE(snapshot)}, {second, second + PyBytes_GET_SIZE(expected)}};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::persistence::manifest::HeaderCode> {
+  static PyObject* to(context_t&, ::pal::native_v1::persistence::manifest::HeaderCode value) { return PyLong_FromLong(static_cast<long>(value)); }
+};
 template <> struct py_backend::converter<::pal::native_v1::persistence::manifest::Query> {
   using Value = ::pal::native_v1::persistence::manifest::Query;
   static optional<Value> from(context_t& ctx, PyObject* raw) {

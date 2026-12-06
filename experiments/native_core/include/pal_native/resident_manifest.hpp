@@ -33,4 +33,12 @@ struct Receipt {
   std::vector<std::string> missing, extra, duplicates;
 };
 [[nodiscard]] Receipt plan(Query query) noexcept;
+
+// Full snapshot header values only. Module payloads are deliberately absent:
+// the modules field carries an empty object or an invalid shape marker.
+struct HeaderQuery {
+  std::vector<unsigned char> snapshot, expected;
+};
+enum class HeaderCode { ok, invalid, identity_mismatch };
+[[nodiscard]] HeaderCode validate_header(HeaderQuery query) noexcept;
 }

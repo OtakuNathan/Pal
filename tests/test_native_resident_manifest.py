@@ -7,8 +7,9 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 
 import pytest
+import msgpack
 
-from pal.core.native_resident_manifest import NativeResidentManifest
+from pal.core.native_resident_manifest import HeaderCode, NativeResidentManifest
 from pal.core.runtime_state import (
     RuntimeSnapshotCoordinator,
     RuntimeSnapshotIdentity,
@@ -123,3 +124,55 @@ def test_complete_manifest_is_validated_before_preparing_any_payload(native):
         ("install", "alpha"), ("install", "beta"),
         ("finish", "alpha"), ("finish", "beta"),
     ]
+
+
+def test_resident_header_validates_before_payload_callbacks(native, monkeypatch):
+    events = []
+    reg = registry(Port("alpha", "1", ("1",), 10, events))
+    coordinator = RuntimeSnapshotCoordinator(reg, native_manifest=native)
+    identity = RuntimeSnapshotIdentity(HOST, "resident", "snapshot", 0, 1, native.digest(reg))
+    snapshot = asyncio.run(coordinator.snapshot(identity))
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("native coordinator re-entered portable header validation")
+
+    monkeypatch.setattr("pal.core.runtime_state.validate_runtime_snapshot", forbidden)
+    for key, bad in (
+        ("schema_version", 1), ("schema_version", "99"),
+        ("logical_coroutine_id", "other"), ("workflow_id", "\u3000"),
+        ("stage_key", ""), ("runtime_spec_hash", "\u00a0"),
+        ("sequence", -1), ("sequence", True), ("sequence", "0"),
+        ("producer_fencing_token", 0), ("producer_fencing_token", False),
+        ("modules", []), ("unrelated", 0),
+    ):
+        with pytest.raises(ValueError, match="header is invalid"):
+            asyncio.run(coordinator.restore({**snapshot, key: bad}, expected_identity=identity))
+        assert events == []
+    for key in snapshot:
+        broken = dict(snapshot)
+        del broken[key]
+        with pytest.raises(ValueError, match="header is invalid"):
+            asyncio.run(coordinator.restore(broken))
+        assert events == []
+    with pytest.raises(ValueError, match="identity does not match"):
+        asyncio.run(coordinator.restore({**snapshot, "sequence": 1}, expected_identity=identity))
+    assert events == []
+    # Payload object is opaque to the header codec, even if not serializable.
+    native.validate_header({**snapshot, "modules": {"opaque": object()}}, expected_identity=identity)
+    asyncio.run(coordinator.restore(snapshot, expected_identity=identity))
+    assert events == [("prepare", "alpha"), ("install", "alpha"), ("finish", "alpha")]
+
+
+def test_native_header_wire_refuses_nonheader_data(native_module):
+    command = native_module.validate_resident_header
+    header = {"schema_version": "1", "logical_coroutine_id": HOST,
+              "workflow_id": "resident", "stage_key": "snapshot", "sequence": 2**64 - 1,
+              "producer_fencing_token": 1, "runtime_spec_hash": "test", "modules": {}}
+    packed = msgpack.packb(header, use_bin_type=True)
+    assert command((packed, b"")) == HeaderCode.OK
+    assert command((packed, packed)) == HeaderCode.OK
+    assert command((packed, b"\xc1")) == HeaderCode.INVALID
+    assert command((packed[:-1], b"")) == HeaderCode.INVALID
+    assert command((msgpack.packb({**header, "modules": {"unwanted": {}}}), b"")) == HeaderCode.INVALID
+    duplicate = bytes([0x89]) + packed[1:] + msgpack.packb("sequence") + msgpack.packb(1)
+    assert command((duplicate, b"")) == HeaderCode.INVALID

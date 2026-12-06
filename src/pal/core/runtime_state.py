@@ -91,11 +91,14 @@ class RuntimeSnapshotCoordinator:
         *,
         expected_identity: RuntimeSnapshotIdentity | None = None,
     ) -> None:
-        value = validate_runtime_snapshot(snapshot, expected_identity=expected_identity)
-        modules = dict(value["modules"])
         if self.native_manifest is not None:
+            value = dict(snapshot)
+            self.native_manifest.validate_header(value, expected_identity=expected_identity)
+            modules = dict(value["modules"])
             ports = self.native_manifest.validate_exact(self.module_registry, modules)
         else:
+            value = validate_runtime_snapshot(snapshot, expected_identity=expected_identity)
+            modules = dict(value["modules"])
             ports = self._ports()
             expected_modules = {port.module_id for port in ports}
             if set(modules) != expected_modules:

@@ -120,6 +120,10 @@ inline ::pal::native_v1::persistence::manifest::Receipt plan_resident_manifest(:
   WithoutGil unlock;
   return ::pal::native_v1::persistence::manifest::plan(std::move(value));
 }
+inline ::pal::native_v1::persistence::manifest::HeaderCode validate_resident_header(::pal::native_v1::persistence::manifest::HeaderQuery value) {
+  WithoutGil unlock;
+  return ::pal::native_v1::persistence::manifest::validate_header(std::move(value));
+}
 inline ::pal::native_v1::config::LoadReceipt load_runtime_config(std::string path) {
   WithoutGil unlock;
   return ::pal::native_v1::config::load_runtime_config(std::move(path));
@@ -827,6 +831,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::IdentityRepository::register_all(*state->context, module);
     portal::export_load_runtime_config(*state->context, module, portal::pal_live::load_runtime_config);
     portal::export_plan_resident_manifest(*state->context, module, portal::pal_live::plan_resident_manifest);
+    portal::export_validate_resident_header(*state->context, module, portal::pal_live::validate_resident_header);
     portal::exports::ExecutionSearchRank::register_all(*state->context, module);
     portal::exports::ExecutionGate::register_all(*state->context, module);
     portal::exports::ExecutionResultPolicy::register_all(*state->context, module);

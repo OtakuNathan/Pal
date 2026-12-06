@@ -39,4 +39,42 @@ int main() {
   bad = query;
   bad.stored.pop_back();
   if(plan(std::move(bad)).code != Code::module_set) return 11;
+  // Independent MessagePack header fixture, including a zero sequence.
+  constexpr char raw[] = "\x88"
+                         "\xae"
+                         "schema_version"
+                         "\xa1"
+                         "1"
+                         "\xb4"
+                         "logical_coroutine_id"
+                         "\xac"
+                         "pal:resident"
+                         "\xab"
+                         "workflow_id"
+                         "\xa8"
+                         "resident"
+                         "\xa9"
+                         "stage_key"
+                         "\xa8"
+                         "snapshot"
+                         "\xa8"
+                         "sequence"
+                         "\x00"
+                         "\xb6"
+                         "producer_fencing_token"
+                         "\x01"
+                         "\xb1"
+                         "runtime_spec_hash"
+                         "\xa6"
+                         "digest"
+                         "\xa7"
+                         "modules"
+                         "\x80";
+  std::vector<unsigned char> header(raw, raw + sizeof(raw) - 1);
+  if(validate_header({header, {}}) != HeaderCode::ok || validate_header({header, header}) != HeaderCode::ok) return 12;
+  auto wrong = header;
+  wrong[wrong.size() - 10] = 'D';
+  if(validate_header({header, wrong}) != HeaderCode::identity_mismatch) return 13;
+  header.pop_back();
+  if(validate_header({header, {}}) != HeaderCode::invalid) return 14;
 }
