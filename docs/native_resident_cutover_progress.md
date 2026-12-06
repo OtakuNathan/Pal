@@ -222,3 +222,36 @@ change. This is not a production cutover. No activation performed.
 - Test-only commits 0c83579f and fd5514ea additionally verify final
   endpoint restoration after restart, ordinary Unicode user text,
   and repeated portable/native journal reopen with owner records.
+
+## 2026-12-06 — Conversation provenance owned by native history
+
+Implementation 72260c93 and 16646e1d (model ABI 85 / IR SONAME 26).
+Origin and timestamp are native MessageOwnerRecord values, separated from
+the generic map at legacy import and seal. Native history writes them
+directly. Non-string legacy values and absent/null distinctions survive
+durable export. Merged interjections restore annotations in each source's
+nested durable provenance. Model equality and semantic encoding exclude
+these annotations; unknown model metadata remains subject to admission.
+Existing durable and model projections retain their corresponding views.
+
+Artifact build/native-cutover-conversation was compiled from detached
+72260c93 and incrementally rebuilt at 16646e1d. Detached source advanced
+to 007c9bfa for test/documentation changes only. The complete candidate
+extension and four shape images were rebuilt against ABI 85. Evidence:
+- Exception-disabled canonical IR: 42 passed.
+- Targeted CTest: history, history shape repair and four DSO images, 6/6.
+- Independent wire oracle with owner annotation variants and public SDK
+  protocol corpus, 224 passed.
+- Live-extension history, strict model, switch, mapped journal,
+  independent legacy resident and L/R projection regression: 293 passed,
+  no skips. This includes recovery of the merged-interjection regression
+  found on the initial run. The detached wire test now independently
+  checks typed conversation fields and remaining generic metadata gates.
+- Memcheck of the four actual shape images and rebuilt standalone turn
+  table passed for invalid access and definite/indirect losses.
+
+No state topology was changed and no new TLC proof is claimed. The full
+independent Native Resident service graph remains outstanding, as do the
+remaining generic message owner fields and protocol receipts. The
+Python DTO still reads the same durable legacy fields. No production
+activation or full CTest result is claimed for this ABI.
