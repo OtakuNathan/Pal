@@ -5,7 +5,7 @@ from __future__ import annotations
 import difflib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 from pal.execution.contracts import CapabilityResult
 from pal.execution.tool_facade import EffectOutcome, EffectReceipt
@@ -14,6 +14,7 @@ from pal.execution.file_state import (
     FileSnapshotReadError,
     FileState,
     FileStateCache,
+    SessionFileStateCache,
     atomic_compare_and_swap_utf8,
     file_exists,
     file_is_dir,
@@ -30,6 +31,9 @@ from pal.execution.session_state import (
 from pal.shared import RuntimeStatus
 from pal.shared.diagnostics import diagnostic_text, exception_reason
 
+
+if TYPE_CHECKING:
+    from pal.execution.native_file_text import Plan
 
 MAX_CONTENT_BYTES = 1_000_000
 
@@ -98,6 +102,11 @@ class FileWriteTool:
     def _create(self, resolved: Path, content: str) -> CapabilityResult:
         if file_exists(resolved):
             return self._overwrite(resolved, content)
+        from pal.execution.native_file_text import FilePlanError, prepare_write, remember
+        try:
+            plan = prepare_write(self.cache, resolved, "", content)
+        except FilePlanError as exc:
+            return _err(RuntimeStatus.ERROR, ERR_WRITE_FAILED, file_path=str(resolved), details=str(exc))
         parent = resolved.parent
         parent_creation_attempted = not file_exists(parent)
         if parent_creation_attempted:
@@ -124,13 +133,18 @@ class FileWriteTool:
         except OSError as exc:
             return _err(RuntimeStatus.ERROR, ERR_WRITE_FAILED, file_path=str(resolved), details=exception_reason(exc), commit_uncertain=True)
 
-        self.cache.mark_read(resolved, content)
+        if plan is not None:
+            assert isinstance(self.cache, SessionFileStateCache)
+            remember(self.cache, resolved, plan)
+        else:
+            self.cache.mark_read(resolved, content)
         return _ok(
             resolved,
             content,
             old_content="",
             created=True,
             parent_result_ids=(),
+            plan=plan,
         )
 
     def _overwrite(self, resolved: Path, content: str) -> CapabilityResult:
@@ -138,6 +152,11 @@ class FileWriteTool:
         if isinstance(cached, CapabilityResult):
             return cached
 
+        from pal.execution.native_file_text import FilePlanError, prepare_write, remember
+        try:
+            plan = prepare_write(self.cache, resolved, cached.content, content)
+        except FilePlanError as exc:
+            return _err(RuntimeStatus.ERROR, ERR_WRITE_FAILED, file_path=str(resolved), details=str(exc))
         try:
             atomic_compare_and_swap_utf8(
                 resolved,
@@ -150,13 +169,18 @@ class FileWriteTool:
         except OSError as exc:
             return _err(RuntimeStatus.ERROR, ERR_WRITE_FAILED, file_path=str(resolved), details=exception_reason(exc), commit_uncertain=True)
 
-        self.cache.mark_read(resolved, content)
+        if plan is not None:
+            assert isinstance(self.cache, SessionFileStateCache)
+            remember(self.cache, resolved, plan)
+        else:
+            self.cache.mark_read(resolved, content)
         return _ok(
             resolved,
             content,
             old_content=cached.content,
             created=False,
             parent_result_ids=cached.authority_result_ids,
+            plan=plan,
         )
 
     def _require_current_snapshot(self, resolved: Path) -> FileState | CapabilityResult:
@@ -216,11 +240,12 @@ def _ok(
     old_content: str,
     created: bool,
     parent_result_ids: tuple[str, ...],
+    plan: Plan | None = None,
 ) -> CapabilityResult:
     bytes_written = len(content.encode("utf-8"))
     operation = "create" if created else "update"
     action = "Created" if created else "Updated"
-    patch = "".join(
+    patch = plan.patch if plan is not None else "".join(
         difflib.unified_diff(
             old_content.splitlines(keepends=True),
             content.splitlines(keepends=True),
@@ -230,11 +255,11 @@ def _ok(
         )
     )
     text = f"{action} {resolved} ({bytes_written} bytes)"
-    total_lines = count_text_lines(content)
+    total_lines = plan.total_lines if plan is not None else count_text_lines(content)
     proof_length = max(1, len(text))
     manifest = FileDeliveryManifest(
         file_key=str(resolved),
-        digest=content_digest(content),
+        digest=plan.digest if plan is not None else content_digest(content),
         total_lines=total_lines,
         spans=(
             (
@@ -253,7 +278,7 @@ def _ok(
         ),
         empty_file=(content == ""),
         operation="write",
-        before_digest=("" if created else content_digest(old_content)),
+        before_digest=("" if created else plan.before_digest if plan is not None else content_digest(old_content)),
         parent_result_ids=parent_result_ids,
         complete_file=True,
     )

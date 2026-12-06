@@ -18,6 +18,7 @@ from pal.execution.file_state import (
     FileContentChangedError,
     FileSnapshotReadError,
     FileStateCache,
+    SessionFileStateCache,
     atomic_compare_and_swap_utf8,
     line_number_at_offset,
     line_range_for_offsets,
@@ -120,34 +121,48 @@ class FileEditTool:
                 file_path=file_path,
             )
 
-        # Resolve every replacement against the same pre-image before writing.
-        replacements = []
-        for index, edit in enumerate(edits):
-            if index in failures:
-                continue
-            matches = _plan_exact_edit(cached_content, cached_state, edit)
-            if isinstance(matches, CapabilityResult):
-                failures[index] = matches
-                continue
-            replacements.extend((start, end, edit["new_string"], index) for start, end in matches)
-        replacements.sort(key=lambda item: (item[0], item[1]))
-        for index, conflicts in _overlapping_edits(replacements).items():
-            failures[index] = _err(RuntimeStatus.INVALID, "Overlapping edits were not applied.",
-                error_code="OVERLAPPING_EDITS", conflicting_edit_indices=sorted(conflicts),
-                conflicting_edit_index=min(conflicts))
-        replacements = [item for item in replacements if item[3] not in failures]
-        if not replacements:
-            return _batch_error(file_path, failures)
-        chunks, cursor = [], 0
-        for start, end, replacement, _ in replacements:
-            chunks.extend((cached_content[cursor:start], replacement))
-            cursor = end
-        chunks.append(cached_content[cursor:])
-        new_content = "".join(chunks)
-        if new_content == cached_content:
-            for index in {item[3] for item in replacements}:
-                failures[index] = _err(RuntimeStatus.INVALID, "These edits together make no change.", error_code=ERR_NO_CHANGE)
-            return _batch_error(file_path, failures)
+        from pal.execution.native_file_text import FilePlanError, prepare_edit, remember
+        try:
+            plan = prepare_edit(self.cache, resolved, cached_content, edits, cached_state)
+        except FilePlanError as exc:
+            return _err(RuntimeStatus.ERROR, str(exc), error_code="FILE_PLAN_FAILED", file_path=str(resolved))
+        if plan is not None:
+            failures.update(plan.errors(cached_state.covered_ranges))
+            if not plan.match_count:
+                return _batch_error(file_path, failures)
+            new_content = plan.content
+            applied = list(plan.applied)
+        else:
+            # Resolve every replacement against the same pre-image before writing.
+            replacements = []
+            for index, edit in enumerate(edits):
+                if index in failures:
+                    continue
+                matches = _plan_exact_edit(cached_content, cached_state, edit)
+                if isinstance(matches, CapabilityResult):
+                    failures[index] = matches
+                    continue
+                replacements.extend((start, end, edit["new_string"], index) for start, end in matches)
+            replacements.sort(key=lambda item: (item[0], item[1]))
+            for index, conflicts in _overlapping_edits(replacements).items():
+                failures[index] = _err(RuntimeStatus.INVALID, "Overlapping edits were not applied.",
+                    error_code="OVERLAPPING_EDITS", conflicting_edit_indices=sorted(conflicts),
+                    conflicting_edit_index=min(conflicts))
+            replacements = [item for item in replacements if item[3] not in failures]
+            if not replacements:
+                return _batch_error(file_path, failures)
+            chunks, cursor = [], 0
+            for start, end, replacement, _ in replacements:
+                chunks.extend((cached_content[cursor:start], replacement))
+                cursor = end
+            chunks.append(cached_content[cursor:])
+            new_content = "".join(chunks)
+            if new_content == cached_content:
+                for index in {item[3] for item in replacements}:
+                    failures[index] = _err(RuntimeStatus.INVALID, "These edits together make no change.", error_code=ERR_NO_CHANGE)
+                return _batch_error(file_path, failures)
+
+            applied = sorted({item[3] for item in replacements})
 
         # 4. Commit only if the exact authorized pre-image is still current.
         try:
@@ -159,7 +174,7 @@ class FileEditTool:
         except ToolExecutionError as exc:
             self.cache.invalidate(file_path)
             if exc.effect_receipt is not None and exc.effect_receipt.outcome == EffectOutcome.APPLIED:
-                exc.details.update(applied_edit_indices=sorted({item[3] for item in replacements}),
+                exc.details.update(applied_edit_indices=applied,
                                    failed_edits=_failure_details(failures))
                 exc.public_reason += "\n" + json.dumps({
                     "applied_edit_indices": exc.details["applied_edit_indices"],
@@ -185,11 +200,14 @@ class FileEditTool:
             )
 
         # 5. Record the new content; delivery below determines read authority.
-        self.cache.mark_read(resolved, new_content)
+        if plan is not None:
+            assert isinstance(self.cache, SessionFileStateCache)
+            remember(self.cache, resolved, plan)
+        else:
+            self.cache.mark_read(resolved, new_content)
 
         # 6. Generate unified diff patch.
-        patch = _unified_diff(str(resolved), cached_content, new_content)
-        applied = sorted({item[3] for item in replacements})
+        patch = plan.patch if plan is not None else _unified_diff(str(resolved), cached_content, new_content)
         failed = _failure_details(failures)
         for item in failed:
             # Locations from validation refer to the pre-image. Supply current
@@ -199,8 +217,8 @@ class FileEditTool:
                     item["original_" + key] = item.pop(key)
             edit = edits[item["edit_index"]]
             if isinstance(edit, dict) and isinstance(edit.get("old_string"), str) and edit["old_string"]:
-                item["current_match_line_ranges"] = [list(_line_range_for_match(new_content, start, end))
-                    for start, end in _match_offsets(new_content, edit["old_string"])]
+                item["current_match_line_ranges"] = ([list(r) for r in plan.failures[item["edit_index"]][3]] if plan is not None else
+                    [list(_line_range_for_match(new_content, start, end)) for start, end in _match_offsets(new_content, edit["old_string"])])
         report = json.dumps({"applied_edit_indices": applied, "failed_edits": failed}, ensure_ascii=False) + "\n"
         recovery_hint = ""
         if failed:
@@ -213,21 +231,24 @@ class FileEditTool:
                 "Use current_match_line_ranges and the patch below to re-plan them."
             )
         llm_text = report + patch
-        standalone_ranges, inherited_ranges = _post_edit_authority(
-            old_content=cached_content,
-            new_content=new_content,
-            replacements=tuple((start, end, text) for start, end, text, _ in replacements),
-            covered_ranges=(
-                ((1, count_text_lines(cached_content)),)
-                if cached_state.full_view and count_text_lines(cached_content) > 0
-                else cached_state.covered_ranges
-            ),
-        )
+        if plan is not None:
+            standalone_ranges, inherited_ranges = plan.standalone, plan.inherited
+        else:
+            standalone_ranges, inherited_ranges = _post_edit_authority(
+                old_content=cached_content,
+                new_content=new_content,
+                replacements=tuple((start, end, text) for start, end, text, _ in replacements),
+                covered_ranges=(
+                    ((1, count_text_lines(cached_content)),)
+                    if cached_state.full_view and count_text_lines(cached_content) > 0
+                    else cached_state.covered_ranges
+                ),
+            )
         proof_length = max(1, len(patch))
         manifest = FileDeliveryManifest(
             file_key=str(resolved),
-            digest=content_digest(new_content),
-            total_lines=count_text_lines(new_content),
+            digest=plan.digest if plan is not None else content_digest(new_content),
+            total_lines=plan.total_lines if plan is not None else count_text_lines(new_content),
             spans=tuple(
                 FileDeliverySpan(
                     start_offset=len(report),
@@ -242,7 +263,7 @@ class FileEditTool:
             ),
             empty_file=(new_content == ""),
             operation="edit",
-            before_digest=content_digest(cached_content),
+            before_digest=plan.before_digest if plan is not None else content_digest(cached_content),
             inherited_ranges=inherited_ranges,
             parent_result_ids=cached_state.authority_result_ids,
         )
@@ -254,7 +275,7 @@ class FileEditTool:
             structured={
                 "file_path": str(resolved),
                 "patch": patch,
-                "match_count": len(replacements),
+                "match_count": plan.match_count if plan is not None else len(replacements),
                 "edit_count": len(applied),
                 "applied_edit_indices": applied,
                 "failed_edits": failed,

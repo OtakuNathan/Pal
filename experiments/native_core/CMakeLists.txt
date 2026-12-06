@@ -388,6 +388,15 @@ if(PAL_NATIVE_BUILD_TESTS)
             target_compile_definitions(native_file_read_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
         endif()
         add_test(NAME native_file_read_test COMMAND native_file_read_driver)
+        add_executable(native_file_text_driver ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/file_text_driver.cpp)
+        target_include_directories(native_file_text_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/execution
+            ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
+        target_link_libraries(native_file_text_driver PRIVATE ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(native_file_text_driver PRIVATE -fno-exceptions)
+            target_compile_definitions(native_file_text_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+        endif()
+        add_test(NAME native_file_text_test COMMAND native_file_text_driver)
 
         add_executable(native_snapshot_ledger_driver
             ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/snapshot_ledger_driver.cpp)

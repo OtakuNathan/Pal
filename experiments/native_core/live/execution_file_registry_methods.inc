@@ -36,3 +36,7 @@ logical::Receipt<file_read::Result> file_registry_read_view(file_read::Request r
   LogicalWithoutGil unlock;
   return lane_.file_registry_read_view(std::move(request));
 }
+logical::Receipt<file_text::Result> file_registry_text(file_text::Request request) noexcept {
+  LogicalWithoutGil unlock;
+  return lane_.file_registry_text(std::move(request));
+}

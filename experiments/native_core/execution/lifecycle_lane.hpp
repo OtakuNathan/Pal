@@ -6,6 +6,7 @@
 #include "file_commit_awaitable.hpp"
 #include "file_io_awaitable.hpp"
 #include "file_read_service.hpp"
+#include "file_text_awaitable.hpp"
 #include "snapshot_capture_pool.hpp"
 #include "pal_native/static_flow.hpp"
 #include <uv.h>
@@ -551,6 +552,9 @@ public:
     return file_backend_call<file_commit::Operation>(std::move(request));
   }
   logical::Receipt<file_io::Result> file_registry_io(file_io::Request request) noexcept { return file_backend_call<file_io::Operation>(std::move(request)); }
+  logical::Receipt<file_text::Result> file_registry_text(file_text::Request request) noexcept {
+    return file_backend_call<file_text::Operation>(std::move(request));
+  }
   logical::Receipt<file_read::Result> file_registry_read_view(file_read::Request request) noexcept {
     using R = logical::Receipt<file_read::Result>;
     if(!file_scope_ || !file_scope_->inside()) return {logical::Code::invalid};

@@ -6,9 +6,11 @@ typed values. It never retains an authoritative Python session map.
 from __future__ import annotations
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import Any, Callable, Mapping, Protocol, TypeAlias, TypeVar, cast
+from typing import Any, Callable, Mapping, Protocol, TypeAlias, TypeVar, cast, TYPE_CHECKING
 from pathlib import Path
 from pal.execution.contracts import CapabilityResult
+if TYPE_CHECKING:
+    from pal.execution.native_file_text import Request as TextRequest, Reply as TextReply
 
 from pal.execution.session_state import (
     DEFAULT_RESULT_RETENTION_USER_TURNS, FileDeliveryManifest, FileGrant, FileResultLease,
@@ -205,6 +207,13 @@ class NativeLogicalState:
         def invoke() -> CapabilityResult:
             return read_view(cast(NativeReadBinding, self._binding), self._store, path, session=session, offset=offset,
                 blocks=blocks, multi=multi, defer=defer, cache_visible=cache_visible, display_visible=display_visible)
+        return self.run_file_operation(invoke) if native_file_observation_port.get() is None else invoke()
+
+    def file_text_plan(self, request: TextRequest) -> tuple[int, TextReply | None]:
+        from pal.execution.file_state import native_file_observation_port
+        from pal.execution.native_file_text import NativeTextBinding
+        def invoke() -> tuple[int, TextReply | None]:
+            return cast(NativeTextBinding, self._binding).file_registry_text(request)
         return self.run_file_operation(invoke) if native_file_observation_port.get() is None else invoke()
 
     def close(self) -> None:

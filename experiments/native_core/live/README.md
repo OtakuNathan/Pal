@@ -464,3 +464,32 @@ from the sealed IR. It declines invalid capsules as an uncertain effect
 fault. The boundary capability `NATIVE_BATCH_PIN_ENABLED` selects this
 receipt before transferring the work; compatibility batches retain the
 explicit ordered-ID DTO and the same FF transition relation.
+
+
+`EXECUTION_FILE_TEXT_ENABLED=1` moves mutation text planning to the shared
+native file core. The resident and standalone registry both use the same
+exact-match/overlap planner, Unicode line mapping, transformed inheritance,
+content digests and unified diff implementation. Popular-line suppression,
+matching ties, context grouping and unterminated line output preserve the
+existing difflib contract. Python validates tool input and formats the report
+DTO; the explicit reference backend retains its former algorithms. Modern
+paths require the new capability and do not fall back to those algorithms.
+
+Each plan runs as owning State under the shared FF via/awaitable adapter and
+a real Lease writer. It reuses Jacquard's generated physical-job relation;
+there is no new independent state transition table. Only physically joined
+work publishes a result. All algorithm workspace and output growth use
+checked nothrow allocation, and a failed job discards every partial payload,
+edit index and proof range. The pure driver builds with actual exceptions
+disabled. FF tests enumerate allocation refusal points, inject submission and
+cancel-before-work refusal, and withhold the physical completion callback
+while the owner responds and close waits. Planning performs no file effects
+and grants no authority. Creation prepares the plan before parent effects.
+
+Native plans are computed before the existing exact-preimage CAS or protected
+host commit helper. The snapshot update uses the prepared digest and line
+count; actual delivery/ACK still decides the new read authority. The C++ plan
+is a transient value, not a replacement for the logical Store. Python still
+orchestrates preimage validation, commit dispatch and final DTO publication;
+aggregating those phases, removing synchronous caller/thread-pool waiting,
+Host file boundaries and the other ownership gates remain unfinished work.

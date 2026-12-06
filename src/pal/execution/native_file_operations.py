@@ -8,12 +8,13 @@ from pal.execution.file_state import native_file_commit_port, native_file_observ
 from pal.execution.native_file_commit import NativeCommitBinding, NativeFileCommit
 from pal.execution.native_file_io import NativeFileIo, NativeIoBinding
 from pal.execution.native_file_read import NativeReadBinding
+from pal.execution.native_file_text import NativeTextBinding
 from pal.execution.native_logical_state import _status
 
 T = TypeVar('T')
 
 
-class NativeFileOperationBinding(NativeCommitBinding, NativeIoBinding, NativeReadBinding, Protocol):
+class NativeFileOperationBinding(NativeCommitBinding, NativeIoBinding, NativeReadBinding, NativeTextBinding, Protocol):
     def file_registry_scope(self, body: Callable[[], None]) -> tuple[int, bool | None]: ...
 
 
@@ -23,6 +24,8 @@ class NativeFileOperations:
             raise RuntimeError('native file scope capability required')
         if not callable(getattr(binding, 'file_registry_read_view', None)):
             raise RuntimeError('native file read capability required')
+        if not callable(getattr(binding, 'file_registry_text', None)):
+            raise RuntimeError('native file mutation plan capability required')
         self._binding = binding
         self._commit = NativeFileCommit(binding)
         self._io = NativeFileIo(binding)

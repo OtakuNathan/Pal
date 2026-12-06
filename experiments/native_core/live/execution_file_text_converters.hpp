@@ -1,0 +1,50 @@
+#pragma once
+namespace portal {
+namespace logical_py_detail {
+namespace file_text = ::pal::native_v1::execution::file_text;
+template <> struct Reader<file_text::Edit> {
+  static std::optional<file_text::Edit> from(ContextT& ctx, PyObject* value) {
+    return aggregate<file_text::Edit, file_commit::Bytes, file_commit::Bytes, bool, bool>(ctx, value);
+  }
+};
+template <> struct Reader<file_text::Request> {
+  static std::optional<file_text::Request> from(ContextT& ctx, PyObject* value) {
+    return aggregate<file_text::Request, std::uint64_t, std::string, file_commit::Bytes, file_commit::Bytes, bool, Ranges, std::vector<file_text::Edit>>(ctx,
+                                                                                                                                                         value);
+  }
+};
+template <class T> struct Writer<file_text::List<T>> {
+  static PyObject* to(ContextT& ctx, file_text::List<T> const& values) {
+    py_backend::object_ref result(checked(PyTuple_New(values.size)), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < values.size; ++i) PyTuple_SET_ITEM(result.get(), i, checked(write(ctx, values[i])));
+    return result.release();
+  }
+};
+template <> struct Writer<file_text::EditFailure> {
+  static PyObject* to(ContextT& ctx, file_text::EditFailure const& value) {
+    return pack(ctx, static_cast<std::uint64_t>(value.error), static_cast<std::uint64_t>(value.match_count), value.required, value.current, value.conflicts);
+  }
+};
+template <> struct Writer<file_read::Array<file_text::EditFailure>> {
+  static PyObject* to(ContextT& ctx, file_read::Array<file_text::EditFailure> const& values) {
+    py_backend::object_ref result(checked(PyTuple_New(values.size)), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < values.size; ++i) PyTuple_SET_ITEM(result.get(), i, checked(write(ctx, values[i])));
+    return result.release();
+  }
+};
+template <> struct Writer<file_text::Result> {
+  static PyObject* to(ContextT& ctx, file_text::Result const& value) {
+    return pack(ctx, static_cast<std::uint64_t>(value.stage), static_cast<std::int64_t>(value.error), value.content, value.patch,
+                std::string(value.before_digest.data(), 64), std::string(value.after_digest.data(), 64), value.total,
+                static_cast<std::uint64_t>(value.match_count), value.applied, value.failures, value.standalone, value.inherited);
+  }
+};
+}
+template <> struct py_backend::converter<::pal::native_v1::execution::file_text::Request> {
+  static optional<::pal::native_v1::execution::file_text::Request> from(context_t& ctx, PyObject* value) {
+    auto result = logical_py_detail::read<::pal::native_v1::execution::file_text::Request>(ctx, value);
+    if(!result) return {};
+    return optional<::pal::native_v1::execution::file_text::Request>(std::move(*result));
+  }
+};
+}
