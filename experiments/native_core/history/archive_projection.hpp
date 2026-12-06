@@ -4,6 +4,15 @@
 #include "table_outcome.hpp"
 
 namespace pal::native_v1::history {
+struct ArchiveIdentity {
+  std::string id;
+  ir::Json timestamp;
+};
+struct ArchiveRecordIndex {
+  std::uint64_t token{};
+  std::vector<ArchiveIdentity> identities;
+  std::vector<std::string> compact_ids;
+};
 // The same visibility predicate emits either full archival rows or only
 // the first occurrence of each identity and its legacy comparison stamp.
 // The row producer is invoked synchronously, and never in index mode.
@@ -11,12 +20,14 @@ struct ArchiveProjection {
   ir::Json rows = ir::Json::array();
   std::optional<std::set<std::string, std::less<>>> compact_ids;
   bool identities_only = false;
-  ir::Json identities = ir::Json::array();
+  std::vector<ArchiveIdentity> identities;
   std::set<std::string, std::less<>> seen;
+  void emit_identity(std::string id, ir::Json timestamp) {
+    if(seen.insert(id).second) identities.push_back({std::move(id), std::move(timestamp)});
+  }
   template <class Produce> void emit(std::string id, ir::Json timestamp, Produce produce) {
-    if(identities_only) {
-      if(seen.insert(id).second) identities.push_back(ir::Json::array({std::move(id), std::move(timestamp)}));
-    } else rows.push_back(produce(std::move(id), std::move(timestamp)));
+    if(identities_only) emit_identity(std::move(id), std::move(timestamp));
+    else rows.push_back(produce(std::move(id), std::move(timestamp)));
   }
 };
 namespace archive_detail {

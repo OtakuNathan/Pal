@@ -40,7 +40,7 @@ def _memory(table_factory, *, malformed=False):
 def test_native_archive_capture_is_bound_to_complete_snapshot_without_ir(
     native_module, table_factory, monkeypatch, tmp_path,
 ):
-    assert native_module.HISTORY_ARCHIVE_CHECKPOINT_ENABLED == 4
+    assert native_module.HISTORY_ARCHIVE_CHECKPOINT_ENABLED == 5
     memory = _memory(table_factory)
     memory.l1_store.turns.append(L1TurnIR(
         "summary-turn", (LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("private summary"),),
@@ -118,7 +118,7 @@ def test_malformed_summary_index_does_not_refuse_complete_checkpoint(table_facto
         archive.require_rows()
 
 
-@pytest.mark.parametrize("version", [0, 1, 2, 3])
+@pytest.mark.parametrize("version", [0, 1, 2, 3, 4])
 def test_archive_capture_contract_refuses_old_receipt_at_binding(version):
     from pal.memory.native_turn_storage import native_turn_table_factory
     module = SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1, HISTORY_ROUND_ENABLED=1, HistoryTable=lambda *_: None,
@@ -210,7 +210,8 @@ def test_native_archive_save_uses_packed_capture_and_retains_journal_cursor(
         assert capture.archive.rows is None and capture.archive.index_mode
         packed = msgpack.unpackb(capture.history.payload, raw=False)
         archive_calls.append((prior, len(packed["changed"]),
-                              capture.archive.require_live_ids()))
+                              capture.archive.require_live_ids(),
+                              capture.archive.index_projected, capture.archive.index_reused))
         return capture
 
     monkeypatch.setattr(NativeTurnTable, "checkpoint_native", delta)
@@ -237,9 +238,9 @@ def test_native_archive_save_uses_packed_capture_and_retains_journal_cursor(
             assert store.history_cursor == updated
             assert await owner.checkpoint_async("round")
             assert archive_calls == [
-                ((0, ()), 3, {"user", "answer"}),
-                (cursor, 1, {"user", "answer", "new-message"}),
-                (updated, 0, {"user", "answer", "new-message"}),
+                ((0, ()), 3, {"user", "answer"}, 3, 0),
+                (cursor, 1, {"user", "answer", "new-message"}, 1, 3),
+                (updated, 0, {"user", "answer", "new-message"}, 0, 4),
             ]
             assert calls == [(updated, 0)]
             assert refs and all(facts == (reference,) for facts in refs)
@@ -316,3 +317,42 @@ def test_archive_identity_index_preserves_legacy_stamp_comparison_and_first_dupl
     else:
         assert index.archive.require_live_ids() == frozenset(
             row["message_id"] for row in finalize_native_archive_rows(full.archive.require_rows()))
+
+
+def test_archive_identity_cache_invalidates_on_record_revision_and_stream_draft(table_factory):
+    from dataclasses import replace
+    from pal.llm.ir import MessageState
+
+    store = _memory(table_factory).l1_store.turns
+    old = store.get("turn")
+    first = store.capture_native_archive(identities_only=True)
+    assert first.archive.require_live_ids() == {"user", "answer"}
+    assert (first.archive.index_projected, first.archive.index_reused) == (1, 0)
+    warm = store.capture_native_archive(first.history.cursor, identities_only=True)
+    assert (warm.archive.index_projected, warm.archive.index_reused) == (0, 1)
+
+    # A new revision of the same identity must not inherit the old reply index.
+    replacement = replace(old, revision=old.revision + 1, metadata={
+        "conversation_tracking": True,
+        "conversation_replies": [{"source_message_id": "answer", "message_id": "reply",
+                                  "timestamp": None, "text": "delivered"}],
+    })
+    store.replace(replacement)
+    replaced = store.capture_native_archive(warm.history.cursor, identities_only=True)
+    assert replaced.archive.require_live_ids() == {"user", "reply"}
+    assert (replaced.archive.index_projected, replaced.archive.index_reused) == (1, 0)
+
+    store.begin("active", user_message=LLMMessageIR(MessageRole.USER, (TextPartIR("next"),),
+                                                    message_id="active-user", semantic_kind="user_request"))
+    draft = LLMMessageIR(MessageRole.ASSISTANT, (), message_id="draft", state=MessageState.IN_PROGRESS)
+    store.stream_assistant("active", draft)
+    empty = store.capture_native_archive(replaced.history.cursor, identities_only=True)
+    assert "draft" not in empty.archive.require_live_ids()
+    assert (empty.archive.index_projected, empty.archive.index_reused) == (1, 1)
+    store.stream_assistant("active", replace(draft, parts=(TextPartIR("visible draft"),)))
+    changed = store.capture_native_archive(empty.history.cursor, identities_only=True)
+    assert changed.archive.require_live_ids() == {"user", "reply", "active-user", "draft"}
+    assert (changed.archive.index_projected, changed.archive.index_reused) == (1, 1)
+    full = store.capture_native_archive()
+    assert changed.archive.require_live_ids() == frozenset(
+        row["message_id"] for row in finalize_native_archive_rows(full.archive.require_rows()))

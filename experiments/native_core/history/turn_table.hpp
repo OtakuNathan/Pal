@@ -51,6 +51,7 @@ struct TableArchiveCheckpoint {
   std::string archive_rows;
   std::vector<std::string> compact_ids;
   std::string archive_identities{};
+  std::size_t index_projected{}, index_reused{};
 };
 struct TableCutExtent {
   TableOutcome outcome;
@@ -765,6 +766,8 @@ class TurnTable final {
     bool has_retained_results = false, has_snapshot_references = false;
     std::unique_ptr<TableSeedProjection> seed_projection{};
     bool legacy_candidate = false, legacy_canonical = false;
+    // Derived passive facts only, valid for this exact record revision.
+    std::unique_ptr<ArchiveRecordIndex> archive_index{};
   };
   static_assert(std::is_nothrow_move_assignable_v<ir::Message>);
   static_assert(std::is_nothrow_move_assignable_v<Turn>);
@@ -2382,7 +2385,29 @@ public:
     ArchiveProjection projection;
     projection.compact_ids.emplace();
     projection.identities_only = identities_only;
-    for(auto const& record : current_.records) {
+    std::size_t projected = 0, reused = 0;
+    for(auto& record : current_.records) {
+      if(identities_only) {
+        if(!record.archive_index || record.archive_index->token != record.token) {
+          auto visible = visible_series(record);
+          if(auto* error = std::get_if<TableOutcome>(&visible)) return {std::move(captured), *error, {}};
+          auto series = std::move(std::get<MessageSeries>(visible));
+          auto extent = series->size();
+          ArchiveProjection one;
+          one.identities_only = true;
+          one.compact_ids.emplace();
+          auto outcome = project_archive_turn(one, record.turn.id, record.turn.metadata, {std::move(series), 0, extent, {}});
+          if(!outcome) return {std::move(captured), outcome, {}};
+          record.archive_index = std::make_unique<ArchiveRecordIndex>(
+              ArchiveRecordIndex{record.token, std::move(one.identities), {one.compact_ids->begin(), one.compact_ids->end()}});
+          ++projected;
+        } else ++reused;
+        // Global first-occurrence order is recomposed from record facts.
+        // The record owner retains the small immutable derived cache.
+        for(auto const& item : record.archive_index->identities) projection.emit_identity(item.id, item.timestamp);
+        projection.compact_ids->insert(record.archive_index->compact_ids.begin(), record.archive_index->compact_ids.end());
+        continue;
+      }
       auto visible = visible_series(record);
       if(auto* error = std::get_if<TableOutcome>(&visible)) return {std::move(captured), *error, {}};
       auto series = std::move(std::get<MessageSeries>(visible));
@@ -2390,13 +2415,20 @@ public:
       auto outcome = project_archive_turn(projection, record.turn.id, record.turn.metadata, {std::move(series), 0, extent, {}});
       if(!outcome) return {std::move(captured), outcome, {}};
     }
-    auto encoded = identities_only ? projection.identities.dump() : projection.rows.dump();
+    auto indices = ir::Json::array();
+    if(identities_only) {
+      indices.get_ref<ir::Json::array_t&>().reserve(projection.identities.size());
+      for(auto& item : projection.identities) indices.push_back(ir::Json::array({std::move(item.id), std::move(item.timestamp)}));
+    }
+    auto encoded = identities_only ? indices.dump() : projection.rows.dump();
     if(encoded.size() > 256ull * 1024 * 1024) return {std::move(captured), {TableCode::limit, "archive capture exceeds transfer bound"}, {}};
     return {std::move(captured),
             {},
             identities_only ? std::string{} : std::move(encoded),
             {projection.compact_ids->begin(), projection.compact_ids->end()},
-            identities_only ? std::move(encoded) : std::string{}};
+            identities_only ? std::move(encoded) : std::string{},
+            projected,
+            reused};
   }
   [[nodiscard]] TablePosition restrict_compact_cut(FrozenSpanPin pin, SubmissionPosition floor) const {
     if(!pin.value) return {{TableCode::invalid, "missing frozen compact span"}};

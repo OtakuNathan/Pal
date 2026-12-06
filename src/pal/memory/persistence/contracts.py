@@ -108,6 +108,8 @@ class NativeArchiveRows:
     compact_ids: frozenset[str] | None = None
     identity_rows: tuple[tuple[str, Any], ...] | None = None
     index_mode: bool = False
+    index_projected: int = 0
+    index_reused: int = 0
 
     def require_rows(self) -> list[dict[str, Any]]:
         if self.code != 0 or self.rows is None:
