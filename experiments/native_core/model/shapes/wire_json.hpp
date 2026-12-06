@@ -7,16 +7,20 @@
 namespace pal::native_v1::model::shapes {
 template <class T> using ShapeResult = std::variant<T, Failure>;
 using ShapeStatus = std::optional<Failure>;
-inline Failure unsupported_request(std::string diagnostic) { return failure(FailureKind::unsupported, Extent::not_submitted, std::move(diagnostic)); }
+inline Failure unsupported_request(std::string diagnostic) {
+    return failure(FailureKind::unsupported, Extent::not_submitted, std::move(diagnostic));
+}
 inline Failure request_ir_failure(ir::Error error) {
-  auto value = failure(FailureKind::invalid_request, Extent::not_submitted, std::string(error.diagnostic));
-  value.ir_error = error.kind;
-  return value;
+    auto value =
+        failure(FailureKind::invalid_request, Extent::not_submitted, std::string(error.diagnostic));
+    value.ir_error = error.kind;
+    return value;
 }
 using ir::valid_utf8;
 using ir::validate_wire_json;
 inline ShapeResult<std::string> dump_wire(ir::Json const& value) {
-  if(auto error = validate_wire_json(value)) return request_ir_failure(*error);
-  return value.dump();
+    if (auto error = validate_wire_json(value))
+        return request_ir_failure(*error);
+    return value.dump();
 }
 }

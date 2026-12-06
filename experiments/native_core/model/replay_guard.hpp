@@ -9,205 +9,291 @@ namespace pal::native_v1::model::replay {
 // message crosses its native batch owner.
 enum class Issue { none, effort_binding, window_schema, window_origin, opaque_binding, payload };
 struct Effort {
-  Binding binding;
-  std::string origin, level;
-  auto operator<=>(Effort const&) const = default;
+    Binding binding;
+    std::string origin, level;
+    auto operator<=>(Effort const&) const = default;
 };
 inline std::string text(ir::Json const& object, char const* key) {
-  if(!object.is_object()) return {};
-  auto item = object.find(key);
-  return item != object.end() && item->is_string() ? item->get<std::string>() : std::string{};
+    if (!object.is_object())
+        return {};
+    auto item = object.find(key);
+    return item != object.end() && item->is_string() ? item->get<std::string>() : std::string{};
 }
 inline bool has_text(ir::Json const& object, char const* key) {
-  auto item = object.find(key);
-  return item != object.end() && item->is_string() && item->get_ref<std::string const&>().find_first_not_of(" \t\r\n\v\f") != std::string::npos;
+    auto item = object.find(key);
+    return item != object.end() && item->is_string() &&
+           item->get_ref<std::string const&>().find_first_not_of(" \t\r\n\v\f") !=
+               std::string::npos;
 }
 struct LegacyGuard {
-  Policy policy;
-  bool check_route, check_payload;
+    Policy policy;
+    bool check_route, check_payload;
 };
 inline ir::Result<LegacyGuard> decode_policy(std::string const& encoded) {
-  auto parsed = ir::parse_json(encoded);
-  if(auto* error = std::get_if<ir::Error>(&parsed)) return *error;
-  auto value = std::move(std::get<0>(parsed));
-  auto invalid = [] { return ir::Error{ir::ErrorKind::schema, "invalid native replay policy"}; };
-  if(!value.is_object() || value.size() != 10) return invalid();
-  Policy p;
-  p.target = {text(value, "wire_shape"), text(value, "endpoint_id"), text(value, "model_id")};
-  p.origin = text(value, "route_origin");
-  if(p.target.shape.empty() || p.target.endpoint.empty() || p.target.model.empty() || p.origin.empty()) return invalid();
-  auto accepted = value.find("bindings"), aliases = value.find("aliases"), levels = value.find("thinking_levels");
-  auto updates = value.find("effort_updates"), route = value.find("check_route"), payload = value.find("check_payload");
-  if(accepted == value.end() || !accepted->is_array() || aliases == value.end() || !aliases->is_array() || levels == value.end() || !levels->is_array() ||
-     updates == value.end() || !updates->is_boolean() || route == value.end() || !route->is_boolean() || payload == value.end() || !payload->is_boolean())
-    return invalid();
-  for(auto const& item : *accepted) {
-    if(!item.is_array() || item.size() != 3 || !std::all_of(item.begin(), item.end(), [](auto const& v) { return v.is_string(); })) return invalid();
-    p.accepted.insert({item[0].get<std::string>(), item[1].get<std::string>(), item[2].get<std::string>()});
-  }
-  for(auto const& item : *aliases) {
-    if(!item.is_string()) return invalid();
-    p.aliases.insert(item.get<std::string>());
-  }
-  for(auto const& item : *levels) {
-    if(!item.is_string()) return invalid();
-    p.levels.insert(item.get<std::string>());
-  }
-  p.updates = updates->get<bool>();
-  return LegacyGuard{std::move(p), route->get<bool>(), payload->get<bool>()};
+    auto parsed = ir::parse_json(encoded);
+    if (auto* error = std::get_if<ir::Error>(&parsed))
+        return *error;
+    auto value = std::move(std::get<0>(parsed));
+    auto invalid = [] { return ir::Error{ir::ErrorKind::schema, "invalid native replay policy"}; };
+    if (!value.is_object() || value.size() != 10)
+        return invalid();
+    Policy p;
+    p.target = {text(value, "wire_shape"), text(value, "endpoint_id"), text(value, "model_id")};
+    p.origin = text(value, "route_origin");
+    if (p.target.shape.empty() || p.target.endpoint.empty() || p.target.model.empty() ||
+        p.origin.empty())
+        return invalid();
+    auto accepted = value.find("bindings"), aliases = value.find("aliases"),
+         levels = value.find("thinking_levels");
+    auto updates = value.find("effort_updates"), route = value.find("check_route"),
+         payload = value.find("check_payload");
+    if (accepted == value.end() || !accepted->is_array() || aliases == value.end() ||
+        !aliases->is_array() || levels == value.end() || !levels->is_array() ||
+        updates == value.end() || !updates->is_boolean() || route == value.end() ||
+        !route->is_boolean() || payload == value.end() || !payload->is_boolean())
+        return invalid();
+    for (auto const& item : *accepted) {
+        if (!item.is_array() || item.size() != 3 ||
+            !std::all_of(item.begin(), item.end(), [](auto const& v) { return v.is_string(); }))
+            return invalid();
+        p.accepted.insert(
+            {item[0].get<std::string>(), item[1].get<std::string>(), item[2].get<std::string>()});
+    }
+    for (auto const& item : *aliases) {
+        if (!item.is_string())
+            return invalid();
+        p.aliases.insert(item.get<std::string>());
+    }
+    for (auto const& item : *levels) {
+        if (!item.is_string())
+            return invalid();
+        p.levels.insert(item.get<std::string>());
+    }
+    p.updates = updates->get<bool>();
+    return LegacyGuard{std::move(p), route->get<bool>(), payload->get<bool>()};
 }
 inline bool contains_opaque(ir::Json const& value) {
-  if(value.is_object()) {
-    auto kind = value.find("type");
-    if(kind != value.end() && (*kind == "reasoning" || *kind == "thinking" || *kind == "redacted_thinking" || *kind == "thought")) return true;
-    for(auto key : {"encrypted_content", "reasoning", "reasoning_content", "reasoning_details"})
-      if(value.contains(key)) return true;
-  } else if(!value.is_array()) return false;
-  return std::any_of(value.begin(), value.end(), contains_opaque);
+    if (value.is_object()) {
+        auto kind = value.find("type");
+        if (kind != value.end() && (*kind == "reasoning" || *kind == "thinking" ||
+                                    *kind == "redacted_thinking" || *kind == "thought"))
+            return true;
+        for (auto key :
+             {"encrypted_content", "reasoning", "reasoning_content", "reasoning_details"})
+            if (value.contains(key))
+                return true;
+    } else if (!value.is_array())
+        return false;
+    return std::any_of(value.begin(), value.end(), contains_opaque);
 }
 inline bool has_opaque(ir::MessageView message) {
-  for(auto const& part : message.parts)
-    if(auto* reasoning = std::get_if<ir::Reasoning>(&part); reasoning && !reasoning->text.empty()) return true;
-  return message.replay && message.read_replay([](ir::Replay const& value) { return contains_opaque(value.payload); });
+    for (auto const& part : message.parts)
+        if (auto* reasoning = std::get_if<ir::Reasoning>(&part);
+            reasoning && !reasoning->text.empty())
+            return true;
+    return message.replay && message.read_replay([](ir::Replay const& value) {
+        return contains_opaque(value.payload);
+    });
 }
 inline bool window_output(ir::Json const& output) {
-  if(!output.is_array() || output.empty()) return false;
-  bool encrypted = false;
-  for(auto const& item : output) {
-    if(!item.is_object()) return false;
-    if(item.contains("type") && item.at("type") == "compaction" && has_text(item, "encrypted_content")) encrypted = true;
-  }
-  return encrypted;
+    if (!output.is_array() || output.empty())
+        return false;
+    bool encrypted = false;
+    for (auto const& item : output) {
+        if (!item.is_object())
+            return false;
+        if (item.contains("type") && item.at("type") == "compaction" &&
+            has_text(item, "encrypted_content"))
+            encrypted = true;
+    }
+    return encrypted;
 }
 inline bool window_schema(ir::Replay const& replay) {
-  auto marker = replay.payload.find("_pal_compaction"), output = replay.payload.find("output");
-  return replay.shape.value == "openai_response" && marker != replay.payload.end() && marker->is_object() && marker->contains("version") &&
-         marker->at("version") == 1 && has_text(*marker, "origin") && output != replay.payload.end() && window_output(*output);
+    auto marker = replay.payload.find("_pal_compaction"), output = replay.payload.find("output");
+    return replay.shape.value == "openai_response" && marker != replay.payload.end() &&
+           marker->is_object() && marker->contains("version") && marker->at("version") == 1 &&
+           has_text(*marker, "origin") && output != replay.payload.end() && window_output(*output);
 }
 // The shape payload is accepted solely as replay evidence. No historical
 // raw call gets execution authority. Compare its ordered semantic inventory.
 template <class Equal> bool payload_valid(ir::MessageView message, Equal equal) {
-  return message.read_replay([&](ir::Replay const& replay) {
-    auto const& value = replay.payload;
-    auto shape = replay.shape.value;
-    auto semantic = message.parts.begin();
-    auto next_call = [&]() -> ir::ToolCall const* {
-      while(semantic != message.parts.end()) {
-        auto* call = std::get_if<ir::ToolCall>(&*semantic++);
-        if(call) return call;
-      }
-      return nullptr;
-    };
-    if(value.contains("_pal_compaction")) return window_schema(replay) && !next_call();
-    auto accept_call = [&](ir::Json const& object, char const* id_key, ir::Json const& function, char const* argument_key, bool string_arguments) {
-      if(!object.is_object() || !function.is_object() || !has_text(object, id_key) || !has_text(function, "name")) return false;
-      auto* call = next_call();
-      if(!call || text(object, id_key) != call->call_id || text(function, "name") != call->name) return false;
-      auto arguments = function.find(argument_key);
-      if(arguments == function.end()) return false;
-      if(!string_arguments) return arguments->is_object() && equal(*arguments, call->arguments);
-      if(!arguments->is_string()) return false;
-      auto parsed = ir::parse_json(arguments->get_ref<std::string const&>());
-      auto* parsed_value = std::get_if<ir::Json>(&parsed);
-      return parsed_value && parsed_value->is_object() && equal(*parsed_value, call->arguments);
-    };
-    if(shape == "openai_completion") {
-      auto validate_message = [&](ir::Json const& item) {
-        if(!item.is_object()) return false;
-        auto calls = item.find("tool_calls");
-        if(calls == item.end() || calls->is_null()) return true;
-        if(!calls->is_array()) return false;
-        for(auto const& call : *calls)
-          if(!call.is_object() || !call.contains("function") || !accept_call(call, "id", call.at("function"), "arguments", true)) return false;
-        return true;
-      };
-      if(auto messages = value.find("messages"); messages != value.end()) {
-        if(!messages->is_array()) return false;
-        for(auto const& item : *messages)
-          if(!validate_message(item)) return false;
-      } else if(!value.contains("message") || !validate_message(value.at("message"))) return false;
-    } else if(shape == "openai_response" || shape == "anthropic_messages" || shape == "gemini_interactions") {
-      auto key = shape == "openai_response" ? "output" : shape == "anthropic_messages" ? "content" : "steps";
-      auto items = value.find(key);
-      if(items == value.end() || !items->is_array() || (shape == "gemini_interactions" && items->empty())) return false;
-      for(auto const& item : *items) {
-        if(!item.is_object()) return false;
-        auto kind = text(item, "type");
-        if(shape == "openai_response") {
-          if(kind == "reasoning") {
-            if(!has_text(item, "encrypted_content")) return false;
-          } else if(kind == "function_call") {
-            if(!accept_call(item, "call_id", item, "arguments", true)) return false;
-          } else if(kind != "message" && kind != "summary") return false;
-        } else if(shape == "anthropic_messages") {
-          if(kind == "thinking") {
-            if(!has_text(item, "signature")) return false;
-          } else if(kind == "tool_use") {
-            if(!accept_call(item, "id", item, "input", false)) return false;
-          } else if(kind != "redacted_thinking" && kind != "text") return false;
-        } else {
-          if(kind == "function_call") {
-            if(!accept_call(item, "id", item, "arguments", false)) return false;
-          } else if(kind != "thought" && kind != "model_output") return false;
-        }
-      }
-    } else return false;
-    return !next_call();
-  });
+    return message.read_replay([&](ir::Replay const& replay) {
+        auto const& value = replay.payload;
+        auto shape = replay.shape.value;
+        auto semantic = message.parts.begin();
+        auto next_call = [&]() -> ir::ToolCall const* {
+            while (semantic != message.parts.end()) {
+                auto* call = std::get_if<ir::ToolCall>(&*semantic++);
+                if (call)
+                    return call;
+            }
+            return nullptr;
+        };
+        if (value.contains("_pal_compaction"))
+            return window_schema(replay) && !next_call();
+        auto accept_call = [&](ir::Json const& object, char const* id_key, ir::Json const& function,
+                               char const* argument_key, bool string_arguments) {
+            if (!object.is_object() || !function.is_object() || !has_text(object, id_key) ||
+                !has_text(function, "name"))
+                return false;
+            auto* call = next_call();
+            if (!call || text(object, id_key) != call->call_id ||
+                text(function, "name") != call->name)
+                return false;
+            auto arguments = function.find(argument_key);
+            if (arguments == function.end())
+                return false;
+            if (!string_arguments)
+                return arguments->is_object() && equal(*arguments, call->arguments);
+            if (!arguments->is_string())
+                return false;
+            auto parsed = ir::parse_json(arguments->get_ref<std::string const&>());
+            auto* parsed_value = std::get_if<ir::Json>(&parsed);
+            return parsed_value && parsed_value->is_object() &&
+                   equal(*parsed_value, call->arguments);
+        };
+        if (shape == "openai_completion") {
+            auto validate_message = [&](ir::Json const& item) {
+                if (!item.is_object())
+                    return false;
+                auto calls = item.find("tool_calls");
+                if (calls == item.end() || calls->is_null())
+                    return true;
+                if (!calls->is_array())
+                    return false;
+                for (auto const& call : *calls)
+                    if (!call.is_object() || !call.contains("function") ||
+                        !accept_call(call, "id", call.at("function"), "arguments", true))
+                        return false;
+                return true;
+            };
+            if (auto messages = value.find("messages"); messages != value.end()) {
+                if (!messages->is_array())
+                    return false;
+                for (auto const& item : *messages)
+                    if (!validate_message(item))
+                        return false;
+            } else if (!value.contains("message") || !validate_message(value.at("message")))
+                return false;
+        } else if (shape == "openai_response" || shape == "anthropic_messages" ||
+                   shape == "gemini_interactions") {
+            auto key = shape == "openai_response"      ? "output"
+                       : shape == "anthropic_messages" ? "content"
+                                                       : "steps";
+            auto items = value.find(key);
+            if (items == value.end() || !items->is_array() ||
+                (shape == "gemini_interactions" && items->empty()))
+                return false;
+            for (auto const& item : *items) {
+                if (!item.is_object())
+                    return false;
+                auto kind = text(item, "type");
+                if (shape == "openai_response") {
+                    if (kind == "reasoning") {
+                        if (!has_text(item, "encrypted_content"))
+                            return false;
+                    } else if (kind == "function_call") {
+                        if (!accept_call(item, "call_id", item, "arguments", true))
+                            return false;
+                    } else if (kind != "message" && kind != "summary")
+                        return false;
+                } else if (shape == "anthropic_messages") {
+                    if (kind == "thinking") {
+                        if (!has_text(item, "signature"))
+                            return false;
+                    } else if (kind == "tool_use") {
+                        if (!accept_call(item, "id", item, "input", false))
+                            return false;
+                    } else if (kind != "redacted_thinking" && kind != "text")
+                        return false;
+                } else {
+                    if (kind == "function_call") {
+                        if (!accept_call(item, "id", item, "arguments", false))
+                            return false;
+                    } else if (kind != "thought" && kind != "model_output")
+                        return false;
+                }
+            }
+        } else
+            return false;
+        return !next_call();
+    });
 }
 struct Summary {
-  std::set<Effort> efforts;
-  struct RouteFact {
-    Binding binding;
-    std::string window_origin;
-    bool window = false, valid_window = true, opaque = false;
-    auto operator<=>(RouteFact const&) const = default;
-  };
-  // Preserve the first occurrence of each distinct route/marker fact,
-  // not one copy of every opaque item in settled history.
-  std::vector<RouteFact> routes;
-  bool valid_payload = true, invalid_payload_window = false;
-  template <class Equal> void add(ir::MessageView message, Equal equal) {
-    if(!message.metadata.tool_context())
-      (void)message.metadata.read_field("pal_effort_update", false, [&](ir::Json const& effort) {
-        if(!effort.is_object()) return false;
-        efforts.insert(
-            {{text(effort, "wire_shape"), text(effort, "endpoint_id"), text(effort, "model_id")}, text(effort, "route_origin"), text(effort, "effort")});
-        return true;
-      });
-    if(!message.replay) return;
-    message.read_replay([&](ir::Replay const& replay) {
-      bool window = replay.payload.contains("_pal_compaction"), opaque = has_opaque(message);
-      if(!window && !opaque) return;
-      RouteFact fact{{replay.shape.value, replay.endpoint_id, replay.model_id}, {}, window, true, opaque};
-      if(window) {
-        fact.valid_window = window_schema(replay);
-        if(fact.valid_window) fact.window_origin = text(replay.payload.at("_pal_compaction"), "origin");
-      }
-      if(opaque && window && !fact.valid_window) invalid_payload_window = true;
-      if(std::find(routes.begin(), routes.end(), fact) == routes.end()) routes.push_back(std::move(fact));
-      if(opaque && valid_payload && !payload_valid(message, equal)) valid_payload = false;
-    });
-  }
-  Issue effort_issue(Policy const& policy) const {
-    for(auto const& mark : efforts) {
-      if(!policy.updates || !policy.levels.contains(mark.level) || mark.binding.shape != policy.target.shape || mark.binding.model != policy.target.model ||
-         (!mark.origin.empty() && mark.origin != policy.origin))
-        return Issue::effort_binding;
-      if(mark.binding.endpoint != policy.target.endpoint && (!policy.aliases.contains(mark.binding.endpoint) || !policy.accepted.contains(mark.binding)))
-        return Issue::effort_binding;
+    std::set<Effort> efforts;
+    struct RouteFact {
+        Binding binding;
+        std::string window_origin;
+        bool window = false, valid_window = true, opaque = false;
+        auto operator<=>(RouteFact const&) const = default;
+    };
+    // Preserve the first occurrence of each distinct route/marker fact,
+    // not one copy of every opaque item in settled history.
+    std::vector<RouteFact> routes;
+    bool valid_payload = true, invalid_payload_window = false;
+    template <class Equal> void add(ir::MessageView message, Equal equal) {
+        if (!message.metadata.tool_context())
+            (void)message.metadata.read_field(
+                "pal_effort_update", false, [&](ir::Json const& effort) {
+                    if (!effort.is_object())
+                        return false;
+                    efforts.insert({{text(effort, "wire_shape"), text(effort, "endpoint_id"),
+                                     text(effort, "model_id")},
+                                    text(effort, "route_origin"),
+                                    text(effort, "effort")});
+                    return true;
+                });
+        if (!message.replay)
+            return;
+        message.read_replay([&](ir::Replay const& replay) {
+            bool window = replay.payload.contains("_pal_compaction"), opaque = has_opaque(message);
+            if (!window && !opaque)
+                return;
+            RouteFact fact{{replay.shape.value, replay.endpoint_id, replay.model_id},
+                           {},
+                           window,
+                           true,
+                           opaque};
+            if (window) {
+                fact.valid_window = window_schema(replay);
+                if (fact.valid_window)
+                    fact.window_origin = text(replay.payload.at("_pal_compaction"), "origin");
+            }
+            if (opaque && window && !fact.valid_window)
+                invalid_payload_window = true;
+            if (std::find(routes.begin(), routes.end(), fact) == routes.end())
+                routes.push_back(std::move(fact));
+            if (opaque && valid_payload && !payload_valid(message, equal))
+                valid_payload = false;
+        });
     }
-    return Issue::none;
-  }
-  Issue route_issue(Policy const& policy) const {
-    for(auto const& fact : routes) {
-      if(fact.window) {
-        if(!fact.valid_window) return Issue::window_schema;
-        if(fact.window_origin != policy.origin) return Issue::window_origin;
-      }
-      if(fact.opaque && fact.binding != policy.target && !policy.accepted.contains(fact.binding)) return Issue::opaque_binding;
+    Issue effort_issue(Policy const& policy) const {
+        for (auto const& mark : efforts) {
+            if (!policy.updates || !policy.levels.contains(mark.level) ||
+                mark.binding.shape != policy.target.shape ||
+                mark.binding.model != policy.target.model ||
+                (!mark.origin.empty() && mark.origin != policy.origin))
+                return Issue::effort_binding;
+            if (mark.binding.endpoint != policy.target.endpoint &&
+                (!policy.aliases.contains(mark.binding.endpoint) ||
+                 !policy.accepted.contains(mark.binding)))
+                return Issue::effort_binding;
+        }
+        return Issue::none;
     }
-    return Issue::none;
-  }
+    Issue route_issue(Policy const& policy) const {
+        for (auto const& fact : routes) {
+            if (fact.window) {
+                if (!fact.valid_window)
+                    return Issue::window_schema;
+                if (fact.window_origin != policy.origin)
+                    return Issue::window_origin;
+            }
+            if (fact.opaque && fact.binding != policy.target &&
+                !policy.accepted.contains(fact.binding))
+                return Issue::opaque_binding;
+        }
+        return Issue::none;
+    }
 };
 }
