@@ -46,7 +46,7 @@ struct Request {
   std::vector<Bounds> blocks;
   bool multi = false, defer = false;
 };
-enum class Failure : std::uint64_t { none, invalid, missing, kind, io, allocation, capacity };
+enum class Failure : std::uint64_t { none, invalid, missing, kind, io, allocation, capacity, cancelled };
 enum class View : std::uint64_t { rendered, empty, beyond, unchanged };
 struct Line {
   std::size_t begin, end, characters;

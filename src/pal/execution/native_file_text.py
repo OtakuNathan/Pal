@@ -14,7 +14,7 @@ Ranges: TypeAlias = tuple[tuple[int, int], ...]
 EditWire: TypeAlias = tuple[bytes, bytes, bool, bool]
 Request: TypeAlias = tuple[int, str, bytes, bytes, bool, Ranges, tuple[EditWire, ...]]
 Failure: TypeAlias = tuple[int, int, Ranges, Ranges, tuple[int, ...]]
-Reply: TypeAlias = tuple[int, int, bytes, bytes, str, str, int, int, tuple[int, ...], tuple[Failure, ...], Ranges, Ranges]
+Reply: TypeAlias = tuple[int, int, bytes, bytes, str, str, int, int, tuple[int, ...], tuple[Failure, ...], Ranges, Ranges, int]
 
 
 class NativeTextBinding(Protocol):
@@ -23,6 +23,9 @@ class NativeTextBinding(Protocol):
 
 class FilePlanError(RuntimeError):
     """A refused text plan has performed no file effect."""
+    def __init__(self, message: str, *, cancellation: int = 0):
+        super().__init__(message)
+        self.cancellation = cancellation
 
 
 @dataclass(frozen=True)
@@ -81,9 +84,9 @@ def _prepare(cache: object, path: Path, before: str, after: str, edits: list[Any
         raise FilePlanError(f'native mutation plan refused (code={code})')
     if value is None:
         raise FilePlanError('missing native mutation plan receipt')
-    stage, error, content, patch, before_digest, digest, total, matches, applied, failures, standalone, inherited = value
-    if stage or error:
-        raise FilePlanError(f'native file mutation planning failed (stage={stage}, error={error})')
+    stage, error, content, patch, before_digest, digest, total, matches, applied, failures, standalone, inherited, cancellation = value
+    if stage or error or cancellation:
+        raise FilePlanError('File mutation plan cancelled.' if cancellation else f'native file mutation planning failed (stage={stage}, error={error})', cancellation=cancellation)
     return Plan(content.decode('utf-8'), patch.decode('utf-8'), before_digest, digest, total, matches, applied, failures, standalone, inherited)
 
 

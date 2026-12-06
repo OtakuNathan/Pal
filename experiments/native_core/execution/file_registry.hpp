@@ -1,4 +1,5 @@
 #pragma once
+#include "file_cancellation.hpp"
 #include "logical_state.hpp"
 #define SM_DEF "file_registry_phase.inc"
 #include "jacquard/machine.hpp"
@@ -62,6 +63,9 @@ struct Begin {
   std::string operation, action;
   bool args_valid = true;
 };
+struct Cancel {
+  std::string scope, operation;
+};
 struct Admission {
   Error error = Error::none;
   std::uint64_t ticket = 0;
@@ -113,6 +117,7 @@ class Registry final {
     Visibility visible;
     std::uint64_t ticket = 0;
     std::string operation;
+    file_cancellation::Control control{};
   };
   Phase lifetime_;
   std::map<std::string, std::unique_ptr<OwnerCell<Scope>>, std::less<>> scopes_;
@@ -205,9 +210,9 @@ public:
     if(retired.code != Code::ok) return {retired.code};
     return {Code::ok, Error::none};
   }
-  [[nodiscard]] Receipt<Admission> begin(logical::StorePool& pool, Begin request) {
+  [[nodiscard]] Receipt<Admission> begin(logical::StorePool& pool, Begin request, file_cancellation::Control control = {}) {
     if(auto error = ensure(pool, request.scope); error != Error::none) return {Code::ok, {error}};
-    return scopes_.find(request.scope)->second->write([this, &request](Scope& scope) -> Receipt<Admission> {
+    return scopes_.find(request.scope)->second->write([this, &request, control = std::move(control)](Scope& scope) mutable -> Receipt<Admission> {
       if(scope.phase.state() == Phase::State::Running) return {Code::ok, {Error::busy}};
       if(scope.phase.state() != Phase::State::Ready || !scope.revision || *scope.revision != request.revision) return {Code::ok, {Error::revision}};
       if(!request.args_valid) return {Code::ok, {Error::args}};
@@ -217,9 +222,21 @@ public:
       if(!next_) return {Code::overflow};
       Admission result{Error::none, next_, scope.store, scope.visible};
       scope.operation = std::move(request.operation);
+      scope.control = std::move(control);
       scope.ticket = next_++;
       require(scope.phase.dispatch<Phase::Event::Start>());
       return {Code::ok, std::move(result)};
+    });
+  }
+  [[nodiscard]] logical::Status cancel(Cancel const& request) noexcept {
+    auto found = scopes_.find(request.scope);
+    if(found == scopes_.end()) return {Code::ok, false};
+    return found->second->read([&](Scope const& scope) -> logical::Status {
+      if(scope.phase.state() != Phase::State::Running || scope.operation != request.operation || !scope.control ||
+         file_cancellation::kind(scope.control) != file_cancellation::Kind::none)
+        return {Code::ok, false};
+      scope.control->cancel();
+      return {Code::ok, true};
     });
   }
   [[nodiscard]] Receipt<Error> finish(Finish request) {
@@ -229,6 +246,7 @@ public:
       if(scope.phase.state() != Phase::State::Running || !request.ticket || request.ticket != scope.ticket) return {Code::ok, Error::ticket};
       if(request.delivery) scope.staged.emplace(scope.operation, std::move(*request.delivery));
       scope.operation.clear();
+      scope.control = {};
       scope.ticket = 0;
       require(scope.phase.dispatch<Phase::Event::Finish>());
       return {Code::ok, Error::none};

@@ -37,6 +37,17 @@ struct SourceOperation {
     require(state.phase.dispatch<file_io::Phase::Event::Refuse>());
     require(state.phase.dispatch<file_io::Phase::Event::Join>());
   }
+  static void cancelled(State& state, file_cancellation::Kind kind) noexcept {
+    if(state.value.failure == Failure::none) fail(state.value, Failure::cancelled, state.value.io.stage, state.value.io.error);
+    state.value.io.data = {};
+    state.value.io.cancellation = kind;
+  }
+  static Result cancelled_result(file_cancellation::Kind kind) noexcept {
+    Result result;
+    fail(result, Failure::cancelled, file_io::Stage::cancelled, UV_ECANCELED);
+    result.io.cancellation = kind;
+    return result;
+  }
   static Result consume(State& state) noexcept {
     require(state.phase.state() == file_io::Phase::State::Joined);
     if(state.value.failure == Failure::none) require(state.value.flow.dispatch<Flow::Event::Observe>());
@@ -90,6 +101,19 @@ struct RenderOperation {
     require(state.phase.dispatch<file_io::Phase::Event::Refuse>());
     require(state.phase.dispatch<file_io::Phase::Event::Join>());
   }
+  static void cancelled(State& state, file_cancellation::Kind kind) noexcept {
+    if(state.value.source.failure == Failure::none) fail(state.value.source, Failure::cancelled, state.value.source.io.stage, state.value.source.io.error);
+    state.value.source.io.data = {};
+    state.value.source.io.cancellation = kind;
+    state.value.text = {};
+    state.value.spans = {};
+  }
+  static Result cancelled_result(file_cancellation::Kind kind) noexcept {
+    Result result;
+    fail(result.source, Failure::cancelled, file_io::Stage::cancelled, UV_ECANCELED);
+    result.source.io.cancellation = kind;
+    return result;
+  }
   static Result consume(State& state) noexcept {
     require(state.phase.state() == file_io::Phase::State::Joined);
     if(state.value.source.failure == Failure::none) {
@@ -104,16 +128,22 @@ struct RenderOperation {
 // FF owner. Their closures contain only the pinned host route; every Store
 // loan is scoped inside that call. Only owning Source/Result crosses work.
 template <class Preflight, class Authorize, class Publish, class Sink>
-void start(uv_loop_t* loop, Request request, Preflight preflight, Authorize authorization, Publish publication, Sink sink) noexcept {
+void start(uv_loop_t* loop, Request request, Preflight preflight, Authorize authorization, Publish publication, Sink sink,
+           file_cancellation::Control control = {}) noexcept {
   using R = logical::Receipt<Result>;
 #if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
   try {
 #endif
+    if(!control) control = file_cancellation::make();
+    if(!control) {
+      sink(R{logical::Code::allocation_failed});
+      return;
+    }
     if(auto code = preflight(request); code != logical::Code::ok) {
       sink(R{code});
       return;
     }
-    auto observed = [loop, authorization = std::move(authorization), publication = std::move(publication),
+    auto observed = [loop, control, authorization = std::move(authorization), publication = std::move(publication),
                      sink](logical::Receipt<Source> input) mutable noexcept {
       if(input.code != logical::Code::ok) {
         sink(R{input.code});
@@ -156,7 +186,7 @@ void start(uv_loop_t* loop, Request request, Preflight preflight, Authorize auth
 #endif
         };
         file_backend::start<RenderOperation>(loop, {std::move(source), std::move(authority.value)},
-                                             file_backend::Receiver<RenderOperation, decltype(rendered)>{std::move(rendered)});
+                                             file_backend::Receiver<RenderOperation, decltype(rendered)>{std::move(rendered)}, control);
 #if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
       } catch(...) {
         require(source.flow.dispatch<Flow::Event::Fail>());
@@ -164,7 +194,7 @@ void start(uv_loop_t* loop, Request request, Preflight preflight, Authorize auth
       }
 #endif
     };
-    file_backend::start<SourceOperation>(loop, std::move(request), file_backend::Receiver<SourceOperation, decltype(observed)>{std::move(observed)});
+    file_backend::start<SourceOperation>(loop, std::move(request), file_backend::Receiver<SourceOperation, decltype(observed)>{std::move(observed)}, control);
 #if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
   } catch(...) { sink(R{logical::Code::allocation_failed}); }
 #endif

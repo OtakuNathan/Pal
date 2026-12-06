@@ -283,6 +283,7 @@ struct Replacement {
   std::size_t start, end, index;
 };
 struct Result {
+  file_cancellation::Kind cancellation = file_cancellation::Kind::none;
   file_io::Stage stage = file_io::Stage::none;
   int error = 0;
   file_io::Buffer content, patch;

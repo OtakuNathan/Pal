@@ -42,6 +42,21 @@ struct Operation {
     file_commit::require(state.phase.dispatch<file_io::Phase::Event::Refuse>());
     file_commit::require(state.phase.dispatch<file_io::Phase::Event::Join>());
   }
+  static void cancelled(State& state, file_cancellation::Kind kind) noexcept {
+    const auto stage = state.result.stage;
+    const auto error = state.result.error;
+    state.result = {};
+    state.result.stage = stage;
+    state.result.error = error;
+    state.result.cancellation = kind;
+  }
+  static Result cancelled_result(file_cancellation::Kind kind) noexcept {
+    Result result;
+    result.stage = file_io::Stage::cancelled;
+    result.error = UV_ECANCELED;
+    result.cancellation = kind;
+    return result;
+  }
   static Result consume(State& state) noexcept {
     file_commit::require(state.phase.state() == file_io::Phase::State::Joined);
     return std::move(state.result);

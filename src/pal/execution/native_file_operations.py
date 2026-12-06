@@ -26,6 +26,8 @@ class NativeFileOperations:
             raise RuntimeError('native file read capability required')
         if not callable(getattr(binding, 'file_registry_text', None)):
             raise RuntimeError('native file mutation plan capability required')
+        if not callable(getattr(binding, 'file_registry_cancel', None)):
+            raise RuntimeError('native file cancellation capability required')
         self._binding = binding
         self._commit = NativeFileCommit(binding)
         self._io = NativeFileIo(binding)

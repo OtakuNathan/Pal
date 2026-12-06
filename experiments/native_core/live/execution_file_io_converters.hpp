@@ -13,7 +13,8 @@ template <> struct Writer<file_io::Buffer> {
 template <> struct Writer<file_io::Result> {
   static PyObject* to(ContextT& ctx, file_io::Result const& value) {
     return pack(ctx, static_cast<std::uint64_t>(value.stage), static_cast<std::int64_t>(value.error), static_cast<std::uint64_t>(value.kind), value.mtime_ns,
-                value.file_size, value.data, value.error ? std::string(uv_err_name(value.error)) : std::string{});
+                value.file_size, value.data, static_cast<std::uint64_t>(value.cancellation), value.work_started,
+                value.error ? std::string(uv_err_name(value.error)) : std::string{});
   }
 };
 }

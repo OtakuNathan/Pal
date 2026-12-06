@@ -21,7 +21,7 @@ NATIVE = (
     'execution/logical_restore_phase.inc', 'detail/blocking_replies.hpp',
     'execution/file_registry.hpp', 'execution/file_registry_phase.inc',
     'execution/file_commit.hpp', 'execution/file_commit_awaitable.hpp', 'execution/file_commit_phase.inc',
-    'execution/file_backend_awaitable.hpp', 'execution/file_io.hpp', 'execution/file_io_awaitable.hpp', 'execution/file_io_phase.inc',
+    'execution/file_cancellation.hpp', 'execution/file_backend_awaitable.hpp', 'execution/file_io.hpp', 'execution/file_io_awaitable.hpp', 'execution/file_io_phase.inc',
     'execution/file_text.hpp', 'execution/file_text_awaitable.hpp',
     'execution/file_read.hpp', 'execution/file_read_service.hpp', 'execution/file_read_phase.inc', 'edge/sha256_core.hpp',
     'execution/file_registry_scope.hpp', 'execution/lifecycle_gate.hpp', 'execution/registry_authority.hpp',
@@ -55,6 +55,7 @@ NATIVE = (
     'spec/FileReadRevisionUnsafe.cfg', 'spec/FileReadJoinUnsafe.cfg',
     'spec/FileReadFailureUnsafe.cfg',
     'spec/FileReadRetiredUnsafe.cfg',
+    'spec/FileCancelGuards.tla', 'spec/FileCancelGuards.cfg', 'spec/FileCancelEarlyUnsafe.cfg', 'spec/FileCancelEffectsUnsafe.cfg',
 )
 
 
@@ -90,6 +91,7 @@ def export(destination: Path, *, check: bool = False) -> None:
     native_sources['tests/file_scope_models.py'] = ROOT / 'tests/isolated_demo/developer/file_scope_models.py'
     native_sources['tests/file_commit_models.py'] = ROOT / 'tests/isolated_demo/developer/file_commit_models.py'
     native_sources['tests/file_io_models.py'] = ROOT / 'tests/isolated_demo/developer/file_io_models.py'
+    native_sources['tests/file_cancel_models.py'] = ROOT / 'tests/isolated_demo/developer/file_cancel_models.py'
     native_sources['tests/file_read_models.py'] = ROOT / 'tests/isolated_demo/developer/file_read_models.py'
     for name, path in native_sources.items():
         source = path.read_text()

@@ -25,6 +25,7 @@ class NativeFileRegistryBinding(NativeFileOperationBinding, Protocol):
     def file_registry_sync(self, request: SyncValue) -> tuple[int, int | None]: ...
     def file_registry_begin(self, request: BeginValue) -> tuple[int, AdmissionValue | None]: ...
     def file_registry_finish(self, request: FinishValue) -> tuple[int, int | None]: ...
+    def file_registry_cancel(self, request: tuple[str, str]) -> tuple[int, bool | None]: ...
     def file_registry_close(self) -> tuple[int, int | None]: ...
 
 
@@ -97,6 +98,13 @@ class NativeFileRegistry:
         self._binding = binding
         self._files = NativeFileOperations(binding)
         _receipt('configure file registry', binding.file_registry_configure((_turn(capacity),)))
+
+    def cancel(self, scope: str, operation_id: str) -> bool:
+        code, value = self._binding.file_registry_cancel((_scope(scope), str(operation_id)))
+        _status('cancel file execution', code)
+        if value is None:
+            raise RuntimeError('missing native file cancellation receipt')
+        return value
 
     def close(self) -> None:
         def close() -> None:

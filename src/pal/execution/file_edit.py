@@ -125,7 +125,7 @@ class FileEditTool:
         try:
             plan = prepare_edit(self.cache, resolved, cached_content, edits, cached_state)
         except FilePlanError as exc:
-            return _err(RuntimeStatus.ERROR, str(exc), error_code="FILE_PLAN_FAILED", file_path=str(resolved))
+            return _err(RuntimeStatus.ERROR, str(exc), error_code="FILE_CANCELLED" if exc.cancellation else "FILE_PLAN_FAILED", file_path=str(resolved))
         if plan is not None:
             failures.update(plan.errors(cached_state.covered_ranges))
             if not plan.match_count:

@@ -2,6 +2,9 @@
 namespace portal {
 namespace logical_py_detail {
 namespace file_registry = ::pal::native_v1::execution::file_registry;
+template <> struct Reader<file_registry::Cancel> {
+  static std::optional<file_registry::Cancel> from(ContextT& c, PyObject* v) { return aggregate<file_registry::Cancel, std::string, std::string>(c, v); }
+};
 template <> struct Reader<file_registry::Configure> {
   static std::optional<file_registry::Configure> from(ContextT& ctx, PyObject* value) { return aggregate<file_registry::Configure, std::uint64_t>(ctx, value); }
 };
@@ -48,6 +51,7 @@ template <> struct Writer<file_registry::Admission> {
   };
 PAL_FILE_REGISTRY_READER(Sync)
 PAL_FILE_REGISTRY_READER(Configure)
+PAL_FILE_REGISTRY_READER(Cancel)
 PAL_FILE_REGISTRY_READER(Begin)
 PAL_FILE_REGISTRY_READER(Finish)
 #undef PAL_FILE_REGISTRY_READER

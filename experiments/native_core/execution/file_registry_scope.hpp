@@ -1,6 +1,7 @@
 #pragma once
 #include "lifecycle_gate.hpp"
 #include "logical_state.hpp"
+#include "file_cancellation.hpp"
 #include "../detail/blocking_replies.hpp"
 #if __has_include(<flux_foundry/flow/flow.h>)
 #include <flux_foundry/flow/flow.h>
@@ -76,6 +77,8 @@ class Boundary final {
   struct Frame {
     Boundary* owner;
     Frame* previous = nullptr;
+    file_cancellation::Control control{};
+    void const* host = nullptr;
   };
   // Scoped ABI reentrancy detection only; no business data is borrowed here.
   inline static thread_local Frame* current_ = nullptr;
@@ -113,13 +116,16 @@ public:
     Frame frame_;
     bool held_ = false;
     friend class Boundary;
-    Permit(Boundary* owner, ff::uv_executor* executor, GateTicketNumber number, Replies::Ticket receipt) noexcept
-        : owner_(owner), executor_(executor), number_(number), receipt_(receipt), frame_{owner} {}
-    void prepare() {
+    Permit(Boundary* owner, ff::uv_executor* executor, GateTicketNumber number, Replies::Ticket receipt, void const* host) noexcept
+        : owner_(owner), executor_(executor), number_(number), receipt_(receipt), frame_{owner, nullptr, {}, host} {}
+    bool prepare() {
+      frame_.control = file_cancellation::make();
+      if(!frame_.control) return false;
       release_.emplace([owner = owner_, number = number_, receipt = receipt_]() noexcept {
         auto code = owner->state_.write([number](State& state) noexcept { return state.gate.release(state.registry_access.borrow_ro(), number); });
         owner->releases_.complete(receipt, code);
       });
+      return true;
     }
     void claimed() noexcept {
       held_ = true;
@@ -151,6 +157,13 @@ public:
     for(auto* frame = current_; frame; frame = frame->previous)
       if(frame->owner == this) return true;
     return false;
+  }
+  static file_cancellation::Control controller(void const* host) noexcept {
+    // Caller-thread scope lookup only; never dereference a closing lane's
+    // optional Boundary just to discover that this caller has no permit.
+    for(auto* frame = current_; frame; frame = frame->previous)
+      if(frame->host == host) return frame->control;
+    return {};
   }
   Code health() const noexcept { return health_.load(std::memory_order_acquire); }
   void fault(Host host) noexcept {
@@ -207,13 +220,16 @@ public:
 #if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
     try {
 #endif
-      permit.reset(new(std::nothrow) Permit(this, executor, number, *release));
+      permit.reset(new(std::nothrow) Permit(this, executor, number, *release, host.route));
       if(!permit) {
         entries_.refuse(*entry);
         releases_.refuse(*release);
         return {Code::allocation_failed};
       }
-      permit->prepare();
+      if(!permit->prepare()) {
+        entries_.refuse(*entry);
+        return {Code::allocation_failed};
+      }
       ff::uv_executor::task_t start([this, number, host, ticket = *entry]() noexcept {
         // This starts on the real FF owner. The explicit inline via/await
         // keeps both grant and refusal on that same lane; Python runs only

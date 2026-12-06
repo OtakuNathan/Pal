@@ -44,7 +44,8 @@ template <> struct Writer<file_read::Result> {
     return pack(ctx, static_cast<std::uint64_t>(source.failure), static_cast<std::uint64_t>(source.io.stage), static_cast<std::int64_t>(source.io.error),
                 source.io.error ? std::string(uv_err_name(source.io.error)) : std::string{}, source.io.data, static_cast<std::uint64_t>(result.view),
                 std::string(source.digest.data(), source.digest.size()), source.total, FileReadObject{start.get()}, static_cast<std::int64_t>(end), source.bom,
-                source.full, result.truncated, show, result.text, FileReadObject{blocks.get()}, FileReadObject{spans.get()});
+                source.full, result.truncated, show, result.text, FileReadObject{blocks.get()}, FileReadObject{spans.get()},
+                static_cast<std::uint64_t>(source.io.cancellation));
   }
 };
 }

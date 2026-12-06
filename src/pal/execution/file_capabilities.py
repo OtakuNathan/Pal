@@ -128,6 +128,7 @@ FILE_WRITE_GUIDANCE = ToolGuidance(
 _EFFECT_UNCERTAIN_CODES = frozenset({"WRITE_FAILED", "DELETE_FAILED"})
 
 _READ_RECOVERY_HINTS = {
+    "FILE_CANCELLED": "Inspect the original operation receipt. Cancellation does not undo an applied write; do not repeat applied edits.",
     "FILE_PLAN_FAILED": "No file mutation was submitted. Retry when the native file service is available.",
     "FILE_CONTEXT_CHANGED": "Repeat the read in the current execution context; the rejected result grants no file authority.",
     "FILE_NOT_FOUND": "Correct the path; use run_shell with rg --files or a bounded listing to locate the file.",

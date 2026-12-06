@@ -1,5 +1,6 @@
 #pragma once
 #include "owner_cell.hpp"
+#include "file_cancellation.hpp"
 #include <uv.h>
 #include <array>
 #include <cerrno>
@@ -66,12 +67,15 @@ enum class Stage : std::uint64_t {
   lock_close,
   allocation,
   submission,
-  backend
+  backend,
+  cancelled
 };
 struct Result {
   Stage stage = Stage::none;
   int uv_error = 0, system_error = 0;
   bool applied = false, directory_synced = false;
+  file_cancellation::Kind cancellation = file_cancellation::Kind::none;
+  bool work_started = false;
 };
 inline void require(bool value) noexcept {
   if(!value) std::terminate();
@@ -390,6 +394,7 @@ inline void transaction(State& state, Temporary& temporary) {
 #endif
 }
 inline void perform(State& state) {
+  state.result.work_started = true;
   require(state.phase.dispatch<Phase::Event::Start>());
   auto& input = state.request;
   if(input.bucket >= 256 || input.path.value.find('\0') != std::string::npos || input.lock_root.value.find('\0') != std::string::npos ||

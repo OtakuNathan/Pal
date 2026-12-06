@@ -9,9 +9,10 @@ from typing import Protocol, TypeAlias
 
 from pal.execution.file_state import FileMetadata
 from pal.execution.native_logical_state import _status
+from pal.execution.tool_facade import EffectOutcome, EffectReceipt, RetryDirective, ToolExecutionError
 
 IoRequest: TypeAlias = tuple[bytes, int]
-IoResult: TypeAlias = tuple[int, int, int, int, int, bytes, str]
+IoResult: TypeAlias = tuple[int, int, int, int, int, bytes, int, bool, str]
 
 
 class IoStage(IntEnum):
@@ -28,6 +29,7 @@ class IoStage(IntEnum):
     SUBMISSION = 10
     BACKEND = 11
     MKDIR = 12
+    CANCELLED = 13
 
 
 class NativeIoBinding(Protocol):
@@ -45,7 +47,12 @@ class NativeFileIo:
         _status('file observation', code)
         if value is None:
             raise RuntimeError('missing native file observation receipt')
-        raw_stage, _, _, _, _, data, symbol = value
+        raw_stage, error, _, _, _, data, cancellation, work_started, symbol = value
+        if cancellation:
+            raise ToolExecutionError('File operation cancelled.', error_code='FILE_CANCELLED',
+                effect_receipt=EffectReceipt(outcome=EffectOutcome.UNKNOWN if mode==2 and work_started else EffectOutcome.NOT_STARTED),
+                retry=RetryDirective.RECONCILE_FIRST if mode==2 and work_started else RetryDirective.SAFE,
+                details={'file_path': str(path), 'stage': raw_stage, 'uv_error': error, 'cancellation': cancellation, 'work_started': work_started})
         stage = IoStage(raw_stage)
         if stage is IoStage.ENCODING:
             # A strict UTF-8 decode reconstructs the public UnicodeDecodeError;
@@ -58,11 +65,11 @@ class NativeFileIo:
         return value
 
     def read(self, path: Path) -> tuple[str, int]:
-        _, _, _, mtime, _, data, _ = self._request(path, 0)
+        _, _, _, mtime, _, data, _, _, _ = self._request(path, 0)
         return data.decode('utf-8'), mtime
 
     def stat(self, path: Path) -> FileMetadata:
-        _, _, kind, mtime, size, _, _ = self._request(path, 1)
+        _, _, kind, mtime, size, _, _, _, _ = self._request(path, 1)
         return FileMetadata(kind, mtime, size)
 
     def mkdir(self, path: Path) -> None:

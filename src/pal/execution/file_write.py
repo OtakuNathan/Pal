@@ -50,8 +50,10 @@ ERR_BINARY_CONTENT = "BINARY_CONTENT"
 ERR_CONTENT_TOO_LARGE = "CONTENT_TOO_LARGE"
 ERR_WRITE_FAILED = "WRITE_FAILED"
 ERR_READ_FAILED = "READ_FAILED"
+ERR_FILE_CANCELLED = "FILE_CANCELLED"
 
 _ERROR_LLMS: dict[str, str] = {
+    ERR_FILE_CANCELLED: "File mutation cancelled before submission.",
     ERR_FILE_NOT_FOUND: "The specified file does not exist.",
     ERR_MISSING_CONTENT: "content is required and must be a string.",
     ERR_MISSING_FILE_PATH: "file_path is required.",
@@ -106,7 +108,9 @@ class FileWriteTool:
         try:
             plan = prepare_write(self.cache, resolved, "", content)
         except FilePlanError as exc:
-            return _err(RuntimeStatus.ERROR, ERR_WRITE_FAILED, file_path=str(resolved), details=str(exc))
+            return _err(RuntimeStatus.ERROR, ERR_FILE_CANCELLED if exc.cancellation else ERR_WRITE_FAILED,
+                effect_receipt=EffectReceipt(outcome=EffectOutcome.NOT_STARTED) if exc.cancellation else None,
+                file_path=str(resolved), details=str(exc))
         parent = resolved.parent
         parent_creation_attempted = not file_exists(parent)
         if parent_creation_attempted:
@@ -156,7 +160,9 @@ class FileWriteTool:
         try:
             plan = prepare_write(self.cache, resolved, cached.content, content)
         except FilePlanError as exc:
-            return _err(RuntimeStatus.ERROR, ERR_WRITE_FAILED, file_path=str(resolved), details=str(exc))
+            return _err(RuntimeStatus.ERROR, ERR_FILE_CANCELLED if exc.cancellation else ERR_WRITE_FAILED,
+                effect_receipt=EffectReceipt(outcome=EffectOutcome.NOT_STARTED) if exc.cancellation else None,
+                file_path=str(resolved), details=str(exc))
         try:
             atomic_compare_and_swap_utf8(
                 resolved,

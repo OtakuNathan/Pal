@@ -538,3 +538,40 @@ nonfinite or unrepresentable numeric values and non-scalar values for
 text fields are explicitly refused rather than silently manufacturing
 data. The original portable loader remains available for setup and
 independent legacy parity tests.
+
+
+`EXECUTION_FILE_CANCEL_ENABLED=1` connects admitted file operations to their
+scope's FF flow_controller. The native registry retains that FF handle with
+the running operation identity, and releases it at finish. Cancellation does
+not create a second business cancellation flag or executor. Its libuv hook
+requests uv_cancel; FF's flag remains authoritative. The adapter preserves
+FF's retained lifetime and exactly-once resume, and defers its continuation
+until the real after-work callback. End collects the owning result directly,
+so a later cancel-sensitive flow node cannot discard an applied CAS receipt.
+
+A cancelled observer/planner publishes no bytes or delivery spans. CAS returns
+the actual applied, directory_synced, work_started and original I/O status
+alongside the FF cancellation kind. A cancellation request cannot undo a
+replacement. The Python codec reports applied writes as DO_NOT_RETRY; work
+which was never started remains distinct from an admitted uncertain effect.
+Mkdir cancellation retains whether backend work started and conservatively
+reports possible parent effects. The new receipt layouts require paired
+native/Python artifacts; they are gated by the new capability, without an old
+layout or Python implementation fallback.
+
+The FF controller's published control-block size/alignment is reserved before
+constructing its handle. This avoids the generic lite_ptr constructor's
+throw-on-refusal path in exception-enabled images. Refusal returns a typed
+allocation error before callback admission, and a following scope still runs.
+The native fixture covers that refusal, pre-cancellation, read/render/text and
+I/O cancellation, already-applied/synced CAS, identity mismatch, duplicate
+cancel, and a withheld physical callback while close waits. It reuses the
+Jacquard-generated job/CAS topology; added guards verify physical join and
+monotonic applied/durability receipts, with two independent unsafe mutants.
+
+Registry cancellation targets a currently admitted operation. An accepted
+request acknowledges the FF signal; the original operation receipt decides
+what actually completed. It is not a guarantee of immediate interruption or
+rollback. Scope admission queued behind another compatibility callback, Python
+asyncio task cancellation, noninterruptible backend calls and replacement of
+the compatibility callback/thread-pool orchestration remain migration work.

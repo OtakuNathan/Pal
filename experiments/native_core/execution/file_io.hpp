@@ -14,7 +14,7 @@ struct Phase final : jacquard::FileIoPhase::Machine<Phase> {
 };
 static_assert(Phase::validate_rulebook());
 enum class Mode : std::uint64_t { read, stat, mkdir };
-enum class Stage : std::uint64_t { none, invalid, open, metadata, kind, read, close, encoding, allocation, capacity, submission, backend, mkdir };
+enum class Stage : std::uint64_t { none, invalid, open, metadata, kind, read, close, encoding, allocation, capacity, submission, backend, mkdir, cancelled };
 enum class Kind : std::uint64_t { other, file, directory };
 struct Request {
   file_commit::Bytes path;
@@ -42,6 +42,8 @@ struct Buffer {
   }
 };
 struct Result {
+  file_cancellation::Kind cancellation = file_cancellation::Kind::none;
+  bool work_started = false;
   Stage stage = Stage::none;
   int error = 0;
   Kind kind = Kind::other;
@@ -78,6 +80,7 @@ inline bool metadata(State& state, uv_stat_t const& info) noexcept {
   return true;
 }
 inline void read(State& state) noexcept {
+  state.result.work_started = true;
   int flags = O_RDONLY;
 #ifdef O_NONBLOCK
   flags |= O_NONBLOCK;

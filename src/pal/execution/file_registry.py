@@ -71,6 +71,9 @@ class FileRegistry:
         self._closed = False
         self._native_registry = native_registry
 
+    def cancel(self, scope: str, operation_id: str) -> bool:
+        return self._native_registry.cancel(scope, operation_id) if self._native_registry is not None else False
+
     def close(self):
         if self._native_registry is not None:
             return self._native_registry.close()

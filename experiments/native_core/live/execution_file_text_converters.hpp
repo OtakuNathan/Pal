@@ -36,7 +36,8 @@ template <> struct Writer<file_text::Result> {
   static PyObject* to(ContextT& ctx, file_text::Result const& value) {
     return pack(ctx, static_cast<std::uint64_t>(value.stage), static_cast<std::int64_t>(value.error), value.content, value.patch,
                 std::string(value.before_digest.data(), 64), std::string(value.after_digest.data(), 64), value.total,
-                static_cast<std::uint64_t>(value.match_count), value.applied, value.failures, value.standalone, value.inherited);
+                static_cast<std::uint64_t>(value.match_count), value.applied, value.failures, value.standalone, value.inherited,
+                static_cast<std::uint64_t>(value.cancellation));
   }
 };
 }

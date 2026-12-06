@@ -14,7 +14,7 @@ from pal.execution.tool_facade import EffectOutcome, EffectReceipt, RetryDirecti
 from pal.shared.diagnostics import exception_reason
 
 CommitRequest: TypeAlias = tuple[bytes, bytes, int, bytes | None, bytes, bool]
-CommitResult: TypeAlias = tuple[int, int, int, bool, bool, str]
+CommitResult: TypeAlias = tuple[int, int, int, bool, bool, int, bool, str]
 
 
 class NativeCommitBinding(Protocol):
@@ -49,6 +49,7 @@ class CommitStage(IntEnum):
     ALLOCATION = 24
     SUBMISSION = 25
     BACKEND = 26
+    CANCELLED = 27
 
 
 class NativeFileCommit:
@@ -65,11 +66,18 @@ class NativeFileCommit:
         _status('file commit', code)
         if value is None:
             raise RuntimeError('missing native file commit receipt')
-        raw_stage, uv_error, system_error, applied, directory_synced, symbol = value
+        raw_stage, uv_error, system_error, applied, directory_synced, cancellation, work_started, symbol = value
         try:
             stage = CommitStage(raw_stage)
         except ValueError as exc:
             raise RuntimeError('unknown native file commit stage') from exc
+        if cancellation:
+            outcome = EffectOutcome.APPLIED if applied else EffectOutcome.UNKNOWN if work_started else EffectOutcome.NOT_STARTED
+            raise ToolExecutionError('File operation cancelled; inspect the original receipt before retrying.',
+                error_code='FILE_CANCELLED', retry=RetryDirective.DO_NOT_RETRY if applied else RetryDirective.RECONCILE_FIRST if work_started else RetryDirective.SAFE,
+                effect_receipt=EffectReceipt(outcome=outcome),
+                details={'file_path': str(path), 'cancellation': cancellation, 'work_started': work_started,
+                         'applied': applied, 'directory_synced': directory_synced, 'stage': raw_stage, 'uv_error': uv_error, 'system_error': system_error})
         if stage is CommitStage.OK:
             if not applied:
                 raise RuntimeError('native commit success without replacement receipt')

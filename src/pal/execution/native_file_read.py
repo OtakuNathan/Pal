@@ -18,7 +18,7 @@ ReadRequest: TypeAlias = tuple[int, bytes, str, str, str, tuple[str, ...] | None
 ReadBlock: TypeAlias = tuple[int | str, int, bool, bool, bool]
 ReadSpan: TypeAlias = tuple[int, int, int, int, int, int, int]
 ReadResult: TypeAlias = tuple[int, int, int, str, bytes, int, str, int, int | str, int,
-    bool, bool, bool, bool, bytes, tuple[ReadBlock, ...], tuple[ReadSpan, ...]]
+    bool, bool, bool, bool, bytes, tuple[ReadBlock, ...], tuple[ReadSpan, ...], int]
 
 
 class NativeReadBinding(Protocol):
@@ -40,7 +40,9 @@ def read_view(binding: NativeReadBinding, store: int, path: Path, *, session: st
     _status('read file view', code)
     if value is None:
         raise RuntimeError('missing native file read view receipt')
-    failure, stage, _, symbol, diagnostic_bytes, kind, digest, total, start, end, bom, full, truncated, show_blocks, data, rows, spans = value
+    failure, stage, _, symbol, diagnostic_bytes, kind, digest, total, start, end, bom, full, truncated, show_blocks, data, rows, spans, cancellation = value
+    if cancellation or failure==7:
+        return _result(RuntimeStatus.ERROR, 'File read cancelled.', error_code='FILE_CANCELLED', file_path=file_key)
     if failure:
         if failure == 2:
             return _result(RuntimeStatus.ERROR, _ERROR_LLMS[ERR_FILE_NOT_FOUND], error_code=ERR_FILE_NOT_FOUND, file_path=file_key)

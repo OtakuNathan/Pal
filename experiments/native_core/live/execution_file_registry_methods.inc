@@ -11,7 +11,7 @@ logical::Receipt<file_registry::Error> file_registry_sync(file_registry::Sync re
 logical::Receipt<file_registry::Admission> file_registry_begin(file_registry::Begin request) noexcept {
   LogicalWithoutGil unlock;
   return lane_.file_registry_call<logical::Receipt<file_registry::Admission>>(
-      [request = std::move(request)](file_registry::Registry& registry, logical::StorePool& pool) mutable { return registry.begin(pool, std::move(request)); });
+      [request = std::move(request),control=lane_.file_registry_controller()](file_registry::Registry& registry, logical::StorePool& pool) mutable { return registry.begin(pool, std::move(request),std::move(control)); });
 }
 logical::Receipt<file_registry::Error> file_registry_finish(file_registry::Finish request) noexcept {
   LogicalWithoutGil unlock;
@@ -39,4 +39,8 @@ logical::Receipt<file_read::Result> file_registry_read_view(file_read::Request r
 logical::Receipt<file_text::Result> file_registry_text(file_text::Request request) noexcept {
   LogicalWithoutGil unlock;
   return lane_.file_registry_text(std::move(request));
+}
+logical::Status file_registry_cancel(file_registry::Cancel request) noexcept {
+  LogicalWithoutGil unlock;
+  return lane_.file_registry_call<logical::Status>([request=std::move(request)](file_registry::Registry& registry,logical::StorePool&) { return registry.cancel(request); });
 }

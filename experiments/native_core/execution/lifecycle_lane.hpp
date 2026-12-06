@@ -548,6 +548,7 @@ public:
         },
         R{logical::Code::closed}, R{logical::Code::full}, logical_shift);
   }
+  file_cancellation::Control file_registry_controller() const noexcept { return file_scope::Boundary::controller(this); }
   logical::Receipt<file_commit::Result> file_registry_commit(file_commit::Request request) noexcept {
     return file_backend_call<file_commit::Operation>(std::move(request));
   }
@@ -557,9 +558,9 @@ public:
   }
   logical::Receipt<file_read::Result> file_registry_read_view(file_read::Request request) noexcept {
     using R = logical::Receipt<file_read::Result>;
-    if(!file_scope_ || !file_scope_->inside()) return {logical::Code::invalid};
+    if(!file_registry_controller()) return {logical::Code::invalid};
     return boundary_command<R>(
-        [this, request = std::move(request)](auto receipt) mutable noexcept {
+        [this, request = std::move(request), control = file_registry_controller()](auto receipt) mutable noexcept {
           auto check = [this](file_read::Request const& request) {
             return logical_
                 .inspect<logical::Status>(request.store,
@@ -577,17 +578,17 @@ public:
             return logical_.apply<logical::Status>(result.source.request.store, [&](logical::Store& store) { return file_read::publish(store, result); });
           };
           auto sink = [receipt](R value) noexcept { receipt.deliver(std::move(value)); };
-          file_read::start(&loop_, std::move(request), std::move(check), std::move(authorize), std::move(publish), std::move(sink));
+          file_read::start(&loop_, std::move(request), std::move(check), std::move(authorize), std::move(publish), std::move(sink), control);
         },
         [](bool stopped) { return R{stopped ? logical::Code::closed : logical::Code::full}; }, logical_shift);
   }
   template <class Operation> logical::Receipt<typename Operation::Result> file_backend_call(typename Operation::Request request) noexcept {
     using R = logical::Receipt<typename Operation::Result>;
-    if(!file_scope_ || !file_scope_->inside()) return {logical::Code::invalid};
+    if(!file_registry_controller()) return {logical::Code::invalid};
     return boundary_command<R>(
-        [this, request = std::move(request)](auto receipt) mutable noexcept {
+        [this, request = std::move(request), control = file_registry_controller()](auto receipt) mutable noexcept {
           auto sink = [receipt](R result) noexcept { receipt.deliver(std::move(result)); };
-          file_backend::start<Operation>(&loop_, std::move(request), file_backend::Receiver<Operation, decltype(sink)>{std::move(sink)});
+          file_backend::start<Operation>(&loop_, std::move(request), file_backend::Receiver<Operation, decltype(sink)>{std::move(sink)}, control);
         },
         [](bool stopped) { return R{stopped ? logical::Code::closed : logical::Code::full}; }, logical_shift);
   }

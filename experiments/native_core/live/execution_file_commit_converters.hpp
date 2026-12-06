@@ -17,7 +17,8 @@ template <> struct Reader<file_commit::Request> {
 template <> struct Writer<file_commit::Result> {
   static PyObject* to(ContextT& ctx, file_commit::Result const& value) {
     return pack(ctx, static_cast<std::uint64_t>(value.stage), static_cast<std::int64_t>(value.uv_error), static_cast<std::int64_t>(value.system_error),
-                value.applied, value.directory_synced, value.uv_error ? std::string(uv_err_name(value.uv_error)) : std::string{});
+                value.applied, value.directory_synced, static_cast<std::uint64_t>(value.cancellation), value.work_started,
+                value.uv_error ? std::string(uv_err_name(value.uv_error)) : std::string{});
   }
 };
 }

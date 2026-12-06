@@ -26,6 +26,14 @@ struct Operation {
     require(state.phase.dispatch<Phase::Event::Fail>());
     require(state.phase.dispatch<Phase::Event::Join>());
   }
+  static void cancelled(State& state, file_cancellation::Kind kind) noexcept { state.result.cancellation = kind; }
+  static Result cancelled_result(file_cancellation::Kind kind) noexcept {
+    Result result;
+    result.stage = Stage::cancelled;
+    result.uv_error = UV_ECANCELED;
+    result.cancellation = kind;
+    return result;
+  }
   static Result consume(State& state) noexcept {
     require(state.phase.state() == Phase::State::Joined);
     return state.result;

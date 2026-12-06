@@ -98,3 +98,6 @@ END_MEMBER_CALLABLE_GROUP
 BEGIN_MEMBER_CALLABLE_GROUP(file_registry_text)
     DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<pal::native_v1::execution::file_text::Result>, pal::native_v1::execution::file_text::Request)
 END_MEMBER_CALLABLE_GROUP
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_cancel)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Status, pal::native_v1::execution::file_registry::Cancel)
+END_MEMBER_CALLABLE_GROUP
