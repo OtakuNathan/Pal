@@ -62,8 +62,15 @@ inline Sources interjections(ir::Json& records, std::string const& turn_id, ir::
 // Detached passive archive projection. The final redaction/preview masker
 // consumes these minimal rows at the existing archive boundary. Do not export
 // reasoning, tool arguments, structured output, replay, or unrelated metadata.
-inline TableOutcome project_archive_turn(ir::Json& records, std::string const& turn_id, ir::Json const& metadata, SubmissionSpan const& messages) {
+struct ArchiveProjection {
+  ir::Json rows = ir::Json::array();
+  // Frozen archive staging needs rows only. The same-capture checkpoint
+  // also exports the exact stored summary identities for reconciliation.
+  std::optional<std::set<std::string, std::less<>>> compact_ids;
+};
+inline TableOutcome project_archive_turn(ArchiveProjection& projection, std::string const& turn_id, ir::Json const& metadata, SubmissionSpan const& messages) {
   using namespace archive_detail;
+  auto& records = projection.rows;
   if(!metadata.is_object()) return {TableCode::invalid, "archive source header unavailable"};
   auto replies = field(metadata, "conversation_replies", ir::Json::array());
   if(!replies.is_array()) return {TableCode::schema, "invalid conversation reply ledger"};
@@ -72,7 +79,22 @@ inline TableOutcome project_archive_turn(ir::Json& records, std::string const& t
   for(std::size_t i = 0; i < messages.size(); ++i) {
     auto const& message = messages.at(i);
     message_ids.insert(message.message_id);
-    if(message.semantic_kind == "runtime_context_summary") continue;
+    if(message.semantic_kind == "runtime_context_summary") {
+      if(projection.compact_ids) {
+        auto history = message.metadata.find("conversation_history");
+        if(history != message.metadata.end()) {
+          if(!history->is_object()) return {TableCode::schema, "invalid archive summary reference"};
+          auto id = history->find("compact_op_id");
+          if(id != history->end()) {
+            // Legacy non-string scalars cannot match an outbox's string ID.
+            // Containers previously made the set construction fail.
+            if(id->is_object() || id->is_array()) return {TableCode::schema, "invalid archive summary reference"};
+            if(id->is_string()) projection.compact_ids->insert(id->get<std::string>());
+          }
+        }
+      }
+      continue;
+    }
     auto timestamp = annotation(message, message.owner.conversation.timestamp, "conversation_timestamp");
     if(message.role == ir::Role::user && (message.semantic_kind == "user_request" || message.semantic_kind == "user_interjection")) {
       auto origin = annotation(message, message.owner.conversation.origin, "conversation_origin", field(metadata, "conversation_input_kind", "unknown"));

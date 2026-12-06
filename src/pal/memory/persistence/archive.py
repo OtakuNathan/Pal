@@ -81,7 +81,8 @@ class HistoryArchiveStore:
         path.unlink()
         _fsync_directory(self.directory)
 
-    def reconcile(self, snapshot: dict, *, live_rows: list[dict] | None = None) -> None:
+    def reconcile(self, snapshot: dict, *, live_rows: list[dict] | None = None,
+                  compact_ids: frozenset[str] | None = None) -> None:
         """Use a successfully saved working state, never a speculative snapshot.
 
         A prepared batch may be abandoned only when its source is still in
@@ -91,13 +92,19 @@ class HistoryArchiveStore:
         with self._lock:
             payload = memory_payload(snapshot)
             incarnation = payload["history_root"]["incarnation"]
-            live = (record_keys(payload) if live_rows is None else
-                    {(incarnation, row["message_id"]) for row in live_rows})
-            compact_ids = {
-                message.get("metadata", {}).get("conversation_history", {}).get("compact_op_id")
-                for turn in payload["l1_turns"] for message in turn["messages"]
-                if message.get("semantic_kind") == "runtime_context_summary"
-            }
+            if live_rows is None:
+                if compact_ids is not None:
+                    raise ValueError("archive summary index has no matching row capture")
+                live = record_keys(payload)
+                compact_ids = frozenset(
+                    message.get("metadata", {}).get("conversation_history", {}).get("compact_op_id")
+                    for turn in payload["l1_turns"] for message in turn["messages"]
+                    if message.get("semantic_kind") == "runtime_context_summary"
+                )
+            else:
+                if compact_ids is None:
+                    raise ValueError("archive row capture has no matching summary index")
+                live = {(incarnation, row["message_id"]) for row in live_rows}
             batches = [(path, self._read(path)) for path in sorted(self.directory.glob("*.json"))]
 
             def is_committed(batch: dict) -> bool:

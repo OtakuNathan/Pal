@@ -105,11 +105,17 @@ class NativeArchiveRows:
     # Unredacted, detached archive candidates; only the archive boundary
     # may turn these into externally readable records.
     rows: list[dict[str, Any]] | None
+    compact_ids: frozenset[str] | None = None
 
     def require_rows(self) -> list[dict[str, Any]]:
         if self.code != 0 or self.rows is None:
             raise ValueError(f"native archive projection refused ({self.code}): {self.diagnostic}")
         return self.rows
+
+    def require_compact_ids(self) -> frozenset[str]:
+        if self.code != 0 or self.compact_ids is None:
+            raise ValueError(f"native archive summary index refused ({self.code}): {self.diagnostic}")
+        return self.compact_ids
 
 
 @dataclass(frozen=True)

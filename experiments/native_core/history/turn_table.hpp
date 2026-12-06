@@ -49,6 +49,7 @@ struct TableArchiveCheckpoint {
   TableCheckpoint checkpoint;
   TableOutcome archive_outcome;
   std::string archive_rows;
+  std::vector<std::string> compact_ids;
 };
 struct TableCutExtent {
   TableOutcome outcome;
@@ -2377,18 +2378,19 @@ public:
   [[nodiscard]] TableArchiveCheckpoint checkpoint_archive() {
     auto captured = checkpoint({});
     if(!captured.outcome) return {std::move(captured), {TableCode::invalid, "checkpoint capture refused"}, {}};
-    auto rows = ir::Json::array();
+    ArchiveProjection projection;
+    projection.compact_ids.emplace();
     for(auto const& record : current_.records) {
       auto visible = visible_series(record);
       if(auto* error = std::get_if<TableOutcome>(&visible)) return {std::move(captured), *error, {}};
       auto series = std::move(std::get<MessageSeries>(visible));
       auto extent = series->size();
-      auto outcome = project_archive_turn(rows, record.turn.id, record.turn.metadata, {std::move(series), 0, extent, {}});
+      auto outcome = project_archive_turn(projection, record.turn.id, record.turn.metadata, {std::move(series), 0, extent, {}});
       if(!outcome) return {std::move(captured), outcome, {}};
     }
-    auto encoded = rows.dump();
+    auto encoded = projection.rows.dump();
     if(encoded.size() > 256ull * 1024 * 1024) return {std::move(captured), {TableCode::limit, "archive capture exceeds transfer bound"}, {}};
-    return {std::move(captured), {}, std::move(encoded)};
+    return {std::move(captured), {}, std::move(encoded), {projection.compact_ids->begin(), projection.compact_ids->end()}};
   }
   [[nodiscard]] TablePosition restrict_compact_cut(FrozenSpanPin pin, SubmissionPosition floor) const {
     if(!pin.value) return {{TableCode::invalid, "missing frozen compact span"}};

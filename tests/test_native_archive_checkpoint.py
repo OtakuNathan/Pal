@@ -39,8 +39,13 @@ def _memory(table_factory, *, malformed=False):
 def test_native_archive_capture_is_bound_to_complete_snapshot_without_ir(
     native_module, table_factory, monkeypatch, tmp_path,
 ):
-    assert native_module.HISTORY_ARCHIVE_CHECKPOINT_ENABLED
+    assert native_module.HISTORY_ARCHIVE_CHECKPOINT_ENABLED == 2
     memory = _memory(table_factory)
+    memory.l1_store.turns.append(L1TurnIR(
+        "summary-turn", (LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("private summary"),),
+                                      message_id="summary", semantic_kind="runtime_context_summary",
+                                      metadata={"conversation_history": {"compact_op_id": "operation"}}),),
+        L1TurnState.SETTLED))
     memory.history_root.owner_state()
     port = MemoryRuntimeStatePort(memory)
     expected_payload = port.snapshot_state()
@@ -59,12 +64,24 @@ def test_native_archive_capture_is_bound_to_complete_snapshot_without_ir(
     rows = finalize_native_archive_rows(archive.require_rows())
     assert rows == expected_rows
     assert "secret-value" not in repr(rows)
+    assert archive.require_compact_ids() == frozenset({"operation"})
     writer = HistoryArchiveStore(tmp_path, ConversationTextJournal(tmp_path))
-    # The captured rows, not a second read/reconstitution of L1, supply the
-    # archive's live keys. No staged batches are needed for this assertion.
+    # The captured facts, not a second read/reconstitution of L1, supply
+    # both the live keys and the source's compact receipt identities.
     monkeypatch.setattr("pal.memory.persistence.archive.records_from_memory_payload",
                         lambda *args: pytest.fail("reconciliation materialized payload"))
-    writer.reconcile(snapshot, live_rows=rows)
+    payload = snapshot["modules"]["memory"]["payload"]
+    incarnation = payload["history_root"]["incarnation"]
+    archived = {"type": "message", "message_id": "retired-message", "turn_id": "retired",
+                "timestamp": "2000-01-01T12:00:00+00:00", "role": "user", "origin": "user",
+                "text": "archived visible text", "redacted": False,
+                "conversation_id": incarnation, "archive_op_id": "operation"}
+    writer.stage({"operation_id": "operation", "kind": "compact", "source_incarnation": incarnation,
+                  "timezone": str(writer.writer.timezone), "records": [archived]})
+    payload["l1_turns"] = object()
+    writer.reconcile(snapshot, live_rows=rows, compact_ids=archive.require_compact_ids())
+    assert writer.pending_count() == 0
+    assert writer.writer.contains_rows([archived])
 
 
 def test_archive_projection_refusal_retains_complete_checkpoint(
@@ -78,6 +95,34 @@ def test_archive_projection_refusal_retains_complete_checkpoint(
     assert archive is not None
     with pytest.raises(ValueError, match="invalid conversation reply ledger"):
         archive.require_rows()
+
+
+@pytest.mark.parametrize("history", [None, [], {"compact_op_id": []}])
+def test_malformed_summary_index_does_not_refuse_complete_checkpoint(table_factory, history):
+    memory = _memory(table_factory)
+    memory.l1_store.turns.append(L1TurnIR(
+        "summary-turn", (LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("summary text"),),
+                                     message_id="summary", semantic_kind="runtime_context_summary",
+                                     metadata={"conversation_history": history}),),
+        L1TurnState.SETTLED))
+    port = MemoryRuntimeStatePort(memory)
+    expected = port.snapshot_state()
+    payload, archive = port.snapshot_archive_state()
+    assert payload == expected
+    assert archive is not None
+    with pytest.raises(ValueError, match="invalid archive summary reference"):
+        archive.require_compact_ids()
+    with pytest.raises(ValueError, match="invalid archive summary reference"):
+        archive.require_rows()
+
+
+@pytest.mark.parametrize("version", [0, 1])
+def test_archive_capture_contract_refuses_old_receipt_at_binding(version):
+    from pal.memory.native_turn_storage import native_turn_table_factory
+    module = SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1, HISTORY_ROUND_ENABLED=1, HistoryTable=lambda *_: None,
+                             HISTORY_ARCHIVE_CHECKPOINT_ENABLED=version)
+    with pytest.raises(RuntimeError, match="unsupported native archive checkpoint receipt version"):
+        native_turn_table_factory(module)
 
 
 def test_archive_refusal_is_not_a_checkpoint_save_failure(tmp_path, monkeypatch):
