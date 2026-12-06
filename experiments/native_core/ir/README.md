@@ -61,6 +61,21 @@ fingerprint serialization exclude it. Diagnostic-only history changes
 do not invalidate the model projection. The other owner fields and
 ordered model controls still require the full Message cutover.
 
+## Conversation provenance (IR 26 / model ABI 85)
+
+Conversation origin and timestamp are typed owner annotations. Native
+history authors them directly, and a cold legacy converter detaches them
+from the message metadata map. The explicit durable record export
+restores their old JSON representation, including non-string legacy values
+and the distinction between absent and null. A combined interjection's
+nested source records also preserve their own annotations.
+
+The semantic encoder excludes the annotations. Model projection equality
+ignores them while record equality includes them; changing provenance does
+not invalidate a previously published model projection. This migrates
+conversation provenance storage, not the remaining context and protocol
+receipt fields in the full Message cutover.
+
 ## Frozen effective L and current R
 
 A native `Request` optionally carries a `FrozenLeftRef`; when present its
