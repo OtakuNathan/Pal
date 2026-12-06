@@ -5,15 +5,24 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import tempfile
-from typing import Any, cast
+from typing import Any, Protocol, TypeAlias
 
 from pal.execution.contracts import CapabilityResult
 from pal.execution.file_state import FileContentChangedError, _mutation_lock_bucket, file_cache_key
-from pal.execution.native_file_commit import NativeFileCommit
-from pal.execution.native_file_text import Plan, decode_plan
+from pal.execution.native_file_commit import NativeFileCommit, CommitRequest, CommitResult
+from pal.execution.native_file_text import Plan, decode_plan, Request as TextRequest, Reply as TextReply, Ranges
+from pal.execution.native_file_io import IoRequest
 from pal.execution.native_logical_state import _status
 from pal.execution.tool_facade import EffectOutcome, EffectReceipt, RetryDirective, ToolExecutionError
 from pal.shared import RuntimeStatus
+
+
+MutationRequest: TypeAlias = tuple[int, tuple[tuple[str, str, str], tuple[str, ...] | None], IoRequest, TextRequest, CommitRequest]
+MutationReply: TypeAlias = tuple[int, int, bool, CommitResult, TextReply, Ranges, tuple[str, ...], int, int]
+
+
+class NativeMutationBinding(Protocol):
+    def file_registry_mutation(self, request: MutationRequest) -> tuple[int, MutationReply | None]: ...
 
 
 @dataclass(frozen=True)
@@ -24,7 +33,7 @@ class Mutation:
     covered: tuple[tuple[int, int], ...]
 
 
-def mutate(binding: Any, store: int, path: Path, *, session: str, content: str,
+def mutate(binding: NativeMutationBinding, store: int, path: Path, *, session: str, content: str,
            edits: list[Any] | None, visible: frozenset[str] | None) -> Mutation | CapabilityResult:
     from pal.execution.file_edit import _validate_edit
     from pal.execution.file_write import _err
@@ -36,7 +45,7 @@ def mutate(binding: Any, store: int, path: Path, *, session: str, content: str,
     name, raw = str(path), os.fsencode(path)
     lock_root = Path(tempfile.gettempdir()) / 'pal-file-locks'
     bucket = _mutation_lock_bucket(file_cache_key(path))
-    request = (store, ((session, name, '0' * 64), tuple(sorted(visible)) if visible is not None else None),
+    request: MutationRequest = (store, ((session, name, '0' * 64), tuple(sorted(visible)) if visible is not None else None),
         (raw, 0), (int(edits is not None), name, b'', content.encode('utf-8'), False, (), wire),
         (raw, os.fsencode(lock_root), bucket, None, b'', False))
     code, value = binding.file_registry_mutation(request)
@@ -67,4 +76,4 @@ def mutate(binding: Any, store: int, path: Path, *, session: str, content: str,
     if failure and failure != 6:
         return _err(RuntimeStatus.ERROR, 'STALE_FILE' if owner_code == 5 else 'WRITE_FAILED', file_path=name,
             details=f'native mutation refused (failure={failure}, code={owner_code})')
-    return Mutation(decode_plan(text), bool(created), tuple(parents), cast(tuple[tuple[int, int], ...], covered))
+    return Mutation(decode_plan(text), bool(created), tuple(parents), covered)

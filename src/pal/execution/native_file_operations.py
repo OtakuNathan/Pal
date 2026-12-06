@@ -9,12 +9,13 @@ from pal.execution.native_file_commit import NativeCommitBinding, NativeFileComm
 from pal.execution.native_file_io import NativeFileIo, NativeIoBinding
 from pal.execution.native_file_read import NativeReadBinding
 from pal.execution.native_file_text import NativeTextBinding
+from pal.execution.native_file_mutation import NativeMutationBinding
 from pal.execution.native_logical_state import _status
 
 T = TypeVar('T')
 
 
-class NativeFileOperationBinding(NativeCommitBinding, NativeIoBinding, NativeReadBinding, NativeTextBinding, Protocol):
+class NativeFileOperationBinding(NativeCommitBinding, NativeIoBinding, NativeReadBinding, NativeTextBinding, NativeMutationBinding, Protocol):
     def file_registry_scope(self, body: Callable[[], None]) -> tuple[int, bool | None]: ...
 
 

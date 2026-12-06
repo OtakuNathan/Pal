@@ -220,9 +220,9 @@ class NativeLogicalState:
     def mutate_file(self, path: Path, *, session: str, content: str = '', edits: list[Any] | None = None,
                     visible: frozenset[str] | None = None) -> Mutation | CapabilityResult:
         from pal.execution.file_state import native_file_observation_port
-        from pal.execution.native_file_mutation import mutate
+        from pal.execution.native_file_mutation import NativeMutationBinding, mutate
         def invoke() -> Mutation | CapabilityResult:
-            return mutate(self._binding, self._store, path, session=session, content=content, edits=edits, visible=visible)
+            return mutate(cast(NativeMutationBinding, self._binding), self._store, path, session=session, content=content, edits=edits, visible=visible)
         return self.run_file_operation(invoke) if native_file_observation_port.get() is None else invoke()
 
     def close(self) -> None:
