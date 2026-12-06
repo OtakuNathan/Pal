@@ -201,6 +201,10 @@ template <Step Action> struct Operation {
       // Legacy CAS allocation can fail after parent creation; retain exact
       // physical facts, including a completed replacement or fsync.
       value.effect = value.physical->result;
+      if(value.effect.stage == file_commit::Stage::none) {
+        value.effect.stage = file_commit::Stage::allocation;
+        value.effect.uv_error = UV_ENOMEM;
+      }
       value.plan.content = std::move(value.physical->request.planned);
       value.physical.reset();
     }

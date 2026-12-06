@@ -6,6 +6,7 @@ import pytest
 from pal.execution.file_registry import FileRegistry, FileRegistryError
 from pal.execution.native_file_registry import NativeFileRegistry
 from tests.test_native_file_text import binding  # noqa: F401
+from tests.test_native_live_bridge import native_module  # noqa: F401
 
 
 def test_native_mutations_do_not_orchestrate_python_preimages(binding, tmp_path, monkeypatch):
