@@ -12,6 +12,7 @@ namespace {
 using namespace pal::native_v1::demo;
 using namespace std::chrono_literals;
 
+#if defined(__linux__)
 void the_owning_tree_is_accounted_for() {
   MemoryTotals totals;
   std::string diagnostic;
@@ -45,12 +46,33 @@ void the_monitor_keeps_the_largest_sample() {
   demo_test::require(peak.processes >= 1, "the peak covers the tree");
 }
 
+#else
+void unsupported_counters_do_not_report_success() {
+  MemoryTotals totals{1, 1, 1, 1};
+  std::string diagnostic;
+  demo_test::require(!sample_process_tree(::getpid(), totals, diagnostic), "unsupported sampling fails");
+  demo_test::require_contains(diagnostic, "unsupported", "unsupported sampling has an explicit diagnostic");
+  demo_test::require(totals.processes == 0 && totals.rss_bytes == 0 && totals.pss_bytes == 0, "no fabricated measurement");
+  demo_test::require(!wait_until_quiet(::getpid(), 20ms, 5s, diagnostic), "unsupported settling fails");
+  demo_test::require_contains(diagnostic, "unsupported", "settling does not falsely report a disappeared process");
+  TreeMemoryMonitor monitor{::getpid(), 5ms};
+  demo_test::require(!monitor.start(diagnostic), "unsupported monitoring fails before starting a thread");
+  demo_test::require_contains(diagnostic, "unsupported", "monitor start explains the unavailable counter");
+  demo_test::require(!monitor.stop(totals, diagnostic), "unsupported monitoring cannot produce a peak");
+  demo_test::require_contains(diagnostic, "unsupported", "monitor stop explains the unavailable counter");
+}
+#endif
+
 } // namespace
 
 int main() {
+#if defined(__linux__)
   the_owning_tree_is_accounted_for();
   a_missing_root_is_not_an_empty_sample();
   a_quiet_tree_settles();
   the_monitor_keeps_the_largest_sample();
+#else
+  unsupported_counters_do_not_report_success();
+#endif
   return demo_test::finish();
 }

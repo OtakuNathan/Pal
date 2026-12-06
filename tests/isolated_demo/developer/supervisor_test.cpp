@@ -18,7 +18,7 @@ std::filesystem::path scratch_root() { return std::filesystem::temp_directory_pa
 
 void a_finished_child_reports_its_exit_code() {
   std::string diagnostic;
-  auto child = ChildProcess::spawn(LaunchSpec{"/bin/true", {}, {}, {}}, diagnostic);
+  auto child = ChildProcess::spawn(LaunchSpec{"/bin/sh", {"-c", "exit 0"}, {}, {}}, diagnostic);
   demo_test::require(child.has_value(), "a literal executable path spawns: " + diagnostic);
   if(!child) { return; }
   auto const status = child->wait(10s);
@@ -32,7 +32,7 @@ void a_finished_child_reports_its_exit_code() {
 
 void a_nonzero_exit_is_visible() {
   std::string diagnostic;
-  auto child = ChildProcess::spawn(LaunchSpec{"/bin/false", {}, {}, {}}, diagnostic);
+  auto child = ChildProcess::spawn(LaunchSpec{"/bin/sh", {"-c", "exit 1"}, {}, {}}, diagnostic);
   demo_test::require(child.has_value(), "the failing child spawns");
   if(!child) { return; }
   auto const status = child->wait(10s);

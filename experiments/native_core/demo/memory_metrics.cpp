@@ -12,6 +12,7 @@
 namespace pal::native_v1::demo {
 namespace {
 
+#if defined(__linux__)
 constexpr auto kSamplePause = std::chrono::milliseconds{10};
 
 struct ProcStat {
@@ -104,10 +105,15 @@ bool read_process_memory(pid_t pid, MemoryTotals& totals) {
   return false;
 }
 
+#else
+constexpr auto kUnsupported = "Linux /proc process-tree counters are unsupported on this platform";
+#endif
+
 } // namespace
 
 bool sample_process_tree(pid_t root, MemoryTotals& totals, std::string& diagnostic) {
   totals = MemoryTotals{};
+#if defined(__linux__)
   auto const stats = collect_stats();
   if(stats.find(root) == stats.end()) {
     diagnostic = "/proc counters are unavailable for the process tree rooted at " + std::to_string(root);
@@ -119,9 +125,15 @@ bool sample_process_tree(pid_t root, MemoryTotals& totals, std::string& diagnost
   }
   diagnostic.clear();
   return true;
+#else
+  (void)root;
+  diagnostic = kUnsupported;
+  return false;
+#endif
 }
 
 bool wait_until_quiet(pid_t root, std::chrono::milliseconds quiet, std::chrono::milliseconds timeout, std::string& diagnostic) {
+#if defined(__linux__)
   auto const deadline = std::chrono::steady_clock::now() + timeout;
   auto const started = std::chrono::steady_clock::now();
   std::uint64_t previous = 0;
@@ -153,6 +165,13 @@ bool wait_until_quiet(pid_t root, std::chrono::milliseconds quiet, std::chrono::
   }
   diagnostic = "process tree did not stay CPU-quiet for " + std::to_string(quiet.count()) + " ms before the timeout";
   return false;
+#else
+  (void)root;
+  (void)quiet;
+  (void)timeout;
+  diagnostic = kUnsupported;
+  return false;
+#endif
 }
 
 TreeMemoryMonitor::TreeMemoryMonitor(pid_t root, std::chrono::milliseconds interval) : root_{root}, interval_{interval} {}
@@ -164,6 +183,7 @@ TreeMemoryMonitor::~TreeMemoryMonitor() {
 }
 
 bool TreeMemoryMonitor::start(std::string& diagnostic) {
+#if defined(__linux__)
   if(running_) {
     diagnostic.clear();
     return true;
@@ -178,9 +198,14 @@ bool TreeMemoryMonitor::start(std::string& diagnostic) {
   }
   diagnostic.clear();
   return true;
+#else
+  diagnostic = kUnsupported;
+  return false;
+#endif
 }
 
 bool TreeMemoryMonitor::stop(MemoryTotals& peak, std::string& diagnostic) {
+#if defined(__linux__)
   running_ = false;
   if(thread_.joinable()) { thread_.join(); }
   std::lock_guard<std::mutex> lock{mutex_};
@@ -191,6 +216,11 @@ bool TreeMemoryMonitor::stop(MemoryTotals& peak, std::string& diagnostic) {
   peak = peak_;
   diagnostic.clear();
   return true;
+#else
+  peak = MemoryTotals{};
+  diagnostic = kUnsupported;
+  return false;
+#endif
 }
 
 void TreeMemoryMonitor::run() {
