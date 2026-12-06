@@ -5,11 +5,13 @@ import hashlib
 import json
 from pathlib import Path
 import threading
+from typing import Any, Sequence
 
 from pal.foundation.encryption import EncryptedJsonEnvelopeCodec
 from pal.memory.persistence.checkpoint import _fsync_directory, atomic_json
 from pal.memory.persistence.conversation import ConversationTextJournal, records_from_memory_payload
 from pal.memory.persistence.migration import migrate_history
+from pal.memory.persistence.native_archive_plan import ArchiveDecision, ArchiveDisposition, NativeArchivePlanner, RecordKey
 
 
 def memory_payload(snapshot: dict) -> dict:
@@ -21,13 +23,37 @@ def record_keys(payload: dict) -> set[tuple[str, str]]:
     return {(incarnation, row["message_id"]) for row in records_from_memory_payload(payload)}
 
 
+def _portable_archive_plan(incarnation: str, live: set[RecordKey], compact_ids: frozenset[Any],
+                           batches: Sequence[dict[str, Any]]) -> tuple[ArchiveDecision, ...]:
+    def is_committed(batch: dict) -> bool:
+        return (batch["state"] == "committed" or
+                (batch["kind"] == "compact" and batch["source_incarnation"] == incarnation
+                 and batch["operation_id"] in compact_ids) or
+                (batch["kind"] == "reset" and batch.get("target_incarnation") == incarnation))
+
+    covered = {(row["conversation_id"], row["message_id"])
+               for batch in batches if is_committed(batch) for row in batch["records"]}
+    decisions = []
+    for index, batch in sorted(enumerate(batches), key=lambda pair: not is_committed(pair[1])):
+        keys = {(row["conversation_id"], row["message_id"]) for row in batch["records"]}
+        if is_committed(batch):
+            disposition = ArchiveDisposition.OVERLAP if keys & live else ArchiveDisposition.PUBLISH
+        elif (batch["source_incarnation"] == incarnation and keys <= live) or keys <= covered:
+            disposition = ArchiveDisposition.RETIRE_COVERED
+        else:
+            disposition = ArchiveDisposition.VERIFY_PUBLISHED
+        decisions.append((index, disposition))
+    return tuple(decisions)
+
+
 class HistoryArchiveStore:
-    def __init__(self, root: Path, writer: ConversationTextJournal):
+    def __init__(self, root: Path, writer: ConversationTextJournal, *, planner: NativeArchivePlanner | None = None):
         self.root = root
         self.writer = writer
         self.directory = root / "data" / "core" / "history-outbox"
         self.codec = EncryptedJsonEnvelopeCodec(root, "pal_resident_history_outbox_v1")
         self._lock = threading.RLock()
+        self._plan = planner.plan if planner is not None else _portable_archive_plan
 
     def _path(self, operation_id: str) -> Path:
         return self.directory / (hashlib.sha256(operation_id.encode("utf-8")).hexdigest() + ".json")
@@ -107,30 +133,23 @@ class HistoryArchiveStore:
                 live = {(incarnation, row["message_id"]) for row in live_rows}
             batches = [(path, self._read(path)) for path in sorted(self.directory.glob("*.json"))]
 
-            def is_committed(batch: dict) -> bool:
-                return (batch["state"] == "committed" or
-                        (batch["kind"] == "compact" and batch["source_incarnation"] == incarnation
-                         and batch["operation_id"] in compact_ids) or
-                        (batch["kind"] == "reset" and batch.get("target_incarnation") == incarnation))
-
-            covered = {(row["conversation_id"], row["message_id"])
-                       for _, batch in batches if is_committed(batch) for row in batch["records"]}
-            for path, batch in sorted(batches, key=lambda pair: not is_committed(pair[1])):
-                keys = {(row["conversation_id"], row["message_id"]) for row in batch["records"]}
-                committed = is_committed(batch)
-                if not committed:
+            for index, decision in self._plan(incarnation, live, compact_ids, [batch for _, batch in batches]):
+                path, batch = batches[index]
+                if decision is ArchiveDisposition.RETIRE_COVERED:
+                    self._retire(path)
+                    continue
+                if decision is ArchiveDisposition.VERIFY_PUBLISHED:
                     writer = self.writer if batch["timezone"] == str(self.writer.timezone) else ConversationTextJournal(
                         self.root, batch["timezone"])
                     # A cancelled compact's staging thread can finish while
                     # reset archives the same source. The reset batch (or its
                     # published rows) is evidence that this late batch is safe
                     # to retire, not an unknown orphan that blocks forever.
-                    if ((batch["source_incarnation"] == incarnation and keys <= live)
-                            or keys <= covered or writer.contains_rows(batch["records"])):
+                    if writer.contains_rows(batch["records"]):
                         self._retire(path)
                         continue
                     raise ValueError("history archive ownership cannot be established")
-                if keys & live:
+                if decision is ArchiveDisposition.OVERLAP:
                     raise ValueError("committed history archive still overlaps working dialogue")
                 if batch["state"] != "committed":
                     batch["state"] = "committed"

@@ -748,6 +748,10 @@ BEGIN_CALLABLE_GROUP(decode_retired_memory_checkpoint_metadata)
     DECL_CALLABLE(::pal::native_v1::persistence::memory_metadata::Receipt, ::pal::native_v1::persistence::memory_metadata::Query)
 END_CALLABLE_GROUP
 
+BEGIN_CALLABLE_GROUP(plan_archive_reconciliation)
+    DECL_CALLABLE(::pal::native_v1::persistence::archive::Receipt, ::pal::native_v1::persistence::archive::Query)
+END_CALLABLE_GROUP
+
 BEGIN_CALLABLE_GROUP(load_runtime_config)
     DECL_CALLABLE(::pal::native_v1::config::LoadReceipt, std::string)
 END_CALLABLE_GROUP

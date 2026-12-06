@@ -16,6 +16,7 @@
 #include "pal_native/runtime_config.hpp"
 #include "pal_native/resident_manifest.hpp"
 #include "pal_native/memory_checkpoint_metadata.hpp"
+#include "pal_native/archive_plan.hpp"
 #include "pal_native/reply_stream.hpp"
 #include "../prompt/layout.hpp"
 #include "../prompt/render.hpp"
@@ -134,6 +135,10 @@ decode_retired_memory_checkpoint_metadata(::pal::native_v1::persistence::memory_
   WithoutGil unlock;
   value.projection = ::pal::native_v1::persistence::memory_metadata::Projection::retired;
   return ::pal::native_v1::persistence::memory_metadata::decode(std::move(value));
+}
+inline ::pal::native_v1::persistence::archive::Receipt plan_archive_reconciliation(::pal::native_v1::persistence::archive::Query value) {
+  WithoutGil unlock;
+  return ::pal::native_v1::persistence::archive::plan(std::move(value));
 }
 inline ::pal::native_v1::config::LoadReceipt load_runtime_config(std::string path) {
   WithoutGil unlock;
@@ -295,6 +300,7 @@ template <> struct py_backend::converter<pal_live::SessionPlacement> {
 #include "runtime_config_converters.hpp"
 #include "resident_manifest_converters.hpp"
 #include "memory_checkpoint_metadata_converters.hpp"
+#include "archive_plan_converters.hpp"
 #include "reply_stream_converters.hpp"
 #include "execution_rank_converters.hpp"
 #include "execution_logical_converters.hpp"
@@ -846,6 +852,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::export_validate_resident_header(*state->context, module, portal::pal_live::validate_resident_header);
     portal::export_decode_memory_checkpoint_metadata(*state->context, module, portal::pal_live::decode_memory_checkpoint_metadata);
     portal::export_decode_retired_memory_checkpoint_metadata(*state->context, module, portal::pal_live::decode_retired_memory_checkpoint_metadata);
+    portal::export_plan_archive_reconciliation(*state->context, module, portal::pal_live::plan_archive_reconciliation);
     portal::exports::ExecutionSearchRank::register_all(*state->context, module);
     portal::exports::ExecutionGate::register_all(*state->context, module);
     portal::exports::ExecutionResultPolicy::register_all(*state->context, module);

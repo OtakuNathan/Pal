@@ -65,7 +65,8 @@ def test_native_archive_capture_is_bound_to_complete_snapshot_without_ir(
     assert rows == expected_rows
     assert "secret-value" not in repr(rows)
     assert archive.require_compact_ids() == frozenset({"operation"})
-    writer = HistoryArchiveStore(tmp_path, ConversationTextJournal(tmp_path))
+    from pal.memory.persistence.native_archive_plan import NativeArchivePlanner
+    writer = HistoryArchiveStore(tmp_path, ConversationTextJournal(tmp_path), planner=NativeArchivePlanner(native_module))
     # The captured facts, not a second read/reconstitution of L1, supply
     # both the live keys and the source's compact receipt identities.
     monkeypatch.setattr("pal.memory.persistence.archive.records_from_memory_payload",

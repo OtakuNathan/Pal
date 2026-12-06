@@ -1,5 +1,6 @@
 #include "pal_native/resident_manifest.hpp"
 #include "pal_native/memory_checkpoint_metadata.hpp"
+#include "pal_native/archive_plan.hpp"
 #if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
 #error Resident manifest driver must compile without exceptions
 #endif
@@ -94,4 +95,22 @@ int main() {
                                         "\x80";
   auto legacy = meta::decode({{invalid_projection, invalid_projection + sizeof(invalid_projection) - 1}, meta::Projection::retired});
   if(legacy.code != meta::Code::invalid_legacy_projection || legacy.field != "l2_entries") return 17;
+  namespace archive = pal::native_v1::persistence::archive;
+  archive::Query archive_query{"current",
+                               {{"current", "live"}},
+                               {"summary"},
+                               {{archive::Kind::compact, archive::State::prepared, "late", "old", {}, {"a"}},
+                                {archive::Kind::reset, archive::State::prepared, "reset", "old", std::string("current"), {"a"}},
+                                {archive::Kind::compact, archive::State::prepared, "summary", "current", {}, {"live"}},
+                                {archive::Kind::compact, archive::State::prepared, "uncertain", "old", {}, {"b"}}}};
+  auto planned = archive::plan(archive_query);
+  if(planned.code != archive::Code::ok || planned.decisions.size() != 4) return 18;
+  using D = archive::Disposition;
+  if(planned.decisions[0].index != 1 || planned.decisions[0].disposition != D::publish || planned.decisions[1].index != 2 ||
+     planned.decisions[1].disposition != D::overlap || planned.decisions[2].index != 0 || planned.decisions[2].disposition != D::retire_covered ||
+     planned.decisions[3].index != 3 || planned.decisions[3].disposition != D::verify_published)
+    return 19;
+  archive_query.batches.back().kind = static_cast<archive::Kind>(99);
+  auto invalid = archive::plan(std::move(archive_query));
+  if(invalid.code != archive::Code::invalid || !invalid.decisions.empty()) return 20;
 }
