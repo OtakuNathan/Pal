@@ -121,7 +121,9 @@ public:
   std::string message_id() const { return response.message.message_id; }
   std::string generation_id() const { return response.provider_generation_id; }
   void remember_provider_metadata(std::string name, ir::Json value) {
-    response.message.metadata["provider_response_metadata"][std::move(name)] = std::move(value);
+    auto& diagnostics = response.message.owner.provider_diagnostics;
+    if(!diagnostics) diagnostics.emplace(ir::Json::object());
+    (*diagnostics)[std::move(name)] = std::move(value);
   }
   bool has_parts() const noexcept { return !response.message.parts.empty(); }
   // A detached raw inventory for a model's rare recovery-replay proof.

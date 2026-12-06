@@ -275,7 +275,7 @@ def test_native_history_projection_batch_identity_and_left_recipe(native_module,
     user = LLMMessageIR(MessageRole.USER, (TextPartIR("settled input"),), message_id="user",
                         metadata={"conversation_origin": "test"})
     assistant = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("settled output"),), message_id="assistant",
-                             metadata={"committed_items": []})
+                             metadata={"committed_items": [], "provider_response_metadata": {"container": {"id": "old"}}})
     hidden = LLMMessageIR(MessageRole.DEVELOPER, (TextPartIR("retired context"),), message_id="hidden",
                           semantic_kind="pal_prompt_context", metadata={"pal_authored": True})
     excluded = LLMMessageIR(MessageRole.USER, (TextPartIR("not selected"),), message_id="excluded")
@@ -302,12 +302,18 @@ def test_native_history_projection_batch_identity_and_left_recipe(native_module,
         promoted = host.synchronize_left("endpoint", "scope", preamble, (again, other_batch), base=token)
         assert promoted.count == 4 and promoted.token != token.token
         updated_user = replace(user, metadata={"conversation_timestamp": "new timestamp"})
-        updated = replace(turn, revision=4, messages=(hidden, updated_user, assistant, excluded))
+        updated_assistant = replace(assistant, provider_diagnostics={"container": {"id": "new"}})
+        updated = replace(turn, revision=4, messages=(hidden, updated_user, updated_assistant, excluded))
         store.replace(updated)
+        assert store.get("turn").messages[2].provider_diagnostics == {"container": {"id": "new"}}
+        assert "provider_response_metadata" not in store.get("turn").messages[2].metadata
         assert store.native_projection_batch(turn) is None
         assert store.get("turn").messages[1].metadata == updated_user.metadata
         updated_batch = store.native_projection_batch(updated)
         assert updated_batch is not None and updated_batch.record_token != batch.record_token
+        code, _, payload = store._records._native.read("turn", updated_batch.record_token)
+        assert code == TableCode.OK
+        assert json.loads(payload)["messages"][2]["metadata"]["provider_response_metadata"] == {"container": {"id": "new"}}
         assert host.synchronize_left("endpoint", "scope", preamble, (updated_batch, other_batch), base=promoted) == promoted
         changed = replace(updated, revision=5, messages=(hidden, replace(updated_user, parts=(TextPartIR("changed"),)), assistant, excluded))
         store.replace(changed)

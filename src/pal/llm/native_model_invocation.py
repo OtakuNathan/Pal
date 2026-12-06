@@ -37,7 +37,7 @@ from pal.llm.native_model_service import (
 )
 from pal.llm.request_contracts import NativeGenerationInput
 from pal.llm.shapes.base import EncodedRequest, ShapeContext
-from pal.llm.serde import message_to_payload
+from pal.llm.serde import semantic_message_to_payload
 from pal.llm.transport_contracts import (
     LLMHTTPTransportError, LLMProviderStartedError, LLMStreamCancelledError, LLMTransportError,
     LLMStreamControl,
@@ -144,7 +144,7 @@ class _LeftFingerprint:
                 return tuple(item for child in value for item in identity(child))
             return (id(value) if value is not None else None,)
         owners = identity(selected.pins) if selected is not None else ()
-        canonical = json.dumps(message_to_payload(authored), ensure_ascii=False, allow_nan=False,
+        canonical = json.dumps(semantic_message_to_payload(authored), ensure_ascii=False, allow_nan=False,
                                sort_keys=True, separators=(",", ":")).encode()
         return cls(weakref.ref(message), hashlib.sha256(canonical).digest(), owners)
 
@@ -1377,7 +1377,7 @@ def _measured_layout(endpoint: str, request: LLMRequestIR, bridge: NativeProject
         if recipe.frozen_preamble is not None and recipe.frozen_preamble.wire_handle is not None:
             prefix = (recipe.frozen_preamble.wire_handle,)
         elif recipe.preamble_count:
-            preamble = json.dumps([message_to_payload(_sanitize_message(m, marker_evidence=bridge is not None and bridge.host.supports_marker_evidence))
+            preamble = json.dumps([semantic_message_to_payload(_sanitize_message(m, marker_evidence=bridge is not None and bridge.host.supports_marker_evidence))
                                    for m in request.messages[:recipe.preamble_count]],
                                   ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         leading = (bridge.host.stable_pins(recipe.batches, recipe=recipe, prefix=prefix, raw=False)

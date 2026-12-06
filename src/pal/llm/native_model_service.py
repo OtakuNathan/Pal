@@ -23,7 +23,7 @@ from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.output_recovery import RecoveryPolicyInput, OutputRecoverySettings
 from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, LLMResponseDeltaKind, NativePresentationUpdate, NativeFrozenPreamble, NativeProjectedMessages, NativeCompactBatch, NativeCompactOutput, NativeCompactPayload, NativeCompactPrefix, NativeSealedCompactMarker, NativeHistoryBatch, NativeHistoryFacts, NativeHistoryProjection, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
 from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix
-from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, request_from_payload, semantic_request_envelope, response_from_native_facts, response_from_payload
+from pal.llm.serde import message_from_payload, semantic_message_to_payload, part_from_payload, request_from_payload, semantic_request_envelope, response_from_native_facts, response_from_payload
 from pal.llm.transport_contracts import LLMTransportError
 from pal.llm.response_evidence import NativeProviderEvidence
 from pal.llm.native_diagnostic_values import NativeDiagnosticFrames
@@ -1682,7 +1682,7 @@ class NativeModelHost:
         suffix = ""
         if messages:
             authored = self._inline_messages(messages, slots) if self._compact_slots else messages
-            suffix = json.dumps([message_to_payload(message) for message in authored],
+            suffix = json.dumps([semantic_message_to_payload(message) for message in authored],
                                 ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         value: BudgetSurfaceWire = (
             suffix, tuple(slots), policy.native_policy_pin, policy.temperature, policy.tool_choice,
@@ -1718,7 +1718,7 @@ class NativeModelHost:
         slots: list[MessageSlot] = []
         authored = self._inline_messages(segment, slots) if self.supports_pinned_message_slots else segment
         try:
-            payload = json.dumps([message_to_payload(message) for message in authored],
+            payload = json.dumps([semantic_message_to_payload(message) for message in authored],
                                  ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         except NativeModelError as exc:
             raise NativeLeftError(LeftCode.SCHEMA, exc.failure.diagnostic) from exc
@@ -1755,7 +1755,7 @@ class NativeModelHost:
             payload = "[]"
             prefix = (preamble.wire_handle,)
         else:
-            payload = json.dumps([message_to_payload(message) for message in preamble],
+            payload = json.dumps([semantic_message_to_payload(message) for message in preamble],
                                  ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         pins = self.stable_pins(batches, recipe=recipe, prefix=prefix, raw=False)
         code, diagnostic, token, count = self._require().synchronize_left((access, payload, pins))
@@ -1783,7 +1783,7 @@ class NativeModelHost:
         else:
             if recipe is not None:
                 pins = self.stable_pins(recipe.batches, recipe=recipe, raw=True)
-            payload = (json.dumps([message_to_payload(message) for message in preamble],
+            payload = (json.dumps([semantic_message_to_payload(message) for message in preamble],
                                   ensure_ascii=False, allow_nan=False, separators=(",", ":")) if preamble else "[]")
         if typed_surface:
             right_payload, right_pin, tools = self._encode_budget_surface(request, right)
@@ -1888,7 +1888,7 @@ class NativeModelHost:
         pin = response.native_response_pin
         value = pin.handle if pin is not None else None
         if value is None:
-            value = json.dumps(message_to_payload(response), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+            value = json.dumps(semantic_message_to_payload(response), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         binding = self._require()
         if usage_prefix is not None:
             if usage_prefix.source() is not request or usage_prefix.binding != (endpoint, scope):

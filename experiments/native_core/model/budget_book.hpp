@@ -19,7 +19,7 @@ inline Reply reply_error(ir::Error error) noexcept {
 // local metadata do not grant prefix equality.
 using Fingerprint = std::array<unsigned char, SHA256_DIGEST_LENGTH>;
 inline ir::Result<Fingerprint> fingerprint(ir::MessageView message) {
-  auto encoded = ir::encode_message(message);
+  auto encoded = ir::encode_semantic_message(message);
   if(auto* error = std::get_if<ir::Error>(&encoded)) return *error;
   auto value = std::move(std::get<0>(encoded));
   ir::Json content;

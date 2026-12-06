@@ -13,7 +13,8 @@ from pal.llm.ir import (
     GenerationPolicyIR, ThinkingLevel, TextPartIR, ImagePartIR, ReasoningPartIR,
     ArtifactRefPartIR, ReplayEnvelope, WireShape,
 )
-from pal.llm.serde import message_to_payload, request_to_payload, response_to_payload
+from pal.llm.serde import (message_from_payload, message_to_payload, request_to_payload, response_to_payload,
+                           semantic_message_to_payload, semantic_request_envelope)
 from pal.shared.tool_protocol import ToolCallIR, ToolResultIR, ToolDefinitionIR, EffectOutcome
 from pal.shared.result_snapshot import ResultSnapshotRef
 
@@ -72,6 +73,27 @@ def test_canonical_request_and_response(driver):
             reported_fields=("input_tokens",), raw_input_tokens=110, final=True), provider_generation_id="reply", attempt_ids=("attempt",))
     payload = json.loads(json.dumps(response_to_payload(reply)))
     assert run(driver, "response", payload) == payload
+
+
+def test_provider_diagnostics_are_preserved_in_owner_records_not_model_messages(driver):
+    record = message_to_payload(messages()[3])
+    diagnostics = {"container": {"id": "fixture"}, "unknown_activity_count": 2}
+    record["metadata"]["provider_response_metadata"] = diagnostics
+    imported = message_from_payload(record)
+    assert imported.provider_diagnostics == diagnostics
+    assert "provider_response_metadata" not in imported.metadata
+    assert message_to_payload(imported) == record
+    assert run(driver, "messages", [record]) == [record]
+    semantic = semantic_message_to_payload(imported)
+    assert semantic["metadata"] == {}
+    request = LLMRequestIR((imported,), (), GenerationPolicyIR(128))
+    legacy = request_to_payload(request)
+    assert run(driver, "request", legacy) == legacy
+    assert run(driver, "semantic_request", legacy) == semantic_request_envelope(request, request.messages, request.tools)
+    malformed = {**record, "metadata": {"provider_response_metadata": []}}
+    run(driver, "messages", [malformed], valid=False)
+    with pytest.raises(ValueError, match="invalid provider diagnostic"):
+        message_from_payload(malformed)
 
 
 def test_native_boundary_rejects_invalid_authority_and_numeric_loss(driver):

@@ -89,13 +89,6 @@ inline std::optional<Failure> validate_messages(EndpointConfig const& config, ir
       return failure(FailureKind::unsupported, Extent::not_submitted, "native converter message feature not yet implemented");
     // Committed item evidence is local metadata, not wire authority.
     auto fields = m.metadata.size();
-    // Provider-reported terminal diagnostics are opaque satellites; they
-    // never participate in request encoding or tool authorization.
-    if(m.metadata.contains("provider_response_metadata")) {
-      if(m.role != ir::Role::assistant || !m.metadata.read_field("provider_response_metadata", false, [](ir::Json const& v) { return v.is_object(); }))
-        return invalid_shape_request("invalid provider response metadata");
-      --fields;
-    }
     if(m.metadata.contains("continuity_part_index") && m.metadata.continuity_start()) --fields;
     if(m.role == ir::Role::assistant && m.metadata.is_true("protocol_tool_inventory_adapted")) --fields;
     if(m.metadata.contains("preserve_replay_for_output_recovery")) {

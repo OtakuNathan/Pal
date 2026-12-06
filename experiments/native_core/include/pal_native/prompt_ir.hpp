@@ -92,6 +92,10 @@ struct Replay {
   Json payload = Json::object();
   std::optional<Json> source_payload;
 };
+// Provider diagnostics are owner data, not a model-protocol annotation.
+struct MessageOwnerRecord {
+  std::optional<Json> provider_diagnostics;
+};
 struct Message {
   Role role = Role::user;
   std::vector<Part> parts;
@@ -102,6 +106,7 @@ struct Message {
   std::optional<Replay> replay;
   Json metadata = Json::object();
   Scope instruction_scope = Scope::persistent;
+  MessageOwnerRecord owner{};
 };
 enum class MetadataSelection { all, model };
 inline bool history_local_field(std::string_view key) noexcept {
@@ -372,6 +377,23 @@ struct MessageView {
     return read_optional_replay([fn = std::move(fn)](std::optional<Replay> const& value) mutable {
       if(!value) std::terminate(); // callers must first test replay presence
       return fn(*value);
+    });
+  }
+  // Cold compatibility export only. The ordinary metadata projection
+  // does not expose the provider diagnostics.
+  [[nodiscard]] Json legacy_owner_fields() const {
+    auto fields = metadata.materialize();
+    if(metadata.selection_ == MetadataSelection::all)
+      return metadata.read_message([fields = std::move(fields)](Message const& message) mutable {
+        if(message.owner.provider_diagnostics) fields["provider_response_metadata"] = *message.owner.provider_diagnostics;
+        return std::move(fields);
+      });
+    return fields;
+  }
+  [[nodiscard]] bool valid_owner_diagnostics() const noexcept {
+    return metadata.read_message([](Message const& message) {
+      return !message.owner.provider_diagnostics ||
+             (message.role == Role::assistant && message.owner.provider_diagnostics->is_object() && !message.metadata.contains("provider_response_metadata"));
     });
   }
   [[nodiscard]] bool same_replay_storage(MessageView other) const noexcept {
@@ -703,6 +725,7 @@ public:
 [[nodiscard]] Result<Message> decode_message(Json);
 [[nodiscard]] Result<Json> encode_message(Message const&);
 [[nodiscard]] Result<Json> encode_message(MessageView);
+[[nodiscard]] Result<Json> encode_semantic_message(MessageView);
 [[nodiscard]] Result<MessageBatch> decode_messages(Json, std::size_t reserve_hint = 0);
 [[nodiscard]] Result<Json> encode_messages(MessageBatch const&);
 [[nodiscard]] Result<RequestRef> decode_request(Json, std::size_t reserve_hint = 0);

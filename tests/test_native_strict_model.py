@@ -120,6 +120,16 @@ def test_native_only_generation_compiles_then_admits_or_explicitly_refuses(nativ
         assert len(fixture.requests) == before + 1
         assert fixture.requests[-1] == fixture.requests[0]
         assert annotated.metadata["future_owner_data"]["diagnostic"] == "not model input"
+        # A prior provider response can carry an opaque owner diagnostic
+        # without refusing the next real generation or leaking it to wire.
+        previous = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("prior answer"),),
+            metadata={"provider_response_metadata": {"container": {"id": "owner-only-diagnostic"}}})
+        follow = replace(request, messages=(*request.messages, previous,
+            LLMMessageIR(MessageRole.USER, (TextPartIR("next question"),))))
+        replied = asyncio.run(collect_generation(runtime.generate(follow)))
+        assert replied.response.text == "ok"
+        assert "prior answer" in dumps(fixture.requests[-1])
+        assert "owner-only-diagnostic" not in dumps(fixture.requests[-1])
         with pytest.raises(NativeModelError) as error:
             invoker.encode_request(spec, request)
         assert error.value.failure.extent is SubmissionExtent.NOT_SUBMITTED

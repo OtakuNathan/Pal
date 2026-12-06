@@ -411,6 +411,10 @@ Status validate_message(MessageView m) {
   }
   return {};
 }
+Status validate_message_record(MessageView m) {
+  IR_REQUIRE(m.valid_owner_diagnostics(), "invalid provider diagnostic record");
+  return validate_message(std::move(m));
+}
 Status decode_temperature(Json& v, Policy& p) {
   auto& temp = field(v, "temperature");
   if(!temp.is_null()) {
@@ -619,8 +623,18 @@ Result<Message> decode_message(Json v) {
     m.replay = std::move(replay);
   }
   IR_ASSIGN(m.metadata, take_object(v, "metadata"));
+  // Explicit import of the old response diagnostic satellite. It is
+  // never interpreted as provider request information.
+  if(m.role == Role::assistant) {
+    auto diagnostics = m.metadata.find("provider_response_metadata");
+    if(diagnostics != m.metadata.end()) {
+      IR_STATUS(object(*diagnostics));
+      m.owner.provider_diagnostics.emplace(std::move(*diagnostics));
+      m.metadata.erase(diagnostics);
+    }
+  }
   if(auto it = v.find("instruction_scope"); it != v.end()) IR_ASSIGN(m.instruction_scope, parse_enum(*it, Scope_names));
-  IR_STATUS(validate_message(m));
+  IR_STATUS(validate_message_record(m));
   return m;
 }
 namespace {
@@ -628,7 +642,9 @@ enum class ReplayEncoding { full, omitted };
 enum class PartsEncoding { full, omitted };
 // Private encoder for a value that was just checked, or belongs to an
 // immutable native seal. Public authored encoders still validate first.
-Json encode_validated_message(MessageView m, ReplayEncoding replay_encoding, PartsEncoding parts_encoding = PartsEncoding::full) {
+enum class OwnerEncoding { record, semantic };
+Json encode_validated_message(MessageView m, ReplayEncoding replay_encoding, PartsEncoding parts_encoding = PartsEncoding::full,
+                              OwnerEncoding owner_encoding = OwnerEncoding::record) {
   Json parts = Json::array();
   if(parts_encoding == PartsEncoding::full)
     for(auto const& p : m.parts) parts.push_back(encode_part(p));
@@ -645,15 +661,19 @@ Json encode_validated_message(MessageView m, ReplayEncoding replay_encoding, Par
             {"message_id", m.message_id},        {"state", *name(m.state, State_names)},
             {"semantic_kind", m.semantic_kind},  {"prompt_region", *name(m.prompt_region, Region_names)},
             {"replay", std::move(replay)},       {"metadata", nullptr}};
-  v["metadata"] = m.metadata.materialize();
+  v["metadata"] = owner_encoding == OwnerEncoding::record ? m.legacy_owner_fields() : m.metadata.materialize();
   if(m.instruction_scope != Scope::persistent) v["instruction_scope"] = *name(m.instruction_scope, Scope_names);
   return v;
 }
 }
 Result<Json> encode_message(Message const& m) { return encode_message(MessageView(m)); }
 Result<Json> encode_message(MessageView m) {
-  IR_STATUS(validate_message(m));
+  IR_STATUS(validate_message_record(m));
   return encode_validated_message(m, ReplayEncoding::full);
+}
+Result<Json> encode_semantic_message(MessageView m) {
+  IR_STATUS(validate_message(m));
+  return encode_validated_message(m, ReplayEncoding::full, PartsEncoding::full, OwnerEncoding::semantic);
 }
 Result<AssistantDeltaRef> NativeValues::seal_assistant_delta(AssistantDelta delta) {
   auto checked = std::visit(
@@ -806,7 +826,7 @@ Result<Json> encode_assistant_preview_commits(AssistantPreviewRef preview) {
   return items;
 }
 Result<MessageBatch> NativeValues::seal_messages(std::vector<Message> values) {
-  for(auto const& m : values) IR_STATUS(validate_message(m));
+  for(auto const& m : values) IR_STATUS(validate_message_record(m));
   return MessageBatch(std::move(values));
 }
 Result<MessageBatch> decode_messages(Json v, std::size_t hint) {
@@ -1097,7 +1117,11 @@ Result<RequestRef> decode_request_with_policy(Json v, MessageBatch prefix, ToolB
   IR_ASSIGN(request.request_instructions, text(v, "request_instructions"));
   return NativeValues::seal_request(std::move(request));
 }
-Result<Json> encode_request(Request const& request) {
+namespace {
+Result<Json> encode_request_impl(Request const& request, OwnerEncoding owner_encoding) {
+  auto encode = [owner_encoding](MessageView message) {
+    return owner_encoding == OwnerEncoding::record ? encode_message(message) : encode_semantic_message(message);
+  };
   IR_STATUS(validate_request(request));
   Json tools = Json::array();
   for(auto const& t : tool_definitions(request.tools)) tools.push_back({{"name", t.name}, {"description", t.description}, {"input_schema", t.input_schema}});
@@ -1122,7 +1146,7 @@ Result<Json> encode_request(Request const& request) {
   if(request.frozen_input)
     for(auto const& slice : request.frozen_input->slices())
       for(auto const& m : slice.messages()) {
-        IR_TRY(value, encode_message(m));
+        IR_TRY(value, encode(m));
         messages.push_back(std::move(value));
       }
   if(request.left) {
@@ -1133,7 +1157,7 @@ Result<Json> encode_request(Request const& request) {
       // scoped read; no borrowed error/view escapes the lease.
       auto segment = (*it)->read([](FrozenLeftData const& data) { return data.segment; });
       for(auto const& m : *segment) {
-        IR_TRY(value, encode_message(m));
+        IR_TRY(value, encode(m));
         messages.push_back(std::move(value));
       }
     }
@@ -1141,11 +1165,11 @@ Result<Json> encode_request(Request const& request) {
   if(request.active_input)
     for(auto const& slice : request.active_input->slices())
       for(auto const& m : slice.messages()) {
-        IR_TRY(value, encode_message(m));
+        IR_TRY(value, encode(m));
         messages.push_back(std::move(value));
       }
   for(auto const& m : *request.messages) {
-    IR_TRY(value, encode_message(m));
+    IR_TRY(value, encode(m));
     messages.push_back(std::move(value));
   }
   return Json{{"messages", std::move(messages)},
@@ -1156,6 +1180,8 @@ Result<Json> encode_request(Request const& request) {
               {"metadata", Json::object()},
               {"request_instructions", request.request_instructions}};
 }
+}
+Result<Json> encode_request(Request const& request) { return encode_request_impl(request, OwnerEncoding::semantic); }
 Result<LegacyRequestRecord> decode_request_record(Json v, std::size_t hint) {
   IR_REQUIRE(v.is_object() && v.contains("metadata"), "missing legacy request metadata");
   IR_TRY(owner, take_object(v, "metadata"));
@@ -1165,7 +1191,7 @@ Result<LegacyRequestRecord> decode_request_record(Json v, std::size_t hint) {
 }
 Result<Json> encode_request_record(Request const& request, Json owner_metadata) {
   IR_STATUS(object(owner_metadata));
-  IR_TRY(value, encode_request(request));
+  IR_TRY(value, encode_request_impl(request, OwnerEncoding::record));
   value["metadata"] = std::move(owner_metadata);
   return value;
 }
@@ -1245,7 +1271,7 @@ Json encode_usage(Usage const& u) {
 Json encode_usage_facts(Usage const& usage) { return encode_usage(usage); }
 namespace {
 Status validate_response(Response const& response) {
-  IR_STATUS(validate_message(response.message));
+  IR_STATUS(validate_message_record(response.message));
   IR_REQUIRE(response.message.role == Role::assistant, "non-assistant response");
   IR_STATUS(valid_enum(response.finish_reason, Finish_names));
   IR_REQUIRE(std::isfinite(response.usage.cost), "nonfinite cost");
