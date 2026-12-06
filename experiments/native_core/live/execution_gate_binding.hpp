@@ -12,6 +12,7 @@ namespace logical = ::pal::native_v1::execution::logical;
 namespace file_registry = ::pal::native_v1::execution::file_registry;
 namespace file_commit = ::pal::native_v1::execution::file_commit;
 namespace file_io = ::pal::native_v1::execution::file_io;
+namespace file_read = ::pal::native_v1::execution::file_read;
 namespace snapshots = ::pal::native_v1::execution::snapshots;
 class ExecutionGate {
   ::pal::native_v1::execution::GateLane lane_;

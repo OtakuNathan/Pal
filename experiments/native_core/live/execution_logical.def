@@ -92,3 +92,6 @@ END_MEMBER_CALLABLE_GROUP
 BEGIN_MEMBER_CALLABLE_GROUP(file_registry_io)
     DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<pal::native_v1::execution::file_io::Result>, pal::native_v1::execution::file_io::Request)
 END_MEMBER_CALLABLE_GROUP
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_read_view)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<pal::native_v1::execution::file_read::Result>, pal::native_v1::execution::file_read::Request)
+END_MEMBER_CALLABLE_GROUP

@@ -5,6 +5,7 @@
 #include "file_registry_scope.hpp"
 #include "file_commit_awaitable.hpp"
 #include "file_io_awaitable.hpp"
+#include "file_read_service.hpp"
 #include "snapshot_capture_pool.hpp"
 #include "pal_native/static_flow.hpp"
 #include <uv.h>
@@ -550,6 +551,32 @@ public:
     return file_backend_call<file_commit::Operation>(std::move(request));
   }
   logical::Receipt<file_io::Result> file_registry_io(file_io::Request request) noexcept { return file_backend_call<file_io::Operation>(std::move(request)); }
+  logical::Receipt<file_read::Result> file_registry_read_view(file_read::Request request) noexcept {
+    using R = logical::Receipt<file_read::Result>;
+    if(!file_scope_ || !file_scope_->inside()) return {logical::Code::invalid};
+    return boundary_command<R>(
+        [this, request = std::move(request)](auto receipt) mutable noexcept {
+          auto check = [this](file_read::Request const& request) {
+            return logical_
+                .inspect<logical::Status>(request.store,
+                                          [&](logical::Store const& store) {
+                                            auto code = file_read::preflight(store, request);
+                                            return logical::Status{code, code == logical::Code::ok};
+                                          })
+                .code;
+          };
+          auto authorize = [this](file_read::Source const& source) {
+            return logical_.inspect<logical::Receipt<file_read::Authorization>>(
+                source.request.store, [&](logical::Store const& store) { return file_read::authorize(store, source); });
+          };
+          auto publish = [this](file_read::Result const& result) {
+            return logical_.apply<logical::Status>(result.source.request.store, [&](logical::Store& store) { return file_read::publish(store, result); });
+          };
+          auto sink = [receipt](R value) noexcept { receipt.deliver(std::move(value)); };
+          file_read::start(&loop_, std::move(request), std::move(check), std::move(authorize), std::move(publish), std::move(sink));
+        },
+        [](bool stopped) { return R{stopped ? logical::Code::closed : logical::Code::full}; }, logical_shift);
+  }
   template <class Operation> logical::Receipt<typename Operation::Result> file_backend_call(typename Operation::Request request) noexcept {
     using R = logical::Receipt<typename Operation::Result>;
     if(!file_scope_ || !file_scope_->inside()) return {logical::Code::invalid};

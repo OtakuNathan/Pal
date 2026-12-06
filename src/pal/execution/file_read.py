@@ -21,6 +21,7 @@ from uuid import uuid4
 from pal.execution.contracts import CapabilityResult
 from pal.execution.file_state import (
     FileStateCache,
+    SessionFileStateCache,
     UTF8_BOM,
     file_cache_key,
     file_exists,
@@ -223,6 +224,16 @@ class FileReadTool:
             return _result(RuntimeStatus.INVALID, "file_path is required.", error_code="MISSING_FILE_PATH")
 
         resolved = resolve_file_path(file_path)
+
+        from pal.execution.native_logical_state import NativeLogicalState
+        if isinstance(self.cache, SessionFileStateCache) and isinstance(self.cache.backend, NativeLogicalState):
+            if (not isinstance(self.visibility_cache, SessionFileVisibilityCache)
+                    or self.visibility_cache.backend is not self.cache.backend
+                    or self.visibility_cache.context.execution_lifetime_id != self.cache.context.execution_lifetime_id):
+                raise RuntimeError('native file read requires matching scoped visibility')
+            return self.cache.backend.read_file_view(resolved, session=self.cache.context.execution_lifetime_id, offset=offset,
+                blocks=_requested_blocks(args, offset, limit), multi=_used_explicit_ranges(args), defer=bool(self.defer_delivery),
+                cache_visible=self.cache.visible_result_ids, display_visible=self.visibility_cache.visible_result_ids)
 
         if not file_exists(resolved):
             msg = _ERROR_LLMS[ERR_FILE_NOT_FOUND]

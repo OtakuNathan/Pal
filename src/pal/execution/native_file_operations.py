@@ -7,12 +7,13 @@ from typing import Protocol, TypeVar
 from pal.execution.file_state import native_file_commit_port, native_file_observation_port
 from pal.execution.native_file_commit import NativeCommitBinding, NativeFileCommit
 from pal.execution.native_file_io import NativeFileIo, NativeIoBinding
+from pal.execution.native_file_read import NativeReadBinding
 from pal.execution.native_logical_state import _status
 
 T = TypeVar('T')
 
 
-class NativeFileOperationBinding(NativeCommitBinding, NativeIoBinding, Protocol):
+class NativeFileOperationBinding(NativeCommitBinding, NativeIoBinding, NativeReadBinding, Protocol):
     def file_registry_scope(self, body: Callable[[], None]) -> tuple[int, bool | None]: ...
 
 
@@ -20,6 +21,8 @@ class NativeFileOperations:
     def __init__(self, binding: NativeFileOperationBinding):
         if not callable(getattr(binding, 'file_registry_scope', None)):
             raise RuntimeError('native file scope capability required')
+        if not callable(getattr(binding, 'file_registry_read_view', None)):
+            raise RuntimeError('native file read capability required')
         self._binding = binding
         self._commit = NativeFileCommit(binding)
         self._io = NativeFileIo(binding)

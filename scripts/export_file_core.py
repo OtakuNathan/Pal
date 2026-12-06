@@ -14,7 +14,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = ('file_read', 'file_edit', 'file_write', 'file_state',
            'file_tool_contracts', 'session_state', 'file_registry', 'native_logical_state', 'native_file_registry',
-           'native_file_commit', 'file_reference_locks', 'native_file_io', 'native_file_operations')
+           'native_file_commit', 'file_reference_locks', 'native_file_io', 'native_file_operations', 'native_file_read')
 NATIVE = (
     'execution/logical_state.hpp', 'execution/logical_delivery.hpp',
     'execution/owner_cell.hpp', 'execution/logical_lifetime_phase.inc',
@@ -22,6 +22,7 @@ NATIVE = (
     'execution/file_registry.hpp', 'execution/file_registry_phase.inc',
     'execution/file_commit.hpp', 'execution/file_commit_awaitable.hpp', 'execution/file_commit_phase.inc',
     'execution/file_backend_awaitable.hpp', 'execution/file_io.hpp', 'execution/file_io_awaitable.hpp', 'execution/file_io_phase.inc',
+    'execution/file_read.hpp', 'execution/file_read_service.hpp', 'execution/file_read_phase.inc', 'edge/sha256_core.hpp',
     'execution/file_registry_scope.hpp', 'execution/lifecycle_gate.hpp', 'execution/registry_authority.hpp',
     'execution/gate_contract.hpp', 'execution/lifecycle_gate_phase.inc', 'execution/lifecycle_ticket_phase.inc', 'execution/mount_phase.inc',
     'live/execution_logical_converters.hpp', 'live/execution_logical.def',
@@ -30,6 +31,7 @@ NATIVE = (
     'live/execution_file_registry_converters.hpp',
     'live/execution_file_commit_converters.hpp',
     'live/execution_file_io_converters.hpp',
+    'live/execution_file_read_converters.hpp',
     'live/execution_file_scope_import.def', 'live/execution_file_scope_binding.inc',
     'spec/LogicalLifetimePhase.tla', 'spec/LogicalLifetimePhase.cfg',
     'spec/LogicalLifetimeSafety.tla', 'spec/LogicalLifetimeSafety.cfg',
@@ -48,6 +50,10 @@ NATIVE = (
     'spec/FileCommitGuards.tla', 'spec/FileCommitGuards.cfg', 'spec/FileCommitUnsafe.cfg',
     'spec/FileIoPhase.tla', 'spec/FileIoPhase.cfg', 'spec/FileIoGuards.tla', 'spec/FileIoGuards.cfg',
     'spec/FileIoJoinUnsafe.cfg', 'spec/FileIoPartialUnsafe.cfg',
+    'spec/FileReadPhase.tla', 'spec/FileReadPhase.cfg', 'spec/FileReadGuards.tla', 'spec/FileReadGuards.cfg',
+    'spec/FileReadRevisionUnsafe.cfg', 'spec/FileReadJoinUnsafe.cfg',
+    'spec/FileReadFailureUnsafe.cfg',
+    'spec/FileReadRetiredUnsafe.cfg',
 )
 
 
@@ -77,10 +83,12 @@ def export(destination: Path, *, check: bool = False) -> None:
     native_sources['tests/file_registry_driver.cpp'] = ROOT / 'tests/isolated_demo/developer/file_registry_driver.cpp'
     native_sources['tests/file_commit_driver.cpp'] = ROOT / 'tests/isolated_demo/developer/file_commit_driver.cpp'
     native_sources['tests/file_io_driver.cpp'] = ROOT / 'tests/isolated_demo/developer/file_io_driver.cpp'
+    native_sources['tests/file_read_driver.cpp'] = ROOT / 'tests/isolated_demo/developer/file_read_driver.cpp'
     native_sources['tests/file_registry_models.py'] = ROOT / 'tests/isolated_demo/developer/file_registry_models.py'
     native_sources['tests/file_scope_models.py'] = ROOT / 'tests/isolated_demo/developer/file_scope_models.py'
     native_sources['tests/file_commit_models.py'] = ROOT / 'tests/isolated_demo/developer/file_commit_models.py'
     native_sources['tests/file_io_models.py'] = ROOT / 'tests/isolated_demo/developer/file_io_models.py'
+    native_sources['tests/file_read_models.py'] = ROOT / 'tests/isolated_demo/developer/file_read_models.py'
     for name, path in native_sources.items():
         source = path.read_text()
         hashes[str(path.relative_to(ROOT))] = hashlib.sha256(source.encode()).hexdigest()
@@ -102,7 +110,8 @@ def export(destination: Path, *, check: bool = False) -> None:
     for name, text in files.items():
         target = destination / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text)
+        if not target.exists() or target.read_text() != text:
+            target.write_text(text)
 
 
 if __name__ == '__main__':

@@ -7,6 +7,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import Any, Callable, Mapping, Protocol, TypeAlias, TypeVar, cast
+from pathlib import Path
+from pal.execution.contracts import CapabilityResult
 
 from pal.execution.session_state import (
     DEFAULT_RESULT_RETENTION_USER_TURNS, FileDeliveryManifest, FileGrant, FileResultLease,
@@ -195,6 +197,15 @@ class NativeLogicalState:
         # standalone registry. No Python lock or retained observation cache.
         from pal.execution.native_file_operations import NativeFileOperationBinding, NativeFileOperations
         return NativeFileOperations(cast(NativeFileOperationBinding, self._binding)).run(call)
+
+    def read_file_view(self, path: Path, *, session: str, offset: int, blocks: tuple[tuple[int, int], ...], multi: bool, defer: bool,
+                       cache_visible: frozenset[str] | None, display_visible: frozenset[str] | None) -> CapabilityResult:
+        from pal.execution.file_state import native_file_observation_port
+        from pal.execution.native_file_read import NativeReadBinding, read_view
+        def invoke() -> CapabilityResult:
+            return read_view(cast(NativeReadBinding, self._binding), self._store, path, session=session, offset=offset,
+                blocks=blocks, multi=multi, defer=defer, cache_visible=cache_visible, display_visible=display_visible)
+        return self.run_file_operation(invoke) if native_file_observation_port.get() is None else invoke()
 
     def close(self) -> None:
         if self._owned:

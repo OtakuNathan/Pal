@@ -121,6 +121,7 @@ struct Session {
 using SessionMap = std::map<std::string, Session, std::less<>>;
 class Store {
   LifetimeMachine lifecycle_;
+  std::uint64_t revision_ = 0;
   SessionMap sessions_;
   Contexts turn_contexts_;
   std::map<std::string, std::vector<std::string>, std::less<>> visible_;
@@ -169,9 +170,50 @@ class Store {
     prepared_.reset();
     return true;
   }
-  [[nodiscard]] bool mutating() noexcept { return discard(); }
+  [[nodiscard]] bool mutating() noexcept {
+    if(revision_ == std::numeric_limits<std::uint64_t>::max() || !discard()) return false;
+    ++revision_;
+    return true;
+  }
 
 public:
+  [[nodiscard]] std::uint64_t revision() const noexcept { return revision_; }
+  [[nodiscard]] bool file_session_live(std::string const& session) const noexcept {
+    auto found = sessions_.find(session);
+    return found != sessions_.end() && !found->second.retired();
+  }
+  [[nodiscard]] Status publish_read(std::uint64_t expected, FileQuery const& query, Line lines, bool invalidate_old, bool remember) {
+    if(query.session.empty() || query.file.empty() || query.digest.empty() || lines < 0) return {Code::invalid};
+    if(expected != revision_) return {Code::stale};
+    if(!file_session_live(query.session)) return {Code::retired};
+    if(!invalidate_old && !remember) return {Code::ok, true};
+    Snapshots prepared;
+    if(remember) {
+      auto found = sessions_.find(query.session);
+      if(found == sessions_.end() || found->second.retired()) return {Code::retired};
+      auto const& state = found->second;
+      if(state.turn > std::numeric_limits<Turn>::max() - state.retention) return {Code::overflow};
+      prepared.emplace(query.file, Snapshot{query.file, query.digest, lines, true, state.turn, state.turn + state.retention, SnapshotSource::mutation});
+    }
+    // Every allocation precedes mutation. Erase and insertion of the prepared
+    // map node do not allocate; no partial read authority is published on OOM.
+    if(!mutating()) return {Code::stale};
+    auto found = sessions_.find(query.session);
+    if(found == sessions_.end()) return {Code::ok, true};
+    auto& state = found->second;
+    if(invalidate_old) {
+      state.snapshots.erase(query.file);
+      for(auto it = state.leases.begin(); it != state.leases.end();) {
+        if(it->second.file_key == query.file) it = state.leases.erase(it);
+        else ++it;
+      }
+    }
+    if(remember) {
+      state.snapshots.erase(query.file);
+      state.snapshots.insert(prepared.extract(prepared.begin()));
+    }
+    return {Code::ok, true};
+  }
   [[nodiscard]] bool retired() const noexcept { return lifecycle_.state() == LifetimeMachine::State::Retired; }
   [[nodiscard]] Code close() noexcept {
     if(retired()) return Code::ok;
@@ -408,11 +450,13 @@ public:
   }
   [[nodiscard]] Status install(CandidateNumber id) noexcept {
     if(!prepared_ || prepared_->id != id) return {Code::stale};
+    if(revision_ == std::numeric_limits<std::uint64_t>::max()) return {Code::overflow};
     if(!prepared_->lifecycle.dispatch<RestoreMachine::Event::Publish>()) return {Code::stale};
     sessions_.swap(prepared_->sessions);
     turn_contexts_.swap(prepared_->contexts);
     visible_.clear();
     prepared_.reset();
+    ++revision_;
     return {Code::ok, true};
   }
   [[nodiscard]] Status discard_prepared(CandidateNumber id) noexcept {
