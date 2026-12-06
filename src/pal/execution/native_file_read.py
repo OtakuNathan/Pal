@@ -28,12 +28,24 @@ class NativeReadBinding(Protocol):
 def read_view(binding: NativeReadBinding, store: int, path: Path, *, session: str, offset: int,
               blocks: tuple[tuple[int, int], ...], multi: bool, defer: bool,
               cache_visible: frozenset[str] | None, display_visible: frozenset[str] | None) -> CapabilityResult:
-    from pal.execution.file_read import (_result, _ERROR_LLMS, ERR_FILE_NOT_FOUND, ERR_UNSUPPORTED_TEXT_ENCODING)
-    file_key = str(path)
-    code, value = binding.file_registry_read_view((store, os.fsencode(path), file_key, session, str(offset),
+    request = read_request(store, path, session=session, offset=offset, blocks=blocks, multi=multi,
+        defer=defer, cache_visible=cache_visible, display_visible=display_visible)
+    code, value = binding.file_registry_read_view(request)
+    return present_read(path, code, value)
+
+
+def read_request(store: int, path: Path, *, session: str, offset: int,
+                 blocks: tuple[tuple[int, int], ...], multi: bool, defer: bool,
+                 cache_visible: frozenset[str] | None, display_visible: frozenset[str] | None) -> ReadRequest:
+    return (store, os.fsencode(path), str(path), session, str(offset),
         tuple(cache_visible) if cache_visible is not None else None,
         tuple(display_visible) if display_visible is not None else None,
-        tuple((str(start), str(limit)) for start, limit in blocks), multi, defer))
+        tuple((str(start), str(limit)) for start, limit in blocks), multi, defer)
+
+
+def present_read(path: Path, code: int, value: ReadResult | None) -> CapabilityResult:
+    from pal.execution.file_read import (_result, _ERROR_LLMS, ERR_FILE_NOT_FOUND, ERR_UNSUPPORTED_TEXT_ENCODING)
+    file_key = str(path)
     if code in (LogicalCode.STALE, LogicalCode.MISSING, LogicalCode.RETIRED):
         return _result(RuntimeStatus.ERROR, 'The file context changed while reading. Repeat the read in the current context.',
             error_code='FILE_CONTEXT_CHANGED', file_path=file_key)

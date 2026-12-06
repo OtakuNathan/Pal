@@ -76,22 +76,10 @@ class FileWriteTool:
 
     cache: FileStateCache = field(default_factory=FileStateCache)
     def invoke(self, args: dict[str, Any]) -> CapabilityResult:
-        file_path = str(args.get("file_path") or "").strip()
-        content = args.get("content")
-
-        if not file_path:
-            return _err(RuntimeStatus.INVALID, ERR_MISSING_FILE_PATH)
-        if not isinstance(content, str):
-            return _err(RuntimeStatus.INVALID, ERR_MISSING_CONTENT, file_path=file_path)
-
-        content_err = _validate_content(content)
-        if content_err is not None:
-            return content_err
-
-        try:
-            resolved = resolve_file_path(file_path)
-        except (OSError, ValueError) as exc:
-            return _err(RuntimeStatus.INVALID, ERR_WRITE_FAILED, file_path=file_path, details=exception_reason(exc))
+        prepared = _prepare_write(args)
+        if isinstance(prepared, CapabilityResult):
+            return prepared
+        resolved, content = prepared
 
         from pal.execution.native_logical_state import NativeLogicalState
         if isinstance(self.cache, SessionFileStateCache) and isinstance(self.cache.backend, NativeLogicalState):
@@ -310,3 +298,23 @@ def _ok(
         },
         context_delivery=manifest.to_dict(),
     )
+
+
+def _prepare_write(args: dict[str, Any]) -> tuple[Path, str] | CapabilityResult:
+    file_path = str(args.get("file_path") or "").strip()
+    content = args.get("content")
+
+    if not file_path:
+        return _err(RuntimeStatus.INVALID, ERR_MISSING_FILE_PATH)
+    if not isinstance(content, str):
+        return _err(RuntimeStatus.INVALID, ERR_MISSING_CONTENT, file_path=file_path)
+
+    content_err = _validate_content(content)
+    if content_err is not None:
+        return content_err
+
+    try:
+        resolved = resolve_file_path(file_path)
+    except (OSError, ValueError) as exc:
+        return _err(RuntimeStatus.INVALID, ERR_WRITE_FAILED, file_path=file_path, details=exception_reason(exc))
+    return resolved, content

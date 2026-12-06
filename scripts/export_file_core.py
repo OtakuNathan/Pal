@@ -14,7 +14,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = ('file_read', 'file_edit', 'file_write', 'file_state',
            'file_tool_contracts', 'session_state', 'file_registry', 'native_logical_state', 'native_file_registry',
-           'native_file_commit', 'file_reference_locks', 'native_file_io', 'native_file_operations', 'native_file_read', 'native_file_text', 'native_file_mutation')
+           'native_file_commit', 'file_reference_locks', 'native_file_io', 'native_file_operations', 'native_file_read', 'native_file_text', 'native_file_mutation', 'native_file_async')
 NATIVE = (
     'execution/logical_state.hpp', 'execution/logical_delivery.hpp',
     'execution/owner_cell.hpp', 'execution/logical_lifetime_phase.inc',
@@ -39,6 +39,7 @@ NATIVE = (
     'live/execution_logical_converters.hpp', 'live/execution_logical.def',
     'live/execution_logical_methods.inc',
     'live/execution_file_registry_methods.inc',
+    'live/execution_file_async_methods.inc', 'live/execution_file_async_converters.hpp',
     'live/execution_file_registry_converters.hpp',
     'live/execution_file_commit_converters.hpp',
     'live/execution_file_io_converters.hpp',

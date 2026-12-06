@@ -64,7 +64,7 @@ def _validate_proof(original, delivered):
 
 class FileRegistry:
     def __init__(self, *, capacity=4096, backend_factory: Callable[[], LogicalExecutionStateBackend] = InMemoryLogicalExecutionState, native_registry=None):
-        self.scopes = {}
+        self.scopes: dict[str, _Scope] = {}
         self.capacity = capacity
         self.lock = threading.RLock() if native_registry is None else None
         self._backend_factory = backend_factory
@@ -163,6 +163,21 @@ class FileRegistry:
                 if not committed:
                     backend.close()
 
+    def submit(self, scope, revision, operation_id, action, args):
+        if self._native_registry is None:
+            raise RuntimeError('native asynchronous file authority required')
+        return self._native_registry.submit(scope, revision, operation_id, action, args)
+
+    async def async_sync(self, scope, revision, live, pending=(), closed=False, visible=None):
+        if self._native_registry is None:
+            raise RuntimeError('native asynchronous file authority required')
+        return await self._native_registry.async_sync(scope, revision, live, pending, closed, visible)
+
+    async def aclose(self):
+        if self._native_registry is None:
+            raise RuntimeError('native asynchronous file authority required')
+        await self._native_registry.aclose()
+
     def execute(self, scope, revision, operation_id, action, args):
         if self._native_registry is not None:
             return self._native_registry.execute(scope, revision, operation_id, action, args, _invoke_file)
@@ -196,12 +211,20 @@ def _invoke_file(backend, scope, visible, action, args):
     try:
         result = tool.invoke(args)
     except ToolExecutionError as exc:
-        reason = exception_reason(exc)
-        return {'status': 'error', 'llm_text': reason, 'text': reason,
-            'structured': {'error_code': exc.error_code, **exc.details},
-            'effect_receipt': {'outcome': exc.effect_receipt.outcome,
-                'receipt': exc.effect_receipt.receipt} if exc.effect_receipt else None,
-            'recovery_hint': exc.recovery_hint}
+        return _execution_error(exc)
+    return _capability_payload(result)
+
+
+def _execution_error(exc):
+    reason = exception_reason(exc)
+    return {'status': 'error', 'llm_text': reason, 'text': reason,
+        'structured': {'error_code': exc.error_code, **exc.details},
+        'effect_receipt': {'outcome': exc.effect_receipt.outcome,
+            'receipt': exc.effect_receipt.receipt} if exc.effect_receipt else None,
+        'recovery_hint': exc.recovery_hint}
+
+
+def _capability_payload(result):
     # Both Pal and standalone result types are dataclasses. Receipt is
     # a facade model only in Pal, so serialize that boundary explicitly.
     payload = {'status': result.status, 'llm_text': result.llm_text,

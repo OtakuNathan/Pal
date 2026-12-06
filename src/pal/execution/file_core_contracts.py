@@ -26,6 +26,9 @@ class EffectOutcome(StrEnum):
 
 
 class RetryDirective(StrEnum):
+    CORRECT_INPUT = 'correct_input'
+    SAFE = 'safe'
+    RECONCILE_FIRST = 'reconcile_first'
     DO_NOT_RETRY = 'do_not_retry'
 
 

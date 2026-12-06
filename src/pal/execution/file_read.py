@@ -200,30 +200,10 @@ class FileReadTool:
     defer_delivery: bool = False
 
     def invoke(self, args: dict[str, Any]) -> CapabilityResult:
-        file_path = str(args.get("file_path") or args.get("path") or "").strip()
-        blocks_error = self._validate_requested_blocks(args)
-        offset = _positive_int(args.get("offset"), default=1)
-        limit = _positive_int(args.get("limit"), default=DEFAULT_LIMIT)
-        if offset is None or limit is None:
-            msg = _ERROR_LLMS[ERR_INVALID_ARGUMENT]
-            return _result(
-                RuntimeStatus.INVALID,
-                msg,
-                error_code=ERR_INVALID_ARGUMENT,
-                offset=args.get("offset"),
-                limit=args.get("limit"),
-            )
-        if blocks_error is not None:
-            return _result(
-                RuntimeStatus.INVALID,
-                blocks_error,
-                error_code=ERR_INVALID_ARGUMENT,
-            )
-
-        if not file_path:
-            return _result(RuntimeStatus.INVALID, "file_path is required.", error_code="MISSING_FILE_PATH")
-
-        resolved = resolve_file_path(file_path)
+        prepared = _prepare_read(args)
+        if isinstance(prepared, CapabilityResult):
+            return prepared
+        resolved, offset, limit = prepared
 
         from pal.execution.native_logical_state import NativeLogicalState
         if isinstance(self.cache, SessionFileStateCache) and isinstance(self.cache.backend, NativeLogicalState):
@@ -574,6 +554,7 @@ def _requested_blocks(
     if not _used_explicit_ranges(args):
         _ = ranges
         return ((default_offset, default_limit),)
+    assert isinstance(ranges, (list, tuple))
     blocks: list[tuple[int, int]] = []
     for item in ranges:
         if isinstance(item, Mapping):
@@ -616,3 +597,31 @@ def _result(status: str, text: str, **structured: Any) -> CapabilityResult:
         structured=structured,
         context_delivery=dict(delivery) if isinstance(delivery, dict) else None,
     )
+
+
+def _prepare_read(args: dict[str, Any]) -> tuple[Path, int, int] | CapabilityResult:
+    file_path = str(args.get("file_path") or args.get("path") or "").strip()
+    blocks_error = FileReadTool._validate_requested_blocks(args)
+    offset = _positive_int(args.get("offset"), default=1)
+    limit = _positive_int(args.get("limit"), default=DEFAULT_LIMIT)
+    if offset is None or limit is None:
+        msg = _ERROR_LLMS[ERR_INVALID_ARGUMENT]
+        return _result(
+            RuntimeStatus.INVALID,
+            msg,
+            error_code=ERR_INVALID_ARGUMENT,
+            offset=args.get("offset"),
+            limit=args.get("limit"),
+        )
+    if blocks_error is not None:
+        return _result(
+            RuntimeStatus.INVALID,
+            blocks_error,
+            error_code=ERR_INVALID_ARGUMENT,
+        )
+
+    if not file_path:
+        return _result(RuntimeStatus.INVALID, "file_path is required.", error_code="MISSING_FILE_PATH")
+
+    resolved = resolve_file_path(file_path)
+    return resolved, offset, limit

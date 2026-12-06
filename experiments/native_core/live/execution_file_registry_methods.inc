@@ -44,8 +44,7 @@ logical::Receipt<file_text::Result> file_registry_text(file_text::Request reques
 }
 logical::Status file_registry_cancel(file_registry::Cancel request) noexcept {
   LogicalWithoutGil unlock;
-  return lane_.file_registry_call<logical::Status>(
-      [request = std::move(request)](file_registry::Registry& registry, logical::StorePool&) { return registry.cancel(request); });
+  return lane_.file_registry_cancel(std::move(request));
 }
 
 logical::Receipt<file_mutation::Result> file_registry_mutation(file_mutation::Request request) noexcept {

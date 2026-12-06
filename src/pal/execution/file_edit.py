@@ -76,19 +76,12 @@ class FileEditTool:
     cache: FileStateCache = field(default_factory=FileStateCache)
 
     def invoke(self, args: dict[str, Any]) -> CapabilityResult:
-        file_path = str(args.get("file_path") or "").strip()
-        edits = args.get("edits")
-        if not file_path:
-            return _err(RuntimeStatus.INVALID, "file_path is required", reason="missing_file_path")
-        if set(args) - {"file_path", "edits"} or not isinstance(edits, list) or not edits:
-            return _err(RuntimeStatus.INVALID, "Provide file_path and a nonempty edits array.", reason="bad_edits")
-        failures: dict[int, CapabilityResult] = {}
-        for index, edit in enumerate(edits):
-            invalid = _validate_edit(edit)
-            if invalid is not None:
-                failures[index] = _err(RuntimeStatus.INVALID, invalid[1], error_code=invalid[0])
-        if len(failures) == len(edits):
-            return _batch_error(file_path, failures)
+        prepared = _prepare_edit(args)
+        if isinstance(prepared, CapabilityResult):
+            return prepared
+        file_path, edits, failures = prepared
+        plan: Plan | None
+        cached_state: FileState | None
 
         from pal.execution.native_logical_state import NativeLogicalState
         if isinstance(self.cache, SessionFileStateCache) and isinstance(self.cache.backend, NativeLogicalState):
@@ -157,7 +150,7 @@ class FileEditTool:
             applied = list(plan.applied)
         else:
             # Resolve every replacement against the same pre-image before writing.
-            replacements = []
+            replacements: list[tuple[int, int, str, int]] = []
             for index, edit in enumerate(edits):
                 if index in failures:
                     continue
@@ -174,7 +167,8 @@ class FileEditTool:
             replacements = [item for item in replacements if item[3] not in failures]
             if not replacements:
                 return _batch_error(file_path, failures)
-            chunks, cursor = [], 0
+            chunks: list[str] = []
+            cursor = 0
             for start, end, replacement, _ in replacements:
                 chunks.extend((cached_content[cursor:start], replacement))
                 cursor = end
@@ -225,7 +219,8 @@ class FileEditTool:
         return self._present(file_path, resolved, edits, failures, cached_state, cached_content, new_content, applied, plan,
                              replacements if plan is None else ())
 
-    def _present(self, file_path: str, resolved: Path, edits: list[Any], failures: dict[int, CapabilityResult],
+    @staticmethod
+    def _present(file_path: str, resolved: Path, edits: list[Any], failures: dict[int, CapabilityResult],
                  cached_state: FileState, cached_content: str, new_content: str, applied: list[int],
                  plan: Plan | None, replacements: Any = ()) -> CapabilityResult:
         # 6. Generate unified diff patch.
@@ -318,7 +313,9 @@ class FileEditTool:
 
 
 def _overlapping_edits(replacements) -> dict[int, set[int]]:
-    active, owners, conflicts = [], {}, {}
+    active: list[tuple[int, int]] = []
+    owners: dict[int, int] = {}
+    conflicts: dict[int, set[int]] = {}
     for start, end, _, index in replacements:
         while active and active[0][0] <= start:
             _, owner = heapq.heappop(active)
@@ -334,7 +331,7 @@ def _overlapping_edits(replacements) -> dict[int, set[int]]:
 
 
 def _failure_details(failures: dict[int, CapabilityResult]) -> list[dict[str, Any]]:
-    return [{**{key: value for key, value in result.structured.items() if key != "applied_edit_indices"},
+    return [{**{key: value for key, value in (result.structured or {}).items() if key != "applied_edit_indices"},
              "edit_index": index, "message": result.llm_text}
             for index, result in sorted(failures.items())]
 
@@ -344,7 +341,7 @@ def _batch_error(file_path: str, failures: dict[int, CapabilityResult]) -> Capab
     first = failures[first_index]
     details = _failure_details(failures)
     return _err(first.status, "No edits applied.\n" + json.dumps(details, ensure_ascii=False),
-                **{**dict(first.structured), "file_path": file_path, "edit_index": first_index,
+                **{**dict(first.structured or {}), "file_path": file_path, "edit_index": first_index,
                    "applied_edit_indices": [], "failed_edits": details})
 
 
@@ -505,3 +502,20 @@ def _err(status: str, text: str, *, reason: str = "", **structured: Any) -> Capa
     if payload.get("error_code") != "WRITE_FAILED":
         payload.setdefault("applied_edit_indices", [])
     return CapabilityResult(status=status, text=text, llm_text=text, structured=payload)
+
+
+def _prepare_edit(args: dict[str, Any]) -> tuple[str, list[Any], dict[int, CapabilityResult]] | CapabilityResult:
+    file_path = str(args.get("file_path") or "").strip()
+    edits = args.get("edits")
+    if not file_path:
+        return _err(RuntimeStatus.INVALID, "file_path is required", reason="missing_file_path")
+    if set(args) - {"file_path", "edits"} or not isinstance(edits, list) or not edits:
+        return _err(RuntimeStatus.INVALID, "Provide file_path and a nonempty edits array.", reason="bad_edits")
+    failures: dict[int, CapabilityResult] = {}
+    for index, edit in enumerate(edits):
+        invalid = _validate_edit(edit)
+        if invalid is not None:
+            failures[index] = _err(RuntimeStatus.INVALID, invalid[1], error_code=invalid[0])
+    if len(failures) == len(edits):
+        return _batch_error(file_path, failures)
+    return file_path, edits, failures

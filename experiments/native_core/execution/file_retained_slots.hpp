@@ -71,8 +71,9 @@ public:
     if((word >> bits) != ticket.incarnation) return {};
     return static_cast<State>(word & ((1u << bits) - 1));
   }
-  std::optional<Ticket> reserve() noexcept {
-    for(std::size_t i = 0; i < Capacity; ++i) {
+  std::optional<Ticket> reserve(std::size_t first = 0, std::size_t last = Capacity) noexcept {
+    if(first > last || last > Capacity) return {};
+    for(std::size_t i = first; i < last; ++i) {
       auto before = slots_[i].word.load(std::memory_order_acquire);
       if(static_cast<State>(before & 255) != State::Free || (before >> bits) == maximum) continue;
       Ticket ticket{i, (before >> bits) + 1};

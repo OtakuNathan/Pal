@@ -53,7 +53,9 @@ struct Output {
   using Value = std::variant<std::monostate, file_read::Result, file_mutation::Result, file_mutation::Prepared, file_mutation::Claimed>;
   Value value;
 };
-using Slots = RetainedSlots<Output, Feedback>;
+inline constexpr std::size_t work_capacity = 32;
+// Drain admission has a dedicated credit even when every work credit is held.
+using Slots = RetainedSlots<Output, Feedback, work_capacity + 1>;
 struct Submission {
   logical::Code code = logical::Code::ok;
   Ticket task{};
@@ -71,7 +73,7 @@ struct Host {
 };
 class Dispatcher final {
 public:
-  static constexpr std::size_t capacity = 32;
+  static constexpr std::size_t capacity = work_capacity + 1;
   enum class Wake : unsigned char { ready = 1, refused = 2, closed = 3 };
   struct Node {
     Request request;

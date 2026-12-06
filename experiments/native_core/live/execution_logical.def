@@ -123,3 +123,15 @@ END_MEMBER_CALLABLE_GROUP
 BEGIN_MEMBER_CALLABLE_GROUP(file_registry_helper_claim)
     DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<pal::native_v1::execution::file_mutation::Claimed>, pal::native_v1::execution::file_mutation::HelperClaim)
 END_MEMBER_CALLABLE_GROUP
+
+#ifdef PAL_NATIVE_FILE_ASYNC_PORTAL
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_submit)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::file_execution::Submission, pal::native_v1::execution::file_execution::Request)
+END_MEMBER_CALLABLE_GROUP
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_take)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<pal::native_v1::execution::file_execution::Output>, pal::native_v1::execution::file_execution::Ticket)
+END_MEMBER_CALLABLE_GROUP
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_feedback)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Status, pal::native_v1::execution::file_execution::Feedback)
+END_MEMBER_CALLABLE_GROUP
+#endif

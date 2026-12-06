@@ -7,7 +7,7 @@ from typing import Any, Protocol, TypeAlias, TypeVar, cast
 
 from pal.execution.file_registry import FileRegistryError, _fingerprint
 from pal.execution.native_file_operations import NativeFileOperationBinding, NativeFileOperations
-from pal.execution.native_logical_state import DeliveryValue, LogicalCode, NativeLogicalBinding, NativeLogicalState, _line, _status, _turn
+from pal.execution.native_logical_state import DeliveryValue, LogicalCode, NativeLogicalError, NativeLogicalBinding, NativeLogicalState, _line, _status, _turn
 from pal.execution.session_state import FileDeliveryManifest
 
 
@@ -129,24 +129,9 @@ class NativeFileRegistry:
 
     def _sync(self, scope: object, revision: object, live: object, pending: object, closed: object,
               visible: object) -> dict[str, int]:
-        scope = _scope(scope)
-        if (type(revision) is not int or revision < 0 or not isinstance(live, dict)
-                or type(closed) is not bool or not isinstance(pending, (list, tuple))
-                or not all(isinstance(oid, str) and oid for oid in pending)
-                or (visible is not None and (not isinstance(visible, (list, tuple))
-                    or not all(isinstance(rid, str) and rid for rid in visible)))):
-            raise FileRegistryError('Invalid file synchronization')
-        fingerprint = _fingerprint([live, list(pending), closed, visible])
-        values: list[LiveValue] = []
-        for result, item in live.items():
-            if (not isinstance(result, str) or not result or not isinstance(item, dict)
-                    or not isinstance(item.get('operation_id'), str) or not item['operation_id']):
-                raise FileRegistryError('Invalid result identity')
-            values.append((result, item['operation_id'], json.dumps(_identity(item), separators=(',', ':')),
-                           _delivery(item['manifest'])))
-        _receipt('synchronize file registry', self._binding.file_registry_sync((scope, _turn(revision), fingerprint,
-            tuple(values), tuple(pending), closed, tuple(visible) if visible is not None else None)))
-        return {'revision': revision}
+        value = sync_request(scope, revision, live, pending, closed, visible)
+        _receipt('synchronize file registry', self._binding.file_registry_sync(value))
+        return {'revision': value[1]}
 
     def execute(self, scope: object, revision: object, operation_id: str, action: str, args: object, invoke: Invoke) -> dict[str, Any]:
         return self._protected(lambda: self._execute(scope, revision, operation_id, action, args, invoke))
@@ -171,20 +156,70 @@ class NativeFileRegistry:
                 delivered = _delivery(result['context_delivery'])
             return result
         except Exception as exc:
-            code, retained = self._binding.file_registry_effect((scope, operation_id))
-            if code or retained is None:
-                raise
-            stage, uv_error, system_error, applied, synced, cancellation, started, failure, owner_code, digest, total = retained
-            # This is the exact native operation receipt, already retained
-            # before Portal conversion. A presentation failure cannot turn a
-            # known replacement into a blind retry.
-            reason = 'File execution finished, but presenting its result failed; inspect the retained receipt before retrying.'
-            return {'status': 'error', 'text': reason, 'llm_text': reason,
-                'structured': {'error_code': 'FILE_PRESENTATION_FAILED', 'presentation_failure': str(exc),
-                    'stage': stage, 'uv_error': uv_error, 'system_error': system_error, 'applied': applied,
-                    'directory_synced': synced, 'work_started': started, 'cancellation': cancellation,
-                    'native_failure': failure, 'owner_code': owner_code, 'digest': digest, 'total_lines': total},
-                'effect_receipt': {'outcome': 'applied' if applied else 'unknown' if started else 'not_started', 'receipt': {}},
-                'recovery_hint': 'Read the current file and reconcile this operation; do not repeat an applied write.'}
+            return self.presentation_failed(scope, operation_id, exc)
         finally:
             _receipt('finish file execution', self._binding.file_registry_finish((scope, ticket, delivered)))
+
+    def submit(self, scope: object, revision: object, operation_id: str, action: str, args: object):
+        from pal.execution.native_file_async import AsyncFileBinding, submit_execution
+        return submit_execution(self, cast(AsyncFileBinding, self._binding), scope, revision, operation_id, action, args)
+
+    async def async_sync(self, scope: object, revision: object, live: object, pending: object = (),
+                         closed: object = False, visible: object = None) -> dict[str, int]:
+        from pal.execution.native_file_async import AsyncFileBinding, NativeFilePending
+        call = NativeFilePending(self, cast(AsyncFileBinding, self._binding), kind=1,
+            sync=sync_request(scope, revision, live, pending, closed, visible))
+        result = await call.result()
+        if call.interrupted is not None:
+            raise call.interrupted
+        return result
+
+    async def aclose(self) -> None:
+        from pal.execution.native_file_async import AsyncFileBinding, NativeFilePending
+        try:
+            call = NativeFilePending(self, cast(AsyncFileBinding, self._binding), kind=2)
+            await call.result()
+        except NativeLogicalError as exc:
+            if exc.code != LogicalCode.CLOSED:
+                raise
+            return
+        if call.interrupted is not None:
+            raise call.interrupted
+
+    def presentation_failed(self, scope: str, operation_id: str, exc: Exception) -> dict[str, Any]:
+        code, retained = self._binding.file_registry_effect((scope, operation_id))
+        if code or retained is None:
+            raise exc
+        stage, uv_error, system_error, applied, synced, cancellation, started, failure, owner_code, digest, total = retained
+        # This is the exact native operation receipt, already retained
+        # before Portal conversion. A presentation failure cannot turn a
+        # known replacement into a blind retry.
+        reason = 'File execution finished, but presenting its result failed; inspect the retained receipt before retrying.'
+        return {'status': 'error', 'text': reason, 'llm_text': reason,
+            'structured': {'error_code': 'FILE_PRESENTATION_FAILED', 'presentation_failure': str(exc),
+                'stage': stage, 'uv_error': uv_error, 'system_error': system_error, 'applied': applied,
+                'directory_synced': synced, 'work_started': started, 'cancellation': cancellation,
+                'native_failure': failure, 'owner_code': owner_code, 'digest': digest, 'total_lines': total},
+            'effect_receipt': {'outcome': 'applied' if applied else 'unknown' if started else 'not_started', 'receipt': {}},
+            'recovery_hint': 'Read the current file and reconcile this operation; do not repeat an applied write.'}
+
+
+def sync_request(scope: object, revision: object, live: object, pending: object = (),
+                 closed: object = False, visible: object = None) -> SyncValue:
+    scope = _scope(scope)
+    if (type(revision) is not int or revision < 0 or not isinstance(live, dict)
+            or type(closed) is not bool or not isinstance(pending, (list, tuple))
+            or not all(isinstance(oid, str) and oid for oid in pending)
+            or (visible is not None and (not isinstance(visible, (list, tuple))
+                or not all(isinstance(rid, str) and rid for rid in visible)))):
+        raise FileRegistryError('Invalid file synchronization')
+    fingerprint = _fingerprint([live, list(pending), closed, visible])
+    values: list[LiveValue] = []
+    for result, item in live.items():
+        if (not isinstance(result, str) or not result or not isinstance(item, dict)
+                or not isinstance(item.get('operation_id'), str) or not item['operation_id']):
+            raise FileRegistryError('Invalid result identity')
+        values.append((result, item['operation_id'], json.dumps(_identity(item), separators=(',', ':')),
+                       _delivery(item['manifest'])))
+    return (scope, _turn(revision), fingerprint, tuple(values), tuple(pending), closed,
+        tuple(visible) if visible is not None else None)

@@ -67,6 +67,13 @@ def _through_helper(binding: NativeMutationBinding, request: MutationRequest, pa
         return refused, None
     # Only the opaque native intent survives this cold host boundary. The
     # owning bytes are its authorized preimage and planned replacement.
+    kind, synced, error = invoke_helper(path, prepared)
+    code, result = binding.file_registry_helper_finish((intent, kind, synced))
+    return finish_helper_reply(path, prepared, edits, code, result, kind, synced, error)
+
+
+def invoke_helper(path: Path, prepared: HelperPrepared) -> tuple[int, bool, BaseException | None]:
+    _, expected, before, plan, _, _, _ = prepared
     kind, synced, error = 2, False, None
     try:
         port = file_commit_port.get()
@@ -87,7 +94,13 @@ def _through_helper(binding: NativeMutationBinding, request: MutationRequest, pa
             outcome = exc.effect_receipt.outcome
             kind = 4 if outcome == EffectOutcome.APPLIED else 2 if outcome == EffectOutcome.NOT_STARTED else 3
             synced = bool(exc.details.get('directory_synced', False))
-    code, result = binding.file_registry_helper_finish((intent, kind, synced))
+    return kind, synced, error
+
+
+def finish_helper_reply(path: Path, prepared: HelperPrepared, edits: list[Any] | None, code: int,
+                        result: MutationReply | None, kind: int, synced: bool,
+                        error: BaseException | None) -> tuple[MutationReply, BaseException | None]:
+    _, _, _, plan, covered, parents, _ = prepared
     if code or result is None:
         # A refused metadata completion never retries the host call or erases
         # a physical receipt that the cold host ABI has already confirmed.
@@ -130,8 +143,22 @@ def _annotate_plan_failure(exc: ToolExecutionError, text: TextReply, covered: Ra
 
 def mutate(binding: NativeMutationBinding, store: int, path: Path, *, session: str, content: str,
            edits: list[Any] | None, visible: frozenset[str] | None) -> Mutation | CapabilityResult:
+    request = mutation_request(store, path, session=session, content=content, edits=edits, visible=visible)
+    host_error: BaseException | None = None
+    if file_commit_port.get() is None:
+        code, value = binding.file_registry_mutation(request)
+        _before_effect('native file mutation', code)
+        if value is None:
+            raise RuntimeError('missing native file mutation receipt')
+    else:
+        value, host_error = _through_helper(binding, request, path, edits)
+    return present_mutation(path, value, edits=edits, lock_root=Path(os.fsdecode(request[4][1])),
+        bucket=request[4][2], host_error=host_error)
+
+
+def mutation_request(store: int, path: Path, *, session: str, content: str,
+                     edits: list[Any] | None, visible: frozenset[str] | None) -> MutationRequest:
     from pal.execution.file_edit import _validate_edit
-    from pal.execution.file_write import _err
     def field(edit: Any, key: str) -> bytes:
         value = edit.get(key) if isinstance(edit, dict) else None
         return value.encode('utf-8') if isinstance(value, str) else b''
@@ -143,14 +170,13 @@ def mutate(binding: NativeMutationBinding, store: int, path: Path, *, session: s
     request: MutationRequest = (store, ((session, name, '0' * 64), tuple(sorted(visible)) if visible is not None else None),
         (raw, 0), (int(edits is not None), name, b'', content.encode('utf-8'), False, (), wire),
         (raw, os.fsencode(lock_root), bucket, None, b'', False))
-    host_error: BaseException | None = None
-    if file_commit_port.get() is None:
-        code, value = binding.file_registry_mutation(request)
-        _before_effect('native file mutation', code)
-        if value is None:
-            raise RuntimeError('missing native file mutation receipt')
-    else:
-        value, host_error = _through_helper(binding, request, path, edits)
+    return request
+
+
+def present_mutation(path: Path, value: MutationReply, *, edits: list[Any] | None,
+                     lock_root: Path, bucket: int, host_error: BaseException | None = None) -> Mutation | CapabilityResult:
+    from pal.execution.file_write import _err
+    name = str(path)
     failure, owner_code, created, effect, text, covered, parents, io_stage, io_error = value
     if host_error is not None and not effect[5]:
         if isinstance(host_error, ToolExecutionError):

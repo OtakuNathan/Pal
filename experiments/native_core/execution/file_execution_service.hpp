@@ -85,8 +85,9 @@ public:
   Submission submit(Request request) noexcept {
     auto code = host_.status(host_.life.route);
     if(code != logical::Code::ok) return {code};
+    if(request.kind > 2) return {logical::Code::invalid};
     if(!host_.pin(host_.life.route)) return {logical::Code::closed};
-    auto ticket = slots_.reserve();
+    auto ticket = request.kind == 2 ? slots_.reserve(work_capacity, work_capacity + 1) : slots_.reserve(0, work_capacity);
     if(!ticket) {
       host_.life.release(host_.life.route);
       return {logical::Code::full};
@@ -180,7 +181,7 @@ public:
   void pump() noexcept {
     if(pumping_) return;
     pumping_ = true;
-    // At most 32 starts per turn. Inline FF refusals cannot recurse into
+    // Starts are bounded by admitted credits. Inline FF refusals cannot recurse into
     // an owner loan; completions leave work for this same bounded pump.
     for(std::size_t i = 0; i < Dispatcher::capacity; ++i) {
       auto work = owner_.write([&](Dispatcher& value) { return host_.next(host_.life.route, value); });

@@ -555,6 +555,10 @@ public:
         R{logical::Code::closed}, R{logical::Code::full}, logical_shift);
   }
   file_cancellation::Control file_registry_controller() const noexcept { return file_scope::Boundary::controller(this); }
+  logical::Status file_registry_cancel(file_registry::Cancel request) noexcept {
+    return file_registry_call<logical::Status>(
+        [request = std::move(request)](file_registry::Registry& registry, logical::StorePool&) { return registry.cancel(request); });
+  }
   logical::Receipt<file_commit::Result> file_registry_commit(file_commit::Request request) noexcept {
     return file_backend_call<file_commit::Operation>(std::move(request));
   }
