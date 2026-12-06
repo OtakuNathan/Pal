@@ -43,6 +43,11 @@ struct TableCheckpoint {
   std::vector<std::uint8_t> payload{};
   std::string references{};
 };
+struct TableRestoreComparison {
+  TableOutcome outcome;
+  std::uint64_t intra{};
+  bool changed_left{};
+};
 struct RecordRange {
   std::ptrdiff_t start, stop;
 };
@@ -2186,6 +2191,49 @@ public:
     auto batch = visible_series(record);
     if(auto* e = std::get_if<TableOutcome>(&batch)) return {*e, {}};
     return encode_turn(Turn{record.turn.id, record.turn.state, record.draft->revision, record.turn.metadata, std::move(std::get<MessageSeries>(batch))});
+  }
+  // Compare the old frozen prefix with the already prepared native
+  // records, using the legacy payload equality contract. This is a cold
+  // read: the caller sends the saved records once and receives scalar
+  // cut facts. No restored message or table state escapes the owner.
+  [[nodiscard]] TableRestoreComparison compare_restored_cut(TurnInputs original, TableNumber whole, TableNumber intra) const {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    auto total = current_.records.size();
+    if(whole.value > total || (intra.value && whole.value == total)) return {{TableCode::invalid, "restored cut exceeds history"}};
+    auto frozen_count = whole.value + bool(intra.value);
+    if(original.payloads.size() != frozen_count) return {{TableCode::invalid, "restored source extent changed"}};
+    TableRestoreComparison result{{}, intra.value, false};
+    auto record = current_.records.begin();
+    for(std::size_t position = 0; position < frozen_count; ++position, ++record) {
+      auto parsed = ir::parse_json(original.payloads[position]);
+      if(auto* error = std::get_if<ir::Error>(&parsed)) return {table_error(*error)};
+      auto saved = std::get<ir::Json>(std::move(parsed));
+      auto id = saved.find("turn_id"), messages = saved.find("messages");
+      if(id == saved.end() || !id->is_string() || *id != record->turn.id || messages == saved.end() || !messages->is_array())
+        return {{TableCode::schema, "restored source record identity changed"}};
+      auto frozen = position < whole.value ? messages->size() : intra.value;
+      if(frozen > messages->size()) return {{TableCode::invalid, "restored source cut exceeds messages"}};
+      std::set<std::string, std::less<>> ids;
+      for(std::size_t i = 0; i < frozen; ++i) {
+        auto identity = (*messages)[i].find("message_id");
+        if(identity == (*messages)[i].end() || !identity->is_string()) return {{TableCode::schema, "restored source message identity missing"}};
+        ids.emplace(identity->get<std::string>());
+      }
+      std::size_t selected = 0;
+      for(std::size_t i = 0; i < visible_extent(*record); ++i) {
+        auto const& message = visible_at(*record, i);
+        if(!ids.contains(message.message_id)) continue;
+        if(selected < frozen) {
+          auto encoded = ir::encode_message(message);
+          if(auto* error = std::get_if<ir::Error>(&encoded)) return {table_error(*error)};
+          if(!submission_detail::json_equal(std::get<ir::Json>(encoded), (*messages)[selected])) result.changed_left = true;
+        }
+        ++selected;
+      }
+      if(selected != frozen) result.changed_left = true;
+      if(position == whole.value) result.intra = selected;
+    }
+    return result;
   }
   // The table owner exclusively refreshes derived reference caches. Only
   // detached values survive this call; no borrowed record crosses the lane.

@@ -322,6 +322,9 @@ BEGIN_CLASS(pal_live, HistoryTable)
     BEGIN_MEMBER_CALLABLE_GROUP(checkpoint)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableCheckpoint, ::pal::native_v1::history::CheckpointCursor)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(compare_restored_cut)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableRestoreComparison, ::pal::native_v1::history::TurnInputs, ::pal::native_v1::history::TableNumber, ::pal::native_v1::history::TableNumber)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(index_range)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableIdRange, ::pal::native_v1::history::RecordRange)
     END_MEMBER_CALLABLE_GROUP

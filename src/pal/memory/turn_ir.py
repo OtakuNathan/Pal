@@ -415,6 +415,9 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
                                    whole: int, intra: int, ids: tuple[str, ...]) -> bool:
         return self._records.validate_native_submission(proof, fence, whole, intra, ids)
 
+    def compare_restored_cut(self, original: list[Mapping[str, Any]], whole: int, intra: int) -> tuple[int, bool] | None:
+        return self._records.compare_restored_cut(original, whole, intra)
+
     def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture:
         capture = self._records.checkpoint_native(prior)
         if capture is None:

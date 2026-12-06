@@ -97,6 +97,10 @@ public:
   auto checkpoint(::pal::native_v1::history::CheckpointCursor prior) {
     return write_owner([prior = std::move(prior)](Table& table) mutable { return table.checkpoint(std::move(prior)); });
   }
+  auto compare_restored_cut(TurnInputs original, TableNumber whole, TableNumber intra) const {
+    return read_owner(
+        [original = std::move(original), whole, intra](Table const& table) mutable { return table.compare_restored_cut(std::move(original), whole, intra); });
+  }
   auto index_range(::pal::native_v1::history::RecordRange range) const {
     return read_owner([range](Table const& table) { return table.index_range(range); });
   }

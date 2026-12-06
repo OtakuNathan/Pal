@@ -2375,6 +2375,41 @@ def test_restore_conversation_tracking_keeps_right_records_cold(native_module, t
     assert memory._conversation_times == {}
 
 
+@pytest.mark.parametrize("intra,changed", [(1, False), (2, True)])
+def test_native_restore_compares_frozen_prefix_without_python_readback(native_module, table_factory, monkeypatch, intra, changed):
+    from pal.llm.ir import LLMMessageIR, MessageRole, MessageState, TextPartIR
+    from pal.llm.serde import message_to_payload
+    from pal.memory.history_owner import native_history_owner_factory
+    from pal.memory.runtime_state import MemoryRuntimeStatePort
+    from pal.memory.service import InMemoryL1Store, MemoryService
+
+    memory = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)),
+                           history_owner_factory=native_history_owner_factory(native_module))
+    memory.begin_l1_turn("active", user_text="hello")
+    port = MemoryRuntimeStatePort(memory)
+    snapshot = port.snapshot_state()
+    snapshot["l1_turns"][0]["messages"].append(message_to_payload(
+        LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("unfinished text"),),
+                     message_id="draft", state=MessageState.IN_PROGRESS)))
+    snapshot["history_root"] = {
+        "incarnation": "old", "left_generation": 7, "abandoned_run": None,
+        "cut": {"turn_count": 0, "intra_messages": intra, "revision": 8, "cut_id": "cut"},
+    }
+
+    def reject_read(*args):
+        pytest.fail("restored frozen prefix was materialized in Python")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(NativeTurnTable, "get", reject_read)
+        prepared = port.prepare_restore_state(snapshot)
+        port.install_prepared_state(prepared)
+    root = memory.history_root.owner_state()
+    assert root["cut"]["intra_messages"] == 1
+    assert root["left_generation"] == (8 if changed else 7)
+    assert (root["cut"]["cut_id"] != "cut") is changed
+    assert [m.text for m in memory.l1_store.turns.get("active").messages] == ["hello"]
+
+
 @pytest.mark.parametrize("window", [False, True])
 def test_postcompact_ordinary_prompt_uses_native_continuity_pin(native_module, table_factory, monkeypatch, window):
     from contextlib import closing
