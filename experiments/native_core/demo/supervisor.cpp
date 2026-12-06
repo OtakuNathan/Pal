@@ -9,7 +9,9 @@
 
 #include <fcntl.h>
 #include <signal.h>
+#if defined(__linux__)
 #include <sys/prctl.h>
+#endif
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -68,7 +70,11 @@ std::optional<ChildProcess> ChildProcess::spawn(LaunchSpec const& spec, std::str
   }
   if(pid == 0) {
     ::setpgid(0, 0);
+#if defined(__linux__)
+    // Linux-only safeguard for an abrupt supervisor death; normal group
+    // stop/reap remains identical on other POSIX hosts.
     ::prctl(PR_SET_PDEATHSIG, SIGKILL);
+#endif
     redirect(stdout_path, STDOUT_FILENO);
     redirect(stderr_path, STDERR_FILENO);
     ::execv(executable.c_str(), argv.data());

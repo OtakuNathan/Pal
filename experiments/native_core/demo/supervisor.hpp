@@ -26,7 +26,8 @@ struct ExitStatus {
 };
 
 // One supervised child writer in its own process group. The child is reaped here so
-// no incarnation can overlap a successor, and a demo crash cannot orphan it.
+// no incarnation can overlap a successor. Linux additionally requests a parent-
+// death signal; abrupt supervisor death on other POSIX hosts is not covered.
 class ChildProcess {
 public:
   static std::optional<ChildProcess> spawn(LaunchSpec const&, std::string& diagnostic);
