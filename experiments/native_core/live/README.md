@@ -493,3 +493,25 @@ is a transient value, not a replacement for the logical Store. Python still
 orchestrates preimage validation, commit dispatch and final DTO publication;
 aggregating those phases, removing synchronous caller/thread-pool waiting,
 Host file boundaries and the other ownership gates remain unfinished work.
+
+### Native model settings persistence
+
+The complete native model host (IR + HTTP + live Portal) also requires
+SQLite3 development headers and library, version 3.24 or newer. It uses
+the existing `pal_runtime_settings` table directly; no additional
+database or schema migration is created. CMake's standard
+`SQLite3_INCLUDE_DIR` and `SQLite3_LIBRARY` overrides select a locally
+prepared dependency. For wheel builds the corresponding optional
+environment variables are `PAL_NATIVE_SQLITE3_INCLUDE_DIR` and
+`PAL_NATIVE_SQLITE3_LIBRARY`.
+
+The model owner opens the existing database on its FF lane and accepts
+typed read, write, selection CAS, and atomic settings-batch values. SQLite
+operations are synchronous cold effects on that lane; the Portal caller
+does not own the connection. The active ID comparison and both model
+selection writes execute in one SQLite transaction. The legacy
+`llm:settings` plugin port still supports its existing transaction
+spelling by collecting detached read expectations and writes, then
+committing one native batch. Native failures carry SQLite status, cleanup
+status and write extent. A failure with unknown commit extent is not
+reported as rollback success.

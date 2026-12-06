@@ -487,3 +487,44 @@ to 76c0a5bc for the integration test.
   direct identity fragment builds: 49.99 ms portable vs 3.80 ms native
   (about 13x throughput for this component; not whole-turn speedup).
 No state topology change or production activation.
+
+## 2026-12-06 — Native model settings persistent owner
+
+Implementation 605b9c1b/9080db73; standalone batch proof b7fb97f2.
+The strict resident now binds an actual SQLite settings owner on the
+existing FF model lane. Reads and writes use the existing
+pal_runtime_settings table; no new database or data migration. The
+selection CAS compares the stored active ID under the database write
+transaction and commits active endpoint plus effort together. Both
+values roll back on a failed second write. Status/SQLite code/cleanup
+and write extent cross Portal. The prior Python transaction is still
+used only by independent portable/test repository compositions.
+The durable native path does not call split Python setter methods.
+The legacy llm:settings plugin contract remains intact: its compatible
+context manager hands detached read expectations and writes to one
+atomic native batch, with nested discard/read-your-writes at the edge,
+rather than holding a second SQLite owner.
+The C++ ledger authorization/receipt still has Python control-effect
+wiring and ordinary endpoint selection/LLMRuntime remains outstanding.
+SQLite I/O is synchronous on the model FF lane, not yet an independent
+asynchronous DB effect. No access or provider behavior was changed.
+
+Build requires SQLite3 >= 3.24 (standard CMake dependency). This local
+machine lacks system development headers, so the matching Debian
+3.46.1-7+deb13u2 dev package was extracted under build/dependencies,
+SHA256 checked against installed package metadata, and linked to the
+existing system libsqlite3.so.0. No system package or live DB was changed.
+Exact ABI 87 extension rebuilt from 9080db73; detached source advanced
+to b7fb97f2 for the driver. Evidence:
+- Native model settings, switch, strict model, Responses route,
+  independent legacy resident and auxiliary: 157 passed, eight expected
+  shape-specific Compact skips.
+- Actual SQLite fixtures exercise missing database refusal without
+  creation, stale external selection, Unicode whitespace, second-write
+  rollback, reopen, real cold LLMRuntime selection, plugin settings
+  contract, nested discard and conflicting batch. Model selection does
+  not mount generation or call provider I/O in the fixture.
+- Mypy 110 files clean; exception-disabled model settings and human
+  control owner CTests passed; settings driver Memcheck zero errors and
+  zero live blocks.
+No new state topology or production activation.
