@@ -43,7 +43,7 @@ def read_request(store: int, path: Path, *, session: str, offset: int,
         tuple((str(start), str(limit)) for start, limit in blocks), multi, defer)
 
 
-def present_read(path: Path, code: int, value: ReadResult | None) -> CapabilityResult:
+def present_read(path: Path | str, code: int, value: ReadResult | None) -> CapabilityResult:
     from pal.execution.file_read import (_result, _ERROR_LLMS, ERR_FILE_NOT_FOUND, ERR_UNSUPPORTED_TEXT_ENCODING)
     file_key = str(path)
     if code in (LogicalCode.STALE, LogicalCode.MISSING, LogicalCode.RETIRED):

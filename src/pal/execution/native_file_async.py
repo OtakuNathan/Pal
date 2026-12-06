@@ -121,10 +121,13 @@ class NativeFilePending:
         code, policy, tag, value = output
         _policy(policy)
         if tag == 1:
-            if self.path is None:
+            if self.path is None and not (value[-1] or value[0] == 7):
                 raise RuntimeError('native read completion omitted its presentation path')
-            return present_read(self.path, code, value)
+            return present_read(self.path if self.path is not None else '', code, value)
         _before_effect('execute native file operation', code)
+        if tag == 2 and value[3][5] and (self.early is not None or self.path is None):
+            from pal.execution.native_file_commit import NativeFileCommit
+            NativeFileCommit.cancelled(str(self.path) if self.path is not None else '', value[3])
         if isinstance(self.early, Exception):
             raise self.early
         if self.early is not None:

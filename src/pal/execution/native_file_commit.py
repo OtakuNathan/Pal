@@ -6,7 +6,7 @@ from enum import IntEnum
 import os
 from pathlib import Path
 import tempfile
-from typing import Protocol, TypeAlias
+from typing import NoReturn, Protocol, TypeAlias
 
 from pal.execution.file_state import FileContentChangedError, _mutation_lock_bucket, file_cache_key
 from pal.execution.native_logical_state import _status
@@ -69,6 +69,16 @@ class NativeFileCommit:
         self.check(path, lock_root, bucket, value)
 
     @staticmethod
+    def cancelled(path: str, value: CommitResult) -> NoReturn:
+        raw_stage, uv_error, system_error, applied, directory_synced, cancellation, work_started, _ = value
+        outcome = EffectOutcome.APPLIED if applied else EffectOutcome.UNKNOWN if work_started else EffectOutcome.NOT_STARTED
+        raise ToolExecutionError('File operation cancelled; inspect the original receipt before retrying.',
+            error_code='FILE_CANCELLED', retry=RetryDirective.DO_NOT_RETRY if applied else RetryDirective.RECONCILE_FIRST if work_started else RetryDirective.SAFE,
+            effect_receipt=EffectReceipt(outcome=outcome),
+            details={'file_path': path, 'cancellation': cancellation, 'work_started': work_started,
+                     'applied': applied, 'directory_synced': directory_synced, 'stage': raw_stage, 'uv_error': uv_error, 'system_error': system_error})
+
+    @staticmethod
     def check(path: Path, lock_root: Path, bucket: int, value: CommitResult) -> None:
         raw_stage, uv_error, system_error, applied, directory_synced, cancellation, work_started, symbol = value
         try:
@@ -76,12 +86,7 @@ class NativeFileCommit:
         except ValueError as exc:
             raise RuntimeError('unknown native file commit stage') from exc
         if cancellation:
-            outcome = EffectOutcome.APPLIED if applied else EffectOutcome.UNKNOWN if work_started else EffectOutcome.NOT_STARTED
-            raise ToolExecutionError('File operation cancelled; inspect the original receipt before retrying.',
-                error_code='FILE_CANCELLED', retry=RetryDirective.DO_NOT_RETRY if applied else RetryDirective.RECONCILE_FIRST if work_started else RetryDirective.SAFE,
-                effect_receipt=EffectReceipt(outcome=outcome),
-                details={'file_path': str(path), 'cancellation': cancellation, 'work_started': work_started,
-                         'applied': applied, 'directory_synced': directory_synced, 'stage': raw_stage, 'uv_error': uv_error, 'system_error': system_error})
+            NativeFileCommit.cancelled(str(path), value)
         if stage is CommitStage.OK:
             if not applied:
                 raise RuntimeError('native commit success without replacement receipt')
