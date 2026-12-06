@@ -852,3 +852,41 @@ to 7399b6cd (test-only).
 Full stage gates deferred as requested. No production deployment or
 remote CI. The remaining Python coordinator, archive filesystem owner,
 and unrelated runtime owners are not declared migrated.
+
+## 2026-12-06 — Configured model effort on the native settings owner
+
+Implementation 9d9eab0b. Strict native model preference resolution no
+longer composes separate Python repository get/policy/set operations
+for an ordinary configured-effort lookup. The existing ModelHost FF
+lane receives a typed Portal value containing declared and strategy-
+allowed levels, reads the existing SQLite setting, invokes the same
+native effort resolver and, only if requested/needed, repairs the
+default through the existing compare-and-set batch transaction.
+Concurrent external changes cannot be silently overwritten. A read-
+only lookup never writes. Invalid UTF-8 or a storage refusal is an
+explicit typed failure, distinct from a rejected model declaration.
+A plugin's explicitly staged settings batch retains its local overlay
+and uses the same native policy without an independent commit.
+No model/auth/transport submission or execution behavior changed.
+
+The strategy vocabulary lookup still uses the existing bound model
+policy API, not a new Python rule table. This migrates the configured
+preference operation, not the entire Python LLMRuntime owner.
+
+Exact native model host ABI 87 and CPython extension rebuilt at
+9d9eab0b; actual model host compiled in the exception-disabled
+configuration. Focused checks only:
+- 7 passed, no skips (new configured-effort tests and existing native
+  settings transaction/bootstrap tests). Real SQLite fixtures verify
+  read-only/default repair, case/Unicode whitespace parity, malformed
+  text refusal, storage rollback, staged settings and strict runtime
+  preference lookup with split repository calls forbidden.
+- Mypy 116 sources clean.
+- Nine interleaved trials of 2,000 already-persisted preference reads
+  using the real native store and strategy-independent vocabulary:
+  previous 34.200 ms versus combined 33.791 ms median. This is a
+  modest component gain; the main benefit is explicit single-owner
+  transaction and one typed receipt.
+
+No new state topology, full-stage rerun, production deployment or
+remote CI.
