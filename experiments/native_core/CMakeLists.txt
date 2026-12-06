@@ -171,6 +171,22 @@ if(PAL_NATIVE_BUILD_APP OR PAL_NATIVE_BUILD_LIVE OR PAL_NATIVE_BUILD_RESIDENT_OW
     target_link_libraries(pal_native_resident_owner PUBLIC ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
 endif()
 
+# The typed startup configuration loader is usable by an independent
+# resident and by the live Portal edge. No dependency is downloaded here.
+if(PAL_NATIVE_BUILD_LIVE OR PAL_NATIVE_BUILD_RESIDENT_OWNER)
+    find_path(PAL_NATIVE_TOMLPLUSPLUS_INCLUDE_DIR NAMES toml++/toml.hpp REQUIRED)
+    add_library(pal_native_config STATIC config/runtime_config.cpp)
+    set_target_properties(pal_native_config PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_include_directories(pal_native_config PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
+        PRIVATE ${PAL_NATIVE_TOMLPLUSPLUS_INCLUDE_DIR})
+    target_compile_definitions(pal_native_config PRIVATE TOML_EXCEPTIONS=0 TOML_HEADER_ONLY=1)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(pal_native_config PRIVATE -fno-exceptions)
+        target_compile_definitions(pal_native_config PRIVATE PAL_NATIVE_REQUIRE_CONFIG_NOEXCEPT=1)
+    endif()
+    target_link_libraries(pal_native_resident_owner PUBLIC pal_native_config)
+endif()
+
 if(PAL_NATIVE_BUILD_APP)
     # Compose every module of this experiment tree, including the driver translation
     # units that need the dependency implementations. The units this library already
@@ -184,6 +200,7 @@ if(PAL_NATIVE_BUILD_APP)
     list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/(live|transport|ir|model)/")
 
     list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/kernel/resident[.]cpp$")
+    list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/config/runtime_config[.]cpp$")
     add_executable(pal-native-demo ${PAL_NATIVE_MODULE_SOURCES} demo/main.cpp)
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)
     target_link_libraries(pal-native-demo PRIVATE
@@ -292,6 +309,16 @@ if(PAL_NATIVE_BUILD_TESTS)
         target_compile_definitions(native_identity_projection_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
     endif()
     add_test(NAME native_identity_projection_test COMMAND native_identity_projection_driver)
+    if(TARGET pal_native_config)
+        add_executable(native_runtime_config_driver
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/runtime_config_driver.cpp)
+        target_link_libraries(native_runtime_config_driver PRIVATE pal_native_config)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(native_runtime_config_driver PRIVATE -fno-exceptions)
+            target_compile_definitions(native_runtime_config_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+        endif()
+        add_test(NAME native_runtime_config_test COMMAND native_runtime_config_driver)
+    endif()
     if(PAL_NATIVE_BUILD_LIVE)
         add_executable(native_identity_repository_driver
             ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/identity_repository_driver.cpp)

@@ -57,6 +57,14 @@ class RuntimeConfig:
     embedding_ollama_fallback_cooldown_seconds: float = 3600.0
 
     @classmethod
+    def load_native(cls, runtime_root: Path | None, module: object) -> RuntimeConfig:
+        from pal.core.native_runtime_config import native_config_values
+
+        root = None if runtime_root is None else Path(runtime_root)
+        values = native_config_values(module, "" if root is None else str(root / "config.toml"))
+        return cls(runtime_root=root, **values)
+
+    @classmethod
     def load(cls, runtime_root: Path | None) -> RuntimeConfig:
         if runtime_root is None:
             return cls()

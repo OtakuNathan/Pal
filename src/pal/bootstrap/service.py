@@ -131,7 +131,10 @@ def compose_runtime(
 
     from pal.memory.embedding_migration import require_completed_migration
     require_completed_migration(registration.runtime.runtime_root)
-    config = RuntimeConfig.load(registration.runtime.runtime_root)
+    from pal.core.native_backend import load_native_extension
+    native_module = load_native_extension() if native_core else None
+    config = (RuntimeConfig.load_native(registration.runtime.runtime_root, native_module)
+              if native_module is not None else RuntimeConfig.load(registration.runtime.runtime_root))
     from pal.memory.storage import MemoryStorage
     memory_storage = MemoryStorage(registration.runtime.runtime_root)
     if memory_storage.catalog_path.exists():
@@ -141,8 +144,6 @@ def compose_runtime(
     memory_storage.migrate(registration.runtime.db_path)
     from pal.core.main_context import MainContext
     from pal.execution.backend import build_execution_runtime
-    from pal.core.native_backend import load_native_extension
-    native_module = load_native_extension() if native_core else None
     native_profile = select_native_profile(native_module, registration.runtime.runtime_root, os.environ)
     from pal.identity.native_projection import NativeIdentityProjection
     from pal.identity.native_repository import NativeIdentityRepository
