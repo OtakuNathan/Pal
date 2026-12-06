@@ -2857,11 +2857,15 @@ class LLMRuntime:
         # A prepared request has its replay bindings and effective policy.
         # Reuse its route decision when selecting the budget owner.
         stub = _is_stub_endpoint(endpoint)
-        direct = (not stub or switch_advice_host is None) and self._native_direct_for(endpoint, prepared)
+        reason = None
+        if not stub and self._native_model_required():
+            assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
+            reason = self.endpoint_invoker.native_model_route(endpoint, prepared)
+            direct = reason is NativeRouteReason.DIRECT
+        else:
+            direct = (not stub or switch_advice_host is None) and self._native_direct_for(endpoint, prepared)
         if not stub and not direct:
-            if self._native_model_required():
-                assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
-                reason = self.endpoint_invoker.native_model_route(endpoint, prepared)
+            if reason is not None:
                 if not (
                     switch_advice_host is not None
                     and reason is NativeRouteReason.HISTORY
