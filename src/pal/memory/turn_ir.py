@@ -7,7 +7,6 @@ from types import MappingProxyType
 
 from pal.shared.tool_protocol import ToolContextMessageIR, ToolCallIR, ToolResultIR, ToolSuccessHint
 from pal.shared.json_values import freeze_json_mapping, thaw_json
-from pal.memory.history_owner import StampTuple
 from pal.memory.history_contracts import CutPosition, SnapshotReferenceSource, CompactReferenceSource, EffortHistorySource, OpeningEffortPolicy
 from pal.memory.continuity import ANCHOR_KEY, Continuity
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
@@ -25,6 +24,7 @@ from enum import StrEnum
 from typing import Callable, Any, Iterable, Mapping, TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from pal.memory.history_owner import StampTuple
     from pal.memory.context_view import L1ContextView
     from pal.memory.native_selection import NativeActiveRead, NativeActiveSelection, NativeActiveTurn, NativeSettledHistory
     from pal.memory.native_submission import NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence

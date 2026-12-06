@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from pal.memory.contracts import OpeningInput
-from pal.memory.history_owner import StampTuple
 from pal.memory.history_contracts import CutPosition, InitialSnapshotReferences, SnapshotReferenceSource, CompactReferenceSource, EffortHistorySource, EffortRoute, GenerationEffort, OpeningEffortPolicy
 
 import json
@@ -13,8 +12,11 @@ from types import MappingProxyType
 from uuid import uuid4
 from enum import IntEnum
 from functools import partial
-from typing import Any, Mapping, Callable, NamedTuple, Protocol, TypeVar, cast
+from typing import Any, Mapping, Callable, NamedTuple, Protocol, TypeVar, cast, TYPE_CHECKING
 from weakref import WeakValueDictionary, ref
+
+if TYPE_CHECKING:
+    from pal.memory.history_owner import StampTuple
 
 from pal.llm.ir import NativeFrozenPreamble, LLMMessageIR, MessageRole, NativeAssistantDelta, NativeCompactBatch, NativeCompactPayload, NativeRightMessages, NativeHistoryBatch, NativeHistoryFacts, NativeHistorySeries, NativeHistoryRange, NativeRangeInput, NativeRangeComposer
 from pal.llm.native_message_envelope import MessageBodyPins, NativeMessageEnvelopeError, native_message_shell

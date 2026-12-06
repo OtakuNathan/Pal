@@ -10,7 +10,6 @@ from pal.foundation.native_ir_pin import NativeIRPin
 from pal.llm.serde import message_from_payload
 from pal.shared.json_values import thaw_json, freeze_json_mapping
 from pal.memory.contracts import L1CloseKind, OpeningInput, RegisteredInterjectionPrefix
-from pal.memory.history_owner import StampTuple
 from pal.memory.history_contracts import CutPosition, OpeningEffortPolicy
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
 from pal.memory.native_selection import NativeActiveRead, NativeActiveSelection, NativeActiveTurn, NativeSettledHistory
@@ -20,6 +19,7 @@ from pal.shared.tool_protocol import ToolCallIR, ToolContextMessageIR, ToolResul
 from pal.shared.result_snapshot import NativeHistoryReferenceFacts, NativeHistoryReplacementFacts
 
 if TYPE_CHECKING:
+    from pal.memory.history_owner import StampTuple
     from pal.memory.turn_ir import L1TurnIR
 
 
