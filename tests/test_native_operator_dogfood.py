@@ -34,6 +34,7 @@ class OperatorProvider:
     def __init__(self):
         self.requests: list[tuple[str, dict]] = []
         self.responses: list[dict] = []
+        self.heartbeats = 0
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -78,9 +79,45 @@ class OperatorProvider:
                     self.send_error(400, "unexpected fixture operation")
                     return
                 owner.responses.append(response)
+                content_type = "application/json"
                 wire = json.dumps(response).encode()
+                if self.path.endswith("/responses") and request.get("stream"):
+                    # Production capture: three semantic events, then a
+                    # transport keepalive while opaque reasoning is open.
+                    start = {**response, "status": "in_progress", "output": [], "usage": None}
+                    events = [{"type": "response.created", "response": start},
+                              {"type": "response.in_progress", "response": start}]
+                    for ix, item in enumerate(response["output"]):
+                        identity = {"output_index": ix, "item_id": item["id"]}
+                        opened = ({**item, "content": [], "status": "in_progress"}
+                                  if item["type"] == "message"
+                                  else {key: value for key, value in item.items() if key != "encrypted_content"})
+                        events.append({"type": "response.output_item.added", "output_index": ix, "item": opened})
+                        events.append({"type": "keepalive", "sequence_number": 3})
+                        owner.heartbeats += 1
+                        if item["type"] == "message":
+                            part = item["content"][0]
+                            block = {**identity, "content_index": 0}
+                            events.extend([
+                                {"type": "response.content_part.added", **block, "part": {**part, "text": ""}},
+                                {"type": "response.output_text.delta", **block, "delta": part["text"]},
+                                {"type": "response.output_text.done", **block, "text": part["text"]},
+                                {"type": "response.content_part.done", **block, "part": part},
+                            ])
+                        events.append({"type": "response.output_item.done", "output_index": ix, "item": item})
+                    events.append({"type": "response.completed", "response": response})
+                    # Semantic sequence is independent of heartbeat counters.
+                    semantic = 0
+                    for event in events:
+                        if event["type"] != "keepalive":
+                            event["sequence_number"] = semantic
+                            semantic += 1
+                    wire = b"".join(
+                        f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode() for event in events
+                    )
+                    content_type = "text/event-stream"
                 self.send_response(200)
-                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(wire)))
                 self.end_headers()
                 self.wfile.write(wire)
@@ -147,7 +184,7 @@ def test_private_native_operator_think_and_model_switch(native_module, tmp_path,
                 display_name=model, wire_shape=shape, transport="http", base_url=url,
                 auth_kind="api_key_ref", credential_ref="PAL_OPERATOR_FIXTURE_KEY", context_window=200_000,
                 max_output_tokens=8192, thinking_levels_blob=levels,
-                default_thinking_level="low", supports_tools=True, supports_streaming=False,
+                default_thinking_level="low", supports_tools=True, supports_streaming=shape == "openai_response",
                 supports_vision=False, input_modalities_blob=["text"], output_modalities_blob=["text"],
                 priority=0, enabled=True, capabilities_blob=caps)
         settings.set_active_llm_endpoint_id("openai-gpt-6.2-sol")
@@ -204,6 +241,7 @@ def test_private_native_operator_think_and_model_switch(native_module, tmp_path,
                         task.result()
                     await asyncio.sleep(.02)
             assert "fixture reply" in await cli("Please greet me.")
+            assert fixture.heartbeats >= 1, "Responses dogfood did not exercise SSE keepalive"
             before = len(fixture.requests)
             assert "updated to high" in await cli("/think high")
             assert len(fixture.requests) == before

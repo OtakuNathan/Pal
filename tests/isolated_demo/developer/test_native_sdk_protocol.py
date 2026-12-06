@@ -368,6 +368,55 @@ def test_documented_responses_reasoning_text_and_annotation_sequences(driver):
     assert result["response"]["message"]["replay"]["payload"]["output"] == expected
 
 
+def test_responses_keepalive_is_transport_only(driver):
+    events, _ = documented_responses_reasoning_and_annotations()
+    baseline = run(driver, "openai_response", response_frames(events))
+    assert baseline["status"] == "completed"
+    # Connection counters can overlap, precede, or exceed the semantic
+    # event cursor. Keepalives must not close the open reasoning item or
+    # mutate text, identity, usage, replay, or the terminal receipt.
+    with_heartbeats = [
+        {"type": "keepalive", "sequence_number": 0},
+        *events[:3],
+        {"type": "keepalive", "sequence_number": 3},
+        *events[3:5],
+        {"type": "keepalive", "sequence_number": 500},
+        {"type": "keepalive", "sequence_number": 1},
+        *events[5:],
+    ]
+    frames = response_frames(with_heartbeats)
+    assert all(item["status"] == "admitted" for item in wire_modes(driver, "openai_response", frames))
+    actual = run(driver, "openai_response", frames)
+    assert actual["status"] == "completed", actual.get("diagnostic")
+    for field in ("response", "text", "reasoning", "finish_reason"):
+        assert actual.get(field) == baseline.get(field)
+
+
+@pytest.mark.parametrize("heartbeat", [
+    {"type": "keepalive"},
+    {"type": "keepalive", "sequence_number": None},
+    {"type": "keepalive", "sequence_number": -1},
+    {"type": "keepalive", "sequence_number": "3"},
+    {"type": "keepalive", "sequence_number": 3, "delta": "not liveness"},
+    {"type": "keepalive", "sequence_number": 3, "response": {}},
+    {"type": "keepalive", "sequence_number": 3, "id": "wrong-id"},
+    {"type": "keepalive", "sequence_number": 3, "future_semantics": True},
+    {"type": "response.future_event", "sequence_number": 3},
+])
+def test_responses_keepalive_does_not_admit_unproved_semantics(driver, heartbeat):
+    frames = response_frames([heartbeat])
+    assert wire_modes(driver, "openai_response", frames)[0]["status"] == "refused"
+
+
+def test_responses_keepalive_cannot_replace_terminal_or_bypass_event_identity(driver):
+    events, _ = documented_responses_reasoning_and_annotations()
+    heartbeat = {"type": "keepalive", "sequence_number": 3}
+    frames = response_frames([*events[:-1], heartbeat])
+    assert run(driver, "openai_response", frames)["status"] != "completed"
+    frames = response_frames(events[:3]) + [{"event": "response.completed", "data": json.dumps(heartbeat)}] + response_frames(events[3:])
+    assert run(driver, "openai_response", frames)["status"] != "completed"
+
+
 @pytest.mark.parametrize("mutation", ["wrong_lane", "wrong_annotation_index", "contradictory_annotation", "missing_annotation"])
 def test_documented_responses_reasoning_metadata_negative_combinations(driver, mutation):
     from copy import deepcopy
