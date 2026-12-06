@@ -87,6 +87,16 @@ directly; only durable/legacy export reconstructs the old nested objects.
 Both canonical and noncanonical source records are excluded from the
 model semantic envelope and its projection equality.
 
+## Continuity identity and historical channel annotations (IR 28 / model ABI 87)
+
+Native Compact history now authors its conversation continuity identity
+directly on the owner record. Historical channel sender, source metadata
+and legacy control payload fields are opaque archival values in that same
+record. They do not participate in model encoding or model equality.
+Channel ingress still strips private fields and owns control interpretation.
+The durable compatibility converter restores the old representation,
+including nested interjection source records and absent/null distinctions.
+
 ## Frozen effective L and current R
 
 A native `Request` optionally carries a `FrozenLeftRef`; when present its

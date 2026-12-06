@@ -276,3 +276,26 @@ artifact build/native-cutover-interjection. Evidence:
 - Memcheck of four shape images and standalone turn table passed.
 No state topology changes; no new TLC claim. Full independent Native
 Resident composition and remaining owner metadata are outstanding.
+
+## 2026-12-06 — Continuity identity and historical channel data
+
+Implementation f101cfff, model ABI 87 / IR SONAME 28. The native
+Compact history producer authors the typed continuity identity; old
+sender/source/control satellites are opaque owner-only values. The same
+durable export handles merged interjection sources. Channel ingress
+normalization/control interpretation is unchanged. Legacy values roundtrip
+and model encoding/projection equality omit all migrated owner annotations.
+The remaining snapshot reference and policy metadata gates are unchanged.
+
+Exact detached source build/native-cutover-source-f101cfff and Release
+artifact build/native-cutover-channel-record. Evidence:
+- Targeted CTest (turn table, shape repair, four actual shape images): 6/6.
+- Exception-disabled IR, independent legacy wire, SDK corpus: 274 passed.
+- Live-extension history, strict model, switch, mapped journal,
+  independent legacy resident and L/R projection: 293 passed.
+- Compact/continuation focused regression: 58 passed.
+- Channel ingress: 8 passed; actual channel interjection to followup
+  and checkpoint: 4 passed.
+- Memcheck of four shape images and standalone turn table passed.
+No state topology changes. Full native service graph and additional
+message owner data remain outstanding; no full CTest or activation claim.
