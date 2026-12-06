@@ -48,8 +48,8 @@ int main(int argc, char** argv) {
     };
     auto left = ir::NativeValues::seal_left({"fixture", "cut", 1, 1}, batch("L"));
     check(std::holds_alternative<ir::FrozenLeftRef>(left));
-    auto request = ir::NativeValues::seal_request(
-        {batch("R"), {}, ir::Policy{128}, "offline", "pal:resident", ir::Json::object(), "", std::get<ir::FrozenLeftRef>(std::move(left))});
+    auto request =
+        ir::NativeValues::seal_request({batch("R"), {}, ir::Policy{128}, "offline", "pal:resident", "", std::get<ir::FrozenLeftRef>(std::move(left))});
     check(std::holds_alternative<ir::RequestRef>(request));
     auto source = std::get<ir::RequestRef>(std::move(request));
     auto candidate = [&](std::string continuity, bool transient = false) {

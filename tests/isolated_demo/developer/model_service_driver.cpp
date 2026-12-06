@@ -144,7 +144,7 @@ int main(int argc, char** argv) {
     check(registry.publish(anthropic ? argv[1] : argv[2], first_config, {second, nullptr}).code == m::RegistryCode::abi_mismatch);
     if(mode == "unsupported") {
       auto advanced = *request;
-      advanced.metadata["unsupported"] = true;
+      advanced.request_instructions = "unsupported root instructions";
       auto invalid = run(loop, old.generate({ir_test::take(ir::NativeValues::seal_request(std::move(advanced))), "invalid", true, 3000}));
       check(std::get<m::Failure>(invalid).kind == m::FailureKind::unsupported);
       check(std::get<m::Failure>(run(loop, old.count({request, 3000}))).kind == m::FailureKind::unsupported);
