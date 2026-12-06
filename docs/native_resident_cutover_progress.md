@@ -422,3 +422,6 @@ ABI 87 extension/host rebuilt from 8158a7a2, with exact detached source.
   no frozen history preparation in that assessment, and no provider I/O.
 - Mypy 107 files and exception-disabled human-control owner CTest passed.
 No state topology changes or production activation.
+- Subsequently built the exception-disabled native budget driver from
+  8158a7a2 and reran the budget suite: 29 passed, no skips. The two
+  build-related skips above are resolved (182 distinct tests passed).
