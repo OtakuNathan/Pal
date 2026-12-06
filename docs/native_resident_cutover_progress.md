@@ -1354,3 +1354,39 @@ extension rebuilt. Parallel file-helper changes are not included.
   whole-turn performance. An index traversal remains.
 
 No new state topology, full-stage gate, remote CI or activation.
+
+## 2026-12-06 — Revision-owned archive identity caches
+
+Implementation 2b5e998a. An archive identity index is now a lazy
+derived cache owned by its native history record, keyed by the same
+exact record token as the existing checkpoint data. It retains only
+typed identities, legacy timestamp facts and compact operation IDs,
+not dialogue text or another history. Index capture reprojects only
+new or changed record tokens, then recomposes global first-occurrence
+order from cached facts. Replacement, streamed draft revision and
+record retirement cannot reuse an old revision index. Failed
+projection never publishes a successful cache entry. Full archive
+content projection and redaction remain unchanged. The v5 typed
+receipt includes the actual projected/reused record counts; the
+facade verifies these account for the entire captured inventory.
+
+Exact isolated integration 89ba3edc on a327958c; actual native
+extension rebuilt. Parallel file-helper changes are not included.
+- 89 focused tests passed, no skips: native archive/index and
+  frozen archive, actual blocking/async journal with initial 3/0
+  projected/reused, one append 1/3, unchanged 0/4, exact same-ID
+  replacement and streamed draft invalidation, duplicate and
+  legacy timestamp parity, journal stale capture, native profile,
+  memory metadata and portable archive transactions.
+- Mypy 116 sources clean.
+- Seven synthetic trials, 2 visible text messages per turn,
+  already-acknowledged recovery cursor, cold index construction
+  vs warm reuse: 100 turns 0.2599 -> 0.1832 ms; 1,000 turns
+  3.0215 -> 2.0066 ms. The previous uncached identity projection
+  measured 0.2070/2.4556 ms in the preceding cut. Building the
+  derived cache adds a cold cost, while warm captures no longer
+  visit unchanged message IR. Global identity merge/serialization
+  remains proportional to the detached index; no whole-stage
+  memory or latency claim.
+
+No new state topology, full-stage gate, remote CI or activation.
