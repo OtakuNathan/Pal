@@ -951,3 +951,39 @@ Python source 02df8068 verified with exact existing native image
   not a whole-turn performance claim.
 
 No state topology change, full-stage test or production activation.
+
+## 2026-12-06 — Batched native configured effort snapshot
+
+Implementation 55050ce8. Strict native turn settings snapshot now
+sends an ordered inventory of declared and model-image-allowed
+effort values through one typed Portal/FF call. Native owner resolves
+each stored preference with its existing default-repair/CAS contract,
+stops at the first refusal and retains preceding successful repairs.
+The explicitly staged plugin settings transaction continues using its
+own overlay instead of committing a separate batch. Python assembles
+only the returned detached settings map. This removes the per-endpoint
+FF receipt sequence; active model refresh and cache-policy DTO
+composition remain separate work.
+
+The integrated build at 55050ce8 was refused by the unrelated
+f3abec67 File Helper Portal binding (file_registry_helper_claim
+signature/converter), not by this settings operation. To avoid changing
+that parallel work, tested an exact detached integration of 55050ce8
+on the previous verified 02df8068 baseline: 938b7dd7. That artifact
+successfully rebuilt the actual exception-disabled model host and
+Portal extension. An intervening other-worker fix 3f6088af exists,
+but the integrated branch was not rebuilt/claimed accepted here.
+- Focused native batch and single-effort regression: 6 passed,
+  no skips. Real SQLite tests cover ordered defaults, read-only
+  requests, stop on invalid declaration or malformed stored text,
+  preservation of committed prefix, staged transaction, and strict
+  runtime's actual settings snapshot (one batch; split setting
+  reads/writes forbidden).
+- Mypy 116 sources clean.
+- Seven interleaved trials, 200 snapshots of already-persisted effort
+  values, previous per-endpoint native calls versus one batch:
+  4 endpoints 13.762 -> 9.169 ms; 20 endpoints 70.891 -> 42.342 ms;
+  64 endpoints 233.229 -> 130.930 ms. This measures only the settings
+  inventory, not whole-turn performance.
+
+No new state topology, full-stage gate or production activation.
