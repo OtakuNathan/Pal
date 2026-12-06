@@ -12,6 +12,7 @@
 #include "owner_event_refs_binding.hpp"
 #include "model_selection_commit_binding.hpp"
 #include "../identity/projection.hpp"
+#include "identity_repository_binding.hpp"
 #include "../prompt/layout.hpp"
 #include "../prompt/render.hpp"
 #include "../prompt/surface.hpp"
@@ -260,6 +261,7 @@ template <> struct py_backend::converter<pal_live::SessionPlacement> {
 #include "notice_value_converters.hpp"
 #include "prompt_layout_converters.hpp"
 #include "identity_projection_converters.hpp"
+#include "identity_repository_converters.hpp"
 #include "execution_rank_converters.hpp"
 #include "execution_logical_converters.hpp"
 #include "execution_file_registry_converters.hpp"
@@ -801,6 +803,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::TurnStagnation::register_all(*state->context, module);
     portal::exports::PromptLayout::register_all(*state->context, module);
     portal::exports::IdentityProjection::register_all(*state->context, module);
+    portal::exports::IdentityRepository::register_all(*state->context, module);
     portal::exports::ExecutionSearchRank::register_all(*state->context, module);
     portal::exports::ExecutionGate::register_all(*state->context, module);
     portal::exports::ExecutionResultPolicy::register_all(*state->context, module);
@@ -874,7 +877,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "CONTROL_LEXER_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "REGISTERED_USER_INPUT_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "USER_ASYNC_ADMISSION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "CHANNEL_PREVIEW_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_V2_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_ASYNC_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "IDENTITY_PROJECTION_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "IDENTITY_PROJECTION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "IDENTITY_REPOSITORY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "FROZEN_MODEL_TOOLS_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_NOEXCEPT_ENABLED", model_noexcept) != 0 ||

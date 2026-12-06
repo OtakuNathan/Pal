@@ -9,11 +9,12 @@ from pal.identity.contracts import (
 )
 from pal.identity.repository import IdentityRepository
 from pal.identity.native_projection import NativeIdentityProjection
+from pal.identity.native_repository import NativeIdentityRepository
 
 
 @dataclass
 class IdentityService(IdentityServicePort):
-    repository: IdentityRepository
+    repository: IdentityRepository | NativeIdentityRepository
     native_projection: NativeIdentityProjection | None = field(default=None, repr=False)
     _persona_projection: PalPersonaProfile | None = field(default=None, init=False, repr=False)
     _preferences_projection: PalPreferencesProfile | None = field(default=None, init=False, repr=False)
@@ -38,30 +39,35 @@ class IdentityService(IdentityServicePort):
     def refresh_projection(
         self,
     ) -> tuple[PalPersonaProfile | None, PalPreferencesProfile | None]:
-        persona = self.repository.get_persona()
-        preferences = self.repository.get_user_preferences()
-        person = (
-            PalPersonaProfile(
-                persona_id=persona.persona_id,
-                display_name=persona.display_name,
-                language=persona.language,
-                vibe=persona.vibe,
-                tone=persona.tone,
-                core_policy=list(persona.core_policy or []),
+        if isinstance(self.repository, NativeIdentityRepository):
+            if self.native_projection is None:
+                raise RuntimeError("native identity repository requires its projection owner")
+            person, prefs = self.repository.read_profiles()
+        else:
+            persona = self.repository.get_persona()
+            preferences = self.repository.get_user_preferences()
+            person = (
+                PalPersonaProfile(
+                    persona_id=persona.persona_id,
+                    display_name=persona.display_name,
+                    language=persona.language,
+                    vibe=persona.vibe,
+                    tone=persona.tone,
+                    core_policy=list(persona.core_policy or []),
+                )
+                if persona is not None
+                else None
             )
-            if persona is not None
-            else None
-        )
-        prefs = (
-            PalPreferencesProfile(
-                preference_id=preferences.preference_id,
-                style_preference=preferences.style_preference,
-                timezone=preferences.timezone,
-                preferences_blob=dict(preferences.preferences_blob or {}),
+            prefs = (
+                PalPreferencesProfile(
+                    preference_id=preferences.preference_id,
+                    style_preference=preferences.style_preference,
+                    timezone=preferences.timezone,
+                    preferences_blob=dict(preferences.preferences_blob or {}),
+                )
+                if preferences is not None
+                else None
             )
-            if preferences is not None
-            else None
-        )
         if self.native_projection is not None:
             self.native_projection.publish(person, prefs)
             return self.native_projection.read()
@@ -76,6 +82,10 @@ class IdentityService(IdentityServicePort):
         if preferences is None:
             raise RuntimeError("identity preferences projection is unavailable after update")
         return preferences
+
+    def close(self) -> None:
+        if isinstance(self.repository, NativeIdentityRepository):
+            self.repository.close()
 
     def native_prompt_projection(self, pinned: str, *, refresh: bool) -> tuple[str, str]:
         owner = self.native_projection

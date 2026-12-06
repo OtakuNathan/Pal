@@ -90,6 +90,7 @@ def register_with_core(context: MainContext, service: IdentityService) -> Module
         introspection_provider=provider,
         prompt_fragment_providers=[prompt_provider],
         ports={"identity": service},
+        shutdown_sync=service.close,
     )
     context.register_module(handle)
     context.prompt_fragment_registry.register(prompt_provider)

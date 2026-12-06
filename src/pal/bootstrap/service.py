@@ -145,8 +145,10 @@ def compose_runtime(
     native_module = load_native_extension() if native_core else None
     native_profile = select_native_profile(native_module, registration.runtime.runtime_root, os.environ)
     from pal.identity.native_projection import NativeIdentityProjection
+    from pal.identity.native_repository import NativeIdentityRepository
     identity_service = IdentityService(
-        repository=IdentityRepository(),
+        repository=(NativeIdentityRepository(native_module, registration.runtime.db_path)
+                    if native_module is not None else IdentityRepository()),
         native_projection=NativeIdentityProjection(native_module) if native_module is not None else None,
     )
     if native_core:

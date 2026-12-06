@@ -1,42 +1,13 @@
 #pragma once
 #include "pal_native/model_settings_values.hpp"
-#include <sqlite3.h>
-#include <limits>
-#include <memory>
-#include <string_view>
+#include "pal_native/sqlite_helpers.hpp"
+#include "pal_native/text_trim.hpp"
 #include <type_traits>
 #include <utility>
 
 namespace pal::native_v1::model::settings {
 namespace detail {
-inline std::size_t space_width(std::string_view text) noexcept {
-  if(text.empty()) return 0;
-  auto first = static_cast<unsigned char>(text.front());
-  if((first >= 0x09 && first <= 0x0d) || (first >= 0x1c && first <= 0x20)) return 1;
-  if(text.starts_with("\xc2\x85") || text.starts_with("\xc2\xa0")) return 2;
-  if(text.size() < 3) return 0;
-  auto second = static_cast<unsigned char>(text[1]), third = static_cast<unsigned char>(text[2]);
-  return (first == 0xe1 && second == 0x9a && third == 0x80) ||
-                 (first == 0xe2 && second == 0x80 && ((third >= 0x80 && third <= 0x8a) || third == 0xa8 || third == 0xa9 || third == 0xaf)) ||
-                 (first == 0xe2 && second == 0x81 && third == 0x9f) || (first == 0xe3 && second == 0x80 && third == 0x80)
-             ? 3
-             : 0;
-}
-inline std::string strip(std::string value) {
-  std::string_view remaining = value;
-  while(auto width = space_width(remaining)) remaining.remove_prefix(width);
-  auto first = value.size() - remaining.size();
-  std::size_t last = first;
-  for(std::size_t pos = first; pos < value.size();) {
-    if(auto width = space_width(std::string_view(value).substr(pos))) {
-      pos += width;
-    } else {
-      // Scan a non-whitespace UTF-8 byte without interpreting its contents.
-      last = ++pos;
-    }
-  }
-  return value.substr(first, last - first);
-}
+using ::pal::native_v1::text::strip;
 inline std::optional<std::string> normalized_active(std::optional<std::string> value) {
   if(!value) return {};
   auto normalized = strip(std::move(*value));
@@ -52,22 +23,9 @@ inline Reply sqlite_failure(int error, Extent extent = Extent::not_applied, int 
   auto primary = error & 0xff;
   return {primary == SQLITE_BUSY || primary == SQLITE_LOCKED ? Code::busy : Code::storage, error, cleanup, extent};
 }
-struct DatabaseClose {
-  void operator()(sqlite3* value) const noexcept {
-    if(value) (void)sqlite3_close_v2(value);
-  }
-};
-struct StatementClose {
-  void operator()(sqlite3_stmt* value) const noexcept {
-    if(value) (void)sqlite3_finalize(value);
-  }
-};
-using Database = std::unique_ptr<sqlite3, DatabaseClose>;
-using Statement = std::unique_ptr<sqlite3_stmt, StatementClose>;
-inline int bind_text(sqlite3_stmt* statement, int at, std::string_view text) noexcept {
-  if(text.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) return SQLITE_TOOBIG;
-  return sqlite3_bind_text(statement, at, text.data(), static_cast<int>(text.size()), SQLITE_TRANSIENT);
-}
+using ::pal::native_v1::sqlite::Database;
+using ::pal::native_v1::sqlite::Statement;
+using ::pal::native_v1::sqlite::bind_text;
 inline constexpr char select_sql[] = "SELECT setting_value FROM pal_runtime_settings WHERE setting_key=?1";
 inline constexpr char upsert_sql[] = "INSERT INTO pal_runtime_settings(setting_key,setting_value,updated_at) VALUES(?1,?2,?3) "
                                      "ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_at=excluded.updated_at";

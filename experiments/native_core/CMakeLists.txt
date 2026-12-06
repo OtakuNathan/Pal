@@ -209,6 +209,7 @@ endif()
 if(PAL_NATIVE_BUILD_LIVE)
     find_package(nlohmann_json 3.11 REQUIRED)
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+    find_package(SQLite3 3.24 REQUIRED)
     pal_native_require(PAL_NATIVE_LEASE_INCLUDE_DIR "${PAL_NATIVE_LEASE_PIN}" "Lease")
     Python3_add_library(_pal_native_resident MODULE WITH_SOABI
         live/python_module.cpp live/live_session.cpp live/effect_values.cpp kernel/stagnation.cpp)
@@ -217,7 +218,7 @@ if(PAL_NATIVE_BUILD_LIVE)
         ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${PAL_NATIVE_FF_INCLUDE_DIR}
         ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_PORTAL_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_SOURCE_DIR}/execution ${CMAKE_CURRENT_SOURCE_DIR}/persistence ${CMAKE_CURRENT_SOURCE_DIR}/control)
-    target_link_libraries(_pal_native_resident PRIVATE pal_native_resident_owner ${PAL_NATIVE_LIBUV_LIBRARY} pthread OpenSSL::Crypto nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
+    target_link_libraries(_pal_native_resident PRIVATE pal_native_resident_owner ${PAL_NATIVE_LIBUV_LIBRARY} pthread OpenSSL::Crypto SQLite::SQLite3 nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
 endif()
 
 if(PAL_NATIVE_BUILD_TESTS)
@@ -291,6 +292,19 @@ if(PAL_NATIVE_BUILD_TESTS)
         target_compile_definitions(native_identity_projection_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
     endif()
     add_test(NAME native_identity_projection_test COMMAND native_identity_projection_driver)
+    if(PAL_NATIVE_BUILD_LIVE)
+        add_executable(native_identity_repository_driver
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/identity_repository_driver.cpp)
+        target_include_directories(native_identity_repository_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/identity
+            ${CMAKE_CURRENT_SOURCE_DIR}/include ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
+        target_link_libraries(native_identity_repository_driver PRIVATE SQLite::SQLite3 nlohmann_json::nlohmann_json
+            ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(native_identity_repository_driver PRIVATE -fno-exceptions)
+            target_compile_definitions(native_identity_repository_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1 JSON_NOEXCEPTION)
+        endif()
+        add_test(NAME native_identity_repository_test COMMAND native_identity_repository_driver)
+    endif()
     add_executable(native_effect_values_driver live/effect_values.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/effect_values_driver.cpp)
     target_include_directories(native_effect_values_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/live)

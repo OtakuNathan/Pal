@@ -708,6 +708,17 @@ BEGIN_CLASS(pal_live, IdentityProjection)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+// Existing durable identity tables, owned by a cold FF storage lane.
+BEGIN_CLASS(pal_live, IdentityRepository)
+    DECL_CONSTRUCTOR(std::string)
+    BEGIN_MEMBER_CALLABLE_GROUP(status)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::identity::StorageReply)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(apply)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::identity::StorageReply, ::pal::native_v1::identity::StorageCommand)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 // Stateless prompt fragment placement and ordering.
 BEGIN_CLASS(pal_live, PromptLayout)
     DECL_CONSTRUCTOR(unsigned)
