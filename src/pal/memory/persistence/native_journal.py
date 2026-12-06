@@ -36,6 +36,7 @@ class AsyncBinding(Protocol):
 
 class NativeJournalModule(Protocol):
     PERSISTENCE_V2_ENABLED: int
+    PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED: int
     HISTORY_CHECKPOINT_DELTA_ENABLED: int
     PERSISTENCE_ASYNC_ENABLED: int
     def ResidentJournal(self, root: str, key: bytes, read_only: bool) -> BlockingBinding: ...
@@ -53,6 +54,8 @@ class NativeMappedJournalStore:
             raise RuntimeError("native persistence requires a v2 journal-enabled extension") from exc
         if enabled != 1:
             raise RuntimeError("native persistence requires a v2 journal-enabled extension")
+        if getattr(module, "PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED", 0) != 1:
+            raise RuntimeError("native persistence requires the snapshot authority contract")
         if history_delta:
             try:
                 history_enabled = module.HISTORY_CHECKPOINT_DELTA_ENABLED

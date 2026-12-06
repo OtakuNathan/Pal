@@ -11,7 +11,7 @@ def module(**overrides):
         "EXECUTION_SNAPSHOT_SWEEP_ENABLED", "EXECUTION_SNAPSHOT_PREVIEW_ENABLED",
         "HTTP_ENABLED", "WS_ENABLED", "MODEL_SERVICE_ENABLED", "HISTORY_CUT_ENABLED", "HISTORY_RUN_ENABLED",
         "HISTORY_PAYLOAD_ENABLED", "HISTORY_ROUND_ENABLED", "HISTORY_CHECKPOINT_DELTA_ENABLED", "HISTORY_RESTORE_ROOT_ENABLED",
-        "PERSISTENCE_V2_ENABLED", "PERSISTENCE_ASYNC_ENABLED",
+        "PERSISTENCE_V2_ENABLED", "PERSISTENCE_ASYNC_ENABLED", "PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED",
     )})
     return SimpleNamespace(**(values | overrides))
 
@@ -58,3 +58,14 @@ def test_partial_wheel_is_a_known_compatibility_profile(tmp_path):
     assert not profile.worker and not profile.result and not profile.snapshot
     assert not profile.http and profile.history_cut and not profile.history_payload
     assert not profile.persistence and profile.persistence_reason == "native_journal_unavailable"
+
+
+def test_old_journal_cannot_bind_new_snapshot_authority(tmp_path):
+    import pytest
+    from pal.memory.persistence.native_journal import NativeMappedJournalStore
+
+    old = module(PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED=0)
+    profile = select_native_profile(old, tmp_path, {})
+    assert not profile.persistence and profile.persistence_reason == "native_journal_unavailable"
+    with pytest.raises(RuntimeError, match="snapshot authority"):
+        NativeMappedJournalStore(tmp_path, old)

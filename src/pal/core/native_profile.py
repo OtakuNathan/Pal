@@ -122,7 +122,9 @@ def select_native_profile(module: object | None, root: Path, environment: Mappin
     with journal_fence(root, write=False) as directory:
         mapped = mapped_present(directory)
         legacy = entry_exists(directory, "resident_checkpoint.json") or entry_exists(directory, "resident_journal.jsonl")
-    journal_available = _native_flag(declarations, "PERSISTENCE_V2_ENABLED") and _native_flag(declarations, "PERSISTENCE_ASYNC_ENABLED")
+    journal_available = all(_native_flag(declarations, feature) for feature in (
+        "PERSISTENCE_V2_ENABLED", "PERSISTENCE_ASYNC_ENABLED", "PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED",
+    ))
     selected["persistence"] = journal_available and (mapped or not legacy)
     if legacy and not mapped:
         reason = "legacy_requires_explicit_migration"
