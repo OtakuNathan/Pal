@@ -1246,3 +1246,39 @@ file-helper changes are not included in this artifact.
   artificial 20,000-row case. No end-to-end speed claim.
 
 No new state topology, full-stage gate, remote CI or activation.
+
+## 2026-12-06 — Direct native archive checkpoint persistence
+
+Implementation d08fed43. With the existing native history+journal
+composition selected, compact and archive-reconcile checkpoints
+now pass the complete native packed capture directly to the
+existing mapped journal owner, along with the small memory shell.
+The same capture supplies detached archive rows, summary index and
+reference facts. There is no Python full L1 unpack, IR reconstruction,
+reference rescan or full Python snapshot repack on this path.
+Normal checkpoint reference/commit behavior remains unchanged.
+A refused archive projection still saves the valid recovery point
+and reports degraded archive status independently. Portable saves
+and the separate full pre-reset rollback snapshot remain unchanged.
+The native complete save acknowledges the actual history cursor,
+so a following ordinary unchanged checkpoint sends zero changed
+records rather than discarding the cursor as the old full-save path did.
+
+Exact isolated Python integration cbe327b1 using the existing native
+artifact 98ca721a; no native source changes in this cut. Parallel
+file-helper changes were not included in that artifact.
+- 49 focused pytest cases passed, no skips: actual synchronous and
+  asynchronous native mapped journal saves, staged archive publication
+  using the packed capture's summary/row facts, persisted payload parity,
+  the next delta's zero changed records, detached ref parity, preserved
+  recovery data on archive refusal, native archive/manifest and
+  legacy/archive transaction regressions. Fixtures forbid Python full
+  capture unpack, reference re-read and the old snapshot save operation.
+- Mypy 116 configured sources clean.
+- Seven interleaved trials of full capture plus reference DTO
+  extraction on the same native table, 2 text messages per turn
+  (excluding storage I/O, redaction and provider work), median ms:
+  100 turns 3.0318 -> 1.7399; 1,000 turns 35.7858 -> 22.3077.
+  This is eliminated local materialization, not whole-turn time.
+
+No new state topology, full-stage gate, remote CI or activation.
