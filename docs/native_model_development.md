@@ -370,3 +370,25 @@ levels. Unsupported declarations are explicit configuration failures rather
 than silently mapped into another effort. Any new chronological route must
 have documented placement, root preservation, replay and mode constraints,
 native/portable wire comparisons, and a multi-turn private client dogfood.
+
+### Responses transport keepalive (2026-12-06)
+
+A live failure occurred after the created/progress/reasoning-item opening
+events, on the control-only JSON frame `{"type":"keepalive","sequence_number":3}`.
+The Responses event DFA now admits that exact envelope with a nonnegative integer
+connection counter; payload-bearing or unknown variants remain refused.
+The decoder returns only empty activity, before semantic sequence validation:
+no item/phase transition, output, identity, usage, replay, or terminal receipt.
+The semantic event cursor is unchanged even if the connection counter overlaps
+or exceeds it. This is a lexical/profile extension, not a new Jacquard state.
+The [OpenAI background streaming guide](https://developers.openai.com/api/docs/guides/background)
+distinguishes connection counters from resume cursors, and the
+[OpenAI Ruby streaming helper](https://github.com/openai/openai-ruby/blob/main/helpers.md)
+filters transport keepalives from response accumulation.
+
+Regression coverage includes scalar/batch/automatic parser equivalence, malformed
+and payload-bearing controls, SSE identity mismatches, missing semantic terminal,
+and full output/replay equality against the identical stream without keepalives.
+The four-shape private human-control dogfood now runs Responses over actual
+loopback SSE with keepalives inside the opaque reasoning item, both Python and
+Native, including subsequent model/think changes and normal checkpoint shutdown.

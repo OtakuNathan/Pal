@@ -662,6 +662,14 @@ class ResponsesDecoder final {
         using enum responses_wire::Kind;
         RESP_REQUIRE(frame.data != "[DONE]", "responses stream lacks semantic terminal");
         RESP_TRY(event, responses_wire::parse(frame.data));
+        if (event.kind == keepalive) {
+            RESP_REQUIRE(frame.event.empty() || frame.event == "message" ||
+                             frame.event == event.name,
+                         "SSE event identity mismatch");
+            // The connection counter is not the stored response-event cursor.
+            // No phase, replay, identity, usage or terminal observation is changed.
+            return ObservationBatchCore(Activity{});
+        }
         if (event.sequence) {
             RESP_REQUIRE(!sequence || *event.sequence > *sequence,
                          "repeated responses event sequence");

@@ -112,6 +112,7 @@ enum class Kind {
     reasoning_text_delta,
     reasoning_text_done,
     annotation_added,
+    keepalive,
     bare
 };
 // One declaration generates the name matcher and the corresponding required
@@ -183,7 +184,10 @@ using Events =
            EventSpec<"response.reasoning_text.done", Kind::reasoning_text_done, Field::output,
                      Field::content, Field::text>,
            EventSpec<"response.output_text.annotation.added", Kind::annotation_added, Field::output,
-                     Field::content, Field::annotation_index, Field::annotation>>;
+                     Field::content, Field::annotation_index, Field::annotation>,
+           // Transport-only control frame documented by the Responses background
+           // streaming guide (separate connection counter, not a semantic cursor).
+           EventSpec<"keepalive", Kind::keepalive, Field::sequence>>;
 static_assert(FieldDfa::match("output_index") == Field::output);
 static_assert(!FieldDfa::match("output_ind"));
 static_assert(Events::find("response.output_text.delta")->kind == Kind::text_delta);
@@ -509,6 +513,9 @@ class Sink final : public ir::JsonTokenSink {
                               : "unknown responses event");
         if ((good_ & contract->required) != contract->required)
             return schema("missing or invalid responses event field");
+        if (contract->kind == Kind::keepalive &&
+            (seen_ != fields<Field::type, Field::sequence> || !unknown_.empty()))
+            return schema("unexpected responses keepalive field");
         if ((contract->required & bit(Field::output)) && contract->kind != Kind::item_added &&
             (nonnull_ & bit(Field::item_id) & ~good_))
             return schema("invalid responses event item identity");
