@@ -1088,3 +1088,43 @@ Parallel file-helper changes were not included in that artifact.
   and live MemoryService authority remain migration debt.
 
 No new state topology, full-stage gate, remote CI or activation.
+
+## 2026-12-06 — Retired L2 checkpoint projection
+
+Implementation f27130e4. The native resident composition without
+an L2 store or role recall ledger binds the retired-projection
+metadata contract. Restoring historical L2 snapshots now validates
+the detached entry identity/payload-shape facts, top-of-mind
+references, heat identity/enum/integer facts, and explicit role
+references in C++. Old title/body/nested payload values are not
+copied through Portal and are not used to construct L2Entry or
+HeatState. The retired projection produces no runtime L2/role
+objects. Existing L1 and context epoch facts are preserved; a
+subsequent native snapshot contains no retired L2 fields.
+The portable projection decoder and the role ledger migration
+remain unchanged. The retired contract cannot be bound to a
+service that actually owns L2 or a role ledger. Legitimate legacy
+wire data remains accepted; malformed scalar/container types are
+refused instead of coerced. The resident was already discarding
+the retired L2 projection, so this removes transient allocations,
+not durable information from an active owner.
+
+Exact isolated integration 8fec802f on 1d2a64ce, rebuilt actual
+native extension, exception-disabled metadata library and driver.
+Parallel file-helper changes are not included in that artifact.
+- 51 focused pytest cases passed, no skips: actual native memory
+  state port and legacy generated L2 snapshot, ref refusal before
+  history decode, opaque discarded content, portable role import,
+  native manifest, resident checkpoint and same-capture archive.
+  The initial fixture used len(L1TurnStore), which is not a
+  supported accessor; corrected it to inspect the existing turns
+  tuple and reran the entire focused group.
+- CTest passed; Valgrind zero live blocks and zero errors. Mypy
+  116 configured sources plus explicit metadata codec clean.
+- Seven interleaved trials of cold synthetic metadata/projection
+  decoding (no L1, I/O or model work), medians in ms per capture:
+  10 L2 rows 0.0355 -> 0.0207; 100 rows 0.3290 -> 0.1973;
+  1,000 rows 3.3317 -> 1.9918. This is the eliminated retired
+  projection materialization, not a whole-restore or turn result.
+
+No state topology change, full-stage acceptance, remote CI or activation.
