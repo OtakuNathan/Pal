@@ -108,6 +108,7 @@ def test_native_surface_candidates_and_reminder_match_portable(layout, freeze, m
         monkeypatch.setattr(layout, "plan_surface", forbidden)  # no resend of native-owned placement
         actual = compiler.build_canonical_prompt(assembly)
         assert actual.metadata == portable.metadata
+        assert "prompt_ir" not in actual.metadata
         assert [(m.role, m.parts) for m in actual.messages] == [(m.role, m.parts) for m in portable.messages]
     finally:
         context.execution_runtime.shutdown()

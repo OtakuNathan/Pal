@@ -29,8 +29,8 @@
 #include <Python.h>
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
 bool portal::pal_live::stamp_printable(std::uint32_t scalar) noexcept { return Py_UNICODE_ISPRINTABLE(scalar); }
-bool portal::pal_live::catalog_word_alnum(std::uint32_t scalar) noexcept { return Py_UNICODE_ISALNUM(scalar); }
 #endif
+bool portal::pal_live::catalog_word_alnum(std::uint32_t scalar) noexcept { return Py_UNICODE_ISALNUM(scalar); }
 #if defined(PAL_NATIVE_HISTORY_PAYLOAD) || defined(PAL_NATIVE_MODEL_SERVICE)
 #include "pal_native/wire_diagnostics.hpp"
 #include "tool_value.hpp"

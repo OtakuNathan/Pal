@@ -12,6 +12,7 @@ if(PAL_NATIVE_SHAPES_ONLY)
     # transport, Python extension or model assembly targets.
     set(PAL_NATIVE_BUILD_APP OFF)
     set(PAL_NATIVE_BUILD_LIVE OFF)
+    set(PAL_NATIVE_BUILD_RESIDENT_OWNER OFF)
     set(PAL_NATIVE_BUILD_HTTP OFF)
     set(PAL_NATIVE_BUILD_IR ON)
     set(PAL_NATIVE_MODEL_NOEXCEPT ON)
@@ -21,6 +22,7 @@ option(PAL_NATIVE_BUILD_APP
     "Build the pal-native-demo executable (needs the pinned dependency sources and libraries)" ON)
 option(PAL_NATIVE_BUILD_TESTS "Build the isolated_demo developer tests" ON)
 option(PAL_NATIVE_BUILD_LIVE "Build the Portal asynchronous resident extension" OFF)
+option(PAL_NATIVE_BUILD_RESIDENT_OWNER "Build the independent resident owner library" OFF)
 option(PAL_NATIVE_BUILD_HTTP "Build the provider-neutral native HTTP port" OFF)
 option(PAL_NATIVE_BUILD_IR "Build the typed model IR and service boundary" OFF)
 option(PAL_NATIVE_MODEL_NOEXCEPT "Build a consistent exception-disabled model host, IR and shape images" OFF)
@@ -144,12 +146,29 @@ if(PAL_NATIVE_BUILD_APP OR PAL_NATIVE_BUILD_LIVE)
         message(FATAL_ERROR "input blocker: the selected Pal Python needs matching CPython embedding headers and library (>= 3.11).")
     endif()
 
+endif()
+
+if(PAL_NATIVE_BUILD_APP OR PAL_NATIVE_BUILD_LIVE OR PAL_NATIVE_BUILD_RESIDENT_OWNER OR
+   (PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS))
     find_library(PAL_NATIVE_LIBUV_LIBRARY uv)
     if(NOT PAL_NATIVE_LIBUV_LIBRARY)
-        message(FATAL_ERROR
-            "input blocker: libuv was not found. Install the pinned libuv used by Flux Foundry "
-            "at ${PAL_NATIVE_FLUX_FOUNDRY_PIN} or set PAL_NATIVE_LIBUV_LIBRARY.")
+        message(FATAL_ERROR "input blocker: libuv is required for the resident owner.")
     endif()
+endif()
+
+# One authoritative reducer library, independent of the CPython edge.
+if(PAL_NATIVE_BUILD_APP OR PAL_NATIVE_BUILD_LIVE OR PAL_NATIVE_BUILD_RESIDENT_OWNER OR
+   (PAL_NATIVE_BUILD_TESTS AND PAL_NATIVE_FF_INCLUDE_DIR AND PAL_NATIVE_JACQUARD_INCLUDE_DIR AND PAL_NATIVE_LIBUV_LIBRARY))
+    pal_native_require(PAL_NATIVE_FF_INCLUDE_DIR "${PAL_NATIVE_FLUX_FOUNDRY_PIN}" "Flux Foundry")
+    pal_native_require(PAL_NATIVE_JACQUARD_INCLUDE_DIR "${PAL_NATIVE_JACQUARD_PIN}" "Jacquard")
+    pal_native_require(PAL_NATIVE_LEASE_INCLUDE_DIR "${PAL_NATIVE_LEASE_PIN}" "Lease")
+    add_library(pal_native_resident_owner STATIC kernel/resident.cpp)
+    set_target_properties(pal_native_resident_owner PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_include_directories(pal_native_resident_owner PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${PAL_NATIVE_FF_INCLUDE_DIR}
+        ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
+    target_link_libraries(pal_native_resident_owner PUBLIC ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
 endif()
 
 if(PAL_NATIVE_BUILD_APP)
@@ -164,10 +183,12 @@ if(PAL_NATIVE_BUILD_APP)
         "/demo/(demo_input|evidence_compare|observable_compare|memory_metrics|report|run_plan|stale_receipts|supervisor|main)\\.cpp$")
     list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/(live|transport|ir|model)/")
 
+    list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/kernel/resident[.]cpp$")
     add_executable(pal-native-demo ${PAL_NATIVE_MODULE_SOURCES} demo/main.cpp)
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)
     target_link_libraries(pal-native-demo PRIVATE
         pal_native_demo_core
+        pal_native_resident_owner
         Python3::Python
         OpenSSL::Crypto
         ${PAL_NATIVE_LIBUV_LIBRARY}
@@ -190,13 +211,13 @@ if(PAL_NATIVE_BUILD_LIVE)
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)
     pal_native_require(PAL_NATIVE_LEASE_INCLUDE_DIR "${PAL_NATIVE_LEASE_PIN}" "Lease")
     Python3_add_library(_pal_native_resident MODULE WITH_SOABI
-        live/python_module.cpp live/live_session.cpp live/effect_values.cpp kernel/resident.cpp kernel/stagnation.cpp)
+        live/python_module.cpp live/live_session.cpp live/effect_values.cpp kernel/stagnation.cpp)
     target_include_directories(_pal_native_resident PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/live
         ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${PAL_NATIVE_FF_INCLUDE_DIR}
         ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_PORTAL_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_SOURCE_DIR}/execution ${CMAKE_CURRENT_SOURCE_DIR}/persistence ${CMAKE_CURRENT_SOURCE_DIR}/control)
-    target_link_libraries(_pal_native_resident PRIVATE ${PAL_NATIVE_LIBUV_LIBRARY} pthread OpenSSL::Crypto nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
+    target_link_libraries(_pal_native_resident PRIVATE pal_native_resident_owner ${PAL_NATIVE_LIBUV_LIBRARY} pthread OpenSSL::Crypto nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
 endif()
 
 if(PAL_NATIVE_BUILD_TESTS)
@@ -534,43 +555,39 @@ if(PAL_NATIVE_BUILD_TESTS AND PAL_NATIVE_FF_INCLUDE_DIR AND PAL_NATIVE_JACQUARD_
         AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     pal_native_require(PAL_NATIVE_LEASE_INCLUDE_DIR "${PAL_NATIVE_LEASE_PIN}" "Lease")
     add_executable(native_resident_noexcept_driver
-        ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/resident_noexcept_driver.cpp
-        kernel/resident.cpp)
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/resident_noexcept_driver.cpp)
     target_include_directories(native_resident_noexcept_driver PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/kernel
         ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
     target_compile_options(native_resident_noexcept_driver PRIVATE -fno-exceptions)
-    target_link_libraries(native_resident_noexcept_driver PRIVATE ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
+    target_link_libraries(native_resident_noexcept_driver PRIVATE pal_native_resident_owner)
     add_test(NAME native_resident_noexcept_test COMMAND native_resident_noexcept_driver)
 endif()
 
 if(PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS AND PAL_NATIVE_JACQUARD_INCLUDE_DIR)
     pal_native_require(PAL_NATIVE_LEASE_INCLUDE_DIR "${PAL_NATIVE_LEASE_PIN}" "Lease")
     add_executable(native_http_resident_driver
-        ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/http_resident_driver.cpp
-        kernel/resident.cpp)
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/http_resident_driver.cpp)
     target_include_directories(native_http_resident_driver PRIVATE
         ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/kernel)
-    target_link_libraries(native_http_resident_driver PRIVATE pal_native_http pthread)
+    target_link_libraries(native_http_resident_driver PRIVATE pal_native_resident_owner pal_native_http pthread)
 endif()
 
 if(PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS AND PAL_NATIVE_JACQUARD_INCLUDE_DIR)
     pal_native_require(PAL_NATIVE_LEASE_INCLUDE_DIR "${PAL_NATIVE_LEASE_PIN}" "Lease")
     add_executable(native_http_bridge_driver
-        ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/http_bridge_driver.cpp
-        kernel/resident.cpp)
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/http_bridge_driver.cpp)
     target_include_directories(native_http_bridge_driver PRIVATE
         ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${CMAKE_CURRENT_SOURCE_DIR}/transport)
-    target_link_libraries(native_http_bridge_driver PRIVATE pal_native_http pthread)
+    target_link_libraries(native_http_bridge_driver PRIVATE pal_native_resident_owner pal_native_http pthread)
     add_executable(native_ws_bridge_driver
-        ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/websocket_bridge_driver.cpp
-        kernel/resident.cpp)
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/websocket_bridge_driver.cpp)
     target_include_directories(native_ws_bridge_driver PRIVATE
         ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${CMAKE_CURRENT_SOURCE_DIR}/transport)
-    target_link_libraries(native_ws_bridge_driver PRIVATE pal_native_http pthread)
+    target_link_libraries(native_ws_bridge_driver PRIVATE pal_native_resident_owner pal_native_http pthread)
 endif()
 
 if(PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_LIVE)

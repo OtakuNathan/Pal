@@ -235,7 +235,6 @@ class PromptCompiler:
                 "history_states": {block.block_id: block.metadata["history_state"]
                                    for block in prompt_ir.runtime_reminder_blocks
                                    if "history_state" in block.metadata},
-                "prompt_ir": self._prompt_ir_debug_dict(prompt_ir),
                 "context_candidates": candidates,
                 "runtime_reminder_text": reminder_text,
                 **{
@@ -932,28 +931,6 @@ class PromptCompiler:
         if tag == "memory_context":
             return "memory_context"
         return tag or "system_context"
-
-    def _prompt_ir_debug_dict(self, prompt_ir: PromptIR) -> dict[str, Any]:
-        return {
-            "turn_kind": prompt_ir.turn_kind,
-            "system_blocks": [
-                {"block_id": block.block_id, "title": block.title, "content": block.content}
-                for block in prompt_ir.system_blocks
-            ],
-            "developer_blocks": [
-                {"block_id": block.block_id, "title": block.title, "content": block.content}
-                for block in prompt_ir.developer_blocks
-            ],
-            "user_context_blocks": [
-                {"block_id": block.block_id, "title": block.title, "content": block.content}
-                for block in prompt_ir.user_context_blocks
-            ],
-            "runtime_reminder_blocks": [
-                {"block_id": block.block_id, "title": block.title, "content": block.content}
-                for block in prompt_ir.runtime_reminder_blocks
-            ],
-            "primary_input": prompt_ir.primary_input,
-        }
 
     def _extract_primary_input_text(self, assembly_context: PromptAssemblyContext) -> str:
         if assembly_context.metadata.get("active_l1_owns_primary_input"):
