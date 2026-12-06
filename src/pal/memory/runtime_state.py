@@ -13,6 +13,7 @@ from pal.llm.ir import LLMMessageIR, MessageRole, MessageState, ReasoningPartIR
 from pal.llm.serde import message_from_payload, message_to_payload
 from pal.llm.replay_acceptance import is_legacy_uncommitted_reasoning
 from pal.memory.contracts import CompactionReceipt, L2Entry
+from pal.memory.native_checkpoint_metadata import NativeMemoryCheckpointMetadata
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture, NativeArchiveRows
 from pal.memory.persistence.journal_wire import unpack_complete_history
 from pal.memory.service import MemoryService
@@ -85,6 +86,56 @@ def _receipt_from_payload(value: Mapping[str, Any]) -> CompactionReceipt:
     )
 
 
+def _portable_checkpoint_metadata(value: dict[str, Any]) -> tuple[int, dict[str, CompactionReceipt], frozenset[str]]:
+    allowed_fields = {
+        "l1_turns",
+        "l2_entries",
+        "l2_top_of_mind_refs",
+        "l2_heat",
+        "role_recall_refs",
+        "context_epoch",
+        "compaction_receipts",
+        "background_handoff_ids",
+        "history_root",
+    }
+    if extras := sorted(set(value) - allowed_fields):
+        raise ValueError(
+            f"memory runtime snapshot has unknown fields: {extras}"
+        )
+    # R04/R05: a present-but-invalid epoch/receipt fails closed; a
+    # genuinely old snapshot without these fields migrates explicitly.
+    raw_epoch = value.get("context_epoch")
+    if raw_epoch is None:
+        context_epoch = 0
+    elif isinstance(raw_epoch, bool) or not isinstance(raw_epoch, int) or raw_epoch < 0:
+        raise ValueError("memory runtime snapshot context_epoch is invalid")
+    else:
+        context_epoch = raw_epoch
+    receipts: dict[str, CompactionReceipt] = {}
+    background_ids = value.get("background_handoff_ids", [])
+    if not isinstance(background_ids, list) or any(not isinstance(item, str) or not item for item in background_ids):
+        raise ValueError("memory runtime snapshot background_handoff_ids is invalid")
+    raw_receipts = value.get("compaction_receipts")
+    if raw_receipts is None:
+        raw_receipts = {}
+    if not isinstance(raw_receipts, Mapping):
+        raise ValueError(
+            "memory runtime snapshot compaction_receipts is invalid"
+        )
+    for key, raw in raw_receipts.items():
+        if not isinstance(raw, Mapping):
+            raise ValueError(
+                "memory runtime snapshot contains an invalid compaction receipt"
+            )
+        receipt = _receipt_from_payload(raw)
+        if receipt.op_id != str(key):
+            raise ValueError(
+                "memory runtime snapshot receipt identity mismatch"
+            )
+        receipts[receipt.op_id] = receipt
+    return context_epoch, receipts, frozenset(background_ids)
+
+
 @dataclass(frozen=True)
 class _PreparedMemoryState:
     turns: L1TurnStore
@@ -108,6 +159,7 @@ class MemoryRuntimeStatePort:
     schema_version: str = MEMORY_RUNTIME_STATE_SCHEMA_VERSION
     readable_schema_versions = ("1", "2", "3", "4", "5", "6")
     state_order: int = 100
+    native_checkpoint_metadata: NativeMemoryCheckpointMetadata | None = None
 
     def finish_restore_state(self, ports) -> None:
         """This owner has no deferred links after all prepared states install."""
@@ -172,52 +224,13 @@ class MemoryRuntimeStatePort:
 
     def prepare_restore_state(self, payload: Mapping[str, Any]) -> _PreparedMemoryState:
         value = dict(payload)
-        allowed_fields = {
-            "l1_turns",
-            "l2_entries",
-            "l2_top_of_mind_refs",
-            "l2_heat",
-            "role_recall_refs",
-            "context_epoch",
-            "compaction_receipts",
-            "background_handoff_ids",
-            "history_root",
-        }
-        if extras := sorted(set(value) - allowed_fields):
-            raise ValueError(
-                f"memory runtime snapshot has unknown fields: {extras}"
-            )
-        # R04/R05: a present-but-invalid epoch/receipt fails closed; a
-        # genuinely old snapshot without these fields migrates explicitly.
-        raw_epoch = value.get("context_epoch")
-        if raw_epoch is None:
-            context_epoch = 0
-        elif isinstance(raw_epoch, bool) or not isinstance(raw_epoch, int) or raw_epoch < 0:
-            raise ValueError("memory runtime snapshot context_epoch is invalid")
+        if self.native_checkpoint_metadata is not None:
+            facts = self.native_checkpoint_metadata.decode(value)
+            context_epoch = facts.context_epoch
+            receipts = facts.compaction_receipts
+            background_ids = facts.background_handoff_ids
         else:
-            context_epoch = raw_epoch
-        receipts: dict[str, CompactionReceipt] = {}
-        background_ids = value.get("background_handoff_ids", [])
-        if not isinstance(background_ids, list) or any(not isinstance(item, str) or not item for item in background_ids):
-            raise ValueError("memory runtime snapshot background_handoff_ids is invalid")
-        raw_receipts = value.get("compaction_receipts")
-        if raw_receipts is None:
-            raw_receipts = {}
-        if not isinstance(raw_receipts, Mapping):
-            raise ValueError(
-                "memory runtime snapshot compaction_receipts is invalid"
-            )
-        for key, raw in raw_receipts.items():
-            if not isinstance(raw, Mapping):
-                raise ValueError(
-                    "memory runtime snapshot contains an invalid compaction receipt"
-                )
-            receipt = _receipt_from_payload(raw)
-            if receipt.op_id != str(key):
-                raise ValueError(
-                    "memory runtime snapshot receipt identity mismatch"
-                )
-            receipts[receipt.op_id] = receipt
+            context_epoch, receipts, background_ids = _portable_checkpoint_metadata(value)
         restored_turns: list[L1TurnIR] = []
         turn_ids: set[str] = set()
         conversation_turns: set[str] = set()

@@ -1,4 +1,5 @@
 #include "pal_native/resident_manifest.hpp"
+#include "pal_native/memory_checkpoint_metadata.hpp"
 #if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
 #error Resident manifest driver must compile without exceptions
 #endif
@@ -77,4 +78,13 @@ int main() {
   if(validate_header({header, wrong}) != HeaderCode::identity_mismatch) return 13;
   header.pop_back();
   if(validate_header({header, {}}) != HeaderCode::invalid) return 14;
+  namespace meta = pal::native_v1::persistence::memory_metadata;
+  constexpr char metadata[] = "\x81"
+                              "\xad"
+                              "context_epoch"
+                              "\x07";
+  auto decoded = meta::decode({{metadata, metadata + sizeof(metadata) - 1}});
+  if(decoded.code != meta::Code::ok || decoded.context_epoch != 7 || !decoded.receipts.empty()) return 15;
+  auto refused = meta::decode({{metadata, metadata + sizeof(metadata) - 2}});
+  if(refused.code != meta::Code::invalid_wire || refused.context_epoch || !refused.receipts.empty()) return 16;
 }

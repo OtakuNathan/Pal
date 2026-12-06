@@ -220,6 +220,7 @@ def compose_runtime(
     native_history_requested = native_profile.history_cut
     history_owner_factory = None
     turn_table_factory = None
+    checkpoint_metadata = None
     if native_history_requested:
         from pal.core.native_backend import load_native_extension
         from pal.memory.history_owner import native_history_owner_factory
@@ -227,7 +228,9 @@ def compose_runtime(
         history_owner_factory = native_history_owner_factory(native_module)
         if native_payload_requested:
             from pal.memory.native_turn_storage import native_turn_table_factory
+            from pal.memory.native_checkpoint_metadata import NativeMemoryCheckpointMetadata
             turn_table_factory = native_turn_table_factory(native_module)
+            checkpoint_metadata = NativeMemoryCheckpointMetadata(native_module)
     if native_http_requested or native_ws_requested:
         from pal.core.native_backend import load_native_features
         features = load_native_features()
@@ -329,7 +332,7 @@ def compose_runtime(
     )
     register_identity_with_core(core.context, identity_service)
     register_llm_with_core(core.context, llm_runtime)
-    register_memory_with_core(core.context, memory_service)
+    register_memory_with_core(core.context, memory_service, native_checkpoint_metadata=checkpoint_metadata)
     register_control_with_core(core.context, control_plane)
     register_failure_with_core(core, failure_runtime)
     plugin_host.publish_management_capabilities()

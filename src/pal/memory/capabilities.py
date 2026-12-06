@@ -53,6 +53,7 @@ from pal.shared.inspection import inspection_snapshot
 
 if TYPE_CHECKING:
     from pal.core.main_context import MainContext
+    from pal.memory.native_checkpoint_metadata import NativeMemoryCheckpointMetadata
 
 
 def _read_mem_ref(args: dict[str, Any]) -> str:
@@ -580,6 +581,7 @@ def register_with_core(
     service: MemoryService,
     *,
     config: Any = None,
+    native_checkpoint_metadata: NativeMemoryCheckpointMetadata | None = None,
 ) -> ModuleHandle:
     _ = config
     from pal.memory.prompt import MemoryPromptFragmentProvider
@@ -622,7 +624,7 @@ def register_with_core(
         configuration_handlers=backend_owner.configuration_handlers(),
         ports={"memory": service},
         port_contracts=(MEMORY,),
-        runtime_state_port=MemoryRuntimeStatePort(service),
+        runtime_state_port=MemoryRuntimeStatePort(service, native_checkpoint_metadata=native_checkpoint_metadata),
         quiesce_async=backend_owner.close,
         shutdown_async=backend_owner.close,
     )

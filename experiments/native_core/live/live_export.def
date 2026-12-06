@@ -740,6 +740,10 @@ BEGIN_CALLABLE_GROUP(validate_resident_header)
     DECL_CALLABLE(::pal::native_v1::persistence::manifest::HeaderCode, ::pal::native_v1::persistence::manifest::HeaderQuery)
 END_CALLABLE_GROUP
 
+BEGIN_CALLABLE_GROUP(decode_memory_checkpoint_metadata)
+    DECL_CALLABLE(::pal::native_v1::persistence::memory_metadata::Receipt, ::pal::native_v1::persistence::memory_metadata::Query)
+END_CALLABLE_GROUP
+
 BEGIN_CALLABLE_GROUP(load_runtime_config)
     DECL_CALLABLE(::pal::native_v1::config::LoadReceipt, std::string)
 END_CALLABLE_GROUP

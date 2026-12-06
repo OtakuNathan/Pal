@@ -1,0 +1,131 @@
+#include "pal_native/memory_checkpoint_metadata.hpp"
+#include "pal_native/text_trim.hpp"
+#include "values.hpp"
+#include <array>
+#include <algorithm>
+#if defined(PAL_NATIVE_REQUIRE_MANIFEST_NOEXCEPT) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
+#error Resident metadata codec must compile without exceptions
+#endif
+
+namespace pal::native_v1::persistence::memory_metadata {
+namespace {
+constexpr std::array<std::string_view, 9> payload_fields{"l1_turns",      "l2_entries",          "l2_top_of_mind_refs",    "l2_heat",     "role_recall_refs",
+                                                         "context_epoch", "compaction_receipts", "background_handoff_ids", "history_root"};
+constexpr std::array<std::string_view, 12> receipt_fields{"op_id",
+                                                          "status",
+                                                          "epoch_before",
+                                                          "epoch_after",
+                                                          "summary_source_id",
+                                                          "source_stamp",
+                                                          "successor_turn_id",
+                                                          "successor_revision",
+                                                          "removed_turn_ids",
+                                                          "removed_result_refs",
+                                                          "cleanup_status",
+                                                          "created_at"};
+
+Outcome<std::string> text_field(Json const& object, std::string_view field) {
+  auto item = object.find(field);
+  if(item == object.end() || item->is_null()) return {};
+  if(!item->is_string()) return {{persistence::Code::invalid}};
+  return {{}, item->get<std::string>()};
+}
+Outcome<std::uint64_t> integer_field(Json const& object, std::string_view field) {
+  auto item = object.find(field);
+  if(item == object.end() || !unsigned_number(*item)) return {{persistence::Code::invalid}};
+  return {{}, item->get<std::uint64_t>()};
+}
+Outcome<std::vector<std::string>> strings(Json const& value, bool nonempty) {
+  if(!value.is_array()) return {{persistence::Code::invalid}};
+  std::vector<std::string> result;
+  result.reserve(value.size());
+  for(auto const& item : value) {
+    if(!item.is_string() || (nonempty && item.get_ref<std::string const&>().empty())) return {{persistence::Code::invalid}};
+    result.push_back(item.get<std::string>());
+  }
+  return {{}, std::move(result)};
+}
+Receipt refuse(Code code, std::string_view field = {}) {
+  Receipt out;
+  out.code = code;
+  out.field = field;
+  return out;
+}
+}
+
+Receipt decode(Query query) noexcept {
+  auto decoded = decode_value(std::move(query.bytes));
+  if(!decoded.failure.ok() || !decoded.value.is_object()) return refuse(Code::invalid_wire);
+  auto& value = decoded.value;
+  for(auto it = value.begin(); it != value.end(); ++it) {
+    if(std::find(payload_fields.begin(), payload_fields.end(), it.key()) == payload_fields.end()) return refuse(Code::unknown_field);
+  }
+  Receipt out;
+  auto epoch = value.find("context_epoch");
+  if(epoch != value.end() && !epoch->is_null()) {
+    if(!unsigned_number(*epoch)) return refuse(Code::invalid_epoch);
+    out.context_epoch = epoch->get<std::uint64_t>();
+  }
+  auto background = value.find("background_handoff_ids");
+  if(background != value.end()) {
+    auto ids = strings(*background, true);
+    if(!ids.failure.ok()) return refuse(Code::invalid_background);
+    out.background_ids = std::move(ids.value);
+  }
+  auto ledger = value.find("compaction_receipts");
+  if(ledger == value.end() || ledger->is_null()) return out;
+  if(!ledger->is_object()) return refuse(Code::invalid_receipts);
+  out.receipts.reserve(ledger->size());
+  for(auto it = ledger->begin(); it != ledger->end(); ++it) {
+    auto& record = it.value();
+    if(!record.is_object()) return refuse(Code::invalid_receipt);
+    for(auto field = record.begin(); field != record.end(); ++field) {
+      if(std::find(receipt_fields.begin(), receipt_fields.end(), field.key()) == receipt_fields.end())
+        return refuse(Code::unknown_field, "compaction_receipts");
+    }
+    CompactionRecord receipt;
+    auto op_id = text_field(record, "op_id");
+    auto status = text_field(record, "status");
+    auto stamp = text_field(record, "source_stamp");
+    if(!op_id.failure.ok() || !status.failure.ok() || !stamp.failure.ok()) return refuse(Code::invalid_receipt);
+    receipt.op_id = text::strip(std::move(op_id.value));
+    receipt.status = text::strip(std::move(status.value));
+    receipt.source_stamp = text::strip(std::move(stamp.value));
+    if(receipt.op_id.empty() || receipt.status.empty() || receipt.source_stamp.empty()) return refuse(Code::invalid_receipt);
+    if(receipt.op_id != it.key()) return refuse(Code::identity_mismatch);
+    auto integer = [&](std::string_view field, std::uint64_t& dst) {
+      auto item = integer_field(record, field);
+      if(!item.failure.ok()) return false;
+      dst = item.value;
+      return true;
+    };
+    auto optional_text = [&](std::string_view field, std::string& dst) {
+      auto item = text_field(record, field);
+      if(!item.failure.ok()) return false;
+      dst = std::move(item.value);
+      return true;
+    };
+    if(!integer("epoch_before", receipt.epoch_before)) return refuse(Code::invalid_field, "epoch_before");
+    if(!integer("epoch_after", receipt.epoch_after)) return refuse(Code::invalid_field, "epoch_after");
+    if(!integer("successor_revision", receipt.successor_revision)) return refuse(Code::invalid_field, "successor_revision");
+    if(!optional_text("summary_source_id", receipt.summary_source_id)) return refuse(Code::invalid_field, "summary_source_id");
+    if(!optional_text("successor_turn_id", receipt.successor_turn_id)) return refuse(Code::invalid_field, "successor_turn_id");
+    if(!optional_text("created_at", receipt.created_at)) return refuse(Code::invalid_field, "created_at");
+    if(!optional_text("cleanup_status", receipt.cleanup_status)) return refuse(Code::invalid_field, "cleanup_status");
+    if(receipt.cleanup_status.empty()) receipt.cleanup_status = "ok";
+    if(receipt.cleanup_status != "ok" && receipt.cleanup_status != "pending") return refuse(Code::invalid_field, "cleanup_status");
+    auto array = [&](std::string_view field, std::vector<std::string>& dst) {
+      auto item = record.find(field);
+      if(item == record.end()) return false;
+      auto parsed = strings(*item, false);
+      if(!parsed.failure.ok()) return false;
+      dst = std::move(parsed.value);
+      return true;
+    };
+    if(!array("removed_turn_ids", receipt.removed_turn_ids)) return refuse(Code::invalid_field, "removed_turn_ids");
+    if(!array("removed_result_refs", receipt.removed_result_refs)) return refuse(Code::invalid_field, "removed_result_refs");
+    out.receipts.push_back(std::move(receipt));
+  }
+  return out;
+}
+}
