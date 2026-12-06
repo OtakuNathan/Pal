@@ -6,7 +6,9 @@ this test does not assert that the remaining Python owners have been retired.
 """
 from __future__ import annotations
 
+import asyncio
 import json
+import re
 import os
 from pathlib import Path
 import subprocess
@@ -14,11 +16,93 @@ import socket
 import sys
 import tempfile
 import time
+from uuid import uuid4
 
 import pytest
 
 from tests.isolated_demo.developer.test_native_independent_legacy_wire import legacy_root  # noqa: F401
 from tests.test_native_operator_dogfood import OperatorProvider
+
+
+async def run_matrix_session(root, actions, *, native):
+    from pal.channel.endpoints.socket_protocol import pack_socket_message, read_socket_message
+
+    reader, writer = await asyncio.open_unix_connection(str(root / "pal.sock"))
+    reused = 0
+    completed_ids = set()
+
+    async def send(payload):
+        writer.write(pack_socket_message(payload))
+        await writer.drain()
+
+    async def command(text, *, panel_id=None, selection=False):
+        nonlocal reused
+        request = str(uuid4())
+        await send({"type": "slash_command" if text.startswith("/") else "user_message",
+                    "request_id": request, "text": text})
+        frames = []
+        async with asyncio.timeout(45):
+            while True:
+                frame = await read_socket_message(reader)
+                if delivery := frame.get("_pal_delivery_id"):
+                    await send({"type": "delivery_ack", "delivery_id": delivery})
+                identity = frame.get("request_id")
+                # Legacy retains the pending panel's original reply handle.
+                # Observe this defect only on the exact preceding panel.
+                if identity != request:
+                    if not native and panel_id is not None and identity == panel_id:
+                        reused += 1
+                    elif identity in completed_ids and frame.get("type") in {"done", "llm_done"}:
+                        # A previously acknowledged terminal may be delivered
+                        # again; it is never the new command's receipt.
+                        continue
+                    else:
+                        raise AssertionError(frame)
+                frames.append(frame)
+                assert frame.get("type") not in {"error", "llm_error"}, frames
+                if frame.get("type") == "done" or (
+                    frame.get("type") == "llm_done" and frame.get("finish_reason") not in {None, "tool_calls"}
+                ):
+                    if selection:
+                        body = "".join(str(item.get("text") or "") for item in frames)
+                        assert "Model switch failed:" not in body, frames
+                        if "Model updated to " not in body:
+                            continue
+                    completed_ids.add(request)
+                    return request, frames
+
+    async def idle():
+        async with asyncio.timeout(20):
+            while True:
+                _, frames = await command("/status")
+                body = "".join(str(frame.get("text") or "") for frame in frames)
+                if "**State**: idle" in body and "**Active turns**: 0" in body and "**Queued messages**: 0" in body:
+                    return
+                await asyncio.sleep(0.05)
+
+    try:
+        await send({"type": "session_ready", "delivery_ack_v1": True})
+        output = []
+        for action in actions:
+            if not isinstance(action, tuple):
+                _, frames = await command(action)
+                output.append(json.dumps(frames))
+                await idle()
+                continue
+            assert action[0] == "switch"
+            panel_id, frames = await command(f"/model {action[1]}")
+            panel = json.dumps(frames)
+            token = re.search(r"model_[0-9a-f]{12}", panel)
+            assert token, panel
+            _, confirm = await command(f"/model confirm {token[0]}", panel_id=panel_id)
+            assert "/model think" in json.dumps(confirm), confirm
+            _, selected = await command(f"/model think {token[0]} low", panel_id=panel_id, selection=True)
+            output.append(json.dumps({"frames": selected, "legacy_reused_reply_frames": reused}))
+            await idle()
+        return output
+    finally:
+        writer.close()
+        await writer.wait_closed()
 
 
 def run_host(args, env, root, messages, *, native, tag):
@@ -45,13 +129,19 @@ def run_host(args, env, root, messages, *, native, tag):
                     except OSError:
                         pass
                 time.sleep(0.02)
-            output = []
-            for text in messages:
-                client = subprocess.run([*args, "client", "--message", text], env=env, cwd=root.parent,
-                                        capture_output=True, text=True, timeout=45)
-                assert client.returncode == 0, (client.stdout, client.stderr, failure())
-                assert "[llm-error]" not in client.stderr and "[error]" not in client.stderr, (client.stderr, failure())
-                output.append(client.stdout)
+            if any(isinstance(action, tuple) for action in messages):
+                try:
+                    output = asyncio.run(run_matrix_session(root, messages, native=native))
+                except Exception as exc:
+                    raise AssertionError(f"{tag}, native={native}: {failure()}") from exc
+            else:
+                output = []
+                for text in messages:
+                    client = subprocess.run([*args, "client", "--message", text], env=env, cwd=root.parent,
+                                            capture_output=True, text=True, timeout=45)
+                    assert client.returncode == 0, (client.stdout, client.stderr, failure())
+                    assert "[llm-error]" not in client.stderr and "[error]" not in client.stderr, (client.stderr, failure())
+                    output.append(client.stdout)
             completed = True
             return output
         finally:
@@ -66,7 +156,7 @@ def run_host(args, env, root, messages, *, native, tag):
                 assert service.returncode == 0, failure()
 
 
-def run_checkout(source, artifact, fixture, root, *, native):
+def prepare_checkout(source, artifact, fixture, root, *, matrix=False):
     runner = Path(__file__).with_name("private_resident_entry.py").resolve()
     home = root.parent / "home"
     home.mkdir()
@@ -77,9 +167,14 @@ def run_checkout(source, artifact, fixture, root, *, native):
                XDG_CACHE_HOME=str(home / "cache"), XDG_DATA_HOME=str(home / "data"),
                PAL_ORACLE_FIXTURE_KEY="synthetic-local-oracle-key")
     args = [sys.executable, "-I", str(runner), str(source), str(artifact) if artifact else "-", str(root)]
-    prepared = subprocess.run([*args, "prepare", fixture.url], env=env, cwd=root.parent,
+    prepared = subprocess.run([*args, "prepare", fixture.url, *(["matrix"] if matrix else [])], env=env, cwd=root.parent,
                               capture_output=True, text=True, timeout=30)
     assert prepared.returncode == 0, prepared.stderr
+    return args, env
+
+
+def run_checkout(source, artifact, fixture, root, *, native):
+    args, env = prepare_checkout(source, artifact, fixture, root)
     output = run_host(args, env, root, (
         "Please acknowledge ORACLE_FIRST.", "/think high", "Please continue ORACLE_SECOND.",
     ), native=native, tag="initial")
@@ -100,7 +195,8 @@ def run_checkout(source, artifact, fixture, root, *, native):
     assert fixture.heartbeats > 0, "fixture did not exercise streamed response"
     return (len(requests), requests[-1].get("model"), requests[-1].get("reasoning"))
 
-def test_independent_legacy_and_native_cli_turns(legacy_root):
+@pytest.fixture
+def native_checkout():
     if not (build := os.environ.get("PAL_NATIVE_MODEL_BUILD")):
         pytest.skip("actual native model build not supplied")
     source = Path(os.environ.get("PAL_NATIVE_ORACLE_SOURCE", Path(__file__).resolve().parents[3])).resolve()
@@ -112,6 +208,11 @@ def test_independent_legacy_and_native_cli_turns(legacy_root):
     assert not subprocess.check_output(
         ["git", "-C", str(source), "status", "--porcelain", "--untracked-files=no"], text=True
     ).strip(), "native oracle source has tracked edits"
+    return source, artifact
+
+
+def test_independent_legacy_and_native_cli_turns(legacy_root, native_checkout):
+    source, artifact = native_checkout
     results = []
     # Keep Unix socket paths short even when the source checkout is deeply nested.
     for checkout, image, native in ((legacy_root, None, False), (source, artifact, True)):
@@ -123,3 +224,27 @@ def test_independent_legacy_and_native_cli_turns(legacy_root):
             fixture.close()
     assert results[0] == results[1]
     assert results[0][1] == "gpt-6.2-sol"
+
+def test_independent_legacy_and_native_cross_shape_switches(legacy_root, native_checkout):
+    source, artifact = native_checkout
+    targets = [
+        ("anthropic-claude-opus-5.5", "/messages", "claude-opus-5.5"),
+        ("zai-glm-5.4", "/chat/completions", "glm-5.4"),
+        ("google-gemini-4-carbon", "/interactions", "gemini-4-carbon"),
+    ]
+    for checkout, image, native in ((legacy_root, None, False), (source, artifact, True)):
+        fixture = OperatorProvider()
+        try:
+            with tempfile.TemporaryDirectory(prefix="pal-model-oracle-") as tmp:
+                root = Path(tmp) / "r"
+                args, env = prepare_checkout(checkout, image, fixture, root, matrix=True)
+                actions = ["Please greet ORACLE_INITIAL."]
+                for i, (target, _, _) in enumerate(targets):
+                    actions += [("switch", target), f"Please answer ORACLE_SWITCH_{i}."]
+                output = run_host(args, env, root, actions, native=native, tag="matrix")
+                assert all("fixture reply" in output[i] for i in (0, 2, 4, 6)), output
+                for i, (_, path_suffix, model) in enumerate(targets):
+                    last = [body for path, body in fixture.requests if path.endswith(path_suffix) and body.get("model") == model]
+                    assert last and f"ORACLE_SWITCH_{i}" in json.dumps(last[-1]), (model, last)
+        finally:
+            fixture.close()

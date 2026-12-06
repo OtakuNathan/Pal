@@ -42,13 +42,22 @@ def main() -> int:
         for endpoint in repo.list_enabled():
             endpoint.enabled = False
             endpoint.save()
-        repo.upsert(endpoint_id="openai-gpt-6.2-sol", provider="openai", model_id="gpt-6.2-sol",
-            display_name="Fixture", wire_shape="openai_response", transport="http", base_url=base_url,
-            auth_kind="api_key_ref", credential_ref="PAL_ORACLE_FIXTURE_KEY", context_window=200_000,
-            max_output_tokens=8192, thinking_levels_blob=["low", "medium", "high"], default_thinking_level="low",
-            supports_tools=True, supports_streaming=True, supports_vision=False,
-            input_modalities_blob=["text"], output_modalities_blob=["text"], priority=0, enabled=True,
-            capabilities_blob={"prompt_cache": {"enabled": False}})
+        sources = [("openai", "gpt-6.2-sol", "openai_response")]
+        if "matrix" in args[1:]:
+            sources += [("anthropic", "claude-opus-5.5", "anthropic_messages"),
+                        ("zai", "glm-5.4", "openai_completion"),
+                        ("google", "gemini-4-carbon", "gemini_interactions")]
+        for provider, model, shape in sources:
+            capabilities = {"prompt_cache": {"enabled": False}}
+            if shape == "gemini_interactions":
+                capabilities["continuation_mode"] = "full"
+            repo.upsert(endpoint_id=f"{provider}-{model}", provider=provider, model_id=model,
+                display_name=model, wire_shape=shape, transport="http", base_url=base_url,
+                auth_kind="api_key_ref", credential_ref="PAL_ORACLE_FIXTURE_KEY", context_window=200_000,
+                max_output_tokens=8192, thinking_levels_blob=(["low", "high", "max"] if provider == "zai" else ["low", "medium", "high"]), default_thinking_level="low",
+                supports_tools=True, supports_streaming=shape == "openai_response", supports_vision=False,
+                input_modalities_blob=["text"], output_modalities_blob=["text"], priority=0, enabled=True,
+                capabilities_blob=capabilities)
         RuntimeSettingRepository().set_active_llm_endpoint_id("openai-gpt-6.2-sol")
         provisioned.database.close()
         return 0
