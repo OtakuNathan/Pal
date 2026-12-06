@@ -1202,3 +1202,47 @@ file-helper changes are not part of this artifact.
   this pure contract.
 
 No full-stage gate, remote CI or production activation.
+
+## 2026-12-06 — Native authenticated archive inventory admission
+
+Implementation 15ed2893. The native archive contract now validates
+the authenticated outbox's batch/record shape, operation filename
+digest (existing SHA-256 UTF-8 identity), kind/state and source
+identity before classification. The Portal converter reads only
+those identity fields, not record content; no Python object is
+retained after conversion. The actual reconcile path supplies one
+complete authenticated inventory and receives the typed ordered
+classification in one call. Admitted identities flow directly to
+the native planner rather than returning to Python and crossing
+Portal again. Single-batch reads used by existing outbox operations
+use the same native predicate. A malformed inventory returns no
+partial decisions, before any archive filesystem effects. The
+physical path confinement check, outer envelope/authentication,
+encryption, publication and existing failure rules are unchanged.
+Portable batch validation and classification remain independent.
+The native binding refuses missing admission/bulk contracts.
+
+Exact isolated integration 98ca721a on 1f16e1d0: actual extension and
+exception-disabled persistence library/driver rebuilt. Parallel
+file-helper changes are not included in this artifact.
+- 57 focused pytest cases passed, no skips: old set semantics vs
+  admitted and bulk native plans in 300 randomized cases, UTF-8
+  filename/identity (including embedded NUL) parity, malformed
+  batch/record and wrong authenticated filename, no partial bulk
+  classification, real isolated archive reconciliation, frozen rows,
+  archive transaction and daily journal regression. The native
+  reconciliation fixture forbids per-batch admission, split native
+  planning and portable classification.
+- Standalone CTest passed; Valgrind zero live blocks and zero memory
+  errors. Mypy 116 configured sources and explicit adapter clean.
+- Seven interleaved synthetic cold trials, 20 rows per batch,
+  ms per admission+classification (excluding decrypt and disk):
+  portable / split native / final bulk native:
+  10 batches 0.0364 / 0.0476 / 0.0344;
+  100 batches 0.3799 / 0.5094 / 0.3852;
+  1,000 batches 3.9270 / 4.9803 / 4.7121.
+  Bulk removes the intermediate DTO round-trip, approximately
+  matches the small portable cases and remains slower on the
+  artificial 20,000-row case. No end-to-end speed claim.
+
+No new state topology, full-stage gate, remote CI or activation.
