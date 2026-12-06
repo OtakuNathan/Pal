@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping
-from typing import Any, Protocol, TypeAlias, cast
+from typing import Any, Protocol, TypeAlias, TypeVar, cast
 
 from pal.execution.file_registry import FileRegistryError, _fingerprint
 from pal.execution.native_logical_state import DeliveryValue, LogicalCode, NativeLogicalBinding, NativeLogicalState, _line, _status, _turn
@@ -16,9 +16,11 @@ BeginValue: TypeAlias = tuple[str, int, str, str, bool]
 AdmissionValue: TypeAlias = tuple[int, int, int, tuple[str, ...] | None]
 FinishValue: TypeAlias = tuple[str, int, DeliveryValue | None]
 Invoke: TypeAlias = Callable[[NativeLogicalState, str, frozenset[str] | None, str, dict[str, Any]], dict[str, Any]]
+T = TypeVar('T')
 
 
 class NativeFileRegistryBinding(Protocol):
+    def file_registry_scope(self, body: Callable[[], None]) -> tuple[int, bool | None]: ...
     def file_registry_configure(self, capacity: tuple[int]) -> tuple[int, int | None]: ...
     def file_registry_sync(self, request: SyncValue) -> tuple[int, int | None]: ...
     def file_registry_begin(self, request: BeginValue) -> tuple[int, AdmissionValue | None]: ...
@@ -90,16 +92,39 @@ def _delivery(value: Mapping[str, Any] | None) -> DeliveryValue:
 
 class NativeFileRegistry:
     def __init__(self, binding: NativeFileRegistryBinding, *, capacity: int) -> None:
+        if not callable(getattr(binding, 'file_registry_scope', None)):
+            raise RuntimeError('native file registry scope capability required')
         self._binding = binding
         _receipt('configure file registry', binding.file_registry_configure((_turn(capacity),)))
 
     def close(self) -> None:
-        result = self._binding.file_registry_close()
-        if result[0] != LogicalCode.CLOSED:
-            _receipt('close file registry', result)
+        def close() -> None:
+            _receipt('close file registry', self._binding.file_registry_close())
+        self._scope_call(close, closing=True)
+
+    def _scope_call(self, body: Callable[[], None], *, closing: bool = False) -> None:
+        code, accepted = self._binding.file_registry_scope(body)
+        if closing and code == LogicalCode.CLOSED:
+            return
+        _status('file registry scope', code)
+        if accepted is not True:
+            raise RuntimeError('missing native file registry scope receipt')
+
+    def _protected(self, call: Callable[[], T]) -> T:
+        # A synchronous return adapter only. The C++ scope retains the actual
+        # call, including exceptions; there is no Python waiter or authority.
+        result: list[T] = []
+        self._scope_call(lambda: result.append(call()))
+        if len(result) != 1:
+            raise RuntimeError('missing native file registry callback result')
+        return result[0]
 
     def sync(self, scope: object, revision: object, live: object, pending: object = (), closed: object = False,
              visible: object = None) -> dict[str, int]:
+        return self._protected(lambda: self._sync(scope, revision, live, pending, closed, visible))
+
+    def _sync(self, scope: object, revision: object, live: object, pending: object, closed: object,
+              visible: object) -> dict[str, int]:
         scope = _scope(scope)
         if (type(revision) is not int or revision < 0 or not isinstance(live, dict)
                 or type(closed) is not bool or not isinstance(pending, (list, tuple))
@@ -120,6 +145,9 @@ class NativeFileRegistry:
         return {'revision': revision}
 
     def execute(self, scope: object, revision: object, operation_id: str, action: str, args: object, invoke: Invoke) -> dict[str, Any]:
+        return self._protected(lambda: self._execute(scope, revision, operation_id, action, args, invoke))
+
+    def _execute(self, scope: object, revision: object, operation_id: str, action: str, args: object, invoke: Invoke) -> dict[str, Any]:
         scope = _scope(scope)
         if type(revision) is not int or revision < 0:
             raise FileRegistryError('Synchronize current file context before execution')

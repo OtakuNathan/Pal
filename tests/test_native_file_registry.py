@@ -30,6 +30,7 @@ def test_existing_file_contract_on_native_registry(native_module, contract, tmp_
             args['monkeypatch'] = monkeypatch
         contract(**args)
         assert not registry.scopes
+        assert registry.lock is None
     finally:
         registry.close()
         gate.close()

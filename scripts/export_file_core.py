@@ -19,16 +19,26 @@ NATIVE = (
     'execution/owner_cell.hpp', 'execution/logical_lifetime_phase.inc',
     'execution/logical_restore_phase.inc', 'detail/blocking_replies.hpp',
     'execution/file_registry.hpp', 'execution/file_registry_phase.inc',
+    'execution/file_registry_scope.hpp', 'execution/lifecycle_gate.hpp', 'execution/registry_authority.hpp',
+    'execution/gate_contract.hpp', 'execution/lifecycle_gate_phase.inc', 'execution/lifecycle_ticket_phase.inc', 'execution/mount_phase.inc',
     'live/execution_logical_converters.hpp', 'live/execution_logical.def',
     'live/execution_logical_methods.inc',
     'live/execution_file_registry_methods.inc',
     'live/execution_file_registry_converters.hpp',
+    'live/execution_file_scope_import.def', 'live/execution_file_scope_binding.inc',
     'spec/LogicalLifetimePhase.tla', 'spec/LogicalLifetimePhase.cfg',
     'spec/LogicalLifetimeSafety.tla', 'spec/LogicalLifetimeSafety.cfg',
     'spec/LogicalRestorePhase.tla', 'spec/LogicalRestorePhase.cfg',
     'spec/LogicalRestoreSafety.tla', 'spec/LogicalRestoreSafety.cfg',
     'spec/FileRegistryPhase.tla', 'spec/FileRegistryPhase.cfg',
     'spec/FileRegistryGuards.tla', 'spec/FileRegistryGuards.cfg', 'spec/FileRegistryUnsafe.cfg',
+    'spec/ExecutionGatePhase.tla', 'spec/ExecutionGatePhase.cfg',
+    'spec/ExecutionGateTicket.tla', 'spec/ExecutionGateTicket.cfg',
+    'spec/ExecutionMountPhase.tla', 'spec/ExecutionMountPhase.cfg',
+    'spec/ExecutionGateSafety.tla', 'spec/ExecutionGateSafety.cfg',
+    'spec/ExecutionGateTicketSafety.tla', 'spec/ExecutionGateTicketSafety.cfg',
+    'spec/FileScopeLifetime.tla', 'spec/FileScopeLifetime.cfg', 'spec/FileScopeLifetimeUnsafe.cfg',
+    'spec/FileScopeReceiptUnsafe.cfg',
 )
 
 
@@ -57,6 +67,7 @@ def export(destination: Path, *, check: bool = False) -> None:
     native_sources['tests/logical_state_driver.cpp'] = ROOT / 'tests/isolated_demo/developer/logical_state_driver.cpp'
     native_sources['tests/file_registry_driver.cpp'] = ROOT / 'tests/isolated_demo/developer/file_registry_driver.cpp'
     native_sources['tests/file_registry_models.py'] = ROOT / 'tests/isolated_demo/developer/file_registry_models.py'
+    native_sources['tests/file_scope_models.py'] = ROOT / 'tests/isolated_demo/developer/file_scope_models.py'
     for name, path in native_sources.items():
         source = path.read_text()
         hashes[str(path.relative_to(ROOT))] = hashlib.sha256(source.encode()).hexdigest()

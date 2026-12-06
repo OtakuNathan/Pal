@@ -122,10 +122,15 @@ Notes:
   same FF lane. A sync cannot replace the grant store during an admitted
   file handler. Failed candidates are retired before refusal and publication
   replaces the whole checked candidate. The adapter has no authority map.
+  The native registry's complete synchronous call is protected by the shared
+  FF lifecycle gate through Portal. Its FF via/awaitable grant never waits
+  on the owner; the ABI caller alone waits. A native caller pin lasts through
+  the actual callback and its exact release, with a separate reserved release
+  slot and prebuilt FF task. Modern `FileRegistry` creates no Python lock.
   The Python reference remains available; an explicit logical backend factory
-  also supports the earlier grant-only seam. Waiting on the existing registry
-  lock, synchronous file algorithms and OS/CAS stripes are still Python
-  compatibility responsibilities. The added allocation/indeterminate/unavailable
+  also supports the earlier grant-only seam. Synchronous file algorithms,
+  their thread-pool adapter and OS/CAS stripes are still compatibility
+  responsibilities. The added allocation/indeterminate/unavailable
   codes preserve existing numeric statuses and let a lane quarantine an
   accepted STL failure without reporting empty successful authority.
 - `PAL_NATIVE_EXECUTION_SNAPSHOT_PILOT=1` also selects native snapshot

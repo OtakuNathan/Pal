@@ -245,14 +245,44 @@ are local development results, not a release or runtime activation.
 lane, using the same logical StorePool. `NativeFileRegistry` is its typed
 codec; it retains no Python revision, live, staged or retirement map.
 `FileRegistry(native_registry=...)` retains the existing synchronous handler
-and its waiting lock while native tickets freeze each running scope's exact
+while native tickets freeze each running scope's exact
 revision/store. Sync validates a complete candidate before publication;
 retired result/operation identities cannot return. Finish consumes one exact
 ticket and stages only the actual returned proof. Scope closure refuses a
 running handler. `file_registry_phase.inc` and its guarded TLC model check
 frozen execution, closure and no resurrection; removing the freeze guard
 must produce a counterexample. This is not a proof of file-system atomicity
-or migration of the remaining Python waiting/I/O implementation.
+or migration of the remaining Python file I/O implementation.
+
+`EXECUTION_FILE_REGISTRY_SCOPE_ENABLED=1` adds a Portal callback scope which
+reuses the FF lifecycle gate and its generated ticket relation. The callback
+runs on the calling Python thread, outside the owner lane, after the FF
+via/awaitable grant. A native pin spans the whole callback, including raised
+exceptions and exact release; modern `FileRegistry` has no Python RLock.
+Waiting admissions and ordinary queries cannot consume the release's separate
+reserved receipt or its prebuilt FF task. Recursive scopes are explicitly
+refused. The caller's original Python exception survives the temporary GIL
+handoff. Native owner shutdown must retain that pin until physical return.
+The checked gate catches root-lineage address aliasing; the scope's contained
+registry therefore has independent stable storage. Accepted node failure
+poisons the owner before publishing its failure receipt. The finite scope
+model checks the caller pin, release credit, physical join and failure order;
+removing each corresponding guard has its own counterexample. The real
+standalone fixture additionally injects permit, notice and node allocation
+failure and races an active/queued callback with shutdown. Existing file CAS
+stripes and synchronous filesystem work remain separate migration work.
+
+The paired Shell development build passed all 107 CTest entries and its
+227 Worker cases (2 explicit skips), plus 277 Host cases (1 skip), including
+both DSO import orders and a real packaged native host round. The rebuilt
+checked resident's file/logical suites passed 207 cases; the actual
+exception-disabled Execution gate driver, 103 strict typing targets and
+129 architecture/typing ownership cases passed as well. Checked and
+ASan/UBSan scoped-call fixtures passed. Unsuppressed checked Valgrind reports
+0 errors and 0 definite/indirect/possible loss; 200 bytes in 2 blocks remain
+reachable in Lease's process-lifetime registry. These results are against
+the development checkout; unrelated concurrent history/model changes are
+not part of the file-scope source export or its acceptance claim.
 
 The rebuilt checked resident and shared file suites passed 207 cases,
 including the existing file contracts through the new FF registry. The

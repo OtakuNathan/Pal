@@ -2,6 +2,7 @@
 #include "worker_authority.hpp"
 #include "logical_state.hpp"
 #include "file_registry.hpp"
+#include "file_registry_scope.hpp"
 #include "snapshot_capture_pool.hpp"
 #include "pal_native/static_flow.hpp"
 #include <uv.h>
@@ -64,6 +65,7 @@ class GateLane final {
   WorkerAuthority workers_;
   logical::StorePool logical_;
   std::optional<OwnerCell<file_registry::Registry>> file_registry_;
+  std::optional<file_scope::Boundary> file_scope_;
   snapshots::Pool snapshots_;
   snapshots::files::CapturePool captures_;
   GateCode init_ = GateCode::unavailable, exit_ = GateCode::ok;
@@ -107,7 +109,24 @@ class GateLane final {
       ready_.release();
       return;
     }
-    file_registry_.emplace();
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
+    try {
+#endif
+      file_registry_.emplace();
+      file_scope_.emplace(32);
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
+    } catch(std::bad_alloc const&) {}
+#endif
+    if(!file_scope_ || !*file_scope_) {
+      file_scope_.reset();
+      file_registry_.reset();
+      executor_->close();
+      uv_run(&loop_, UV_RUN_DEFAULT);
+      executor_.reset();
+      (void)uv_loop_close(&loop_);
+      ready_.release();
+      return;
+    }
     init_ = GateCode::ok;
     ready_.release();
     (void)uv_run(&loop_, UV_RUN_DEFAULT);
@@ -132,6 +151,7 @@ class GateLane final {
       std::fputs("native file registry stopped with unjoined file operation\n", stderr);
     }
     file_registry_.reset();
+    file_scope_.reset();
     if(logical_.close_all() != logical::Code::ok) {
       exit_ = GateCode::wrong_phase;
       std::fputs("native logical owner teardown failed\n", stderr);
@@ -501,9 +521,25 @@ public:
     using R = logical::Receipt<logical::StoreNumber>;
     return command<R>([this](GateAuthority&) noexcept { return logical_.create(); }, R{logical::Code::closed}, R{logical::Code::full}, logical_shift);
   }
+  template <class F> logical::Code with_registry_scope(F function) {
+    if(init_ != GateCode::ok) return logical::Code::unavailable;
+    auto caller = uv_thread_self();
+    if(uv_thread_equal(&caller, &thread_)) return logical::Code::invalid;
+    if(!reserve(requests_shift, capacity_)) return closing() ? logical::Code::closed : logical::Code::full;
+    struct Pin {
+      GateLane* owner;
+      ~Pin() { owner->return_credit(requests_shift); }
+    } pin{this};
+    auto access =
+        file_scope_->acquire(&*executor_, {this, [](void* value) noexcept { return static_cast<GateLane*>(value)->closing(); }, [](void*) noexcept {}});
+    if(access.code != logical::Code::ok) return access.code;
+    function();
+    return logical::Code::ok;
+  }
   template <class R, class F> [[nodiscard]] R file_registry_call(F fn) noexcept {
     return command<R>(
         [this, fn = std::move(fn)](GateAuthority&) mutable noexcept {
+          if(file_scope_->health() != logical::Code::ok) return R{file_scope_->health()};
           return file_registry_->write([this, fn = std::move(fn)](file_registry::Registry& value) mutable { return fn(value, logical_); });
         },
         R{logical::Code::closed}, R{logical::Code::full}, logical_shift);

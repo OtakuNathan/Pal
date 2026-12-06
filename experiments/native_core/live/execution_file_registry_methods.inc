@@ -23,3 +23,4 @@ logical::Receipt<file_registry::Error> file_registry_close() noexcept {
   return lane_.file_registry_call<logical::Receipt<file_registry::Error>>(
       [](file_registry::Registry& registry, logical::StorePool& pool) { return registry.close(pool); });
 }
+template <class Callback> logical::Status file_registry_scope(Callback& callback);

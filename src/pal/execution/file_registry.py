@@ -66,15 +66,15 @@ class FileRegistry:
     def __init__(self, *, capacity=4096, backend_factory: Callable[[], LogicalExecutionStateBackend] = InMemoryLogicalExecutionState, native_registry=None):
         self.scopes = {}
         self.capacity = capacity
-        self.lock = threading.RLock()
+        self.lock = threading.RLock() if native_registry is None else None
         self._backend_factory = backend_factory
         self._closed = False
         self._native_registry = native_registry
 
     def close(self):
+        if self._native_registry is not None:
+            return self._native_registry.close()
         with self.lock:
-            if self._native_registry is not None:
-                return self._native_registry.close()
             self._closed = True
             # Keep a failed owner reachable for explicit cleanup/retry.
             failure = None
@@ -100,9 +100,9 @@ class FileRegistry:
         return self.scopes[scope]
 
     def sync(self, scope, revision, live, pending=(), closed=False, visible=None):
+        if self._native_registry is not None:
+            return self._native_registry.sync(scope, revision, live, pending, closed, visible)
         with self.lock:
-            if self._native_registry is not None:
-                return self._native_registry.sync(scope, revision, live, pending, closed, visible)
             state = self._scope(scope)
             if (type(revision) is not int or revision < 0 or not isinstance(live, dict)
                     or type(closed) is not bool or not isinstance(pending, (list, tuple))
@@ -161,9 +161,9 @@ class FileRegistry:
                     backend.close()
 
     def execute(self, scope, revision, operation_id, action, args):
+        if self._native_registry is not None:
+            return self._native_registry.execute(scope, revision, operation_id, action, args, _invoke_file)
         with self.lock:
-            if self._native_registry is not None:
-                return self._native_registry.execute(scope, revision, operation_id, action, args, _invoke_file)
             state = self._scope(scope)
             if type(revision) is not int or state.closed or revision != state.revision or revision < 0:
                 raise FileRegistryError('Synchronize current file context before execution')

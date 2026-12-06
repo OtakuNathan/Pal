@@ -223,6 +223,7 @@ private:
 }
 
 #define PORTAL_EXPORT_DEF "live_export.def"
+#define PORTAL_IMPORT_DEF "execution_file_scope_import.def"
 #include "portal/portal.h"
 #include "portal/backends/python.h"
 namespace portal {
@@ -256,6 +257,11 @@ template <> struct py_backend::converter<pal_live::SessionPlacement> {
 #include "execution_rank_converters.hpp"
 #include "execution_logical_converters.hpp"
 #include "execution_file_registry_converters.hpp"
+namespace portal::pal_live {
+#define PAL_FILE_SCOPE_CLASS ExecutionGate
+#include "execution_file_scope_binding.inc"
+#undef PAL_FILE_SCOPE_CLASS
+}
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
 #include "history_reference_converters.hpp"
 #endif
@@ -995,6 +1001,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "FROZEN_TOOL_SURFACE_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PROMPT_LAYOUT_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PROMPT_SURFACE_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_RANK_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_LOGICAL_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_FILE_REGISTRY_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "EXECUTION_FILE_REGISTRY_SCOPE_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_CAPTURE_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_REAP_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_SWEEP_ENABLED", 1) != 0 ||
