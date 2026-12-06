@@ -128,38 +128,12 @@ def test_the_cli_link_dependencies_are_defined_in_composed_sources() -> None:
             # A sibling module implementation may need the pinned externals; it is not a
             # provider for the CLI's own demo symbols either way.
             continue
-        defined = subprocess.run(
-            ["nm", "-C", "--defined-only", str(object_path)],
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-        assert defined.returncode == 0, defined.stdout + defined.stderr
-        for line in defined.stdout.splitlines():
-            fields = line.split()
-            if len(fields) < 3:
-                continue
-            symbol = " ".join(fields[2:])
-            if symbol.startswith("pal::native_v1::"):
-                providers.add(symbol.split("(", 1)[0].split("::")[-1])
+        _, defined = _object_contract_symbols(object_path)
+        providers.update(defined)
 
-    undefined = subprocess.run(
-        ["nm", "-C", "-u", str(cli_object)], capture_output=True, text=True, timeout=120
-    )
-    assert undefined.returncode == 0, undefined.stdout + undefined.stderr
-    checked = 0
-    missing: list[str] = []
-    for line in undefined.stdout.splitlines():
-        fields = line.split()
-        if len(fields) < 2 or fields[0] != "U":
-            continue
-        symbol = " ".join(fields[1:])
-        if not symbol.startswith("pal::native_v1::"):
-            continue
-        checked += 1
-        name = symbol.split("(", 1)[0].split("::")[-1]
-        if name not in providers:
-            missing.append(symbol)
+    undefined, _ = _object_contract_symbols(cli_object)
+    checked = len(undefined)
+    missing = sorted(undefined - providers)
     assert checked > 0, (
         "the compiled CLI object references no contract symbol, so this check was "
         "invalidated rather than satisfied"
@@ -168,6 +142,52 @@ def test_the_cli_link_dependencies_are_defined_in_composed_sources() -> None:
         "no composed translation unit defines symbols the CLI calls, so the delivered "
         f"executable cannot link: {missing}"
     )
+
+
+def _contract_symbols(output: str) -> tuple[set[str], set[str]]:
+    """Read full demangled signatures from POSIX nm output on ELF and Mach-O."""
+    undefined: set[str] = set()
+    defined: set[str] = set()
+    for line in output.splitlines():
+        # GNU nm omits the value/size for undefined symbols; Darwin llvm-nm
+        # supplies zeroes. Unlike the default format, -P puts the type after
+        # the symbol on both platforms. Signatures themselves can contain spaces.
+        match = re.fullmatch(
+            r"(pal::native_v1::.+?)\s+([A-Za-z])(?:\s+[0-9a-fA-F]+){0,2}\s*", line
+        )
+        if match is None:
+            continue
+        symbol, kind = match.groups()
+        if kind == "U":
+            undefined.add(symbol)
+        elif kind.isupper():
+            defined.add(symbol)
+    return undefined, defined
+
+
+def _object_contract_symbols(object_path: Path) -> tuple[set[str], set[str]]:
+    result = subprocess.run(
+        ["nm", "-P", "-C", str(object_path)], capture_output=True, text=True, timeout=120
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    return _contract_symbols(result.stdout)
+
+
+@pytest.mark.parametrize("undefined_record", [
+    "pal::native_v1::run_demo(int, char const*) U         ",
+    "pal::native_v1::run_demo(int, char const*) U 0 0",
+])
+def test_posix_nm_contract_symbols_preserve_exact_signatures(undefined_record: str) -> None:
+    output = "\n".join((
+        undefined_record,
+        "pal::native_v1::run_demo(int) T a 10",
+        "pal::native_v1::local_helper() t 10 4",
+        "main T 20 10",
+    ))
+    undefined, defined = _contract_symbols(output)
+    assert undefined == {"pal::native_v1::run_demo(int, char const*)"}
+    assert defined == {"pal::native_v1::run_demo(int)"}
+    assert undefined - defined == undefined
 
 
 def _compile(compiler: str, source: Path, object_path: Path) -> None:
