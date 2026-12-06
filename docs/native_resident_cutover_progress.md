@@ -711,3 +711,42 @@ Exact ABI 87 native image rebuilt at dabbb865:
   change.
 
 No state topology changes, production deployment or remote CI.
+
+## 2026-12-06 — Resident delivered dialogue stream accumulator
+
+Implementation 6c3c3555, Portal constructor correction 9c32972d.
+The native resident binds a single C++ reply-stream owner at composition;
+the old Python per-turn fragment dictionary is no longer instantiated.
+This owner only accumulates already delivered visible dialogue, not
+provider reasoning, model invocation or execution activity. Detached
+typed append/take facts retain insertion order, first-fragment clock,
+explicit final text precedence, partial reply consumption and empty
+fragment behavior. The instance is used synchronously on the resident
+callback lane, no borrowing across threads, no extra scheduling or lock.
+Python supplies the same clock and passes the detached reply to existing
+history publication; archive redaction, storage and lifecycle policies
+are unchanged. No new state machine topology was introduced.
+
+Exact ABI 87 extension rebuilt at 9c32972d after Portal rejected the
+zero-argument proxy constructor; the explicit one-stream reserve hint
+uses the supported typed constructor.
+- Native accumulator, resident history/archive, resident checkpoint,
+  manifest, mapped journal and independent legacy CLI: 67 passed,
+  no skips. Portable-only archive/checkpoint subset: 36 passed.
+- Randomized 2,000-event native/portable comparison includes empty
+  fragments, interleaved turns, final overrides, embedded NUL, Unicode,
+  clear and pending order. A 10,000-fragment exact body and two
+  independent instances are also verified; partial archive receipt
+  retains legacy provenance.
+- Mypy 116 source files clean. Exception-disabled standalone driver
+  CTest and Memcheck passed: 18 allocations/frees over a 100,000-delta
+  stress case plus other checks, zero live blocks and zero errors.
+- 11 interleaved local trials, one synthetic Unicode stream, including
+  Portal append and terminal take but excluding construction, clock,
+  publication and I/O: median old dictionary versus native was
+  0.014 / 0.013 ms at 100 fragments, 0.339 / 0.120 ms at 1,000,
+  and 24.161 / 1.167 ms at 10,000. This measures the accumulator,
+  not token-generation rate or whole-turn latency.
+
+No production activation or remote CI. Other checkpoint and archive
+coordination still belongs to the transitional Python ResidentHistory.
