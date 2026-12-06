@@ -11,6 +11,7 @@
 #include "pal_native/model_registry_status.hpp"
 #include "pal_native/replay_policy_values.hpp"
 #include "pal_native/switch_advice.hpp"
+#include "pal_native/model_settings_values.hpp"
 #include <memory>
 #include <optional>
 #include <string_view>

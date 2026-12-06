@@ -1,5 +1,6 @@
 #pragma once
 #include "cache_anchor_book.hpp"
+#include "settings_store.hpp"
 #include "pal_native/model_host_values.hpp"
 #include "pal_native/model_registry.hpp"
 #include "pal_native/static_flow.hpp"
@@ -396,6 +397,7 @@ class ModelHostState {
   using MountIndex = std::map<std::string, MountPin, std::less<>>;
   uv_loop_t& loop_; // owner-local libuv lifetime, no caller borrow
   Executor& ff_;
+  settings::Store settings_;
   DelayBook delays_;
   keepalive::Book keepalive_account_;
   struct PaidCarrier {
@@ -725,6 +727,7 @@ public:
   ModelHostState(uv_loop_t& loop, Executor& ff, std::size_t capacity, RecoveryOwnerId owner)
       : loop_(loop), ff_(ff), delays_(&loop, capacity), socket_pool_(std::make_shared<HostSocketPool>(&loop, capacity)), recovery_owner_(owner),
         streams_(capacity, recovery_owner_), lefts_(capacity * 4), budgets_(256), capacity_(capacity), cache_retirements_(capacity) {}
+  settings::Reply apply_settings(settings::Command value) noexcept { return settings_.apply(std::move(value)); }
   HostBindingPolicyReply binding_policy(HostBindingPolicyQuery value) noexcept {
     return registry_.describe_binding(std::move(value.image), std::move(value.query));
   }
@@ -2293,6 +2296,10 @@ public:
   }
   PollStatus cancel_delay(HostNumber id) noexcept {
     return wait<PollStatus>([id](ModelHostState& state, auto done) { done(state.cancel_delay(id)); }, {PollCode::unavailable}, {PollCode::busy});
+  }
+  settings::Reply apply_settings(settings::Command value) noexcept {
+    return wait<settings::Reply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.apply_settings(std::move(value))); },
+                                 {settings::Code::unavailable}, {settings::Code::busy});
   }
   HostBindingPolicyReply binding_policy(HostBindingPolicyQuery value) noexcept {
     return wait<HostBindingPolicyReply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.binding_policy(std::move(value))); },

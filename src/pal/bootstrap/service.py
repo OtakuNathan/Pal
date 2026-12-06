@@ -23,6 +23,7 @@ from pal.execution import register_with_core as register_execution_with_core
 from pal.failure import FailureRuntime, register_with_core as register_failure_with_core
 from pal.foundation import PalV2Database
 from pal.identity import IdentityRepository, IdentityService, register_with_core as register_identity_with_core
+from pal.llm.native_settings import NativeRuntimeSettingsRepository
 from pal.llm import (
     EndpointResolver,
     LLMEndpointRepository,
@@ -126,7 +127,7 @@ def compose_runtime(
     # provisioning and database-file ownership live in wizard.
     warmup_jieba()
     llm_repository = LLMEndpointRepository()
-    runtime_settings_repository = RuntimeSettingRepository()
+    runtime_settings_repository: RuntimeSettingRepository | NativeRuntimeSettingsRepository = RuntimeSettingRepository()
 
     from pal.memory.embedding_migration import require_completed_migration
     require_completed_migration(registration.runtime.runtime_root)
@@ -256,6 +257,8 @@ def compose_runtime(
         native_model_host = NativeModelHost(load_native_extension())
         if native_model_host.supports_secret_store:
             native_model_host.configure_secrets(registration.runtime.runtime_root)
+        if native_profile.model_required:
+            runtime_settings_repository = NativeRuntimeSettingsRepository(native_model_host, registration.runtime.db_path)
     llm_runtime = LLMRuntime(
         endpoint_resolver=EndpointResolver(repository=llm_repository),
         settings_repository=runtime_settings_repository,

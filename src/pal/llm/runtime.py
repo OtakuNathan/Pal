@@ -33,6 +33,7 @@ from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import _failure as native_failure_exception, NativeDelay, NativePull, NativeProgramItem, materialize_presentation, join_native_recovery_count, native_binding_policy, NativeRouteReason
 from pal.llm.native_model_service import NativeSwitchAdviceError, SwitchAssessmentStage
+from pal.llm.native_settings import NativeRuntimeSettingsRepository, NativeSettingsError, SettingsExtent
 from pal.llm.native_model_service import RecoveryAction, NativeRecoveryBudgetReceipt, NativeStreamReceipt, NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeRoutePolicy, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import CacheTurnInvokerPort, KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort, SemanticRequestInvokerPort, SemanticCompactInvokerPort, SemanticRetryInvokerPort, SemanticGenerationInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
@@ -249,7 +250,7 @@ def _same_frozen_config_json(left: object, right: object) -> bool:
 @dataclass
 class LLMRuntime:
     endpoint_resolver: EndpointResolver
-    settings_repository: RuntimeSettingRepository
+    settings_repository: RuntimeSettingRepository | NativeRuntimeSettingsRepository
     endpoint_invoker: LLMEndpointInvokerPort | None = None
     config: Any = None
     safety_margin_tokens: int = 16_384
@@ -1334,7 +1335,9 @@ class LLMRuntime:
         endpoint = self._endpoint_by_id(endpoint_id)
         if endpoint is None or think_level not in self._thinking_levels(endpoint):
             raise ValueError("Model endpoint or thinking level is no longer available.")
-        if self._native_model_required() and not _is_stub_endpoint(endpoint):
+        if self._native_model_required() and (
+            not _is_stub_endpoint(endpoint) or isinstance(self.settings_repository, NativeRuntimeSettingsRepository)
+        ):
             self._apply_native_model_selection(endpoint, think_level)
             return
         previous, previous_think = self.active_endpoint_id, self.think_level
@@ -1386,13 +1389,20 @@ class LLMRuntime:
             ledger.settle(SelectionEffect.RETIRED)
             # Storage is only an effect. No process-visible active setting is
             # changed until the native authorization and durable CAS settle.
-            with self.settings_repository.selection_transaction():
+            if isinstance(self.settings_repository, NativeRuntimeSettingsRepository):
                 actual = self._endpoint_by_id(target)
                 ledger.authorize(self.settings_repository.get_active_llm_endpoint_id(),
                                  self._endpoint_config_digest(actual) if actual is not None else "",
                                  self.cache_profile_generation)
-                self.settings_repository.set_think_level(target, think_level)
-                self.settings_repository.set_active_llm_endpoint_id(target)
+                self.settings_repository.commit_selection(observed, target, think_level)
+            else:
+                with self.settings_repository.selection_transaction():
+                    actual = self._endpoint_by_id(target)
+                    ledger.authorize(self.settings_repository.get_active_llm_endpoint_id(),
+                                     self._endpoint_config_digest(actual) if actual is not None else "",
+                                     self.cache_profile_generation)
+                    self.settings_repository.set_think_level(target, think_level)
+                    self.settings_repository.set_active_llm_endpoint_id(target)
             storage_committed = True
             ledger.settle(SelectionEffect.SETTINGS_COMMITTED)
             publish_local()
@@ -1401,17 +1411,19 @@ class LLMRuntime:
             # A committed DB write cannot be undone by a later receipt failure.
             if storage_committed:
                 publish_local()
+            settings_unknown = isinstance(exc, NativeSettingsError) and exc.extent is SettingsExtent.UNKNOWN
+            settings_extent = "unknown" if settings_unknown else ("committed" if storage_committed else "not_applied")
             try:
                 partial = ledger.settle(SelectionEffect.FAIL)
             except Exception as ledger_error:
                 raise RuntimeError(
                     f"Model selection failed: {exception_reason(exc)}; "
-                    f"settings committed={storage_committed}; terminal receipt unavailable: {exception_reason(ledger_error)}"
+                    f"settings committed={storage_committed}; settings extent={settings_extent}; terminal receipt unavailable: {exception_reason(ledger_error)}"
                 ) from exc
-            if partial.access_rearmed or partial.transport_retired or storage_committed:
+            if partial.access_rearmed or partial.transport_retired or storage_committed or settings_unknown:
                 raise RuntimeError(
                     f"{exception_reason(exc)}; access rearmed={partial.access_rearmed}; "
-                    f"transport retired={partial.transport_retired}; settings committed={storage_committed}"
+                    f"transport retired={partial.transport_retired}; settings committed={storage_committed}; settings extent={settings_extent}"
                 ) from exc
             raise
 

@@ -33,6 +33,12 @@ class NativeResidentBuild(build_ext):
         }
         if value := os.environ.get("PAL_NATIVE_NLOHMANN_JSON_DIR"):
             optional["nlohmann_json_DIR"] = str(Path(value).resolve())
+        for variable, cmake_name in (
+            ("PAL_NATIVE_SQLITE3_INCLUDE_DIR", "SQLite3_INCLUDE_DIR"),
+            ("PAL_NATIVE_SQLITE3_LIBRARY", "SQLite3_LIBRARY"),
+        ):
+            if value := os.environ.get(variable):
+                optional[cmake_name] = str(Path(value).resolve())
         if http_enabled:
             for variable, cmake_name in (
                 ("PAL_NATIVE_CURL_INCLUDE_DIR", "PAL_NATIVE_CURL_INCLUDE_DIR"),

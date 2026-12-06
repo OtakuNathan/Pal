@@ -25,6 +25,7 @@ template <class T> T no_lane() noexcept {
     return {budget::Code::closed, "native model host unavailable"};
   else if constexpr(std::is_same_v<T, budget::CountPlan>) return {{{budget::Code::closed, "native model host unavailable"}, {}}, {}};
   else if constexpr(std::is_same_v<T, budget::Planned>) return {{budget::Code::closed, "native model host unavailable"}, {}};
+  else if constexpr(std::is_same_v<T, settings::Reply>) return {settings::Code::unavailable};
   else if constexpr(std::is_same_v<T, budget::SwitchAssessmentReply>) return {budget::Code::closed, "native model host unavailable"};
   else if constexpr(std::is_same_v<T, budget::Reply>) return {budget::Code::closed, "native model host unavailable"};
   else if constexpr(std::is_same_v<T, compact::Step>) return {compact::Action::refused, 0, "native compact owner unavailable"};

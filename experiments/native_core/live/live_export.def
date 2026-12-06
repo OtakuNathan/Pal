@@ -1008,6 +1008,9 @@ BEGIN_CLASS(pal_live, ModelHost)
     BEGIN_MEMBER_CALLABLE_GROUP(status)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostInit)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(apply_settings)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::settings::Reply, ::pal::native_v1::model::settings::Command)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(binding_policy)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostBindingPolicyReply, ::pal::native_v1::model::HostBindingPolicyQuery)
     END_MEMBER_CALLABLE_GROUP
