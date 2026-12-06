@@ -24,6 +24,7 @@ from pal.memory.persistence.checkpoint import (
 )
 from pal.memory.persistence.contracts import RESIDENT_HISTORY
 from pal.memory.persistence.owner import ResidentHistory, ResidentHistoryPromptProvider
+from pal.memory.persistence.reply_stream import native_reply_stream
 from pal.core.runtime_state import (
     RuntimeSnapshotCoordinator,
     interrupt_active_resident_turns as _interrupt_active_resident_turns,
@@ -106,10 +107,13 @@ class PalRuntimeApp:
         journal_store = None
         native_history_store = None
         native_async_store = None
+        reply_stream = None
         profile = self.handle.native_profile if isinstance(core, NativeCoreHost) else None
         if isinstance(core, NativeCoreHost):
             from pal.core.native_backend import load_native_extension
-            self._native_manifest = NativeResidentManifest(load_native_extension(), host=RESIDENT_LOGICAL_COROUTINE_ID)
+            module = load_native_extension()
+            self._native_manifest = NativeResidentManifest(module, host=RESIDENT_LOGICAL_COROUTINE_ID)
+            reply_stream = native_reply_stream(module)
         native_persistence = (profile.persistence if profile is not None
                               else os.environ.get("PAL_NATIVE_PERSISTENCE_PILOT") == "1")
         if isinstance(core, NativeCoreHost) and native_persistence:
@@ -129,6 +133,7 @@ class PalRuntimeApp:
             journal_store=journal_store,
             native_history_store=native_history_store,
             native_async_store=native_async_store,
+            reply_stream=reply_stream,
         )
         core.context.port_registry.register(RESIDENT_HISTORY, self.history)
         core.context.prompt_fragment_registry.register(ResidentHistoryPromptProvider(self._runtime_root()))

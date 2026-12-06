@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from pal.memory.persistence.conversation import ConversationHistoryReference, ConversationTextJournal, records_from_memory_payload
 from pal.memory.persistence.archive import HistoryArchiveStore
+from pal.memory.persistence.reply_stream import PortableReplyStream, ReplyStreamPort
 from pal.memory.persistence.checkpoint import RESIDENT_LOGICAL_COROUTINE_ID
 from pal.memory.persistence.journal import ResidentJournalStore
 from pal.memory.persistence.journal_wire import MappedJournalError, WriteExtent
@@ -41,7 +42,8 @@ class ResidentHistory:
                  coordinator: RuntimeSnapshotCoordinatorPort, spec_hash: Callable[[], str],
                  timezone_name: str = "UTC", journal_store: ResidentJournalPort | None = None,
                  native_history_store: NativeResidentJournalPort | None = None,
-                 native_async_store: AsyncResidentJournalPort | None = None):
+                 native_async_store: AsyncResidentJournalPort | None = None,
+                 reply_stream: ReplyStreamPort | None = None):
         self.root = root
         self.context = context
         self.diagnostics = diagnostics
@@ -67,7 +69,7 @@ class ResidentHistory:
         self.last_save_ms = 0.0
         self.total_write_bytes = 0
         self._durable_owner = self.context.execution_runtime.result_snapshots.new_owner()
-        self._streams: dict[str, dict] = {}
+        self._streams: ReplyStreamPort = reply_stream if reply_stream is not None else PortableReplyStream()
         self._notice_sent = False
 
     def restore_failure(self, error: Exception) -> None:
@@ -87,20 +89,18 @@ class ResidentHistory:
 
     def record_stream(self, turn_id: str, kind: str, text: str) -> None:
         if kind == "text_delta" and text:
-            stream = self._streams.setdefault(turn_id, {"text": "", "timestamp": datetime.now(timezone.utc).isoformat()})
-            stream["text"] += text
+            self._streams.append((turn_id, text, datetime.now(timezone.utc).isoformat()))
         elif kind == "done":
-            stream = self._streams.pop(turn_id, None)
-            body = text or (stream["text"] if stream else "")
+            body, timestamp = self._streams.take((turn_id, text, datetime.now(timezone.utc).isoformat()))
             if body:
                 self.context.require_port(MEMORY).record_conversation_reply(
-                    turn_id, body, timestamp=stream["timestamp"] if stream else datetime.now(timezone.utc).isoformat())
+                    turn_id, body, timestamp=timestamp)
 
     def finish_partial_stream(self, turn_id: str) -> None:
-        stream = self._streams.pop(turn_id, None)
-        if stream and stream["text"]:
+        body, timestamp = self._streams.take((turn_id, "", ""))
+        if body:
             self.context.require_port(MEMORY).record_conversation_reply(
-                turn_id, stream["text"], timestamp=stream["timestamp"], partial=True)
+                turn_id, body, timestamp=timestamp, partial=True)
 
     def _spec(self) -> str:
         return self.spec_hash()
@@ -277,7 +277,7 @@ class ResidentHistory:
                 saved = await self._checkpoint_locked("archive_reconcile", rebase=False)
                 if not saved or self.archive_error:
                     raise OSError("pending dialogue archive could not be reconciled before reset")
-            for turn_id in tuple(self._streams):
+            for turn_id in self._streams.pending():
                 self.finish_partial_stream(turn_id)
             coordinator = self.coordinator
             before = await self._capture("before_reset")
