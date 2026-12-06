@@ -45,6 +45,7 @@ struct Request {
   std::optional<std::set<std::string, std::less<>>> cache_visible, display_visible;
   std::vector<Bounds> blocks;
   bool multi = false, defer = false;
+  bool cache_is_display = false; // Registry ingress transfers one exact visibility set.
 };
 enum class Failure : std::uint64_t { none, invalid, missing, kind, io, allocation, capacity, cancelled };
 enum class View : std::uint64_t { rendered, empty, beyond, unchanged };
@@ -341,7 +342,7 @@ inline logical::Receipt<Authorization> authorize(logical::Store const& store, So
   auto visible = store.file_grant({query, request.display_visible});
   if(visible.code != logical::Code::ok) return {visible.code};
   bool cache = visible.value.has_value();
-  if(request.cache_visible != request.display_visible) {
+  if(!request.cache_is_display && request.cache_visible != request.display_visible) {
     auto cached = store.file_grant({query, request.cache_visible});
     if(cached.code != logical::Code::ok) return {cached.code};
     cache = cached.value.has_value();

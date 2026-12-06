@@ -163,7 +163,7 @@ public:
     capacity_ = capacity;
     return {Code::ok, Error::none};
   }
-  [[nodiscard]] Receipt<Error> sync(logical::StorePool& pool, Sync request) {
+  [[nodiscard]] Receipt<Error> sync(logical::StorePool& pool, Sync&& request) {
     if(auto error = ensure(pool, request.scope); error != Error::none) return {Code::ok, error};
     auto old = scopes_.find(request.scope)->second->read([](Scope const& value) { return value; });
     if(old.phase.state() == Phase::State::Running) return {Code::ok, Error::busy};
@@ -232,7 +232,7 @@ public:
     if(retired.code != Code::ok) return {retired.code};
     return {Code::ok, Error::none};
   }
-  [[nodiscard]] Receipt<Admission> begin(logical::StorePool& pool, Begin request, file_cancellation::Control control = {}) {
+  [[nodiscard]] Receipt<Admission> begin(logical::StorePool& pool, Begin&& request, file_cancellation::Control control = {}) {
     if(auto error = ensure(pool, request.scope); error != Error::none) return {Code::ok, {error}};
     return scopes_.find(request.scope)->second->write([this, &request, control = std::move(control)](Scope& scope) mutable -> Receipt<Admission> {
       if(scope.phase.state() == Phase::State::Running) return {Code::ok, {Error::busy}};
@@ -294,12 +294,13 @@ public:
       return {Code::ok, {}};
     });
   }
-  [[nodiscard]] Receipt<Error> finish(Finish request) {
-    auto found = scopes_.find(request.scope);
+  [[nodiscard]] Receipt<Error> finish(Finish request) { return finish_inplace(request.scope, request.ticket, std::move(request.delivery)); }
+  [[nodiscard]] Receipt<Error> finish_inplace(std::string const& name, std::uint64_t ticket, std::optional<Delivery> delivery) {
+    auto found = scopes_.find(name);
     if(found == scopes_.end()) return {Code::ok, Error::ticket};
-    return found->second->write([&request](Scope& scope) -> Receipt<Error> {
-      if(scope.phase.state() != Phase::State::Running || !request.ticket || request.ticket != scope.ticket) return {Code::ok, Error::ticket};
-      if(request.delivery) scope.staged.emplace(scope.operation, std::move(*request.delivery));
+    return found->second->write([&](Scope& scope) -> Receipt<Error> {
+      if(scope.phase.state() != Phase::State::Running || !ticket || ticket != scope.ticket) return {Code::ok, Error::ticket};
+      if(delivery) scope.staged.emplace(scope.operation, std::move(*delivery));
       if(scope.effect_slot < scope.effects.size() && scope.effects[scope.effect_slot].ready)
         scope.effects[scope.effect_slot].operation = std::move(scope.operation);
       else scope.operation.clear();

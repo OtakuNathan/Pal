@@ -23,6 +23,12 @@ NATIVE = (
     'execution/file_commit.hpp', 'execution/file_commit_awaitable.hpp', 'execution/file_commit_phase.inc',
     'execution/file_cancellation.hpp', 'execution/file_backend_awaitable.hpp', 'execution/file_io.hpp', 'execution/file_io_awaitable.hpp', 'execution/file_io_phase.inc',
     'execution/file_text.hpp', 'execution/file_text_awaitable.hpp',
+    'execution/file_execution.hpp', 'execution/file_execution_service.hpp', 'execution/file_execution_bindings.hpp',
+    'execution/file_retained_slots.hpp', 'execution/file_execution_phase.inc', 'execution/file_notify_phase.inc',
+    'execution/file_result_slot_phase.inc', 'execution/file_execution_owner_phase.inc',
+    'spec/FileExecutionPhase.tla', 'spec/FileExecutionPhase.cfg', 'spec/FileNotifyPhase.tla', 'spec/FileNotifyPhase.cfg',
+    'spec/FileResultSlotPhase.tla', 'spec/FileResultSlotPhase.cfg', 'spec/FileExecutionOwnerPhase.tla', 'spec/FileExecutionOwnerPhase.cfg',
+    'spec/FileExecutionGuards.tla', 'spec/FileExecutionGuards.cfg', 'spec/FileExecutionEarlyFreeUnsafe.cfg', 'spec/FileExecutionLostEffectUnsafe.cfg',
     'execution/file_helper_intents.hpp', 'execution/file_buffer.hpp', 'execution/file_mutation_service.hpp', 'execution/file_mutation_phase.inc',
     'spec/FileMutationPhase.tla', 'spec/FileMutationPhase.cfg',
     'spec/FileMutationGuards.tla', 'spec/FileMutationGuards.cfg', 'spec/FileMutationHelperGuards.cfg', 'spec/FileMutationHelperUpgradeUnsafe.cfg', 'spec/FileMutationEarlyUnsafe.cfg',
@@ -90,6 +96,8 @@ def export(destination: Path, *, check: bool = False) -> None:
     native_sources['tests/file_commit_driver.cpp'] = ROOT / 'tests/isolated_demo/developer/file_commit_driver.cpp'
     native_sources['tests/file_io_driver.cpp'] = ROOT / 'tests/isolated_demo/developer/file_io_driver.cpp'
     native_sources['tests/file_text_driver.cpp'] = ROOT / 'tests/isolated_demo/developer/file_text_driver.cpp'
+    native_sources['tests/file_retained_slots_driver.cpp'] = ROOT / 'tests/isolated_demo/developer/file_retained_slots_driver.cpp'
+    native_sources['tests/file_execution_models.py'] = ROOT / 'tests/isolated_demo/developer/file_execution_models.py'
     native_sources['tests/file_mutation_models.py'] = ROOT / 'tests/isolated_demo/developer/file_mutation_models.py'
     native_sources['tests/file_mutation_driver.cpp'] = ROOT / 'tests/isolated_demo/developer/file_mutation_driver.cpp'
     native_sources['tests/file_read_driver.cpp'] = ROOT / 'tests/isolated_demo/developer/file_read_driver.cpp'
