@@ -192,14 +192,19 @@ class ResidentHistory:
         snapshot = None
         references = None
         try:
-            native = self.native_history_store if reason not in {"compact", "archive_reconcile"} else None
+            native = self.native_history_store
+            archive_boundary = reason in {"compact", "archive_reconcile"}
             capture = None
             archive_rows = None
             if native is not None:
-                snapshot, capture = await self.coordinator.snapshot_native_history(self._capture_identity(reason), native.history_cursor)
+                if archive_boundary:
+                    snapshot, archive_capture = await self.coordinator.snapshot_native_archive(self._capture_identity(reason))
+                    capture, archive_rows = archive_capture.history, archive_capture.archive
+                else:
+                    snapshot, capture = await self.coordinator.snapshot_native_history(self._capture_identity(reason), native.history_cursor)
                 references = capture.references
             else:
-                if reason in {"compact", "archive_reconcile"}:
+                if archive_boundary:
                     snapshot, archive_rows = await self._capture_archive(reason)
                 else:
                     snapshot = await self._capture(reason)
@@ -226,7 +231,7 @@ class ResidentHistory:
             self.total_write_bytes += self.store.last_bytes
             # Only archive boundaries inspect or publish the outbox.
             # Ordinary rounds, restore and shutdown save work only.
-            if reason in {"compact", "archive_reconcile"}:
+            if archive_boundary:
                 await self._publish_pending(snapshot, archive=archive_rows)
             if self.status == "saved":
                 self._notice_sent = False

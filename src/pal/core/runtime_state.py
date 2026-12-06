@@ -12,7 +12,7 @@ from pal.core.native_resident_manifest import NativeResidentManifest
 from pal.memory.persistence.contracts import (
     RUNTIME_SNAPSHOT_SCHEMA_VERSION as RUNTIME_SNAPSHOT_SCHEMA_VERSION,
     RuntimeSnapshotIdentity as RuntimeSnapshotIdentity,
-    HistoryCursor, NativeHistoryCapture, NativeArchiveRows,
+    HistoryCursor, EMPTY_HISTORY_CURSOR, NativeHistoryCapture, NativeArchiveRows, NativeArchiveCapture,
     validate_runtime_snapshot as validate_runtime_snapshot,
 )
 
@@ -58,6 +58,12 @@ class RuntimeSnapshotCoordinator:
             raise RuntimeError("native checkpoint requires the memory state owner")
         return snapshot, capture
 
+    async def snapshot_native_archive(self, identity: RuntimeSnapshotIdentity) -> tuple[dict[str, Any], NativeArchiveCapture]:
+        snapshot, capture, rows = await self._snapshot(identity, EMPTY_HISTORY_CURSOR, archive=True)
+        if capture is None or rows is None:
+            raise RuntimeError("native archive checkpoint requires the memory state owner")
+        return snapshot, NativeArchiveCapture(capture, rows)
+
     async def _snapshot(self, identity: RuntimeSnapshotIdentity, prior: HistoryCursor | None, *, archive: bool = False) -> tuple[dict[str, Any], NativeHistoryCapture | None, NativeArchiveRows | None]:
         from pal.memory.runtime_state import MemoryRuntimeStatePort
 
@@ -68,7 +74,11 @@ class RuntimeSnapshotCoordinator:
             if prior is not None and port.module_id == "memory":
                 if not isinstance(port, MemoryRuntimeStatePort):
                     raise TypeError("native checkpoint requires the typed memory runtime state port")
-                payload, capture = port.snapshot_native_history(prior)
+                if archive:
+                    payload, archive_capture = port.snapshot_native_archive_state()
+                    capture, archive_rows = archive_capture.history, archive_capture.archive
+                else:
+                    payload, capture = port.snapshot_native_history(prior)
             elif archive and port.module_id == "memory" and isinstance(port, MemoryRuntimeStatePort):
                 payload, archive_rows = port.snapshot_archive_state()
             else:

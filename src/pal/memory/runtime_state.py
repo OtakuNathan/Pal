@@ -14,7 +14,7 @@ from pal.llm.serde import message_from_payload, message_to_payload
 from pal.llm.replay_acceptance import is_legacy_uncommitted_reasoning
 from pal.memory.contracts import CompactionReceipt, L2Entry
 from pal.memory.native_checkpoint_metadata import NativeMemoryCheckpointMetadata
-from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture, NativeArchiveRows
+from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture, NativeArchiveRows, NativeArchiveCapture
 from pal.memory.persistence.journal_wire import unpack_complete_history
 from pal.memory.service import MemoryService
 from pal.memory.turn_ir import L1TurnIR, L1TurnState, L1TurnStore, _repair_replay, retain_assistant_drafts
@@ -244,6 +244,14 @@ class MemoryRuntimeStatePort:
 
     def snapshot_native_history(self, prior: HistoryCursor) -> tuple[Mapping[str, Any], NativeHistoryCapture]:
         capture = self.service.l1_store.turns.checkpoint_native(prior)
+        return self._snapshot_shell([]), capture
+
+    def snapshot_native_archive_state(self) -> tuple[Mapping[str, Any], NativeArchiveCapture]:
+        capture = self.service.l1_store.turns.capture_native_archive()
+        if capture is None:
+            raise RuntimeError("native archive checkpoint requires the native L1 owner")
+        # The existing journal consumes the complete packed history directly.
+        # Archive reconciliation uses detached rows/index from that capture.
         return self._snapshot_shell([]), capture
 
     def _snapshot_shell(self, turns: list[dict[str, Any]]) -> Mapping[str, Any]:

@@ -5,6 +5,7 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
+import msgpack
 
 from pal.core.runtime_state import RuntimeSnapshotCoordinator, RuntimeSnapshotIdentity
 from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
@@ -140,3 +141,116 @@ def test_archive_refusal_is_not_a_checkpoint_save_failure(tmp_path, monkeypatch)
     assert instance.history.store.sequence == 1
     assert instance.history.status == "degraded"
     assert instance.history.archive_error == "ValueError: resident history archive failed"
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+def test_native_archive_save_uses_packed_capture_and_retains_journal_cursor(
+    native_module, table_factory, tmp_path, monkeypatch, async_mode,
+):
+    from pal.memory.persistence.native_archive_plan import NativeArchivePlanner
+    from pal.memory.persistence.native_journal import NativeMappedJournalStore
+    from pal.memory.persistence.mapped_journal import MappedJournalStore
+    from pal.memory.persistence.owner import ResidentHistory
+    from pal.shared.result_snapshot import ResultSnapshotRef
+
+    memory = _memory(table_factory)
+    reference = ResultSnapshotRef("fixture", "opaque-fixture-path", "digest", 1)
+    memory.l1_store.turns.append(L1TurnIR(
+        "data-turn", (LLMMessageIR(MessageRole.USER, (TextPartIR("persisted data"),),
+                                   message_id="data", metadata={"result_snapshots": [reference.to_dict()]}),),
+        L1TurnState.SETTLED))
+    memory.l1_store.turns.append(L1TurnIR(
+        "summary-turn", (LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("summary"),),
+                                     message_id="summary", semantic_kind="runtime_context_summary",
+                                     metadata={"conversation_history": {"compact_op_id": "packed-op"}}),),
+        L1TurnState.SETTLED))
+    incarnation = memory.history_root.owner_state()["incarnation"]
+    port = MemoryRuntimeStatePort(memory)
+    registry = SimpleNamespace(modules={"memory": SimpleNamespace(runtime_state_port=port)})
+    coordinator = RuntimeSnapshotCoordinator(registry)
+    expected_memory = port.snapshot_state()
+    refs = []
+    # The unchanged reference-protection interface consumes detached data;
+    # no file authority or actual tool execution is involved in this fixture.
+    snapshots = SimpleNamespace(new_owner=object,
+                                own=lambda owner, values: refs.append(tuple(values)),
+                                release=lambda owner: None)
+    context = SimpleNamespace(require_port=lambda _: memory,
+                              execution_runtime=SimpleNamespace(result_snapshots=snapshots))
+    store = NativeMappedJournalStore(tmp_path, native_module, history_delta=True, async_mode=async_mode)
+    owner = ResidentHistory(tmp_path, context, [], coordinator=coordinator, spec_hash=lambda: "spec",
+                            journal_store=store, native_history_store=store,
+                            native_async_store=store if async_mode else None,
+                            archive_planner=NativeArchivePlanner(native_module))
+    from tests.test_native_archive_plan import batch
+    staged = batch("packed-op", incarnation, ["archived-id"])
+    owner.archives.stage(staged)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("native archive save materialized or re-encoded the complete Python snapshot")
+
+    monkeypatch.setattr("pal.memory.runtime_state.unpack_complete_history", forbidden)
+    monkeypatch.setattr("pal.memory.persistence.owner.snapshot_references", forbidden)
+    monkeypatch.setattr(owner, "_save_async", forbidden)
+    calls = []
+    original = NativeTurnTable.checkpoint_native
+
+    def delta(table, prior):
+        capture = original(table, prior)
+        calls.append((prior, len(msgpack.unpackb(capture.payload, raw=False)["changed"])))
+        return capture
+
+    monkeypatch.setattr(NativeTurnTable, "checkpoint_native", delta)
+    try:
+        async def run():
+            assert await owner.checkpoint_async("compact")
+            assert owner.status == "saved"
+            assert owner.archives.pending_count() == 0
+            assert owner.text_store.contains_rows(staged["records"])
+            cursor = store.history_cursor
+            assert cursor[0] and cursor[1]
+            assert MappedJournalStore(tmp_path, read_only=True).read()["modules"]["memory"]["payload"] == expected_memory
+            # Another full archive capture is valid on an existing journal
+            # base. Following ordinary saves retain the acknowledged cursor.
+            assert await owner.checkpoint_async("archive_reconcile")
+            assert store.history_cursor == cursor
+            assert await owner.checkpoint_async("round")
+            assert calls == [(cursor, 0)]
+            assert refs and all(facts == (reference,) for facts in refs)
+            assert MappedJournalStore(tmp_path, read_only=True).read()["modules"]["memory"]["payload"] == expected_memory
+        asyncio.run(run())
+    finally:
+        store.close()
+
+
+def test_native_archive_error_still_saves_packed_recovery_point(native_module, table_factory, tmp_path, monkeypatch):
+    from pal.memory.persistence.native_archive_plan import NativeArchivePlanner
+    from pal.memory.persistence.native_journal import NativeMappedJournalStore
+    from pal.memory.persistence.mapped_journal import MappedJournalStore
+    from pal.memory.persistence.owner import ResidentHistory
+
+    memory = _memory(table_factory, malformed=True)
+    memory.history_root.owner_state()
+    port = MemoryRuntimeStatePort(memory)
+    expected = port.snapshot_state()
+    coordinator = RuntimeSnapshotCoordinator(SimpleNamespace(modules={
+        "memory": SimpleNamespace(runtime_state_port=port)}))
+    snapshots = SimpleNamespace(new_owner=object, own=lambda owner, values: None, release=lambda owner: None)
+    context = SimpleNamespace(require_port=lambda _: memory,
+                              execution_runtime=SimpleNamespace(result_snapshots=snapshots))
+    store = NativeMappedJournalStore(tmp_path, native_module, history_delta=True, async_mode=True)
+    owner = ResidentHistory(tmp_path, context, [], coordinator=coordinator, spec_hash=lambda: "spec",
+                            journal_store=store, native_history_store=store, native_async_store=store,
+                            archive_planner=NativeArchivePlanner(native_module))
+    monkeypatch.setattr("pal.memory.runtime_state.unpack_complete_history",
+                        lambda *args: pytest.fail("refused archive materialized complete history"))
+    monkeypatch.setattr("pal.memory.persistence.owner.snapshot_references",
+                        lambda *args: pytest.fail("refused archive re-read references"))
+    try:
+        assert asyncio.run(owner.checkpoint_async("compact"))
+        assert owner.status == "degraded"
+        assert owner.archive_error == "ValueError: resident history archive failed"
+        assert store.history_cursor[0] and store.sequence == 1
+        assert MappedJournalStore(tmp_path, read_only=True).read()["modules"]["memory"]["payload"] == expected
+    finally:
+        store.close()
