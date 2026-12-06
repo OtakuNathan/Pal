@@ -419,14 +419,14 @@ class LLMMetadata:
             "replay_compatible_bindings": (None if self.replay_compatible_bindings is None else
                                            [list(binding) for binding in self.replay_compatible_bindings]),
             "supports_effort_updates": self.supports_effort_updates,
+            **({"effort_append_from": {key: tuple(levels) for key, levels in self.effort_append_from.items()}}
+               if self.effort_append_from is not None else {}),
             "supports_suffix_instructions": self.supports_suffix_instructions,
             "supports_response_instructions": self.supports_response_instructions,
             "supports_request_instructions": self.supports_request_instructions,
             "supports_turn_scoped_instructions": self.supports_turn_scoped_instructions,
             "supports_interaction_instructions": self.supports_interaction_instructions,
         }
-        if self.effort_append_from is not None:
-            result["effort_append_from"] = {key: tuple(levels) for key, levels in self.effort_append_from.items()}
         return result
 
 

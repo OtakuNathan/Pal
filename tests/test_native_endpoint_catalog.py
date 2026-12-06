@@ -106,6 +106,7 @@ def test_sealed_endpoint_metadata_payload_is_explicit_and_detached():
                          effort_append_from={"high": ("low",)})
     payload = native.to_payload()
     assert payload == asdict(legacy) == legacy.to_payload()
+    assert tuple(payload) == tuple(asdict(legacy))
     payload["capabilities"]["nested"]["items"].append("changed")
     assert native.to_payload()["capabilities"] == capabilities
     assert "effort_append_from" not in LLMMetadata().to_payload()
