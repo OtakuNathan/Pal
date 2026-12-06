@@ -17,6 +17,9 @@ struct Claimed {
   bool accepted = false;
   std::optional<Result> refusal;
 };
+struct HelperClaim {
+  std::uint64_t intent;
+};
 struct HelperCompletion {
   std::uint64_t intent, kind;
   bool directory_synced = false;

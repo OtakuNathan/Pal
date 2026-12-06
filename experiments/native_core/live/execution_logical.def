@@ -121,5 +121,5 @@ BEGIN_MEMBER_CALLABLE_GROUP(file_registry_helper_release)
 END_MEMBER_CALLABLE_GROUP
 
 BEGIN_MEMBER_CALLABLE_GROUP(file_registry_helper_claim)
-    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<pal::native_v1::execution::file_mutation::Claimed>, std::uint64_t)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<pal::native_v1::execution::file_mutation::Claimed>, pal::native_v1::execution::file_mutation::HelperClaim)
 END_MEMBER_CALLABLE_GROUP

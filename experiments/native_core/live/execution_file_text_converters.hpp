@@ -46,6 +46,11 @@ template <> struct Reader<file_mutation::Request> {
     return aggregate<file_mutation::Request, StoreNumber, GrantQuery, file_io::Request, file_text::Request, file_commit::Request>(ctx, value);
   }
 };
+template <> struct Reader<file_mutation::HelperClaim> {
+  static std::optional<file_mutation::HelperClaim> from(ContextT& ctx, PyObject* value) {
+    return aggregate<file_mutation::HelperClaim, std::uint64_t>(ctx, value);
+  }
+};
 template <> struct Reader<file_mutation::HelperCompletion> {
   static std::optional<file_mutation::HelperCompletion> from(ContextT& ctx, PyObject* value) {
     return aggregate<file_mutation::HelperCompletion, std::uint64_t, std::uint64_t, bool>(ctx, value);
@@ -98,6 +103,14 @@ template <> struct py_backend::converter<::pal::native_v1::execution::file_mutat
     auto result = logical_py_detail::read<::pal::native_v1::execution::file_mutation::HelperCompletion>(ctx, value);
     if(!result) return {};
     return optional<::pal::native_v1::execution::file_mutation::HelperCompletion>(std::move(*result));
+  }
+};
+
+template <> struct py_backend::converter<::pal::native_v1::execution::file_mutation::HelperClaim> {
+  static optional<::pal::native_v1::execution::file_mutation::HelperClaim> from(context_t& ctx, PyObject* value) {
+    auto result = logical_py_detail::read<::pal::native_v1::execution::file_mutation::HelperClaim>(ctx, value);
+    if(!result) return {};
+    return optional<::pal::native_v1::execution::file_mutation::HelperClaim>(std::move(*result));
   }
 };
 

@@ -72,7 +72,7 @@ logical::Receipt<std::uint64_t> file_registry_helper_release() noexcept {
   return lane_.file_registry_helper_release();
 }
 
-logical::Receipt<file_mutation::Claimed> file_registry_helper_claim(std::uint64_t intent) noexcept {
+logical::Receipt<file_mutation::Claimed> file_registry_helper_claim(file_mutation::HelperClaim request) noexcept {
   LogicalWithoutGil unlock;
-  return lane_.file_registry_helper_claim(intent);
+  return lane_.file_registry_helper_claim(request.intent);
 }
