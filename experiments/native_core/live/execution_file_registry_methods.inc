@@ -24,3 +24,7 @@ logical::Receipt<file_registry::Error> file_registry_close() noexcept {
       [](file_registry::Registry& registry, logical::StorePool& pool) { return registry.close(pool); });
 }
 template <class Callback> logical::Status file_registry_scope(Callback& callback);
+logical::Receipt<file_commit::Result> file_registry_commit(file_commit::Request request) noexcept {
+  LogicalWithoutGil unlock;
+  return lane_.file_registry_commit(std::move(request));
+}

@@ -42,9 +42,6 @@ class FileSnapshotReadError(RuntimeError):
 
 
 MUTATION_LOCK_BUCKET_COUNT = 256
-_MUTATION_LOCKS = tuple(
-    threading.RLock() for _ in range(MUTATION_LOCK_BUCKET_COUNT)
-)
 
 
 @contextmanager
@@ -98,6 +95,7 @@ def read_utf8_text_exact(file_path: str | Path) -> str:
 # read-only for subprocesses. Read authority and CAS semantics stay in the
 # ordinary file tools. The default uses the local filesystem.
 file_commit_port: ContextVar[Callable[..., None] | None] = ContextVar("file_commit_port", default=None)
+native_file_commit_port: ContextVar[Callable[..., None] | None] = ContextVar("native_file_commit_port", default=None)
 
 
 def atomic_compare_and_swap_utf8(
@@ -122,9 +120,14 @@ def atomic_compare_and_swap_utf8(
     if port is not None:
         port(resolved, expected_content=expected_content, new_content=new_content)
         return
+    native_port = native_file_commit_port.get()
+    if native_port is not None:
+        native_port(resolved, expected_content=expected_content, new_content=new_content, create_parents=create_parents)
+        return
+    from pal.execution.file_reference_locks import MUTATION_LOCKS
     key = file_cache_key(resolved)
     lock_bucket = _mutation_lock_bucket(key)
-    process_lock = _MUTATION_LOCKS[lock_bucket]
+    process_lock = MUTATION_LOCKS[lock_bucket]
     with process_lock:
         lock_root = Path(tempfile.gettempdir()) / "pal-file-locks"
         lock_root.mkdir(mode=0o700, parents=True, exist_ok=True)

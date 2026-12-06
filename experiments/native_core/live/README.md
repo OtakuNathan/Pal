@@ -291,6 +291,48 @@ contract typing targets passed. The standalone lane also tests quarantine
 after a partially accepted registry mutation. These are scoped development
 checks, without changing a live runtime.
 
+`EXECUTION_FILE_COMMIT_ENABLED=1` adds the shared byte-exact UTF-8 CAS port.
+Inside an admitted native file scope, the existing file tools select this
+port after any explicitly supplied protected host commit port. Native
+requests contain owning path/content bytes; an FF via/awaitable job retains
+the stable state and sole Lease writer until libuv's physical after-work
+callback. Blocking filesystem calls and the cooperating process lock run
+on libuv's backend, never on the FF owner. The existing full-call scope pin
+prevents shutdown from releasing the lane while that backend is outstanding.
+Python's 256 RLock stripes are created only by the reference path, whose
+implementation remains available for the explicit oracle.
+
+The native backend preserves exact BOM/newline bytes, preimage revalidation,
+existing file mode, temporary fsync, atomic replacement and POSIX directory
+fsync. Typed receipts retain `applied` immediately after successful rename
+and `directory_synced` immediately after successful fsync, including later
+cleanup failures. The Python codec preserves stale-preimage errors and
+applied/non-retryable durability receipts; a later lock/cleanup failure uses
+`FILE_COMMIT_CLEANUP_FAILED` with the same applied fact. This cooperative
+CAS does not protect against arbitrary writers that ignore the advisory lock.
+
+The canonical pure backend driver builds and runs with `-fno-exceptions`;
+it covers exact bytes, modes, invalid UTF-8, missing parents, temporary
+cleanup and two competing processes. The paired Shell fixture injects real
+native write/fsync/close and queue rejection, and withholds the physical
+completion callback while querying the responsive FF owner and closing it.
+The exact generated FileCommitPhase relation, bounded effect/join guards and
+an unsafe early-join mutant pass their expected TLC checks. These finite
+models do not prove an arbitrary filesystem implementation or crash recovery.
+
+The checked resident's selected file/logical and new codec suites passed
+175 cases; 104 strict typing targets and 129 architecture/typing ownership
+checks passed. The paired Shell Worker and Host regressions passed 227
+(2 skips) and 277 (1 skip) cases. ASan/UBSan fixtures and unsuppressed
+checked Valgrind pass; Valgrind reports 0 errors and no definite, indirect
+or possible loss, with the existing 200-byte Lease registry reachable.
+Read/edit formatting, remaining Python thread-pool adaptation, protected host
+I/O boundaries and other application Future/FFI ownership remain migration
+work. STL allocation still has a contained legacy exception boundary;
+compiling the pure backend driver does not establish exception-free linked
+service allocation. Windows durability and locking changes are unverified
+by these POSIX checks. No production activation or remote release is implied.
+
 `EXECUTION_LOGICAL_ENABLED=1` adds typed logical store operations to
 the existing ExecutionGate owner lane. The Python adapter routes
 portable envelopes through typed value receipts; store and restore

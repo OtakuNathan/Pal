@@ -76,10 +76,18 @@ def test_post_commit_failure_delivers_applied_and_failed_edit_receipts(tmp_path,
             raise OSError('directory durability failed')
         return fsync(fd)
     monkeypatch.setattr(file_state.os, 'fsync', fail_directory_sync)
-    result = registry.execute('scope', 1, 'edit', 'edit', {'file_path': str(path), 'edits': [
-        {'old_string': 'first', 'new_string': 'changed'},
-        {'old_string': 'missing', 'new_string': 'unused'},
-    ]})
+    # Exercise the protected host commit-port contract. Native backends must
+    # preserve that port; their actual fsync failures have standalone native
+    # fault injection instead of relying on this Python syscall patch.
+    token = file_state.file_commit_port.set(lambda target, **values:
+        file_state._atomic_compare_and_swap_locked(target, **values, create_parents=False))
+    try:
+        result = registry.execute('scope', 1, 'edit', 'edit', {'file_path': str(path), 'edits': [
+            {'old_string': 'first', 'new_string': 'changed'},
+            {'old_string': 'missing', 'new_string': 'unused'},
+        ]})
+    finally:
+        file_state.file_commit_port.reset(token)
     assert result['status'] == 'error'
     assert path.read_text() == 'changed\nsecond\n'
     assert result['effect_receipt']['outcome'] == 'applied'

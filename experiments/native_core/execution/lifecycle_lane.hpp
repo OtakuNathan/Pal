@@ -3,6 +3,7 @@
 #include "logical_state.hpp"
 #include "file_registry.hpp"
 #include "file_registry_scope.hpp"
+#include "file_commit_awaitable.hpp"
 #include "snapshot_capture_pool.hpp"
 #include "pal_native/static_flow.hpp"
 #include <uv.h>
@@ -543,6 +544,16 @@ public:
           return file_registry_->write([this, fn = std::move(fn)](file_registry::Registry& value) mutable { return fn(value, logical_); });
         },
         R{logical::Code::closed}, R{logical::Code::full}, logical_shift);
+  }
+  logical::Receipt<file_commit::Result> file_registry_commit(file_commit::Request request) noexcept {
+    using R = logical::Receipt<file_commit::Result>;
+    if(!file_scope_ || !file_scope_->inside()) return {logical::Code::invalid};
+    return boundary_command<R>(
+        [this, request = std::move(request)](auto receipt) mutable noexcept {
+          auto sink = [receipt](R result) noexcept { receipt.deliver(std::move(result)); };
+          file_commit::start(&loop_, std::move(request), file_commit::Receiver<decltype(sink)>{std::move(sink)});
+        },
+        [](bool stopped) { return R{stopped ? logical::Code::closed : logical::Code::full}; }, logical_shift);
   }
   [[nodiscard]] logical::Status logical_retire(logical::StoreNumber id) noexcept {
     using R = logical::Status;
