@@ -358,3 +358,31 @@ Evidence:
   pal.execution.file_state cycle. Reproduced against frozen 6565b989;
   not attributed to this restore change. No full CI success claimed.
 No state topology was changed. No new TLC verification claimed.
+
+## 2026-12-06 — Native cold history-root import
+
+Implementation ace1c51c, driver 60156dec. One native Portal operation now
+validates the persisted root record, compares its saved frozen history
+and prepares the full OwnerStamp. The compatibility edge preserves
+legacy Python string coercion only; native validates required fields,
+integer counters, abandoned-run diagnostics and cut extents before
+install. Strict composition requires HISTORY_RESTORE_ROOT_ENABLED.
+L1 raw message normalization remains outstanding.
+
+ABI 87 artifact build/native-cutover-channel-record rebuilt at ace1c51c
+(includes independent file-read commit 0701944a); detached source advanced
+to 60156dec for the standalone test only.
+- Native history/switch/journal/strict model/L-R/independent resident:
+  306 passed.
+- Cold restore focused cases: 14 passed, including corrupt root and
+  legacy identity coercion parity.
+- Portable checkpoint/recovery/profile: 43 passed.
+- Targeted CTest 7/7; exception-disabled raw root import driver and
+  Memcheck passed. Mypy 107 files clean.
+- Commit 9fe00a8a removed the previously demonstrated file_state /
+  file_reference_locks import cycle by moving only the shared constant
+  to the existing value contract. File state cache tests passed.
+  Architecture checking then exposed the separate existing cycle
+  native_logical_state -> native_file_operations -> native_file_commit
+  -> native_logical_state. The entire architecture gate is still red.
+No change to state topology or production activation.
