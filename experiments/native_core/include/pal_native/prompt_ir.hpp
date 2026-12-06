@@ -127,9 +127,16 @@ struct MessageModelControls {
 // containing non-string values keep their original representation for
 // durable roundtrip, including the distinction between null and absent.
 using ConversationAnnotation = std::variant<std::monostate, std::string, Json>;
+struct InterjectionProvenance {
+  std::string message_id;
+  Json source_metadata;
+  std::optional<std::string> conversation_text;
+};
+using InterjectionSources = std::variant<std::monostate, std::vector<InterjectionProvenance>, Json>;
 struct ConversationRecord {
   ConversationAnnotation origin, timestamp;
-  [[nodiscard]] bool present() const noexcept { return origin.index() != 0 || timestamp.index() != 0; }
+  InterjectionSources sources;
+  [[nodiscard]] bool present() const noexcept { return origin.index() != 0 || timestamp.index() != 0 || sources.index() != 0; }
 };
 inline ConversationAnnotation conversation_annotation(Json value) {
   if(value.is_string()) return std::move(value.get_ref<std::string&>());
@@ -146,6 +153,40 @@ inline bool conversation_truthy(ConversationAnnotation const& annotation) noexce
 inline void export_conversation_annotation(Json& fields, char const* key, ConversationAnnotation const& annotation) {
   if(auto* value = std::get_if<std::string>(&annotation)) fields[key] = *value;
   else if(auto* legacy = std::get_if<Json>(&annotation)) fields[key] = *legacy;
+}
+inline InterjectionSources import_interjection_sources(Json value) {
+  // Noncanonical old values still belong to the record, but do not acquire
+  // the typed provenance contract. Keep them byte-order preserving.
+  if(!value.is_array()) return value;
+  for(auto const& item : value) {
+    if(!item.is_object() || (item.size() != 2 && item.size() != 3)) return value;
+    auto field = item.begin();
+    if(field.key() != "message_id" || !field->is_string()) return value;
+    ++field;
+    if(field.key() != "metadata" || !field->is_object()) return value;
+    ++field;
+    if(field != item.end() && (field.key() != "conversation_text" || !field->is_string())) return value;
+  }
+  std::vector<InterjectionProvenance> sources;
+  sources.reserve(value.size());
+  for(auto& item : value) {
+    std::optional<std::string> text;
+    if(auto found = item.find("conversation_text"); found != item.end()) text = std::move(found->get_ref<std::string&>());
+    sources.push_back({std::move(item["message_id"].get_ref<std::string&>()), std::move(item["metadata"]), std::move(text)});
+  }
+  return sources;
+}
+inline void export_interjection_sources(Json& fields, InterjectionSources const& record) {
+  if(auto* legacy = std::get_if<Json>(&record)) fields["interjection_sources"] = *legacy;
+  else if(auto* sources = std::get_if<std::vector<InterjectionProvenance>>(&record)) {
+    auto values = Json::array();
+    for(auto const& source : *sources) {
+      Json item = {{"message_id", source.message_id}, {"metadata", source.source_metadata}};
+      if(source.conversation_text) item["conversation_text"] = *source.conversation_text;
+      values.push_back(std::move(item));
+    }
+    fields["interjection_sources"] = std::move(values);
+  }
 }
 // Diagnostics and noncanonical old record spelling are not wire authority.
 struct MessageOwnerRecord {
@@ -178,7 +219,13 @@ inline Status import_conversation_record(Message& message) {
     return {};
   };
   if(auto error = import("conversation_origin", message.owner.conversation.origin)) return error;
-  return import("conversation_timestamp", message.owner.conversation.timestamp);
+  if(auto error = import("conversation_timestamp", message.owner.conversation.timestamp)) return error;
+  if(auto found = message.metadata.find("interjection_sources"); found != message.metadata.end()) {
+    if(message.owner.conversation.sources.index() != 0) return Error{ErrorKind::schema, "duplicate interjection provenance"};
+    message.owner.conversation.sources = import_interjection_sources(std::move(*found));
+    message.metadata.erase(found);
+  }
+  return {};
 }
 enum class MetadataSelection { all, model };
 inline bool history_local_field(std::string_view key) noexcept {
@@ -499,6 +546,7 @@ struct MessageView {
       return metadata.read_message([fields = std::move(fields)](Message const& message) mutable {
         export_conversation_annotation(fields, "conversation_origin", message.owner.conversation.origin);
         export_conversation_annotation(fields, "conversation_timestamp", message.owner.conversation.timestamp);
+        export_interjection_sources(fields, message.owner.conversation.sources);
         if(message.owner.provider_diagnostics) fields["provider_response_metadata"] = *message.owner.provider_diagnostics;
         if(message.owner.legacy_effort_record) fields["pal_effort_update"] = *message.owner.legacy_effort_record;
         if(message.owner.legacy_continuity_record) fields["continuity_part_index"] = *message.owner.legacy_continuity_record;

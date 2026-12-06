@@ -71,8 +71,8 @@ inline ir::Result<ir::Message> merge_interjection(std::vector<InterjectionSource
   ir::Message merged;
   merged.semantic_kind = "user_interjection";
   merged.parts.reserve(members.size());
-  auto sources = ir::Json::array();
-  sources.get_ref<ir::Json::array_t&>().reserve(members.size());
+  std::vector<ir::InterjectionProvenance> sources;
+  sources.reserve(members.size());
   // Existing journals identify a batch by SHA256 of Python json.dumps(ids).
   std::string identities{"["};
   for(auto& member : members) {
@@ -84,28 +84,29 @@ inline ir::Result<ir::Message> merge_interjection(std::vector<InterjectionSource
       merged.parts.emplace_back(ir::Text{"\n\n"});
     }
     identities += ir::Json(current.message_id).dump(-1, ' ', true);
-    ir::Json source = ir::Json::object();
-    source["message_id"] = std::move(current.message_id);
+    ir::InterjectionProvenance source;
+    source.message_id = std::move(current.message_id);
     // A merged source is a durable provenance record, not model input.
     // Preserve the individual source's typed annotations in its old format.
     auto local = std::move(current.metadata);
     ir::export_conversation_annotation(local, "conversation_origin", current.owner.conversation.origin);
     ir::export_conversation_annotation(local, "conversation_timestamp", current.owner.conversation.timestamp);
-    source["metadata"] = std::move(local);
+    ir::export_interjection_sources(local, current.owner.conversation.sources);
+    source.source_metadata = std::move(local);
     std::string text;
     for(auto& part : current.parts) {
       if(track_sources)
         if(auto* value = std::get_if<ir::Text>(&part)) text += value->text;
       merged.parts.emplace_back(std::move(part));
     }
-    if(track_sources) source["conversation_text"] = std::move(text);
+    if(track_sources) source.conversation_text = std::move(text);
     sources.push_back(std::move(source));
   }
   identities += ']';
   auto digest = prompt_context::digest(identities);
   if(auto* error = std::get_if<prompt_context::Failure>(&digest)) return ir::Error{ir::ErrorKind::schema, error->diagnostic};
   merged.message_id = "interjection-batch:" + std::get<std::string>(digest);
-  merged.metadata["interjection_sources"] = std::move(sources);
+  merged.owner.conversation.sources = std::move(sources);
   return merged;
 }
 }

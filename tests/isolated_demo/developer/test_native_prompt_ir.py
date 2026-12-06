@@ -146,6 +146,21 @@ def test_conversation_annotations_are_durable_owner_data(driver, origin, timesta
     assert semantic["messages"][0] == {**record, "metadata": {}}
 
 
+@pytest.mark.parametrize("sources", [
+    [{"message_id": "source-1", "metadata": {"conversation_timestamp": "old"}, "conversation_text": "中文"},
+     {"message_id": "source-2", "metadata": {}}],
+    [], None, ["old record"], [{"metadata": {}, "message_id": "reordered", "extra": True}],
+])
+def test_interjection_sources_are_durable_owner_records(driver, sources):
+    msg = LLMMessageIR(MessageRole.USER, (TextPartIR("combined"),), message_id="batch")
+    payload = request_to_payload(LLMRequestIR((msg,), (), GenerationPolicyIR(128)))
+    record = payload["messages"][0]
+    record["metadata"] = {"interjection_sources": sources}
+    assert run(driver, "messages", [record]) == [record]
+    assert run(driver, "request", payload) == payload
+    assert run(driver, "semantic_request", payload)["messages"][0] == {**record, "metadata": {}}
+
+
 def test_native_boundary_rejects_invalid_authority_and_numeric_loss(driver):
     source = message_to_payload(messages()[3]); source["role"] = "user"
     run(driver, "messages", [source], valid=False)

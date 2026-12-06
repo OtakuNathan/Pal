@@ -184,6 +184,17 @@ template <class Equal> inline bool conversation_equal(ir::ConversationAnnotation
   if(auto* value = std::get_if<ir::Json>(&a)) return equal(*value, std::get<ir::Json>(b));
   return true;
 }
+template <class Equal> inline bool interjection_sources_equal(ir::InterjectionSources const& a, ir::InterjectionSources const& b, Equal equal) noexcept {
+  if(a.index() != b.index()) return false;
+  if(auto* legacy = std::get_if<ir::Json>(&a)) return equal(*legacy, std::get<ir::Json>(b));
+  if(auto* sources = std::get_if<std::vector<ir::InterjectionProvenance>>(&a)) {
+    auto const& other = std::get<std::vector<ir::InterjectionProvenance>>(b);
+    return std::ranges::equal(*sources, other, [&](auto const& x, auto const& y) {
+      return x.message_id == y.message_id && x.conversation_text == y.conversation_text && equal(x.source_metadata, y.source_metadata);
+    });
+  }
+  return true;
+}
 enum class MessageEquality { record, model };
 template <class Equal, class MetadataEqual>
 inline bool message_equal_with(ir::Message const& a, ir::Message const& b, Equal equal, MetadataEqual metadata_equal,
@@ -195,7 +206,8 @@ inline bool message_equal_with(ir::Message const& a, ir::Message const& b, Equal
                                               optional_equal(a.owner.legacy_effort_record, b.owner.legacy_effort_record, equal) &&
                                               optional_equal(a.owner.legacy_continuity_record, b.owner.legacy_continuity_record, equal) &&
                                               conversation_equal(a.owner.conversation.origin, b.owner.conversation.origin, equal) &&
-                                              conversation_equal(a.owner.conversation.timestamp, b.owner.conversation.timestamp, equal))) &&
+                                              conversation_equal(a.owner.conversation.timestamp, b.owner.conversation.timestamp, equal) &&
+                                              interjection_sources_equal(a.owner.conversation.sources, b.owner.conversation.sources, equal))) &&
          optional_equal(a.replay, b.replay, [&](auto const& x, auto const& y) { return replay_equal_with(x, y, equal); }) && a.parts.size() == b.parts.size() &&
          std::equal(a.parts.begin(), a.parts.end(), b.parts.begin(), [&](auto const& x, auto const& y) { return part_equal_with(x, y, equal); });
 }
