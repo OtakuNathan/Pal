@@ -240,7 +240,24 @@ def test_private_native_operator_think_and_model_switch(native_module, tmp_path,
                     if task.done():
                         task.result()
                     await asyncio.sleep(.02)
+            # Real history owner closes a completed local tool exchange
+            # without a further assistant generation. The next public
+            # socket turn must be admitted with that frozen history.
+            from pal.llm.ir import LLMMessageIR, MessageRole
+            from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
+            memory = handle.memory_service
+            prior = "dogfood-closed-tool"
+            memory.begin_l1_turn(prior, user_text="Previous fixture inspection")
+            memory.upsert_l1_assistant(prior, LLMMessageIR(MessageRole.ASSISTANT,
+                (ToolCallIR("dogfood-closed-call", "call_tool", {"name": "fixture_read_only", "args": {}}),)))
+            memory.append_l1_tool_result(prior, ToolResultIR("dogfood-closed-call", "call_tool", "fixture result"))
+            closed = memory.settle_l1_turn(prior)
+            assert closed.messages[-1].semantic_kind == "runtime_generated_closure"
+            assert closed.messages[-1].metadata == {"pal_authored": True}
+            if native_core:
+                assert memory.history.native_projection_batch(closed) is not None
             assert "fixture reply" in await cli("Please greet me.")
+            assert "Tool interaction closed without a further assistant reply." in json.dumps(fixture.requests[-1][1])
             assert fixture.heartbeats >= 1, "Responses dogfood did not exercise SSE keepalive"
             before = len(fixture.requests)
             assert "updated to high" in await cli("/think high")
