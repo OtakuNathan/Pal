@@ -116,6 +116,7 @@ class HistoryArchiveStore:
         _fsync_directory(self.directory)
 
     def reconcile(self, snapshot: dict, *, live_rows: list[dict] | None = None,
+                  live_ids: frozenset[str] | None = None,
                   compact_ids: frozenset[str] | None = None) -> None:
         """Use a successfully saved working state, never a speculative snapshot.
 
@@ -126,7 +127,9 @@ class HistoryArchiveStore:
         with self._lock:
             payload = memory_payload(snapshot)
             incarnation = payload["history_root"]["incarnation"]
-            if live_rows is None:
+            if live_rows is not None and live_ids is not None:
+                raise ValueError("archive reconciliation has conflicting live captures")
+            if live_rows is None and live_ids is None:
                 if compact_ids is not None:
                     raise ValueError("archive summary index has no matching row capture")
                 live = record_keys(payload)
@@ -138,7 +141,8 @@ class HistoryArchiveStore:
             else:
                 if compact_ids is None:
                     raise ValueError("archive row capture has no matching summary index")
-                live = {(incarnation, row["message_id"]) for row in live_rows}
+                live = ({(incarnation, identity) for identity in live_ids} if live_ids is not None else
+                        {(incarnation, row["message_id"]) for row in live_rows or ()})
             if self._planner is not None:
                 batches = [(path, self._decrypt(path)) for path in sorted(self.directory.glob("*.json"))]
                 # Admission and classification share one detached native

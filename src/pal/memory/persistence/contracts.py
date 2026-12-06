@@ -106,6 +106,8 @@ class NativeArchiveRows:
     # may turn these into externally readable records.
     rows: list[dict[str, Any]] | None
     compact_ids: frozenset[str] | None = None
+    identity_rows: tuple[tuple[str, Any], ...] | None = None
+    index_mode: bool = False
 
     def require_rows(self) -> list[dict[str, Any]]:
         if self.code != 0 or self.rows is None:
@@ -116,6 +118,17 @@ class NativeArchiveRows:
         if self.code != 0 or self.compact_ids is None:
             raise ValueError(f"native archive summary index refused ({self.code}): {self.diagnostic}")
         return self.compact_ids
+
+    def require_live_ids(self) -> frozenset[str]:
+        if self.code != 0 or not self.index_mode or self.identity_rows is None:
+            raise ValueError(f"native archive identity index refused ({self.code}): {self.diagnostic}")
+        # The full archival projector used the first row for each identity.
+        # Retain its existing legacy timestamp comparability check without
+        # materializing body or performing redaction merely to get a set.
+        stamps = tuple(stamp for _, stamp in self.identity_rows)
+        if stamps and all(stamps) and not all(isinstance(stamp, str) for stamp in stamps):
+            sorted(stamps)
+        return frozenset(identity for identity, _ in self.identity_rows)
 
 
 @dataclass(frozen=True)

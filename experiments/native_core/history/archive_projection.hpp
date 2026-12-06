@@ -4,6 +4,21 @@
 #include "table_outcome.hpp"
 
 namespace pal::native_v1::history {
+// The same visibility predicate emits either full archival rows or only
+// the first occurrence of each identity and its legacy comparison stamp.
+// The row producer is invoked synchronously, and never in index mode.
+struct ArchiveProjection {
+  ir::Json rows = ir::Json::array();
+  std::optional<std::set<std::string, std::less<>>> compact_ids;
+  bool identities_only = false;
+  ir::Json identities = ir::Json::array();
+  std::set<std::string, std::less<>> seen;
+  template <class Produce> void emit(std::string id, ir::Json timestamp, Produce produce) {
+    if(identities_only) {
+      if(seen.insert(id).second) identities.push_back(ir::Json::array({std::move(id), std::move(timestamp)}));
+    } else rows.push_back(produce(std::move(id), std::move(timestamp)));
+  }
+};
 namespace archive_detail {
 inline ir::Json field(ir::Json const& object, std::string_view key, ir::Json fallback = nullptr) {
   auto found = object.find(key);
@@ -20,6 +35,12 @@ inline std::string visible_text(ir::Message const& message) {
     if(auto* visible = std::get_if<ir::Text>(&part)) text.append(visible->text);
   return text;
 }
+inline bool has_visible_text(ir::Message const& message) {
+  return std::any_of(message.parts.begin(), message.parts.end(), [](auto const& part) {
+    auto* text = std::get_if<ir::Text>(&part);
+    return text && !text->text.empty();
+  });
+}
 inline ir::Json base(std::string turn, std::string id, ir::Json timestamp) {
   return {{"type", "message"}, {"message_id", std::move(id)}, {"turn_id", std::move(turn)}, {"timestamp", std::move(timestamp)}};
 }
@@ -30,30 +51,31 @@ inline ir::Json user_row(ir::Json row, ir::Json origin, std::string text) {
   return row;
 }
 enum class Sources { combined, expanded, invalid };
-inline Sources interjections(ir::Json& records, std::string const& turn_id, ir::Message const& message) {
+inline Sources interjections(ArchiveProjection& projection, std::string const& turn_id, ir::Message const& message) {
   auto const& stored = message.owner.conversation.sources;
   if(auto* typed = std::get_if<std::vector<ir::InterjectionProvenance>>(&stored)) {
     if(typed->empty() || !std::all_of(typed->begin(), typed->end(), [](auto const& source) { return source.conversation_text.has_value(); }))
       return Sources::combined;
     for(auto const& source : *typed)
-      records.push_back(user_row(base(turn_id, source.message_id, field(source.source_metadata, "conversation_timestamp")), "user", *source.conversation_text));
+      projection.emit(source.message_id, field(source.source_metadata, "conversation_timestamp"),
+                      [&](auto id, auto timestamp) { return user_row(base(turn_id, std::move(id), std::move(timestamp)), "user", *source.conversation_text); });
     return Sources::expanded;
   }
   auto old = std::get_if<ir::Json>(&stored);
-  auto value = old ? *old : field(message.metadata, "interjection_sources");
-  if(!visibility::truthy(value)) return Sources::combined;
-  if(!value.is_array()) return Sources::invalid;
-  for(auto const& source : value) {
+  auto found = message.metadata.find("interjection_sources");
+  auto* value = old ? old : found != message.metadata.end() ? std::addressof(*found) : nullptr;
+  if(!value || !visibility::truthy(*value)) return Sources::combined;
+  if(!value->is_array()) return Sources::invalid;
+  for(auto const& source : *value) {
     if(!source.is_object()) return Sources::invalid;
     if(!source.contains("conversation_text")) return Sources::combined;
   }
-  for(auto const& source : value) {
-    auto id = field(source, "message_id");
-    auto metadata = field(source, "metadata");
-    auto text = field(source, "conversation_text");
-    if(!id.is_string() || !metadata.is_object() || !text.is_string()) return Sources::invalid;
-    records.push_back(user_row(base(turn_id, std::move(id.get_ref<std::string&>()), field(metadata, "conversation_timestamp")), "user",
-                               std::move(text.get_ref<std::string&>())));
+  for(auto const& source : *value) {
+    auto id = source.find("message_id"), metadata = source.find("metadata"), text = source.find("conversation_text");
+    if(id == source.end() || !id->is_string() || metadata == source.end() || !metadata->is_object() || text == source.end() || !text->is_string())
+      return Sources::invalid;
+    projection.emit(id->get<std::string>(), field(*metadata, "conversation_timestamp"),
+                    [&](auto key, auto timestamp) { return user_row(base(turn_id, std::move(key), std::move(timestamp)), "user", text->get<std::string>()); });
   }
   return Sources::expanded;
 }
@@ -62,17 +84,12 @@ inline Sources interjections(ir::Json& records, std::string const& turn_id, ir::
 // Detached passive archive projection. The final redaction/preview masker
 // consumes these minimal rows at the existing archive boundary. Do not export
 // reasoning, tool arguments, structured output, replay, or unrelated metadata.
-struct ArchiveProjection {
-  ir::Json rows = ir::Json::array();
-  // Frozen archive staging needs rows only. The same-capture checkpoint
-  // also exports the exact stored summary identities for reconciliation.
-  std::optional<std::set<std::string, std::less<>>> compact_ids;
-};
 inline TableOutcome project_archive_turn(ArchiveProjection& projection, std::string const& turn_id, ir::Json const& metadata, SubmissionSpan const& messages) {
   using namespace archive_detail;
-  auto& records = projection.rows;
   if(!metadata.is_object()) return {TableCode::invalid, "archive source header unavailable"};
-  auto replies = field(metadata, "conversation_replies", ir::Json::array());
+  auto empty_replies = ir::Json::array();
+  auto reply_field = metadata.find("conversation_replies");
+  auto const& replies = reply_field == metadata.end() ? empty_replies : *reply_field;
   if(!replies.is_array()) return {TableCode::schema, "invalid conversation reply ledger"};
   auto tracking = visibility::truthy(field(metadata, "conversation_tracking"));
   std::set<std::string, std::less<>> message_ids;
@@ -99,43 +116,48 @@ inline TableOutcome project_archive_turn(ArchiveProjection& projection, std::str
     if(message.role == ir::Role::user && (message.semantic_kind == "user_request" || message.semantic_kind == "user_interjection")) {
       auto origin = annotation(message, message.owner.conversation.origin, "conversation_origin", field(metadata, "conversation_input_kind", "unknown"));
       if(origin == "proactive") continue;
-      auto sources = interjections(records, turn_id, message);
+      auto sources = interjections(projection, turn_id, message);
       if(sources == Sources::invalid) return {TableCode::schema, "invalid archive interjection provenance"};
       if(sources == Sources::expanded) continue;
-      auto text = visible_text(message);
-      if(!text.empty()) records.push_back(user_row(base(turn_id, message.message_id, timestamp), std::move(origin), std::move(text)));
+      if(has_visible_text(message))
+        projection.emit(message.message_id, std::move(timestamp), [&](auto id, auto stamp) {
+          return user_row(base(turn_id, std::move(id), std::move(stamp)), std::move(origin), visible_text(message));
+        });
     } else if(message.role == ir::Role::assistant && replies.empty() && !tracking) {
-      auto text = visible_text(message);
-      if(text.empty()) continue;
-      auto row = base(turn_id, message.message_id, timestamp);
-      row["role"] = "assistant";
-      row["origin"] = "legacy_model_text";
-      row["text"] = std::move(text);
-      records.push_back(std::move(row));
+      if(!has_visible_text(message)) continue;
+      projection.emit(message.message_id, std::move(timestamp), [&](auto id, auto stamp) {
+        auto row = base(turn_id, std::move(id), std::move(stamp));
+        row["role"] = "assistant";
+        row["origin"] = "legacy_model_text";
+        row["text"] = visible_text(message);
+        return row;
+      });
     } else if(message.role == ir::Role::tool) {
       for(auto const& part : message.parts) {
         auto* result = std::get_if<ir::ToolResult>(&part);
         if(!result) continue;
-        auto row = base(turn_id, message.message_id + ":" + result->call_id, timestamp);
-        row["role"] = "tool";
-        row["tool_name"] = result->name;
-        row["call_id"] = result->call_id;
-        row["ok"] = result->ok;
-        row["status"] = result->status;
-        row["preview_only"] = !result->snapshot_refs.empty();
-        row["text"] = result->content;
-        if(!result->snapshot_refs.empty()) {
-          auto refs = ir::Json::array();
-          for(auto const& ref : result->snapshot_refs)
-            refs.push_back({{"snapshot_id", ref.snapshot_id},
-                            {"path", ref.path},
-                            {"digest", ref.digest},
-                            {"size_bytes", ref.size_bytes},
-                            {"origin_call_id", ref.origin_call_id},
-                            {"coverage", ref.coverage}});
-          row["_preview_refs"] = std::move(refs);
-        }
-        records.push_back(std::move(row));
+        projection.emit(message.message_id + ":" + result->call_id, timestamp, [&](auto id, auto stamp) {
+          auto row = base(turn_id, std::move(id), std::move(stamp));
+          row["role"] = "tool";
+          row["tool_name"] = result->name;
+          row["call_id"] = result->call_id;
+          row["ok"] = result->ok;
+          row["status"] = result->status;
+          row["preview_only"] = !result->snapshot_refs.empty();
+          row["text"] = result->content;
+          if(!result->snapshot_refs.empty()) {
+            auto refs = ir::Json::array();
+            for(auto const& ref : result->snapshot_refs)
+              refs.push_back({{"snapshot_id", ref.snapshot_id},
+                              {"path", ref.path},
+                              {"digest", ref.digest},
+                              {"size_bytes", ref.size_bytes},
+                              {"origin_call_id", ref.origin_call_id},
+                              {"coverage", ref.coverage}});
+            row["_preview_refs"] = std::move(refs);
+          }
+          return row;
+        });
       }
     }
   }
@@ -143,17 +165,18 @@ inline TableOutcome project_archive_turn(ArchiveProjection& projection, std::str
     if(!reply.is_object()) return {TableCode::schema, "invalid conversation reply record"};
     auto source = field(reply, "source_message_id");
     if(!source.is_string() || !message_ids.contains(source.get_ref<std::string const&>())) continue;
-    auto id = field(reply, "message_id");
-    auto text = field(reply, "text");
-    if(!id.is_string() || !text.is_string()) return {TableCode::schema, "invalid conversation reply record"};
-    records.push_back({{"type", "message"},
-                       {"role", "assistant"},
-                       {"turn_id", turn_id},
-                       {"message_id", std::move(id)},
-                       {"timestamp", field(reply, "timestamp")},
-                       {"origin", "channel_submission"},
-                       {"partial", visibility::truthy(field(reply, "partial"))},
-                       {"text", std::move(text)}});
+    auto id = reply.find("message_id"), text = reply.find("text");
+    if(id == reply.end() || !id->is_string() || text == reply.end() || !text->is_string()) return {TableCode::schema, "invalid conversation reply record"};
+    projection.emit(id->get<std::string>(), field(reply, "timestamp"), [&](auto key, auto stamp) -> ir::Json {
+      return {{"type", "message"},
+              {"role", "assistant"},
+              {"turn_id", turn_id},
+              {"message_id", std::move(key)},
+              {"timestamp", std::move(stamp)},
+              {"origin", "channel_submission"},
+              {"partial", visibility::truthy(field(reply, "partial"))},
+              {"text", *text}};
+    });
   }
   return {};
 }

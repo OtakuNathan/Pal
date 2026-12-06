@@ -326,7 +326,7 @@ BEGIN_CLASS(pal_live, HistoryTable)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableCheckpoint, ::pal::native_v1::history::CheckpointCursor)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(checkpoint_archive)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableArchiveCheckpoint, ::pal::native_v1::history::CheckpointCursor)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableArchiveCheckpoint, ::pal::native_v1::history::CheckpointCursor, bool)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(restored_cut_extent)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableCutExtent, ::pal::native_v1::history::TableNumber, bool)

@@ -14,6 +14,7 @@ from pal.memory.persistence.conversation import (
     ConversationTextJournal,
     conversation_records,
     history_records,
+    finalize_native_archive_rows,
 )
 from pal.memory.turn_ir import L1TurnIR, L1TurnState
 from pal.shared.result_snapshot import ResultSnapshotRef
@@ -77,6 +78,13 @@ def test_frozen_archive_projects_only_visible_records_and_keeps_masking(
     root.store.append(old)
     root.promote()
     root.begin_right_turn("right", user_message=msg(MessageRole.USER, "r", "PRIVATE RIGHT", semantic_kind="user_request"))
+    full = root.store.capture_native_archive()
+    assert full is not None
+    index = root.store.capture_native_archive(full.history.cursor, identities_only=True)
+    assert index is not None and index.archive.rows is None
+    assert index.archive.require_live_ids() == frozenset(
+        row["message_id"] for row in finalize_native_archive_rows(full.archive.require_rows()))
+    assert "PRIVATE" not in repr(index.archive.identity_rows)
     snapshot = root.begin_compact("archive", reason="test")
     assert snapshot.native_source is not None and snapshot.native_source.read_archive_rows is not None
     expected = conversation_records((tracked, old))

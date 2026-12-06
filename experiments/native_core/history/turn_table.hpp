@@ -50,6 +50,7 @@ struct TableArchiveCheckpoint {
   TableOutcome archive_outcome;
   std::string archive_rows;
   std::vector<std::string> compact_ids;
+  std::string archive_identities{};
 };
 struct TableCutExtent {
   TableOutcome outcome;
@@ -2375,11 +2376,12 @@ public:
   }
   // Both detached views are captured in one native owner call. No caller
   // reconstitutes a history IR or observes a later turn between the views.
-  [[nodiscard]] TableArchiveCheckpoint checkpoint_archive(CheckpointCursor prior) {
+  [[nodiscard]] TableArchiveCheckpoint checkpoint_archive(CheckpointCursor prior, bool identities_only) {
     auto captured = checkpoint(std::move(prior));
     if(!captured.outcome) return {std::move(captured), {TableCode::invalid, "checkpoint capture refused"}, {}};
     ArchiveProjection projection;
     projection.compact_ids.emplace();
+    projection.identities_only = identities_only;
     for(auto const& record : current_.records) {
       auto visible = visible_series(record);
       if(auto* error = std::get_if<TableOutcome>(&visible)) return {std::move(captured), *error, {}};
@@ -2388,9 +2390,13 @@ public:
       auto outcome = project_archive_turn(projection, record.turn.id, record.turn.metadata, {std::move(series), 0, extent, {}});
       if(!outcome) return {std::move(captured), outcome, {}};
     }
-    auto encoded = projection.rows.dump();
+    auto encoded = identities_only ? projection.identities.dump() : projection.rows.dump();
     if(encoded.size() > 256ull * 1024 * 1024) return {std::move(captured), {TableCode::limit, "archive capture exceeds transfer bound"}, {}};
-    return {std::move(captured), {}, std::move(encoded), {projection.compact_ids->begin(), projection.compact_ids->end()}};
+    return {std::move(captured),
+            {},
+            identities_only ? std::string{} : std::move(encoded),
+            {projection.compact_ids->begin(), projection.compact_ids->end()},
+            identities_only ? std::move(encoded) : std::string{}};
   }
   [[nodiscard]] TablePosition restrict_compact_cut(FrozenSpanPin pin, SubmissionPosition floor) const {
     if(!pin.value) return {{TableCode::invalid, "missing frozen compact span"}};

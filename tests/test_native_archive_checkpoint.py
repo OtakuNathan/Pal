@@ -40,7 +40,7 @@ def _memory(table_factory, *, malformed=False):
 def test_native_archive_capture_is_bound_to_complete_snapshot_without_ir(
     native_module, table_factory, monkeypatch, tmp_path,
 ):
-    assert native_module.HISTORY_ARCHIVE_CHECKPOINT_ENABLED == 3
+    assert native_module.HISTORY_ARCHIVE_CHECKPOINT_ENABLED == 4
     memory = _memory(table_factory)
     memory.l1_store.turns.append(L1TurnIR(
         "summary-turn", (LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("private summary"),),
@@ -118,7 +118,7 @@ def test_malformed_summary_index_does_not_refuse_complete_checkpoint(table_facto
         archive.require_rows()
 
 
-@pytest.mark.parametrize("version", [0, 1, 2])
+@pytest.mark.parametrize("version", [0, 1, 2, 3])
 def test_archive_capture_contract_refuses_old_receipt_at_binding(version):
     from pal.memory.native_turn_storage import native_turn_table_factory
     module = SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1, HISTORY_ROUND_ENABLED=1, HistoryTable=lambda *_: None,
@@ -191,6 +191,7 @@ def test_native_archive_save_uses_packed_capture_and_retains_journal_cursor(
 
     monkeypatch.setattr("pal.memory.runtime_state.unpack_complete_history", forbidden)
     monkeypatch.setattr("pal.memory.persistence.owner.snapshot_references", forbidden)
+    monkeypatch.setattr("pal.memory.persistence.owner.finalize_native_archive_rows", forbidden)
     monkeypatch.setattr(owner, "_save_async", forbidden)
     calls = []
     original = NativeTurnTable.checkpoint_native
@@ -202,12 +203,14 @@ def test_native_archive_save_uses_packed_capture_and_retains_journal_cursor(
         calls.append((prior, len(msgpack.unpackb(capture.payload, raw=False)["changed"])))
         return capture
 
-    def archive_delta(table, prior):
-        capture = original_archive(table, prior)
+    def archive_delta(table, prior, identities_only):
+        assert identities_only
+        capture = original_archive(table, prior, identities_only)
         assert capture is not None
+        assert capture.archive.rows is None and capture.archive.index_mode
         packed = msgpack.unpackb(capture.history.payload, raw=False)
         archive_calls.append((prior, len(packed["changed"]),
-                              {row["message_id"] for row in capture.archive.require_rows()}))
+                              capture.archive.require_live_ids()))
         return capture
 
     monkeypatch.setattr(NativeTurnTable, "checkpoint_native", delta)
@@ -279,3 +282,37 @@ def test_native_archive_error_still_saves_packed_recovery_point(native_module, t
         assert MappedJournalStore(tmp_path, read_only=True).read()["modules"]["memory"]["payload"] == expected
     finally:
         store.close()
+
+
+@pytest.mark.parametrize("second_stamp,missing_stamp,refuses", [(2, False, True), (2, True, False), ("b", False, False)])
+def test_archive_identity_index_preserves_legacy_stamp_comparison_and_first_duplicate(
+    table_factory, second_stamp, missing_stamp, refuses,
+):
+    first = L1TurnIR("first", (LLMMessageIR(MessageRole.USER, (TextPartIR("first body"),),
+                                          message_id="first-user", semantic_kind="user_request",
+                                          metadata={"conversation_timestamp": "a"}),),
+                     L1TurnState.SETTLED, metadata={"conversation_replies": [
+                         {"message_id": "duplicate", "source_message_id": "first-user",
+                          "text": "first duplicate body", "timestamp": "a"}]})
+    second = L1TurnIR("second", (LLMMessageIR(MessageRole.USER, (TextPartIR("second body"),),
+                                           message_id="second-user", semantic_kind="user_request",
+                                           metadata={"conversation_timestamp": None if missing_stamp else second_stamp}),),
+                      L1TurnState.SETTLED, metadata={"conversation_replies": [
+                          {"message_id": "duplicate", "source_message_id": "second-user",
+                           "text": "second duplicate body", "timestamp": {"ignored after dedup": True}}]})
+    store = L1TurnStore((first, second), table_factory=table_factory)
+    full = store.capture_native_archive()
+    assert full is not None
+    index = store.capture_native_archive(full.history.cursor, identities_only=True)
+    assert index is not None and index.archive.rows is None and index.archive.index_mode
+    assert index.archive.identity_rows == (
+        ("first-user", "a"), ("duplicate", "a"), ("second-user", None if missing_stamp else second_stamp))
+    assert not msgpack.unpackb(index.history.payload, raw=False)["changed"]
+    if refuses:
+        with pytest.raises(TypeError):
+            finalize_native_archive_rows(full.archive.require_rows())
+        with pytest.raises(TypeError):
+            index.archive.require_live_ids()
+    else:
+        assert index.archive.require_live_ids() == frozenset(
+            row["message_id"] for row in finalize_native_archive_rows(full.archive.require_rows()))

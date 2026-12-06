@@ -422,8 +422,9 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
     def prepare_restored_root(self, original: list[Mapping[str, Any]], raw: Any) -> StampTuple | None:
         return self._records.prepare_restored_root(original, raw)
 
-    def capture_native_archive(self, prior: HistoryCursor = EMPTY_HISTORY_CURSOR) -> NativeArchiveCapture | None:
-        return self._records.checkpoint_archive(prior)
+    def capture_native_archive(self, prior: HistoryCursor = EMPTY_HISTORY_CURSOR, *,
+                               identities_only: bool = False) -> NativeArchiveCapture | None:
+        return self._records.checkpoint_archive(prior, identities_only)
 
     def capture_complete_native_history(self) -> NativeHistoryCapture | None:
         """A full detached checkpoint of the selected owner, not an L1 IR view."""

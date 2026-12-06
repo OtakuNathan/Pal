@@ -254,9 +254,13 @@ class ResidentHistory:
                 await asyncio.to_thread(self.archives.reconcile, snapshot)
             else:
                 def reconcile_native() -> None:
-                    live_rows = finalize_native_archive_rows(archive.require_rows())
-                    self.archives.reconcile(snapshot, live_rows=live_rows,
-                                            compact_ids=archive.require_compact_ids())
+                    if archive.index_mode:
+                        self.archives.reconcile(snapshot, live_ids=archive.require_live_ids(),
+                                                compact_ids=archive.require_compact_ids())
+                    else:
+                        live_rows = finalize_native_archive_rows(archive.require_rows())
+                        self.archives.reconcile(snapshot, live_rows=live_rows,
+                                                compact_ids=archive.require_compact_ids())
 
                 await asyncio.to_thread(reconcile_native)
             self.archive_error = ""

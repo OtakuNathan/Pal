@@ -113,8 +113,9 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableArchive
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableArchiveCheckpoint value) {
     using namespace ::pal::native_v1::history;
     auto archive = history_py_detail::checked(
-        Py_BuildValue("(iNNN)", static_cast<int>(value.archive_outcome.code), table_py_detail::diagnostic(ctx, value.archive_outcome),
-                      converter<std::string>::to(ctx, std::move(value.archive_rows)), catalog_py_detail::strings_to(ctx, value.compact_ids)));
+        Py_BuildValue("(iNNNN)", static_cast<int>(value.archive_outcome.code), table_py_detail::diagnostic(ctx, value.archive_outcome),
+                      converter<std::string>::to(ctx, std::move(value.archive_rows)), catalog_py_detail::strings_to(ctx, value.compact_ids),
+                      converter<std::string>::to(ctx, std::move(value.archive_identities))));
     return history_py_detail::checked(Py_BuildValue("(NN)", converter<TableCheckpoint>::to(ctx, value.checkpoint), archive));
   }
 };

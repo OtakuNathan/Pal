@@ -247,7 +247,7 @@ class MemoryRuntimeStatePort:
         return self._snapshot_shell([]), capture
 
     def snapshot_native_archive_state(self, prior: HistoryCursor) -> tuple[Mapping[str, Any], NativeArchiveCapture]:
-        capture = self.service.l1_store.turns.capture_native_archive(prior)
+        capture = self.service.l1_store.turns.capture_native_archive(prior, identities_only=True)
         if capture is None:
             raise RuntimeError("native archive checkpoint requires the native L1 owner")
         # The existing journal consumes its revision-bound history directly.
