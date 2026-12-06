@@ -1128,3 +1128,39 @@ Parallel file-helper changes are not included in that artifact.
   projection materialization, not a whole-restore or turn result.
 
 No state topology change, full-stage acceptance, remote CI or activation.
+
+## 2026-12-06 — Same-capture archive summary index
+
+Implementation 3f82fabc. Native History Owner's complete archive
+capture now includes the detached set of stored compact operation
+identities, collected while projecting the same visible history
+span into archive rows. No additional history traversal is added
+to ordinary checkpoint or frozen archive staging. The archive
+reconciliation receives both detached facts from that capture and
+never rescans L1 for summary metadata. A missing/malformed native
+index is a refusal; the selected native L1 factory requires receipt
+version 2 at binding. The portable archive path retains its existing
+scan. No archive publication or retirement rules, redaction, or
+recovery installation behavior changed.
+
+Malformed summary provenance fails the archive projection without
+invalidating the complete checkpoint; non-string scalar identities
+cannot match a string outbox operation. A normal frozen archive
+projection is still independent of these summary facts.
+
+Exact isolated integration eb201ae0 on 8fec802f, rebuilt actual
+native Portal extension. Parallel file-helper changes are not
+included in this image.
+- 46 focused native archive, frozen archive, metadata and profile
+  cases passed, no skips. The new integration fixture stages a
+  real encrypted archive batch, verifies the native summary identity
+  and redacted row parity, makes L1 deliberately opaque, then
+  reconciles and verifies the archived row. Malformed summary values
+  preserve the valid complete checkpoint; old/missing receipt
+  contracts refuse at binding.
+- Six focused portable archive/redaction/reset regressions passed
+  (25 deselected). Mypy 116 configured sources clean.
+- The additional Python complete L1 summary scan is gone on this
+  native archive path; no whole-restore latency or memory claim.
+
+No new state topology, full-stage gate, remote CI or activation.
