@@ -1336,3 +1336,58 @@ rollback backup remain available. No GitHub push was made.
 This receipt is a post-deployment documentation commit on the development
 branch; the verified deployed human release stays pinned to its exact
 development parent and is not merged back.
+
+## 2026-12-06: Clang 19 optimized local A/B
+
+Separate Linux build `build/native-clang-o3-native-lto-checked` used Clang
+19.1.7, Release `-O3 -DNDEBUG -march=native -flto`, existing checked Lease
+(`-UNDEBUG`), identical dependency pins and exception-disabled model targets.
+The production GCC build was left on its existing compiler profile. Native
+CTest 56/56 and SDK/Unicode preview regressions 227/227 passed on Clang;
+the two compiler-portability fixes are explicit nested construction and
+typed/width-checked variant visitors, not a semantic change.
+
+Model-service A/B: same synthetic local HTTP/1.1 Completion provider, 400
+frozen messages, five warmups plus 60 samples per process, two runs with
+reversed engine ordering. Results below are averages of the two run-level
+medians/p95s (not a pooled percentile):
+
+| Engine | Median ms | p95 ms | Final RSS MiB |
+| --- | ---: | ---: | ---: |
+| Python | 428.266 | 434.993 | 127.71 |
+| GCC checked Native | 2.202 | 3.150 | 105.44 |
+| Clang O3/native/full-LTO checked Native | 2.462 | 3.740 | 103.99 |
+
+All six processes emitted the identical canonical wire digest, and both
+Native configurations recorded zero frozen-L materializations. This is a
+local generation-path measurement, not a remote model inference speedup.
+
+Whole resident (same checkout, explicit Python rollback vs Clang Native,
+real Unix socket and loopback SSE, independent runtime roots, matched
+checkpoint history):
+
+| Workload / metric | Python | Clang Native |
+| --- | ---: | ---: |
+| 20 turns median ms | 67.82 | 63.94 |
+| 20 turns p95 ms | 94.05 | 66.85 |
+| 20 turns resident CPU s | 1.37 | 0.48 |
+| 20 turns settled PSS KiB | 205770 | 181069 |
+| 40 turns median ms | 99.13 | 66.74 |
+| 40 turns p95 ms | 168.43 | 72.30 |
+| 40 turns resident CPU s | 4.13 | 1.09 |
+| 40 turns settled PSS KiB | 207376 | 186940 |
+
+Resident-only readings exclude provider, client and external sidecar
+processes. The two workloads are different lengths, not repeat estimates of
+one distribution. Clang is slower than the existing GCC profile in both
+frozen-history trials despite slightly lower final RSS. ELF `.text` bytes
+GCC -> Clang: resident 4,158,568 -> 4,296,940; model host 1,396,328 ->
+2,060,907; Responses image 844,902 -> 1,230,333. Larger text does not
+establish I-cache misses; measure counters before attributing the regression.
+No actual activation of the optimized build was performed.
+
+Reproduce from the matching checkout with build directory and source on
+`PYTHONPATH`: `scripts/benchmark_native_model_service.py python|native
+--history 400 --rounds 60` and
+`experiments/native_core/live/benchmark_runtime.py --workload sse
+--messages 40`. Run each engine independently and without parallel builds.

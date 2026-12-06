@@ -810,6 +810,9 @@ private:
   };
   static_assert(LoopMode::validate_rulebook());
   struct Program {
+    // An explicit constructor avoids querying an implicit nested aggregate's
+    // default-constructibility while the enclosing State is incomplete.
+    Program() noexcept {}
     Lease lease;
     std::variant<UserInput, BackgroundInput> opening;
     ReceiptSink<BackgroundReceipt> background_receipt;
