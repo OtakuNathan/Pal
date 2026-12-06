@@ -1,0 +1,64 @@
+"""Drive one explicitly selected checkout through its real CLI in isolation.
+
+Only fixture provisioning is done here. The service and client use pal.main
+instead of importing the invoking project's runtime or owner implementations.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import sys
+from urllib.parse import urlsplit
+
+
+def main() -> int:
+    source, artifact, runtime, mode, *args = sys.argv[1:]
+    source_path = (Path(source).resolve() / "src").resolve()
+    sys.path.insert(0, str(source_path))
+    if artifact != "-":
+        sys.path.insert(1, str(Path(artifact).resolve()))
+    import pal
+
+    if not Path(pal.__file__).resolve().is_relative_to(source_path):
+        raise RuntimeError("selected Pal checkout was not imported")
+    if artifact != "-":
+        import _pal_native_resident
+        if not Path(_pal_native_resident.__file__).resolve().is_relative_to(Path(artifact).resolve()):
+            raise RuntimeError("selected native artifact was not imported")
+
+    root = Path(runtime).resolve()
+    if Path(os.environ["PAL_HOME"]).resolve() != root:
+        raise RuntimeError("private runtime root is required")
+    if mode == "prepare":
+        from pal.llm import LLMEndpointRepository, RuntimeSettingRepository
+        from pal.wizard import WizardService
+
+        base_url = args[0]
+        address = urlsplit(base_url)
+        if address.scheme != "http" or address.hostname != "127.0.0.1" or not address.port:
+            raise ValueError("oracle provider must be an explicit local fixture")
+        provisioned = WizardService().provision_stub_runtime(root)
+        repo = LLMEndpointRepository()
+        for endpoint in repo.list_enabled():
+            endpoint.enabled = False
+            endpoint.save()
+        repo.upsert(endpoint_id="openai-gpt-6.2-sol", provider="openai", model_id="gpt-6.2-sol",
+            display_name="Fixture", wire_shape="openai_response", transport="http", base_url=base_url,
+            auth_kind="api_key_ref", credential_ref="PAL_ORACLE_FIXTURE_KEY", context_window=200_000,
+            max_output_tokens=8192, thinking_levels_blob=["low", "medium", "high"], default_thinking_level="low",
+            supports_tools=True, supports_streaming=True, supports_vision=False,
+            input_modalities_blob=["text"], output_modalities_blob=["text"], priority=0, enabled=True,
+            capabilities_blob={"prompt_cache": {"enabled": False}})
+        RuntimeSettingRepository().set_active_llm_endpoint_id("openai-gpt-6.2-sol")
+        provisioned.database.close()
+        return 0
+
+    from pal.main import main as cli
+    if mode not in {"run", "client"}:
+        raise ValueError("unknown fixture operation")
+    sys.argv = ["pal", mode, "--runtime-root", str(root), *args]
+    return cli()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

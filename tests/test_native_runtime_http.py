@@ -892,13 +892,13 @@ def test_native_model_host_through_runtime(native_module, tmp_path, monkeypatch,
     boundary_calls = []
     if native_route == "direct":
         monkeypatch.setattr(OpenAICompletionCodec, "encode", forbidden)
-        original_message = native_model_service.message_to_payload
+        original_message = native_model_service.semantic_message_to_payload
         def no_settled_json(message):
             if message.prompt_region == PromptRegionIR.SETTLED_HISTORY:
                 raise AssertionError("native settled history was serialized through Python")
             return original_message(message)
-        monkeypatch.setattr(native_model_service, "message_to_payload", no_settled_json)
-        monkeypatch.setattr(native_model_invocation, "message_to_payload", no_settled_json)
+        monkeypatch.setattr(native_model_service, "semantic_message_to_payload", no_settled_json)
+        monkeypatch.setattr(native_model_invocation, "semantic_message_to_payload", no_settled_json)
         from dataclasses import replace
         from pal.llm import runtime as runtime_module
         from pal.llm.context_budget import UsageBoundary, message_fingerprint
