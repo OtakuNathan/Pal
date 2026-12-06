@@ -1282,3 +1282,36 @@ file-helper changes were not included in that artifact.
   This is eliminated local materialization, not whole-turn time.
 
 No new state topology, full-stage gate, remote CI or activation.
+
+## 2026-12-06 — Revision-bound archive checkpoint capture
+
+Implementation b18a9a14. Archive checkpoint capture now consumes the
+mapped journal's acknowledged history cursor through the same typed
+Portal contract as ordinary checkpoint export. Its recovery bytes
+contain only changed turn values, while visible archive rows and
+summary IDs still describe the complete current history from the
+same owner call. The existing complete DTO/pre-reset path explicitly
+uses the empty cursor. Native L1 composition requires the v3 archive
+receipt; older/missing signatures cannot fall back. Journal partial
+capture admission, stale/uncertain handling and archive publication
+rules remain unchanged.
+
+Exact isolated integration 63a59517 on cbe327b1; rebuilt the actual
+native extension. Parallel file-helper changes are not included.
+- 40 focused pytest cases passed, no skips: synchronous/asynchronous
+  native archive saves with a real staged archive, full initial
+  capture, one new turn on the next archive, zero changed turns
+  on the following archive and round; complete visible IDs on every
+  archive capture; persisted payload/ref parity, archive refusal,
+  native/frozen archive and existing stale/incomplete journal checks.
+- Mypy 116 sources clean.
+- Seven interleaved trials on 2-message synthetic text turns,
+  full vs unchanged delta archive capture including the identical
+  full visible archive projection but excluding disk and redaction:
+  100 turns 212,407 -> 1,227 recovery bytes, 1.7347 -> 1.0415 ms;
+  1,000 turns 2,129,225 -> 17,063 recovery bytes,
+  21.3853 -> 12.8507 ms. These are recovery payload sizes, not
+  total archive row bytes. The complete visible archive projection
+  still enumerates history at this cold boundary.
+
+No new state topology, full-stage gate, remote CI or activation.
