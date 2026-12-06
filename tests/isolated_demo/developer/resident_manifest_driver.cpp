@@ -1,0 +1,42 @@
+#include "pal_native/resident_manifest.hpp"
+#if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
+#error Resident manifest driver must compile without exceptions
+#endif
+using namespace pal::native_v1::persistence::manifest;
+int main() {
+  Query query{"pal:resident", {{"memory", "6", {"5", "6"}, 20}, {"checklist", "1", {"1"}, 10}, {"中文", "v\"\\", {"v\"\\"}, 10}}, Mode::compile, {}, {}};
+  auto compiled = plan(query);
+  if(compiled.code != Code::ok || compiled.digest != "de13964e79ed51f9692714e0208ce5a542b5f91d777328c885af0a38133a03b0" ||
+     compiled.order != std::vector<std::string>{"checklist", "中文", "memory"})
+    return 1;
+  auto duplicate = query;
+  duplicate.current.push_back(duplicate.current.front());
+  if(plan(std::move(duplicate)).code != Code::duplicate_module) return 2;
+  query.mode = Mode::exact;
+  query.stored = {{"memory", "5", true, true}, {"checklist", "1", true, true}, {"中文", "v\"\\", true, true}};
+  if(plan(query).code != Code::ok) return 3;
+  query.stored[0].payload = false;
+  if(plan(query).code != Code::invalid_payload) return 4;
+  query.stored[0].payload = true;
+  query.stored[0].schema = "4";
+  if(plan(query).code != Code::unsupported_schema) return 5;
+  query.stored[0].schema = "5";
+  query.stored.erase(query.stored.begin() + 1);
+  if(plan(query).code != Code::module_set) return 6;
+  query.mode = Mode::upgrade;
+  query.stored_digest = "6df978aa9c1e7a7aa5fc848a9642f8a72ebfca3e7c8a2563ee60ea06dcfca035";
+  auto upgraded = plan(query);
+  if(upgraded.code != Code::ok || !upgraded.add_checklist || upgraded.digest != compiled.digest || upgraded.legacy_digest != query.stored_digest) return 7;
+  auto bad = query;
+  bad.stored_digest[0] = '0';
+  if(plan(std::move(bad)).code != Code::hash_mismatch) return 8;
+  bad = query;
+  bad.stored.push_back({"other", "1", true, true});
+  if(plan(std::move(bad)).code != Code::module_set) return 9;
+  bad = query;
+  bad.stored[0].record = false;
+  if(plan(std::move(bad)).code != Code::invalid_record) return 10;
+  bad = query;
+  bad.stored.pop_back();
+  if(plan(std::move(bad)).code != Code::module_set) return 11;
+}

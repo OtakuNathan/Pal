@@ -709,6 +709,10 @@ BEGIN_CLASS(pal_live, IdentityProjection)
 END_CLASS
 
 // Native configuration data; parsing is independent of Python.
+BEGIN_CALLABLE_GROUP(plan_resident_manifest)
+    DECL_CALLABLE(::pal::native_v1::persistence::manifest::Receipt, ::pal::native_v1::persistence::manifest::Query)
+END_CALLABLE_GROUP
+
 BEGIN_CALLABLE_GROUP(load_runtime_config)
     DECL_CALLABLE(::pal::native_v1::config::LoadReceipt, std::string)
 END_CALLABLE_GROUP

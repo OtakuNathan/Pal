@@ -7,6 +7,8 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Awaitable, Mapping, Protocol, Sequence
 
+from pal.core.native_resident_manifest import NativeResidentManifest
+
 from pal.memory.persistence.contracts import (
     RUNTIME_SNAPSHOT_SCHEMA_VERSION as RUNTIME_SNAPSHOT_SCHEMA_VERSION,
     RuntimeSnapshotIdentity as RuntimeSnapshotIdentity,
@@ -40,6 +42,7 @@ class RuntimeStatePort(Protocol):
 @dataclass
 class RuntimeSnapshotCoordinator:
     module_registry: Any
+    native_manifest: NativeResidentManifest | None = None
 
     async def snapshot(self, identity: RuntimeSnapshotIdentity) -> dict[str, Any]:
         snapshot, _ = await self._snapshot(identity, None)
@@ -83,25 +86,27 @@ class RuntimeSnapshotCoordinator:
     ) -> None:
         value = validate_runtime_snapshot(snapshot, expected_identity=expected_identity)
         modules = dict(value["modules"])
-        ports = self._ports()
-        expected_modules = {port.module_id for port in ports}
-        if set(modules) != expected_modules:
-            missing = sorted(expected_modules - set(modules))
-            extra = sorted(set(modules) - expected_modules)
-            raise ValueError(
-                f"runtime snapshot module set mismatch: missing={missing}, extra={extra}"
-            )
+        if self.native_manifest is not None:
+            ports = self.native_manifest.validate_exact(self.module_registry, modules)
+        else:
+            ports = self._ports()
+            expected_modules = {port.module_id for port in ports}
+            if set(modules) != expected_modules:
+                missing = sorted(expected_modules - set(modules))
+                extra = sorted(set(modules) - expected_modules)
+                raise ValueError(
+                    f"runtime snapshot module set mismatch: missing={missing}, extra={extra}"
+                )
         prepared: list[tuple[RuntimeStatePort, Any]] = []
         for port in ports:
             record = dict(modules[port.module_id])
-            readable_versions = port.readable_schema_versions
-            if str(record.get("schema_version") or "") not in readable_versions:
-                raise ValueError(
-                    f"runtime snapshot schema mismatch for {port.module_id}"
-                )
             payload = record.get("payload")
-            if not isinstance(payload, Mapping):
-                raise ValueError(f"runtime snapshot payload for {port.module_id} is invalid")
+            if self.native_manifest is None:
+                readable_versions = port.readable_schema_versions
+                if str(record.get("schema_version") or "") not in readable_versions:
+                    raise ValueError(f"runtime snapshot schema mismatch for {port.module_id}")
+                if not isinstance(payload, Mapping):
+                    raise ValueError(f"runtime snapshot payload for {port.module_id} is invalid")
             candidate = await _maybe_await(port.prepare_restore_state(dict(payload)))
             prepared.append((port, candidate))
         # Every payload has been decoded and validated. Implementations must
@@ -123,6 +128,8 @@ class RuntimeSnapshotCoordinator:
         return tuple(port.module_id for port in reversed(self._ports()))
 
     def _ports(self) -> list[RuntimeStatePort]:
+        if self.native_manifest is not None:
+            return self.native_manifest.ordered_ports(self.module_registry)
         ports = [
             handle.runtime_state_port
             for handle in self.module_registry.modules.values()

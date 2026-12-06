@@ -1,0 +1,130 @@
+"""Native read-only checkpoint schema and fingerprint contract."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import IntEnum
+from typing import Any, Mapping, Protocol, TYPE_CHECKING, cast
+
+from pal.memory.persistence.checkpoint import ResidentCheckpointError
+
+if TYPE_CHECKING:
+    from pal.core.runtime_state import RuntimeStatePort
+
+
+class ManifestMode(IntEnum):
+    COMPILE = 0
+    EXACT = 1
+    UPGRADE = 2
+
+
+class ManifestCode(IntEnum):
+    OK = 0
+    INVALID_DESCRIPTOR = 1
+    DUPLICATE_MODULE = 2
+    MODULE_SET = 3
+    INVALID_RECORD = 4
+    UNSUPPORTED_SCHEMA = 5
+    INVALID_PAYLOAD = 6
+    HASH_UNAVAILABLE = 7
+    HASH_MISMATCH = 8
+
+
+ModuleValue = tuple[str, str, tuple[str, ...], int]
+StoredValue = tuple[str, str, bool, bool]
+ManifestQuery = tuple[str, tuple[ModuleValue, ...], int, str, tuple[StoredValue, ...]]
+ManifestReceipt = tuple[int, str, str, bool, tuple[str, ...], str, tuple[str, ...], tuple[str, ...], tuple[str, ...]]
+
+
+class ManifestModule(Protocol):
+    RESIDENT_MANIFEST_ENABLED: int
+    def plan_resident_manifest(self, value: ManifestQuery) -> ManifestReceipt: ...
+
+
+@dataclass(frozen=True)
+class ManifestPlan:
+    digest: str
+    add_checklist: bool
+    order: tuple[str, ...]
+
+
+class NativeResidentManifest:
+    """Only immutable module/schema facts cross this Portal contract."""
+
+    def __init__(self, module: object, *, host: str) -> None:
+        native = cast(ManifestModule, module)
+        if getattr(native, "RESIDENT_MANIFEST_ENABLED", 0) != 1:
+            raise RuntimeError("native resident manifest contract unavailable")
+        self._module = native
+        self._host = host
+
+    @staticmethod
+    def _ports(registry: Any) -> list[RuntimeStatePort]:
+        return [handle.runtime_state_port for handle in registry.modules.values()
+                if handle.runtime_state_port is not None]
+
+    def _plan(self, ports: list[RuntimeStatePort], mode: ManifestMode,
+              modules: Mapping[str, Any] | None = None, digest: str = "") -> ManifestPlan:
+        descriptors = tuple((str(port.module_id), str(port.schema_version),
+                             tuple(port.readable_schema_versions), int(port.state_order))
+                            for port in ports)
+        stored: list[StoredValue] = []
+        if modules is not None:
+            for key, record in modules.items():
+                if not isinstance(key, str):
+                    raise ValueError("runtime snapshot module identity is invalid")
+                valid = isinstance(record, dict if mode is ManifestMode.UPGRADE else Mapping)
+                version = str(record.get("schema_version") or "") if valid else ""
+                payload = valid and isinstance(record.get("payload"), Mapping)
+                stored.append((key, version, valid, payload))
+        code, expected, _, add_checklist, order, module, missing, extra, duplicates = self._module.plan_resident_manifest(
+            (self._host, descriptors, int(mode), digest, tuple(stored)))
+        status = ManifestCode(code)
+        if status is not ManifestCode.OK:
+            self._refused(status, mode, module, missing, extra, duplicates)
+        if len(expected) != 64 or len(order) != len(ports):
+            raise ValueError("native resident manifest returned an invalid receipt")
+        return ManifestPlan(expected, add_checklist, order)
+
+    @staticmethod
+    def _refused(code: ManifestCode, mode: ManifestMode, module: str,
+                 missing: tuple[str, ...], extra: tuple[str, ...], duplicates: tuple[str, ...]) -> None:
+        if code is ManifestCode.DUPLICATE_MODULE:
+            raise ValueError("duplicate runtime-state port module_id: " + ", ".join(duplicates))
+        if mode is ManifestMode.UPGRADE:
+            if code is ManifestCode.MODULE_SET:
+                raise ResidentCheckpointError("resident checkpoint module set does not match this runtime")
+            if code is ManifestCode.INVALID_RECORD:
+                raise ResidentCheckpointError("resident checkpoint module record is invalid")
+            if code is ManifestCode.UNSUPPORTED_SCHEMA:
+                raise ResidentCheckpointError(f"resident checkpoint schema is unsupported for {module}")
+            if code is ManifestCode.HASH_MISMATCH:
+                raise ResidentCheckpointError("resident checkpoint runtime spec does not match this runtime")
+            raise ResidentCheckpointError(f"native resident manifest {code.name.lower()}")
+        if code is ManifestCode.MODULE_SET:
+            raise ValueError(f"runtime snapshot module set mismatch: missing={list(missing)}, extra={list(extra)}")
+        if code is ManifestCode.UNSUPPORTED_SCHEMA:
+            raise ValueError(f"runtime snapshot schema mismatch for {module}")
+        if code is ManifestCode.INVALID_PAYLOAD:
+            raise ValueError(f"runtime snapshot payload for {module} is invalid")
+        if code is ManifestCode.INVALID_RECORD:
+            raise ValueError(f"runtime snapshot module record for {module} is invalid")
+        raise ValueError(f"native resident manifest {code.name.lower()}")
+
+    def digest(self, registry: Any) -> str:
+        return self._plan(self._ports(registry), ManifestMode.COMPILE).digest
+
+    @staticmethod
+    def _ordered(ports: list[RuntimeStatePort], plan: ManifestPlan) -> list[RuntimeStatePort]:
+        by_id = {str(port.module_id): port for port in ports}
+        return [by_id[module] for module in plan.order]
+
+    def ordered_ports(self, registry: Any) -> list[RuntimeStatePort]:
+        ports = self._ports(registry)
+        return self._ordered(ports, self._plan(ports, ManifestMode.COMPILE))
+
+    def validate_exact(self, registry: Any, modules: Mapping[str, Any]) -> list[RuntimeStatePort]:
+        ports = self._ports(registry)
+        return self._ordered(ports, self._plan(ports, ManifestMode.EXACT, modules))
+
+    def upgrade(self, registry: Any, modules: Mapping[str, Any], stored_digest: str) -> ManifestPlan:
+        return self._plan(self._ports(registry), ManifestMode.UPGRADE, modules, stored_digest)

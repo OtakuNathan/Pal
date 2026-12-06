@@ -1,0 +1,36 @@
+#pragma once
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace pal::native_v1::persistence::manifest {
+// Configuration facts only: no callback, tool, or executable state is
+// carried by this immutable checkpoint manifest.
+struct Module {
+  std::string id, schema;
+  std::vector<std::string> readable;
+  std::int64_t order{};
+};
+struct StoredModule {
+  std::string id, schema;
+  bool record{}, payload{};
+};
+enum class Mode { compile, exact, upgrade };
+struct Query {
+  std::string host;
+  std::vector<Module> current;
+  Mode mode;
+  std::string stored_digest;
+  std::vector<StoredModule> stored;
+};
+enum class Code { ok, invalid_descriptor, duplicate_module, module_set, invalid_record, unsupported_schema, invalid_payload, hash_unavailable, hash_mismatch };
+struct Receipt {
+  Code code = Code::ok;
+  std::string digest, legacy_digest;
+  bool add_checklist = false;
+  std::vector<std::string> order;
+  std::string module;
+  std::vector<std::string> missing, extra, duplicates;
+};
+[[nodiscard]] Receipt plan(Query query) noexcept;
+}

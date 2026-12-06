@@ -1,0 +1,140 @@
+#include "pal_native/resident_manifest.hpp"
+#include "values.hpp"
+#include <algorithm>
+#include <map>
+#include <set>
+#include <utility>
+#if defined(PAL_NATIVE_REQUIRE_MANIFEST_NOEXCEPT) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
+#error Resident manifest must compile without exceptions
+#endif
+
+namespace pal::native_v1::persistence::manifest {
+namespace {
+using SchemaPair = std::pair<std::string, std::string>;
+std::optional<std::string> fingerprint(std::string host, std::vector<SchemaPair> schemas) {
+  if(!valid_utf8(host)) return {};
+  std::sort(schemas.begin(), schemas.end());
+  auto rows = Json::array();
+  for(auto& [id, schema] : schemas) {
+    if(!valid_utf8(id) || !valid_utf8(schema)) return {};
+    rows.push_back(Json::array({std::move(id), std::move(schema)}));
+  }
+  // Maintain the disk identity of the legacy Python json.dumps call:
+  // UTF-8, sorted object keys, compact separators, sorted module pairs.
+  auto canonical = Json{{"identity", Json{{"host", std::move(host)}}}, {"modules", std::move(rows)}}.dump();
+  auto hashed = sha256(std::span(reinterpret_cast<unsigned char const*>(canonical.data()), canonical.size()));
+  if(!hashed.failure.ok()) return {};
+  constexpr char hex[] = "0123456789abcdef";
+  std::string digest;
+  digest.reserve(hashed.value.size() * 2);
+  for(auto byte : hashed.value) {
+    digest.push_back(hex[byte >> 4]);
+    digest.push_back(hex[byte & 15]);
+  }
+  return digest;
+}
+bool readable(Module const& module, std::string_view schema) {
+  return std::find(module.readable.begin(), module.readable.end(), schema) != module.readable.end();
+}
+}
+
+Receipt plan(Query query) noexcept {
+  Receipt out;
+  if(query.host.empty() || !valid_utf8(query.host)) {
+    out.code = Code::invalid_descriptor;
+    return out;
+  }
+  std::set<std::string, std::less<>> seen, duplicates;
+  std::vector<SchemaPair> current;
+  current.reserve(query.current.size());
+  for(auto const& module : query.current) {
+    if(module.id.empty() || module.schema.empty() || !valid_utf8(module.id) || !valid_utf8(module.schema)) {
+      out.code = Code::invalid_descriptor;
+      out.module = module.id;
+      return out;
+    }
+    if(!seen.insert(module.id).second) duplicates.insert(module.id);
+    current.emplace_back(module.id, module.schema);
+  }
+  if(!duplicates.empty()) {
+    out.code = Code::duplicate_module;
+    out.duplicates.assign(duplicates.begin(), duplicates.end());
+    return out;
+  }
+  auto hash = fingerprint(query.host, std::move(current));
+  if(!hash) {
+    out.code = Code::hash_unavailable;
+    return out;
+  }
+  out.digest = std::move(*hash);
+  std::sort(query.current.begin(), query.current.end(), [](Module const& a, Module const& b) { return a.order != b.order ? a.order < b.order : a.id < b.id; });
+  out.order.reserve(query.current.size());
+  for(auto const& module : query.current) out.order.push_back(module.id);
+  if(query.mode == Mode::compile) {
+    if(!query.stored.empty() || !query.stored_digest.empty()) out.code = Code::invalid_descriptor;
+    return out;
+  }
+  if(query.mode != Mode::exact && query.mode != Mode::upgrade) {
+    out.code = Code::invalid_descriptor;
+    return out;
+  }
+
+  std::map<std::string, StoredModule, std::less<>> stored;
+  for(auto& entry : query.stored) {
+    if(!valid_utf8(entry.id) || stored.contains(entry.id)) {
+      out.code = Code::invalid_record;
+      out.module = entry.id;
+      return out;
+    }
+    auto id = entry.id;
+    stored.emplace(std::move(id), std::move(entry));
+  }
+  for(auto const& id : seen)
+    if(!stored.contains(id)) out.missing.push_back(id);
+  for(auto const& [id, value] : stored) {
+    (void)value;
+    if(!seen.contains(id)) out.extra.push_back(id);
+  }
+  if(query.mode == Mode::upgrade && out.missing == std::vector<std::string>{"checklist"}) {
+    auto checklist = std::find_if(query.current.begin(), query.current.end(), [](Module const& module) { return module.id == "checklist"; });
+    out.add_checklist = checklist != query.current.end() && checklist->schema == "1";
+  }
+  if(!out.extra.empty() || (!out.missing.empty() && !out.add_checklist)) {
+    out.code = Code::module_set;
+    return out;
+  }
+  std::vector<SchemaPair> recorded;
+  recorded.reserve(stored.size());
+  for(auto const& module : query.current) {
+    auto found = stored.find(module.id);
+    if(found == stored.end()) continue;
+    auto const& entry = found->second;
+    if(!entry.record || !valid_utf8(entry.schema)) {
+      out.code = Code::invalid_record;
+      out.module = module.id;
+      return out;
+    }
+    if(!readable(module, entry.schema)) {
+      out.code = Code::unsupported_schema;
+      out.module = module.id;
+      return out;
+    }
+    if(query.mode == Mode::exact && !entry.payload) {
+      out.code = Code::invalid_payload;
+      out.module = module.id;
+      return out;
+    }
+    recorded.emplace_back(entry.id, entry.schema);
+  }
+  if(query.mode == Mode::upgrade) {
+    auto legacy = fingerprint(std::move(query.host), std::move(recorded));
+    if(!legacy) {
+      out.code = Code::hash_unavailable;
+      return out;
+    }
+    out.legacy_digest = std::move(*legacy);
+    if(query.stored_digest != out.legacy_digest) out.code = Code::hash_mismatch;
+  }
+  return out;
+}
+}

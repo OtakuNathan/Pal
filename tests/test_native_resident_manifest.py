@@ -1,0 +1,125 @@
+"""Native checkpoint manifest parity, separate from executable-state restoration."""
+from __future__ import annotations
+
+import asyncio
+from copy import deepcopy
+from dataclasses import dataclass, field
+from types import SimpleNamespace
+
+import pytest
+
+from pal.core.native_resident_manifest import NativeResidentManifest
+from pal.core.runtime_state import (
+    RuntimeSnapshotCoordinator,
+    RuntimeSnapshotIdentity,
+    runtime_spec_hash,
+)
+from pal.memory.persistence.checkpoint import ResidentCheckpointError
+from tests.test_native_live_bridge import native_module
+
+
+@dataclass
+class Port:
+    module_id: str
+    schema_version: str
+    readable_schema_versions: tuple[str, ...]
+    state_order: int
+    events: list = field(default_factory=list)
+
+    def snapshot_state(self):
+        return {"value": self.module_id}
+
+    def prepare_restore_state(self, payload):
+        self.events.append(("prepare", self.module_id))
+        return payload
+
+    def install_prepared_state(self, payload):
+        self.events.append(("install", payload["value"]))
+
+    def finish_restore_state(self, ports):
+        self.events.append(("finish", self.module_id))
+
+
+def registry(*ports):
+    return SimpleNamespace(modules={
+        i: SimpleNamespace(runtime_state_port=port) for i, port in enumerate(ports)
+    })
+
+
+HOST = "pal:resident"
+
+
+@pytest.fixture
+def native(native_module):
+    return NativeResidentManifest(native_module, host=HOST)
+
+
+def test_fingerprint_matches_legacy_bytes(native):
+    ports = [
+        Port("memory", "6", ("5", "6"), 30),
+        Port("checklist", "1", ("1",), 10),
+        Port("中文\u2028\n", 'v"\\\t', ('v"\\\t',), 10),
+    ]
+    for reg in (registry(), registry(*ports), registry(*reversed(ports))):
+        assert native.digest(reg) == runtime_spec_hash(reg, identity_parts={"host": HOST})
+        assert native.ordered_ports(reg) == RuntimeSnapshotCoordinator(reg)._ports()
+    with pytest.raises(ValueError, match="duplicate runtime-state port module_id: memory"):
+        native.digest(registry(ports[0], ports[0]))
+
+
+def test_legacy_checksum_proof_and_module_set(native):
+    reg = registry(Port("memory", "6", ("5", "6"), 20),
+                   Port("checklist", "1", ("1",), 10))
+    records = {"memory": {"schema_version": "5", "payload": {}}}
+    old_digest = runtime_spec_hash(
+        reg, identity_parts={"host": HOST}, exclude_module_ids=frozenset({"checklist"}),
+        schema_versions={"memory": "5"},
+    )
+    proof = native.upgrade(reg, records, old_digest)
+    assert proof.add_checklist
+    assert proof.digest == native.digest(reg)
+    with pytest.raises(ResidentCheckpointError, match="runtime spec does not match"):
+        native.upgrade(reg, records, "0" * 64)
+    with pytest.raises(ResidentCheckpointError, match="module set"):
+        native.upgrade(reg, {}, old_digest)
+    with pytest.raises(ResidentCheckpointError, match="module set"):
+        native.upgrade(reg, {**records, "foreign": {}}, old_digest)
+    with pytest.raises(ResidentCheckpointError, match="schema is unsupported"):
+        native.upgrade(reg, {"memory": {"schema_version": "4"}}, old_digest)
+    with pytest.raises(ResidentCheckpointError, match="record is invalid"):
+        native.upgrade(reg, {"memory": []}, old_digest)
+    with pytest.raises(ValueError, match="module set mismatch"):
+        native.validate_exact(reg, records)
+
+
+def test_complete_manifest_is_validated_before_preparing_any_payload(native):
+    events = []
+    reg = registry(Port("alpha", "1", ("1",), 10, events),
+                   Port("beta", "2", ("1", "2"), 20, events))
+    coordinator = RuntimeSnapshotCoordinator(reg, native_manifest=native)
+    identity = RuntimeSnapshotIdentity(HOST, "resident", "snapshot", 1, 1, native.digest(reg))
+    snapshot = asyncio.run(coordinator.snapshot(identity))
+    assert snapshot == asyncio.run(RuntimeSnapshotCoordinator(reg).snapshot(identity))
+    for field_name, value, error in (
+        ("schema_version", "99", "schema mismatch for beta"),
+        ("payload", "not an object", "payload for beta is invalid"),
+    ):
+        malformed = deepcopy(snapshot)
+        malformed["modules"]["beta"][field_name] = value
+        with pytest.raises(ValueError, match=error):
+            asyncio.run(coordinator.restore(malformed, expected_identity=identity))
+        assert events == []
+    malformed = deepcopy(snapshot)
+    malformed["modules"]["beta"] = None
+    with pytest.raises(ValueError, match="record for beta is invalid"):
+        asyncio.run(coordinator.restore(malformed, expected_identity=identity))
+    assert events == []
+    asyncio.run(coordinator.restore(snapshot, expected_identity=identity))
+    expected = list(events)
+    events.clear()
+    asyncio.run(RuntimeSnapshotCoordinator(reg).restore(snapshot, expected_identity=identity))
+    assert events == expected == [
+        ("prepare", "alpha"), ("prepare", "beta"),
+        ("install", "alpha"), ("install", "beta"),
+        ("finish", "alpha"), ("finish", "beta"),
+    ]

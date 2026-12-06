@@ -17,6 +17,7 @@ from pal.channel import ChannelEndpointRepository
 from pal.core.debug_dump import write_runtime_debug_dump
 from pal.core.native_host import NativeCoreHost
 from pal.core.native_backend import NativeDrainError
+from pal.core.native_resident_manifest import NativeResidentManifest
 from pal.memory.persistence.checkpoint import (
     RESIDENT_LOGICAL_COROUTINE_ID,
     ResidentCheckpointError,
@@ -96,6 +97,7 @@ class PalRuntimeApp:
     _checkpoint_sequence: int = field(default=0, init=False, repr=False)
     _shutdown_task: asyncio.Task[None] | None = field(default=None, init=False, repr=False)
     history: ResidentHistory = field(init=False, repr=False)
+    _native_manifest: NativeResidentManifest | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         core = self.handle.core
@@ -105,6 +107,9 @@ class PalRuntimeApp:
         native_history_store = None
         native_async_store = None
         profile = self.handle.native_profile if isinstance(core, NativeCoreHost) else None
+        if isinstance(core, NativeCoreHost):
+            from pal.core.native_backend import load_native_extension
+            self._native_manifest = NativeResidentManifest(load_native_extension(), host=RESIDENT_LOGICAL_COROUTINE_ID)
         native_persistence = (profile.persistence if profile is not None
                               else os.environ.get("PAL_NATIVE_PERSISTENCE_PILOT") == "1")
         if isinstance(core, NativeCoreHost) and native_persistence:
@@ -118,7 +123,7 @@ class PalRuntimeApp:
                 native_history_store = journal_store
         self.history = ResidentHistory(
             self._runtime_root(), core.context, core.state.diagnostics,
-            coordinator=RuntimeSnapshotCoordinator(core.context.module_registry),
+            coordinator=RuntimeSnapshotCoordinator(core.context.module_registry, native_manifest=self._native_manifest),
             spec_hash=self._runtime_spec_hash,
             timezone_name=(preferences.timezone if preferences is not None else None) or "UTC",
             journal_store=journal_store,
@@ -234,7 +239,7 @@ class PalRuntimeApp:
             self.history.protect(snapshot, restoring=True)
             prepared = _interrupt_active_resident_turns(snapshot)
             await RuntimeSnapshotCoordinator(
-                self.handle.core.context.module_registry
+                self.handle.core.context.module_registry, native_manifest=self._native_manifest
             ).restore(prepared)
             self._checkpoint_sequence = int(prepared.get("sequence") or 0)
             # Retain a valid recovery point during this process's lifetime.
@@ -330,6 +335,8 @@ class PalRuntimeApp:
         self._checkpoint_sequence = self.history.store.sequence
 
     def _runtime_spec_hash(self) -> str:
+        if self._native_manifest is not None:
+            return self._native_manifest.digest(self.handle.core.context.module_registry)
         return runtime_spec_hash(
             self.handle.core.context.module_registry,
             identity_parts={"host": RESIDENT_LOGICAL_COROUTINE_ID},
@@ -342,6 +349,18 @@ class PalRuntimeApp:
         allowed module-set change is the historical empty-checklist addition.
         """
         registry = self.handle.core.context.module_registry
+        if self._native_manifest is not None:
+            modules = snapshot.get("modules")
+            if not isinstance(modules, dict):
+                raise ResidentCheckpointError("resident checkpoint modules are invalid")
+            plan = self._native_manifest.upgrade(registry, modules, str(snapshot.get("runtime_spec_hash") or ""))
+            if plan.digest != expected_spec:
+                raise ResidentCheckpointError("resident checkpoint runtime spec does not match this runtime")
+            upgraded = deepcopy(snapshot)
+            if plan.add_checklist:
+                upgraded["modules"]["checklist"] = {"schema_version": "1", "payload": {"plan": None}}
+            upgraded["runtime_spec_hash"] = expected_spec
+            return upgraded
         ports = {handle.runtime_state_port.module_id: handle.runtime_state_port
                  for handle in registry.modules.values() if handle.runtime_state_port is not None}
         modules = snapshot.get("modules")

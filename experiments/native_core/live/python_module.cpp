@@ -14,6 +14,7 @@
 #include "../identity/projection.hpp"
 #include "identity_repository_binding.hpp"
 #include "pal_native/runtime_config.hpp"
+#include "pal_native/resident_manifest.hpp"
 #include "../prompt/layout.hpp"
 #include "../prompt/render.hpp"
 #include "../prompt/surface.hpp"
@@ -110,6 +111,10 @@ struct WithoutGil {
   WithoutGil() = default;
   WithoutGil(WithoutGil const&) = delete;
 };
+inline ::pal::native_v1::persistence::manifest::Receipt plan_resident_manifest(::pal::native_v1::persistence::manifest::Query value) {
+  WithoutGil unlock;
+  return ::pal::native_v1::persistence::manifest::plan(std::move(value));
+}
 inline ::pal::native_v1::config::LoadReceipt load_runtime_config(std::string path) {
   WithoutGil unlock;
   return ::pal::native_v1::config::load_runtime_config(std::move(path));
@@ -268,6 +273,7 @@ template <> struct py_backend::converter<pal_live::SessionPlacement> {
 #include "identity_projection_converters.hpp"
 #include "identity_repository_converters.hpp"
 #include "runtime_config_converters.hpp"
+#include "resident_manifest_converters.hpp"
 #include "execution_rank_converters.hpp"
 #include "execution_logical_converters.hpp"
 #include "execution_file_registry_converters.hpp"
@@ -813,6 +819,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::IdentityProjection::register_all(*state->context, module);
     portal::exports::IdentityRepository::register_all(*state->context, module);
     portal::export_load_runtime_config(*state->context, module, portal::pal_live::load_runtime_config);
+    portal::export_plan_resident_manifest(*state->context, module, portal::pal_live::plan_resident_manifest);
     portal::exports::ExecutionSearchRank::register_all(*state->context, module);
     portal::exports::ExecutionGate::register_all(*state->context, module);
     portal::exports::ExecutionResultPolicy::register_all(*state->context, module);
@@ -888,6 +895,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "PERSISTENCE_V2_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_ASYNC_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "IDENTITY_PROJECTION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "IDENTITY_REPOSITORY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "RUNTIME_CONFIG_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "RESIDENT_MANIFEST_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "FROZEN_MODEL_TOOLS_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_NOEXCEPT_ENABLED", model_noexcept) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_BATCH_SERIES_ENABLED", model_enabled) != 0 ||
