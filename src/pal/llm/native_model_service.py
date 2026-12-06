@@ -121,6 +121,26 @@ class NativeBudgetError(LLMTransportError):
         super().__init__(f"native budget {code.name.lower()}")
 
 
+class SwitchAssessmentStage(IntEnum):
+    NONE = 0
+    HISTORY = 1
+    FIXED = 2
+
+
+class NativeSwitchAdviceError(NativeBudgetError):
+    def __init__(self, code: BudgetCode, diagnostic: str, stage: int):
+        super().__init__(code, diagnostic)
+        self.stage = SwitchAssessmentStage(stage)
+
+
+class NativeSwitchAssessment(NamedTuple):
+    compact_required: bool
+    history_budget: int
+    reserved_output: int
+    history_prepared: int
+    fixed_prepared: int
+
+
 class NativeBudgetLimits(NamedTuple):
     window: int
     max_input: int
@@ -837,6 +857,10 @@ BudgetValue = (tuple[str, str, NativeBoundaryValue, str, tuple[object, ...], Bud
                | tuple[str, str, NativeBoundaryValue, str, tuple[object, ...], BudgetEnvelope, ReplayGuardWire, object]
                | tuple[str, str, NativeBoundaryValue, str, tuple[object, ...], BudgetEnvelope, ReplayGuardWire, object | None, object])
 BudgetReceiptValue = tuple[int, str, int, int, int, bool, bool, bool, int]
+SwitchAdviceFacts = tuple[str, str, bool, bool, bool, bool, int, int, int]
+SwitchAssessmentValue = tuple[BudgetValue, BudgetValue, SwitchAdviceFacts]
+SwitchAssessmentReceipt = tuple[int, str, int, tuple[bool, bool, int, int], int, int]
+
 BudgetPlanValue = tuple[BudgetReceiptValue, int, int, int, bool, object | None]
 MountValue = tuple[str, str, str, str, str, str, str, str, tuple[tuple[str, str], ...], bool, str, str]
 MountWireValue = MountValue | MountPinValue
@@ -1001,6 +1025,7 @@ class NativeModelBinding(Protocol):
     def prepare_left(self, value: tuple[tuple[str, str, int], bool, str | tuple[str, tuple[MessageSlot, ...]]]) -> tuple[int, str, int, int]: ...
     def forget_left(self, value: tuple[str, str, int]) -> tuple[int, str, int, int]: ...
     def measure_budget(self, value: BudgetValue) -> BudgetReceiptValue: ...
+    def measure_switch_advice(self, value: SwitchAssessmentValue) -> SwitchAssessmentReceipt: ...
     def plan_budget(self, value: tuple[BudgetValue, NativeBudgetLimits]) -> BudgetPlanValue: ...
     def plan_count_request(self, value: tuple[BudgetValue, NativeBudgetLimits]) -> BudgetPlanValue: ...
     def plan_generation_budget(self, value: tuple[BudgetValue, NativeBudgetLimits]) -> tuple[BudgetPlanValue, object | None]: ...
@@ -1081,6 +1106,7 @@ class NativeCompactAdmission(Protocol):
 
 
 class NativeModelModule(Protocol):
+    MODEL_SWITCH_ASSESSMENT_ENABLED: int
     def compile_model_retry_policy(self, value: tuple[int, int, int, int, int, bool, bool, bool, int, int, int]) -> tuple[int, bool, bool, int]: ...
     MODEL_RETRY_POLICY_ENABLED: int
     def compile_model_recovery_policy(self, value: RecoveryPolicyInput) -> tuple[bool, int, int]: ...
@@ -1388,6 +1414,10 @@ class NativeModelHost:
             self.compile_retry_policy = binding_module.compile_model_retry_policy if binding_module.MODEL_RETRY_POLICY_ENABLED == 1 else None
         except AttributeError:
             self.compile_retry_policy = None
+        try:
+            self.owns_switch_assessment = binding_module.MODEL_SWITCH_ASSESSMENT_ENABLED == 1
+        except AttributeError:
+            self.owns_switch_assessment = False
         try:
             self.owns_binding_policy = binding_module.MODEL_BINDING_POLICY_ENABLED == 1
         except AttributeError:
@@ -2735,6 +2765,23 @@ class NativeModelHost:
         if not self.supports_anthropic_keepalive_host:
             raise LLMTransportError("native keepalive host unavailable")
         _tagged(self._require().drop_keepalive(token))
+
+    def assess_switch_advice(self, endpoint: str, history: LLMRequestIR, fixed: LLMRequestIR, *,
+                             guard: ReplayGuard, source_model: str | None, target_model: str,
+                             handoff: bool, incompatible: bool, budget_compact: bool,
+                             target_budget: int, reserved_output: int) -> NativeSwitchAssessment:
+        facts: SwitchAdviceFacts = (source_model or "", target_model, source_model is not None,
+                                   handoff, incompatible, budget_compact, target_budget, 0, reserved_output)
+        history_value = self._budget_value(endpoint, "", "", history, guard, typed_surface=self.retains_budget_surface)
+        fixed_value = self._budget_value(endpoint, "", "", fixed, typed_surface=self.retains_budget_surface)
+        code, diagnostic, stage, advice, history_prepared, fixed_prepared = self._require().measure_switch_advice(
+            (history_value, fixed_value, facts))
+        if code != BudgetCode.OK:
+            raise NativeSwitchAdviceError(BudgetCode(code), diagnostic, stage)
+        fits, compact, available, output = advice
+        if not fits:
+            raise ValueError("The target model cannot fit Pal's fixed prompt and tools; Compact cannot help.")
+        return NativeSwitchAssessment(compact, available, output, history_prepared, fixed_prepared)
 
     def switch_advice(self, source_model: str | None, target_model: str, handoff: bool,
                       incompatible: bool, budget_compact: bool, target_budget: int, fixed_tokens: int,

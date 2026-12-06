@@ -1039,6 +1039,9 @@ BEGIN_CLASS(pal_live, ModelHost)
     BEGIN_MEMBER_CALLABLE_GROUP(measure_budget)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::budget::Reply, ::pal::native_v1::model::budget::Input)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(measure_switch_advice)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::budget::SwitchAssessmentReply, ::pal::native_v1::model::budget::SwitchAssessment)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(plan_budget)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::budget::Planned, ::pal::native_v1::model::budget::PlanningInput)
     END_MEMBER_CALLABLE_GROUP

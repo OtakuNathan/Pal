@@ -911,6 +911,28 @@ public:
     return lefts_.write([input = std::move(input)](LeftTable& table) mutable { return table.synchronize(std::move(input)); });
   }
   budget::Reply measure_budget(budget::Input input) { return measure_request(std::move(input)).reply; }
+  budget::SwitchAssessmentReply measure_switch_advice(budget::SwitchAssessment input) {
+    using namespace budget;
+    auto unbound = [](BoundarySelection const& value) {
+      auto* text = std::get_if<std::string>(&value);
+      return text && text->empty();
+    };
+    if(input.history.key.endpoint != input.fixed.key.endpoint || input.history.key.endpoint.empty() || !input.history.key.scope.empty() ||
+       !input.fixed.key.scope.empty() || !unbound(input.history.boundary) || !unbound(input.fixed.boundary))
+      return {Code::invalid, "invalid switch advice measurement scope"};
+    input.history.key.scope = "pal:control:model-switch:history";
+    input.fixed.key.scope = "pal:control:model-switch:fixed";
+    auto history = measure_budget(std::move(input.history));
+    if(!history) {
+      if(history.code != Code::effort_binding && history.code != Code::window_origin && history.code != Code::opaque_binding)
+        return {history.code, history.diagnostic, SwitchStage::history};
+      input.facts.incompatible = true;
+    }
+    auto fixed = measure_budget(std::move(input.fixed));
+    if(!fixed) return {fixed.code, fixed.diagnostic, SwitchStage::fixed};
+    input.facts.fixed_tokens = fixed.estimate;
+    return {Code::ok, {}, SwitchStage::none, switch_advice(std::move(input.facts)), history.prepared_stable, fixed.prepared_stable};
+  }
   budget::MeasuredRequest measure_request(budget::Input input, bool retain_usage = false, ir::RequestRef retained = {}, bool retain_recovery = false) {
     auto admission = registry_.bind(input.key.endpoint).status();
     if(!admission && admission.code != RegistryCode::missing) return {budget::Code::closed, "native model registry not accepting budget"};
@@ -2162,6 +2184,11 @@ public:
   budget::Reply measure_budget(budget::Input value) noexcept {
     return wait<budget::Reply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.measure_budget(std::move(value))); },
                                {budget::Code::closed, "native model host closed"}, {budget::Code::capacity, "native model host queue full"});
+  }
+  budget::SwitchAssessmentReply measure_switch_advice(budget::SwitchAssessment value) noexcept {
+    return wait<budget::SwitchAssessmentReply>(
+        [value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.measure_switch_advice(std::move(value))); },
+        {budget::Code::closed, "native model host closed"}, {budget::Code::capacity, "native model host queue full"});
   }
   budget::CountPlan plan_count_request(budget::PlanningInput input) noexcept { return plan_request(std::move(input), false, false).budget.count; }
   budget::GenerationBudget plan_generation_budget(budget::PlanningInput input) noexcept { return plan_request(std::move(input), true, false).budget; }

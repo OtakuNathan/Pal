@@ -224,6 +224,10 @@ public:
     Unlock unlock;
     return lane_->measure_budget(std::move(value));
   }
+  auto measure_switch_advice(::pal::native_v1::model::budget::SwitchAssessment value) noexcept {
+    Unlock unlock;
+    return lane_->measure_switch_advice(std::move(value));
+  }
   ::pal::native_v1::model::budget::Planned plan_budget(::pal::native_v1::model::budget::PlanningInput value) noexcept {
     Unlock unlock;
     return lane_->plan_budget(std::move(value));

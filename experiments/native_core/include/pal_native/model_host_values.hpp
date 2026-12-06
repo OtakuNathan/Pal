@@ -10,6 +10,7 @@
 #include "pal_native/compact_request.hpp"
 #include "pal_native/model_registry_status.hpp"
 #include "pal_native/replay_policy_values.hpp"
+#include "pal_native/switch_advice.hpp"
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -143,6 +144,20 @@ struct Input {
   std::optional<ir::ResolvedPolicy> resolved_policy{};
   std::optional<Surface> surface{};
   ir::ActiveInput active_input{};
+};
+// Read-only switch advice consumes admitted history and fixed request
+// views on one model lane. Neither input carries a generation permit.
+struct SwitchAssessment {
+  Input history, fixed;
+  SwitchAdviceInput facts;
+};
+enum class SwitchStage { none, history, fixed };
+struct SwitchAssessmentReply {
+  Code code = Code::ok;
+  std::string_view diagnostic{};
+  SwitchStage stage = SwitchStage::none;
+  SwitchAdviceReceipt advice{};
+  std::size_t history_prepared{}, fixed_prepared{};
 };
 using Tokens = std::uint64_t;
 struct Limits {

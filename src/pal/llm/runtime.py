@@ -32,6 +32,7 @@ from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import _failure as native_failure_exception, NativeDelay, NativePull, NativeProgramItem, materialize_presentation, join_native_recovery_count, native_binding_policy, NativeRouteReason
+from pal.llm.native_model_service import NativeSwitchAdviceError, SwitchAssessmentStage
 from pal.llm.native_model_service import RecoveryAction, NativeRecoveryBudgetReceipt, NativeStreamReceipt, NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeRoutePolicy, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import CacheTurnInvokerPort, KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort, SemanticRequestInvokerPort, SemanticCompactInvokerPort, SemanticRetryInvokerPort, SemanticGenerationInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
@@ -153,7 +154,6 @@ def _compact_step(step: CompactStep, *expected: CompactAction) -> tuple[CompactA
 # Advice caches are independent from generation usage boundaries and each
 # other. An empty budget scope intentionally never retains stable facts.
 _SWITCH_HISTORY_SCOPE = "pal:control:model-switch:history"
-_SWITCH_FIXED_SCOPE = "pal:control:model-switch:fixed"
 
 
 @dataclass(frozen=True)
@@ -1417,7 +1417,10 @@ class LLMRuntime:
 
     def supports_native_switch_advice(self, endpoint_id: str) -> bool:
         endpoint = self._endpoint_by_id(endpoint_id)
-        if endpoint is None or self._native_budget_host(endpoint) is None:
+        if endpoint is None:
+            return False
+        host = self._native_budget_host(endpoint)
+        if host is None or not host.owns_switch_assessment:
             return False
         hook = self.model_adapters[endpoint_id].hook
         return not (hook.adjust_messages or hook.adjust_tools or hook.developer_instructions)
@@ -1450,22 +1453,25 @@ class LLMRuntime:
         effort_updates=(bool(self.endpoint_invoker.model_binding_policy(endpoint,prepared.request.metadata).wire_options.get("effort_updates"))
                         if self._native_model_required() and isinstance(self.endpoint_invoker,ShapeEndpointInvoker) else None)
         guard = without_replay_payload(self._native_replay_policy(endpoint,bindings,check_replay=True,host=host,effort_updates=effort_updates))
-        incompatible = capture.history.unbound_opaque or prepared.switch_history_incompatible
-        try:
-            host.measure_budget(endpoint.endpoint_id, _SWITCH_HISTORY_SCOPE, "", prepared.request, replay_policy=guard)
-        except NativeBudgetError as exc:
-            if exc.code not in {BudgetCode.EFFORT_BINDING, BudgetCode.WINDOW_ORIGIN, BudgetCode.OPAQUE_BINDING}:
-                translated = self._native_budget_failure(exc)
-                if translated is exc:
-                    raise
-                raise translated from exc
-            incompatible = True
         source = self.active_endpoint()
         base = replace(prepared.request, messages=fixed.messages, native_history_projection=None)
-        base_tokens = host.measure_budget(endpoint.endpoint_id, _SWITCH_FIXED_SCOPE, "", base).estimate
-        return ModelSwitchAdvice(*host.switch_advice(source.model_id if source is not None else None,
-            endpoint.model_id, capture.history.handoff, incompatible, prepared.compact_required,
-            prepared.target_input_budget, base_tokens, prepared.request.policy.max_output_tokens))
+        try:
+            assessment = host.assess_switch_advice(
+                endpoint.endpoint_id, prepared.request, base, guard=guard,
+                source_model=source.model_id if source is not None else None, target_model=endpoint.model_id,
+                handoff=capture.history.handoff,
+                incompatible=capture.history.unbound_opaque or prepared.switch_history_incompatible,
+                budget_compact=prepared.compact_required, target_budget=prepared.target_input_budget,
+                reserved_output=prepared.request.policy.max_output_tokens,
+            )
+        except NativeSwitchAdviceError as exc:
+            if exc.stage is not SwitchAssessmentStage.HISTORY:
+                raise
+            translated = self._native_budget_failure(exc)
+            if translated is exc:
+                raise
+            raise translated from exc
+        return ModelSwitchAdvice(assessment.compact_required, assessment.history_budget, assessment.reserved_output)
 
     def model_switch_advice(self, endpoint_id: str, request: LLMRequestIR | NativeSwitchPrompt) -> ModelSwitchAdvice:
         """Read-only compatibility and capacity check; never sends a request."""

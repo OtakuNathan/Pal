@@ -1006,6 +1006,26 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Rememb
     return m::budget::Remember{std::move(*input), {}, *tokens, std::move(*pin)};
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::budget::SwitchAssessment> {
+  using Input = ::pal::native_v1::model::budget::SwitchAssessment;
+  static optional<Input> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 3)) return {};
+    auto history = converter<m::budget::Input>::from(ctx, PyTuple_GET_ITEM(value, 0));
+    auto fixed = converter<m::budget::Input>::from(ctx, PyTuple_GET_ITEM(value, 1));
+    auto facts = converter<m::SwitchAdviceInput>::from(ctx, PyTuple_GET_ITEM(value, 2));
+    if(!history || !fixed || !facts) return {};
+    return Input{std::move(*history), std::move(*fixed), std::move(*facts)};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::budget::SwitchAssessmentReply> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::budget::SwitchAssessmentReply value) {
+    using namespace model_host_py_detail;
+    return history_py_detail::checked(Py_BuildValue("(iNiNNN)", static_cast<int>(value.code), text(ctx, std::string(value.diagnostic)),
+                                                    static_cast<int>(value.stage), converter<m::SwitchAdviceReceipt>::to(ctx, value.advice),
+                                                    number(value.history_prepared), number(value.fixed_prepared)));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::budget::Reply> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::model::budget::Reply value) {
     using namespace model_host_py_detail;
