@@ -171,3 +171,36 @@ This preserves and improves the actual legacy oracle baseline but
 does not yet remove the Python TurnExecutor/LLMRuntime ownership.
 The next cutover is the remaining typed per-message model controls
 and local history owner data, rather than adding more whitelist entries.
+
+## 2026-12-06 — Typed chronological strategy controls
+
+Implementation e9c60003 and 0fcbe342. Native message model controls now
+represent chronological effort changes and cache continuity boundaries
+as typed values. The old metadata representation is consumed at the
+record converter/seal boundary; noncanonical legacy spelling is retained
+only for durable roundtrip. The native history owner authors the typed
+events directly. Shape encoding, replay review, budget fingerprints,
+history projection and projection equality consume these controls.
+
+An intermediate regression exposed two old route-only effort markers
+which lacked a level. They still establish historical route evidence,
+but cannot authorize an effort update. The final implementation keeps
+this distinction explicitly as a malformed event with optional binding.
+This fixes both regressions without relaxing shape validation. Cache
+continuity preserves old zero/false marker semantics; nonzero legacy
+markers remain local records, not model boundary events.
+
+ABI 84 / IR SONAME 25. Exact detached source 0fcbe342 at
+build/native-cutover-source-0fcbe342, Release artifact
+build/native-cutover-control (also includes independent file registry
+commit 707817c4). Evidence:
+- Full CTest 57/57, including actual native host and operator dogfood.
+- Focused IR, history/turn, strict model, budget, auxiliary, economic
+  wire and L/R regressions: 360 passed, 8 expected skips because the
+  auxiliary Compact operation is Responses-only.
+- Independent legacy wire oracle and SDK protocol corpus: 224 passed.
+- No state topology changes; no new TLC proof claimed.
+
+The remaining message owner metadata, protocol receipt ledger and
+production Python business-owner dependencies are not resolved by this
+change. This is not a production cutover. No activation performed.
