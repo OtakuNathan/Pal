@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import cast
+from typing import Callable, TypeVar, cast
 from pal.execution.contracts import ExecutionRuntimePort
 from pal.execution.session_state import LogicalExecutionContext
 from pal.shared.tool_protocol import ToolCallIR
@@ -33,6 +33,7 @@ from pal.execution.file_state import (
     SessionFileStateCache,
 )
 from pal.execution.file_write import FileWriteTool
+from pal.execution.native_logical_state import NativeLogicalState
 from pal.execution.path_delete import PathDeleteTool
 from pal.execution.tool_facade import EffectOutcome, EffectReceipt, ToolRejectedError
 from pal.execution.tool_semantics import (
@@ -213,7 +214,28 @@ def _tool_capability_result(tool: object, args: dict[str, object]) -> Introspect
     return tool.invoke(dict(args))
 
 
+T = TypeVar('T')
+
+
+def _file_operation(call: IntrospectionCall, invoke: Callable[[], T]) -> T:
+    runtime = cast(ExecutionRuntimePort, call.meta['execution_runtime'])
+    backend = runtime.logical_state
+    return backend.run_file_operation(invoke) if isinstance(backend, NativeLogicalState) else invoke()
+
+
 def _file_tool_result(
+    tool: object,
+    call: IntrospectionCall,
+    *,
+    defer_delivery: bool,
+    context: LogicalExecutionContext,
+    hints: dict[str, str],
+) -> IntrospectionResult:
+    return _file_operation(call, lambda: _file_tool_result_body(tool, call,
+        defer_delivery=defer_delivery, context=context, hints=hints))
+
+
+def _file_tool_result_body(
     tool: object,
     call: IntrospectionCall,
     *,
@@ -393,4 +415,4 @@ class FileCapabilityMixin:
 
     def file_state(self, call: IntrospectionCall) -> IntrospectionResult:
         state, _, _, _ = _session_file_tools(self, call)
-        return _tool_capability_result(FileStateTool(cache=state), call.args)
+        return _file_operation(call, lambda: _tool_capability_result(FileStateTool(cache=state), call.args))

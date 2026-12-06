@@ -6,8 +6,7 @@ from collections.abc import Callable, Mapping
 from typing import Any, Protocol, TypeAlias, TypeVar, cast
 
 from pal.execution.file_registry import FileRegistryError, _fingerprint
-from pal.execution.file_state import native_file_commit_port
-from pal.execution.native_file_commit import CommitRequest, CommitResult, NativeCommitBinding, NativeFileCommit
+from pal.execution.native_file_operations import NativeFileOperationBinding, NativeFileOperations
 from pal.execution.native_logical_state import DeliveryValue, LogicalCode, NativeLogicalBinding, NativeLogicalState, _line, _status, _turn
 from pal.execution.session_state import FileDeliveryManifest
 
@@ -21,9 +20,7 @@ Invoke: TypeAlias = Callable[[NativeLogicalState, str, frozenset[str] | None, st
 T = TypeVar('T')
 
 
-class NativeFileRegistryBinding(Protocol):
-    def file_registry_commit(self, request: CommitRequest) -> tuple[int, CommitResult | None]: ...
-    def file_registry_scope(self, body: Callable[[], None]) -> tuple[int, bool | None]: ...
+class NativeFileRegistryBinding(NativeFileOperationBinding, Protocol):
     def file_registry_configure(self, capacity: tuple[int]) -> tuple[int, int | None]: ...
     def file_registry_sync(self, request: SyncValue) -> tuple[int, int | None]: ...
     def file_registry_begin(self, request: BeginValue) -> tuple[int, AdmissionValue | None]: ...
@@ -98,7 +95,7 @@ class NativeFileRegistry:
         if not callable(getattr(binding, 'file_registry_scope', None)):
             raise RuntimeError('native file registry scope capability required')
         self._binding = binding
-        self._commit = NativeFileCommit(cast(NativeCommitBinding, binding))
+        self._files = NativeFileOperations(binding)
         _receipt('configure file registry', binding.file_registry_configure((_turn(capacity),)))
 
     def close(self) -> None:
@@ -115,13 +112,7 @@ class NativeFileRegistry:
             raise RuntimeError('missing native file registry scope receipt')
 
     def _protected(self, call: Callable[[], T]) -> T:
-        # A synchronous return adapter only. The C++ scope retains the actual
-        # call, including exceptions; there is no Python waiter or authority.
-        result: list[T] = []
-        self._scope_call(lambda: result.append(call()))
-        if len(result) != 1:
-            raise RuntimeError('missing native file registry callback result')
-        return result[0]
+        return self._files.run(call)
 
     def sync(self, scope: object, revision: object, live: object, pending: object = (), closed: object = False,
              visible: object = None) -> dict[str, int]:
@@ -162,7 +153,6 @@ class NativeFileRegistry:
         error, ticket, store, visible = value
         _policy(error)
         delivered = None
-        commit_context = native_file_commit_port.set(self._commit)
         try:
             backend = NativeLogicalState._registry_view(cast(NativeLogicalBinding, self._binding), store)
             if not isinstance(args, dict):
@@ -172,5 +162,4 @@ class NativeFileRegistry:
                 delivered = _delivery(result['context_delivery'])
             return result
         finally:
-            native_file_commit_port.reset(commit_context)
             _receipt('finish file execution', self._binding.file_registry_finish((scope, ticket, delivered)))

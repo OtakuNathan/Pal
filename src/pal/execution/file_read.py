@@ -23,6 +23,8 @@ from pal.execution.file_state import (
     FileStateCache,
     UTF8_BOM,
     file_cache_key,
+    file_exists,
+    file_is_file,
     read_utf8_text_exact,
     resolve_file_path,
 )
@@ -222,7 +224,7 @@ class FileReadTool:
 
         resolved = resolve_file_path(file_path)
 
-        if not resolved.exists():
+        if not file_exists(resolved):
             msg = _ERROR_LLMS[ERR_FILE_NOT_FOUND]
             return _result(
                 RuntimeStatus.ERROR,
@@ -231,7 +233,7 @@ class FileReadTool:
                 file_path=str(resolved),
             )
 
-        if not resolved.is_file():
+        if not file_is_file(resolved):
             return _result(
                 RuntimeStatus.ERROR,
                 f"Not a regular file: {resolved}",

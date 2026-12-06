@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from dataclasses import dataclass, field
 import hashlib
+import errno
 import os
 from pathlib import Path
 import tempfile
@@ -17,7 +18,7 @@ import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Protocol
 
 from pal.execution.contracts import CapabilityResult
 from pal.execution.tool_facade import EffectOutcome, EffectReceipt, RetryDirective, ToolExecutionError
@@ -84,11 +85,68 @@ def resolve_path_entry(file_path: str | Path) -> Path:
     return path.parent.resolve() / path.name
 
 
+@dataclass(frozen=True)
+class FileMetadata:
+    kind: int
+    mtime_ns: int
+    size: int
+
+
+class FileObservationPort(Protocol):
+    def read(self, path: Path) -> tuple[str, int]: ...
+    def stat(self, path: Path) -> FileMetadata: ...
+    def mkdir(self, path: Path) -> None: ...
+
+
+native_file_observation_port: ContextVar[FileObservationPort | None] = ContextVar('native_file_observation_port', default=None)
+
+
 def read_utf8_text_exact(file_path: str | Path) -> str:
     """Read UTF-8 text without universal-newline normalization."""
 
+    port = native_file_observation_port.get()
+    if port is not None:
+        return port.read(Path(file_path))[0]
     with Path(file_path).open("r", encoding="utf-8", newline="") as handle:
         return handle.read()
+
+
+def read_utf8_snapshot(file_path: Path) -> tuple[str, int]:
+    port = native_file_observation_port.get()
+    if port is not None:
+        return port.read(file_path)
+    return read_utf8_text_exact(file_path), file_path.stat().st_mtime_ns
+
+
+def _native_kind(path: Path) -> int:
+    port = native_file_observation_port.get()
+    assert port is not None
+    try:
+        return port.stat(path).kind
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP):
+            return -1
+        raise
+
+
+def file_exists(path: Path) -> bool:
+    return _native_kind(path) >= 0 if native_file_observation_port.get() is not None else path.exists()
+
+
+def file_is_file(path: Path) -> bool:
+    return _native_kind(path) == 1 if native_file_observation_port.get() is not None else path.is_file()
+
+
+def file_is_dir(path: Path) -> bool:
+    return _native_kind(path) == 2 if native_file_observation_port.get() is not None else path.is_dir()
+
+
+def make_file_parents(path: Path) -> None:
+    port = native_file_observation_port.get()
+    if port is not None:
+        port.mkdir(path)
+    else:
+        path.mkdir(parents=True, exist_ok=True)
 
 
 # Scoped hosts can commit a single named file while keeping its parent
@@ -440,7 +498,8 @@ class FileStateCache:
     def _get_mtime_ns(resolved_path: str) -> int:
         """Return st_mtime_ns for the path, or ``-1`` if unreadable."""
         try:
-            return Path(resolved_path).stat().st_mtime_ns
+            port = native_file_observation_port.get()
+            return port.stat(Path(resolved_path)).mtime_ns if port is not None else Path(resolved_path).stat().st_mtime_ns
         except OSError:
             return -1
 
@@ -490,8 +549,7 @@ class SessionFileStateCache:
     def get_valid_state(self, file_path: str | Path) -> FileState | None:
         resolved = resolve_file_path(file_path)
         try:
-            content = read_utf8_text_exact(resolved)
-            mtime_ns = resolved.stat().st_mtime_ns
+            content, mtime_ns = read_utf8_snapshot(resolved)
         except FileNotFoundError:
             return None
         except (OSError, UnicodeError) as exc:

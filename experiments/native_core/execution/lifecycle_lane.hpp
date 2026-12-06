@@ -4,6 +4,7 @@
 #include "file_registry.hpp"
 #include "file_registry_scope.hpp"
 #include "file_commit_awaitable.hpp"
+#include "file_io_awaitable.hpp"
 #include "snapshot_capture_pool.hpp"
 #include "pal_native/static_flow.hpp"
 #include <uv.h>
@@ -546,12 +547,16 @@ public:
         R{logical::Code::closed}, R{logical::Code::full}, logical_shift);
   }
   logical::Receipt<file_commit::Result> file_registry_commit(file_commit::Request request) noexcept {
-    using R = logical::Receipt<file_commit::Result>;
+    return file_backend_call<file_commit::Operation>(std::move(request));
+  }
+  logical::Receipt<file_io::Result> file_registry_io(file_io::Request request) noexcept { return file_backend_call<file_io::Operation>(std::move(request)); }
+  template <class Operation> logical::Receipt<typename Operation::Result> file_backend_call(typename Operation::Request request) noexcept {
+    using R = logical::Receipt<typename Operation::Result>;
     if(!file_scope_ || !file_scope_->inside()) return {logical::Code::invalid};
     return boundary_command<R>(
         [this, request = std::move(request)](auto receipt) mutable noexcept {
           auto sink = [receipt](R result) noexcept { receipt.deliver(std::move(result)); };
-          file_commit::start(&loop_, std::move(request), file_commit::Receiver<decltype(sink)>{std::move(sink)});
+          file_backend::start<Operation>(&loop_, std::move(request), file_backend::Receiver<Operation, decltype(sink)>{std::move(sink)});
         },
         [](bool stopped) { return R{stopped ? logical::Code::closed : logical::Code::full}; }, logical_shift);
   }

@@ -15,6 +15,10 @@ from pal.execution.file_state import (
     FileState,
     FileStateCache,
     atomic_compare_and_swap_utf8,
+    file_exists,
+    file_is_dir,
+    file_is_file,
+    make_file_parents,
     resolve_file_path,
 )
 from pal.execution.session_state import (
@@ -83,7 +87,7 @@ class FileWriteTool:
         except (OSError, ValueError) as exc:
             return _err(RuntimeStatus.INVALID, ERR_WRITE_FAILED, file_path=file_path, details=exception_reason(exc))
 
-        if resolved.exists():
+        if file_exists(resolved):
             return self._overwrite(resolved, content)
         return self._create(resolved, content)
 
@@ -92,16 +96,17 @@ class FileWriteTool:
         return self.invoke(args)
 
     def _create(self, resolved: Path, content: str) -> CapabilityResult:
-        if resolved.exists():
+        if file_exists(resolved):
             return self._overwrite(resolved, content)
         parent = resolved.parent
-        parent_creation_attempted = not parent.exists()
+        parent_creation_attempted = not file_exists(parent)
         if parent_creation_attempted:
             try:
-                parent.mkdir(parents=True, exist_ok=True)
+                make_file_parents(parent)
             except OSError as exc:
-                return _err(RuntimeStatus.ERROR, ERR_WRITE_FAILED, file_path=str(resolved), details=exception_reason(exc))
-        if not parent.is_dir():
+                return _err(RuntimeStatus.ERROR, ERR_WRITE_FAILED, file_path=str(resolved), details=exception_reason(exc),
+                            effect_receipt=_parent_creation_receipt(parent, True))
+        if not file_is_dir(parent):
             return _err(RuntimeStatus.INVALID, ERR_PARENT_NOT_DIRECTORY, file_path=str(resolved),
                         effect_receipt=_parent_creation_receipt(parent, parent_creation_attempted))
 
@@ -155,9 +160,9 @@ class FileWriteTool:
         )
 
     def _require_current_snapshot(self, resolved: Path) -> FileState | CapabilityResult:
-        if not resolved.exists():
+        if not file_exists(resolved):
             return _err(RuntimeStatus.ERROR, ERR_FILE_NOT_FOUND, file_path=str(resolved))
-        if not resolved.is_file():
+        if not file_is_file(resolved):
             return _err(RuntimeStatus.ERROR, ERR_NOT_A_FILE, file_path=str(resolved))
 
         had_record = resolved in self.cache

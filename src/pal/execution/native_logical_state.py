@@ -6,7 +6,7 @@ typed values. It never retains an authoritative Python session map.
 from __future__ import annotations
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import Any, Mapping, Protocol, TypeAlias, TypeVar, cast
+from typing import Any, Callable, Mapping, Protocol, TypeAlias, TypeVar, cast
 
 from pal.execution.session_state import (
     DEFAULT_RESULT_RETENTION_USER_TURNS, FileDeliveryManifest, FileGrant, FileResultLease,
@@ -189,6 +189,12 @@ class NativeLogicalState:
 
     def new_isolated(self) -> LogicalExecutionStateBackend:
         return NativeLogicalState(self._binding)
+
+    def run_file_operation(self, call: Callable[[], T]) -> T:
+        # Native local tools use the same file scope and I/O port as the
+        # standalone registry. No Python lock or retained observation cache.
+        from pal.execution.native_file_operations import NativeFileOperationBinding, NativeFileOperations
+        return NativeFileOperations(cast(NativeFileOperationBinding, self._binding)).run(call)
 
     def close(self) -> None:
         if self._owned:

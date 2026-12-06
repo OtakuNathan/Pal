@@ -28,3 +28,7 @@ logical::Receipt<file_commit::Result> file_registry_commit(file_commit::Request 
   LogicalWithoutGil unlock;
   return lane_.file_registry_commit(std::move(request));
 }
+logical::Receipt<file_io::Result> file_registry_io(file_io::Request request) noexcept {
+  LogicalWithoutGil unlock;
+  return lane_.file_registry_io(std::move(request));
+}

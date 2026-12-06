@@ -333,6 +333,59 @@ compiling the pure backend driver does not establish exception-free linked
 service allocation. Windows durability and locking changes are unverified
 by these POSIX checks. No production activation or remote release is implied.
 
+`EXECUTION_FILE_IO_ENABLED=1` adds read/stat/parent-creation operations on
+that same scope and owner. CAS and observation jobs now share one FF
+via/awaitable backend adapter. Each operation still has its own generated
+topology and guarded model. The read buffer grows with checked nothrow
+allocation; a read, growth or close failure drops its partial bytes rather
+than publishing a successful prefix. Invalid UTF-8 retains the failing
+chunk only to reconstruct the public UnicodeDecodeError. Metadata and
+mtime come from the opened descriptor, and special files are refused before
+read; the POSIX FIFO test proves an unpaired FIFO cannot block the backend.
+
+The resident's local read/edit/write/state capability path now enters this
+scope through NativeLogicalState and the shared NativeFileOperations codec.
+The standalone NativeFileRegistry uses that same adapter. Ports exist only
+inside the admitted calling-thread callback and are restored on return or
+exception. A configured protected host commit port still takes precedence.
+The ordinary reference backend retains its original direct filesystem path;
+missing native capabilities fail explicitly. Paired Shell requires
+FILE_IO_VERSION=1 in addition to its registry/CAS versions.
+
+The canonical backend driver builds with actual exceptions disabled. Native
+fault injection covers state allocation, first buffer/growth refusal,
+submission rejection, metadata failure, failure after one successful read,
+close failure, the cancelled-before-work callback contract, and withholding
+physical completion while the FF owner responds and close waits. Repeated
+success after each refusal checks that bounded receipt capacity returns.
+The generated relation and read-result/physical-join guards pass TLC; early
+publication and partial-error publication mutants each produce the expected
+counterexample. Those read models do not prove arbitrary mkdir or OS effects.
+
+The actual checked resident passed 183 selected file/logical/local-host/app
+tests, including local capabilities and standalone-style registry rounds
+with Python Path.open forbidden. Strict typing covers 106 files and the
+architecture/typing suite passes 129 cases. Paired Shell passes 113 CTest
+entries, 227 Worker cases (2 skips), and 277 Host cases (1 skip, 159.31s).
+Three ASan/UBSan fixtures pass. Unsuppressed checked Valgrind for both I/O
+and the refactored CAS reports 0 errors and no definite/indirect/possible
+loss; each retains the existing 200-byte Lease process registry.
+
+A local hot-cache full-registry read measurement (100 samples after 10 warmup
+calls; one line; 1 KiB/64 KiB/1 MiB) observed reference medians of
+96/191/1631 us and native medians of 241/453/2928 us. This intermediate
+path pays multiple synchronous ABI/owner/backend round trips and still uses
+Python text algorithms; it is not a speedup claim. The current full Runtime
+DSO has 1,242,564 ELF text bytes, including all other Runtime components.
+The remaining work includes aggregating those calls, moving read/edit/write
+algorithms and removing application Future/FFI ownership and thread-pool
+compatibility. Only the FF owner is nonblocking here: the synchronous ABI
+caller still waits. Path resolution, protected helpers, Python decoding and
+presentation remain boundary work. Directory-creation failures conservatively
+report attempted parent effects; this does not grant broader permissions.
+Mixed STL/Lease allocation boundaries and Windows validation remain gates;
+these are local development results without runtime activation or release.
+
 `EXECUTION_LOGICAL_ENABLED=1` adds typed logical store operations to
 the existing ExecutionGate owner lane. The Python adapter routes
 portable envelopes through typed value receipts; store and restore
