@@ -18,7 +18,7 @@ template <class CheckWindow> inline std::variant<ir::Message, TableOutcome> comp
   value.message_id = "continuity:" + seed.message_id;
   value.semantic_kind = "conversation_continuity";
   value.prompt_region = ir::Region::settled_history;
-  value.metadata["continuity_id"] = seed.message_id;
+  value.owner.conversation.continuity_id = seed.message_id;
   if(seed.replay && seed.replay->payload.contains("_pal_compaction")) {
     if(!check_window(*seed.replay)) return TableOutcome{TableCode::unsupported, "legacy compact window requires validation"};
     value.role = ir::Role::assistant;

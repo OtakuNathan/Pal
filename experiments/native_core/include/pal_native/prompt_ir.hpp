@@ -134,9 +134,15 @@ struct InterjectionProvenance {
 };
 using InterjectionSources = std::variant<std::monostate, std::vector<InterjectionProvenance>, Json>;
 struct ConversationRecord {
-  ConversationAnnotation origin, timestamp;
+  ConversationAnnotation origin, timestamp, continuity_id;
   InterjectionSources sources;
-  [[nodiscard]] bool present() const noexcept { return origin.index() != 0 || timestamp.index() != 0 || sources.index() != 0; }
+  // Old channel providers could attach these values before ingress
+  // normalized the envelope. They remain opaque archival data.
+  std::optional<Json> legacy_sender, source_metadata, legacy_control;
+  [[nodiscard]] bool present() const noexcept {
+    return origin.index() != 0 || timestamp.index() != 0 || continuity_id.index() != 0 || sources.index() != 0 || legacy_sender || source_metadata ||
+           legacy_control;
+  }
 };
 inline ConversationAnnotation conversation_annotation(Json value) {
   if(value.is_string()) return std::move(value.get_ref<std::string&>());
@@ -188,6 +194,15 @@ inline void export_interjection_sources(Json& fields, InterjectionSources const&
     fields["interjection_sources"] = std::move(values);
   }
 }
+inline void export_conversation_record(Json& fields, ConversationRecord const& record) {
+  export_conversation_annotation(fields, "conversation_origin", record.origin);
+  export_conversation_annotation(fields, "conversation_timestamp", record.timestamp);
+  export_conversation_annotation(fields, "continuity_id", record.continuity_id);
+  export_interjection_sources(fields, record.sources);
+  if(record.legacy_sender) fields["from_user_id"] = *record.legacy_sender;
+  if(record.source_metadata) fields["source_metadata"] = *record.source_metadata;
+  if(record.legacy_control) fields["control_payload"] = *record.legacy_control;
+}
 // Diagnostics and noncanonical old record spelling are not wire authority.
 struct MessageOwnerRecord {
   std::optional<Json> provider_diagnostics;
@@ -220,6 +235,18 @@ inline Status import_conversation_record(Message& message) {
   };
   if(auto error = import("conversation_origin", message.owner.conversation.origin)) return error;
   if(auto error = import("conversation_timestamp", message.owner.conversation.timestamp)) return error;
+  if(auto error = import("continuity_id", message.owner.conversation.continuity_id)) return error;
+  auto import_legacy = [&](char const* key, std::optional<Json>& destination) -> Status {
+    auto found = message.metadata.find(key);
+    if(found == message.metadata.end()) return {};
+    if(destination) return Error{ErrorKind::schema, "duplicate legacy channel record"};
+    destination.emplace(std::move(*found));
+    message.metadata.erase(found);
+    return {};
+  };
+  if(auto error = import_legacy("from_user_id", message.owner.conversation.legacy_sender)) return error;
+  if(auto error = import_legacy("source_metadata", message.owner.conversation.source_metadata)) return error;
+  if(auto error = import_legacy("control_payload", message.owner.conversation.legacy_control)) return error;
   if(auto found = message.metadata.find("interjection_sources"); found != message.metadata.end()) {
     if(message.owner.conversation.sources.index() != 0) return Error{ErrorKind::schema, "duplicate interjection provenance"};
     message.owner.conversation.sources = import_interjection_sources(std::move(*found));
@@ -544,9 +571,7 @@ struct MessageView {
     auto fields = semantic_fields();
     if(metadata.selection_ == MetadataSelection::all)
       return metadata.read_message([fields = std::move(fields)](Message const& message) mutable {
-        export_conversation_annotation(fields, "conversation_origin", message.owner.conversation.origin);
-        export_conversation_annotation(fields, "conversation_timestamp", message.owner.conversation.timestamp);
-        export_interjection_sources(fields, message.owner.conversation.sources);
+        export_conversation_record(fields, message.owner.conversation);
         if(message.owner.provider_diagnostics) fields["provider_response_metadata"] = *message.owner.provider_diagnostics;
         if(message.owner.legacy_effort_record) fields["pal_effort_update"] = *message.owner.legacy_effort_record;
         if(message.owner.legacy_continuity_record) fields["continuity_part_index"] = *message.owner.legacy_continuity_record;

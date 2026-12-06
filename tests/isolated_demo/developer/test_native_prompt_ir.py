@@ -161,6 +161,21 @@ def test_interjection_sources_are_durable_owner_records(driver, sources):
     assert run(driver, "semantic_request", payload)["messages"][0] == {**record, "metadata": {}}
 
 
+@pytest.mark.parametrize("fields", [
+    {"continuity_id": "seed", "from_user_id": 42, "source_metadata": {"origin": "中文"}, "control_payload": {"historical": True}},
+    {"continuity_id": None, "from_user_id": None, "source_metadata": [], "control_payload": False},
+    {"continuity_id": {"old": True}, "from_user_id": "legacy", "source_metadata": None},
+])
+def test_legacy_channel_and_continuity_annotations_do_not_enter_semantic_ir(driver, fields):
+    msg = LLMMessageIR(MessageRole.USER, (TextPartIR("ordinary text"),), message_id="record")
+    payload = request_to_payload(LLMRequestIR((msg,), (), GenerationPolicyIR(128)))
+    record = payload["messages"][0]
+    record["metadata"] = fields
+    assert run(driver, "messages", [record]) == [record]
+    assert run(driver, "request", payload) == payload
+    assert run(driver, "semantic_request", payload)["messages"][0] == {**record, "metadata": {}}
+
+
 def test_native_boundary_rejects_invalid_authority_and_numeric_loss(driver):
     source = message_to_payload(messages()[3]); source["role"] = "user"
     run(driver, "messages", [source], valid=False)

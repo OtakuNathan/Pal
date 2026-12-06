@@ -207,6 +207,10 @@ inline bool message_equal_with(ir::Message const& a, ir::Message const& b, Equal
                                               optional_equal(a.owner.legacy_continuity_record, b.owner.legacy_continuity_record, equal) &&
                                               conversation_equal(a.owner.conversation.origin, b.owner.conversation.origin, equal) &&
                                               conversation_equal(a.owner.conversation.timestamp, b.owner.conversation.timestamp, equal) &&
+                                              conversation_equal(a.owner.conversation.continuity_id, b.owner.conversation.continuity_id, equal) &&
+                                              optional_equal(a.owner.conversation.legacy_sender, b.owner.conversation.legacy_sender, equal) &&
+                                              optional_equal(a.owner.conversation.source_metadata, b.owner.conversation.source_metadata, equal) &&
+                                              optional_equal(a.owner.conversation.legacy_control, b.owner.conversation.legacy_control, equal) &&
                                               interjection_sources_equal(a.owner.conversation.sources, b.owner.conversation.sources, equal))) &&
          optional_equal(a.replay, b.replay, [&](auto const& x, auto const& y) { return replay_equal_with(x, y, equal); }) && a.parts.size() == b.parts.size() &&
          std::equal(a.parts.begin(), a.parts.end(), b.parts.begin(), [&](auto const& x, auto const& y) { return part_equal_with(x, y, equal); });

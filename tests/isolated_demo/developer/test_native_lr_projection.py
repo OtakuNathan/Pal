@@ -314,7 +314,7 @@ def test_detached_prefix_cache_matches_ordered_native_ranges(build, shape):
 @pytest.mark.parametrize("shape", list(WireShape))
 def test_detached_wire_cache_respects_metadata_selection(build, shape):
     user = text(MessageRole.USER, "x" * 100_000, "same-id")
-    tagged = replace(user, metadata={"continuity_id": "local only"})
+    tagged = replace(user, metadata={"result_snapshots": ["legacy local record"]})
     unknown = replace(tagged, metadata={**tagged.metadata, "future_policy": True})
     request = replace(tool_request(), messages=(text(MessageRole.USER, "next", "right"),))
     def step(segment=None, *, model=True, refused=False):
@@ -330,10 +330,12 @@ def test_detached_wire_cache_respects_metadata_selection(build, shape):
 
     # Typed conversation owner data is excluded independently of the
     # legacy metadata selection. Unknown policy data is still refused.
-    conversation = replace(user, metadata={"conversation_timestamp": "local only"})
+    conversation = replace(user, metadata={"conversation_timestamp": "local only", "continuity_id": "seed",
+                                           "from_user_id": 42, "source_metadata": {"origin": "fixture"},
+                                           "control_payload": {"historical": True}})
     rows, bodies = exchange(build, shape, [
         step((conversation,)), step(model=False), step(),
-        step((replace(conversation, metadata={"conversation_timestamp": "other", "future_policy": True}),), refused=True),
+        step((replace(conversation, metadata={**conversation.metadata, "future_policy": True}),), refused=True),
     ])
     assert [row["admissions"] for row in rows] == [1, 1, 1, 0]
     assert len(bodies) == 3 and bodies[0] == bodies[1] == bodies[2]

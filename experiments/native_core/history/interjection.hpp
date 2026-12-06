@@ -89,9 +89,7 @@ inline ir::Result<ir::Message> merge_interjection(std::vector<InterjectionSource
     // A merged source is a durable provenance record, not model input.
     // Preserve the individual source's typed annotations in its old format.
     auto local = std::move(current.metadata);
-    ir::export_conversation_annotation(local, "conversation_origin", current.owner.conversation.origin);
-    ir::export_conversation_annotation(local, "conversation_timestamp", current.owner.conversation.timestamp);
-    ir::export_interjection_sources(local, current.owner.conversation.sources);
+    ir::export_conversation_record(local, current.owner.conversation);
     source.source_metadata = std::move(local);
     std::string text;
     for(auto& part : current.parts) {
