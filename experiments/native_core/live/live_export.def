@@ -691,6 +691,23 @@ BEGIN_CLASS(pal_live, CompactCheckpoint)
 END_CLASS
 #endif
 
+// Cold resident identity projection publication and immutable prompt reads.
+BEGIN_CLASS(pal_live, IdentityProjection)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(publish)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::identity::PublishCode, ::pal::native_v1::identity::Snapshot)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(ready)
+        DECL_MEMBER_FUNCTION(bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::identity::Snapshot)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(prompt)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::identity::PromptText, ::pal::native_v1::identity::PromptSelection)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 // Stateless prompt fragment placement and ordering.
 BEGIN_CLASS(pal_live, PromptLayout)
     DECL_CONSTRUCTOR(unsigned)

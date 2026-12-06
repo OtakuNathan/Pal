@@ -125,7 +125,6 @@ def compose_runtime(
     # Bootstrap only wires the in-process runtime graph. Any first-run
     # provisioning and database-file ownership live in wizard.
     warmup_jieba()
-    identity_service = IdentityService(repository=IdentityRepository())
     llm_repository = LLMEndpointRepository()
     runtime_settings_repository = RuntimeSettingRepository()
 
@@ -144,6 +143,11 @@ def compose_runtime(
     from pal.core.native_backend import load_native_extension
     native_module = load_native_extension() if native_core else None
     native_profile = select_native_profile(native_module, registration.runtime.runtime_root, os.environ)
+    from pal.identity.native_projection import NativeIdentityProjection
+    identity_service = IdentityService(
+        repository=IdentityRepository(),
+        native_projection=NativeIdentityProjection(native_module) if native_module is not None else None,
+    )
     if native_core:
         logging.getLogger(__name__).info("native resident composition %s", asdict(native_profile))
     native_snapshot_requested = native_profile.snapshot
