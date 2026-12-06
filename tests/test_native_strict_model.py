@@ -453,3 +453,20 @@ def test_strict_compact_checks_endpoint_before_touching_source_or_successor(nati
         assert checked == [("compact", None)]
     finally:
         host.close()
+
+
+@pytest.mark.parametrize("declared,allowed,persisted,default,expected", [
+    (("high", "low"), ("low", "high"), "low", "high", (0, "low", False)),
+    (("high", "low"), ("low", "high"), "old", "low", (0, "low", True)),
+    (("high", "low"), None, "", "obsolete", (0, "high", True)),
+    (("medium",), ("low", "high"), "", "medium", (1, None, False)),
+    (("unknown",), None, "", "", (1, None, False)),
+    ((), None, "", "", (0, None, False)),
+])
+def test_native_model_effort_setting_value_contract(native_module, declared, allowed, persisted, default, expected):
+    host = NativeModelHost(native_module)
+    try:
+        assert host.resolve_effort_setting is not None
+        assert host.resolve_effort_setting((declared, allowed, persisted, default)) == expected
+    finally:
+        host.close()

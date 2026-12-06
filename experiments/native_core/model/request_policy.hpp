@@ -32,6 +32,18 @@ struct Decision {
   std::optional<std::uint64_t> budget{};
   std::optional<ir::ReasoningContext> context{};
 };
+enum class EffortSettingCode { ok, invalid_declaration };
+struct EffortSettingInput {
+  std::vector<std::string> declared;
+  std::optional<std::vector<std::string>> allowed;
+  std::string persisted, default_level;
+};
+struct EffortSettingDecision {
+  EffortSettingCode code;
+  std::optional<std::string> effective;
+  bool needs_persistence = false;
+};
+[[gnu::visibility("default")]] EffortSettingDecision resolve_effort_setting(EffortSettingInput input) noexcept;
 struct RetainedDecision {
   Decision decision;
   std::optional<ir::ResolvedPolicy> resolved;

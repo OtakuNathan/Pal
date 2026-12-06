@@ -3383,9 +3383,29 @@ class LLMRuntime:
         endpoint = self._endpoint_by_id(selected)
         return [endpoint] if endpoint is not None else []
 
+    def _native_effort_setting(self, endpoint: LLMEndpointModel, persisted: str) -> tuple[tuple[str, ...], str | None, bool]:
+        invoker = self.endpoint_invoker
+        assert isinstance(invoker, ShapeEndpointInvoker)
+        host = invoker.native_model_host
+        if host is None or host.resolve_effort_setting is None:
+            raise RuntimeError("native model effort setting owner unavailable")
+        declared = LLMEndpointSpec.from_value(endpoint).thinking_levels_blob
+        allowed = invoker.model_binding_policy(endpoint, {}).effort_allowed_levels
+        default = str(getattr(endpoint, "default_thinking_level", None) or "")
+        code, effective, needs_persistence = host.resolve_effort_setting((declared, allowed, persisted, default))
+        if code != 0:
+            raise ValueError(f"endpoint {endpoint.endpoint_id} declares unsupported thinking levels; allowed: {', '.join(allowed or ())}")
+        return declared, effective, needs_persistence
+
     def _effective_thinking_level(self, endpoint: LLMEndpointModel | None, *, persist: bool = True) -> str | None:
         if endpoint is None:
             return None
+        if self._native_model_required() and not _is_stub_endpoint(endpoint):
+            persisted = str(self.settings_repository.get_think_level(endpoint.endpoint_id) or "").strip().lower()
+            _, effective, needs_persistence = self._native_effort_setting(endpoint, persisted)
+            if persist and needs_persistence and effective is not None:
+                self.settings_repository.set_think_level(endpoint.endpoint_id, effective)
+            return effective
         levels = self._thinking_levels(endpoint)
         if not levels:
             return None
@@ -3402,13 +3422,10 @@ class LLMRuntime:
         return effective
 
     def _thinking_levels(self, endpoint: LLMEndpointModel) -> tuple[str, ...]:
-        declared = LLMEndpointSpec.from_value(endpoint).thinking_levels_blob
         if self._native_model_required() and not _is_stub_endpoint(endpoint):
-            assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
-            allowed = self.endpoint_invoker.model_binding_policy(endpoint, {}).effort_allowed_levels
-            if allowed is not None and any(level not in allowed for level in declared):
-                raise ValueError(f"endpoint {endpoint.endpoint_id} declares unsupported thinking levels; allowed: {', '.join(allowed)}")
-        return declared
+            declared, _, _ = self._native_effort_setting(endpoint, "")
+            return declared
+        return LLMEndpointSpec.from_value(endpoint).thinking_levels_blob
 
     def _endpoint_by_id(self, endpoint_id: str | None) -> LLMEndpointModel | None:
         normalized = str(endpoint_id or "").strip()

@@ -893,6 +893,9 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(compile_retained_request_policy)
     DECL_CALLABLE(::pal::native_v1::model::policy::RetainedDecision, ::pal::native_v1::model::policy::Input)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(resolve_effort_setting)
+    DECL_CALLABLE(::pal::native_v1::model::policy::EffortSettingDecision, ::pal::native_v1::model::policy::EffortSettingInput)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(compile_request_policy)
     DECL_CALLABLE(::pal::native_v1::model::policy::Decision, ::pal::native_v1::model::policy::Input)
 END_CALLABLE_GROUP

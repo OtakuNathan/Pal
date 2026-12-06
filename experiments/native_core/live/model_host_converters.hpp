@@ -283,6 +283,41 @@ template <> struct py_backend::converter<::pal::native_v1::model::recovery_polic
                                                     static_cast<unsigned long long>(value.continuations)));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::policy::EffortSettingInput> {
+  using Input = ::pal::native_v1::model::policy::EffortSettingInput;
+  static optional<Input> from(context_t& ctx, PyObject* value) {
+    if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 4) return {};
+    auto strings = [&](PyObject* items) -> optional<std::vector<std::string>> {
+      if(!PyTuple_CheckExact(items)) return {};
+      std::vector<std::string> result;
+      result.reserve(PyTuple_GET_SIZE(items));
+      for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(items); ++i) {
+        auto item = converter<std::string>::from(ctx, PyTuple_GET_ITEM(items, i));
+        if(!item) return {};
+        result.push_back(std::move(*item));
+      }
+      return result;
+    };
+    auto declared = strings(PyTuple_GET_ITEM(value, 0));
+    auto* raw_allowed = PyTuple_GET_ITEM(value, 1);
+    auto persisted = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 2));
+    auto default_level = converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 3));
+    if(!declared || !persisted || !default_level) return {};
+    std::optional<std::vector<std::string>> allowed;
+    if(raw_allowed != Py_None) {
+      auto parsed = strings(raw_allowed);
+      if(!parsed) return {};
+      allowed = std::move(*parsed);
+    }
+    return Input{std::move(*declared), std::move(allowed), std::move(*persisted), std::move(*default_level)};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::policy::EffortSettingDecision> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::policy::EffortSettingDecision value) {
+    auto* effective = value.effective ? converter<std::string>::to(ctx, *value.effective) : Py_NewRef(Py_None);
+    return history_py_detail::checked(Py_BuildValue("(iNN)", static_cast<int>(value.code), effective, PyBool_FromLong(value.needs_persistence)));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::policy::Input> {
   using Input = ::pal::native_v1::model::policy::Input;
   static optional<Input> from(context_t&, PyObject* value) {

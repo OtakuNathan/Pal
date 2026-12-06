@@ -1044,6 +1044,9 @@ class RequestPolicyCode(IntEnum):
 RequestPolicyValue = tuple[int, int, bool, bool, int, int, int, int, int, bool, int, int]
 RequestPolicyDecision = tuple[int, int, int, int, int]
 RetainedPolicyDecision = tuple[int, int, int, int, int, object | None]
+EffortSettingInput = tuple[tuple[str, ...], tuple[str, ...] | None, str, str]
+EffortSettingDecision = tuple[int, str | None, bool]
+
 
 
 class CompactAction(IntEnum):
@@ -1090,6 +1093,7 @@ class NativeModelModule(Protocol):
     MODEL_RECOVERY_REQUEST_ENABLED: int
     MODEL_RECOVERY_BUDGET_ENABLED: int
     def RecoveryTransaction(self, endpoint: str, policy: RecoveryPolicyInput, first: RecoveryFragmentValue, discard: bool, binding: object | None) -> NativeRecoveryTransaction: ...
+    def resolve_effort_setting(self, value: EffortSettingInput) -> EffortSettingDecision: ...
     def compile_request_policy(self, value: RequestPolicyValue) -> RequestPolicyDecision: ...
     def compile_retained_request_policy(self, value: RequestPolicyValue) -> RetainedPolicyDecision: ...
     def CompactAdmission(self, window: int, maximum: int, standard: int, pending: bool, tail: bool) -> NativeCompactAdmission: ...
@@ -1436,6 +1440,11 @@ class NativeModelHost:
             self.owns_recovery_budget = self.owns_recovery_requests and binding_module.MODEL_RECOVERY_BUDGET_ENABLED == 1
         except AttributeError:
             self.owns_recovery_budget = False
+        self.resolve_effort_setting: Callable[[EffortSettingInput], EffortSettingDecision] | None
+        try:
+            self.resolve_effort_setting = binding_module.resolve_effort_setting
+        except AttributeError:
+            self.resolve_effort_setting = None
         self.compile_policy: Callable[[RequestPolicyValue], RequestPolicyDecision | RetainedPolicyDecision] | None
         try:
             self.compile_policy = binding_module.compile_retained_request_policy
