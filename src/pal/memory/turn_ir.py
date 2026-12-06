@@ -415,6 +415,9 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
                                    whole: int, intra: int, ids: tuple[str, ...]) -> bool:
         return self._records.validate_native_submission(proof, fence, whole, intra, ids)
 
+    def restored_cut_extent(self, position: int, include_boundary: bool) -> tuple[int, int]:
+        return self._records.restored_cut_extent(position, include_boundary)
+
     def compare_restored_cut(self, original: list[Mapping[str, Any]], whole: int, intra: int) -> tuple[int, bool] | None:
         return self._records.compare_restored_cut(original, whole, intra)
 

@@ -109,6 +109,12 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableCheckpo
     return out.release();
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::TableCutExtent> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableCutExtent const& value) {
+    return history_py_detail::checked(Py_BuildValue("(iNNN)", static_cast<int>(value.outcome.code), table_py_detail::diagnostic(ctx, value.outcome),
+                                                    table_py_detail::number(value.total), table_py_detail::number(value.boundary_messages)));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::TableRestoreComparison> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableRestoreComparison const& value) {
     return history_py_detail::checked(Py_BuildValue("(iNNN)", static_cast<int>(value.outcome.code), table_py_detail::diagnostic(ctx, value.outcome),

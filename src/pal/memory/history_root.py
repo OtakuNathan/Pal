@@ -343,7 +343,7 @@ class HistoryRoot:
                 revision=revision,
                 left_generation=generation,
             )
-        total, boundary = self.store.read_range(turn_count, turn_count + bool(intra_messages))
+        total, boundary_messages = self.store.restored_cut_extent(turn_count, bool(intra_messages))
         if turn_count > total:
             raise HistoryRootError(
                 "restored cut exceeds the restored history",
@@ -357,7 +357,6 @@ class HistoryRoot:
                     turn_count=turn_count,
                     turn_total=total,
                 )
-            boundary_messages = len(boundary[0].messages)
             if intra_messages > boundary_messages:
                 raise HistoryRootError(
                     "restored intra cut splits messages that never existed",

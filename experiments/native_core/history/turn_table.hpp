@@ -43,6 +43,10 @@ struct TableCheckpoint {
   std::vector<std::uint8_t> payload{};
   std::string references{};
 };
+struct TableCutExtent {
+  TableOutcome outcome;
+  std::size_t total{}, boundary_messages{};
+};
 struct TableRestoreComparison {
   TableOutcome outcome;
   std::uint64_t intra{};
@@ -2191,6 +2195,14 @@ public:
     auto batch = visible_series(record);
     if(auto* e = std::get_if<TableOutcome>(&batch)) return {*e, {}};
     return encode_turn(Turn{record.turn.id, record.turn.state, record.draft->revision, record.turn.metadata, std::move(std::get<MessageSeries>(batch))});
+  }
+  [[nodiscard]] TableCutExtent restored_cut_extent(TableNumber position, bool include_boundary) const {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    auto total = current_.records.size();
+    if(!include_boundary || position.value >= total) return {{}, total, 0};
+    auto record = current_.records.begin();
+    std::advance(record, static_cast<std::ptrdiff_t>(position.value));
+    return {{}, total, visible_extent(*record)};
   }
   // Compare the old frozen prefix with the already prepared native
   // records, using the legacy payload equality contract. This is a cold
