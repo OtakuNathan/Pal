@@ -1,9 +1,12 @@
 """Typed cold settings operations, owned by the native model storage lane."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from enum import IntEnum
 from pathlib import Path
-from typing import Protocol
+from typing import Iterator, Protocol
 
 from pal.foundation import utc_now
 
@@ -26,11 +29,13 @@ class SettingsExtent(IntEnum):
 class SettingsKind(IntEnum):
     ACTIVE = 0
     EFFORT = 1
+    LITERAL = 2
 
 
 SettingsCommand = (
     tuple[int, str] | tuple[int, int, str] | tuple[int, int, str, str, str]
     | tuple[int, str | None, str, str, str]
+    | tuple[int, tuple[tuple[str, str | None], ...], tuple[tuple[str, str], ...], str]
 )
 SettingsReceipt = tuple[int, int, int, int, str | None]
 
@@ -41,13 +46,20 @@ class ModelSettingsHost(Protocol):
 
 
 class NativeSettingsError(RuntimeError):
-    def __init__(self, status: SettingsCode, sqlite_code: int, cleanup_code: int, extent: SettingsExtent):
+    def __init__(self, status: SettingsCode, sqlite_code: int, cleanup_code: int, extent: SettingsExtent, *, selection: bool = False):
         self.status, self.sqlite_code, self.cleanup_code, self.extent = status, sqlite_code, cleanup_code, extent
         if status is SettingsCode.STALE:
-            reason = "Active model configuration changed during selection."
+            reason = ("Active model configuration changed during selection." if selection
+                      else "Runtime settings changed during transaction.")
         else:
             reason = f"native model settings {status.name.lower()}"
         super().__init__(f"{reason} (sqlite={sqlite_code}, cleanup={cleanup_code}, extent={extent.name.lower()})")
+
+
+@dataclass
+class _PendingBatch:
+    reads: dict[str, str | None] = field(default_factory=dict)
+    writes: dict[str, str] = field(default_factory=dict)
 
 
 class NativeRuntimeSettingsRepository:
@@ -57,23 +69,69 @@ class NativeRuntimeSettingsRepository:
         if not host.owns_settings_store:
             raise RuntimeError("native model settings store contract unavailable")
         self._host = host
+        # The old plugin transaction context contributes detached values.
+        # It has no ownership of the SQLite connection or any durable state.
+        self._batches: ContextVar[tuple[_PendingBatch, ...]] = ContextVar("native_settings_batch", default=())
         self._call((0, str(database.resolve())))
 
     def _call(self, value: SettingsCommand, *, commit: bool = False) -> str | None:
         code, sqlite_code, cleanup, applied, result = self._host.apply_settings(value)
         status, extent = SettingsCode(code), SettingsExtent(applied)
         if status is not SettingsCode.OK:
-            raise NativeSettingsError(status, sqlite_code, cleanup, extent)
+            raise NativeSettingsError(status, sqlite_code, cleanup, extent, selection=value[0] == 3)
         if commit != (extent is SettingsExtent.COMMITTED) or extent is SettingsExtent.UNKNOWN:
             raise NativeSettingsError(SettingsCode.INVALID, sqlite_code, cleanup, extent)
         return result
 
+    def _read(self, key: str, kind: SettingsKind, endpoint: str) -> str | None:
+        batches = self._batches.get()
+        for batch in reversed(batches):
+            if key in batch.writes:
+                return batch.writes[key]
+            if key in batch.reads:
+                return batch.reads[key]
+        value = self._call((1, int(kind), endpoint))
+        if batches:
+            batches[-1].reads[key] = value
+        return value
+
+    def _write(self, key: str, kind: SettingsKind, endpoint: str, value: str) -> None:
+        batches = self._batches.get()
+        if batches:
+            batches[-1].writes[key] = value
+        else:
+            self._call((2, int(kind), endpoint, value, utc_now()), commit=True)
+
+    def get(self, setting_key: str, /) -> str | None:
+        key = str(setting_key)
+        return self._read(key, SettingsKind.LITERAL, key)
+
+    def set(self, setting_key: str, setting_value: str, /) -> str:
+        key, value = str(setting_key), str(setting_value)
+        self._write(key, SettingsKind.LITERAL, key, value)
+        return value
+
+    @contextmanager
+    def selection_transaction(self) -> Iterator[None]:
+        parent = self._batches.get()
+        pending = _PendingBatch()
+        token = self._batches.set((*parent, pending))
+        try:
+            yield
+            if parent:
+                parent[-1].reads.update(pending.reads)
+                parent[-1].writes.update(pending.writes)
+            elif pending.writes:
+                self._call((4, tuple(pending.reads.items()), tuple(pending.writes.items()), utc_now()), commit=True)
+        finally:
+            self._batches.reset(token)
+
     def get_active_llm_endpoint_id(self) -> str | None:
-        value = (self._call((1, int(SettingsKind.ACTIVE), "")) or "").strip()
+        value = (self._read("active_llm_endpoint_id", SettingsKind.ACTIVE, "") or "").strip()
         return value or None
 
     def set_active_llm_endpoint_id(self, endpoint_id: str) -> None:
-        self._call((2, int(SettingsKind.ACTIVE), "", str(endpoint_id).strip(), utc_now()), commit=True)
+        self._write("active_llm_endpoint_id", SettingsKind.ACTIVE, "", str(endpoint_id).strip())
 
     @staticmethod
     def _endpoint(endpoint_id: str) -> str:
@@ -83,18 +141,22 @@ class NativeRuntimeSettingsRepository:
         return endpoint
 
     def get_think_level(self, endpoint_id: str) -> str | None:
-        return self._call((1, int(SettingsKind.EFFORT), self._endpoint(endpoint_id)))
+        endpoint = self._endpoint(endpoint_id)
+        return self._read("think_level:" + endpoint, SettingsKind.EFFORT, endpoint)
 
     def set_think_level(self, endpoint_id: str, think_level: str) -> None:
         level = str(think_level or "").strip()
         if not level:
             raise ValueError("think_level must be non-empty")
-        self._call((2, int(SettingsKind.EFFORT), self._endpoint(endpoint_id), level, utc_now()), commit=True)
+        endpoint = self._endpoint(endpoint_id)
+        self._write("think_level:" + endpoint, SettingsKind.EFFORT, endpoint, level)
 
     def commit_selection(self, expected: str | None, target: str, effort: str) -> None:
         level = str(effort or "").strip()
         if not level:
             raise ValueError("think_level must be non-empty")
+        if self._batches.get():
+            raise RuntimeError("model selection cannot commit inside a plugin settings batch")
         self._call((3, expected, self._endpoint(target), level, utc_now()), commit=True)
 
     def ensure_defaults(self) -> None:

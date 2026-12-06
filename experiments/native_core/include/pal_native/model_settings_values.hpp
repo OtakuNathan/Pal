@@ -2,6 +2,7 @@
 #include <optional>
 #include <string>
 #include <variant>
+#include <vector>
 
 namespace pal::native_v1::model::settings {
 enum class Code { ok, unavailable, invalid, storage, stale, busy };
@@ -13,7 +14,7 @@ struct Reply {
   std::optional<std::string> value{};
   explicit operator bool() const noexcept { return code == Code::ok; }
 };
-enum class Kind { active, effort };
+enum class Kind { active, effort, literal };
 struct Key {
   Kind kind;
   std::string endpoint;
@@ -34,5 +35,19 @@ struct Commit {
   std::optional<std::string> expected_active;
   std::string target, effort, timestamp;
 };
-using Command = std::variant<Configure, Read, Write, Commit>;
+struct Expectation {
+  std::string key;
+  std::optional<std::string> value;
+};
+struct Entry {
+  std::string key, value;
+};
+// A plugin's cold transaction contributes detached reads and writes; the
+// owner validates every read and applies the complete batch atomically.
+struct Batch {
+  std::vector<Expectation> expected;
+  std::vector<Entry> writes;
+  std::string timestamp;
+};
+using Command = std::variant<Configure, Read, Write, Commit, Batch>;
 }

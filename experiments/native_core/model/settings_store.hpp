@@ -43,6 +43,7 @@ inline std::optional<std::string> normalized_active(std::optional<std::string> v
   return normalized.empty() ? std::nullopt : std::optional<std::string>(std::move(normalized));
 }
 inline std::optional<std::string> setting_key(Key key) {
+  if(key.kind == Kind::literal) return std::move(key.endpoint);
   if(key.kind == Kind::active) return key.endpoint.empty() ? std::optional<std::string>("active_llm_endpoint_id") : std::nullopt;
   if(key.kind != Kind::effort || key.endpoint.empty() || strip(key.endpoint) != key.endpoint) return {};
   return "think_level:" + key.endpoint;
@@ -115,6 +116,11 @@ class Store {
     database_.reset(); // do not use a connection whose transaction could not be settled
     return cause;
   }
+  Reply finish_transaction() noexcept {
+    auto code = sqlite3_exec(database_.get(), "COMMIT", nullptr, nullptr, nullptr);
+    if(code != SQLITE_OK) return rollback(detail::sqlite_failure(sqlite3_extended_errcode(database_.get())), true);
+    return {Code::ok, 0, 0, Extent::committed};
+  }
 
 public:
   [[nodiscard]] Reply configure(Configure value) {
@@ -159,9 +165,23 @@ public:
     if(!result) return rollback(std::move(result));
     result = write_key("active_llm_endpoint_id", std::move(value.target), std::move(value.timestamp));
     if(!result) return rollback(std::move(result));
-    code = sqlite3_exec(database_.get(), "COMMIT", nullptr, nullptr, nullptr);
-    if(code != SQLITE_OK) return rollback(detail::sqlite_failure(sqlite3_extended_errcode(database_.get())), true);
-    return {Code::ok, 0, 0, Extent::committed};
+    return finish_transaction();
+  }
+  [[nodiscard]] Reply batch(Batch value) {
+    if(!database_) return {Code::unavailable};
+    if(value.timestamp.empty() || value.writes.empty()) return {Code::invalid};
+    auto code = sqlite3_exec(database_.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr);
+    if(code != SQLITE_OK) return detail::sqlite_failure(sqlite3_extended_errcode(database_.get()));
+    for(auto& expected : value.expected) {
+      auto current = read_key(std::move(expected.key));
+      if(!current) return rollback(std::move(current));
+      if(current.value != expected.value) return rollback({Code::stale});
+    }
+    for(auto& entry : value.writes) {
+      auto result = write_key(std::move(entry.key), std::move(entry.value), value.timestamp);
+      if(!result) return rollback(std::move(result));
+    }
+    return finish_transaction();
   }
   [[nodiscard]] Reply apply(Command value) {
     return std::visit(
@@ -170,7 +190,8 @@ public:
           if constexpr(std::is_same_v<T, Configure>) return configure(std::move(command));
           else if constexpr(std::is_same_v<T, Read>) return read(std::move(command));
           else if constexpr(std::is_same_v<T, Write>) return write(std::move(command));
-          else return commit(std::move(command));
+          else if constexpr(std::is_same_v<T, Commit>) return commit(std::move(command));
+          else return batch(std::move(command));
         },
         std::move(value));
   }

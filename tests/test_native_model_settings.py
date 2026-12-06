@@ -125,3 +125,41 @@ def test_native_runtime_selection_uses_actual_sqlite_owner(native_module, tmp_pa
         assert rows(path)["think_level:b"] == "high"
     finally:
         runtime.close()
+
+
+def test_native_settings_port_preserves_plugin_batch_contract(native_module, tmp_path):
+    from pal.cache_reminder.settings import configure_cache_reminder_settings
+    from pal.llm.settings_contracts import LLM_SETTINGS
+
+    host = NativeModelHost(native_module)
+    path = prepare_database(tmp_path / "fixture.sqlite")
+    try:
+        store = NativeRuntimeSettingsRepository(host, path)
+        LLM_SETTINGS.validate(store)
+        updated = configure_cache_reminder_settings(store, enabled=False, mode="keep-alive", lead_seconds=90)
+        assert not updated.enabled and updated.mode == "keep-alive" and updated.lead_seconds == 90
+        assert rows(path)["cache_policy_mode"] == "keep-alive"
+
+        with store.selection_transaction():
+            store.set("test-a", "one")
+            assert store.get("test-a") == "one" and "test-a" not in rows(path)
+            with pytest.raises(ValueError):
+                with store.selection_transaction():
+                    store.set("test-a", "discard")
+                    raise ValueError("fixture abort")
+            assert store.get("test-a") == "one"
+            with store.selection_transaction():
+                store.set("test-b", "two")
+            assert store.get("test-b") == "two"
+        assert rows(path)["test-a"] == "one" and rows(path)["test-b"] == "two"
+
+        with pytest.raises(NativeSettingsError) as stale:
+            with store.selection_transaction():
+                assert store.get("test-a") == "one"
+                with sqlite3.connect(path) as db:
+                    db.execute("UPDATE pal_runtime_settings SET setting_value='external' WHERE setting_key='test-a'")
+                store.set("test-b", "not committed")
+        assert stale.value.status is SettingsCode.STALE
+        assert rows(path)["test-a"] == "external" and rows(path)["test-b"] == "two"
+    finally:
+        host.close()

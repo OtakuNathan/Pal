@@ -17,7 +17,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::settings::Comm
     if((*code == 1 && count == 3) || (*code == 2 && count == 5)) {
       auto kind = history_py_detail::integer(PyTuple_GET_ITEM(value, 1));
       auto endpoint = text(ctx, PyTuple_GET_ITEM(value, 2));
-      if(!kind || *kind > 1 || !endpoint) return {};
+      if(!kind || *kind > 2 || !endpoint) return {};
       Key key{static_cast<Kind>(*kind), std::move(*endpoint)};
       if(*code == 1) return Value(Read{std::move(key)});
       auto setting = text(ctx, PyTuple_GET_ITEM(value, 3));
@@ -37,6 +37,37 @@ template <> struct py_backend::converter<::pal::native_v1::model::settings::Comm
       auto stamp = text(ctx, PyTuple_GET_ITEM(value, 4));
       if(!target || !effort || !stamp) return {};
       return Value(Commit{std::move(expected), std::move(*target), std::move(*effort), std::move(*stamp)});
+    }
+    if(*code == 4 && count == 4) {
+      auto* reads = PyTuple_GET_ITEM(value, 1);
+      auto* writes = PyTuple_GET_ITEM(value, 2);
+      auto stamp = text(ctx, PyTuple_GET_ITEM(value, 3));
+      if(!PyTuple_CheckExact(reads) || !PyTuple_CheckExact(writes) || !stamp) return {};
+      Batch batch{{}, {}, std::move(*stamp)};
+      batch.expected.reserve(PyTuple_GET_SIZE(reads));
+      batch.writes.reserve(PyTuple_GET_SIZE(writes));
+      for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(reads); ++i) {
+        auto* pair = PyTuple_GET_ITEM(reads, i);
+        if(!catalog_py_detail::tuple(pair, 2)) return {};
+        auto key = text(ctx, PyTuple_GET_ITEM(pair, 0));
+        if(!key) return {};
+        std::optional<std::string> expected;
+        if(auto* raw = PyTuple_GET_ITEM(pair, 1); raw != Py_None) {
+          auto parsed = text(ctx, raw);
+          if(!parsed) return {};
+          expected.emplace(std::move(*parsed));
+        }
+        batch.expected.push_back({std::move(*key), std::move(expected)});
+      }
+      for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(writes); ++i) {
+        auto* pair = PyTuple_GET_ITEM(writes, i);
+        if(!catalog_py_detail::tuple(pair, 2)) return {};
+        auto key = text(ctx, PyTuple_GET_ITEM(pair, 0));
+        auto setting = text(ctx, PyTuple_GET_ITEM(pair, 1));
+        if(!key || !setting) return {};
+        batch.writes.push_back({std::move(*key), std::move(*setting)});
+      }
+      return Value(std::move(batch));
     }
     return {};
   }
