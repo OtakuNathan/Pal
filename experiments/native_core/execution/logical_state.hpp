@@ -22,7 +22,7 @@ struct RestoreMachine final : jacquard::LogicalRestorePhase::Machine<RestoreMach
 };
 static_assert(LifetimeMachine::validate_rulebook());
 static_assert(RestoreMachine::validate_rulebook());
-enum class Code { ok = 0, invalid, retired, missing, overflow, stale, closed, full };
+enum class Code { ok = 0, invalid, retired, missing, overflow, stale, closed, full, allocation_failed, indeterminate, unavailable };
 template <class T> struct Receipt {
   Code code;
   T value{};

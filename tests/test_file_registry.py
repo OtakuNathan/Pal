@@ -8,6 +8,57 @@ from pal.execution.file_registry import FileRegistry, FileRegistryError
 from pal.execution.session_state import FileDeliveryManifest
 
 
+def test_backend_factory_retires_replaced_and_rejected_candidates(tmp_path):
+    from pal.execution.session_state import InMemoryLogicalExecutionState
+    created = []
+    class Backend(InMemoryLogicalExecutionState):
+        closed = False
+        def __init__(self):
+            super().__init__()
+            created.append(self)
+        def close(self):
+            self.closed = True
+            super().close()
+    registry = FileRegistry(backend_factory=Backend)
+    registry.sync('scope', 0, {})
+    assert len(created) == 2 and created[0].closed and not created[1].closed
+    path = tmp_path / 'source.txt'
+    path.write_text('visible\n')
+    result = registry.execute('scope', 0, 'read', 'read', {'file_path': str(path)})
+    with pytest.raises(FileRegistryError):
+        registry.sync('scope', 1, {'forged': {'operation_id': 'missing', 'manifest': result['context_delivery']}})
+    assert created[-1].closed and not created[1].closed
+    assert registry.scopes['scope'].revision == 0
+    registry.sync('scope', 1, {'result': {'operation_id': 'read', 'manifest': result['context_delivery']}})
+    assert created[1].closed and not created[-1].closed
+    registry.close()
+    assert not registry.scopes and all(value.closed for value in created)
+    with pytest.raises(FileRegistryError):
+        registry.sync('new-scope', 0, {})
+
+
+def test_close_retains_failed_backend_for_explicit_cleanup():
+    from pal.execution.session_state import InMemoryLogicalExecutionState
+    class Backend(InMemoryLogicalExecutionState):
+        refuse = False
+        def close(self):
+            if self.refuse:
+                raise RuntimeError('retirement unconfirmed')
+            super().close()
+    registry = FileRegistry(backend_factory=Backend)
+    registry.sync('scope', 0, {})
+    backend = registry.scopes['scope'].backend
+    backend.refuse = True
+    with pytest.raises(RuntimeError, match='retirement unconfirmed'):
+        registry.close()
+    assert registry.scopes['scope'].backend is backend
+    with pytest.raises(FileRegistryError):
+        registry.sync('scope', 1, {})
+    backend.refuse = False
+    registry.close()
+    assert not registry.scopes
+
+
 @pytest.mark.skipif(os.name == 'nt', reason='Directory fsync is not available on Windows')
 def test_post_commit_failure_delivers_applied_and_failed_edit_receipts(tmp_path, monkeypatch):
     import stat

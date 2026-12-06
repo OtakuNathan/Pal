@@ -13,7 +13,18 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = ('file_read', 'file_edit', 'file_write', 'file_state',
-           'file_tool_contracts', 'session_state', 'file_registry')
+           'file_tool_contracts', 'session_state', 'file_registry', 'native_logical_state')
+NATIVE = (
+    'execution/logical_state.hpp', 'execution/logical_delivery.hpp',
+    'execution/owner_cell.hpp', 'execution/logical_lifetime_phase.inc',
+    'execution/logical_restore_phase.inc', 'detail/blocking_replies.hpp',
+    'live/execution_logical_converters.hpp', 'live/execution_logical.def',
+    'live/execution_logical_methods.inc',
+    'spec/LogicalLifetimePhase.tla', 'spec/LogicalLifetimePhase.cfg',
+    'spec/LogicalLifetimeSafety.tla', 'spec/LogicalLifetimeSafety.cfg',
+    'spec/LogicalRestorePhase.tla', 'spec/LogicalRestorePhase.cfg',
+    'spec/LogicalRestoreSafety.tla', 'spec/LogicalRestoreSafety.cfg',
+)
 
 
 def export(destination: Path, *, check: bool = False) -> None:
@@ -35,6 +46,14 @@ def export(destination: Path, *, check: bool = False) -> None:
         if 'from pal.' in source or 'import pal.' in source:
             raise ValueError(f'Unexpected Pal dependency in {path}')
         files[name] = source
+    # Compile the exact same authorization reducer, Lease cell, Portal seam
+    # and models as the resident. No worker-owned copy of file grant policy.
+    native_sources = {name: ROOT / 'experiments/native_core' / name for name in NATIVE}
+    native_sources['tests/logical_state_driver.cpp'] = ROOT / 'tests/isolated_demo/developer/logical_state_driver.cpp'
+    for name, path in native_sources.items():
+        source = path.read_text()
+        hashes[str(path.relative_to(ROOT))] = hashlib.sha256(source.encode()).hexdigest()
+        files['native/' + name] = source
     # Source hashes also identify an uncommitted development revision exactly.
     revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     manifest = {'pal_revision': revision, 'source_sha256': hashes}
@@ -50,7 +69,9 @@ def export(destination: Path, *, check: bool = False) -> None:
         return
     destination.mkdir(parents=True, exist_ok=True)
     for name, text in files.items():
-        (destination / name).write_text(text)
+        target = destination / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
 
 
 if __name__ == '__main__':

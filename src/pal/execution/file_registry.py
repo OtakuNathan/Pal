@@ -6,6 +6,7 @@ caller and fences the worker epoch before entering this registry.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from collections.abc import Callable
 import hashlib
 import json
 import threading
@@ -14,7 +15,7 @@ from pal.execution.file_read import FileReadTool, SessionFileVisibilityCache
 from pal.execution.file_edit import FileEditTool
 from pal.execution.file_write import FileWriteTool
 from pal.execution.file_state import SessionFileStateCache
-from pal.execution.session_state import FileDeliveryManifest, InMemoryLogicalExecutionState
+from pal.execution.session_state import FileDeliveryManifest, InMemoryLogicalExecutionState, LogicalExecutionStateBackend
 from pal.execution.tool_facade import ToolExecutionError
 from pal.shared.diagnostics import exception_reason
 
@@ -25,9 +26,9 @@ class FileRegistryError(ValueError):
 
 @dataclass
 class _Scope:
+    backend: LogicalExecutionStateBackend
     revision: int = -1
     fingerprint: str = ''
-    backend: InMemoryLogicalExecutionState = field(default_factory=InMemoryLogicalExecutionState)
     staged: dict = field(default_factory=dict)
     retired_results: set = field(default_factory=set)
     retired_operations: set = field(default_factory=set)
@@ -62,18 +63,37 @@ def _validate_proof(original, delivered):
 
 
 class FileRegistry:
-    def __init__(self, *, capacity=4096):
+    def __init__(self, *, capacity=4096, backend_factory: Callable[[], LogicalExecutionStateBackend] = InMemoryLogicalExecutionState):
         self.scopes = {}
         self.capacity = capacity
         self.lock = threading.RLock()
+        self._backend_factory = backend_factory
+        self._closed = False
+
+    def close(self):
+        with self.lock:
+            self._closed = True
+            # Keep a failed owner reachable for explicit cleanup/retry.
+            failure = None
+            for scope, state in tuple(self.scopes.items()):
+                try:
+                    state.backend.close()
+                except Exception as exc:
+                    failure = failure or exc
+                else:
+                    del self.scopes[scope]
+            if failure is not None:
+                raise failure
 
     def _scope(self, scope):
+        if self._closed:
+            raise FileRegistryError('File registry is closed')
         if not isinstance(scope, str) or not scope or len(scope) > 512:
             raise FileRegistryError('Invalid file scope')
         if scope not in self.scopes:
             if len(self.scopes) >= self.capacity:
                 raise FileRegistryError('File scope capacity reached')
-            self.scopes[scope] = _Scope()
+            self.scopes[scope] = _Scope(backend=self._backend_factory())
         return self.scopes[scope]
 
     def sync(self, scope, revision, live, pending=(), closed=False, visible=None):
@@ -94,38 +114,46 @@ class FileRegistry:
                 return {'revision': revision}
             if state.closed or closed and (live or pending):
                 raise FileRegistryError('File scope is closed')
-            backend = InMemoryLogicalExecutionState()
-            backend.begin_input(execution_lifetime_id=scope, input_id=scope)
-            for result_id, item in live.items():
-                if (not isinstance(result_id, str) or not result_id or not isinstance(item, dict)
-                        or not isinstance(item.get('operation_id'), str) or not item['operation_id']):
-                    raise FileRegistryError('Invalid result identity')
-                oid = item['operation_id']
-                if result_id in state.retired_results or oid in state.retired_operations:
-                    raise FileRegistryError('Retired authority cannot be resurrected')
-                original = state.staged.get(oid)
-                if original is None:
-                    raise FileRegistryError('Unknown staged file result')
-                manifest = FileDeliveryManifest.from_dict(item['manifest'])
-                if manifest is None:
-                    raise FileRegistryError('Invalid file manifest')
-                delivery = manifest.to_dict()
-                _validate_proof(original, delivery)
-                if result_id in state.live and state.live[result_id] != item:
-                    raise FileRegistryError('Committed result identity is immutable')
-                delivery['result_id'] = result_id
-                backend.record_delivery(execution_lifetime_id=scope, delivery=delivery)
-            keep = set(pending) | {item['operation_id'] for item in live.values()}
-            if keep & state.retired_operations:
-                raise FileRegistryError('Retired operation cannot be staged again')
-            state.retired_results.update(set(state.live) - set(live))
-            state.retired_operations.update(set(state.staged) - keep)
-            state.staged = {oid: manifest for oid, manifest in state.staged.items() if oid in keep}
-            state.live = json.loads(json.dumps(live))
-            state.visible = frozenset(visible) if visible is not None else None
-            state.backend = backend
-            state.revision, state.fingerprint, state.closed = revision, fingerprint, closed
-            return {'revision': revision}
+            backend = self._backend_factory()
+            committed = False
+            try:
+                backend.begin_input(execution_lifetime_id=scope, input_id=scope)
+                for result_id, item in live.items():
+                    if (not isinstance(result_id, str) or not result_id or not isinstance(item, dict)
+                            or not isinstance(item.get('operation_id'), str) or not item['operation_id']):
+                        raise FileRegistryError('Invalid result identity')
+                    oid = item['operation_id']
+                    if result_id in state.retired_results or oid in state.retired_operations:
+                        raise FileRegistryError('Retired authority cannot be resurrected')
+                    original = state.staged.get(oid)
+                    if original is None:
+                        raise FileRegistryError('Unknown staged file result')
+                    manifest = FileDeliveryManifest.from_dict(item['manifest'])
+                    if manifest is None:
+                        raise FileRegistryError('Invalid file manifest')
+                    delivery = manifest.to_dict()
+                    _validate_proof(original, delivery)
+                    if result_id in state.live and state.live[result_id] != item:
+                        raise FileRegistryError('Committed result identity is immutable')
+                    delivery['result_id'] = result_id
+                    backend.record_delivery(execution_lifetime_id=scope, delivery=delivery)
+                keep = set(pending) | {item['operation_id'] for item in live.values()}
+                if keep & state.retired_operations:
+                    raise FileRegistryError('Retired operation cannot be staged again')
+                state.retired_results.update(set(state.live) - set(live))
+                state.retired_operations.update(set(state.staged) - keep)
+                state.staged = {oid: manifest for oid, manifest in state.staged.items() if oid in keep}
+                state.live = json.loads(json.dumps(live))
+                state.visible = frozenset(visible) if visible is not None else None
+                previous = state.backend
+                state.backend = backend
+                state.revision, state.fingerprint, state.closed = revision, fingerprint, closed
+                committed = True
+                previous.close()
+                return {'revision': revision}
+            finally:
+                if not committed:
+                    backend.close()
 
     def execute(self, scope, revision, operation_id, action, args):
         with self.lock:

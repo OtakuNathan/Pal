@@ -13,7 +13,6 @@ from pal.execution.session_state import (
     FileSnapshot, InMemoryLogicalExecutionState, LogicalExecutionContext, LogicalExecutionStateBackend,
     PreparedLogicalRestore, _delivery_result_id, _required, _validate_restore_contexts,
 )
-from pal.foundation.native_lifecycle_gate import NativeLifecycleGate
 
 Range: TypeAlias = tuple[int, int]
 Fragment: TypeAlias = tuple[int, int, int, int]
@@ -39,6 +38,9 @@ class LogicalCode(IntEnum):
     STALE = 5
     CLOSED = 6
     FULL = 7
+    ALLOCATION_FAILED = 8
+    INDETERMINATE = 9
+    UNAVAILABLE = 10
 
 
 class NativeLogicalError(RuntimeError):
@@ -76,6 +78,11 @@ class NativeLogicalBinding(Protocol):
 
 class NativeLogicalModule(Protocol):
     EXECUTION_LOGICAL_ENABLED: int
+
+
+class NativeLogicalGate(Protocol):
+    @property
+    def native_transport(self) -> object: ...
 
 
 def _status(operation: str, code: int, *accepted: LogicalCode) -> LogicalCode:
@@ -299,7 +306,7 @@ class NativeLogicalState:
         _accepted("reset", self._binding.logical_reset(self._store))
 
 
-def native_logical_state(module: object, gate: NativeLifecycleGate) -> NativeLogicalState:
+def native_logical_state(module: object, gate: NativeLogicalGate) -> NativeLogicalState:
     capability = cast(NativeLogicalModule, module)
     try:
         enabled = capability.EXECUTION_LOGICAL_ENABLED

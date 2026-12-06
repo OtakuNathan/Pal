@@ -226,6 +226,21 @@ operations take the typed visibility selection and return ranked aliases,
 scores and evidence; no callback or sidecar payload is transferred.
 
 
+`execution_logical.def`, `execution_logical_methods.inc` and the self-contained
+`execution_logical_converters.hpp` are also exported verbatim by
+`scripts/export_file_core.py`. The Shell standalone Worker compiles these
+same Portal members, reducer and Lease cells on its own FF lane. This shares
+file-grant policy without embedding a resident or sharing cross-process
+addresses. Numeric codes 8/9/10 add allocation failure, indeterminate accepted
+work and unavailable infrastructure; existing codes 0–7 are unchanged.
+The standalone lane can quarantine accepted STL failures. This does not
+make all linked resident code exception-free or migrate Python file I/O.
+The rebuilt checked resident passed its 198 logical/file contract cases;
+the registry lifecycle additions passed 18 cases, and architecture/typing
+ownership checks passed 129 cases. The paired Shell checkout additionally
+checks both DSO import orders and standalone grant/reference parity. These
+are local development results, not a release or runtime activation.
+
 `EXECUTION_LOGICAL_ENABLED=1` adds typed logical store operations to
 the existing ExecutionGate owner lane. The Python adapter routes
 portable envelopes through typed value receipts; store and restore

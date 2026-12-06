@@ -112,6 +112,17 @@ Notes:
   the existing FF owner lane. Logical snapshot bundle restore keeps the
   selected backend and publishes one exact detached candidate; no Python
   logical state map or lock survives on that path.
+- the standalone file-core exporter includes the same native logical reducer,
+  Lease owner cell, Portal declarations/converters/method bodies and Jacquard
+  models used by the resident, together with the portable Python adapter.
+  A standalone Worker supplies its own FF lane; it does not redefine grant
+  policy. `FileRegistry` accepts an explicit logical backend factory and
+  retires replaced/rejected stores and all stores at close. Its revision,
+  staged-proof maps, lock and synchronous file algorithms remain Python
+  compatibility ownership; exporting the native grant core does not migrate
+  those responsibilities. The added allocation/indeterminate/unavailable
+  codes preserve existing numeric statuses and let a lane quarantine an
+  accepted STL failure without reporting empty successful authority.
 - `PAL_NATIVE_EXECUTION_SNAPSHOT_PILOT=1` also selects native snapshot
   ownership on that lane. Typed file identities and owner categories,
   pending delivery, atomic successor transfer, restore pins and exact

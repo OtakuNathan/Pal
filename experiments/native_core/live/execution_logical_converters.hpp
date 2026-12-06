@@ -3,20 +3,40 @@ namespace portal {
 namespace logical_py_detail {
 using namespace ::pal::native_v1::execution::logical;
 using ContextT = py_backend::context_t;
+// This seam is shared with standalone file workers. It must not depend on
+// a resident history/catalog binding or duplicate their business policies.
+inline bool tuple(PyObject* value, Py_ssize_t size) noexcept { return PyTuple_CheckExact(value) && PyTuple_GET_SIZE(value) == size; }
+inline optional<std::string> text(ContextT& ctx, PyObject* value) {
+  if(!PyUnicode_CheckExact(value)) return {};
+  return py_backend::converter<std::string>::from(ctx, value);
+}
+inline optional<std::uint64_t> integer(PyObject* value) {
+  if(!PyLong_CheckExact(value)) return {};
+  auto number = PyLong_AsUnsignedLongLong(value);
+  if(PyErr_Occurred()) {
+    PyErr_Clear();
+    return {};
+  }
+  return optional<std::uint64_t>(number);
+}
+inline PyObject* checked(PyObject* value) {
+  if(!value) throw py_backend::python_error("logical Portal conversion failed");
+  return value;
+}
 template <class T> struct Reader;
 template <class T> struct Writer;
 template <class T> std::optional<T> read(ContextT& ctx, PyObject* v) { return Reader<T>::from(ctx, v); }
 template <class T> PyObject* write(ContextT& ctx, T const& v) { return Writer<T>::to(ctx, v); }
 template <> struct Reader<std::string> {
   static std::optional<std::string> from(ContextT& ctx, PyObject* v) {
-    auto result = catalog_py_detail::text(ctx, v);
+    auto result = text(ctx, v);
     if(!result) return {};
     return std::move(*result);
   }
 };
 template <> struct Reader<std::uint64_t> {
   static std::optional<std::uint64_t> from(ContextT&, PyObject* v) {
-    auto result = history_py_detail::integer(v);
+    auto result = integer(v);
     if(!result) return {};
     return *result;
   }
@@ -46,7 +66,7 @@ template <> struct Reader<SnapshotSource> {
   }
 };
 template <class... T, std::size_t... I> std::optional<std::tuple<T...>> fields_impl(ContextT& ctx, PyObject* v, std::index_sequence<I...>) {
-  if(!catalog_py_detail::tuple(v, sizeof...(T))) return {};
+  if(!tuple(v, sizeof...(T))) return {};
   std::tuple<std::optional<T>...> values{read<T>(ctx, PyTuple_GET_ITEM(v, I))...};
   if(!(std::get<I>(values).has_value() && ...)) return {};
   return std::tuple<T...>{std::move(*std::get<I>(values))...};
@@ -180,9 +200,9 @@ template <> struct Reader<StateBundle> {
   static std::optional<StateBundle> from(ContextT& c, PyObject* v) { return aggregate<StateBundle, StateData, Contexts>(c, v); }
 };
 template <class... T> PyObject* pack(ContextT& ctx, T const&... values) {
-  py_backend::object_ref result(history_py_detail::checked(PyTuple_New(sizeof...(T))), py_backend::ref_policy::owned);
+  py_backend::object_ref result(logical_py_detail::checked(PyTuple_New(sizeof...(T))), py_backend::ref_policy::owned);
   std::size_t i = 0;
-  (PyTuple_SET_ITEM(result.get(), i++, history_py_detail::checked(write(ctx, values))), ...);
+  (PyTuple_SET_ITEM(result.get(), i++, logical_py_detail::checked(write(ctx, values))), ...);
   return result.release();
 }
 template <> struct Writer<std::string> {
@@ -202,8 +222,8 @@ template <> struct Writer<SnapshotSource> {
 };
 template <class T> struct Writer<std::vector<T>> {
   static PyObject* to(ContextT& c, std::vector<T> const& values) {
-    py_backend::object_ref result(history_py_detail::checked(PyTuple_New(values.size())), py_backend::ref_policy::owned);
-    for(std::size_t i = 0; i < values.size(); ++i) PyTuple_SET_ITEM(result.get(), i, history_py_detail::checked(write(c, values[i])));
+    py_backend::object_ref result(logical_py_detail::checked(PyTuple_New(values.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < values.size(); ++i) PyTuple_SET_ITEM(result.get(), i, logical_py_detail::checked(write(c, values[i])));
     return result.release();
   }
 };
@@ -226,9 +246,9 @@ template <class... T> struct Writer<std::tuple<T...>> {
 };
 template <class T> struct Writer<std::map<std::string, T, std::less<>>> {
   static PyObject* to(ContextT& c, std::map<std::string, T, std::less<>> const& values) {
-    py_backend::object_ref result(history_py_detail::checked(PyTuple_New(values.size())), py_backend::ref_policy::owned);
+    py_backend::object_ref result(logical_py_detail::checked(PyTuple_New(values.size())), py_backend::ref_policy::owned);
     std::size_t i = 0;
-    for(auto const& [k, v] : values) PyTuple_SET_ITEM(result.get(), i++, history_py_detail::checked(pack(c, k, v)));
+    for(auto const& [k, v] : values) PyTuple_SET_ITEM(result.get(), i++, logical_py_detail::checked(pack(c, k, v)));
     return result.release();
   }
 };
@@ -286,8 +306,8 @@ PAL_LOGICAL_READER(StateBundle)
 template <class T> struct py_backend::converter<::pal::native_v1::execution::logical::Receipt<T>> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::execution::logical::Receipt<T> const& v) {
     using namespace ::pal::native_v1::execution::logical;
-    if(v.code != Code::ok) return history_py_detail::checked(Py_BuildValue("(iO)", static_cast<int>(v.code), Py_None));
-    return history_py_detail::checked(Py_BuildValue("(iN)", static_cast<int>(v.code), history_py_detail::checked(logical_py_detail::write(ctx, v.value))));
+    if(v.code != Code::ok) return logical_py_detail::checked(Py_BuildValue("(iO)", static_cast<int>(v.code), Py_None));
+    return logical_py_detail::checked(Py_BuildValue("(iN)", static_cast<int>(v.code), logical_py_detail::checked(logical_py_detail::write(ctx, v.value))));
   }
 };
 }

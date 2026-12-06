@@ -1,0 +1,69 @@
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_create)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<::pal::native_v1::execution::logical::StoreNumber>)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_retire)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_begin)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<::pal::native_v1::execution::logical::Context>, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::Begin)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_context)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<::pal::native_v1::execution::logical::Context>, ::pal::native_v1::execution::logical::StoreNumber, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_begin_turn)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<::pal::native_v1::execution::logical::Context>, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::BeginTurn)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_turn_context)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<::pal::native_v1::execution::logical::Context>, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::TurnQuery)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_forget_turn)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_set_visible)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::VisibleResults)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_visible)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<std::optional<std::vector<std::string>>>, ::pal::native_v1::execution::logical::StoreNumber, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_clear_visible)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_bundle)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<::pal::native_v1::execution::logical::StateBundle>, ::pal::native_v1::execution::logical::StoreNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_record)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<::pal::native_v1::execution::logical::Context>, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::DeliveryRequest)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_grant)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<std::optional<::pal::native_v1::execution::logical::Grant>>, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::GrantQuery)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_snapshot)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<std::optional<::pal::native_v1::execution::logical::Snapshot>>, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::FileQuery)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_set_snapshot)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::SnapshotRequest)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_invalidate)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::FileKey)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_retire_session)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_retire_results)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<std::vector<std::string>>, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::RetireResults)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_state)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<::pal::native_v1::execution::logical::StateData>, ::pal::native_v1::execution::logical::StoreNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_prepare)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Receipt<::pal::native_v1::execution::logical::CandidateNumber>, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::StateBundle)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_install)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::CandidateNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_discard)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber, ::pal::native_v1::execution::logical::CandidateNumber)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(logical_reset)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber)
+    END_MEMBER_CALLABLE_GROUP
