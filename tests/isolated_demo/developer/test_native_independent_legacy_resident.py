@@ -232,6 +232,7 @@ def test_independent_legacy_and_native_cross_shape_switches(legacy_root, native_
         ("zai-glm-5.4", "/chat/completions", "glm-5.4"),
         ("google-gemini-4-carbon", "/interactions", "gemini-4-carbon"),
     ]
+    observed = []
     for checkout, image, native in ((legacy_root, None, False), (source, artifact, True)):
         fixture = OperatorProvider()
         try:
@@ -243,8 +244,31 @@ def test_independent_legacy_and_native_cross_shape_switches(legacy_root, native_
                     actions += [("switch", target), f"Please answer ORACLE_SWITCH_{i}."]
                 output = run_host(args, env, root, actions, native=native, tag="matrix")
                 assert all("fixture reply" in output[i] for i in (0, 2, 4, 6)), output
-                for i, (_, path_suffix, model) in enumerate(targets):
-                    last = [body for path, body in fixture.requests if path.endswith(path_suffix) and body.get("model") == model]
-                    assert last and f"ORACLE_SWITCH_{i}" in json.dumps(last[-1]), (model, last)
+                # Restart with the last selected endpoint, without provisioning
+                # or another selection. The ordinary user payload is opaque
+                # Unicode text, not a JSON object or a local control record.
+                followup = 'ORACLE_RESTORE: 中文🌚 {"context_key": "literal"}'
+                restored = run_host(args, env, root, (followup,), native=native, tag="matrix-restored")
+                assert "fixture reply" in restored[0], restored
+                route_trace = []
+                for marker, path_suffix, model in [
+                    ("ORACLE_INITIAL", "/responses", "gpt-6.2-sol"),
+                    *((f"ORACLE_SWITCH_{i}", suffix, model) for i, (_, suffix, model) in enumerate(targets)),
+                    ("ORACLE_RESTORE", targets[-1][1], targets[-1][2]),
+                ]:
+                    matching = [(index, body) for index, (path, body) in enumerate(fixture.requests)
+                                if path.endswith(path_suffix) and body.get("model") == model
+                                and marker in json.dumps(body, ensure_ascii=False)]
+                    assert matching, (marker, model)
+                    index, body = matching[0]
+                    if marker == "ORACLE_RESTORE":
+                        wire = json.dumps(body, ensure_ascii=False)
+                        assert "ORACLE_SWITCH_2" in wire and "中文🌚" in wire, wire
+                        assert "literal" in wire
+                    route_trace.append((index, path_suffix, model))
+                assert [entry[0] for entry in route_trace] == sorted({entry[0] for entry in route_trace})
+                observed.append([(suffix, model) for _, suffix, model in route_trace])
         finally:
             fixture.close()
+
+    assert observed[0] == observed[1]
