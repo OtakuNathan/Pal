@@ -815,7 +815,9 @@ BEGIN_CLASS(pal_live, ExecutionGate)
     BEGIN_MEMBER_CALLABLE_GROUP(status)
         DECL_MEMBER_FUNCTION(int)
     END_MEMBER_CALLABLE_GROUP
+#define PAL_NATIVE_FILE_ASYNC_PORTAL 1
 #include "execution_logical.def"
+#undef PAL_NATIVE_FILE_ASYNC_PORTAL
     BEGIN_MEMBER_CALLABLE_GROUP(result_snapshot_create)
         DECL_MEMBER_FUNCTION(::pal::native_v1::execution::snapshots::Receipt<::pal::native_v1::execution::snapshots::LedgerNumber>, std::string)
     END_MEMBER_CALLABLE_GROUP

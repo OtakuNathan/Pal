@@ -26,6 +26,12 @@ NoticeAdvance == /\ ~freed /\ Notification!Next
   /\ (IF noticeEvent'="Close" THEN withdrawn ELSE TRUE)
   /\ (IF noticeEvent'="Refuse" THEN withdrawn /\ state="Queued" ELSE TRUE)
   /\ UNCHANGED <<state,event,work,done,applied,joined,retained,withdrawn,freed,metadata,round>>
+\* A retained-receipt query uses the generated Ready -> Running -> Ready
+\* relation, but cannot start another physical operation or erase its facts.
+\* Round 3 bounds this model to one query after up to two helper continuations.
+ReceiptQuery == /\ ~freed /\ ~withdrawn /\ notice="Opened" /\ round<3
+  /\ Next /\ event'="Continue" /\ round'=3 /\ metadata'=FALSE
+  /\ UNCHANGED <<notice,noticeEvent,work,done,applied,joined,retained,withdrawn,freed>>
 PhysicalWork == /\ ~freed /\ work /\ ~done /\ done'=TRUE /\ applied' \in BOOLEAN
   /\ UNCHANGED <<state,event,notice,noticeEvent,work,joined,retained,withdrawn,freed,metadata,round>>
 Withdraw == /\ ~freed /\ ~withdrawn /\ withdrawn'=TRUE
@@ -35,7 +41,7 @@ Metadata == /\ ~freed /\ state="Ready" /\ ~metadata /\ metadata'=TRUE
 Free == /\ ~freed /\ withdrawn
   /\ (EarlyFree \/ (state="Done" /\ notice="Closed")) /\ freed'=TRUE
   /\ UNCHANGED <<state,event,notice,noticeEvent,work,done,applied,joined,retained,withdrawn,metadata,round>>
-NextGuard == Advance \/ NoticeAdvance \/ PhysicalWork \/ Withdraw \/ Metadata \/ Free
+NextGuard == Advance \/ ReceiptQuery \/ NoticeAdvance \/ PhysicalWork \/ Withdraw \/ Metadata \/ Free
 SpecGuard == InitGuard /\ [][NextGuard]_vars
 PhysicalJoin == freed /\ work => joined
 PollJoin == freed => notice="Closed"

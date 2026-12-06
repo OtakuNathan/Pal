@@ -33,7 +33,10 @@ template <class Root> struct Bindings {
                                                                     [&](logical::Store const& store) { return file_mutation::admit(store, value); });
                   });
                   if(result.code == logical::Code::ok && result.value.accepted)
-                    helpers.inspect(intent, [&](file_mutation::Context const& value) { retain(registry, value); });
+                    helpers.inspect(intent, [&](file_mutation::Context const& value) {
+                      retain(registry, value);
+                      dispatcher.retain(task, value);
+                    });
                   return result;
                 };
                 auto finish = [&](file_mutation::HelperCompletion receipt, file_cancellation::Control control) {
@@ -43,7 +46,10 @@ template <class Root> struct Bindings {
                       return stores.template apply<logical::Status>(value.request.store,
                                                                     [&](logical::Store& store) { return file_mutation::publish(store, value); });
                     });
-                    if(result.value.context) retain(registry, *result.value.context, true);
+                    if(result.value.context) {
+                      retain(registry, *result.value.context, true);
+                      dispatcher.retain(task, *result.value.context);
+                    }
                   }
                   return result;
                 };

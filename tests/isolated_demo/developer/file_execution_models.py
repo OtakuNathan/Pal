@@ -1,7 +1,8 @@
 """Generated async file relations and bounded physical/poll join guards.
 
-One task, at most two helper continuations. This does not prove scheduling
-fairness, the FF queue budget or arbitrary C++ payload checks.
+One task, at most two helper continuations and one read-only receipt query.
+This does not prove scheduling fairness, the FF queue budget, repeated receipt
+queries, store ordering or arbitrary C++ payload checks.
 """
 import hashlib
 from pathlib import Path

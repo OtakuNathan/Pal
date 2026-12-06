@@ -29,7 +29,7 @@ PAL_FILE_FLOW(Lifetime, FileExecutionOwnerPhase);
 // Transport admission is distinct from scoped business admission. The Begin
 // and typed payload enter as owning Portal values, before any filesystem work.
 struct Request {
-  std::uint64_t kind = 0; // execute, synchronize, drain/close
+  std::uint64_t kind = 0; // registry execute, synchronize, drain/close, local store execute
   file_registry::Begin begin;
   std::optional<file_read::Request> read;
   std::optional<file_mutation::Request> mutation;
@@ -50,7 +50,8 @@ struct Output {
   file_registry::Error policy = file_registry::Error::none;
   // monostate is an admitted input-validation result supplied by the host
   // presentation layer; it has performed no filesystem work.
-  using Value = std::variant<std::monostate, file_read::Result, file_mutation::Result, file_mutation::Prepared, file_mutation::Claimed>;
+  using Value = std::variant<std::monostate, file_read::Result, file_mutation::Result, file_mutation::Prepared, file_mutation::Claimed,
+                             std::optional<file_registry::Effect>>;
   Value value;
 };
 inline constexpr std::size_t work_capacity = 32;
@@ -86,6 +87,7 @@ public:
     int fd = -1, notice_error = 0;
     std::uint64_t order = 0, ticket = 0, helper = 0;
     logical::StoreNumber store{};
+    std::optional<file_registry::Effect> effect;
     std::size_t round = 0;
     bool claimed = false;
     explicit Node(Request value, Ticket number, file_cancellation::Control cancellation, Host route, int descriptor) noexcept
@@ -188,7 +190,7 @@ public:
       node.reset();
       host.release(host.route);
     };
-    if(node->request.kind > 2 || lifetime_.state() == Lifetime::State::Stopping || lifetime_.state() == Lifetime::State::Closed ||
+    if(node->request.kind > 3 || lifetime_.state() == Lifetime::State::Stopping || lifetime_.state() == Lifetime::State::Closed ||
        (!accepting() && node->request.kind != 2)) {
       refuse(Wake::closed);
       return;
@@ -204,6 +206,10 @@ public:
     require(node->notice.dispatch<Notify::Event::Open>());
     node->poll.data = node.get();
     auto* live = node.get();
+    if(live->request.kind == 3) {
+      if(live->request.read) live->store = live->request.read->store;
+      else if(live->request.mutation) live->store = live->request.mutation->store;
+    }
     live->order = next_++;
     nodes_[live->task.slot] = std::move(node);
     if(live->request.kind == 2 && accepting()) require(lifetime_.dispatch<Lifetime::Event::Close>());
@@ -227,7 +233,13 @@ public:
       for(auto const& other : nodes_) {
         if(!other || other.get() == &node) continue;
         if(node.request.kind == 2) older |= other->request.kind != 2;
-        else older |= other->phase.state() == Flow::State::Queued && other->order < node.order && other->scope() == node.scope();
+        else {
+          bool same = other->scope() == node.scope();
+          if(node.request.kind == 3 || other->request.kind == 3)
+            same = node.request.kind == 3 && other->request.kind == 3 && same && node.store == other->store;
+          const bool held = other->phase.state() != Flow::State::Ack && other->phase.state() != Flow::State::Done;
+          older |= other->order < node.order && same && (other->phase.state() == Flow::State::Queued || (node.request.kind == 3 && held));
+        }
       }
       if(older) continue;
       if(node.request.kind == 2) {
@@ -254,6 +266,24 @@ public:
         if(node.request.begin.action == "read") output.value = file_read::RenderOperation::cancelled_result(cancellation);
         else output.value = file_mutation::Result{{}, cancellation};
         publish(node, std::move(output));
+        continue;
+      }
+      if(node.request.kind == 3) {
+        if(!node.request.begin.args_valid ||
+           (node.request.begin.action != "read" && node.request.begin.action != "write" && node.request.begin.action != "edit")) {
+          publish(node, {logical::Code::invalid});
+          continue;
+        }
+        if(node.request.read && node.request.begin.action == "read" && node.request.read->session == node.scope()) {
+          require(node.phase.dispatch<Flow::Event::Start>());
+          return Work{node.task, node.control, std::move(*node.request.read), false};
+        }
+        if(node.request.mutation && node.request.begin.action != "read" && node.request.mutation->authority.file.session == node.scope()) {
+          require(node.phase.dispatch<Flow::Event::Start>());
+          return Work{node.task, node.control, std::move(*node.request.mutation), node.request.helper};
+        }
+        if(node.request.read || node.request.mutation) publish(node, {logical::Code::invalid});
+        else publish(node, {}); // Host-only input diagnostic; no filesystem work.
         continue;
       }
       auto result = legacy([&] { return registry.begin(stores, std::move(node.request.begin), node.control); });
@@ -301,6 +331,7 @@ public:
       return;
     }
     require(node->phase.state() == Flow::State::Running);
+    if(auto* mutation = std::get_if<file_mutation::Result>(&output.value); mutation && mutation->context) retain(task, *mutation->context);
     publish(*node, std::move(output));
   }
   void offer_helper(Ticket task, logical::Receipt<file_mutation::Prepared> prepared) noexcept {
@@ -317,10 +348,26 @@ public:
     }
     complete(task, {prepared.code, file_registry::Error::none, std::move(prepared.value)});
   }
+  void retain(Ticket task, file_mutation::Context const& value) noexcept {
+    auto* node = find(task);
+    if(node)
+      node->effect.emplace(
+          file_registry::Effect{value.effect, static_cast<std::uint64_t>(value.failure), value.owner_code, value.plan.after_digest, value.plan.total});
+  }
+  bool uses_store(logical::StoreNumber store) const noexcept {
+    for(auto const& node : nodes_) {
+      if(!node || node->request.kind != 3 || node->store != store) continue;
+      if(node->phase.state() == Flow::State::Queued || node->phase.state() == Flow::State::Running || node->phase.state() == Flow::State::Detached ||
+         node->helper)
+        return true;
+    }
+    return false;
+  }
   bool cancel(file_registry::Cancel const& request) noexcept {
     for(auto const& node : nodes_) {
-      if(!node || node->request.kind || node->phase.state() != Flow::State::Queued || node->request.begin.scope != request.scope ||
-         node->request.begin.operation != request.operation || file_cancellation::kind(node->control) != file_cancellation::Kind::none)
+      if(!node || (node->request.kind != 0 && node->request.kind != 3) || (node->request.kind == 0 && node->phase.state() != Flow::State::Queued) ||
+         node->request.begin.scope != request.scope || node->request.begin.operation != request.operation ||
+         file_cancellation::kind(node->control) != file_cancellation::Kind::none)
         continue;
       node->control->cancel();
       return true;
@@ -366,6 +413,15 @@ public:
     if(!node) return;
     auto message = slots_->input(task);
     if(!message) return;
+    if(message->kind == 3 && node->round != 3 && node->round != 4 && (node->phase.state() == Flow::State::Ready || node->phase.state() == Flow::State::Ack)) {
+      const bool ready = node->phase.state() == Flow::State::Ready;
+      if(ready) require(node->phase.dispatch<Flow::Event::Continue>());
+      require(slots_->publish(task, Output{logical::Code::ok, file_registry::Error::none, node->effect}, true));
+      node->round = 5;
+      if(ready) require(node->phase.dispatch<Flow::Event::Complete>());
+      if(!send(*node, Wake::ready)) close_notice(*node);
+      return;
+    }
     if(node->phase.state() == Flow::State::Ack) {
       require(slots_->publish(task, Output{logical::Code::stale}, true));
       if(!send(*node, Wake::ready)) close_notice(*node);

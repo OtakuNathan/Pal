@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 import hashlib
 from pathlib import Path
 from threading import RLock
-from typing import Any, Mapping
+from typing import Any, cast, Mapping
 from uuid import uuid4
 
 from pal.execution.contracts import CapabilityResult
@@ -207,13 +207,10 @@ class FileReadTool:
 
         from pal.execution.native_logical_state import NativeLogicalState
         if isinstance(self.cache, SessionFileStateCache) and isinstance(self.cache.backend, NativeLogicalState):
-            if (not isinstance(self.visibility_cache, SessionFileVisibilityCache)
-                    or self.visibility_cache.backend is not self.cache.backend
-                    or self.visibility_cache.context.execution_lifetime_id != self.cache.context.execution_lifetime_id):
-                raise RuntimeError('native file read requires matching scoped visibility')
+            self._check_native_visibility()
             return self.cache.backend.read_file_view(resolved, session=self.cache.context.execution_lifetime_id, offset=offset,
                 blocks=_requested_blocks(args, offset, limit), multi=_used_explicit_ranges(args), defer=bool(self.defer_delivery),
-                cache_visible=self.cache.visible_result_ids, display_visible=self.visibility_cache.visible_result_ids)
+                cache_visible=self.cache.visible_result_ids, display_visible=cast(SessionFileVisibilityCache, self.visibility_cache).visible_result_ids)
 
         if not file_exists(resolved):
             msg = _ERROR_LLMS[ERR_FILE_NOT_FOUND]
@@ -503,7 +500,21 @@ class FileReadTool:
 
     async def ainvoke(self, args: dict[str, Any], **kwargs: Any) -> CapabilityResult:
         _ = kwargs
+        from pal.execution.native_logical_state import NativeLogicalState
+        if isinstance(self.cache, SessionFileStateCache) and isinstance(self.cache.backend, NativeLogicalState):
+            self._check_native_visibility()
+            return await self.cache.backend.ainvoke_file_tool('read', args,
+                session=self.cache.context.execution_lifetime_id, cache_visible=self.cache.visible_result_ids,
+                display_visible=cast(SessionFileVisibilityCache, self.visibility_cache).visible_result_ids, defer=bool(self.defer_delivery))
         return self.invoke(args)
+
+    def _check_native_visibility(self) -> None:
+        if not isinstance(self.cache, SessionFileStateCache):
+            raise RuntimeError('native read requires a scoped file cache')
+        if (not isinstance(self.visibility_cache, SessionFileVisibilityCache)
+                or self.visibility_cache.backend is not self.cache.backend
+                or self.visibility_cache.context.execution_lifetime_id != self.cache.context.execution_lifetime_id):
+            raise RuntimeError('native file read requires matching scoped visibility')
 
     @staticmethod
     def _validate_requested_blocks(args: dict[str, Any]) -> str | None:

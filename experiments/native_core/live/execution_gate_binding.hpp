@@ -15,6 +15,7 @@ namespace file_io = ::pal::native_v1::execution::file_io;
 namespace file_read = ::pal::native_v1::execution::file_read;
 namespace file_mutation = ::pal::native_v1::execution::file_mutation;
 namespace file_text = ::pal::native_v1::execution::file_text;
+namespace file_execution = ::pal::native_v1::execution::file_execution;
 namespace snapshots = ::pal::native_v1::execution::snapshots;
 class ExecutionGate {
   ::pal::native_v1::execution::GateLane lane_;
@@ -26,11 +27,16 @@ class ExecutionGate {
 
 public:
   explicit ExecutionGate(::pal::native_v1::execution::GateConfiguration config) : lane_(config.capacity, config.worker_capacity) {}
+  ~ExecutionGate() {
+    GateWithoutGil unlock;
+    (void)lane_.retire();
+  }
   int status() const noexcept { return static_cast<int>(lane_.status()); }
 
   using LogicalWithoutGil = GateWithoutGil;
 #include "execution_logical_methods.inc"
 #include "execution_file_registry_methods.inc"
+#include "execution_file_async_methods.inc"
   snapshots::Receipt<snapshots::LedgerNumber> result_snapshot_create(std::string root) noexcept {
     GateWithoutGil unlock;
     return lane_.snapshot_create(std::move(root));

@@ -16,7 +16,7 @@ from typing import Any, Protocol, TypeAlias
 from pal.execution.contracts import CapabilityResult
 from pal.execution.file_registry import FileRegistryError, _capability_payload, _execution_error
 from pal.execution.file_state import file_commit_port
-from pal.execution.native_file_registry import NativeFileRegistry, BeginValue, SyncValue, _delivery, _policy, _scope
+from pal.execution.native_file_registry import NativeFileRegistry, BeginValue, SyncValue, retained_failure, _delivery, _policy, _scope
 from pal.execution.native_file_read import ReadRequest, read_request, present_read
 from pal.execution.native_file_mutation import (MutationRequest, HelperPrepared,
     mutation_request, present_mutation, invoke_helper, finish_helper_reply, _before_effect)
@@ -39,7 +39,7 @@ class AsyncFileBinding(Protocol):
 class NativeFilePending:
     """One owning Portal call and its notification descriptor; single consumer."""
 
-    def __init__(self, registry: NativeFileRegistry, binding: AsyncFileBinding, *, kind: int,
+    def __init__(self, registry: NativeFileRegistry | None, binding: AsyncFileBinding, *, kind: int,
                  begin: BeginValue = ('', 0, '', '', True), read: ReadRequest | None = None,
                  mutation: MutationRequest | None = None, sync: SyncValue | None = None,
                  path: Path | None = None, early: CapabilityResult | Exception | None = None,
@@ -58,7 +58,7 @@ class NativeFilePending:
         try:
             code, self.ticket = binding.file_registry_submit((kind, begin, read, mutation, sync,
                 mutation is not None and file_commit_port.get() is not None, peer.fileno()))
-            if kind == 0:
+            if kind in (0, 3):
                 _before_effect('submit native asynchronous file operation', code)
             else:
                 _status('submit native asynchronous file operation', code)
@@ -97,18 +97,18 @@ class NativeFilePending:
                 hint = await loop.sock_recv(self._socket, 1)
             except asyncio.CancelledError as exc:
                 self.interrupted = self.interrupted or exc
-                if self.kind == 0:
+                if self.kind in (0, 3):
                     code, _ = self.binding.file_registry_cancel((self.begin[0], self.begin[2]))
                     _status('cancel native asynchronous file execution', code)
                 continue
             if hint == b'\x01':
                 continue
             if hint == b'\x03':
-                if self.kind == 0:
+                if self.kind in (0, 3):
                     _before_effect('admit native file notification', LogicalCode.CLOSED)
                 _status('admit native file notification', LogicalCode.CLOSED)
             if hint == b'\x02':
-                if self.kind == 0:
+                if self.kind in (0, 3):
                     _before_effect('admit native file notification', LogicalCode.UNAVAILABLE)
                 raise FileRegistryError('Native file notification admission refused')
             if not hint:
@@ -187,33 +187,51 @@ class NativeFilePending:
         return FileEditTool._present(self.file_path, self.path, self.edits or [], failures,
             state, '', result.plan.content, list(result.plan.applied), result.plan)
 
-    async def result(self) -> Any:
+    async def _failure(self, error: Exception) -> dict[str, Any]:
+        try:
+            self._feedback(3)
+            code, policy, tag, value = await self._next()
+            _status('query original native physical file receipt', code)
+            _policy(policy)
+        except Exception as query_error:
+            raise error from query_error
+        if tag != 5 or value is None:
+            raise error
+        return retained_failure(value, error)
+
+    async def result(self, *, capability: bool = False) -> Any:
         delivery = None
         payload: dict[str, Any] | None = None
+        presented: CapabilityResult | None = None
         try:
             try:
                 output = await self._next()
-                if self.kind:
+                if self.kind in (1, 2):
                     _status('complete native file synchronization', output[0])
                     _policy(output[1])
                     return {'revision': self.revision} if self.kind == 1 else None
                 try:
-                    payload = _capability_payload(await self._present(output))
+                    presented = await self._present(output)
+                    if capability:
+                        return presented
+                    payload = _capability_payload(presented)
                 except ToolExecutionError as exc:
+                    if capability:
+                        raise
                     payload = _execution_error(exc)
                 if payload.get('context_delivery'):
                     delivery = _delivery(payload['context_delivery'])
                 return payload
             except ToolExecutionError as exc:
-                if self.kind:
+                if capability or self.kind in (1, 2):
                     raise
                 payload = _execution_error(exc)
                 return payload
             except Exception as exc:
-                if self.kind:
+                if self.kind in (1, 2):
                     raise
-                payload = self.registry.presentation_failed(self.begin[0], self.begin[2], exc)
-                return payload
+                payload = await self._failure(exc)
+                return as_capability(payload) if capability else payload
         finally:
             try:
                 # Only a final value may finish registry metadata. Unclaimed
@@ -225,9 +243,11 @@ class NativeFilePending:
                         _status('finish native file execution metadata', ack[0])
                         _policy(ack[1])
                     except Exception as exc:
-                        if self.kind or payload is None:
+                        if presented is not None and payload is None:
+                            payload = _capability_payload(presented)
+                        if self.kind in (1, 2) or payload is None:
                             raise
-                        recovered = self.registry.presentation_failed(self.begin[0], self.begin[2], exc)
+                        recovered = await self._failure(exc)
                         # The physical operation and any partial edit report
                         # survive failure of the final metadata acknowledgement.
                         original = payload.get('structured') or {}
@@ -238,13 +258,15 @@ class NativeFilePending:
                         if isinstance(text, str) and text:
                             recovered['llm_text'] += '\nOriginal operation result:\n' + text
                             recovered['text'] = recovered['llm_text']
-                        return recovered
+                        return as_capability(recovered) if capability else recovered
             finally:
                 self._socket.close()
 
 
-def submit_execution(registry: NativeFileRegistry, binding: AsyncFileBinding, scope: object,
-                     revision: object, operation_id: str, action: str, args: object) -> NativeFilePending:
+def submit_execution(registry: NativeFileRegistry | None, binding: AsyncFileBinding, scope: object,
+                     revision: object, operation_id: str, action: str, args: object, *, store: int = 0,
+                     cache_visible: frozenset[str] | None = None, display_visible: frozenset[str] | None = None,
+                     defer: bool = True) -> NativeFilePending:
     scope = _scope(scope)
     if type(revision) is not int or revision < 0:
         raise FileRegistryError('Synchronize current file context before execution')
@@ -257,6 +279,8 @@ def submit_execution(registry: NativeFileRegistry, binding: AsyncFileBinding, sc
     failures: dict[int, CapabilityResult] | None = None
     file_path = ''
     if isinstance(args, dict):
+        if action == 'edit' and isinstance(args.get('edits'), list):
+            args = {**args, 'edits': [dict(item) if isinstance(item, dict) else item for item in args['edits']]}
         try:
             if action == 'read':
                 from pal.execution.file_read import _prepare_read, _requested_blocks, _used_explicit_ranges
@@ -265,8 +289,8 @@ def submit_execution(registry: NativeFileRegistry, binding: AsyncFileBinding, sc
                     early = read_input
                 else:
                     path, offset, limit = read_input
-                    read = read_request(0, path, session=scope, offset=offset, blocks=_requested_blocks(args, offset, limit),
-                        multi=_used_explicit_ranges(args), defer=True, cache_visible=None, display_visible=None)
+                    read = read_request(store, path, session=scope, offset=offset, blocks=_requested_blocks(args, offset, limit),
+                        multi=_used_explicit_ranges(args), defer=defer, cache_visible=cache_visible, display_visible=display_visible)
             elif action == 'write':
                 from pal.execution.file_write import _prepare_write
                 write_input = _prepare_write(args)
@@ -274,7 +298,7 @@ def submit_execution(registry: NativeFileRegistry, binding: AsyncFileBinding, sc
                     early = write_input
                 else:
                     path, content = write_input
-                    mutation = mutation_request(0, path, session=scope, content=content, edits=None, visible=None)
+                    mutation = mutation_request(store, path, session=scope, content=content, edits=None, visible=cache_visible)
             elif action == 'edit':
                 from pal.execution.file_edit import _prepare_edit, _err
                 from pal.execution.file_state import resolve_file_path
@@ -289,10 +313,19 @@ def submit_execution(registry: NativeFileRegistry, binding: AsyncFileBinding, sc
                     except (OSError, ValueError) as exc:
                         early = _err(RuntimeStatus.ERROR, str(exc), error_code='READ_FAILED', file_path=file_path)
                     else:
-                        mutation = mutation_request(0, path, session=scope, content='', edits=edits, visible=None)
+                        mutation = mutation_request(store, path, session=scope, content='', edits=edits, visible=cache_visible)
         except Exception as exc:
             # Native scope/revision/action policy still has the same precedence
             # over a tool input diagnostic as the synchronous shared contract.
             early = exc
-    return NativeFilePending(registry, binding, kind=0, begin=begin, read=read, mutation=mutation,
+    return NativeFilePending(registry, binding, kind=3 if store else 0, begin=begin, read=read, mutation=mutation,
         path=path, early=early, edits=edits, file_path=file_path, failures=failures)
+
+
+def as_capability(payload: dict[str, Any]) -> CapabilityResult:
+    from pal.execution.tool_facade import EffectReceipt, EffectOutcome
+    value = payload.get('effect_receipt')
+    receipt = EffectReceipt(outcome=EffectOutcome(value['outcome']), receipt=value['receipt']) if value is not None else None
+    return CapabilityResult(status=payload['status'], text=payload.get('text', ''), llm_text=payload['llm_text'],
+        structured=payload.get('structured'), effect_receipt=receipt, recovery_hint=payload.get('recovery_hint', ''),
+        context_delivery=payload.get('context_delivery'))

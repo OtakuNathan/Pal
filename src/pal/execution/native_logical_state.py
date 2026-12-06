@@ -225,6 +225,19 @@ class NativeLogicalState:
             return mutate(cast(NativeMutationBinding, self._binding), self._store, path, session=session, content=content, edits=edits, visible=visible)
         return self.run_file_operation(invoke) if native_file_observation_port.get() is None else invoke()
 
+    async def ainvoke_file_tool(self, action: str, args: dict[str, Any], *, session: str,
+                                cache_visible: frozenset[str] | None = None,
+                                display_visible: frozenset[str] | None = None, defer: bool = True) -> CapabilityResult:
+        from uuid import uuid4
+        from pal.execution.native_file_async import AsyncFileBinding, submit_execution
+        if not callable(getattr(self._binding, 'file_registry_submit', None)):
+            raise RuntimeError('native asynchronous file service capability required')
+        pending = submit_execution(None, cast(AsyncFileBinding, self._binding), session, 0, uuid4().hex,
+            action, args, store=self._store, cache_visible=cache_visible, display_visible=display_visible, defer=defer)
+        # FF owns cancellation and its physical outcome. A Python waiter cannot
+        # replace an already applied result with an unqualified cancellation.
+        return await pending.result(capability=True)
+
     def close(self) -> None:
         if self._owned:
             _accepted("retire store", self._binding.logical_retire(self._store), LogicalCode.CLOSED)

@@ -95,6 +95,10 @@ class FileWriteTool:
 
     async def ainvoke(self, args: dict[str, Any], **kwargs: Any) -> CapabilityResult:
         _ = kwargs
+        from pal.execution.native_logical_state import NativeLogicalState
+        if isinstance(self.cache, SessionFileStateCache) and isinstance(self.cache.backend, NativeLogicalState):
+            return await self.cache.backend.ainvoke_file_tool('write', args,
+                session=self.cache.context.execution_lifetime_id, cache_visible=self.cache.visible_result_ids)
         return self.invoke(args)
 
     def _create(self, resolved: Path, content: str) -> CapabilityResult:

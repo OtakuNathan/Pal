@@ -190,18 +190,22 @@ class NativeFileRegistry:
         code, retained = self._binding.file_registry_effect((scope, operation_id))
         if code or retained is None:
             raise exc
-        stage, uv_error, system_error, applied, synced, cancellation, started, failure, owner_code, digest, total = retained
-        # This is the exact native operation receipt, already retained
-        # before Portal conversion. A presentation failure cannot turn a
-        # known replacement into a blind retry.
-        reason = 'File execution finished, but presenting its result failed; inspect the retained receipt before retrying.'
-        return {'status': 'error', 'text': reason, 'llm_text': reason,
-            'structured': {'error_code': 'FILE_PRESENTATION_FAILED', 'presentation_failure': str(exc),
-                'stage': stage, 'uv_error': uv_error, 'system_error': system_error, 'applied': applied,
-                'directory_synced': synced, 'work_started': started, 'cancellation': cancellation,
-                'native_failure': failure, 'owner_code': owner_code, 'digest': digest, 'total_lines': total},
-            'effect_receipt': {'outcome': 'applied' if applied else 'unknown' if started else 'not_started', 'receipt': {}},
-            'recovery_hint': 'Read the current file and reconcile this operation; do not repeat an applied write.'}
+        return retained_failure(retained, exc)
+
+
+def retained_failure(retained: tuple[Any, ...], exc: Exception) -> dict[str, Any]:
+    stage, uv_error, system_error, applied, synced, cancellation, started, failure, owner_code, digest, total = retained
+    # This is the exact native operation receipt, already retained
+    # before Portal conversion. A presentation failure cannot turn a
+    # known replacement into a blind retry.
+    reason = 'File execution finished, but presenting its result failed; inspect the retained receipt before retrying.'
+    return {'status': 'error', 'text': reason, 'llm_text': reason,
+        'structured': {'error_code': 'FILE_PRESENTATION_FAILED', 'presentation_failure': str(exc),
+            'stage': stage, 'uv_error': uv_error, 'system_error': system_error, 'applied': applied,
+            'directory_synced': synced, 'work_started': started, 'cancellation': cancellation,
+            'native_failure': failure, 'owner_code': owner_code, 'digest': digest, 'total_lines': total},
+        'effect_receipt': {'outcome': 'applied' if applied else 'unknown' if started else 'not_started', 'receipt': {}},
+        'recovery_hint': 'Read the current file and reconcile this operation; do not repeat an applied write.'}
 
 
 def sync_request(scope: object, revision: object, live: object, pending: object = (),

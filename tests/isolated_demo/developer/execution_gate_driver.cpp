@@ -6,6 +6,8 @@
 #include <thread>
 #include <vector>
 #include <utility>
+#include <filesystem>
+#include <fstream>
 #if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__cpp_exceptions) || defined(__EXCEPTIONS))
 #error "Native lifecycle gate driver must compile with exceptions disabled"
 #endif
@@ -74,7 +76,135 @@ void terminal_refusal_order() {
   check(stale.receive() == GateCode::wrong_mount);
   check(lane.close() == GateCode::ok);
 }
+struct FilePending {
+  GateLane& lane;
+  int fd = -1;
+  file_execution::Ticket ticket;
+  FilePending(GateLane& owner, file_execution::Request request) : lane(owner) {
+    int pair[2];
+    check(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, pair) == 0);
+    fd = pair[0];
+    request.notice_fd = pair[1];
+    auto result = lane.file_registry_submit(std::move(request));
+    ::close(pair[1]);
+    check(result.code == logical::Code::ok);
+    ticket = result.task;
+  }
+  FilePending(FilePending const&) = delete;
+  ~FilePending() {
+    if(fd >= 0) ::close(fd);
+  }
+  file_execution::Output take() {
+    pollfd wait{fd, POLLIN, 0};
+    check(::poll(&wait, 1, 5000) == 1);
+    unsigned char wake = 0;
+    check(::recv(fd, &wake, 1, MSG_DONTWAIT) == 1 && wake == 1);
+    auto result = lane.file_registry_take(ticket);
+    check(result.code == logical::Code::ok);
+    return std::move(result.value);
+  }
+  void feedback(std::uint64_t kind = 0, std::uint64_t helper_kind = 0) {
+    auto result = lane.file_registry_feedback({ticket, kind, {}, helper_kind, true});
+    check(result.code == logical::Code::ok && result.value);
+  }
+  void done() {
+    feedback();
+    auto output = take();
+    check(output.code == logical::Code::ok && output.policy == file_registry::Error::none);
+  }
+};
+void local_file_async() {
+  uv_fs_t temporary{};
+  auto pattern = (std::filesystem::temp_directory_path() / "pal-gate-files-XXXXXX").string();
+  check(uv_fs_mkdtemp(nullptr, &temporary, pattern.c_str(), nullptr) == 0);
+  std::filesystem::path root(temporary.path);
+  uv_fs_req_cleanup(&temporary);
+  auto applied = [](file_execution::Output const& output) {
+    check(output.code == logical::Code::ok && output.policy == file_registry::Error::none);
+    auto const& value = std::get<file_mutation::Result>(output.value);
+    check(value.context && value.context->effect.applied && value.context->effect.directory_synced);
+  };
+  auto receipt = [](file_execution::Output const& output) {
+    check(output.code == logical::Code::ok && output.value.index() == 5);
+    auto const& value = std::get<std::optional<file_registry::Effect>>(output.value);
+    check(value && value->physical.applied && value->physical.directory_synced);
+  };
+  GateLane lane(8);
+  auto store = lane.logical_create();
+  auto other = lane.logical_create();
+  check(store.code == logical::Code::ok && other.code == logical::Code::ok);
+  for(auto id : {store.value, other.value}) {
+    auto begun = lane.logical_call<logical::Receipt<logical::Context>>(id, [](logical::Store& value) { return value.begin({"session", "input", 5}); });
+    check(begun.code == logical::Code::ok);
+  }
+  auto write = [&](std::string operation, logical::StoreNumber id, bool helper = false) {
+    auto path = (root / operation).string();
+    file_execution::Request request;
+    request.kind = 3;
+    request.begin = {"session", 0, operation, "write"};
+    request.helper = helper;
+    request.mutation = file_mutation::Request{id,
+                                              {{"session", path, std::string(64, '0')}, {}},
+                                              {{path}, 0},
+                                              {0, path, {}, {"native content\n"}},
+                                              {{path}, {(root / "locks").string()}, 2, {}, {}, false}};
+    return request;
+  };
+  {
+    FilePending first(lane, write("first", store.value));
+    applied(first.take());
+    FilePending queued(lane, write("queued", store.value));
+    FilePending independent(lane, write("independent", other.value));
+    applied(independent.take());
+    check(lane.close() == GateCode::busy);
+    check(lane.logical_retire(store.value).code == logical::Code::full);
+    check(lane.file_registry_cancel({"session", "queued"}).value);
+    // A cancellation does not overtake the earlier same-store metadata turn.
+    first.feedback(3);
+    receipt(first.take());
+    first.done();
+    auto cancelled = queued.take();
+    check(std::get<file_mutation::Result>(cancelled.value).cancellation != file_cancellation::Kind::none);
+    check(!std::filesystem::exists(root / "queued"));
+    queued.done();
+    independent.done();
+    // Querying the original ticket after ACK is read-only and keeps APPLIED.
+    first.feedback(3);
+    receipt(first.take());
+    check(lane.logical_retire(store.value).code == logical::Code::ok);
+  }
+  {
+    FilePending helper(lane, write("helper", other.value, true));
+    check(std::get<file_mutation::Prepared>(helper.take().value).intent);
+    check(lane.logical_retire(other.value).code == logical::Code::full);
+    helper.feedback(1);
+    check(std::get<file_mutation::Claimed>(helper.take().value).accepted);
+    {
+      std::ofstream file(root / "helper");
+      file << "native content\n";
+    }
+    helper.feedback(2);
+    applied(helper.take());
+    helper.feedback(3);
+    receipt(helper.take());
+    helper.done();
+    check(lane.logical_retire(other.value).code == logical::Code::ok);
+  }
+  check(lane.retire() == GateCode::ok);
+  check(lane.file_registry_take({}).code == logical::Code::closed);
+  // Forced retirement joins abandoned native work/polls without a host ACK.
+  {
+    GateLane forced(8);
+    auto id = forced.logical_create().value;
+    check(forced.logical_call<logical::Receipt<logical::Context>>(id, [](logical::Store& value) { return value.begin({"session", "input", 5}); }).code ==
+          logical::Code::ok);
+    FilePending abandoned(forced, write("abandoned", id));
+    check(forced.retire() == GateCode::ok);
+  }
+  std::filesystem::remove_all(root);
+}
 int main() {
+  local_file_async();
   terminal_refusal_order();
   GateLane bad(0);
   check(bad.status() == GateCode::invalid);

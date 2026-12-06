@@ -213,7 +213,10 @@ def get_file_state_cache() -> FileStateCache:
     return FileStateCache()
 
 
-def _tool_capability_result(tool: object, args: dict[str, object]) -> IntrospectionResult:
+FileTool = FileReadTool | FileEditTool | FileWriteTool
+
+
+def _tool_capability_result(tool: FileTool | PathDeleteTool | FileStateTool, args: dict[str, object]) -> IntrospectionResult:
     return tool.invoke(dict(args))
 
 
@@ -227,7 +230,7 @@ def _file_operation(call: IntrospectionCall, invoke: Callable[[], T]) -> T:
 
 
 def _file_tool_result(
-    tool: object,
+    tool: FileTool,
     call: IntrospectionCall,
     *,
     defer_delivery: bool,
@@ -238,14 +241,7 @@ def _file_tool_result(
         defer_delivery=defer_delivery, context=context, hints=hints))
 
 
-def _file_tool_result_body(
-    tool: object,
-    call: IntrospectionCall,
-    *,
-    defer_delivery: bool,
-    context: LogicalExecutionContext,
-    hints: dict[str, str],
-) -> IntrospectionResult:
+def _prepare_file_tool(tool: FileTool, call: IntrospectionCall, context: LogicalExecutionContext):
     if type(call.args.get("target", 0)) is not int or call.args.get("target", 0) != 0:
         raise ToolRejectedError("Remote file access requires the remote execution plugin.",
                                 error_code="unsupported_target")
@@ -260,15 +256,15 @@ def _file_tool_result_body(
             recovery_hint="Read the original source file before editing it; output snapshots are retained evidence copies.")
     tool_call = call.meta.get("tool_call")
     delivery_id = tool_call.call_id if isinstance(tool_call, ToolCallIR) else uuid4().hex
-    if ref is not None:
+    if ref is not None and snapshots is not None:
         snapshots.retain_delivery((ref,), lifetime=context.execution_lifetime_id, call_id=delivery_id)
-    try:
-        result = _reject_pre_effect_failure(_tool_capability_result(tool, call.args), hints)
-        result = replace(result, structured={**(result.structured or {}), "target": 0, "target_name": "local"})
-    except BaseException:
-        if ref is not None:
-            snapshots.finish_delivery(lifetime=context.execution_lifetime_id, call_id=delivery_id)
-        raise
+    return call, runtime, snapshots, ref, delivery_id
+
+
+def _complete_file_tool(result, prepared, *, defer_delivery: bool, hints: dict[str, str]):
+    call, runtime, snapshots, ref, delivery_id = prepared
+    result = _reject_pre_effect_failure(result, hints)
+    result = replace(result, structured={**(result.structured or {}), "target": 0, "target_name": "local"})
     if ref is not None:
         return replace(result, context_delivery=None, snapshot_refs=(ref,))
     delivery = result.context_delivery
@@ -279,6 +275,35 @@ def _file_tool_result_body(
         turn_id=direct_context_id, context_delivery=dict(delivery), result_id=f"direct:{uuid4().hex}",
     )
     return result
+
+
+
+def _abort_file_tool(prepared, context: LogicalExecutionContext):
+    _, _, snapshots, ref, delivery_id = prepared
+    if ref is not None:
+        snapshots.finish_delivery(lifetime=context.execution_lifetime_id, call_id=delivery_id)
+
+
+def _file_tool_result_body(tool: FileTool, call: IntrospectionCall, *, defer_delivery: bool,
+                           context: LogicalExecutionContext, hints: dict[str, str]) -> IntrospectionResult:
+    prepared = _prepare_file_tool(tool, call, context)
+    try:
+        return _complete_file_tool(_tool_capability_result(tool, prepared[0].args), prepared,
+            defer_delivery=defer_delivery, hints=hints)
+    except BaseException:
+        _abort_file_tool(prepared, context)
+        raise
+
+
+async def _file_tool_result_async(tool, call: IntrospectionCall, *, defer_delivery: bool,
+                                  context: LogicalExecutionContext, hints: dict[str, str]) -> IntrospectionResult:
+    prepared = _prepare_file_tool(tool, call, context)
+    try:
+        result = await tool.ainvoke(dict(prepared[0].args))
+        return _complete_file_tool(result, prepared, defer_delivery=defer_delivery, hints=hints)
+    except BaseException:
+        _abort_file_tool(prepared, context)
+        raise
 
 
 def _session_file_tools(owner: object, call: IntrospectionCall):
@@ -317,7 +342,20 @@ class FileCapabilityMixin:
     async def _file_async(self, action, call):
         target = call.args.get("target", 0)
         if type(target) is int and target == 0:
-            return {"read": self.file_read, "edit": self.file_edit, "write": self.file_write}[action](call)
+            state, visibility, context, defer_delivery = _session_file_tools(self, call)
+            if not isinstance(state.backend, NativeLogicalState):
+                return {"read": self.file_read, "edit": self.file_edit, "write": self.file_write}[action](call)
+            if action == "read":
+                tool = FileReadTool(cache=state, visibility_cache=visibility,
+                    visibility_scope=context.execution_lifetime_id, defer_delivery=defer_delivery)
+                hints = _READ_RECOVERY_HINTS
+            elif action == "edit":
+                tool = FileEditTool(cache=state)
+                hints = _EDIT_RECOVERY_HINTS
+            else:
+                tool = FileWriteTool(cache=state)
+                hints = _WRITE_RECOVERY_HINTS
+            return await _file_tool_result_async(tool, call, defer_delivery=defer_delivery, context=context, hints=hints)
         runtime = call.meta.get("execution_runtime")
         if runtime is None:
             raise ToolRejectedError("Remote file access requires the remote execution plugin.",

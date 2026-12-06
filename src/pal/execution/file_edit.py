@@ -302,8 +302,11 @@ class FileEditTool:
         )
 
     async def ainvoke(self, args: dict[str, Any], **kwargs: Any) -> CapabilityResult:
-        # File I/O is fast enough to run synchronously; delegate to invoke.
         _ = kwargs
+        from pal.execution.native_logical_state import NativeLogicalState
+        if isinstance(self.cache, SessionFileStateCache) and isinstance(self.cache.backend, NativeLogicalState):
+            return await self.cache.backend.ainvoke_file_tool('edit', args,
+                session=self.cache.context.execution_lifetime_id, cache_visible=self.cache.visible_result_ids)
         return self.invoke(args)
 
 

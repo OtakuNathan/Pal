@@ -85,7 +85,7 @@ public:
   Submission submit(Request request) noexcept {
     auto code = host_.status(host_.life.route);
     if(code != logical::Code::ok) return {code};
-    if(request.kind > 2) return {logical::Code::invalid};
+    if(request.kind > 3) return {logical::Code::invalid};
     if(!host_.pin(host_.life.route)) return {logical::Code::closed};
     auto ticket = request.kind == 2 ? slots_.reserve(work_capacity, work_capacity + 1) : slots_.reserve(0, work_capacity);
     if(!ticket) {
@@ -109,8 +109,8 @@ public:
       ::close(fd);
       return refuse(logical::Code::unavailable);
     }
-    auto control = request.kind == 0 ? file_cancellation::make() : file_cancellation::Control{};
-    if(request.kind == 0 && !control) {
+    auto control = (request.kind == 0 || request.kind == 3) ? file_cancellation::make() : file_cancellation::Control{};
+    if((request.kind == 0 || request.kind == 3) && !control) {
       ::close(fd);
       return refuse(logical::Code::allocation_failed);
     }
@@ -151,7 +151,7 @@ public:
     return {logical::Code::ok, std::move(*value)};
   }
   logical::Status feedback(Feedback input) noexcept {
-    if(input.kind > 2 || input.helper_kind > 4) return {logical::Code::invalid};
+    if(input.kind > 3 || input.helper_kind > 4) return {logical::Code::invalid};
     if(!host_.pin_reply(host_.life.route)) return {logical::Code::closed};
     struct Pin {
       Services host;
@@ -166,6 +166,9 @@ public:
     });
     require(host_.executor->try_dispatch_batch(&notify, 1) == 1);
     return {logical::Code::ok, true};
+  }
+  bool uses_store(logical::StoreNumber store) const noexcept {
+    return owner_.read([&](Dispatcher const& value) { return value.uses_store(store); });
   }
   bool cancel(file_registry::Cancel const& request) noexcept {
     return owner_.write([&](Dispatcher& value) { return value.cancel(request); });

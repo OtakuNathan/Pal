@@ -1,6 +1,8 @@
 #pragma once
 #include "worker_authority.hpp"
-#include "logical_state.hpp"
+#include "logical_pool_owner.hpp"
+#include "file_execution_bindings.hpp"
+#include <utility/close_gate.h>
 #include "file_registry.hpp"
 #include "file_registry_scope.hpp"
 #include "file_commit_awaitable.hpp"
@@ -69,10 +71,14 @@ class GateLane final {
   lease::access::exclusive_access<RegistryAuthority> registry_access_{lease::access::make_rw(registry_)};
   GateAuthority authority_;
   WorkerAuthority workers_;
-  logical::StorePool logical_;
+  logical::PoolOwner logical_;
+  template <class> friend struct file_execution::Bindings;
   std::optional<OwnerCell<file_registry::Registry>> file_registry_;
   std::optional<file_scope::Boundary> file_scope_;
   std::optional<OwnerCell<file_mutation::Intents>> file_helpers_;
+  std::optional<file_execution::Service> file_execution_;
+  flux_foundry::detail::close_gate file_calls_, file_replies_;
+  std::atomic<bool> file_stopping_{false}, file_join_scheduled_{false};
   snapshots::Pool snapshots_;
   snapshots::files::CapturePool captures_;
   GateCode init_ = GateCode::unavailable, exit_ = GateCode::ok;
@@ -109,7 +115,7 @@ class GateLane final {
       ready_.release();
       return;
     }
-    executor_.emplace(std::nothrow, &loop_, capacity_ * 2 + worker_capacity_ * 2 + 96, 32);
+    executor_.emplace(std::nothrow, &loop_, capacity_ * 2 + worker_capacity_ * 2 + 256, 32);
     if(executor_->error() != 0) {
       executor_.reset();
       (void)uv_loop_close(&loop_);
@@ -122,10 +128,42 @@ class GateLane final {
       file_helpers_.emplace();
       file_registry_.emplace();
       file_scope_.emplace(32);
+      file_execution_.emplace(file_execution::Bindings<GateLane>::make(
+          {this,
+           [](void* route, file_execution::Ticket ticket) noexcept {
+             auto* lane = static_cast<GateLane*>(route);
+             lane->file_execution_->progress(ticket);
+             lane->file_execution_->pump();
+           },
+           [](void* route) noexcept {
+             auto* lane = static_cast<GateLane*>(route);
+             lane->file_calls_.release();
+             lane->return_credit(requests_shift);
+             lane->maybe_close_file_executor();
+           }},
+          &loop_, &*executor_,
+          [](void* route) noexcept {
+            auto* lane = static_cast<GateLane*>(route);
+            return lane->closing() ? logical::Code::closed : lane->file_scope_->health();
+          },
+          [](void* route) noexcept {
+            auto* lane = static_cast<GateLane*>(route);
+            if(!lane->reserve(requests_shift, lane->capacity_ + file_execution::work_capacity + 1)) return false;
+            if(lane->file_calls_.try_acquire()) return true;
+            lane->return_credit(requests_shift);
+            return false;
+          },
+          [](void* route) noexcept { return static_cast<GateLane*>(route)->file_replies_.try_acquire(); },
+          [](void* route) noexcept {
+            auto* lane = static_cast<GateLane*>(route);
+            lane->file_replies_.release();
+            lane->maybe_close_file_executor();
+          }));
 #if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
     } catch(std::bad_alloc const&) {}
 #endif
-    if(!file_scope_ || !*file_scope_) {
+    if(!file_scope_ || !*file_scope_ || !file_execution_) {
+      file_execution_.reset();
       file_scope_.reset();
       file_registry_.reset();
       file_helpers_.reset();
@@ -154,7 +192,10 @@ class GateLane final {
       exit_ = GateCode::busy;
       std::fputs("native snapshot owner teardown failed\n", stderr);
     }
-    const auto files_closed = file_registry_->write([this](file_registry::Registry& value) { return value.close(logical_); });
+    // Keep the closed transport inventory alive until the facade is destroyed:
+    // late Portal calls inspect its closed gates after the owner loop has joined.
+    const auto files_closed =
+        logical_.write([this](logical::StorePool& pool) { return file_registry_->write([&](file_registry::Registry& value) { return value.close(pool); }); });
     if(files_closed.code != logical::Code::ok || files_closed.value != file_registry::Error::none) {
       exit_ = GateCode::busy;
       std::fputs("native file registry stopped with unjoined file operation\n", stderr);
@@ -233,7 +274,11 @@ class GateLane final {
   }
   template <class R, class F> [[nodiscard]] R command(F fn, R closed, R busy, unsigned shift) noexcept {
     return boundary_command<R>(
-        [this, fn = std::move(fn)](auto receipt) mutable noexcept { receipt.deliver(fn(authority_)); },
+        [this, fn = std::move(fn)](auto receipt) mutable noexcept {
+          auto result = fn(authority_);
+          receipt.deliver(std::move(result));
+          file_execution_->pump();
+        },
         [closed = std::move(closed), busy = std::move(busy)](bool stopped) mutable -> R { return stopped ? std::move(closed) : std::move(busy); }, shift);
   }
   using CaptureReply = snapshots::files::CaptureReply;
@@ -492,13 +537,40 @@ class GateLane final {
   [[nodiscard]] GateCode force_stop() noexcept {
     if(!started_ || joined_) return exit_;
     admission_.fetch_or(stop, std::memory_order_acq_rel);
-    if(executor_) executor_->close();
+    if(init_ == GateCode::ok && executor_ && file_calls_.request_close(true)) {
+      Executor::task_t stop_files([this]() noexcept {
+        file_scope_->stop();
+        file_execution_->stop();
+        file_stopping_.store(true, std::memory_order_release);
+        maybe_close_file_executor();
+      });
+      file_commit::require(executor_->try_dispatch_batch(&stop_files, 1) == 1);
+    }
     if(uv_thread_join(&thread_) != 0) {
       std::fputs("native execution gate thread join failed\n", stderr);
       return GateCode::io_error;
     }
     joined_ = true;
     return exit_;
+  }
+
+  void maybe_close_file_executor() noexcept {
+    if(!file_stopping_.load(std::memory_order_acquire) || file_calls_.pending() != 1) return;
+    if(!file_replies_.closing()) (void)file_replies_.request_close(true);
+    if(file_replies_.pending() != 1 || file_join_scheduled_.exchange(true)) return;
+    Executor::task_t finish([this]() noexcept {
+      file_replies_.release();
+      file_calls_.release();
+      executor_->close();
+    });
+    file_commit::require(executor_->try_dispatch_batch(&finish, 1) == 1);
+  }
+  template <class F> auto with_file_authority(F function) {
+    return logical_.write([&](logical::StorePool& pool) {
+      return file_registry_->write([&](file_registry::Registry& registry) {
+        return file_helpers_->write([&](file_mutation::Intents& helpers) { return function(pool, registry, helpers); });
+      });
+    });
   }
 
 public:
@@ -527,6 +599,19 @@ public:
   }
   [[nodiscard]] GateCode status() const noexcept { return init_; }
 
+  [[nodiscard]] GateCode retire() noexcept { return force_stop(); }
+  file_execution::Submission file_registry_submit(file_execution::Request request) noexcept {
+    if(init_ != GateCode::ok) return {logical::Code::unavailable};
+    return file_execution_->submit(std::move(request));
+  }
+  logical::Receipt<file_execution::Output> file_registry_take(file_execution::Ticket ticket) noexcept {
+    if(init_ != GateCode::ok) return {logical::Code::unavailable};
+    return file_execution_->take(ticket);
+  }
+  logical::Status file_registry_feedback(file_execution::Feedback input) noexcept {
+    if(init_ != GateCode::ok) return {logical::Code::unavailable};
+    return file_execution_->feedback(std::move(input));
+  }
   [[nodiscard]] logical::Receipt<logical::StoreNumber> logical_create() noexcept {
     using R = logical::Receipt<logical::StoreNumber>;
     return command<R>([this](GateAuthority&) noexcept { return logical_.create(); }, R{logical::Code::closed}, R{logical::Code::full}, logical_shift);
@@ -536,9 +621,17 @@ public:
     auto caller = uv_thread_self();
     if(uv_thread_equal(&caller, &thread_)) return logical::Code::invalid;
     if(!reserve(requests_shift, capacity_)) return closing() ? logical::Code::closed : logical::Code::full;
+    if(!file_calls_.try_acquire()) {
+      return_credit(requests_shift);
+      return logical::Code::closed;
+    }
     struct Pin {
       GateLane* owner;
-      ~Pin() { owner->return_credit(requests_shift); }
+      ~Pin() {
+        owner->file_calls_.release();
+        owner->return_credit(requests_shift);
+        owner->maybe_close_file_executor();
+      }
     } pin{this};
     auto access =
         file_scope_->acquire(&*executor_, {this, [](void* value) noexcept { return static_cast<GateLane*>(value)->closing(); }, [](void*) noexcept {}});
@@ -550,14 +643,18 @@ public:
     return command<R>(
         [this, fn = std::move(fn)](GateAuthority&) mutable noexcept {
           if(file_scope_->health() != logical::Code::ok) return R{file_scope_->health()};
-          return file_registry_->write([this, fn = std::move(fn)](file_registry::Registry& value) mutable { return fn(value, logical_); });
+          return logical_.write(
+              [&](logical::StorePool& pool) { return file_registry_->write([&](file_registry::Registry& value) { return fn(value, pool); }); });
         },
         R{logical::Code::closed}, R{logical::Code::full}, logical_shift);
   }
   file_cancellation::Control file_registry_controller() const noexcept { return file_scope::Boundary::controller(this); }
   logical::Status file_registry_cancel(file_registry::Cancel request) noexcept {
-    return file_registry_call<logical::Status>(
-        [request = std::move(request)](file_registry::Registry& registry, logical::StorePool&) { return registry.cancel(request); });
+    return file_registry_call<logical::Status>([this, request = std::move(request)](file_registry::Registry& registry, logical::StorePool&) {
+      auto result = registry.cancel(request);
+      if(result.code == logical::Code::ok && !result.value) result.value = file_execution_->cancel(request);
+      return result;
+    });
   }
   logical::Receipt<file_commit::Result> file_registry_commit(file_commit::Request request) noexcept {
     return file_backend_call<file_commit::Operation>(std::move(request));
@@ -722,7 +819,12 @@ public:
   }
   [[nodiscard]] logical::Status logical_retire(logical::StoreNumber id) noexcept {
     using R = logical::Status;
-    return command<R>([this, id](GateAuthority&) noexcept { return logical_.retire(id); }, R{logical::Code::closed}, R{logical::Code::full}, logical_shift);
+    return command<R>(
+        [this, id](GateAuthority&) noexcept {
+          if(file_execution_->uses_store(id)) return R{logical::Code::full, false};
+          return logical_.retire(id);
+        },
+        R{logical::Code::closed}, R{logical::Code::full}, logical_shift);
   }
   template <class R, class F> [[nodiscard]] R logical_call(logical::StoreNumber id, F fn) noexcept {
     return command<R>([this, id, fn = std::move(fn)](GateAuthority&) mutable noexcept { return logical_.apply<R>(id, std::move(fn)); },
