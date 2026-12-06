@@ -710,7 +710,7 @@ END_CLASS
 
 // Delivered-text archive accumulator: synchronous owner-local values.
 BEGIN_CLASS(pal_live, ReplyStream)
-    DECL_CONSTRUCTOR()
+    DECL_CONSTRUCTOR(unsigned)
     BEGIN_MEMBER_CALLABLE_GROUP(append)
         DECL_MEMBER_FUNCTION(void, ::pal::native_v1::persistence::reply_stream::Delta)
     END_MEMBER_CALLABLE_GROUP

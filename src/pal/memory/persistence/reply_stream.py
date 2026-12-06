@@ -18,14 +18,14 @@ class ReplyStreamPort(Protocol):
 
 class NativeReplyStreamModule(Protocol):
     REPLY_STREAM_ENABLED: int
-    def ReplyStream(self) -> ReplyStreamPort: ...
+    def ReplyStream(self, stream_hint: int) -> ReplyStreamPort: ...
 
 
 def native_reply_stream(module: object) -> ReplyStreamPort:
     native = cast(NativeReplyStreamModule, module)
     if getattr(native, "REPLY_STREAM_ENABLED", 0) != 1:
         raise RuntimeError("native resident reply stream contract unavailable")
-    return native.ReplyStream()
+    return native.ReplyStream(1)
 
 
 class PortableReplyStream:

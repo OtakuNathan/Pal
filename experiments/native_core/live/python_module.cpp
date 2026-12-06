@@ -75,7 +75,7 @@ public:
 };
 class ReplyStream : public ::pal::native_v1::persistence::reply_stream::Owner {
 public:
-  ReplyStream() = default;
+  using ::pal::native_v1::persistence::reply_stream::Owner::Owner;
 };
 class PromptLayout {
   const ::pal::native_v1::prompt::Layout layout_;

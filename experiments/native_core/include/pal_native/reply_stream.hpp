@@ -31,6 +31,7 @@ class Owner {
   std::vector<Entry> entries_;
 
 public:
+  explicit Owner(unsigned stream_hint = 1) { entries_.reserve(std::min(stream_hint, 8u)); }
   void append(Delta value) {
     if(value.text.empty()) return;
     auto found = std::find_if(entries_.begin(), entries_.end(), [&](Entry const& entry) { return entry.turn == value.turn; });
