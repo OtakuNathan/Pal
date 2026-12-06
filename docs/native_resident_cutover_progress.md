@@ -299,3 +299,34 @@ artifact build/native-cutover-channel-record. Evidence:
 - Memcheck of four shape images and standalone turn table passed.
 No state topology changes. Full native service graph and additional
 message owner data remain outstanding; no full CTest or activation claim.
+
+## 2026-12-06 — Native restored-prefix reconciliation
+
+Implementation b8da11f6, 8f6ffc76, dcc5ce51, test e845645c.
+Checkpoint restore now prepares the normalized turn inventory in one
+detached publication. The native HistoryTable owns saved-prefix
+comparison and retained intra-cut count through its Portal contract.
+Install checks the final cut using scalar table extent facts. Neither
+operation materializes the restored frozen prefix through Python.
+The strict native profile requires HISTORY_RESTORE_CUT_ENABLED.
+
+The cold legacy payload decoder/normalizer remains in Python, including
+draft recovery and persisted generation identity construction. This
+change preserves that existing normalization and its authorization
+boundaries; it retires the subsequent redundant resolved-record reads.
+
+ABI 87 artifact build/native-cutover-channel-record incrementally
+rebuilt at dcc5ce51; source checkout advanced to e845645c (test only).
+- Native restore tests prohibit Python record readback during preparation
+  and install, including unchanged/repaired complete and intra-turn cuts:
+  5 passed.
+- Portable recovery/checkpoint/profile regressions: 43 passed.
+- Targeted CTest (turn table, shape repair, four model images): 6/6.
+- Live history, strict model, switch, mapped journal, independent legacy
+  resident and L/R projection regression: 297 passed.
+- Mypy contracts: 106 source files, no issues.
+- Synthetic 1000-turn / 2000-message settled-history restore preparation,
+  same ABI 87 extension, five samples each: median 114.8 ms using Python
+  sources at 6565b989, 98.7 ms at e845645c (~14% lower latency). Measured
+  from prepare_restore_state entry to result, excluding disk I/O.
+No state topology changes or production activation.
