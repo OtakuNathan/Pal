@@ -457,3 +457,33 @@ commit e4f1064e). Evidence:
   (~63% less conversion latency). This excludes native replay, crypto,
   I/O and subsequent restore; not an end-to-end speedup claim.
 No state topology change, new TLC proof or production activation.
+
+## 2026-12-06 — Resident identity projection owner
+
+Implementation ddc62f9a, frozen-epoch integration test 76c0a5bc.
+Native composition now requires the identity projection binding. The
+detached persona/preferences snapshot and prepared prompt text are
+published together by a C++ owner; a failed publication leaves the
+preceding projection intact. Python IdentityService is the repository
+adapter and compatibility DTO reader, no second projection on the
+native path. The ordinary prompt reads cached native text rather than
+copying persona/preference profiles or sorting/rendering preference
+entries. Arbitrary preference JSON/display conversion remains at the
+cold database edge. A pinned system view is passed by value, and the
+L1 owner still commits persona changes only at a successful Compact
+epoch. SQLite persistence and the enclosing Python PromptCompiler
+remain separate outstanding owner migrations.
+
+Exact ABI 87 extension rebuilt at ddc62f9a, detached source advanced
+to 76c0a5bc for the integration test.
+- Native identity, frozen preamble, runtime prompt facts, object
+  inspection, native profile and independent legacy resident: 37
+  passed. Subsequently reran native identity plus frozen preamble with
+  the real IdentityProjection in the native L1 compact/restore case:
+  12 passed (subset, not additive).
+- Exception-disabled identity driver passed; Memcheck reports no lost
+  or reachable blocks and zero errors. Mypy 109 files clean.
+- Synthetic 100 user preference entries, 9 interleaved runs of 1000
+  direct identity fragment builds: 49.99 ms portable vs 3.80 ms native
+  (about 13x throughput for this component; not whole-turn speedup).
+No state topology change or production activation.
