@@ -1051,3 +1051,40 @@ acceptance is not claimed.
 - This is migration of a data validation authority, not a performance
   optimization. Python module preparation/coordination remains debt.
   No new state topology or full-stage acceptance, no production deployment.
+
+## 2026-12-06 — Native memory checkpoint metadata codec
+
+Implementation 3c9704c8. The native L1 composition now binds a
+value-only checkpoint metadata codec at bootstrap. It validates the
+memory payload's outer field inventory and decodes context epoch,
+background handoff identities and the durable compaction receipt map
+into detached typed values through Portal. No L1/L2 content or history
+root payload enters the codec. The existing portable decoder remains
+for the portable composition; a missing native metadata contract
+fails at selection rather than falling back. Genuine historical
+defaults (absent/null epoch and receipt map, missing optional receipt
+strings, default cleanup status) are preserved, including Unicode
+identity trimming. Native wire integers and strings are strict, not
+coerced from malformed values. A refused map returns no partial receipt
+values. No compaction, restore installation, background execution or
+history replay behavior was changed.
+
+Exact isolated integration 1d2a64ce on 2bd7430b; rebuilt native
+extension and exception-disabled persistence library and driver.
+Parallel file-helper changes were not included in that artifact.
+- 41 focused pytest cases passed, without skips: new metadata codec
+  and actual native memory state port fixtures, manifest, native
+  profile, runtime state and checkpoint, same-capture archive and
+  explicit legacy journal import. Tests forbid the portable metadata
+  decoder, check old defaults and valid Unicode/uint64 data against
+  its independent values, reject malformed records before history
+  materialization, and prove duplicate or truncated wire refusal and
+  absence of a partial receipt.
+- Standalone CTest passed; Valgrind: zero live blocks and zero memory
+  errors. Mypy 116 configured sources plus explicit new codec passed.
+- Actual native bootstrap wiring is present but full resident
+  composition/dogfood is not claimed by these focused tests.
+  Memory payload construction, remaining L1/L2/role restore codecs
+  and live MemoryService authority remain migration debt.
+
+No new state topology, full-stage gate, remote CI or activation.
