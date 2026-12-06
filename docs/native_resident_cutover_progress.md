@@ -750,3 +750,34 @@ uses the supported typed constructor.
 
 No production activation or remote CI. Other checkpoint and archive
 coordination still belongs to the transitional Python ResidentHistory.
+
+## 2026-12-06 — Native frozen dialogue archive projection
+
+Implementation 605ef3b6. The compact archive reader consumes the exact
+immutable frozen source pin and emits only visible dialogue row facts.
+It no longer calls the Python L1TurnIR/materialize compatibility reader
+when the current native frozen source is bound. Typed conversation
+provenance, merged interjection members, delivered replies associated
+with the captured cut, legacy assistant text and historical tool preview
+facts are projected directly by C++. Reasoning, replay, arguments,
+structured outputs, injected context and active R are excluded. The
+same existing archive boundary removes external snapshot hints, applies
+credential redaction, deduplicates and sorts rows before staging; no
+raw native projection is persisted. No archive commit, recovery effect
+or state topology was changed. Reset/reconciliation of the persisted
+legacy payload still uses the portable record reader.
+
+Exact native extension rebuilt at 605ef3b6 (includes the unrelated
+830aea30 file-owner commit). Focused checks only, per the requested
+stage-based verification cadence:
+- Native frozen archive and two related frozen pin/alias regressions:
+  5 passed, 33 deselected. The new fixture compares rows with the
+  portable projection, tests both historic snapshot hint formats,
+  credential masking, merged/legacy interjections and absence of
+  unwritten/internal content. It forbids materialization and reads the
+  immutable pin on an archive worker after the source table is reset.
+- Focused portable archive/redaction/partial-stream: 4 passed,
+  27 deselected. Mypy 116 files clean.
+Full independent resident, CI, formal and memory gates remain deferred
+to the appropriate major-stage exit, not reported as passing here.
+No production activation or remote CI.
