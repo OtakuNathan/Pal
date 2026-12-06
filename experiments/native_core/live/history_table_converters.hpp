@@ -115,10 +115,10 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableCutExte
                                                     table_py_detail::number(value.total), table_py_detail::number(value.boundary_messages)));
   }
 };
-template <> struct py_backend::converter<::pal::native_v1::history::TableRestoreComparison> {
-  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableRestoreComparison const& value) {
-    return history_py_detail::checked(Py_BuildValue("(iNNN)", static_cast<int>(value.outcome.code), table_py_detail::diagnostic(ctx, value.outcome),
-                                                    table_py_detail::number(value.intra), PyBool_FromLong(value.changed_left)));
+template <> struct py_backend::converter<::pal::native_v1::history::TableRestoreStamp> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableRestoreStamp const& value) {
+    auto* stamp = value.stamp ? converter<::pal::native_v1::history::OwnerStamp>::to(ctx, *value.stamp) : Py_NewRef(Py_None);
+    return history_py_detail::checked(Py_BuildValue("(iNN)", static_cast<int>(value.outcome.code), table_py_detail::diagnostic(ctx, value.outcome), stamp));
   }
 };
 namespace table_py_detail {

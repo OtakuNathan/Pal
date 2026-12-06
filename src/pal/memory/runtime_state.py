@@ -411,25 +411,26 @@ def _prepared_history_root(
     # Validate the saved cut against original message positions first,
     # then translate it by identity after recovery removed draft records.
     # Repaired LEFT gets a new generation; clean prefixes remain identical.
-    native = turns.compare_restored_cut(original_turns, counters["turn_count"], counters["intra_messages"])
+    stamp = (incarnation, cut_id, counters["turn_count"], counters["intra_messages"], counters["revision"], raw_generation)
+    native = turns.prepare_restored_stamp(original_turns, stamp)
     if native is not None:
-        counters["intra_messages"], changed_left = native
-    else:
-        changed_left = False
-        frozen_count = counters["turn_count"] + bool(counters["intra_messages"])
-        frozen_turns = turns.read_range(0, frozen_count)[1] if frozen_count else ()
-        for index, turn in enumerate(frozen_turns):
-            frozen = (len(original_turns[index]["messages"]) if index < counters["turn_count"]
-                      else counters["intra_messages"])
-            if not frozen:
-                continue
-            original_prefix = original_turns[index]["messages"][:frozen]
-            frozen_ids = {message["message_id"] for message in original_prefix}
-            restored_prefix = [message_to_payload(message) for message in turn.messages
-                               if message.message_id in frozen_ids]
-            changed_left = changed_left or restored_prefix != original_prefix
-            if index == counters["turn_count"]:
-                counters["intra_messages"] = len(restored_prefix)
+        identity, restored_cut, whole, intra, revision, generation = native
+        return identity, {"turn_count": whole, "intra_messages": intra, "revision": revision, "cut_id": restored_cut}, generation
+    changed_left = False
+    frozen_count = counters["turn_count"] + bool(counters["intra_messages"])
+    frozen_turns = turns.read_range(0, frozen_count)[1] if frozen_count else ()
+    for index, turn in enumerate(frozen_turns):
+        frozen = (len(original_turns[index]["messages"]) if index < counters["turn_count"]
+                  else counters["intra_messages"])
+        if not frozen:
+            continue
+        original_prefix = original_turns[index]["messages"][:frozen]
+        frozen_ids = {message["message_id"] for message in original_prefix}
+        restored_prefix = [message_to_payload(message) for message in turn.messages
+                           if message.message_id in frozen_ids]
+        changed_left = changed_left or restored_prefix != original_prefix
+        if index == counters["turn_count"]:
+            counters["intra_messages"] = len(restored_prefix)
     if changed_left:
         raw_generation += 1
         counters["revision"] += 1

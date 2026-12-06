@@ -1,5 +1,6 @@
 #pragma once
 #include "visibility.hpp"
+#include "owner_stamp.hpp"
 #include "pal_native/batch_series.hpp"
 #include "effort.hpp"
 #include "pal_native/prompt_ir.hpp"
@@ -46,6 +47,10 @@ struct TableCheckpoint {
 struct TableCutExtent {
   TableOutcome outcome;
   std::size_t total{}, boundary_messages{};
+};
+struct TableRestoreStamp {
+  TableOutcome outcome;
+  std::optional<OwnerStamp> stamp;
 };
 struct TableRestoreComparison {
   TableOutcome outcome;
@@ -2246,6 +2251,31 @@ public:
       if(position == whole.value) result.intra = selected;
     }
     return result;
+  }
+  // Produce the complete detached owner stamp before the caller installs
+  // any restored state. Generation exhaustion or identity creation failure
+  // cannot leave a partially installed root.
+  [[nodiscard]] TableRestoreStamp prepare_restored_stamp(TurnInputs original, OwnerStamp stamp) const {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    auto identity = [](std::string_view value) {
+      return value.find_first_not_of(" \t\r\n\v\f") != value.npos && value.find('\0') == value.npos && ir::valid_utf8(value);
+    };
+    if(!identity(stamp.incarnation) || !identity(stamp.cut_id)) return {{TableCode::schema, "invalid restored owner identity"}};
+    auto compared = compare_restored_cut(std::move(original), {stamp.whole}, {stamp.intra});
+    if(!compared.outcome) return {compared.outcome};
+    stamp.intra = compared.intra;
+    if(compared.changed_left) {
+      if(stamp.generation == std::numeric_limits<std::uint64_t>::max() || stamp.revision == std::numeric_limits<std::uint64_t>::max())
+        return {{TableCode::exhausted, "restored owner generation exhausted"}};
+      auto generated = closure_identity();
+      if(std::holds_alternative<TableOutcome>(generated)) return {{TableCode::invalid, "recovery identity generation failed"}};
+      auto id = std::get<std::string>(std::move(generated));
+      std::erase(id, '-');
+      stamp.cut_id = "recovery-" + id;
+      ++stamp.generation;
+      ++stamp.revision;
+    }
+    return {{}, std::move(stamp)};
   }
   // The table owner exclusively refreshes derived reference caches. Only
   // detached values survive this call; no borrowed record crosses the lane.

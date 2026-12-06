@@ -100,9 +100,10 @@ public:
   auto restored_cut_extent(TableNumber position, bool include_boundary) const {
     return read_owner([position, include_boundary](Table const& table) { return table.restored_cut_extent(position, include_boundary); });
   }
-  auto compare_restored_cut(TurnInputs original, TableNumber whole, TableNumber intra) const {
-    return read_owner(
-        [original = std::move(original), whole, intra](Table const& table) mutable { return table.compare_restored_cut(std::move(original), whole, intra); });
+  auto prepare_restored_stamp(TurnInputs original, ::pal::native_v1::history::OwnerStamp stamp) const {
+    return read_owner([original = std::move(original), stamp = std::move(stamp)](Table const& table) mutable {
+      return table.prepare_restored_stamp(std::move(original), std::move(stamp));
+    });
   }
   auto index_range(::pal::native_v1::history::RecordRange range) const {
     return read_owner([range](Table const& table) { return table.index_range(range); });

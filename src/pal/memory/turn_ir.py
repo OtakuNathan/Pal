@@ -7,6 +7,7 @@ from types import MappingProxyType
 
 from pal.shared.tool_protocol import ToolContextMessageIR, ToolCallIR, ToolResultIR, ToolSuccessHint
 from pal.shared.json_values import freeze_json_mapping, thaw_json
+from pal.memory.history_owner import StampTuple
 from pal.memory.history_contracts import CutPosition, SnapshotReferenceSource, CompactReferenceSource, EffortHistorySource, OpeningEffortPolicy
 from pal.memory.continuity import ANCHOR_KEY, Continuity
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
@@ -418,8 +419,8 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
     def restored_cut_extent(self, position: int, include_boundary: bool) -> tuple[int, int]:
         return self._records.restored_cut_extent(position, include_boundary)
 
-    def compare_restored_cut(self, original: list[Mapping[str, Any]], whole: int, intra: int) -> tuple[int, bool] | None:
-        return self._records.compare_restored_cut(original, whole, intra)
+    def prepare_restored_stamp(self, original: list[Mapping[str, Any]], stamp: StampTuple) -> StampTuple | None:
+        return self._records.prepare_restored_stamp(original, stamp)
 
     def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture:
         capture = self._records.checkpoint_native(prior)

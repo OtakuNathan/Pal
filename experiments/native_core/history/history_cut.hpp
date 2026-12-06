@@ -1,5 +1,6 @@
 #pragma once
 #include "compact_run.hpp"
+#include "owner_stamp.hpp"
 #include <cstdint>
 #include <map>
 #include <limits>
@@ -11,11 +12,6 @@
 #include "jacquard/machine.hpp"
 
 namespace pal::native_v1::history {
-struct OwnerStamp {
-  std::string incarnation, cut_id;
-  std::uint64_t whole = 0, intra = 0, revision = 0, generation = 0;
-  friend bool operator==(OwnerStamp const&, OwnerStamp const&) = default;
-};
 enum class Change : int { promote = 1, install = 2, reset = 3, restore = 4 };
 enum class Status : int {
   ok = 0,

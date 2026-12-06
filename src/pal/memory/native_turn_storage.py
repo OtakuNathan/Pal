@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pal.memory.contracts import OpeningInput
+from pal.memory.history_owner import StampTuple
 from pal.memory.history_contracts import CutPosition, InitialSnapshotReferences, SnapshotReferenceSource, CompactReferenceSource, EffortHistorySource, EffortRoute, GenerationEffort, OpeningEffortPolicy
 
 import json
@@ -192,7 +193,7 @@ class NativeTableBinding(Protocol):
     def select_scoped_history(self, input_id: str, known: int) -> SelectionWire: ...
     def control_selection(self, token: int) -> tuple[int, str, bool, bool]: ...
     def restored_cut_extent(self, position: int, include_boundary: bool) -> tuple[int, str, int, int]: ...
-    def compare_restored_cut(self, original: tuple[str, ...], whole: int, intra: int) -> tuple[int, str, int, bool]: ...
+    def prepare_restored_stamp(self, original: tuple[str, ...], stamp: StampTuple) -> tuple[int, str, StampTuple | None]: ...
     def checkpoint(self, prior: HistoryCursor) -> tuple[int, str, int, tuple[tuple[str, int], ...], bytes, str]: ...
     def index(self) -> tuple[int, str, tuple[tuple[str, int], ...]]: ...
     def is_active(self, turn_id: str) -> tuple[int, str, bool]: ...
@@ -1096,12 +1097,15 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         _check("restored cut extent", code, diagnostic)
         return total, count
 
-    def compare_restored_cut(self, original: list[Mapping[str, Any]], whole: int, intra: int) -> tuple[int, bool]:
+    def prepare_restored_stamp(self, original: list[Mapping[str, Any]], stamp: StampTuple) -> StampTuple:
+        whole, intra = stamp[2:4]
         payloads = tuple(json.dumps(thaw_json(record), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
                          for record in original[:whole + bool(intra)])
-        code, diagnostic, retained, changed = self._native.compare_restored_cut(payloads, whole, intra)
-        _check("compare restored cut", code, diagnostic)
-        return retained, changed
+        code, diagnostic, restored = self._native.prepare_restored_stamp(payloads, stamp)
+        _check("prepare restored stamp", code, diagnostic)
+        if restored is None:
+            raise L1TurnProtocolError("native restore omitted its prepared owner stamp")
+        return restored
 
     def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture:
         code, diagnostic, table, keys, payload, raw_refs = self._native.checkpoint(prior)

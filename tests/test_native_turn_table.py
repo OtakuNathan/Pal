@@ -2381,6 +2381,7 @@ def test_native_restore_compares_frozen_prefix_without_python_readback(native_mo
     from pal.llm.ir import LLMMessageIR, MessageRole, MessageState, TextPartIR
     from pal.llm.serde import message_to_payload
     from pal.memory.history_owner import native_history_owner_factory
+    from pal.memory import runtime_state
     from pal.memory.runtime_state import MemoryRuntimeStatePort
     from pal.memory.service import InMemoryL1Store, MemoryService
 
@@ -2408,6 +2409,7 @@ def test_native_restore_compares_frozen_prefix_without_python_readback(native_mo
 
     with monkeypatch.context() as patch:
         patch.setattr(NativeTurnTable, "get", reject_read)
+        patch.setattr(runtime_state, "uuid4", reject_read)
         prepared = port.prepare_restore_state(snapshot)
         port.install_prepared_state(prepared)
     root = memory.history_root.owner_state()
@@ -2415,7 +2417,36 @@ def test_native_restore_compares_frozen_prefix_without_python_readback(native_mo
     assert root["cut"]["intra_messages"] == 1
     assert root["left_generation"] == (8 if changed else 7)
     assert (root["cut"]["cut_id"] != "cut") is changed
+    if changed:
+        from uuid import UUID
+        assert UUID(root["cut"]["cut_id"].removeprefix("recovery-")).version == 4
     assert [m.text for m in memory.l1_store.turns.get("active").messages] == ["hello"]
+
+
+@pytest.mark.parametrize("field", ["generation", "revision"])
+def test_native_restore_stamp_exhaustion_is_detected_before_install(native_module, table_factory, field):
+    from pal.llm.ir import LLMMessageIR, MessageRole, MessageState, TextPartIR
+    from pal.llm.serde import message_to_payload
+    from pal.memory.runtime_state import MemoryRuntimeStatePort
+    from pal.memory.service import InMemoryL1Store, MemoryService
+
+    memory = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)))
+    memory.begin_l1_turn("active", user_text="present")
+    port = MemoryRuntimeStatePort(memory)
+    snapshot = port.snapshot_state()
+    original = memory.l1_store.turns
+    snapshot["l1_turns"][0]["messages"].append(message_to_payload(
+        LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("unfinished"),), message_id="draft", state=MessageState.IN_PROGRESS)))
+    exhausted = 2**64 - 1
+    snapshot["history_root"] = {
+        "incarnation": "old", "left_generation": exhausted if field == "generation" else 7,
+        "cut": {"turn_count": 0, "intra_messages": 2, "revision": exhausted if field == "revision" else 8, "cut_id": "cut"},
+    }
+    with pytest.raises(NativeTurnTableError) as error:
+        port.prepare_restore_state(snapshot)
+    assert error.value.code is TableCode.EXHAUSTED
+    assert memory.l1_store.turns is original
+    assert [m.text for m in original.get("active").messages] == ["present"]
 
 
 @pytest.mark.parametrize("window", [False, True])
