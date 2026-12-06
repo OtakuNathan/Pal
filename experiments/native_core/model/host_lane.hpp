@@ -36,2479 +36,3369 @@
 
 namespace pal::native_v1::model {
 inline Failure portal_failure(portal::async_error error, Extent extent) {
-  auto kind =
-      error.code == std::errc::operation_canceled || error.code == std::errc::no_such_file_or_directory ? FailureKind::closed : FailureKind::unavailable;
-  return host_failure(kind, extent, "native model invocation refused");
+    auto kind = error.code == std::errc::operation_canceled ||
+                        error.code == std::errc::no_such_file_or_directory
+                    ? FailureKind::closed
+                    : FailureKind::unavailable;
+    return host_failure(kind, extent, "native model invocation refused");
 }
 inline Failure request_failure(ir::Error error) {
-  auto result = host_failure(FailureKind::invalid_request, Extent::not_submitted, std::string(error.diagnostic));
-  result.ir_error = error.kind;
-  return result;
+    auto result = host_failure(FailureKind::invalid_request, Extent::not_submitted,
+                               std::string(error.diagnostic));
+    result.ir_error = error.kind;
+    return result;
 }
-inline std::variant<ir::RequestRef, Failure> decode_host_request(std::string value, ir::MessageBatch right = {}, ir::ToolBatch tools = {},
-                                                                 ir::FrozenInput input = {}, std::vector<replay::MessageSlot> slots = {},
-                                                                 std::optional<ir::ResolvedPolicy> policy = {}, ir::ActiveInput active = {}) {
-  auto decoded = replay::decode_request_envelope(value, std::move(slots), std::move(right), std::move(tools), std::move(input), policy, std::move(active));
-  if(auto* error = std::get_if<ir::Error>(&decoded)) return request_failure(*error);
-  return std::get<ir::RequestRef>(std::move(decoded));
+inline std::variant<ir::RequestRef, Failure>
+decode_host_request(std::string value, ir::MessageBatch right = {}, ir::ToolBatch tools = {},
+                    ir::FrozenInput input = {}, std::vector<replay::MessageSlot> slots = {},
+                    std::optional<ir::ResolvedPolicy> policy = {}, ir::ActiveInput active = {}) {
+    auto decoded =
+        replay::decode_request_envelope(value, std::move(slots), std::move(right), std::move(tools),
+                                        std::move(input), policy, std::move(active));
+    if (auto* error = std::get_if<ir::Error>(&decoded))
+        return request_failure(*error);
+    return std::get<ir::RequestRef>(std::move(decoded));
 }
 [[noreturn]] inline void host_invariant(char const* message) noexcept {
-  std::fputs(message, stderr);
-  std::fputc('\n', stderr);
-  std::terminate();
+    std::fputs(message, stderr);
+    std::fputc('\n', stderr);
+    std::terminate();
 }
 struct HostStreamMachine final : jacquard::ModelHostStreamPhase::Machine<HostStreamMachine> {
-  struct Rules {
-    template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, HostStreamMachine&) const noexcept { return true; }
-  };
-  using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+    struct Rules {
+        template <State F, Event E, State T>
+        constexpr bool operator()(trans_t<F, E, T>, HostStreamMachine&) const noexcept {
+            return true;
+        }
+    };
+    using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
 };
 static_assert(HostStreamMachine::validate_rulebook());
 struct HostStreamAccess {
-  BoundService service;
-  StreamId lower;
-  bool poll = false;
-  HostNumber heartbeat_token{}; // one-time first-pull authority
+    BoundService service;
+    StreamId lower;
+    bool poll = false;
+    HostNumber heartbeat_token{}; // one-time first-pull authority
 };
 struct RecoveryCountBinding {
-  RecoveryBindingRef binding;
-  std::uint64_t ticket;
+    RecoveryBindingRef binding;
+    std::uint64_t ticket;
 };
 class HostStreams {
-  struct AssistantStream {
-    ir::AssistantPreviewRef preview{};
-    std::map<std::string, ir::AssistantDeltaRef, std::less<>> calls;
-    std::map<std::string, ItemKind, std::less<>> items;
-  };
-  struct Entry {
-    BoundService service;
-    HostStreamMachine phase;
-    StreamId lower{0};
-    bool poll = false;
-    std::string cache_turn, capture_endpoint, recovery_endpoint;
-    std::optional<Generate> recovery_origin;
-    RecoveryBindingRef recovery_binding;
-    std::optional<RecoveryPermit> recovery_attempt;
-    std::optional<budget::RecoverySeed> recovery_seed;
-    std::optional<LeftAccess> recovery_left, capture_left;
-    std::optional<RecoveryCountBinding> recovery_count;
-    HostNumber heartbeat_token{};
-    bool host_anchor_only = false;
-    std::optional<anchor::Candidate> anchor_candidate;
-    std::optional<anchor::Attempt> anchor_attempt;
-    std::optional<anchor::Read> anchor_read;
-    std::variant<AssistantStream, HostCountPolicy, compact::AttemptId> payload{std::in_place_index<0>};
-  };
-  std::map<std::uint64_t, Entry> entries_;
-  std::uint64_t next_ = 1;
-  std::size_t capacity_;
-  RecoveryOwnerId recovery_owner_;
+    struct AssistantStream {
+        ir::AssistantPreviewRef preview{};
+        std::map<std::string, ir::AssistantDeltaRef, std::less<>> calls;
+        std::map<std::string, ItemKind, std::less<>> items;
+    };
+    struct Entry {
+        BoundService service;
+        HostStreamMachine phase;
+        StreamId lower{0};
+        bool poll = false;
+        std::string cache_turn, capture_endpoint, recovery_endpoint;
+        std::optional<Generate> recovery_origin;
+        RecoveryBindingRef recovery_binding;
+        std::optional<RecoveryPermit> recovery_attempt;
+        std::optional<budget::RecoverySeed> recovery_seed;
+        std::optional<LeftAccess> recovery_left, capture_left;
+        std::optional<RecoveryCountBinding> recovery_count;
+        HostNumber heartbeat_token{};
+        bool host_anchor_only = false;
+        std::optional<anchor::Candidate> anchor_candidate;
+        std::optional<anchor::Attempt> anchor_attempt;
+        std::optional<anchor::Read> anchor_read;
+        std::variant<AssistantStream, HostCountPolicy, compact::AttemptId> payload{
+            std::in_place_index<0>};
+    };
+    std::map<std::uint64_t, Entry> entries_;
+    std::uint64_t next_ = 1;
+    std::size_t capacity_;
+    RecoveryOwnerId recovery_owner_;
 
-public:
-  compact::Attempts compacts;
-  anchor::Book anchors;
-  explicit HostStreams(std::size_t capacity, RecoveryOwnerId recovery_owner) : capacity_(capacity), recovery_owner_(recovery_owner), compacts(capacity) {}
-  template <class Receipt> Receipt settle_count(HostCountPolicy terms, budget::Tokens count, Extent extent) noexcept {
-    return std::visit(
-        [this, count, extent](auto value) -> Receipt {
-          using T = decltype(value);
-          if constexpr(std::is_same_v<T, budget::CountTerms>) return budget::settle_provider_count(value, count);
-          else if constexpr(std::is_same_v<T, budget::SourcePrice>) return budget::SourceTier{count, value.standard && count > value.standard};
-          else {
-            auto result = compacts.settle(value, count, extent);
-            if(auto* receipt = std::get_if<compact::CountReceipt>(&result)) return *receipt;
-            return std::move(std::get<Failure>(result));
-          }
-        },
-        terms);
-  }
-  template <class Receipt> static Receipt settle_failed_count(HostCountPolicy terms, Failure failure) noexcept {
-    if(auto* budget_terms = std::get_if<budget::CountTerms>(&terms)) {
-      auto settled = budget::settle_count_failure(*budget_terms, std::move(failure));
-      if(auto* receipt = std::get_if<budget::CountSettlement>(&settled)) return Receipt(std::move(*receipt));
-      return Receipt(std::move(std::get<Failure>(settled)));
+  public:
+    compact::Attempts compacts;
+    anchor::Book anchors;
+    explicit HostStreams(std::size_t capacity, RecoveryOwnerId recovery_owner)
+        : capacity_(capacity), recovery_owner_(recovery_owner), compacts(capacity) {}
+    template <class Receipt>
+    Receipt settle_count(HostCountPolicy terms, budget::Tokens count, Extent extent) noexcept {
+        return std::visit(
+            [this, count, extent](auto value) -> Receipt {
+                using T = decltype(value);
+                if constexpr (std::is_same_v<T, budget::CountTerms>)
+                    return budget::settle_provider_count(value, count);
+                else if constexpr (std::is_same_v<T, budget::SourcePrice>)
+                    return budget::SourceTier{count, value.standard && count > value.standard};
+                else {
+                    auto result = compacts.settle(value, count, extent);
+                    if (auto* receipt = std::get_if<compact::CountReceipt>(&result))
+                        return *receipt;
+                    return std::move(std::get<Failure>(result));
+                }
+            },
+            terms);
     }
-    return Receipt(std::move(failure));
-  }
-  std::optional<HostNumber> prepare(BoundService service, bool poll, std::optional<HostCountPolicy> terms = {},
-                                    std::optional<compact::AttemptId> submission = {}, std::string cache_turn = {}, std::string capture_endpoint = {},
-                                    HostNumber heartbeat_token = {}, std::string recovery_endpoint = {}, std::optional<Generate> origin = {},
-                                    std::optional<RecoveryPermit> continuation = {}, std::optional<budget::RecoverySeed> recovery_seed = {},
-                                    std::optional<RecoveryCountBinding> recovery_count = {}, std::optional<LeftAccess> recovery_left = {},
-                                    std::optional<LeftAccess> capture_left = {}, std::optional<anchor::Candidate> candidate = {}) {
-    if(!service || !next_ || entries_.size() >= capacity_) return {};
-    auto number = next_++;
-    auto [where, inserted] = entries_.try_emplace(number);
-    if(!inserted) host_invariant("native model stream identity reused");
-    where->second.service = std::move(service);
-    where->second.poll = poll;
-    where->second.cache_turn = std::move(cache_turn);
-    where->second.capture_endpoint = std::move(capture_endpoint);
-    where->second.heartbeat_token = heartbeat_token;
-    where->second.recovery_endpoint = std::move(recovery_endpoint);
-    where->second.recovery_origin = std::move(origin);
-    where->second.recovery_attempt = std::move(continuation);
-    where->second.recovery_seed = std::move(recovery_seed);
-    where->second.recovery_count = std::move(recovery_count);
-    where->second.recovery_left = std::move(recovery_left);
-    where->second.capture_left = std::move(capture_left);
-    where->second.host_anchor_only = candidate && !candidate->context.provider_scope;
-    where->second.anchor_candidate = std::move(candidate);
-    if(terms) where->second.payload.emplace<HostCountPolicy>(*terms);
-    if(submission) where->second.payload.emplace<compact::AttemptId>(*submission);
-    return HostNumber{number};
-  }
-  void publish(HostNumber number, StreamId lower, bool logical_retry = false) noexcept {
-    auto found = entries_.find(number.value);
-    if(found == entries_.end() || (!lower.value && !logical_retry) || !found->second.phase.dispatch<HostStreamMachine::Event::Publish>())
-      host_invariant("native model stream publication invariant");
-    found->second.lower = lower;
-  }
-  void anchor_prepared(HostNumber number, GenerationEvidence const& evidence) {
-    auto found = entries_.find(number.value);
-    if(found == entries_.end()) host_invariant("native anchor receipt lost stream");
-    auto& entry = found->second;
-    if(!entry.anchor_candidate) return;
-    entry.anchor_read.reset();
-    entry.anchor_attempt = anchors.prepared(number.value, *entry.anchor_candidate, evidence, anchor::now());
-  }
-  bool host_anchor_only(HostNumber number) const {
-    auto found = entries_.find(number.value);
-    return found != entries_.end() && found->second.host_anchor_only;
-  }
-  void erase_anchor_endpoint(std::string endpoint) {
-    anchors.erase_endpoint(endpoint);
-    for(auto& [id, entry] : entries_)
-      if(entry.anchor_candidate && entry.anchor_candidate->endpoint == endpoint) {
-        entry.anchor_candidate.reset();
-        entry.anchor_attempt.reset();
+    template <class Receipt>
+    static Receipt settle_failed_count(HostCountPolicy terms, Failure failure) noexcept {
+        if (auto* budget_terms = std::get_if<budget::CountTerms>(&terms)) {
+            auto settled = budget::settle_count_failure(*budget_terms, std::move(failure));
+            if (auto* receipt = std::get_if<budget::CountSettlement>(&settled))
+                return Receipt(std::move(*receipt));
+            return Receipt(std::move(std::get<Failure>(settled)));
+        }
+        return Receipt(std::move(failure));
+    }
+    std::optional<HostNumber>
+    prepare(BoundService service, bool poll, std::optional<HostCountPolicy> terms = {},
+            std::optional<compact::AttemptId> submission = {}, std::string cache_turn = {},
+            std::string capture_endpoint = {}, HostNumber heartbeat_token = {},
+            std::string recovery_endpoint = {}, std::optional<Generate> origin = {},
+            std::optional<RecoveryPermit> continuation = {},
+            std::optional<budget::RecoverySeed> recovery_seed = {},
+            std::optional<RecoveryCountBinding> recovery_count = {},
+            std::optional<LeftAccess> recovery_left = {},
+            std::optional<LeftAccess> capture_left = {},
+            std::optional<anchor::Candidate> candidate = {}) {
+        if (!service || !next_ || entries_.size() >= capacity_)
+            return {};
+        auto number = next_++;
+        auto [where, inserted] = entries_.try_emplace(number);
+        if (!inserted)
+            host_invariant("native model stream identity reused");
+        where->second.service = std::move(service);
+        where->second.poll = poll;
+        where->second.cache_turn = std::move(cache_turn);
+        where->second.capture_endpoint = std::move(capture_endpoint);
+        where->second.heartbeat_token = heartbeat_token;
+        where->second.recovery_endpoint = std::move(recovery_endpoint);
+        where->second.recovery_origin = std::move(origin);
+        where->second.recovery_attempt = std::move(continuation);
+        where->second.recovery_seed = std::move(recovery_seed);
+        where->second.recovery_count = std::move(recovery_count);
+        where->second.recovery_left = std::move(recovery_left);
+        where->second.capture_left = std::move(capture_left);
+        where->second.host_anchor_only = candidate && !candidate->context.provider_scope;
+        where->second.anchor_candidate = std::move(candidate);
+        if (terms)
+            where->second.payload.emplace<HostCountPolicy>(*terms);
+        if (submission)
+            where->second.payload.emplace<compact::AttemptId>(*submission);
+        return HostNumber{number};
+    }
+    void publish(HostNumber number, StreamId lower, bool logical_retry = false) noexcept {
+        auto found = entries_.find(number.value);
+        if (found == entries_.end() || (!lower.value && !logical_retry) ||
+            !found->second.phase.dispatch<HostStreamMachine::Event::Publish>())
+            host_invariant("native model stream publication invariant");
+        found->second.lower = lower;
+    }
+    void anchor_prepared(HostNumber number, GenerationEvidence const& evidence) {
+        auto found = entries_.find(number.value);
+        if (found == entries_.end())
+            host_invariant("native anchor receipt lost stream");
+        auto& entry = found->second;
+        if (!entry.anchor_candidate)
+            return;
         entry.anchor_read.reset();
-      }
-  }
-  Observed retry_joined(HostNumber number, StreamId lower, std::unique_ptr<AttemptNotice> value) noexcept {
-    auto found = entries_.find(number.value);
-    if(found == entries_.end() || !value || !found->second.phase.dispatch<HostStreamMachine::Event::PullJoined>())
-      host_invariant("native logical retry observation join invariant");
-    found->second.lower = lower;
-    if(auto* opened = std::get_if<AttemptOpened>(value.get())) anchor_prepared(number, opened->evidence);
-    return Observed(std::move(value));
-  }
-  void replace_lower(HostNumber number, StreamId lower) noexcept {
-    auto found = entries_.find(number.value);
-    if(found == entries_.end() || found->second.phase.state() != HostStreamMachine::State::Pulling) host_invariant("native retry lower publication invariant");
-    found->second.lower = lower;
-  }
-  void refuse(HostNumber number) noexcept {
-    auto found = entries_.find(number.value);
-    if(found == entries_.end() || !found->second.phase.dispatch<HostStreamMachine::Event::Refuse>()) host_invariant("native model stream refusal invariant");
-    if(auto& attempt = found->second.recovery_attempt; attempt && !attempt->binding->finish(attempt->ticket))
-      host_invariant("native recovery refusal ticket changed");
-    if(auto& count = found->second.recovery_count; count && !count->binding->budget_joined(count->ticket))
-      host_invariant("native recovery count refusal lost ticket");
-    entries_.erase(found);
-  }
-  std::optional<HostStreamAccess> lookup(HostNumber number) const {
-    auto found = entries_.find(number.value);
-    if(found == entries_.end() ||
-       (found->second.phase.state() != HostStreamMachine::State::Open && found->second.phase.state() != HostStreamMachine::State::Pulling))
-      return {};
-    return HostStreamAccess{found->second.service, found->second.lower, found->second.poll};
-  }
-  std::variant<HostStreamAccess, Failure> begin_pull(HostNumber number, bool poll) {
-    auto found = entries_.find(number.value);
-    if(found == entries_.end()) return host_failure(FailureKind::closed, Extent::unknown);
-    auto& entry = found->second;
-    if(entry.poll != poll) return host_failure(FailureKind::unavailable, Extent::unknown, "native model pull authority mismatch");
-    if(!entry.phase.dispatch<HostStreamMachine::Event::BeginPull>())
-      return host_failure(FailureKind::unavailable, Extent::unknown, "native model pull already active");
-    return HostStreamAccess{entry.service, entry.lower, entry.poll, entry.heartbeat_token};
-  }
-  void authorize_heartbeat(HostNumber number) noexcept {
-    auto found = entries_.find(number.value);
-    if(found == entries_.end() || found->second.phase.state() != HostStreamMachine::State::Pulling) host_invariant("native heartbeat first pull authority");
-    found->second.heartbeat_token = {};
-  }
-  Observed pull_joined(HostNumber number, Observation value) noexcept {
-    auto found = entries_.find(number.value);
-    if(found == entries_.end() || !found->second.phase.dispatch<HostStreamMachine::Event::PullJoined>()) host_invariant("native model pull join invariant");
-    auto invalid = [](std::string_view reason) { return HostObservation(host_failure(FailureKind::protocol, Extent::submitted, std::string(reason))); };
-    if(auto& count = found->second.recovery_count; count) {
-      if(auto* reported = std::get_if<Counted>(&value)) {
-        if(!count->binding->budget_report(count->ticket, reported->input_tokens)) return invalid("native recovery count receipt changed");
-      } else if(auto* failed = std::get_if<Failure>(&value)) {
-        if(!count->binding->budget_failed(count->ticket, *failed)) return invalid("native recovery count failure changed");
-      } else if(std::holds_alternative<Cancelled>(value)) {
-        if(!count->binding->budget_failed(count->ticket, host_failure(FailureKind::closed, Extent::unknown, "native recovery count cancelled")))
-          return invalid("native recovery count cancellation changed");
-      } else if(!std::holds_alternative<Activity>(value)) {
-        auto failed = host_failure(FailureKind::protocol, Extent::unknown, "unexpected native recovery count observation");
-        if(!count->binding->budget_failed(count->ticket, failed)) return invalid("native recovery count protocol changed");
-        return HostObservation(std::move(failed));
-      }
-      return HostObservation(std::move(value));
+        entry.anchor_attempt =
+            anchors.prepared(number.value, *entry.anchor_candidate, evidence, anchor::now());
     }
-    if(auto* terms = std::get_if<HostCountPolicy>(&found->second.payload)) {
-      if(auto* count = std::get_if<Counted>(&value)) return settle_count<Observed>(*terms, count->input_tokens, Extent::submitted);
-      if(auto* failure = std::get_if<Failure>(&value)) return settle_failed_count<Observed>(*terms, std::move(*failure));
-      if(std::holds_alternative<Activity>(value) || std::holds_alternative<Cancelled>(value)) return HostObservation(std::move(value));
-      return invalid("unexpected observation for budget count");
+    bool host_anchor_only(HostNumber number) const {
+        auto found = entries_.find(number.value);
+        return found != entries_.end() && found->second.host_anchor_only;
     }
-    if(auto* attempt = std::get_if<compact::AttemptId>(&found->second.payload)) {
-      if(auto* proposal = std::get_if<CompactionProposal>(&value)) {
-        auto joined = compacts.settle_submission(*attempt, *proposal);
-        if(joined.step.action != compact::Action::verify_successor) return invalid(joined.step.diagnostic);
-        if(joined.marker.value)
-          return OwnedCompactProposal{std::move(joined.output), std::move(joined.marker), std::move(proposal->usage), std::move(proposal->diagnostics)};
-      } else if(!std::holds_alternative<Activity>(value) && !std::holds_alternative<Failure>(value) && !std::holds_alternative<Cancelled>(value))
-        return invalid("unexpected observation for compact submission");
-      return HostObservation(std::move(value));
+    void erase_anchor_endpoint(std::string endpoint) {
+        anchors.erase_endpoint(endpoint);
+        for (auto& [id, entry] : entries_)
+            if (entry.anchor_candidate && entry.anchor_candidate->endpoint == endpoint) {
+                entry.anchor_candidate.reset();
+                entry.anchor_attempt.reset();
+                entry.anchor_read.reset();
+            }
     }
-    auto& entry = std::get<AssistantStream>(found->second.payload);
-    std::optional<ir::AssistantDelta> delta;
-    ir::AssistantDeltaRef linked_call;
-    if(auto* text = std::get_if<TextDelta>(&value)) delta.emplace(ir::Text{text->text});
-    else if(auto* reasoning = std::get_if<ReasoningDelta>(&value)) delta.emplace(ir::Reasoning{reasoning->text, reasoning->redacted});
-    else if(auto* tool = std::get_if<ToolDelta>(&value)) {
-      auto existing = entry.calls.find(tool->call.call_id);
-      if(existing != entry.calls.end()) {
-        auto const& prior = std::get<ir::ToolCall>(*existing->second);
-        if(prior.name != tool->call.name || !budget::python_equal(prior.arguments, tool->call.arguments))
-          return invalid("native tool call changed after observation");
-        return HostObservation(Activity{});
-      }
-      delta.emplace(tool->call);
-    } else if(auto* item = std::get_if<ItemCommitted>(&value)) {
-      auto existing = entry.items.find(item->item_id);
-      if(existing != entry.items.end()) {
-        if(existing->second != item->kind) return invalid("native item changed kind");
-        return HostObservation(Activity{});
-      }
-      if(item->tool_call_id) {
-        auto call = entry.calls.find(*item->tool_call_id);
-        if(call != entry.calls.end()) linked_call = call->second;
-      }
-      if(item->kind == ItemKind::tool_call && !linked_call) return invalid("native tool item missing typed call");
-      static_assert(static_cast<int>(ItemKind::message) == static_cast<int>(ir::AssistantItemKind::message) &&
-                    static_cast<int>(ItemKind::reasoning) == static_cast<int>(ir::AssistantItemKind::reasoning) &&
-                    static_cast<int>(ItemKind::tool_call) == static_cast<int>(ir::AssistantItemKind::tool_call) &&
-                    static_cast<int>(ItemKind::unknown) == static_cast<int>(ir::AssistantItemKind::unknown));
-      delta.emplace(ir::AssistantItemCommit{item->item_id, static_cast<ir::AssistantItemKind>(item->kind), item->tool_call_id});
+    Observed retry_joined(HostNumber number, StreamId lower,
+                          std::unique_ptr<AttemptNotice> value) noexcept {
+        auto found = entries_.find(number.value);
+        if (found == entries_.end() || !value ||
+            !found->second.phase.dispatch<HostStreamMachine::Event::PullJoined>())
+            host_invariant("native logical retry observation join invariant");
+        found->second.lower = lower;
+        if (auto* opened = std::get_if<AttemptOpened>(value.get()))
+            anchor_prepared(number, opened->evidence);
+        return Observed(std::move(value));
     }
-    if(!delta) {
-      HostObservation result(std::move(value));
-      if(auto* complete = std::get_if<Completed>(&result.value);
-         found->second.anchor_attempt && complete && complete->response && complete->response->finish_reason != ir::Finish::error)
-        found->second.anchor_read = anchor::read_fact(complete->response->usage);
-      if(auto& attempt = found->second.recovery_attempt; attempt) {
-        if(auto* completed = std::get_if<Completed>(&result.value); completed && !attempt->binding->accept(attempt->ticket, completed->response))
-          host_invariant("native recovery response ticket changed");
-      }
-      if(auto* completed = std::get_if<Completed>(&result.value);
-         completed && completed->response && completed->response->finish_reason == ir::Finish::length && found->second.recovery_origin) {
-        result.recovery = std::make_shared<RecoveryBinding const>(recovery_owner_, found->second.service, std::move(found->second.recovery_endpoint),
-                                                                  std::move(*found->second.recovery_origin), completed->response,
-                                                                  std::move(found->second.recovery_seed), std::move(found->second.recovery_left));
-        found->second.recovery_origin.reset();
-        found->second.recovery_binding = result.recovery;
-      }
-      return result;
+    void replace_lower(HostNumber number, StreamId lower) noexcept {
+        auto found = entries_.find(number.value);
+        if (found == entries_.end() ||
+            found->second.phase.state() != HostStreamMachine::State::Pulling)
+            host_invariant("native retry lower publication invariant");
+        found->second.lower = lower;
     }
-    auto sealed = ir::NativeValues::seal_assistant_delta(std::move(*delta));
-    if(auto* error = std::get_if<ir::Error>(&sealed)) return invalid(error->diagnostic);
-    auto pin = std::move(std::get<ir::AssistantDeltaRef>(sealed));
-    auto appended = ir::NativeValues::append_assistant_preview(entry.preview, pin);
-    if(auto* error = std::get_if<ir::Error>(&appended)) return invalid(error->diagnostic);
-    if(auto* tool = std::get_if<ToolDelta>(&value)) entry.calls.emplace(tool->call.call_id, pin);
-    else if(auto* item = std::get_if<ItemCommitted>(&value)) entry.items.emplace(item->item_id, item->kind);
-    entry.preview = std::move(std::get<ir::AssistantPreviewRef>(appended));
-    return HostObservation(std::move(value), std::move(pin), entry.preview, entry.items.size(), std::move(linked_call));
-  }
-  bool pulling(HostNumber number) const noexcept {
-    auto found = entries_.find(number.value);
-    return found != entries_.end() && found->second.phase.state() == HostStreamMachine::State::Pulling;
-  }
-  std::string cache_turn(HostNumber number) const {
-    auto found = entries_.find(number.value);
-    return found == entries_.end() ? std::string{} : found->second.cache_turn;
-  }
-  std::optional<LeftAccess> capture_left(HostNumber number) const {
-    auto found = entries_.find(number.value);
-    return found == entries_.end() ? std::nullopt : found->second.capture_left;
-  }
-  std::string capture_endpoint(HostNumber number) const {
-    auto found = entries_.find(number.value);
-    return found == entries_.end() ? std::string{} : found->second.capture_endpoint;
-  }
-  std::optional<HostStreamAccess> begin_close(HostNumber number) {
-    auto found = entries_.find(number.value);
-    if(found == entries_.end() || !found->second.phase.dispatch<HostStreamMachine::Event::BeginClose>()) return {};
-    return HostStreamAccess{found->second.service, found->second.lower, found->second.poll};
-  }
-  void close_failed(HostNumber number) noexcept {
-    auto found = entries_.find(number.value);
-    if(found == entries_.end() || !found->second.phase.dispatch<HostStreamMachine::Event::CloseFailed>())
-      host_invariant("native model stream close failure invariant");
-  }
-  void join(HostNumber number, bool accepted = false) noexcept {
-    auto found = entries_.find(number.value);
-    if(found == entries_.end() || !found->second.phase.dispatch<HostStreamMachine::Event::Join>()) host_invariant("native model stream join invariant");
-    if(accepted && found->second.anchor_attempt && found->second.anchor_read)
-      anchors.observe(std::move(*found->second.anchor_attempt), *found->second.anchor_read, anchor::now());
-    if(found->second.recovery_binding) found->second.recovery_binding->joined();
-    if(auto& attempt = found->second.recovery_attempt; attempt && !attempt->binding->finish(attempt->ticket))
-      host_invariant("native recovery physical join ticket changed");
-    if(auto& count = found->second.recovery_count; count && !count->binding->budget_joined(count->ticket))
-      host_invariant("native recovery count physical join lost ticket");
-    entries_.erase(found);
-  }
-  std::vector<HostNumber> open_ids() const {
-    std::vector<HostNumber> ids;
-    ids.reserve(entries_.size());
-    for(auto const& [id, entry] : entries_)
-      if(entry.phase.state() == HostStreamMachine::State::Open || entry.phase.state() == HostStreamMachine::State::Pulling) ids.push_back({id});
-    return ids;
-  }
-  bool empty() const noexcept { return entries_.empty(); }
+    void refuse(HostNumber number) noexcept {
+        auto found = entries_.find(number.value);
+        if (found == entries_.end() ||
+            !found->second.phase.dispatch<HostStreamMachine::Event::Refuse>())
+            host_invariant("native model stream refusal invariant");
+        if (auto& attempt = found->second.recovery_attempt;
+            attempt && !attempt->binding->finish(attempt->ticket))
+            host_invariant("native recovery refusal ticket changed");
+        if (auto& count = found->second.recovery_count;
+            count && !count->binding->budget_joined(count->ticket))
+            host_invariant("native recovery count refusal lost ticket");
+        entries_.erase(found);
+    }
+    std::optional<HostStreamAccess> lookup(HostNumber number) const {
+        auto found = entries_.find(number.value);
+        if (found == entries_.end() ||
+            (found->second.phase.state() != HostStreamMachine::State::Open &&
+             found->second.phase.state() != HostStreamMachine::State::Pulling))
+            return {};
+        return HostStreamAccess{found->second.service, found->second.lower, found->second.poll};
+    }
+    std::variant<HostStreamAccess, Failure> begin_pull(HostNumber number, bool poll) {
+        auto found = entries_.find(number.value);
+        if (found == entries_.end())
+            return host_failure(FailureKind::closed, Extent::unknown);
+        auto& entry = found->second;
+        if (entry.poll != poll)
+            return host_failure(FailureKind::unavailable, Extent::unknown,
+                                "native model pull authority mismatch");
+        if (!entry.phase.dispatch<HostStreamMachine::Event::BeginPull>())
+            return host_failure(FailureKind::unavailable, Extent::unknown,
+                                "native model pull already active");
+        return HostStreamAccess{entry.service, entry.lower, entry.poll, entry.heartbeat_token};
+    }
+    void authorize_heartbeat(HostNumber number) noexcept {
+        auto found = entries_.find(number.value);
+        if (found == entries_.end() ||
+            found->second.phase.state() != HostStreamMachine::State::Pulling)
+            host_invariant("native heartbeat first pull authority");
+        found->second.heartbeat_token = {};
+    }
+    Observed pull_joined(HostNumber number, Observation value) noexcept {
+        auto found = entries_.find(number.value);
+        if (found == entries_.end() ||
+            !found->second.phase.dispatch<HostStreamMachine::Event::PullJoined>())
+            host_invariant("native model pull join invariant");
+        auto invalid = [](std::string_view reason) {
+            return HostObservation(
+                host_failure(FailureKind::protocol, Extent::submitted, std::string(reason)));
+        };
+        if (auto& count = found->second.recovery_count; count) {
+            if (auto* reported = std::get_if<Counted>(&value)) {
+                if (!count->binding->budget_report(count->ticket, reported->input_tokens))
+                    return invalid("native recovery count receipt changed");
+            } else if (auto* failed = std::get_if<Failure>(&value)) {
+                if (!count->binding->budget_failed(count->ticket, *failed))
+                    return invalid("native recovery count failure changed");
+            } else if (std::holds_alternative<Cancelled>(value)) {
+                if (!count->binding->budget_failed(
+                        count->ticket, host_failure(FailureKind::closed, Extent::unknown,
+                                                    "native recovery count cancelled")))
+                    return invalid("native recovery count cancellation changed");
+            } else if (!std::holds_alternative<Activity>(value)) {
+                auto failed = host_failure(FailureKind::protocol, Extent::unknown,
+                                           "unexpected native recovery count observation");
+                if (!count->binding->budget_failed(count->ticket, failed))
+                    return invalid("native recovery count protocol changed");
+                return HostObservation(std::move(failed));
+            }
+            return HostObservation(std::move(value));
+        }
+        if (auto* terms = std::get_if<HostCountPolicy>(&found->second.payload)) {
+            if (auto* count = std::get_if<Counted>(&value))
+                return settle_count<Observed>(*terms, count->input_tokens, Extent::submitted);
+            if (auto* failure = std::get_if<Failure>(&value))
+                return settle_failed_count<Observed>(*terms, std::move(*failure));
+            if (std::holds_alternative<Activity>(value) || std::holds_alternative<Cancelled>(value))
+                return HostObservation(std::move(value));
+            return invalid("unexpected observation for budget count");
+        }
+        if (auto* attempt = std::get_if<compact::AttemptId>(&found->second.payload)) {
+            if (auto* proposal = std::get_if<CompactionProposal>(&value)) {
+                auto joined = compacts.settle_submission(*attempt, *proposal);
+                if (joined.step.action != compact::Action::verify_successor)
+                    return invalid(joined.step.diagnostic);
+                if (joined.marker.value)
+                    return OwnedCompactProposal{std::move(joined.output), std::move(joined.marker),
+                                                std::move(proposal->usage),
+                                                std::move(proposal->diagnostics)};
+            } else if (!std::holds_alternative<Activity>(value) &&
+                       !std::holds_alternative<Failure>(value) &&
+                       !std::holds_alternative<Cancelled>(value))
+                return invalid("unexpected observation for compact submission");
+            return HostObservation(std::move(value));
+        }
+        auto& entry = std::get<AssistantStream>(found->second.payload);
+        std::optional<ir::AssistantDelta> delta;
+        ir::AssistantDeltaRef linked_call;
+        if (auto* text = std::get_if<TextDelta>(&value))
+            delta.emplace(ir::Text{text->text});
+        else if (auto* reasoning = std::get_if<ReasoningDelta>(&value))
+            delta.emplace(ir::Reasoning{reasoning->text, reasoning->redacted});
+        else if (auto* tool = std::get_if<ToolDelta>(&value)) {
+            auto existing = entry.calls.find(tool->call.call_id);
+            if (existing != entry.calls.end()) {
+                auto const& prior = std::get<ir::ToolCall>(*existing->second);
+                if (prior.name != tool->call.name ||
+                    !budget::python_equal(prior.arguments, tool->call.arguments))
+                    return invalid("native tool call changed after observation");
+                return HostObservation(Activity{});
+            }
+            delta.emplace(tool->call);
+        } else if (auto* item = std::get_if<ItemCommitted>(&value)) {
+            auto existing = entry.items.find(item->item_id);
+            if (existing != entry.items.end()) {
+                if (existing->second != item->kind)
+                    return invalid("native item changed kind");
+                return HostObservation(Activity{});
+            }
+            if (item->tool_call_id) {
+                auto call = entry.calls.find(*item->tool_call_id);
+                if (call != entry.calls.end())
+                    linked_call = call->second;
+            }
+            if (item->kind == ItemKind::tool_call && !linked_call)
+                return invalid("native tool item missing typed call");
+            static_assert(static_cast<int>(ItemKind::message) ==
+                              static_cast<int>(ir::AssistantItemKind::message) &&
+                          static_cast<int>(ItemKind::reasoning) ==
+                              static_cast<int>(ir::AssistantItemKind::reasoning) &&
+                          static_cast<int>(ItemKind::tool_call) ==
+                              static_cast<int>(ir::AssistantItemKind::tool_call) &&
+                          static_cast<int>(ItemKind::unknown) ==
+                              static_cast<int>(ir::AssistantItemKind::unknown));
+            delta.emplace(ir::AssistantItemCommit{
+                item->item_id, static_cast<ir::AssistantItemKind>(item->kind), item->tool_call_id});
+        }
+        if (!delta) {
+            HostObservation result(std::move(value));
+            if (auto* complete = std::get_if<Completed>(&result.value);
+                found->second.anchor_attempt && complete && complete->response &&
+                complete->response->finish_reason != ir::Finish::error)
+                found->second.anchor_read = anchor::read_fact(complete->response->usage);
+            if (auto& attempt = found->second.recovery_attempt; attempt) {
+                if (auto* completed = std::get_if<Completed>(&result.value);
+                    completed && !attempt->binding->accept(attempt->ticket, completed->response))
+                    host_invariant("native recovery response ticket changed");
+            }
+            if (auto* completed = std::get_if<Completed>(&result.value);
+                completed && completed->response &&
+                completed->response->finish_reason == ir::Finish::length &&
+                found->second.recovery_origin) {
+                result.recovery = std::make_shared<RecoveryBinding const>(
+                    recovery_owner_, found->second.service,
+                    std::move(found->second.recovery_endpoint),
+                    std::move(*found->second.recovery_origin), completed->response,
+                    std::move(found->second.recovery_seed), std::move(found->second.recovery_left));
+                found->second.recovery_origin.reset();
+                found->second.recovery_binding = result.recovery;
+            }
+            return result;
+        }
+        auto sealed = ir::NativeValues::seal_assistant_delta(std::move(*delta));
+        if (auto* error = std::get_if<ir::Error>(&sealed))
+            return invalid(error->diagnostic);
+        auto pin = std::move(std::get<ir::AssistantDeltaRef>(sealed));
+        auto appended = ir::NativeValues::append_assistant_preview(entry.preview, pin);
+        if (auto* error = std::get_if<ir::Error>(&appended))
+            return invalid(error->diagnostic);
+        if (auto* tool = std::get_if<ToolDelta>(&value))
+            entry.calls.emplace(tool->call.call_id, pin);
+        else if (auto* item = std::get_if<ItemCommitted>(&value))
+            entry.items.emplace(item->item_id, item->kind);
+        entry.preview = std::move(std::get<ir::AssistantPreviewRef>(appended));
+        return HostObservation(std::move(value), std::move(pin), entry.preview, entry.items.size(),
+                               std::move(linked_call));
+    }
+    bool pulling(HostNumber number) const noexcept {
+        auto found = entries_.find(number.value);
+        return found != entries_.end() &&
+               found->second.phase.state() == HostStreamMachine::State::Pulling;
+    }
+    std::string cache_turn(HostNumber number) const {
+        auto found = entries_.find(number.value);
+        return found == entries_.end() ? std::string{} : found->second.cache_turn;
+    }
+    std::optional<LeftAccess> capture_left(HostNumber number) const {
+        auto found = entries_.find(number.value);
+        return found == entries_.end() ? std::nullopt : found->second.capture_left;
+    }
+    std::string capture_endpoint(HostNumber number) const {
+        auto found = entries_.find(number.value);
+        return found == entries_.end() ? std::string{} : found->second.capture_endpoint;
+    }
+    std::optional<HostStreamAccess> begin_close(HostNumber number) {
+        auto found = entries_.find(number.value);
+        if (found == entries_.end() ||
+            !found->second.phase.dispatch<HostStreamMachine::Event::BeginClose>())
+            return {};
+        return HostStreamAccess{found->second.service, found->second.lower, found->second.poll};
+    }
+    void close_failed(HostNumber number) noexcept {
+        auto found = entries_.find(number.value);
+        if (found == entries_.end() ||
+            !found->second.phase.dispatch<HostStreamMachine::Event::CloseFailed>())
+            host_invariant("native model stream close failure invariant");
+    }
+    void join(HostNumber number, bool accepted = false) noexcept {
+        auto found = entries_.find(number.value);
+        if (found == entries_.end() ||
+            !found->second.phase.dispatch<HostStreamMachine::Event::Join>())
+            host_invariant("native model stream join invariant");
+        if (accepted && found->second.anchor_attempt && found->second.anchor_read)
+            anchors.observe(std::move(*found->second.anchor_attempt), *found->second.anchor_read,
+                            anchor::now());
+        if (found->second.recovery_binding)
+            found->second.recovery_binding->joined();
+        if (auto& attempt = found->second.recovery_attempt;
+            attempt && !attempt->binding->finish(attempt->ticket))
+            host_invariant("native recovery physical join ticket changed");
+        if (auto& count = found->second.recovery_count;
+            count && !count->binding->budget_joined(count->ticket))
+            host_invariant("native recovery count physical join lost ticket");
+        entries_.erase(found);
+    }
+    std::vector<HostNumber> open_ids() const {
+        std::vector<HostNumber> ids;
+        ids.reserve(entries_.size());
+        for (auto const& [id, entry] : entries_)
+            if (entry.phase.state() == HostStreamMachine::State::Open ||
+                entry.phase.state() == HostStreamMachine::State::Pulling)
+                ids.push_back({id});
+        return ids;
+    }
+    bool empty() const noexcept {
+        return entries_.empty();
+    }
 };
 class HostHttp final : public HttpIo {
-  std::unique_ptr<http::Pool> pool_;
+    std::unique_ptr<http::Pool> pool_;
 
-public:
-  explicit HostHttp(std::unique_ptr<http::Pool> pool) : pool_(std::move(pool)) {}
-  http::Admission submit(http::Request request) noexcept override { return pool_->submit(std::move(request)); }
-  http::NextAdmission next(http::RequestId id, http::ReceiverPin receiver) noexcept override { return pool_->next(id, std::move(receiver)); }
-  bool cancel(http::RequestId id) noexcept override { return pool_->cancel(id); }
-  void shutdown() noexcept { pool_->shutdown(); }
+  public:
+    explicit HostHttp(std::unique_ptr<http::Pool> pool) : pool_(std::move(pool)) {}
+    http::Admission submit(http::Request request) noexcept override {
+        return pool_->submit(std::move(request));
+    }
+    http::NextAdmission next(http::RequestId id, http::ReceiverPin receiver) noexcept override {
+        return pool_->next(id, std::move(receiver));
+    }
+    bool cancel(http::RequestId id) noexcept override {
+        return pool_->cancel(id);
+    }
+    void shutdown() noexcept {
+        pool_->shutdown();
+    }
 };
 class HostWireStorage final : public WireStorage {
-public:
-  http::UploadChunk seal(std::string bytes) override { return http::Pool::seal_upload_text_chunk(std::move(bytes)); }
+  public:
+    http::UploadChunk seal(std::string bytes) override {
+        return http::Pool::seal_upload_text_chunk(std::move(bytes));
+    }
 };
 class ModelHostState {
-  using Executor = flux_foundry::uv_executor;
-  using Task = flux_foundry::task_wrapper_sbo;
-  struct PoolBinding {
-    bool direct;
-    std::string ca;
-    std::weak_ptr<HostHttp> value;
-  };
-  using PoolIndex = std::map<std::string, PoolBinding, std::less<>>;
-  using MountIndex = std::map<std::string, MountPin, std::less<>>;
-  uv_loop_t& loop_; // owner-local libuv lifetime, no caller borrow
-  Executor& ff_;
-  DelayBook delays_;
-  keepalive::Book keepalive_account_;
-  struct PaidCarrier {
-    std::uint64_t account, token;
-    std::string epoch, binding;
-  };
-  std::optional<PaidCarrier> paid_carrier_;
-  reminder::Book reminders_;
-
-  std::shared_ptr<HostWireStorage> storage_ = std::make_shared<HostWireStorage>();
-  std::shared_ptr<HostSocketPool> socket_pool_;
-  std::shared_ptr<security::HostSecretPort> secrets_;
-  std::optional<security::SecretStoreSetup> secret_setup_;
-  execution::OwnerCell<PoolIndex> pools_;
-  execution::OwnerCell<MountIndex> mounts_;
-  Registry registry_;
-  struct RetrySlot {
-    retry::Attempt attempt;
-    std::unique_ptr<AttemptNotice> pending;
-    HostNumber timer{};
-    RetrySlot(BoundService service, Generate command, RetryOptions options) : attempt(std::move(service), std::move(command), options.limit, options.entropy) {}
-  };
-  std::map<std::uint64_t, RetrySlot> retries_; // sole FF owner; exact logical stream number
-  using RetryDone = std::function<void(Observed)>;
-  RetrySlot* retry_slot(HostNumber number) noexcept {
-    auto found = retries_.find(number.value);
-    return found == retries_.end() ? nullptr : &found->second;
-  }
-
-  RecoveryOwnerId const recovery_owner_;
-  execution::OwnerCell<HostStreams> streams_;
-  execution::OwnerCell<LeftTable> lefts_;
-  execution::OwnerCell<budget::Book> budgets_;
-  struct KeepaliveSlot {
-    HostNumber token;
-    std::string endpoint;
-    BoundService service;
-    KeepaliveTicket ticket;
-    std::optional<LeftAccess> left;
-  };
-  struct KeepaliveState {
-    HostNumber latest_capture{};
-    std::optional<KeepaliveSlot> slot;
-  };
-  execution::OwnerCell<KeepaliveState> keepalive_;
-  void invalidate_keepalive_endpoint(std::string_view endpoint) {
-    keepalive_.write([endpoint](KeepaliveState& value) {
-      if(value.slot && value.slot->endpoint == endpoint) value.slot.reset();
-    });
-  }
-  void abandon_keepalive() {
-    keepalive_.write([](KeepaliveState& value) { value = {}; });
-  }
-  bool left_current(std::optional<LeftAccess> left) {
-    return !left || lefts_.read([left = std::move(*left)](LeftTable const& values) { return values.current(left); });
-  }
-  bool heartbeat_current(HostNumber token) {
-    auto slot = keepalive_.read([token](KeepaliveState const& value) -> std::optional<KeepaliveSlot> {
-      if(!value.slot || value.slot->token.value != token.value) return {};
-      return value.slot;
-    });
-    return slot && registry_.bind(slot->endpoint).same_generation(slot->service) && left_current(slot->left);
-  }
-  // Retired-turn admission guard survives even a replacement SO. The
-  // economic implementation's own scope book is not replicated here.
-  struct ClosedCacheTurns {
-    std::set<std::string, std::less<>> turns;
-    std::deque<std::string> order;
-    void insert(std::string const& turn) {
-      if(!turns.insert(turn).second) return;
-      order.push_back(turn);
-      if(order.size() > 256) {
-        turns.erase(order.front());
-        order.pop_front();
-      }
-    }
-  };
-  execution::OwnerCell<ClosedCacheTurns> closed_cache_turns_;
-  bool cache_turn_closed(std::string_view turn) {
-    return !turn.empty() && closed_cache_turns_.read([turn](auto const& guard) { return guard.turns.contains(turn); });
-  }
-  struct DrainWaiter {
-    HostNumber number;
-    Task resume;
-  };
-  execution::OwnerCell<std::optional<DrainWaiter>> drain_waiter_;
-  std::size_t capacity_;
-  // One immutable blueprint per operation result type, borrowed for every
-  // Portal invocation. The .so lifetime is still pinned by BoundInvocation,
-  // and each FF runner receives a fresh owning invocation value.
-  template <class R>
-  static constexpr auto invocation_flow = flux_foundry::make_blueprint<BoundInvocation<R>, portal::async_error>() |
-                                          ff_static::await_inline<portal::ff::invocation_awaitable<BoundInvocation<R>>>() | flux_foundry::end();
-  template <class R, class Handler> struct InlineInvocationReceiver {
-    using value_type = flux_foundry::result_t<R, portal::async_error>;
-    Handler handler;
-    void emplace(value_type&& value) noexcept { handler(std::move(value)); }
-  };
-  // Move-only continuations live in reusable owner cells. FF's required
-  // noexcept-copyable receiver contains just the exact ticket, not a
-  // shared handler. Take the handler before resuming any next BP.
-  struct InvocationTicket {
-    std::size_t slot;
-    std::uint64_t incarnation;
-  };
-  using InvocationValue = ::pal::native_v1::detail::ReplyValue<1024>;
-  struct InvocationSlot {
-    std::uint64_t incarnation = 0;
-    std::optional<InvocationValue> value;
-  };
-  execution::OwnerCell<std::vector<InvocationSlot>> invocation_slots_;
-  std::uint64_t next_invocation_ = 1;
-  template <class R, class Handler> struct TicketInvocationReceiver {
-    using value_type = flux_foundry::result_t<R, portal::async_error>;
-    ModelHostState* owner;
-    InvocationTicket ticket;
-    void emplace(value_type&& result) noexcept {
-      auto handler = owner->invocation_slots_.write([ticket = ticket](auto& slots) {
-        if(ticket.slot >= slots.size()) host_invariant("native invocation ticket outside registry");
-        auto& slot = slots[ticket.slot];
-        if(!slot.value || slot.incarnation != ticket.incarnation) host_invariant("native invocation ticket not owned");
-        auto handler = std::move(*slot.value).template take<Handler>();
-        slot.value.reset();
-        return handler;
-      });
-      handler(std::move(result));
-    }
-  };
-  template <class R, class Done> void invoke(BoundInvocation<R> operation, Extent extent, Done done) {
-    // This refusal precedes Portal submission, including for pull/close.
-    if constexpr(!std::is_nothrow_copy_constructible_v<Done>) {
-      if(next_invocation_ == std::numeric_limits<std::uint64_t>::max()) {
-        done(R(host_failure(FailureKind::unavailable, Extent::not_submitted, "native invocation ticket exhausted")));
-        return;
-      }
-    }
-    auto handler = [extent, done = std::move(done)](flux_foundry::result_t<R, portal::async_error> value) mutable noexcept {
-      if(value.has_value()) done(std::move(value).value());
-      else done(R(portal_failure(std::move(value).error(), extent)));
+    using Executor = flux_foundry::uv_executor;
+    using Task = flux_foundry::task_wrapper_sbo;
+    struct PoolBinding {
+        bool direct;
+        std::string ca;
+        std::weak_ptr<HostHttp> value;
     };
-    using Handler = decltype(handler);
-    if constexpr(std::is_nothrow_copy_constructible_v<Handler>) {
-      auto runner = flux_foundry::make_fast_runner_view(invocation_flow<R>, InlineInvocationReceiver<R, Handler>{std::move(handler)});
-      runner(std::move(operation));
-    } else {
-      auto ticket = invocation_slots_.write([id = next_invocation_++, handler = std::move(handler)](auto& slots) mutable {
-        auto it = std::find_if(slots.begin(), slots.end(), [](auto const& slot) { return !slot.value; });
-        auto index = static_cast<std::size_t>(it - slots.begin());
-        if(it == slots.end()) slots.emplace_back();
-        slots[index].incarnation = id;
-        slots[index].value.emplace(std::move(handler));
-        return InvocationTicket{index, id};
-      });
-      auto runner = flux_foundry::make_fast_runner_view(invocation_flow<R>, TicketInvocationReceiver<R, Handler>{this, ticket});
-      runner(std::move(operation));
-    }
-  }
-  void defer(Task task) noexcept {
-    if(ff_.try_dispatch_batch(&task, 1) != 1) host_invariant("native model drain continuation admission invariant");
-  }
-  template <class F> void defer(F fn) noexcept { defer(Task{std::move(fn)}); }
-  void shutdown_pools() {
-    socket_pool_->shutdown();
-    auto live = pools_.read([](PoolIndex const& index) {
-      std::vector<std::shared_ptr<HostHttp>> values;
-      for(auto const& [key, entry] : index)
-        if(auto value = entry.value.lock()) values.push_back(std::move(value));
-      return values;
-    });
-    for(auto const& pool : live) pool->shutdown();
-  }
-  struct Drain {
-    std::vector<HostNumber> ids;
-    std::size_t index = 0;
-    virtual void finish(RegistryJoin) noexcept = 0;
-    virtual ~Drain() = default;
-  };
-  template <class Done> struct DrainCompletion final : Drain {
-    Done done;
-    explicit DrainCompletion(Done value) : done(std::move(value)) {}
-    void finish(RegistryJoin result) noexcept override { done(result); }
-  };
-  // A host has exactly one final drain. Its owner retains the state until
-  // the existing lower joins complete; FF callbacks need no lifetime pin.
-  execution::OwnerCell<std::unique_ptr<Drain>> drain_;
-  void advance() {
-    auto next = drain_.read([](auto const& batch) -> std::optional<HostNumber> {
-      if(!batch) host_invariant("native model drain missing");
-      if(batch->index == batch->ids.size()) return {};
-      return batch->ids[batch->index];
-    });
-    if(!next) {
-      auto result = registry_.shutdown();
-      socket_pool_->shutdown();
-      if(!result) {
-        // Disowned caller: no further wire operations are admitted.
-        // Shut down lower pools and retain/quarantine any image that
-        // cannot prove its own semantic join.
-        shutdown_pools();
-      }
-      auto finished = drain_.write([](auto& batch) { return std::move(batch); });
-      finished->finish(result);
-      return;
-    }
-    auto id = *next;
-    if(streams_.read([id](HostStreams const& streams) { return streams.pulling(id); })) {
-      // Wait for the exact existing Portal completion, not a duplicate pull.
-      drain_waiter_.write([this, id](auto& slot) {
-        if(slot) host_invariant("native model drain waiter reused");
-        slot.emplace(DrainWaiter{id, Task{[this]() noexcept { advance(); }}});
-      });
-      cancel(id, [this](CancelResult result) noexcept {
-        if(std::holds_alternative<Failure>(result)) {
-          std::fputs("native model host: abandoned pull cancel refused, shutting down pools\n", stderr);
-          shutdown_pools();
-        }
-      });
-      return;
-    }
-    drain_.write([](auto& batch) { ++batch->index; });
-    close(id, [this](CloseResult result) noexcept {
-      if(std::holds_alternative<Failure>(result)) std::fputs("native model host: abandoned stream close unresolved\n", stderr);
-      // Never collect an image on its own completion callback stack.
-      defer([this]() noexcept { advance(); });
-    });
-  }
+    using PoolIndex = std::map<std::string, PoolBinding, std::less<>>;
+    using MountIndex = std::map<std::string, MountPin, std::less<>>;
+    uv_loop_t& loop_; // owner-local libuv lifetime, no caller borrow
+    Executor& ff_;
+    DelayBook delays_;
+    keepalive::Book keepalive_account_;
+    struct PaidCarrier {
+        std::uint64_t account, token;
+        std::string epoch, binding;
+    };
+    std::optional<PaidCarrier> paid_carrier_;
+    reminder::Book reminders_;
 
-  template <class Done> struct TransportRetirement {
-    std::vector<BoundService> services;
-    std::size_t index = 0;
-    std::optional<Failure> error;
-    Done done;
-  };
-  template <class Done> void retire_transports(std::unique_ptr<TransportRetirement<Done>> batch) {
-    if(batch->index == batch->services.size()) {
-      if(batch->error) batch->done(CloseResult(std::move(*batch->error)));
-      else batch->done(CloseResult(Joined{}));
-      return;
+    std::shared_ptr<HostWireStorage> storage_ = std::make_shared<HostWireStorage>();
+    std::shared_ptr<HostSocketPool> socket_pool_;
+    std::shared_ptr<security::HostSecretPort> secrets_;
+    std::optional<security::SecretStoreSetup> secret_setup_;
+    execution::OwnerCell<PoolIndex> pools_;
+    execution::OwnerCell<MountIndex> mounts_;
+    Registry registry_;
+    struct RetrySlot {
+        retry::Attempt attempt;
+        std::unique_ptr<AttemptNotice> pending;
+        HostNumber timer{};
+        RetrySlot(BoundService service, Generate command, RetryOptions options)
+            : attempt(std::move(service), std::move(command), options.limit, options.entropy) {}
+    };
+    std::map<std::uint64_t, RetrySlot> retries_; // sole FF owner; exact logical stream number
+    using RetryDone = std::function<void(Observed)>;
+    RetrySlot* retry_slot(HostNumber number) noexcept {
+        auto found = retries_.find(number.value);
+        return found == retries_.end() ? nullptr : &found->second;
     }
-    auto operation = batch->services[batch->index++].deactivate_transport({});
-    invoke(std::move(operation), Extent::not_submitted, [this, batch = std::move(batch)](CloseResult result) mutable noexcept {
-      if(auto* error = std::get_if<Failure>(&result); error && !batch->error) batch->error = std::move(*error);
-      auto refused = batch->done;
-      Task continuation{[this, batch = std::move(batch)]() mutable noexcept { retire_transports(std::move(batch)); }};
-      if(ff_.try_dispatch_batch(&continuation, 1) != 1)
-        refused(CloseResult(host_failure(FailureKind::unavailable, Extent::not_submitted, "transport retirement continuation refused")));
-    });
-  }
 
-  struct CacheRetirementTicket {
-    std::size_t slot;
-    std::uint64_t incarnation;
-  };
-  struct CacheRetirement {
-    std::uint64_t incarnation;
-    RetireCacheTurn command;
-    std::vector<BoundService> services;
-    std::size_t index = 0;
-    std::uint64_t scopes = 0;
-    std::optional<Failure> error;
-    CacheRetirement(std::uint64_t id, RetireCacheTurn input, std::vector<BoundService> values)
-        : incarnation(id), command(std::move(input)), services(std::move(values)) {}
-    virtual void finish(CacheRetireResult) noexcept = 0;
-    virtual ~CacheRetirement() = default;
-  };
-  template <class Done> struct CacheRetirementCompletion final : CacheRetirement {
-    Done done;
-    CacheRetirementCompletion(std::uint64_t id, RetireCacheTurn input, std::vector<BoundService> values, Done completion)
-        : CacheRetirement(id, std::move(input), std::move(values)), done(std::move(completion)) {}
-    void finish(CacheRetireResult result) noexcept override { done(std::move(result)); }
-  };
-  // One preallocated slot per admitted host operation. Exact incarnation
-  // prevents a stale continuation from acquiring a reused slot. No callback
-  // owns the transaction or copies its completion.
-  using CacheRetirements = std::vector<std::unique_ptr<CacheRetirement>>;
-  execution::OwnerCell<CacheRetirements> cache_retirements_;
-  std::uint64_t next_cache_retirement_ = 1;
-  static void verify_cache_retirement(CacheRetirements const& slots, CacheRetirementTicket ticket) noexcept {
-    if(ticket.slot >= slots.size() || !slots[ticket.slot] || slots[ticket.slot]->incarnation != ticket.incarnation)
-      host_invariant("native cache retirement ticket lost");
-  }
-  void finish_cache_retirement(CacheRetirementTicket ticket, CacheRetireResult result) noexcept {
-    auto finished = cache_retirements_.write([ticket](auto& slots) {
-      verify_cache_retirement(slots, ticket);
-      return std::move(slots[ticket.slot]);
-    });
-    finished->finish(std::move(result));
-  }
-  void retire_next(CacheRetirementTicket ticket) {
-    using Step = std::variant<BoundInvocation<CacheRetireResult>, CacheRetireResult>;
-    auto next = cache_retirements_.write([ticket](auto& slots) -> Step {
-      verify_cache_retirement(slots, ticket);
-      auto& batch = *slots[ticket.slot];
-      if(batch.index != batch.services.size()) return batch.services[batch.index++].retire_cache_turn(batch.command);
-      if(batch.error) return CacheRetireResult(std::move(*batch.error));
-      return CacheRetireResult(CacheTurnRetired{batch.scopes});
-    });
-    if(auto* terminal = std::get_if<CacheRetireResult>(&next)) {
-      finish_cache_retirement(ticket, std::move(*terminal));
-      return;
-    }
-    invoke(std::move(std::get<0>(next)), Extent::not_submitted, [this, ticket](CacheRetireResult result) noexcept {
-      cache_retirements_.write([ticket, result = std::move(result)](auto& slots) mutable {
-        verify_cache_retirement(slots, ticket);
-        auto& current = *slots[ticket.slot];
-        if(auto* retired = std::get_if<CacheTurnRetired>(&result)) {
-          if(retired->scopes > std::numeric_limits<std::uint64_t>::max() - current.scopes) {
-            if(!current.error) current.error = host_failure(FailureKind::protocol, Extent::not_submitted, "native cache retirement extent");
-          } else current.scopes += retired->scopes;
-        } else if(!current.error) current.error = std::move(std::get<Failure>(result));
-      });
-      Task continuation{[this, ticket]() noexcept { retire_next(ticket); }};
-      if(ff_.try_dispatch_batch(&continuation, 1) != 1) {
-        // Turn admission remains fenced; preserve the first real refusal.
-        auto error = cache_retirements_.write([ticket](auto& slots) {
-          verify_cache_retirement(slots, ticket);
-          return std::move(slots[ticket.slot]->error);
+    RecoveryOwnerId const recovery_owner_;
+    execution::OwnerCell<HostStreams> streams_;
+    execution::OwnerCell<LeftTable> lefts_;
+    execution::OwnerCell<budget::Book> budgets_;
+    struct KeepaliveSlot {
+        HostNumber token;
+        std::string endpoint;
+        BoundService service;
+        KeepaliveTicket ticket;
+        std::optional<LeftAccess> left;
+    };
+    struct KeepaliveState {
+        HostNumber latest_capture{};
+        std::optional<KeepaliveSlot> slot;
+    };
+    execution::OwnerCell<KeepaliveState> keepalive_;
+    void invalidate_keepalive_endpoint(std::string_view endpoint) {
+        keepalive_.write([endpoint](KeepaliveState& value) {
+            if (value.slot && value.slot->endpoint == endpoint)
+                value.slot.reset();
         });
-        finish_cache_retirement(
-            ticket, CacheRetireResult(error ? std::move(*error)
-                                            : host_failure(FailureKind::unavailable, Extent::not_submitted, "cache retirement continuation refused")));
-      }
-    });
-  }
-
-public:
-  ModelHostState(uv_loop_t& loop, Executor& ff, std::size_t capacity, RecoveryOwnerId owner)
-      : loop_(loop), ff_(ff), delays_(&loop, capacity), socket_pool_(std::make_shared<HostSocketPool>(&loop, capacity)), recovery_owner_(owner),
-        streams_(capacity, recovery_owner_), lefts_(capacity * 4), budgets_(256), capacity_(capacity), cache_retirements_(capacity) {}
-  HostBindingPolicyReply binding_policy(HostBindingPolicyQuery value) noexcept {
-    return registry_.describe_binding(std::move(value.image), std::move(value.query));
-  }
-  HostCacheLifetimeReply cache_lifetime(HostCacheLifetimeQuery value) noexcept {
-    return registry_.describe_cache(std::move(value.image), std::move(value.query));
-  }
-  anchor::Reply cache_anchor(anchor::Query query) {
-    return streams_.write([query = std::move(query)](HostStreams& streams) mutable { return streams.anchors.select(std::move(query), anchor::now()); });
-  }
-  reminder::Receipt cache_reminder(reminder::Command value) noexcept { return reminders_.apply(std::move(value)); }
-  keepalive::Receipt keepalive_account(keepalive::Command value) noexcept {
-    auto action = value.action;
-    auto id = value.id, token = value.carrier;
-    bool linked = paid_carrier_ && paid_carrier_->account == id && paid_carrier_->token == token;
-    if(action == keepalive::Action::capture) {
-      if(token && !heartbeat_current({token})) return {keepalive::Code::invalid};
-      auto epoch = value.epoch, binding = value.binding;
-      auto receipt = keepalive_account_.apply(std::move(value));
-      if(receipt.code == keepalive::Code::ok) {
-        paid_carrier_.reset();
-        if(receipt.accepted && token) paid_carrier_.emplace(PaidCarrier{receipt.id, token, std::move(epoch), std::move(binding)});
-      }
-      return receipt;
     }
-    if(action == keepalive::Action::settle && linked && !heartbeat_current({token})) value.accepted = false;
-    auto elapsed = std::max(0., value.now - value.started);
-    auto receipt = keepalive_account_.apply(std::move(value));
-    if((action == keepalive::Action::clear && receipt.code == keepalive::Code::ok) || (action == keepalive::Action::consume && receipt.accepted))
-      paid_carrier_.reset();
-    if(action == keepalive::Action::settle && linked && receipt.accepted) {
-      auto at = anchor::now();
-      auto duration = static_cast<anchor::Tick>(std::min<double>(elapsed * 1000., static_cast<double>(at)));
-      streams_.write([token, at = at - std::min(at, duration)](HostStreams& streams) { streams.anchors.renew(token, at); });
+    void abandon_keepalive() {
+        keepalive_.write([](KeepaliveState& value) { value = {}; });
     }
-    return receipt;
-  }
-  DelayOpened begin_delay(DelayMilliseconds value) {
-    if(registry_.bind("").status().code != RegistryCode::missing) return {{PollCode::unavailable}};
-    return delays_.begin(value);
-  }
-  DelayTaken take_delay(HostNumber id) noexcept { return delays_.take(id); }
-  PollStatus cancel_delay(HostNumber id) noexcept { return delays_.cancel(id); }
-  void collect() {
-    (void)registry_.collect_retired();
-    pools_.write([](PoolIndex& index) { std::erase_if(index, [](auto const& item) { return item.second.value.expired(); }); });
-  }
-  CloseResult configure_secrets(security::SecretStoreSetup input) {
-    if(secrets_)
-      return secret_setup_ && *secret_setup_ == input
-                 ? CloseResult(Joined{})
-                 : CloseResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native secret store already configured"));
-    if(registry_.bind("").status().code != RegistryCode::missing || mounts_.read([](MountIndex const& value) { return !value.empty(); }))
-      return host_failure(FailureKind::invalid_request, Extent::not_submitted, "native secret store must be configured before model publication");
-    auto keys = security::SecretKeys::derive(input);
-    if(auto* error = std::get_if<security::StoreFailure>(&keys))
-      return host_failure(error->code == security::StoreCode::invalid ? FailureKind::invalid_request : FailureKind::unavailable, Extent::not_submitted,
-                          "native secret store initialization refused");
-    secrets_ = std::make_shared<security::HostSecretPort>(&loop_, input.root, std::move(std::get<security::SecretKeys>(keys)), capacity_);
-    secret_setup_ = std::move(input);
-    return Joined{};
-  }
-  MountReply mount(MountRequest request) {
-    if(!request.valid()) return {{RegistryCode::invalid_identity}};
-    auto const& spec = request.spec();
-    if(spec.scope.empty() || spec.endpoint_id.empty() || spec.model_id.empty() || spec.shape.empty()) return {{RegistryCode::invalid_identity}};
-    struct Known {
-      bool same, full;
-    };
-    auto known = mounts_.read([&request, this](MountIndex const& index) -> Known {
-      auto found = index.find(request.endpoint());
-      return {found != index.end() && request.matches(found->second), found == index.end() && index.size() >= capacity_};
-    });
-    if(known.same) return {registry_.bind(spec.endpoint_id).status(), {}};
-    if(known.full) return {{RegistryCode::capacity}};
-    auto stamp = std::move(request).retain();
-    auto const& input = stamp.spec();
-    auto parsed = ir::parse_json(input.options);
-    if(auto* error = std::get_if<ir::Error>(&parsed)) {
-      (void)error;
-      return {{RegistryCode::bind_refused}};
-    }
-    auto options = std::move(std::get<ir::Json>(parsed));
-    struct PoolLookup {
-      bool conflict;
-      std::shared_ptr<HostHttp> value;
-    };
-    auto found = pools_.read([&input](PoolIndex const& index) -> PoolLookup {
-      auto it = index.find(input.scope);
-      if(it == index.end()) return {false, {}};
-      if(it->second.direct != input.direct || it->second.ca != input.ca) return {true, {}};
-      return {false, it->second.value.lock()};
-    });
-    if(found.conflict) return {{RegistryCode::bind_refused}};
-    auto transport = std::move(found.value);
-    if(!transport) {
-      if(pools_.read([](PoolIndex const& index) { return index.size(); }) >= capacity_) return {{RegistryCode::capacity}};
-      auto initialized = http::Pool::create(loop_, capacity_, input.ca.empty() ? std::nullopt : std::optional<std::string>(input.ca),
-                                            input.direct ? http::ProxyPolicy::direct : http::ProxyPolicy::environment);
-      if(!initialized) return {{RegistryCode::bind_refused}, initialized.status};
-      transport = std::make_shared<HostHttp>(std::move(initialized.pool));
-      pools_.write([&](PoolIndex& index) { index.insert_or_assign(input.scope, PoolBinding{input.direct, input.ca, transport}); });
-    }
-    // The immutable configuration pin is also the exact idempotency stamp.
-    // Only a changed binding copies provider configuration into a generation.
-    MountIndex prepared;
-    prepared.emplace(input.endpoint_id, stamp);
-    EndpointConfig config{input.endpoint_id, input.model_id, input.base_url, {input.shape}, input.headers, std::move(options)};
-    auto socket = std::make_shared<HostWebSocket>(socket_pool_, input.direct ? http::ProxyPolicy::direct : http::ProxyPolicy::environment,
-                                                  input.ca.empty() ? std::nullopt : std::optional<std::string>(input.ca));
-    auto status =
-        registry_.publish_composed(std::filesystem::path(input.assembly_image), std::filesystem::path(input.image), std::filesystem::path(input.strategy_image),
-                                   std::move(config), {std::move(transport), std::move(socket), storage_, secrets_});
-    if(status) {
-      invalidate_keepalive_endpoint(input.endpoint_id);
-      streams_.write([endpoint = input.endpoint_id](HostStreams& streams) { streams.erase_anchor_endpoint(endpoint); });
-      mounts_.write([&prepared](MountIndex& index) {
-        index.erase(prepared.begin()->first);
-        index.merge(prepared);
-      });
-    }
-    return {status, {}};
-  }
-  RegistryStatus retire(std::string endpoint) {
-    auto status = registry_.retire(endpoint);
-    if(status) {
-      invalidate_keepalive_endpoint(endpoint);
-      streams_.write([endpoint](HostStreams& streams) { streams.erase_anchor_endpoint(endpoint); });
-      mounts_.write([&endpoint](MountIndex& index) { index.erase(endpoint); });
-      lefts_.write([&endpoint](LeftTable& table) { table.erase_endpoint(endpoint); });
-      budgets_.write([&endpoint](budget::Book& table) { table.erase_endpoint(endpoint); });
-    }
-    return status;
-  }
-  RegistryStatus retain(EndpointIds endpoints) {
-    std::set<std::string, std::less<>> desired;
-    for(auto& endpoint : endpoints.values)
-      if(endpoint.empty() || !desired.insert(std::move(endpoint)).second) return {RegistryCode::invalid_identity};
-    auto removed = mounts_.read([&desired](MountIndex const& index) {
-      std::vector<std::string> result;
-      for(auto const& [id, value] : index)
-        if(!desired.contains(id)) result.push_back(id);
-      return result;
-    });
-    for(auto& endpoint : removed) {
-      auto status = retire(std::move(endpoint));
-      if(!status) return status;
-    }
-    lefts_.write([&desired](LeftTable& table) { table.retain(desired); });
-    budgets_.write([&desired](budget::Book& table) { table.retain(desired); });
-    return {};
-  }
-  RegistryJoin shutdown() {
-    if(!delays_.empty() || !retries_.empty()) return {{RegistryCode::bound_with_work}, false};
-    abandon_keepalive();
-    auto status = registry_.shutdown();
-    if(status.joined && secrets_ && !secrets_->quiescent()) return {{RegistryCode::bound_with_work}, false};
-    if(status.status) {
-      socket_pool_->shutdown();
-      mounts_.write([](MountIndex& index) { index.clear(); });
-      lefts_.write([](LeftTable& table) { table.clear(); });
-      budgets_.write([](budget::Book& table) { table.clear(); });
-      streams_.write([](HostStreams& streams) {
-        streams.compacts.clear();
-        streams.anchors.clear();
-      });
-    }
-    return status;
-  }
-  LeftReceipt prepare_left(LeftUpdate input) {
-    // Use the registry's generated admission authority; missing endpoint
-    // can be mounted later, a draining/closed registry cannot accept L.
-    auto admission = registry_.bind(input.base.key.endpoint).status();
-    if(!admission && admission.code != RegistryCode::missing) return {LeftCode::stale, "native model registry not accepting left"};
-    auto parsed = ir::parse_json(input.segment);
-    if(auto* error = std::get_if<ir::Error>(&parsed)) return {error->kind == ir::ErrorKind::limit ? LeftCode::limit : LeftCode::syntax, error->diagnostic};
-    auto messages = replay::decode_message_slots(std::move(std::get<ir::Json>(parsed)), std::move(input.message_slots));
-    if(auto* error = std::get_if<ir::Error>(&messages)) return {error->kind == ir::ErrorKind::limit ? LeftCode::limit : LeftCode::schema, error->diagnostic};
-    return lefts_.write([base = std::move(input.base), change = input.change, segment = std::move(std::get<ir::MessageBatch>(messages))](
-                            LeftTable& table) mutable { return table.update(std::move(base), change, std::move(segment)); });
-  }
-  LeftReceipt synchronize_left(LeftSync input) {
-    auto admission = registry_.bind(input.base.key.endpoint).status();
-    if(!admission && admission.code != RegistryCode::missing) return {LeftCode::stale, "native model registry not accepting left"};
-    return lefts_.write([input = std::move(input)](LeftTable& table) mutable { return table.synchronize(std::move(input)); });
-  }
-  budget::Reply measure_budget(budget::Input input) { return measure_request(std::move(input)).reply; }
-  budget::MeasuredRequest measure_request(budget::Input input, bool retain_usage = false, ir::RequestRef retained = {}, bool retain_recovery = false) {
-    auto admission = registry_.bind(input.key.endpoint).status();
-    if(!admission && admission.code != RegistryCode::missing) return {budget::Code::closed, "native model registry not accepting budget"};
-    return budgets_.write([input = std::move(input), retain_usage, retained = std::move(retained), retain_recovery](budget::Book& book) mutable {
-      return book.measure_request(std::move(input), retain_usage, std::move(retained), retain_recovery);
-    });
-  }
-  budget::Reply remember_budget(budget::Remember input) {
-    auto admission = registry_.bind(input.input.key.endpoint).status();
-    if(!admission && admission.code != RegistryCode::missing) return {budget::Code::closed, "native model registry not accepting budget"};
-    return budgets_.write([input = std::move(input)](budget::Book& book) mutable { return book.remember(std::move(input)); });
-  }
-  budget::Reply remember_usage(budget::RememberUsage input) {
-    if(!input.prefix) return {budget::Code::invalid, "missing measured usage prefix"};
-    auto admission = registry_.bind(input.prefix->key.endpoint).status();
-    if(!admission && admission.code != RegistryCode::missing) return {budget::Code::closed, "native model registry not accepting budget"};
-    return budgets_.write([input = std::move(input)](budget::Book& book) mutable { return book.remember_usage(std::move(input)); });
-  }
-  LeftReceipt forget_left(LeftAccess input) {
-    return lefts_.write([input = std::move(input)](LeftTable& table) mutable { return table.forget(std::move(input)); });
-  }
-  std::variant<ir::RequestRef, Failure> decode_projection(std::string encoded, std::optional<LeftAccess> left_access, ir::MessageBatch right,
-                                                          ir::ToolBatch tools, ir::FrozenInput input, std::vector<replay::MessageSlot> slots,
-                                                          std::optional<ir::ResolvedPolicy> policy, ir::ActiveInput active = {}) {
-    if(input && left_access) return host_failure(FailureKind::invalid_request, Extent::not_submitted, "conflicting frozen prefixes");
-    auto decoded = decode_host_request(std::move(encoded), std::move(right), std::move(tools), std::move(input), std::move(slots), policy, std::move(active));
-    return bind_left(std::move(decoded), std::move(left_access));
-  }
-  std::variant<ir::RequestRef, Failure> bind_left(std::variant<ir::RequestRef, Failure> decoded, std::optional<LeftAccess> left_access) {
-    if(auto* error = std::get_if<Failure>(&decoded)) return std::move(*error);
-    auto request = std::move(std::get<ir::RequestRef>(decoded));
-    if(left_access && request->frozen_input) return host_failure(FailureKind::invalid_request, Extent::not_submitted, "conflicting frozen prefixes");
-    if(left_access) {
-      if(request->logical_scope_id != left_access->key.scope)
-        return host_failure(FailureKind::invalid_request, Extent::not_submitted, "native left scope mismatch");
-      auto left = lefts_.read([left = std::move(*left_access), right = request->messages, active = request->active_input](LeftTable const& table) mutable {
-        return table.resolve(std::move(left), std::move(right), std::move(active));
-      });
-      if(auto* failed = std::get_if<LeftReceipt>(&left)) {
-        auto kind = failed->code == LeftCode::stale ? FailureKind::unavailable : FailureKind::invalid_request;
-        return host_failure(kind, Extent::not_submitted, std::string(failed->diagnostic));
-      }
-      auto split = *request;
-      split.left = std::move(std::get<ir::FrozenLeftRef>(left));
-      auto sealed = ir::NativeValues::seal_request(std::move(split));
-      if(auto* error = std::get_if<ir::Error>(&sealed)) return request_failure(*error);
-      request = std::move(std::get<ir::RequestRef>(sealed));
-    }
-    return request;
-  }
-  template <class Done> void recover_transform(HostRecoveryTransform input, Done done) {
-    if(input.binding &&
-       (!input.binding->belongs(recovery_owner_, input.endpoint) || !input.binding->begin_transform(lease::access::make_ro(std::as_const(input.command))))) {
-      done(Observed(host_failure(FailureKind::invalid_request, Extent::not_submitted, "foreign native recovery binding")));
-      return;
-    }
-    auto service = input.binding ? input.binding->service() : registry_.bind(std::move(input.endpoint));
-    if(!service) {
-      if(input.binding && !input.binding->finish_transform({})) host_invariant("native recovery transform admission lost authority");
-      done(Observed(host_failure(FailureKind::closed, Extent::not_submitted, "native recovery binding is unavailable")));
-      return;
-    }
-    auto operation = input.binding ? service.continue_recovery_transform(std::move(input.command)) : service.recover_transform(std::move(input.command));
-    invoke(std::move(operation), Extent::not_submitted, [done = std::move(done), binding = std::move(input.binding)](RecoveryResult value) mutable noexcept {
-      if(auto* error = std::get_if<Failure>(&value)) {
-        if(binding && !binding->finish_transform({})) host_invariant("native recovery transform refusal lost authority");
-        done(Observed(std::move(*error)));
-      } else {
-        auto completed = std::move(std::get<Completed>(value));
-        if(binding && !binding->finish_transform(completed.response)) host_invariant("native recovery transform result lost authority");
-        done(Observed(HostObservation(std::move(completed))));
-      }
-    });
-  }
-  static HostRecoveryBudgetOpening recovery_budget_opening(recovery::BudgetResult value) {
-    return std::visit([](auto item) -> HostRecoveryBudgetOpening { return std::move(item); }, std::move(value));
-  }
-  template <class Done> void prepare_recovery_budget(HostRecoveryBudgetProbe input, Done done) {
-    auto binding = std::move(input.binding);
-    if(!binding || !input.timeout_ms || !binding->belongs(recovery_owner_, binding->endpoint())) {
-      done(HostRecoveryBudgetOpening(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid native recovery budget binding")));
-      return;
-    }
-    auto prepared = binding->prepare_budget(input.ticket, input.attempt, input.upper, std::move(input.previous));
-    if(auto* failed = std::get_if<Failure>(&prepared)) {
-      done(HostRecoveryBudgetOpening(std::move(*failed)));
-      return;
-    }
-    auto ticket = input.ticket;
-    if(!binding->budget_terms(ticket)) {
-      done(recovery_budget_opening(binding->settle_budget(ticket)));
-      return;
-    }
-    auto request = binding->budget_request(ticket);
-    auto service = binding->service();
-    auto number = streams_.write([service, poll = input.poll, binding, ticket](HostStreams& streams) mutable {
-      return streams.prepare(std::move(service), poll, {}, {}, {}, {}, {}, {}, {}, {}, {}, RecoveryCountBinding{std::move(binding), ticket});
-    });
-    if(!number) {
-      if(!binding->budget_failed(ticket, host_failure(FailureKind::unavailable, Extent::not_submitted, "native recovery count capacity")) ||
-         !binding->budget_joined(ticket))
-        host_invariant("native recovery count admission lost ticket");
-      done(recovery_budget_opening(binding->settle_budget(ticket)));
-      return;
-    }
-    bool split = request->has_prefix();
-    auto operation = service.continue_recovery_count({std::move(request), AuxKind::count, CountMode::generation, 0, input.timeout_ms, split});
-    invoke(std::move(operation), Extent::not_submitted,
-           [this, number = *number, binding = std::move(binding), ticket, done = std::move(done)](AuxPrepareResult result) mutable noexcept {
-             if(auto* opened = std::get_if<StreamOpened>(&result)) {
-               streams_.write([number, lower = opened->id](HostStreams& streams) { streams.publish(number, lower); });
-               done(HostRecoveryBudgetOpening(HostOpened{number, opened->wire_bytes, -1, {}, opened->compact_marker_count}));
-               return;
-             }
-             if(auto* counted = std::get_if<Counted>(&result)) {
-               if(!binding->budget_report(ticket, counted->input_tokens)) host_invariant("native recovery immediate count lost ticket");
-             } else if(auto* failed = std::get_if<Failure>(&result)) {
-               if(!binding->budget_failed(ticket, std::move(*failed))) host_invariant("native recovery immediate refusal lost ticket");
-             } else {
-               if(!binding->budget_failed(ticket, host_failure(FailureKind::protocol, Extent::unknown, "unexpected recovery count evidence")))
-                 host_invariant("native recovery count protocol lost ticket");
-             }
-             streams_.write([number](HostStreams& streams) { streams.refuse(number); });
-             done(recovery_budget_opening(binding->settle_budget(ticket)));
-           });
-  }
-  recovery::BudgetResult finish_recovery_budget(HostRecoveryBudgetFinish input) {
-    if(!input.binding || !input.binding->belongs(recovery_owner_, input.binding->endpoint()))
-      return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid native recovery budget settlement");
-    return input.binding->settle_budget(input.ticket, input.cancelled);
-  }
-  template <class Done> void generate_recovery(HostRecoveryGenerate input, Done done) {
-    auto binding = input.permit.binding;
-    if(!binding || !input.timeout_ms || input.response_id.empty() || !binding->belongs(recovery_owner_, binding->endpoint())) {
-      done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid native recovery request authority")));
-      return;
-    }
-    auto candidate = binding->candidate(input.permit.ticket, input.permit.attempt, input.permit.upper, input.permit.previous);
-    if(auto* error = std::get_if<ir::Error>(&candidate)) {
-      done(HostGenerateResult(request_failure(*error)));
-      return;
-    }
-    auto prepared = std::move(std::get<recovery::Candidate>(candidate));
-    RecoveryProjectionFacts facts{0,
-                                  static_cast<std::uint64_t>(prepared.request->messages->size()),
-                                  registry_.bind(std::string(binding->endpoint())).same_generation(binding->service()),
-                                  {}};
-    if(prepared.request->left)
-      facts.left = prepared.request->left->read([](ir::FrozenLeftData const& data) { return static_cast<std::uint64_t>(data.message_count); });
-    if((prepared.request->frozen_input && !budget::add(facts.right, prepared.request->frozen_input->count)) ||
-       (prepared.request->active_input && !budget::add(facts.right, prepared.request->active_input->count))) {
-      done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native recovery projection count overflow")));
-      return;
-    }
-    if(facts.left && facts.active_generation) {
-      if(auto access = binding->original_left()) {
-        auto current = lefts_.read([access = *access, right = prepared.request->messages, active = prepared.request->active_input](
-                                       LeftTable const& table) mutable { return table.resolve(std::move(access), std::move(right), std::move(active)); });
-        if(auto* left = std::get_if<ir::FrozenLeftRef>(&current); left && *left == prepared.request->left) facts.left_access = std::move(access);
-      }
-    }
-    HostGenerate command{{std::string(binding->endpoint()), {}, input.timeout_ms}, std::move(input.response_id), input.stream};
-    command.poll = input.poll;
-    command.cache_scope = std::move(input.cache_scope);
-    command.context = std::move(input.context);
-    command.recovery.continuation = std::move(input.permit);
-    generate(
-        std::move(command),
-        [done = std::move(done), facts = std::move(facts)](HostGenerateResult result) mutable noexcept {
-          if(auto* opened = std::get_if<HostOpened>(&result)) opened->recovery_projection = std::move(facts);
-          done(std::move(result));
-        },
-        std::move(prepared.request));
-  }
-  template <class Done> void generate(HostGenerate input, Done done, ir::RequestRef retained = {}) {
-    if(!input.retry.limit || input.retry.entropy > 1000000 ||
-       (input.retry.limit > 1 && (!input.poll || !input.expected_wire.empty() || (input.cache_scope && input.cache_scope->compact_token)))) {
-      done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid logical retry admission")));
-      return;
-    }
-    if(input.cache_scope && input.cache_scope->anchor_context && !input.cache_scope->anchor_context->provider_scope &&
-       (input.cache_scope->keepalive_requested || input.cache_scope->compact_token)) {
-      done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native carrier requires provider cache scope")));
-      return;
-    }
-    if(input.cache_scope && cache_turn_closed(input.cache_scope->turn)) {
-      done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted, "native cache turn retired")));
-      return;
-    }
-    auto continuation = input.recovery.continuation;
-    if(continuation && (!continuation->binding || !continuation->binding->belongs(recovery_owner_, input.input.endpoint) || !continuation->ticket ||
-                        !continuation->upper || !continuation->binding->can_start(continuation->ticket, continuation->previous) || input.retry.limit != 1 ||
-                        input.recovery.capture || !input.expected_wire.empty() || (input.cache_scope && input.cache_scope->compact_token))) {
-      done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid native recovery continuation")));
-      return;
-    }
-    // Mount and pin the resulting generation in one FF owner command.
-    // Neither a replacement nor a credential change can enter this window.
-    if(input.mount && !continuation) {
-      if(input.mount->endpoint() != input.input.endpoint) {
-        done(HostGenerateResult(host_failure(FailureKind::invalid_request)));
-        return;
-      }
-      auto mounted = mount(std::move(*input.mount));
-      if(!mounted.status || !mounted.pool) {
-        done(HostGenerateResult(std::move(mounted)));
-        return;
-      }
-    }
-    if(input.left && input.left->key.endpoint != input.input.endpoint) {
-      done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native left endpoint mismatch")));
-      return;
-    }
-    auto endpoint = input.input.endpoint;
-    auto service = continuation ? continuation->binding->service() : registry_.bind(std::move(input.input.endpoint));
-    if(!service) {
-      done(HostGenerateResult(host_failure(FailureKind::closed)));
-      return;
-    }
-    auto recovery_left = input.recovery.capture ? input.left : std::nullopt;
-    auto capture_left = continuation ? continuation->binding->original_left() : input.left;
-    auto decoded = retained ? bind_left(std::move(retained), std::move(input.left))
-                            : decode_projection(std::move(input.input.request), std::move(input.left), std::move(input.input.right_batch),
-                                                std::move(input.input.frozen_tools), std::move(input.input.frozen_input), std::move(input.input.message_slots),
-                                                input.input.resolved_policy, std::move(input.input.active_input));
-    if(auto* error = std::get_if<Failure>(&decoded)) {
-      done(HostGenerateResult(std::move(*error)));
-      return;
-    }
-    auto request = std::move(std::get<ir::RequestRef>(decoded));
-    if(continuation && (request->policy.max_output_tokens != continuation->upper || !continuation->binding->owns_candidate(continuation->ticket, request))) {
-      done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native recovery output reservation changed")));
-      return;
-    }
-    std::optional<ir::Json> expected;
-    if(!input.expected_wire.empty()) {
-      auto parsed = ir::parse_json(input.expected_wire);
-      if(auto* error = std::get_if<ir::Error>(&parsed)) {
-        done(HostGenerateResult(request_failure(*error)));
-        return;
-      }
-      auto value = std::move(std::get<ir::Json>(parsed));
-      if(!value.is_object()) {
-        done(HostGenerateResult(host_failure(FailureKind::invalid_request)));
-        return;
-      }
-      expected.emplace(std::move(value));
-    }
-    if(!input.input.timeout_ms || input.response_id.empty()) {
-      done(HostGenerateResult(host_failure(FailureKind::invalid_request)));
-      return;
-    }
-    bool capture = input.cache_scope && input.cache_scope->keepalive_requested && request->logical_scope_id == "pal:resident" &&
-                   (!continuation || registry_.bind(endpoint).same_generation(service));
-    auto claim = input.cache_scope ? input.cache_scope->compact_token : std::nullopt;
-    if(claim && !capture) {
-      done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native compact claim requires resident capture")));
-      return;
-    }
-    std::optional<anchor::Candidate> anchor_candidate;
-    if(input.cache_scope && input.cache_scope->anchor_context) {
-      anchor_candidate.emplace(anchor::Candidate{endpoint, input.cache_scope->turn, request, std::move(*input.cache_scope->anchor_context)});
-      if(!registry_.bind(endpoint).same_generation(service)) anchor_candidate->context.transient = true;
-    }
-    std::optional<GenerationCacheScope> scope;
-    if(input.cache_scope && (!input.cache_scope->anchor_context || input.cache_scope->anchor_context->provider_scope))
-      scope.emplace(
-          GenerationCacheScope{std::move(input.cache_scope->turn), std::move(input.cache_scope->frontier_turn), input.cache_scope->keepalive_requested});
-    Generate command{std::move(request), std::move(input.response_id), input.stream, input.input.timeout_ms, std::move(expected),
-                     std::move(scope),   std::move(input.context)};
-    if(claim) {
-      open_generation(std::move(service), std::move(endpoint), std::move(command), input.poll, true, std::move(done), claim, input.retry,
-                      input.recovery.capture, std::move(continuation), std::move(input.recovery_budget), std::move(recovery_left), std::move(capture_left),
-                      std::move(anchor_candidate));
-      return;
-    }
-    if(capture) {
-      auto previous = keepalive_.write([](KeepaliveState& value) {
-        value.latest_capture = {};
-        auto old = std::move(value.slot);
-        value.slot.reset();
-        return old;
-      });
-      if(previous) {
-        auto operation = previous->service.drop_keepalive({std::move(previous->ticket)});
-        invoke(std::move(operation), Extent::not_submitted,
-               [this, service, endpoint = std::move(endpoint), command = std::move(command), poll = input.poll, done = std::move(done), options = input.retry,
-                retain_recovery = input.recovery.capture, continuation = std::move(continuation), recovery_seed = std::move(input.recovery_budget),
-                recovery_left = std::move(recovery_left), capture_left = std::move(capture_left),
-                anchor_candidate = std::move(anchor_candidate)](CloseResult result) mutable noexcept {
-                 if(auto* error = std::get_if<Failure>(&result)) done(HostGenerateResult(std::move(*error)));
-                 else
-                   open_generation(std::move(service), std::move(endpoint), std::move(command), poll, true, std::move(done), {}, options, retain_recovery,
-                                   std::move(continuation), std::move(recovery_seed), std::move(recovery_left), std::move(capture_left),
-                                   std::move(anchor_candidate));
-               });
-        return;
-      }
-    }
-    open_generation(std::move(service), std::move(endpoint), std::move(command), input.poll, capture, std::move(done), {}, input.retry, input.recovery.capture,
-                    std::move(continuation), std::move(input.recovery_budget), std::move(recovery_left), std::move(capture_left), std::move(anchor_candidate));
-  }
-  template <class Done>
-  void open_generation(BoundService service, std::string endpoint, Generate command, bool poll, bool capture, Done done, std::optional<HostNumber> claim = {},
-                       RetryOptions options = {}, bool retain_recovery = false, std::optional<RecoveryPermit> continuation = {},
-                       std::optional<budget::RecoverySeed> recovery_seed = {}, std::optional<LeftAccess> recovery_left = {},
-                       std::optional<LeftAccess> capture_left = {}, std::optional<anchor::Candidate> anchor_candidate = {}) {
-    if(continuation && !continuation->binding->can_start(continuation->ticket, continuation->previous)) {
-      done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native recovery permit is not current")));
-      return;
-    }
-    if(capture && (!registry_.bind(endpoint).same_generation(service) || (command.cache_scope && cache_turn_closed(command.cache_scope->turn)))) {
-      done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted, "native generation binding retired")));
-      return;
-    }
-    auto claimed = claim ? keepalive_.read([&](KeepaliveState const& value) -> std::optional<KeepaliveSlot> {
-      if(!value.slot || value.slot->token.value != claim->value || value.slot->endpoint != endpoint || !value.slot->service.same_generation(service)) return {};
-      return value.slot;
-    })
-                         : std::nullopt;
-    if(claim && (!claimed || !left_current(claimed->left))) {
-      done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted, "native compact token retired")));
-      return;
-    }
-    if(claim && anchor_candidate) {
-      if(!paid_carrier_ || paid_carrier_->token != claim->value) {
-        done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native paid compact carrier not bound")));
-        return;
-      }
-      auto permit =
-          keepalive_account_.apply({keepalive::Action::valid, paid_carrier_->account, paid_carrier_->epoch, paid_carrier_->binding, anchor::now() / 1000.});
-      if(!permit.accepted) {
-        done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted, "native paid compact permit unavailable")));
-        return;
-      }
-    }
-    auto number = streams_.write(
-        [service, poll,
-         turn = command.cache_scope ? command.cache_scope->turn
-                : anchor_candidate  ? anchor_candidate->turn
-                                    : std::string{},
-         capture_endpoint = capture ? endpoint : std::string{}, recovery_endpoint = retain_recovery ? std::move(endpoint) : std::string{},
-         origin = retain_recovery ? std::optional<Generate>(command) : std::nullopt, continuation,
-         recovery_seed = retain_recovery ? std::move(recovery_seed) : std::nullopt, recovery_left = retain_recovery ? std::move(recovery_left) : std::nullopt,
-         capture_left = capture ? std::move(capture_left) : std::nullopt, anchor_candidate = std::move(anchor_candidate)](HostStreams& streams) mutable {
-          return streams.prepare(std::move(service), poll, {}, {}, std::move(turn), std::move(capture_endpoint), {}, std::move(recovery_endpoint),
-                                 std::move(origin), std::move(continuation), std::move(recovery_seed), {}, std::move(recovery_left), std::move(capture_left),
-                                 std::move(anchor_candidate));
+    bool left_current(std::optional<LeftAccess> left) {
+        return !left || lefts_.read([left = std::move(*left)](LeftTable const& values) {
+            return values.current(left);
         });
-    if(!number) {
-      done(HostGenerateResult(host_failure(FailureKind::unavailable)));
-      return;
     }
-    if(continuation && !continuation->binding->begin(continuation->ticket, continuation->previous, command.request))
-      host_invariant("native recovery opening lost its exact permit");
-    if(capture)
-      keepalive_.write([number, claim](KeepaliveState& value) {
-        value.latest_capture = *number;
-        if(claim) value.slot.reset();
-      });
-    if(claimed) command.cache_scope->compact_claim = claimed->ticket;
-    if(options.limit > 1) {
-      if(!retries_.try_emplace(number->value, service, command, options).second) host_invariant("logical retry stream reused");
-    }
-    auto operation = continuation ? service.continue_generation(std::move(command)) : service.generate(std::move(command));
-    invoke(std::move(operation), Extent::not_submitted,
-           [this, number = *number, claimed = std::move(claimed), done = std::move(done)](GenerateResult result) mutable noexcept {
-             if(auto* opened = std::get_if<StreamOpened>(&result)) {
-               if(auto* slot = retry_slot(number)) slot->attempt.opened(opened->id);
-               streams_.write([number, lower = opened->id, &evidence = opened->evidence](HostStreams& streams) {
-                 streams.publish(number, lower);
-                 streams.anchor_prepared(number, evidence);
-               });
-               done(HostGenerateResult(HostOpened{number, opened->wire_bytes, -1, std::move(opened->evidence)}));
-             } else {
-               auto error = std::move(std::get<Failure>(result));
-               if(auto* slot = retry_slot(number)) {
-                 auto decision = slot->attempt.reject(error);
-                 if(decision.retry) {
-                   slot->pending = std::make_unique<AttemptNotice>(AttemptRejected{slot->attempt.response_id(), slot->attempt.index(), decision.delay_ms,
-                                                                                   static_cast<std::uint8_t>(decision.reason), std::move(error)});
-                   streams_.write([number](HostStreams& streams) { streams.publish(number, {0}, true); });
-                   done(HostGenerateResult(HostOpened{number, 0, -1, {}, {}, true}));
-                   return;
-                 }
-                 slot->attempt.retire(true);
-                 retries_.erase(number.value);
-               }
-               streams_.write([number](HostStreams& streams) { streams.refuse(number); });
-               if(claimed) {
-                 auto drop = claimed->service.drop_keepalive({std::move(claimed->ticket)});
-                 invoke(std::move(drop), Extent::not_submitted, [error = std::move(error), done = std::move(done)](CloseResult released) mutable noexcept {
-                   if(std::holds_alternative<Failure>(released)) std::fputs("native model host: refused compact carrier release refused\n", stderr);
-                   done(HostGenerateResult(std::move(error)));
-                 });
-                 return;
-               }
-               done(HostGenerateResult(std::move(error)));
-             }
-           });
-  }
-  CompactStarted begin_compact(CompactStart input) {
-    return streams_.write([input = std::move(input)](HostStreams& streams) mutable { return streams.compacts.begin(std::move(input)); });
-  }
-  compact::Step control_compact(compact::Control input) {
-    return streams_.write([input](HostStreams& streams) { return streams.compacts.control(input); });
-  }
-  compact::ReplayCompleted complete_compact_replay(compact::CompleteReplay input) {
-    return streams_.write([input](HostStreams& streams) { return streams.compacts.complete_replay(input); });
-  }
-  compact::FailureDisposition finish_compact(compact::Finish input) {
-    return streams_.write([input](HostStreams& streams) { return streams.compacts.finish(input); });
-  }
-  template <class Done>
-  void prepare_compact_count(HostAux input, compact::AttemptId attempt, compact::CountStage stage, budget::GenerateSeed seed, CountProjection projection,
-                             Done done) {
-    std::optional<ir::RequestRef> successor;
-    if(stage == compact::CountStage::successor) {
-      auto wire = project_measured_input(seed.right, std::move(projection));
-      if(auto* failure = std::get_if<Failure>(&wire)) {
-        done(HostBudgetOpening(std::move(*failure)));
-        return;
-      }
-      successor.emplace(std::move(std::get<ir::RequestRef>(wire)));
-      if(!streams_.read([attempt, &successor](HostStreams const& streams) { return streams.compacts.verifies_successor(attempt, *successor); })) {
-        done(HostBudgetOpening(host_failure(FailureKind::invalid_request, Extent::not_submitted, "compact successor lost its owned replay")));
-        return;
-      }
-    }
-    auto prepared = streams_.write([attempt, stage, &seed](HostStreams& streams) { return streams.compacts.prepare(attempt, stage, seed); });
-    if(auto* value = std::get_if<compact::CountReceipt>(&prepared)) {
-      done(HostBudgetOpening(*value));
-      return;
-    }
-    if(auto* failure = std::get_if<Failure>(&prepared)) {
-      done(HostBudgetOpening(std::move(*failure)));
-      return;
-    }
-    auto wire = successor ? std::variant<ir::RequestRef, Failure>(std::move(*successor)) : project_measured_input(std::move(seed.right), std::move(projection));
-    if(auto* failure = std::get_if<Failure>(&wire)) {
-      done(HostBudgetOpening(std::move(*failure)));
-      return;
-    }
-    auto terms = std::get<compact::CountTerms>(prepared);
-    prepare_scored_count(std::move(input), terms, std::move(std::get<ir::RequestRef>(wire)), std::move(done));
-  }
-  template <class Done> void prepare_owned_successor(OwnedSuccessorOpening input, Done done) {
-    auto built =
-        streams_.read([&input](HostStreams const& streams) { return streams.compacts.successor(input.attempt, input.mount.endpoint(), input.mount.model()); });
-    if(auto* failure = std::get_if<Failure>(&built)) {
-      done(OwnedSuccessorResult(std::move(*failure)));
-      return;
-    }
-    auto candidate = std::get<compact::Attempts::SuccessorCandidate>(std::move(built));
-    auto request = candidate.request();
-    budget::Input context{{input.mount.spec().endpoint_id, std::move(input.scope)}, std::move(input.boundary), "[]", {}, {}, std::move(input.guard)};
-    context.frozen_input = request->frozen_input;
-    context.active_input = request->active_input;
-    context.frozen_tools = request->tools;
-    auto measured = measure_request(std::move(context), false, request);
-    if(!measured.reply) {
-      done(OwnedSuccessorResult(measured.reply));
-      return;
-    }
-    if(measured.right != request) {
-      done(OwnedSuccessorResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native successor measurement lost its exact input")));
-      return;
-    }
-    // The constexpr budget runner settles synchronously; only owning
-    // values are transferred to the subsequent I/O effect.
-    budget::plan_budget(measured.reply, input.limits, [this, &input, &request, &candidate, &done](budget::Planned plan) noexcept {
-      if(!plan.measured || plan.policy.count != budget::CountAction::local) {
-        done(OwnedSuccessorResult(budget::Reply{budget::Code::invalid, "invalid native successor budget plan"}));
-        return;
-      }
-      auto reserved = streams_.write(
-          [&candidate, target = plan.policy.target](HostStreams& streams) { return streams.compacts.reserve_successor(std::move(candidate), target); });
-      if(auto* refusal = std::get_if<Failure>(&reserved)) {
-        done(OwnedSuccessorResult(std::move(*refusal)));
-        return;
-      }
-      HostAux args{{input.mount.spec().endpoint_id, {}, input.timeout_ms}, AuxKind::count, CountMode::generation, 0, std::move(input.mount), input.poll, {}};
-      prepare_scored_count(std::move(args), std::get<compact::CountTerms>(reserved), std::move(request),
-                           [done = std::move(done)](HostBudgetOpening result) mutable noexcept {
-                             std::visit(
-                                 [&done](auto& item) {
-                                   using T = std::decay_t<decltype(item)>;
-                                   if constexpr(std::is_same_v<T, budget::CountSettlement> || std::is_same_v<T, budget::SourceTier>)
-                                     done(OwnedSuccessorResult(host_failure(FailureKind::protocol, Extent::unknown, "invalid native successor receipt")));
-                                   else done(OwnedSuccessorResult(std::move(item)));
-                                 },
-                                 result);
-                           });
-    });
-  }
-  struct OwnedDescription {
-    compact::AttemptId attempt;
-    compact::OwnedOp operation;
-    budget::GenerateSeed seed;
-  };
-  template <class Done>
-  void prepare_owned_compact(HostAux input, compact::AttemptId attempt, compact::OwnedOp operation, budget::GenerateSeed seed, ir::RequestRef retained,
-                             Done done) {
-    if(operation != compact::OwnedOp::submit) {
-      prepare_aux(std::move(input), std::move(done), {}, std::move(retained), {}, OwnedDescription{attempt, operation, std::move(seed)});
-      return;
-    }
-    auto step = streams_.write([attempt, &seed](HostStreams& streams) { return streams.compacts.reserve_submission(attempt, seed); });
-    if(step.action != compact::Action::submit) {
-      done(HostAuxResult(step));
-      return;
-    }
-    input.target = step.target;
-    prepare_aux(std::move(input), std::move(done), {}, std::move(retained), attempt);
-  }
-  template <class Done> void prepare_scored_count(HostAux input, HostCountPolicy terms, ir::RequestRef retained, Done done) {
-    prepare_aux(
-        std::move(input),
-        [this, terms, done = std::move(done)](HostAuxResult value) mutable noexcept {
-          if(auto* count = std::get_if<Counted>(&value)) {
-            auto receipt = streams_.write([terms, tokens = count->input_tokens](HostStreams& streams) {
-              return streams.settle_count<HostBudgetOpening>(terms, tokens, Extent::not_submitted);
+    bool heartbeat_current(HostNumber token) {
+        auto slot =
+            keepalive_.read([token](KeepaliveState const& value) -> std::optional<KeepaliveSlot> {
+                if (!value.slot || value.slot->token.value != token.value)
+                    return {};
+                return value.slot;
             });
-            done(std::move(receipt));
-          } else if(auto* stream = std::get_if<HostOpened>(&value)) done(HostBudgetOpening(*stream));
-          else if(auto* failure = std::get_if<Failure>(&value)) done(HostStreams::settle_failed_count<HostBudgetOpening>(terms, std::move(*failure)));
-          else if(auto* mount = std::get_if<MountReply>(&value)) done(HostBudgetOpening(std::move(*mount)));
-          else host_invariant("budget count returned unexpected evidence");
-        },
-        terms, std::move(retained));
-  }
-  template <class Done>
-  void prepare_aux(HostAux input, Done done, std::optional<HostCountPolicy> terms = {}, ir::RequestRef retained = {},
-                   std::optional<compact::AttemptId> submission = {}, std::optional<OwnedDescription> description = {}) {
-    if(input.mount) {
-      if(input.mount->endpoint() != input.input.endpoint) {
-        done(HostAuxResult(host_failure(FailureKind::invalid_request)));
-        return;
-      }
-      auto mounted = mount(std::move(*input.mount));
-      if(!mounted.status || !mounted.pool) {
-        done(HostAuxResult(std::move(mounted)));
-        return;
-      }
+        return slot && registry_.bind(slot->endpoint).same_generation(slot->service) &&
+               left_current(slot->left);
     }
-    if(input.left && input.left->key.endpoint != input.input.endpoint) {
-      done(HostAuxResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native left endpoint mismatch")));
-      return;
-    }
-    auto service = registry_.bind(std::move(input.input.endpoint));
-    if(!service) {
-      done(HostAuxResult(host_failure(FailureKind::closed)));
-      return;
-    }
-    bool split = bool(input.left) || bool(input.input.frozen_input) || bool(input.input.active_input) || (retained && retained->has_prefix());
-    auto decoded = retained ? bind_left(std::move(retained), std::move(input.left))
-                            : decode_projection(std::move(input.input.request), std::move(input.left), std::move(input.input.right_batch),
-                                                std::move(input.input.frozen_tools), std::move(input.input.frozen_input), std::move(input.input.message_slots),
-                                                input.input.resolved_policy, std::move(input.input.active_input));
-    if(auto* error = std::get_if<Failure>(&decoded)) {
-      done(HostAuxResult(std::move(*error)));
-      return;
-    }
-    if(input.kind == AuxKind::describe_compact) {
-      auto projected = std::move(std::get<ir::RequestRef>(decoded));
-      auto retained = description ? projected : ir::RequestRef{};
-      auto op = service.prepare_aux({std::move(projected), input.kind, input.mode, input.target, input.input.timeout_ms, split});
-      invoke(std::move(op), Extent::not_submitted,
-             [this, done = std::move(done), description = std::move(description), retained = std::move(retained)](AuxPrepareResult result) mutable noexcept {
-               if(auto* evidence = std::get_if<CompactionEvidence>(&result)) {
-                 if(description) {
-                   auto decision = streams_.write([&description, &retained, evidence](HostStreams& streams) {
-                     return streams.compacts.authorize(description->attempt, description->operation, description->seed, std::move(retained), *evidence);
-                   });
-                   if(decision.retained || (decision.step.action != compact::Action::submit && decision.step.action != compact::Action::describe)) {
-                     done(HostAuxResult(decision.step));
-                     return;
-                   }
-                 }
-                 done(HostAuxResult(std::move(*evidence)));
-               } else if(auto* failure = std::get_if<Failure>(&result)) done(HostAuxResult(std::move(*failure)));
-               else host_invariant("compact evidence unexpectedly opened stream");
-             });
-      return;
-    }
-    auto number = streams_.write(
-        [service, poll = input.poll, terms, submission](HostStreams& streams) mutable { return streams.prepare(std::move(service), poll, terms, submission); });
-    if(!number) {
-      done(HostAuxResult(host_failure(FailureKind::unavailable)));
-      return;
-    }
-    auto operation = service.prepare_aux({std::move(std::get<ir::RequestRef>(decoded)), input.kind, input.mode, input.target, input.input.timeout_ms, split});
-    invoke(std::move(operation), Extent::not_submitted, [this, number = *number, done = std::move(done)](AuxPrepareResult result) mutable noexcept {
-      if(auto* opened = std::get_if<StreamOpened>(&result)) {
-        streams_.write([number, lower = opened->id](HostStreams& streams) { streams.publish(number, lower); });
-        done(HostAuxResult(HostOpened{number, opened->wire_bytes, -1, {}, opened->compact_marker_count}));
-      } else {
-        streams_.write([number](HostStreams& streams) { streams.refuse(number); });
-        if(auto* counted = std::get_if<Counted>(&result)) done(HostAuxResult(*counted));
-        else if(auto* failure = std::get_if<Failure>(&result)) done(HostAuxResult(std::move(*failure)));
-        else host_invariant("auxiliary stream unexpectedly returned compact evidence");
-      }
-    });
-  }
-  template <class Done> void finish_joined(HostNumber number, Observed joined, Done done) {
-    auto waiter = drain_waiter_.write([number](auto& slot) -> std::optional<DrainWaiter> {
-      if(!slot || slot->number.value != number.value) return {};
-      auto result = std::move(slot);
-      slot.reset();
-      return result;
-    });
-    done(std::move(joined));
-    if(waiter) defer(std::move(waiter->resume));
-  }
-  template <class Done> void finish_observation(HostNumber number, Observation value, Done done) {
-    auto joined = streams_.write([number, value = std::move(value)](HostStreams& streams) mutable { return streams.pull_joined(number, std::move(value)); });
-    finish_joined(number, std::move(joined), std::move(done));
-  }
-  void finish_retry_notice(HostNumber number, std::unique_ptr<AttemptNotice> notice, RetryDone done) {
-    auto* slot = retry_slot(number);
-    if(!slot) host_invariant("native retry notice lost stream");
-    auto lower = slot->attempt.lower().value_or(StreamId{0});
-    auto joined = streams_.write(
-        [number, lower, notice = std::move(notice)](HostStreams& streams) mutable { return streams.retry_joined(number, lower, std::move(notice)); });
-    finish_joined(number, std::move(joined), std::move(done));
-  }
-  void retry_open(HostNumber number, RetryDone done) {
-    auto* slot = retry_slot(number);
-    if(!slot) host_invariant("native retry open lost stream");
-    auto command = slot->attempt.opening();
-    if(!command) {
-      finish_observation(number, host_failure(FailureKind::closed, Extent::not_submitted, "native retry opening refused"), std::move(done));
-      return;
-    }
-    invoke(std::move(*command), Extent::not_submitted, [this, number, done = std::move(done)](GenerateResult result) mutable noexcept {
-      auto* slot = retry_slot(number);
-      if(!slot) host_invariant("native retry open join lost stream");
-      auto& attempt = slot->attempt;
-      if(auto* opened = std::get_if<StreamOpened>(&result)) {
-        attempt.opened(opened->id);
-        if(attempt.cancelled()) {
-          streams_.write([number, lower = opened->id](HostStreams& streams) { streams.replace_lower(number, lower); });
-          attempt.complete();
-          finish_observation(number, Cancelled{}, std::move(done));
-          return;
+    // Retired-turn admission guard survives even a replacement SO. The
+    // economic implementation's own scope book is not replicated here.
+    struct ClosedCacheTurns {
+        std::set<std::string, std::less<>> turns;
+        std::deque<std::string> order;
+        void insert(std::string const& turn) {
+            if (!turns.insert(turn).second)
+                return;
+            order.push_back(turn);
+            if (order.size() > 256) {
+                turns.erase(order.front());
+                order.pop_front();
+            }
         }
-        finish_retry_notice(
-            number, std::make_unique<AttemptNotice>(AttemptOpened{attempt.response_id(), attempt.index(), opened->wire_bytes, std::move(opened->evidence)}),
-            std::move(done));
-      } else {
-        auto error = std::move(std::get<Failure>(result));
-        auto decision = attempt.reject(error);
-        // Even exhausted re-open refusals carry the exact new attempt ID.
-        // A zero delay declares a terminal refusal, never another send.
-        finish_retry_notice(number,
-                            std::make_unique<AttemptNotice>(AttemptRejected{attempt.response_id(), attempt.index(), decision.delay_ms,
-                                                                            static_cast<std::uint8_t>(decision.reason), std::move(error)}),
-                            std::move(done));
-      }
-    });
-  }
-  void retry_delay(HostNumber number, RetryDone done) {
-    auto* slot = retry_slot(number);
-    if(!slot || !slot->attempt.begin_delay()) host_invariant("native retry delay admission invariant");
-    auto delay = slot->attempt.delay_ms();
-    auto opened = delays_.begin({delay}, [this, number, done](HostNumber receipt, DelayTaken result) mutable noexcept {
-      auto* current = retry_slot(number);
-      if(!current || (current->timer.value && current->timer.value != receipt.value)) host_invariant("native retry timer receipt mismatch");
-      current->timer = {};
-      bool elapsed = result.status && result.outcome == DelayOutcome::elapsed;
-      auto turn = streams_.read([number](HostStreams const& streams) { return streams.cache_turn(number); });
-      if(cache_turn_closed(turn)) current->attempt.request_cancel();
-      if(current->attempt.delay_joined(elapsed)) {
-        retry_open(number, std::move(done));
-      } else if(current->attempt.cancelled() || result.outcome == DelayOutcome::cancelled) {
-        finish_observation(number, Cancelled{}, std::move(done));
-      } else {
-        finish_observation(
-            number, host_failure(FailureKind::unavailable, Extent::not_submitted, "native retry timer join failed; system=" + std::to_string(result.system)),
-            std::move(done));
-      }
-    });
-    if(!opened.status) {
-      if(slot->attempt.delay_joined(false)) host_invariant("native retry delay refused but advanced");
-      finish_observation(
-          number,
-          host_failure(FailureKind::unavailable, Extent::not_submitted, "native retry timer admission failed; system=" + std::to_string(opened.status.system)),
-          std::move(done));
-    } else if(slot->attempt.state() == retry::Attempt::State::Waiting) slot->timer = opened.id;
-  }
-  void retry_next(HostNumber number, bool presentation, RetryDone done) {
-    auto* slot = retry_slot(number);
-    if(!slot) host_invariant("native retry lost logical stream");
-    using State = retry::Attempt::State;
-    auto& attempt = slot->attempt;
-    if(slot->pending) {
-      finish_retry_notice(number, std::move(slot->pending), std::move(done));
-      return;
+    };
+    execution::OwnerCell<ClosedCacheTurns> closed_cache_turns_;
+    bool cache_turn_closed(std::string_view turn) {
+        return !turn.empty() && closed_cache_turns_.read([turn](auto const& guard) {
+            return guard.turns.contains(turn);
+        });
     }
-    if(attempt.cancelled() && attempt.state() == State::Terminal) {
-      finish_observation(number, Cancelled{}, std::move(done));
-      return;
-    }
-    if(attempt.state() == State::Ready) {
-      retry_delay(number, std::move(done));
-      return;
-    }
-    if(attempt.state() != State::Active || !attempt.lower()) {
-      finish_observation(number, host_failure(FailureKind::closed, Extent::unknown, "native logical retry is not active"), std::move(done));
-      return;
-    }
-    auto operation = attempt.service().next({*attempt.lower()});
-    invoke(std::move(operation), Extent::unknown, [this, number, presentation, done = std::move(done)](Observation value) mutable noexcept {
-      auto* slot = retry_slot(number);
-      if(!slot) host_invariant("native retry pull join lost stream");
-      auto& attempt = slot->attempt;
-      attempt.observe(value);
-      if(auto* failure = std::get_if<Failure>(&value)) {
-        auto decision = attempt.reject(*failure);
-        if(!decision.retry) {
-          finish_observation(number, std::move(value), std::move(done));
-          return;
+    struct DrainWaiter {
+        HostNumber number;
+        Task resume;
+    };
+    execution::OwnerCell<std::optional<DrainWaiter>> drain_waiter_;
+    std::size_t capacity_;
+    // One immutable blueprint per operation result type, borrowed for every
+    // Portal invocation. The .so lifetime is still pinned by BoundInvocation,
+    // and each FF runner receives a fresh owning invocation value.
+    template <class R>
+    static constexpr auto invocation_flow =
+        flux_foundry::make_blueprint<BoundInvocation<R>, portal::async_error>() |
+        ff_static::await_inline<portal::ff::invocation_awaitable<BoundInvocation<R>>>() |
+        flux_foundry::end();
+    template <class R, class Handler> struct InlineInvocationReceiver {
+        using value_type = flux_foundry::result_t<R, portal::async_error>;
+        Handler handler;
+        void emplace(value_type&& value) noexcept {
+            handler(std::move(value));
         }
-        // No new lower request until the exact rejected carrier physically joins.
-        auto close = attempt.service().close({*attempt.lower(), GenerationDisposition::discard, false});
-        invoke(std::move(close), Extent::unknown,
-               [this, number, failure = std::move(*failure), decision, done = std::move(done)](CloseResult result) mutable noexcept {
-                 auto* current = retry_slot(number);
-                 if(!current) host_invariant("native rejected retry lost stream");
-                 auto& attempt = current->attempt;
-                 auto* error = std::get_if<Failure>(&result);
-                 attempt.rejected_joined(!error);
-                 if(error) {
-                   error->extent = Extent::unknown;
-                   finish_observation(number, std::move(*error), std::move(done));
-                   return;
-                 }
-                 if(attempt.cancelled()) {
-                   streams_.write([number](HostStreams& streams) { streams.replace_lower(number, {0}); });
-                   finish_observation(number, Cancelled{}, std::move(done));
-                   return;
-                 }
-                 finish_retry_notice(number,
-                                     std::make_unique<AttemptNotice>(AttemptRejected{attempt.response_id(), attempt.index(), decision.delay_ms,
-                                                                                     static_cast<std::uint8_t>(decision.reason), std::move(failure)}),
-                                     std::move(done));
-               });
-        return;
-      }
-      if(std::holds_alternative<Completed>(value) || std::holds_alternative<Cancelled>(value)) attempt.complete();
-      if(auto* activity = std::get_if<Activity>(&value); presentation && activity && !activity->http_status && activity->headers.empty() &&
-                                                         activity->evidence.empty() && !activity->wire_send && !activity->first_socket_frame) {
-        defer([this, number, done = std::move(done)]() mutable noexcept { retry_next(number, true, std::move(done)); });
-        return;
-      }
-      finish_observation(number, std::move(value), std::move(done));
-    });
-  }
-  template <class Done> void next_observed(HostNumber number, Done done, bool poll = false) {
-    auto found = streams_.write([number, poll](HostStreams& streams) { return streams.begin_pull(number, poll); });
-    if(auto* failure = std::get_if<Failure>(&found)) {
-      done(HostObservation(std::move(*failure)));
-      return;
-    }
-    auto entry = std::move(std::get<HostStreamAccess>(found));
-    if(entry.heartbeat_token.value) {
-      if(!heartbeat_current(entry.heartbeat_token)) {
-        finish_observation(number, host_failure(FailureKind::closed, Extent::not_submitted, "native keepalive token retired"), std::move(done));
-        return;
-      }
-      streams_.write([number](HostStreams& streams) { streams.authorize_heartbeat(number); });
-    }
-    if(retry_slot(number)) {
-      retry_next(number, false, std::move(done));
-      return;
-    }
-    invoke(entry.service.next({entry.lower}), Extent::unknown,
-           [this, number, done = std::move(done)](Observation value) mutable noexcept { finish_observation(number, std::move(value), std::move(done)); });
-  }
-  // One public presentation credit may consume several lower observations.
-  // The generated host remains Pulling and retains the exact generation
-  // throughout. Only a head, semantic value or terminal joins the credit.
-  void presentation_step(HostNumber number, HostStreamAccess entry, AsyncObservation::Producer producer) noexcept {
-    auto operation = entry.service.next({entry.lower});
-    invoke(std::move(operation), Extent::unknown, [this, number, producer](Observation value) mutable noexcept {
-      if(auto* activity = std::get_if<Activity>(&value); activity && !activity->http_status && activity->headers.empty() && activity->evidence.empty() &&
-                                                         !activity->wire_send && !activity->first_socket_frame) {
-        // A new FF task avoids reentrant module calls and lets cancellation
-        // or drain run between heartbeat observations. The candidate task
-        // carries the same ticket; on rejection the original completion
-        // port joins the credit with an explicit failure.
-        auto resume = [this, number, producer]() mutable noexcept {
-          auto access = streams_.read([number](HostStreams const& streams) -> std::optional<HostStreamAccess> {
-            return streams.pulling(number) ? streams.lookup(number) : std::nullopt;
-          });
-          if(!access) host_invariant("native presentation lost its pending stream");
-          presentation_step(number, std::move(*access), producer);
+    };
+    // Move-only continuations live in reusable owner cells. FF's required
+    // noexcept-copyable receiver contains just the exact ticket, not a
+    // shared handler. Take the handler before resuming any next BP.
+    struct InvocationTicket {
+        std::size_t slot;
+        std::uint64_t incarnation;
+    };
+    using InvocationValue = ::pal::native_v1::detail::ReplyValue<1024>;
+    struct InvocationSlot {
+        std::uint64_t incarnation = 0;
+        std::optional<InvocationValue> value;
+    };
+    execution::OwnerCell<std::vector<InvocationSlot>> invocation_slots_;
+    std::uint64_t next_invocation_ = 1;
+    template <class R, class Handler> struct TicketInvocationReceiver {
+        using value_type = flux_foundry::result_t<R, portal::async_error>;
+        ModelHostState* owner;
+        InvocationTicket ticket;
+        void emplace(value_type&& result) noexcept {
+            auto handler = owner->invocation_slots_.write([ticket = ticket](auto& slots) {
+                if (ticket.slot >= slots.size())
+                    host_invariant("native invocation ticket outside registry");
+                auto& slot = slots[ticket.slot];
+                if (!slot.value || slot.incarnation != ticket.incarnation)
+                    host_invariant("native invocation ticket not owned");
+                auto handler = std::move(*slot.value).template take<Handler>();
+                slot.value.reset();
+                return handler;
+            });
+            handler(std::move(result));
+        }
+    };
+    template <class R, class Done>
+    void invoke(BoundInvocation<R> operation, Extent extent, Done done) {
+        // This refusal precedes Portal submission, including for pull/close.
+        if constexpr (!std::is_nothrow_copy_constructible_v<Done>) {
+            if (next_invocation_ == std::numeric_limits<std::uint64_t>::max()) {
+                done(R(host_failure(FailureKind::unavailable, Extent::not_submitted,
+                                    "native invocation ticket exhausted")));
+                return;
+            }
+        }
+        auto handler = [extent, done = std::move(done)](
+                           flux_foundry::result_t<R, portal::async_error> value) mutable noexcept {
+            if (value.has_value())
+                done(std::move(value).value());
+            else
+                done(R(portal_failure(std::move(value).error(), extent)));
         };
-        static_assert(sizeof(decltype(resume)) <= Task::sbo_size && alignof(decltype(resume)) <= Task::align,
-                      "presentation heartbeat continuation must remain inline");
-        Task continuation{std::move(resume)};
-        if(ff_.try_dispatch_batch(&continuation, 1) == 1) return;
-        value = host_failure(FailureKind::unavailable, Extent::unknown, "native presentation continuation refused");
-      }
-      finish_observation(number, std::move(value), [producer](Observed joined) mutable noexcept { producer.complete(std::move(joined)); });
-    });
-  }
-  void next_presentation(HostNumber number, AsyncObservation::Producer producer) noexcept {
-    auto found = streams_.write([number](HostStreams& streams) { return streams.begin_pull(number, true); });
-    if(auto* failure = std::get_if<Failure>(&found)) {
-      producer.complete(HostObservation(std::move(*failure)));
-      return;
-    }
-    auto entry = std::move(std::get<HostStreamAccess>(found));
-    if(entry.heartbeat_token.value) {
-      if(!heartbeat_current(entry.heartbeat_token)) {
-        finish_observation(number, host_failure(FailureKind::closed, Extent::not_submitted, "native keepalive token retired"),
-                           [producer](Observed joined) mutable noexcept { producer.complete(std::move(joined)); });
-        return;
-      }
-      streams_.write([number](HostStreams& streams) { streams.authorize_heartbeat(number); });
-    }
-    if(retry_slot(number)) {
-      retry_next(number, true, [producer](Observed joined) mutable noexcept { producer.complete(std::move(joined)); });
-      return;
-    }
-    presentation_step(number, std::move(entry), producer);
-  }
-  template <class Done> void cancel(HostNumber number, Done done) {
-    auto entry = streams_.read([number](HostStreams const& streams) { return streams.lookup(number); });
-    if(!entry) {
-      done(CancelResult(host_failure(FailureKind::closed, Extent::unknown)));
-      return;
-    }
-    if(auto* slot = retry_slot(number)) {
-      using State = retry::Attempt::State;
-      slot->attempt.request_cancel();
-      auto state = slot->attempt.state();
-      if(state == State::Waiting && slot->timer.value) {
-        auto status = delays_.cancel(slot->timer);
-        if(!status) {
-          done(CancelResult(host_failure(FailureKind::unavailable, Extent::unknown, "native retry timer cancellation refused")));
-          return;
+        using Handler = decltype(handler);
+        if constexpr (std::is_nothrow_copy_constructible_v<Handler>) {
+            auto runner = flux_foundry::make_fast_runner_view(
+                invocation_flow<R>, InlineInvocationReceiver<R, Handler>{std::move(handler)});
+            runner(std::move(operation));
+        } else {
+            auto ticket = invocation_slots_.write(
+                [id = next_invocation_++, handler = std::move(handler)](auto& slots) mutable {
+                    auto it = std::find_if(slots.begin(), slots.end(),
+                                           [](auto const& slot) { return !slot.value; });
+                    auto index = static_cast<std::size_t>(it - slots.begin());
+                    if (it == slots.end())
+                        slots.emplace_back();
+                    slots[index].incarnation = id;
+                    slots[index].value.emplace(std::move(handler));
+                    return InvocationTicket{index, id};
+                });
+            auto runner = flux_foundry::make_fast_runner_view(
+                invocation_flow<R>, TicketInvocationReceiver<R, Handler>{this, ticket});
+            runner(std::move(operation));
         }
-      }
-      if(!slot->attempt.lower() || state == State::JoiningRejected) {
-        done(CancelResult(CancelSignalled{}));
-        return;
-      }
     }
-    invoke(entry->service.cancel({entry->lower}), Extent::unknown, std::move(done));
-  }
-  template <class Done> void close(HostNumber number, Done done, GenerationDisposition disposition = GenerationDisposition::discard) {
-    auto entry = streams_.write([number](HostStreams& streams) { return streams.begin_close(number); });
-    if(!entry) {
-      done(CloseResult(host_failure(FailureKind::closed, Extent::unknown)));
-      return;
+    void defer(Task task) noexcept {
+        if (ff_.try_dispatch_batch(&task, 1) != 1)
+            host_invariant("native model drain continuation admission invariant");
     }
-    if(auto* slot = retry_slot(number); slot && !slot->attempt.lower()) {
-      if(disposition == GenerationDisposition::accept) {
-        streams_.write([number](HostStreams& streams) { streams.close_failed(number); });
-        done(CloseResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native retry has no accepted carrier")));
-        return;
-      }
-      slot->attempt.request_cancel();
-      slot->attempt.retire(true);
-      retries_.erase(number.value);
-      streams_.write([number](HostStreams& streams) { streams.join(number); });
-      done(CloseResult(Joined{}));
-      return;
+    template <class F> void defer(F fn) noexcept {
+        defer(Task{std::move(fn)});
     }
-    auto endpoint = disposition == GenerationDisposition::accept
-                        ? streams_.read([number](HostStreams const& streams) { return streams.capture_endpoint(number); })
-                        : std::string{};
-    bool authorize = !endpoint.empty() && registry_.bind(endpoint).same_generation(entry->service) &&
-                     keepalive_.read([number](KeepaliveState const& value) { return value.latest_capture.value == number.value; });
-    auto capture_left = authorize ? streams_.read([number](HostStreams const& streams) { return streams.capture_left(number); }) : std::nullopt;
-    auto service = entry->service;
-    // Stateless shape streams physically join on terminal presentation.
-    // Acceptance of host-local cache source evidence is not shape-level
-    // carrier acceptance; the latter is reserved for real provider scope.
-    auto host_only = streams_.read([number](HostStreams const& streams) { return streams.host_anchor_only(number); });
-    auto operation = service.close({entry->lower, host_only ? GenerationDisposition::discard : disposition, authorize && !host_only});
-    invoke(std::move(operation), Extent::unknown,
-           [this, number, endpoint = std::move(endpoint), service = std::move(service), authorize, capture_left = std::move(capture_left), disposition,
-            done = std::move(done)](CloseResult result) mutable noexcept {
-             if(auto* joined = std::get_if<Joined>(&result)) {
-               if(auto* slot = retry_slot(number)) {
-                 slot->attempt.retire(true);
-                 retries_.erase(number.value);
-               }
-               streams_.write([number, disposition](HostStreams& streams) { streams.join(number, disposition == GenerationDisposition::accept); });
-               if(joined->carrier) {
-                 auto left = joined->carrier_requires_current_left ? std::move(capture_left) : std::nullopt;
-                 bool current = authorize && registry_.bind(endpoint).same_generation(service) && left_current(left) &&
-                                keepalive_.read([number](KeepaliveState const& value) { return value.latest_capture.value == number.value; });
-                 if(current) {
-                   keepalive_.write([&](KeepaliveState& value) {
-                     value.slot.emplace(KeepaliveSlot{number, std::move(endpoint), service, *joined->carrier, std::move(left)});
+    void shutdown_pools() {
+        socket_pool_->shutdown();
+        auto live = pools_.read([](PoolIndex const& index) {
+            std::vector<std::shared_ptr<HostHttp>> values;
+            for (auto const& [key, entry] : index)
+                if (auto value = entry.value.lock())
+                    values.push_back(std::move(value));
+            return values;
+        });
+        for (auto const& pool : live)
+            pool->shutdown();
+    }
+    struct Drain {
+        std::vector<HostNumber> ids;
+        std::size_t index = 0;
+        virtual void finish(RegistryJoin) noexcept = 0;
+        virtual ~Drain() = default;
+    };
+    template <class Done> struct DrainCompletion final : Drain {
+        Done done;
+        explicit DrainCompletion(Done value) : done(std::move(value)) {}
+        void finish(RegistryJoin result) noexcept override {
+            done(result);
+        }
+    };
+    // A host has exactly one final drain. Its owner retains the state until
+    // the existing lower joins complete; FF callbacks need no lifetime pin.
+    execution::OwnerCell<std::unique_ptr<Drain>> drain_;
+    void advance() {
+        auto next = drain_.read([](auto const& batch) -> std::optional<HostNumber> {
+            if (!batch)
+                host_invariant("native model drain missing");
+            if (batch->index == batch->ids.size())
+                return {};
+            return batch->ids[batch->index];
+        });
+        if (!next) {
+            auto result = registry_.shutdown();
+            socket_pool_->shutdown();
+            if (!result) {
+                // Disowned caller: no further wire operations are admitted.
+                // Shut down lower pools and retain/quarantine any image that
+                // cannot prove its own semantic join.
+                shutdown_pools();
+            }
+            auto finished = drain_.write([](auto& batch) { return std::move(batch); });
+            finished->finish(result);
+            return;
+        }
+        auto id = *next;
+        if (streams_.read([id](HostStreams const& streams) { return streams.pulling(id); })) {
+            // Wait for the exact existing Portal completion, not a duplicate pull.
+            drain_waiter_.write([this, id](auto& slot) {
+                if (slot)
+                    host_invariant("native model drain waiter reused");
+                slot.emplace(DrainWaiter{id, Task{[this]() noexcept { advance(); }}});
+            });
+            cancel(id, [this](CancelResult result) noexcept {
+                if (std::holds_alternative<Failure>(result)) {
+                    std::fputs(
+                        "native model host: abandoned pull cancel refused, shutting down pools\n",
+                        stderr);
+                    shutdown_pools();
+                }
+            });
+            return;
+        }
+        drain_.write([](auto& batch) { ++batch->index; });
+        close(id, [this](CloseResult result) noexcept {
+            if (std::holds_alternative<Failure>(result))
+                std::fputs("native model host: abandoned stream close unresolved\n", stderr);
+            // Never collect an image on its own completion callback stack.
+            defer([this]() noexcept { advance(); });
+        });
+    }
+
+    template <class Done> struct TransportRetirement {
+        std::vector<BoundService> services;
+        std::size_t index = 0;
+        std::optional<Failure> error;
+        Done done;
+    };
+    template <class Done> void retire_transports(std::unique_ptr<TransportRetirement<Done>> batch) {
+        if (batch->index == batch->services.size()) {
+            if (batch->error)
+                batch->done(CloseResult(std::move(*batch->error)));
+            else
+                batch->done(CloseResult(Joined{}));
+            return;
+        }
+        auto operation = batch->services[batch->index++].deactivate_transport({});
+        invoke(std::move(operation), Extent::not_submitted,
+               [this, batch = std::move(batch)](CloseResult result) mutable noexcept {
+                   if (auto* error = std::get_if<Failure>(&result); error && !batch->error)
+                       batch->error = std::move(*error);
+                   auto refused = batch->done;
+                   Task continuation{[this, batch = std::move(batch)]() mutable noexcept {
+                       retire_transports(std::move(batch));
+                   }};
+                   if (ff_.try_dispatch_batch(&continuation, 1) != 1)
+                       refused(
+                           CloseResult(host_failure(FailureKind::unavailable, Extent::not_submitted,
+                                                    "transport retirement continuation refused")));
+               });
+    }
+
+    struct CacheRetirementTicket {
+        std::size_t slot;
+        std::uint64_t incarnation;
+    };
+    struct CacheRetirement {
+        std::uint64_t incarnation;
+        RetireCacheTurn command;
+        std::vector<BoundService> services;
+        std::size_t index = 0;
+        std::uint64_t scopes = 0;
+        std::optional<Failure> error;
+        CacheRetirement(std::uint64_t id, RetireCacheTurn input, std::vector<BoundService> values)
+            : incarnation(id), command(std::move(input)), services(std::move(values)) {}
+        virtual void finish(CacheRetireResult) noexcept = 0;
+        virtual ~CacheRetirement() = default;
+    };
+    template <class Done> struct CacheRetirementCompletion final : CacheRetirement {
+        Done done;
+        CacheRetirementCompletion(std::uint64_t id, RetireCacheTurn input,
+                                  std::vector<BoundService> values, Done completion)
+            : CacheRetirement(id, std::move(input), std::move(values)),
+              done(std::move(completion)) {}
+        void finish(CacheRetireResult result) noexcept override {
+            done(std::move(result));
+        }
+    };
+    // One preallocated slot per admitted host operation. Exact incarnation
+    // prevents a stale continuation from acquiring a reused slot. No callback
+    // owns the transaction or copies its completion.
+    using CacheRetirements = std::vector<std::unique_ptr<CacheRetirement>>;
+    execution::OwnerCell<CacheRetirements> cache_retirements_;
+    std::uint64_t next_cache_retirement_ = 1;
+    static void verify_cache_retirement(CacheRetirements const& slots,
+                                        CacheRetirementTicket ticket) noexcept {
+        if (ticket.slot >= slots.size() || !slots[ticket.slot] ||
+            slots[ticket.slot]->incarnation != ticket.incarnation)
+            host_invariant("native cache retirement ticket lost");
+    }
+    void finish_cache_retirement(CacheRetirementTicket ticket, CacheRetireResult result) noexcept {
+        auto finished = cache_retirements_.write([ticket](auto& slots) {
+            verify_cache_retirement(slots, ticket);
+            return std::move(slots[ticket.slot]);
+        });
+        finished->finish(std::move(result));
+    }
+    void retire_next(CacheRetirementTicket ticket) {
+        using Step = std::variant<BoundInvocation<CacheRetireResult>, CacheRetireResult>;
+        auto next = cache_retirements_.write([ticket](auto& slots) -> Step {
+            verify_cache_retirement(slots, ticket);
+            auto& batch = *slots[ticket.slot];
+            if (batch.index != batch.services.size())
+                return batch.services[batch.index++].retire_cache_turn(batch.command);
+            if (batch.error)
+                return CacheRetireResult(std::move(*batch.error));
+            return CacheRetireResult(CacheTurnRetired{batch.scopes});
+        });
+        if (auto* terminal = std::get_if<CacheRetireResult>(&next)) {
+            finish_cache_retirement(ticket, std::move(*terminal));
+            return;
+        }
+        invoke(
+            std::move(std::get<0>(next)), Extent::not_submitted,
+            [this, ticket](CacheRetireResult result) noexcept {
+                cache_retirements_.write([ticket, result = std::move(result)](auto& slots) mutable {
+                    verify_cache_retirement(slots, ticket);
+                    auto& current = *slots[ticket.slot];
+                    if (auto* retired = std::get_if<CacheTurnRetired>(&result)) {
+                        if (retired->scopes >
+                            std::numeric_limits<std::uint64_t>::max() - current.scopes) {
+                            if (!current.error)
+                                current.error =
+                                    host_failure(FailureKind::protocol, Extent::not_submitted,
+                                                 "native cache retirement extent");
+                        } else
+                            current.scopes += retired->scopes;
+                    } else if (!current.error)
+                        current.error = std::move(std::get<Failure>(result));
+                });
+                Task continuation{[this, ticket]() noexcept { retire_next(ticket); }};
+                if (ff_.try_dispatch_batch(&continuation, 1) != 1) {
+                    // Turn admission remains fenced; preserve the first real refusal.
+                    auto error = cache_retirements_.write([ticket](auto& slots) {
+                        verify_cache_retirement(slots, ticket);
+                        return std::move(slots[ticket.slot]->error);
+                    });
+                    finish_cache_retirement(
+                        ticket,
+                        CacheRetireResult(
+                            error ? std::move(*error)
+                                  : host_failure(FailureKind::unavailable, Extent::not_submitted,
+                                                 "cache retirement continuation refused")));
+                }
+            });
+    }
+
+  public:
+    ModelHostState(uv_loop_t& loop, Executor& ff, std::size_t capacity, RecoveryOwnerId owner)
+        : loop_(loop), ff_(ff), delays_(&loop, capacity),
+          socket_pool_(std::make_shared<HostSocketPool>(&loop, capacity)), recovery_owner_(owner),
+          streams_(capacity, recovery_owner_), lefts_(capacity * 4), budgets_(256),
+          capacity_(capacity), cache_retirements_(capacity) {}
+    HostBindingPolicyReply binding_policy(HostBindingPolicyQuery value) noexcept {
+        return registry_.describe_binding(std::move(value.image), std::move(value.query));
+    }
+    HostCacheLifetimeReply cache_lifetime(HostCacheLifetimeQuery value) noexcept {
+        return registry_.describe_cache(std::move(value.image), std::move(value.query));
+    }
+    anchor::Reply cache_anchor(anchor::Query query) {
+        return streams_.write([query = std::move(query)](HostStreams& streams) mutable {
+            return streams.anchors.select(std::move(query), anchor::now());
+        });
+    }
+    reminder::Receipt cache_reminder(reminder::Command value) noexcept {
+        return reminders_.apply(std::move(value));
+    }
+    keepalive::Receipt keepalive_account(keepalive::Command value) noexcept {
+        auto action = value.action;
+        auto id = value.id, token = value.carrier;
+        bool linked =
+            paid_carrier_ && paid_carrier_->account == id && paid_carrier_->token == token;
+        if (action == keepalive::Action::capture) {
+            if (token && !heartbeat_current({token}))
+                return {keepalive::Code::invalid};
+            auto epoch = value.epoch, binding = value.binding;
+            auto receipt = keepalive_account_.apply(std::move(value));
+            if (receipt.code == keepalive::Code::ok) {
+                paid_carrier_.reset();
+                if (receipt.accepted && token)
+                    paid_carrier_.emplace(
+                        PaidCarrier{receipt.id, token, std::move(epoch), std::move(binding)});
+            }
+            return receipt;
+        }
+        if (action == keepalive::Action::settle && linked && !heartbeat_current({token}))
+            value.accepted = false;
+        auto elapsed = std::max(0., value.now - value.started);
+        auto receipt = keepalive_account_.apply(std::move(value));
+        if ((action == keepalive::Action::clear && receipt.code == keepalive::Code::ok) ||
+            (action == keepalive::Action::consume && receipt.accepted))
+            paid_carrier_.reset();
+        if (action == keepalive::Action::settle && linked && receipt.accepted) {
+            auto at = anchor::now();
+            auto duration = static_cast<anchor::Tick>(
+                std::min<double>(elapsed * 1000., static_cast<double>(at)));
+            streams_.write([token, at = at - std::min(at, duration)](HostStreams& streams) {
+                streams.anchors.renew(token, at);
+            });
+        }
+        return receipt;
+    }
+    DelayOpened begin_delay(DelayMilliseconds value) {
+        if (registry_.bind("").status().code != RegistryCode::missing)
+            return {{PollCode::unavailable}};
+        return delays_.begin(value);
+    }
+    DelayTaken take_delay(HostNumber id) noexcept {
+        return delays_.take(id);
+    }
+    PollStatus cancel_delay(HostNumber id) noexcept {
+        return delays_.cancel(id);
+    }
+    void collect() {
+        (void)registry_.collect_retired();
+        pools_.write([](PoolIndex& index) {
+            std::erase_if(index, [](auto const& item) { return item.second.value.expired(); });
+        });
+    }
+    CloseResult configure_secrets(security::SecretStoreSetup input) {
+        if (secrets_)
+            return secret_setup_ && *secret_setup_ == input
+                       ? CloseResult(Joined{})
+                       : CloseResult(host_failure(FailureKind::invalid_request,
+                                                  Extent::not_submitted,
+                                                  "native secret store already configured"));
+        if (registry_.bind("").status().code != RegistryCode::missing ||
+            mounts_.read([](MountIndex const& value) { return !value.empty(); }))
+            return host_failure(FailureKind::invalid_request, Extent::not_submitted,
+                                "native secret store must be configured before model publication");
+        auto keys = security::SecretKeys::derive(input);
+        if (auto* error = std::get_if<security::StoreFailure>(&keys))
+            return host_failure(
+                error->code == security::StoreCode::invalid ? FailureKind::invalid_request
+                                                            : FailureKind::unavailable,
+                Extent::not_submitted, "native secret store initialization refused");
+        secrets_ = std::make_shared<security::HostSecretPort>(
+            &loop_, input.root, std::move(std::get<security::SecretKeys>(keys)), capacity_);
+        secret_setup_ = std::move(input);
+        return Joined{};
+    }
+    MountReply mount(MountRequest request) {
+        if (!request.valid())
+            return {{RegistryCode::invalid_identity}};
+        auto const& spec = request.spec();
+        if (spec.scope.empty() || spec.endpoint_id.empty() || spec.model_id.empty() ||
+            spec.shape.empty())
+            return {{RegistryCode::invalid_identity}};
+        struct Known {
+            bool same, full;
+        };
+        auto known = mounts_.read([&request, this](MountIndex const& index) -> Known {
+            auto found = index.find(request.endpoint());
+            return {found != index.end() && request.matches(found->second),
+                    found == index.end() && index.size() >= capacity_};
+        });
+        if (known.same)
+            return {registry_.bind(spec.endpoint_id).status(), {}};
+        if (known.full)
+            return {{RegistryCode::capacity}};
+        auto stamp = std::move(request).retain();
+        auto const& input = stamp.spec();
+        auto parsed = ir::parse_json(input.options);
+        if (auto* error = std::get_if<ir::Error>(&parsed)) {
+            (void)error;
+            return {{RegistryCode::bind_refused}};
+        }
+        auto options = std::move(std::get<ir::Json>(parsed));
+        struct PoolLookup {
+            bool conflict;
+            std::shared_ptr<HostHttp> value;
+        };
+        auto found = pools_.read([&input](PoolIndex const& index) -> PoolLookup {
+            auto it = index.find(input.scope);
+            if (it == index.end())
+                return {false, {}};
+            if (it->second.direct != input.direct || it->second.ca != input.ca)
+                return {true, {}};
+            return {false, it->second.value.lock()};
+        });
+        if (found.conflict)
+            return {{RegistryCode::bind_refused}};
+        auto transport = std::move(found.value);
+        if (!transport) {
+            if (pools_.read([](PoolIndex const& index) { return index.size(); }) >= capacity_)
+                return {{RegistryCode::capacity}};
+            auto initialized = http::Pool::create(
+                loop_, capacity_,
+                input.ca.empty() ? std::nullopt : std::optional<std::string>(input.ca),
+                input.direct ? http::ProxyPolicy::direct : http::ProxyPolicy::environment);
+            if (!initialized)
+                return {{RegistryCode::bind_refused}, initialized.status};
+            transport = std::make_shared<HostHttp>(std::move(initialized.pool));
+            pools_.write([&](PoolIndex& index) {
+                index.insert_or_assign(input.scope, PoolBinding{input.direct, input.ca, transport});
+            });
+        }
+        // The immutable configuration pin is also the exact idempotency stamp.
+        // Only a changed binding copies provider configuration into a generation.
+        MountIndex prepared;
+        prepared.emplace(input.endpoint_id, stamp);
+        EndpointConfig config{input.endpoint_id, input.model_id, input.base_url,
+                              {input.shape},     input.headers,  std::move(options)};
+        auto socket = std::make_shared<HostWebSocket>(
+            socket_pool_, input.direct ? http::ProxyPolicy::direct : http::ProxyPolicy::environment,
+            input.ca.empty() ? std::nullopt : std::optional<std::string>(input.ca));
+        auto status = registry_.publish_composed(
+            std::filesystem::path(input.assembly_image), std::filesystem::path(input.image),
+            std::filesystem::path(input.strategy_image), std::move(config),
+            {std::move(transport), std::move(socket), storage_, secrets_});
+        if (status) {
+            invalidate_keepalive_endpoint(input.endpoint_id);
+            streams_.write([endpoint = input.endpoint_id](HostStreams& streams) {
+                streams.erase_anchor_endpoint(endpoint);
+            });
+            mounts_.write([&prepared](MountIndex& index) {
+                index.erase(prepared.begin()->first);
+                index.merge(prepared);
+            });
+        }
+        return {status, {}};
+    }
+    RegistryStatus retire(std::string endpoint) {
+        auto status = registry_.retire(endpoint);
+        if (status) {
+            invalidate_keepalive_endpoint(endpoint);
+            streams_.write(
+                [endpoint](HostStreams& streams) { streams.erase_anchor_endpoint(endpoint); });
+            mounts_.write([&endpoint](MountIndex& index) { index.erase(endpoint); });
+            lefts_.write([&endpoint](LeftTable& table) { table.erase_endpoint(endpoint); });
+            budgets_.write([&endpoint](budget::Book& table) { table.erase_endpoint(endpoint); });
+        }
+        return status;
+    }
+    RegistryStatus retain(EndpointIds endpoints) {
+        std::set<std::string, std::less<>> desired;
+        for (auto& endpoint : endpoints.values)
+            if (endpoint.empty() || !desired.insert(std::move(endpoint)).second)
+                return {RegistryCode::invalid_identity};
+        auto removed = mounts_.read([&desired](MountIndex const& index) {
+            std::vector<std::string> result;
+            for (auto const& [id, value] : index)
+                if (!desired.contains(id))
+                    result.push_back(id);
+            return result;
+        });
+        for (auto& endpoint : removed) {
+            auto status = retire(std::move(endpoint));
+            if (!status)
+                return status;
+        }
+        lefts_.write([&desired](LeftTable& table) { table.retain(desired); });
+        budgets_.write([&desired](budget::Book& table) { table.retain(desired); });
+        return {};
+    }
+    RegistryJoin shutdown() {
+        if (!delays_.empty() || !retries_.empty())
+            return {{RegistryCode::bound_with_work}, false};
+        abandon_keepalive();
+        auto status = registry_.shutdown();
+        if (status.joined && secrets_ && !secrets_->quiescent())
+            return {{RegistryCode::bound_with_work}, false};
+        if (status.status) {
+            socket_pool_->shutdown();
+            mounts_.write([](MountIndex& index) { index.clear(); });
+            lefts_.write([](LeftTable& table) { table.clear(); });
+            budgets_.write([](budget::Book& table) { table.clear(); });
+            streams_.write([](HostStreams& streams) {
+                streams.compacts.clear();
+                streams.anchors.clear();
+            });
+        }
+        return status;
+    }
+    LeftReceipt prepare_left(LeftUpdate input) {
+        // Use the registry's generated admission authority; missing endpoint
+        // can be mounted later, a draining/closed registry cannot accept L.
+        auto admission = registry_.bind(input.base.key.endpoint).status();
+        if (!admission && admission.code != RegistryCode::missing)
+            return {LeftCode::stale, "native model registry not accepting left"};
+        auto parsed = ir::parse_json(input.segment);
+        if (auto* error = std::get_if<ir::Error>(&parsed))
+            return {error->kind == ir::ErrorKind::limit ? LeftCode::limit : LeftCode::syntax,
+                    error->diagnostic};
+        auto messages = replay::decode_message_slots(std::move(std::get<ir::Json>(parsed)),
+                                                     std::move(input.message_slots));
+        if (auto* error = std::get_if<ir::Error>(&messages))
+            return {error->kind == ir::ErrorKind::limit ? LeftCode::limit : LeftCode::schema,
+                    error->diagnostic};
+        return lefts_.write(
+            [base = std::move(input.base), change = input.change,
+             segment = std::move(std::get<ir::MessageBatch>(messages))](LeftTable& table) mutable {
+                return table.update(std::move(base), change, std::move(segment));
+            });
+    }
+    LeftReceipt synchronize_left(LeftSync input) {
+        auto admission = registry_.bind(input.base.key.endpoint).status();
+        if (!admission && admission.code != RegistryCode::missing)
+            return {LeftCode::stale, "native model registry not accepting left"};
+        return lefts_.write([input = std::move(input)](LeftTable& table) mutable {
+            return table.synchronize(std::move(input));
+        });
+    }
+    budget::Reply measure_budget(budget::Input input) {
+        return measure_request(std::move(input)).reply;
+    }
+    budget::MeasuredRequest measure_request(budget::Input input, bool retain_usage = false,
+                                            ir::RequestRef retained = {},
+                                            bool retain_recovery = false) {
+        auto admission = registry_.bind(input.key.endpoint).status();
+        if (!admission && admission.code != RegistryCode::missing)
+            return {budget::Code::closed, "native model registry not accepting budget"};
+        return budgets_.write([input = std::move(input), retain_usage,
+                               retained = std::move(retained),
+                               retain_recovery](budget::Book& book) mutable {
+            return book.measure_request(std::move(input), retain_usage, std::move(retained),
+                                        retain_recovery);
+        });
+    }
+    budget::Reply remember_budget(budget::Remember input) {
+        auto admission = registry_.bind(input.input.key.endpoint).status();
+        if (!admission && admission.code != RegistryCode::missing)
+            return {budget::Code::closed, "native model registry not accepting budget"};
+        return budgets_.write([input = std::move(input)](budget::Book& book) mutable {
+            return book.remember(std::move(input));
+        });
+    }
+    budget::Reply remember_usage(budget::RememberUsage input) {
+        if (!input.prefix)
+            return {budget::Code::invalid, "missing measured usage prefix"};
+        auto admission = registry_.bind(input.prefix->key.endpoint).status();
+        if (!admission && admission.code != RegistryCode::missing)
+            return {budget::Code::closed, "native model registry not accepting budget"};
+        return budgets_.write([input = std::move(input)](budget::Book& book) mutable {
+            return book.remember_usage(std::move(input));
+        });
+    }
+    LeftReceipt forget_left(LeftAccess input) {
+        return lefts_.write([input = std::move(input)](LeftTable& table) mutable {
+            return table.forget(std::move(input));
+        });
+    }
+    std::variant<ir::RequestRef, Failure>
+    decode_projection(std::string encoded, std::optional<LeftAccess> left_access,
+                      ir::MessageBatch right, ir::ToolBatch tools, ir::FrozenInput input,
+                      std::vector<replay::MessageSlot> slots,
+                      std::optional<ir::ResolvedPolicy> policy, ir::ActiveInput active = {}) {
+        if (input && left_access)
+            return host_failure(FailureKind::invalid_request, Extent::not_submitted,
+                                "conflicting frozen prefixes");
+        auto decoded =
+            decode_host_request(std::move(encoded), std::move(right), std::move(tools),
+                                std::move(input), std::move(slots), policy, std::move(active));
+        return bind_left(std::move(decoded), std::move(left_access));
+    }
+    std::variant<ir::RequestRef, Failure> bind_left(std::variant<ir::RequestRef, Failure> decoded,
+                                                    std::optional<LeftAccess> left_access) {
+        if (auto* error = std::get_if<Failure>(&decoded))
+            return std::move(*error);
+        auto request = std::move(std::get<ir::RequestRef>(decoded));
+        if (left_access && request->frozen_input)
+            return host_failure(FailureKind::invalid_request, Extent::not_submitted,
+                                "conflicting frozen prefixes");
+        if (left_access) {
+            if (request->logical_scope_id != left_access->key.scope)
+                return host_failure(FailureKind::invalid_request, Extent::not_submitted,
+                                    "native left scope mismatch");
+            auto left =
+                lefts_.read([left = std::move(*left_access), right = request->messages,
+                             active = request->active_input](LeftTable const& table) mutable {
+                    return table.resolve(std::move(left), std::move(right), std::move(active));
+                });
+            if (auto* failed = std::get_if<LeftReceipt>(&left)) {
+                auto kind = failed->code == LeftCode::stale ? FailureKind::unavailable
+                                                            : FailureKind::invalid_request;
+                return host_failure(kind, Extent::not_submitted, std::string(failed->diagnostic));
+            }
+            auto split = *request;
+            split.left = std::move(std::get<ir::FrozenLeftRef>(left));
+            auto sealed = ir::NativeValues::seal_request(std::move(split));
+            if (auto* error = std::get_if<ir::Error>(&sealed))
+                return request_failure(*error);
+            request = std::move(std::get<ir::RequestRef>(sealed));
+        }
+        return request;
+    }
+    template <class Done> void recover_transform(HostRecoveryTransform input, Done done) {
+        if (input.binding && (!input.binding->belongs(recovery_owner_, input.endpoint) ||
+                              !input.binding->begin_transform(
+                                  lease::access::make_ro(std::as_const(input.command))))) {
+            done(Observed(host_failure(FailureKind::invalid_request, Extent::not_submitted,
+                                       "foreign native recovery binding")));
+            return;
+        }
+        auto service =
+            input.binding ? input.binding->service() : registry_.bind(std::move(input.endpoint));
+        if (!service) {
+            if (input.binding && !input.binding->finish_transform({}))
+                host_invariant("native recovery transform admission lost authority");
+            done(Observed(host_failure(FailureKind::closed, Extent::not_submitted,
+                                       "native recovery binding is unavailable")));
+            return;
+        }
+        auto operation = input.binding
+                             ? service.continue_recovery_transform(std::move(input.command))
+                             : service.recover_transform(std::move(input.command));
+        invoke(std::move(operation), Extent::not_submitted,
+               [done = std::move(done),
+                binding = std::move(input.binding)](RecoveryResult value) mutable noexcept {
+                   if (auto* error = std::get_if<Failure>(&value)) {
+                       if (binding && !binding->finish_transform({}))
+                           host_invariant("native recovery transform refusal lost authority");
+                       done(Observed(std::move(*error)));
+                   } else {
+                       auto completed = std::move(std::get<Completed>(value));
+                       if (binding && !binding->finish_transform(completed.response))
+                           host_invariant("native recovery transform result lost authority");
+                       done(Observed(HostObservation(std::move(completed))));
+                   }
+               });
+    }
+    static HostRecoveryBudgetOpening recovery_budget_opening(recovery::BudgetResult value) {
+        return std::visit([](auto item) -> HostRecoveryBudgetOpening { return std::move(item); },
+                          std::move(value));
+    }
+    template <class Done> void prepare_recovery_budget(HostRecoveryBudgetProbe input, Done done) {
+        auto binding = std::move(input.binding);
+        if (!binding || !input.timeout_ms ||
+            !binding->belongs(recovery_owner_, binding->endpoint())) {
+            done(HostRecoveryBudgetOpening(host_failure(FailureKind::invalid_request,
+                                                        Extent::not_submitted,
+                                                        "invalid native recovery budget binding")));
+            return;
+        }
+        auto prepared = binding->prepare_budget(input.ticket, input.attempt, input.upper,
+                                                std::move(input.previous));
+        if (auto* failed = std::get_if<Failure>(&prepared)) {
+            done(HostRecoveryBudgetOpening(std::move(*failed)));
+            return;
+        }
+        auto ticket = input.ticket;
+        if (!binding->budget_terms(ticket)) {
+            done(recovery_budget_opening(binding->settle_budget(ticket)));
+            return;
+        }
+        auto request = binding->budget_request(ticket);
+        auto service = binding->service();
+        auto number = streams_.write(
+            [service, poll = input.poll, binding, ticket](HostStreams& streams) mutable {
+                return streams.prepare(std::move(service), poll, {}, {}, {}, {}, {}, {}, {}, {}, {},
+                                       RecoveryCountBinding{std::move(binding), ticket});
+            });
+        if (!number) {
+            if (!binding->budget_failed(ticket, host_failure(FailureKind::unavailable,
+                                                             Extent::not_submitted,
+                                                             "native recovery count capacity")) ||
+                !binding->budget_joined(ticket))
+                host_invariant("native recovery count admission lost ticket");
+            done(recovery_budget_opening(binding->settle_budget(ticket)));
+            return;
+        }
+        bool split = request->has_prefix();
+        auto operation =
+            service.continue_recovery_count({std::move(request), AuxKind::count,
+                                             CountMode::generation, 0, input.timeout_ms, split});
+        invoke(std::move(operation), Extent::not_submitted,
+               [this, number = *number, binding = std::move(binding), ticket,
+                done = std::move(done)](AuxPrepareResult result) mutable noexcept {
+                   if (auto* opened = std::get_if<StreamOpened>(&result)) {
+                       streams_.write([number, lower = opened->id](HostStreams& streams) {
+                           streams.publish(number, lower);
+                       });
+                       done(HostRecoveryBudgetOpening(HostOpened{
+                           number, opened->wire_bytes, -1, {}, opened->compact_marker_count}));
+                       return;
+                   }
+                   if (auto* counted = std::get_if<Counted>(&result)) {
+                       if (!binding->budget_report(ticket, counted->input_tokens))
+                           host_invariant("native recovery immediate count lost ticket");
+                   } else if (auto* failed = std::get_if<Failure>(&result)) {
+                       if (!binding->budget_failed(ticket, std::move(*failed)))
+                           host_invariant("native recovery immediate refusal lost ticket");
+                   } else {
+                       if (!binding->budget_failed(
+                               ticket, host_failure(FailureKind::protocol, Extent::unknown,
+                                                    "unexpected recovery count evidence")))
+                           host_invariant("native recovery count protocol lost ticket");
+                   }
+                   streams_.write([number](HostStreams& streams) { streams.refuse(number); });
+                   done(recovery_budget_opening(binding->settle_budget(ticket)));
+               });
+    }
+    recovery::BudgetResult finish_recovery_budget(HostRecoveryBudgetFinish input) {
+        if (!input.binding || !input.binding->belongs(recovery_owner_, input.binding->endpoint()))
+            return host_failure(FailureKind::invalid_request, Extent::not_submitted,
+                                "invalid native recovery budget settlement");
+        return input.binding->settle_budget(input.ticket, input.cancelled);
+    }
+    template <class Done> void generate_recovery(HostRecoveryGenerate input, Done done) {
+        auto binding = input.permit.binding;
+        if (!binding || !input.timeout_ms || input.response_id.empty() ||
+            !binding->belongs(recovery_owner_, binding->endpoint())) {
+            done(
+                HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted,
+                                                "invalid native recovery request authority")));
+            return;
+        }
+        auto candidate = binding->candidate(input.permit.ticket, input.permit.attempt,
+                                            input.permit.upper, input.permit.previous);
+        if (auto* error = std::get_if<ir::Error>(&candidate)) {
+            done(HostGenerateResult(request_failure(*error)));
+            return;
+        }
+        auto prepared = std::move(std::get<recovery::Candidate>(candidate));
+        RecoveryProjectionFacts facts{
+            0,
+            static_cast<std::uint64_t>(prepared.request->messages->size()),
+            registry_.bind(std::string(binding->endpoint())).same_generation(binding->service()),
+            {}};
+        if (prepared.request->left)
+            facts.left = prepared.request->left->read([](ir::FrozenLeftData const& data) {
+                return static_cast<std::uint64_t>(data.message_count);
+            });
+        if ((prepared.request->frozen_input &&
+             !budget::add(facts.right, prepared.request->frozen_input->count)) ||
+            (prepared.request->active_input &&
+             !budget::add(facts.right, prepared.request->active_input->count))) {
+            done(
+                HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted,
+                                                "native recovery projection count overflow")));
+            return;
+        }
+        if (facts.left && facts.active_generation) {
+            if (auto access = binding->original_left()) {
+                auto current = lefts_.read([access = *access, right = prepared.request->messages,
+                                            active = prepared.request->active_input](
+                                               LeftTable const& table) mutable {
+                    return table.resolve(std::move(access), std::move(right), std::move(active));
+                });
+                if (auto* left = std::get_if<ir::FrozenLeftRef>(&current);
+                    left && *left == prepared.request->left)
+                    facts.left_access = std::move(access);
+            }
+        }
+        HostGenerate command{{std::string(binding->endpoint()), {}, input.timeout_ms},
+                             std::move(input.response_id),
+                             input.stream};
+        command.poll = input.poll;
+        command.cache_scope = std::move(input.cache_scope);
+        command.context = std::move(input.context);
+        command.recovery.continuation = std::move(input.permit);
+        generate(
+            std::move(command),
+            [done = std::move(done),
+             facts = std::move(facts)](HostGenerateResult result) mutable noexcept {
+                if (auto* opened = std::get_if<HostOpened>(&result))
+                    opened->recovery_projection = std::move(facts);
+                done(std::move(result));
+            },
+            std::move(prepared.request));
+    }
+    template <class Done>
+    void generate(HostGenerate input, Done done, ir::RequestRef retained = {}) {
+        if (!input.retry.limit || input.retry.entropy > 1000000 ||
+            (input.retry.limit > 1 && (!input.poll || !input.expected_wire.empty() ||
+                                       (input.cache_scope && input.cache_scope->compact_token)))) {
+            done(
+                HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted,
+                                                "invalid logical retry admission")));
+            return;
+        }
+        if (input.cache_scope && input.cache_scope->anchor_context &&
+            !input.cache_scope->anchor_context->provider_scope &&
+            (input.cache_scope->keepalive_requested || input.cache_scope->compact_token)) {
+            done(
+                HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted,
+                                                "native carrier requires provider cache scope")));
+            return;
+        }
+        if (input.cache_scope && cache_turn_closed(input.cache_scope->turn)) {
+            done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted,
+                                                 "native cache turn retired")));
+            return;
+        }
+        auto continuation = input.recovery.continuation;
+        if (continuation &&
+            (!continuation->binding ||
+             !continuation->binding->belongs(recovery_owner_, input.input.endpoint) ||
+             !continuation->ticket || !continuation->upper ||
+             !continuation->binding->can_start(continuation->ticket, continuation->previous) ||
+             input.retry.limit != 1 || input.recovery.capture || !input.expected_wire.empty() ||
+             (input.cache_scope && input.cache_scope->compact_token))) {
+            done(
+                HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted,
+                                                "invalid native recovery continuation")));
+            return;
+        }
+        // Mount and pin the resulting generation in one FF owner command.
+        // Neither a replacement nor a credential change can enter this window.
+        if (input.mount && !continuation) {
+            if (input.mount->endpoint() != input.input.endpoint) {
+                done(HostGenerateResult(host_failure(FailureKind::invalid_request)));
+                return;
+            }
+            auto mounted = mount(std::move(*input.mount));
+            if (!mounted.status || !mounted.pool) {
+                done(HostGenerateResult(std::move(mounted)));
+                return;
+            }
+        }
+        if (input.left && input.left->key.endpoint != input.input.endpoint) {
+            done(
+                HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted,
+                                                "native left endpoint mismatch")));
+            return;
+        }
+        auto endpoint = input.input.endpoint;
+        auto service = continuation ? continuation->binding->service()
+                                    : registry_.bind(std::move(input.input.endpoint));
+        if (!service) {
+            done(HostGenerateResult(host_failure(FailureKind::closed)));
+            return;
+        }
+        auto recovery_left = input.recovery.capture ? input.left : std::nullopt;
+        auto capture_left = continuation ? continuation->binding->original_left() : input.left;
+        auto decoded =
+            retained
+                ? bind_left(std::move(retained), std::move(input.left))
+                : decode_projection(
+                      std::move(input.input.request), std::move(input.left),
+                      std::move(input.input.right_batch), std::move(input.input.frozen_tools),
+                      std::move(input.input.frozen_input), std::move(input.input.message_slots),
+                      input.input.resolved_policy, std::move(input.input.active_input));
+        if (auto* error = std::get_if<Failure>(&decoded)) {
+            done(HostGenerateResult(std::move(*error)));
+            return;
+        }
+        auto request = std::move(std::get<ir::RequestRef>(decoded));
+        if (continuation &&
+            (request->policy.max_output_tokens != continuation->upper ||
+             !continuation->binding->owns_candidate(continuation->ticket, request))) {
+            done(
+                HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted,
+                                                "native recovery output reservation changed")));
+            return;
+        }
+        std::optional<ir::Json> expected;
+        if (!input.expected_wire.empty()) {
+            auto parsed = ir::parse_json(input.expected_wire);
+            if (auto* error = std::get_if<ir::Error>(&parsed)) {
+                done(HostGenerateResult(request_failure(*error)));
+                return;
+            }
+            auto value = std::move(std::get<ir::Json>(parsed));
+            if (!value.is_object()) {
+                done(HostGenerateResult(host_failure(FailureKind::invalid_request)));
+                return;
+            }
+            expected.emplace(std::move(value));
+        }
+        if (!input.input.timeout_ms || input.response_id.empty()) {
+            done(HostGenerateResult(host_failure(FailureKind::invalid_request)));
+            return;
+        }
+        bool capture = input.cache_scope && input.cache_scope->keepalive_requested &&
+                       request->logical_scope_id == "pal:resident" &&
+                       (!continuation || registry_.bind(endpoint).same_generation(service));
+        auto claim = input.cache_scope ? input.cache_scope->compact_token : std::nullopt;
+        if (claim && !capture) {
+            done(
+                HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted,
+                                                "native compact claim requires resident capture")));
+            return;
+        }
+        std::optional<anchor::Candidate> anchor_candidate;
+        if (input.cache_scope && input.cache_scope->anchor_context) {
+            anchor_candidate.emplace(
+                anchor::Candidate{endpoint, input.cache_scope->turn, request,
+                                  std::move(*input.cache_scope->anchor_context)});
+            if (!registry_.bind(endpoint).same_generation(service))
+                anchor_candidate->context.transient = true;
+        }
+        std::optional<GenerationCacheScope> scope;
+        if (input.cache_scope && (!input.cache_scope->anchor_context ||
+                                  input.cache_scope->anchor_context->provider_scope))
+            scope.emplace(GenerationCacheScope{std::move(input.cache_scope->turn),
+                                               std::move(input.cache_scope->frontier_turn),
+                                               input.cache_scope->keepalive_requested});
+        Generate command{std::move(request),      std::move(input.response_id), input.stream,
+                         input.input.timeout_ms,  std::move(expected),          std::move(scope),
+                         std::move(input.context)};
+        if (claim) {
+            open_generation(std::move(service), std::move(endpoint), std::move(command), input.poll,
+                            true, std::move(done), claim, input.retry, input.recovery.capture,
+                            std::move(continuation), std::move(input.recovery_budget),
+                            std::move(recovery_left), std::move(capture_left),
+                            std::move(anchor_candidate));
+            return;
+        }
+        if (capture) {
+            auto previous = keepalive_.write([](KeepaliveState& value) {
+                value.latest_capture = {};
+                auto old = std::move(value.slot);
+                value.slot.reset();
+                return old;
+            });
+            if (previous) {
+                auto operation = previous->service.drop_keepalive({std::move(previous->ticket)});
+                invoke(std::move(operation), Extent::not_submitted,
+                       [this, service, endpoint = std::move(endpoint), command = std::move(command),
+                        poll = input.poll, done = std::move(done), options = input.retry,
+                        retain_recovery = input.recovery.capture,
+                        continuation = std::move(continuation),
+                        recovery_seed = std::move(input.recovery_budget),
+                        recovery_left = std::move(recovery_left),
+                        capture_left = std::move(capture_left),
+                        anchor_candidate =
+                            std::move(anchor_candidate)](CloseResult result) mutable noexcept {
+                           if (auto* error = std::get_if<Failure>(&result))
+                               done(HostGenerateResult(std::move(*error)));
+                           else
+                               open_generation(std::move(service), std::move(endpoint),
+                                               std::move(command), poll, true, std::move(done), {},
+                                               options, retain_recovery, std::move(continuation),
+                                               std::move(recovery_seed), std::move(recovery_left),
+                                               std::move(capture_left),
+                                               std::move(anchor_candidate));
+                       });
+                return;
+            }
+        }
+        open_generation(std::move(service), std::move(endpoint), std::move(command), input.poll,
+                        capture, std::move(done), {}, input.retry, input.recovery.capture,
+                        std::move(continuation), std::move(input.recovery_budget),
+                        std::move(recovery_left), std::move(capture_left),
+                        std::move(anchor_candidate));
+    }
+    template <class Done>
+    void open_generation(BoundService service, std::string endpoint, Generate command, bool poll,
+                         bool capture, Done done, std::optional<HostNumber> claim = {},
+                         RetryOptions options = {}, bool retain_recovery = false,
+                         std::optional<RecoveryPermit> continuation = {},
+                         std::optional<budget::RecoverySeed> recovery_seed = {},
+                         std::optional<LeftAccess> recovery_left = {},
+                         std::optional<LeftAccess> capture_left = {},
+                         std::optional<anchor::Candidate> anchor_candidate = {}) {
+        if (continuation &&
+            !continuation->binding->can_start(continuation->ticket, continuation->previous)) {
+            done(
+                HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted,
+                                                "native recovery permit is not current")));
+            return;
+        }
+        if (capture && (!registry_.bind(endpoint).same_generation(service) ||
+                        (command.cache_scope && cache_turn_closed(command.cache_scope->turn)))) {
+            done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted,
+                                                 "native generation binding retired")));
+            return;
+        }
+        auto claimed =
+            claim
+                ? keepalive_.read([&](KeepaliveState const& value) -> std::optional<KeepaliveSlot> {
+                      if (!value.slot || value.slot->token.value != claim->value ||
+                          value.slot->endpoint != endpoint ||
+                          !value.slot->service.same_generation(service))
+                          return {};
+                      return value.slot;
+                  })
+                : std::nullopt;
+        if (claim && (!claimed || !left_current(claimed->left))) {
+            done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted,
+                                                 "native compact token retired")));
+            return;
+        }
+        if (claim && anchor_candidate) {
+            if (!paid_carrier_ || paid_carrier_->token != claim->value) {
+                done(HostGenerateResult(host_failure(FailureKind::invalid_request,
+                                                     Extent::not_submitted,
+                                                     "native paid compact carrier not bound")));
+                return;
+            }
+            auto permit = keepalive_account_.apply({keepalive::Action::valid,
+                                                    paid_carrier_->account, paid_carrier_->epoch,
+                                                    paid_carrier_->binding, anchor::now() / 1000.});
+            if (!permit.accepted) {
+                done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted,
+                                                     "native paid compact permit unavailable")));
+                return;
+            }
+        }
+        auto number = streams_.write(
+            [service, poll,
+             turn = command.cache_scope ? command.cache_scope->turn
+                    : anchor_candidate  ? anchor_candidate->turn
+                                        : std::string{},
+             capture_endpoint = capture ? endpoint : std::string{},
+             recovery_endpoint = retain_recovery ? std::move(endpoint) : std::string{},
+             origin = retain_recovery ? std::optional<Generate>(command) : std::nullopt,
+             continuation,
+             recovery_seed = retain_recovery ? std::move(recovery_seed) : std::nullopt,
+             recovery_left = retain_recovery ? std::move(recovery_left) : std::nullopt,
+             capture_left = capture ? std::move(capture_left) : std::nullopt,
+             anchor_candidate = std::move(anchor_candidate)](HostStreams& streams) mutable {
+                return streams.prepare(
+                    std::move(service), poll, {}, {}, std::move(turn), std::move(capture_endpoint),
+                    {}, std::move(recovery_endpoint), std::move(origin), std::move(continuation),
+                    std::move(recovery_seed), {}, std::move(recovery_left), std::move(capture_left),
+                    std::move(anchor_candidate));
+            });
+        if (!number) {
+            done(HostGenerateResult(host_failure(FailureKind::unavailable)));
+            return;
+        }
+        if (continuation && !continuation->binding->begin(continuation->ticket,
+                                                          continuation->previous, command.request))
+            host_invariant("native recovery opening lost its exact permit");
+        if (capture)
+            keepalive_.write([number, claim](KeepaliveState& value) {
+                value.latest_capture = *number;
+                if (claim)
+                    value.slot.reset();
+            });
+        if (claimed)
+            command.cache_scope->compact_claim = claimed->ticket;
+        if (options.limit > 1) {
+            if (!retries_.try_emplace(number->value, service, command, options).second)
+                host_invariant("logical retry stream reused");
+        }
+        auto operation = continuation ? service.continue_generation(std::move(command))
+                                      : service.generate(std::move(command));
+        invoke(
+            std::move(operation), Extent::not_submitted,
+            [this, number = *number, claimed = std::move(claimed),
+             done = std::move(done)](GenerateResult result) mutable noexcept {
+                if (auto* opened = std::get_if<StreamOpened>(&result)) {
+                    if (auto* slot = retry_slot(number))
+                        slot->attempt.opened(opened->id);
+                    streams_.write([number, lower = opened->id,
+                                    &evidence = opened->evidence](HostStreams& streams) {
+                        streams.publish(number, lower);
+                        streams.anchor_prepared(number, evidence);
+                    });
+                    done(HostGenerateResult(
+                        HostOpened{number, opened->wire_bytes, -1, std::move(opened->evidence)}));
+                } else {
+                    auto error = std::move(std::get<Failure>(result));
+                    if (auto* slot = retry_slot(number)) {
+                        auto decision = slot->attempt.reject(error);
+                        if (decision.retry) {
+                            slot->pending = std::make_unique<AttemptNotice>(AttemptRejected{
+                                slot->attempt.response_id(), slot->attempt.index(),
+                                decision.delay_ms, static_cast<std::uint8_t>(decision.reason),
+                                std::move(error)});
+                            streams_.write([number](HostStreams& streams) {
+                                streams.publish(number, {0}, true);
+                            });
+                            done(HostGenerateResult(HostOpened{number, 0, -1, {}, {}, true}));
+                            return;
+                        }
+                        slot->attempt.retire(true);
+                        retries_.erase(number.value);
+                    }
+                    streams_.write([number](HostStreams& streams) { streams.refuse(number); });
+                    if (claimed) {
+                        auto drop = claimed->service.drop_keepalive({std::move(claimed->ticket)});
+                        invoke(
+                            std::move(drop), Extent::not_submitted,
+                            [error = std::move(error),
+                             done = std::move(done)](CloseResult released) mutable noexcept {
+                                if (std::holds_alternative<Failure>(released))
+                                    std::fputs(
+                                        "native model host: refused compact carrier release refused\n",
+                                        stderr);
+                                done(HostGenerateResult(std::move(error)));
+                            });
+                        return;
+                    }
+                    done(HostGenerateResult(std::move(error)));
+                }
+            });
+    }
+    CompactStarted begin_compact(CompactStart input) {
+        return streams_.write([input = std::move(input)](HostStreams& streams) mutable {
+            return streams.compacts.begin(std::move(input));
+        });
+    }
+    compact::Step control_compact(compact::Control input) {
+        return streams_.write(
+            [input](HostStreams& streams) { return streams.compacts.control(input); });
+    }
+    compact::ReplayCompleted complete_compact_replay(compact::CompleteReplay input) {
+        return streams_.write(
+            [input](HostStreams& streams) { return streams.compacts.complete_replay(input); });
+    }
+    compact::FailureDisposition finish_compact(compact::Finish input) {
+        return streams_.write(
+            [input](HostStreams& streams) { return streams.compacts.finish(input); });
+    }
+    template <class Done>
+    void prepare_compact_count(HostAux input, compact::AttemptId attempt, compact::CountStage stage,
+                               budget::GenerateSeed seed, CountProjection projection, Done done) {
+        std::optional<ir::RequestRef> successor;
+        if (stage == compact::CountStage::successor) {
+            auto wire = project_measured_input(seed.right, std::move(projection));
+            if (auto* failure = std::get_if<Failure>(&wire)) {
+                done(HostBudgetOpening(std::move(*failure)));
+                return;
+            }
+            successor.emplace(std::move(std::get<ir::RequestRef>(wire)));
+            if (!streams_.read([attempt, &successor](HostStreams const& streams) {
+                    return streams.compacts.verifies_successor(attempt, *successor);
+                })) {
+                done(HostBudgetOpening(host_failure(FailureKind::invalid_request,
+                                                    Extent::not_submitted,
+                                                    "compact successor lost its owned replay")));
+                return;
+            }
+        }
+        auto prepared = streams_.write([attempt, stage, &seed](HostStreams& streams) {
+            return streams.compacts.prepare(attempt, stage, seed);
+        });
+        if (auto* value = std::get_if<compact::CountReceipt>(&prepared)) {
+            done(HostBudgetOpening(*value));
+            return;
+        }
+        if (auto* failure = std::get_if<Failure>(&prepared)) {
+            done(HostBudgetOpening(std::move(*failure)));
+            return;
+        }
+        auto wire = successor
+                        ? std::variant<ir::RequestRef, Failure>(std::move(*successor))
+                        : project_measured_input(std::move(seed.right), std::move(projection));
+        if (auto* failure = std::get_if<Failure>(&wire)) {
+            done(HostBudgetOpening(std::move(*failure)));
+            return;
+        }
+        auto terms = std::get<compact::CountTerms>(prepared);
+        prepare_scored_count(std::move(input), terms, std::move(std::get<ir::RequestRef>(wire)),
+                             std::move(done));
+    }
+    template <class Done> void prepare_owned_successor(OwnedSuccessorOpening input, Done done) {
+        auto built = streams_.read([&input](HostStreams const& streams) {
+            return streams.compacts.successor(input.attempt, input.mount.endpoint(),
+                                              input.mount.model());
+        });
+        if (auto* failure = std::get_if<Failure>(&built)) {
+            done(OwnedSuccessorResult(std::move(*failure)));
+            return;
+        }
+        auto candidate = std::get<compact::Attempts::SuccessorCandidate>(std::move(built));
+        auto request = candidate.request();
+        budget::Input context{{input.mount.spec().endpoint_id, std::move(input.scope)},
+                              std::move(input.boundary),
+                              "[]",
+                              {},
+                              {},
+                              std::move(input.guard)};
+        context.frozen_input = request->frozen_input;
+        context.active_input = request->active_input;
+        context.frozen_tools = request->tools;
+        auto measured = measure_request(std::move(context), false, request);
+        if (!measured.reply) {
+            done(OwnedSuccessorResult(measured.reply));
+            return;
+        }
+        if (measured.right != request) {
+            done(OwnedSuccessorResult(
+                host_failure(FailureKind::invalid_request, Extent::not_submitted,
+                             "native successor measurement lost its exact input")));
+            return;
+        }
+        // The constexpr budget runner settles synchronously; only owning
+        // values are transferred to the subsequent I/O effect.
+        budget::plan_budget(
+            measured.reply, input.limits,
+            [this, &input, &request, &candidate, &done](budget::Planned plan) noexcept {
+                if (!plan.measured || plan.policy.count != budget::CountAction::local) {
+                    done(OwnedSuccessorResult(budget::Reply{
+                        budget::Code::invalid, "invalid native successor budget plan"}));
+                    return;
+                }
+                auto reserved =
+                    streams_.write([&candidate, target = plan.policy.target](HostStreams& streams) {
+                        return streams.compacts.reserve_successor(std::move(candidate), target);
+                    });
+                if (auto* refusal = std::get_if<Failure>(&reserved)) {
+                    done(OwnedSuccessorResult(std::move(*refusal)));
+                    return;
+                }
+                HostAux args{{input.mount.spec().endpoint_id, {}, input.timeout_ms},
+                             AuxKind::count,
+                             CountMode::generation,
+                             0,
+                             std::move(input.mount),
+                             input.poll,
+                             {}};
+                prepare_scored_count(
+                    std::move(args), std::get<compact::CountTerms>(reserved), std::move(request),
+                    [done = std::move(done)](HostBudgetOpening result) mutable noexcept {
+                        std::visit(
+                            [&done](auto& item) {
+                                using T = std::decay_t<decltype(item)>;
+                                if constexpr (std::is_same_v<T, budget::CountSettlement> ||
+                                              std::is_same_v<T, budget::SourceTier>)
+                                    done(OwnedSuccessorResult(
+                                        host_failure(FailureKind::protocol, Extent::unknown,
+                                                     "invalid native successor receipt")));
+                                else
+                                    done(OwnedSuccessorResult(std::move(item)));
+                            },
+                            result);
+                    });
+            });
+    }
+    struct OwnedDescription {
+        compact::AttemptId attempt;
+        compact::OwnedOp operation;
+        budget::GenerateSeed seed;
+    };
+    template <class Done>
+    void prepare_owned_compact(HostAux input, compact::AttemptId attempt,
+                               compact::OwnedOp operation, budget::GenerateSeed seed,
+                               ir::RequestRef retained, Done done) {
+        if (operation != compact::OwnedOp::submit) {
+            prepare_aux(std::move(input), std::move(done), {}, std::move(retained), {},
+                        OwnedDescription{attempt, operation, std::move(seed)});
+            return;
+        }
+        auto step = streams_.write([attempt, &seed](HostStreams& streams) {
+            return streams.compacts.reserve_submission(attempt, seed);
+        });
+        if (step.action != compact::Action::submit) {
+            done(HostAuxResult(step));
+            return;
+        }
+        input.target = step.target;
+        prepare_aux(std::move(input), std::move(done), {}, std::move(retained), attempt);
+    }
+    template <class Done>
+    void prepare_scored_count(HostAux input, HostCountPolicy terms, ir::RequestRef retained,
+                              Done done) {
+        prepare_aux(
+            std::move(input),
+            [this, terms, done = std::move(done)](HostAuxResult value) mutable noexcept {
+                if (auto* count = std::get_if<Counted>(&value)) {
+                    auto receipt =
+                        streams_.write([terms, tokens = count->input_tokens](HostStreams& streams) {
+                            return streams.settle_count<HostBudgetOpening>(terms, tokens,
+                                                                           Extent::not_submitted);
+                        });
+                    done(std::move(receipt));
+                } else if (auto* stream = std::get_if<HostOpened>(&value))
+                    done(HostBudgetOpening(*stream));
+                else if (auto* failure = std::get_if<Failure>(&value))
+                    done(HostStreams::settle_failed_count<HostBudgetOpening>(terms,
+                                                                             std::move(*failure)));
+                else if (auto* mount = std::get_if<MountReply>(&value))
+                    done(HostBudgetOpening(std::move(*mount)));
+                else
+                    host_invariant("budget count returned unexpected evidence");
+            },
+            terms, std::move(retained));
+    }
+    template <class Done>
+    void prepare_aux(HostAux input, Done done, std::optional<HostCountPolicy> terms = {},
+                     ir::RequestRef retained = {},
+                     std::optional<compact::AttemptId> submission = {},
+                     std::optional<OwnedDescription> description = {}) {
+        if (input.mount) {
+            if (input.mount->endpoint() != input.input.endpoint) {
+                done(HostAuxResult(host_failure(FailureKind::invalid_request)));
+                return;
+            }
+            auto mounted = mount(std::move(*input.mount));
+            if (!mounted.status || !mounted.pool) {
+                done(HostAuxResult(std::move(mounted)));
+                return;
+            }
+        }
+        if (input.left && input.left->key.endpoint != input.input.endpoint) {
+            done(HostAuxResult(host_failure(FailureKind::invalid_request, Extent::not_submitted,
+                                            "native left endpoint mismatch")));
+            return;
+        }
+        auto service = registry_.bind(std::move(input.input.endpoint));
+        if (!service) {
+            done(HostAuxResult(host_failure(FailureKind::closed)));
+            return;
+        }
+        bool split = bool(input.left) || bool(input.input.frozen_input) ||
+                     bool(input.input.active_input) || (retained && retained->has_prefix());
+        auto decoded =
+            retained
+                ? bind_left(std::move(retained), std::move(input.left))
+                : decode_projection(
+                      std::move(input.input.request), std::move(input.left),
+                      std::move(input.input.right_batch), std::move(input.input.frozen_tools),
+                      std::move(input.input.frozen_input), std::move(input.input.message_slots),
+                      input.input.resolved_policy, std::move(input.input.active_input));
+        if (auto* error = std::get_if<Failure>(&decoded)) {
+            done(HostAuxResult(std::move(*error)));
+            return;
+        }
+        if (input.kind == AuxKind::describe_compact) {
+            auto projected = std::move(std::get<ir::RequestRef>(decoded));
+            auto retained = description ? projected : ir::RequestRef{};
+            auto op = service.prepare_aux({std::move(projected), input.kind, input.mode,
+                                           input.target, input.input.timeout_ms, split});
+            invoke(std::move(op), Extent::not_submitted,
+                   [this, done = std::move(done), description = std::move(description),
+                    retained = std::move(retained)](AuxPrepareResult result) mutable noexcept {
+                       if (auto* evidence = std::get_if<CompactionEvidence>(&result)) {
+                           if (description) {
+                               auto decision = streams_.write(
+                                   [&description, &retained, evidence](HostStreams& streams) {
+                                       return streams.compacts.authorize(
+                                           description->attempt, description->operation,
+                                           description->seed, std::move(retained), *evidence);
+                                   });
+                               if (decision.retained ||
+                                   (decision.step.action != compact::Action::submit &&
+                                    decision.step.action != compact::Action::describe)) {
+                                   done(HostAuxResult(decision.step));
+                                   return;
+                               }
+                           }
+                           done(HostAuxResult(std::move(*evidence)));
+                       } else if (auto* failure = std::get_if<Failure>(&result))
+                           done(HostAuxResult(std::move(*failure)));
+                       else
+                           host_invariant("compact evidence unexpectedly opened stream");
                    });
-                   joined->keepalive_token = number.value;
-                 } else {
-                   // A retired offer cannot escape as host authority.
-                   if(joined->anthropic) joined->anthropic->keepalive_available = false;
-                   auto drop = service.drop_keepalive({std::move(*joined->carrier)});
-                   joined->carrier.reset();
-                   invoke(std::move(drop), Extent::not_submitted, [result = std::move(result), done = std::move(done)](CloseResult released) mutable noexcept {
-                     if(std::holds_alternative<Failure>(released)) std::fputs("native model host: stale keepalive carrier release refused\n", stderr);
-                     done(std::move(result));
-                   });
-                   return;
-                 }
-               }
-             } else streams_.write([number](HostStreams& streams) { streams.close_failed(number); });
-             done(std::move(result));
-           });
-  }
-  template <class Done> void accept_stream(HostNumber number, Done done) {
-    auto turn = streams_.read([number](HostStreams const& streams) { return streams.cache_turn(number); });
-    if(cache_turn_closed(turn)) {
-      done(CloseResult(host_failure(FailureKind::closed, Extent::unknown, "native cache acceptance turn retired")));
-      return;
+            return;
+        }
+        auto number = streams_.write(
+            [service, poll = input.poll, terms, submission](HostStreams& streams) mutable {
+                return streams.prepare(std::move(service), poll, terms, submission);
+            });
+        if (!number) {
+            done(HostAuxResult(host_failure(FailureKind::unavailable)));
+            return;
+        }
+        auto operation =
+            service.prepare_aux({std::move(std::get<ir::RequestRef>(decoded)), input.kind,
+                                 input.mode, input.target, input.input.timeout_ms, split});
+        invoke(std::move(operation), Extent::not_submitted,
+               [this, number = *number,
+                done = std::move(done)](AuxPrepareResult result) mutable noexcept {
+                   if (auto* opened = std::get_if<StreamOpened>(&result)) {
+                       streams_.write([number, lower = opened->id](HostStreams& streams) {
+                           streams.publish(number, lower);
+                       });
+                       done(HostAuxResult(HostOpened{
+                           number, opened->wire_bytes, -1, {}, opened->compact_marker_count}));
+                   } else {
+                       streams_.write([number](HostStreams& streams) { streams.refuse(number); });
+                       if (auto* counted = std::get_if<Counted>(&result))
+                           done(HostAuxResult(*counted));
+                       else if (auto* failure = std::get_if<Failure>(&result))
+                           done(HostAuxResult(std::move(*failure)));
+                       else
+                           host_invariant(
+                               "auxiliary stream unexpectedly returned compact evidence");
+                   }
+               });
     }
-    close(number, std::move(done), GenerationDisposition::accept);
-  }
-  template <class Done> void prepare_keepalive(HostKeepaliveOpen input, Done done) {
-    if(paid_carrier_ && paid_carrier_->token == input.token.value) {
-      auto permit =
-          keepalive_account_.apply({keepalive::Action::current, paid_carrier_->account, paid_carrier_->epoch, paid_carrier_->binding, anchor::now() / 1000.});
-      if(!permit.accepted) {
-        done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted, "native paid keepalive permit unavailable")));
-        return;
-      }
+    template <class Done> void finish_joined(HostNumber number, Observed joined, Done done) {
+        auto waiter = drain_waiter_.write([number](auto& slot) -> std::optional<DrainWaiter> {
+            if (!slot || slot->number.value != number.value)
+                return {};
+            auto result = std::move(slot);
+            slot.reset();
+            return result;
+        });
+        done(std::move(joined));
+        if (waiter)
+            defer(std::move(waiter->resume));
     }
-    auto slot = keepalive_.read([&](KeepaliveState const& value) -> std::optional<KeepaliveSlot> {
-      if(!value.slot || value.slot->token.value != input.token.value || value.slot->endpoint != input.endpoint) return {};
-      return value.slot;
-    });
-    if(!slot || !input.timeout_ms || !registry_.bind(input.endpoint).same_generation(slot->service) || !left_current(slot->left)) {
-      done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted, "native keepalive token retired")));
-      return;
+    template <class Done> void finish_observation(HostNumber number, Observation value, Done done) {
+        auto joined =
+            streams_.write([number, value = std::move(value)](HostStreams& streams) mutable {
+                return streams.pull_joined(number, std::move(value));
+            });
+        finish_joined(number, std::move(joined), std::move(done));
     }
-    auto number = streams_.write([service = slot->service, poll = input.poll, token = input.token](HostStreams& streams) mutable {
-      return streams.prepare(std::move(service), poll, {}, {}, {}, {}, token);
-    });
-    if(!number) {
-      done(HostGenerateResult(host_failure(FailureKind::unavailable)));
-      return;
+    void finish_retry_notice(HostNumber number, std::unique_ptr<AttemptNotice> notice,
+                             RetryDone done) {
+        auto* slot = retry_slot(number);
+        if (!slot)
+            host_invariant("native retry notice lost stream");
+        auto lower = slot->attempt.lower().value_or(StreamId{0});
+        auto joined = streams_.write(
+            [number, lower, notice = std::move(notice)](HostStreams& streams) mutable {
+                return streams.retry_joined(number, lower, std::move(notice));
+            });
+        finish_joined(number, std::move(joined), std::move(done));
     }
-    invoke(slot->service.prepare_keepalive({std::move(slot->ticket), input.timeout_ms}), Extent::not_submitted,
-           [this, number = *number, done = std::move(done)](GenerateResult result) mutable noexcept {
-             if(auto* opened = std::get_if<StreamOpened>(&result)) {
-               streams_.write([number, lower = opened->id](HostStreams& streams) { streams.publish(number, lower); });
-               done(HostGenerateResult(HostOpened{number, opened->wire_bytes, -1, std::move(opened->evidence)}));
-             } else {
-               streams_.write([number](HostStreams& streams) { streams.refuse(number); });
-               done(HostGenerateResult(std::move(std::get<Failure>(result))));
-             }
-           });
-  }
-  template <class Done> void drop_keepalive(HostDropKeepalive input, Done done) {
-    auto slot = keepalive_.write([input](KeepaliveState& value) -> std::optional<KeepaliveSlot> {
-      if(!value.slot || value.slot->token.value != input.token.value) return {};
-      auto old = std::move(value.slot);
-      value.slot.reset();
-      return old;
-    });
-    if(!slot) {
-      done(CloseResult(Joined{})); // idempotent, never drops a different token
-      return;
+    void retry_open(HostNumber number, RetryDone done) {
+        auto* slot = retry_slot(number);
+        if (!slot)
+            host_invariant("native retry open lost stream");
+        auto command = slot->attempt.opening();
+        if (!command) {
+            finish_observation(number,
+                               host_failure(FailureKind::closed, Extent::not_submitted,
+                                            "native retry opening refused"),
+                               std::move(done));
+            return;
+        }
+        invoke(std::move(*command), Extent::not_submitted,
+               [this, number, done = std::move(done)](GenerateResult result) mutable noexcept {
+                   auto* slot = retry_slot(number);
+                   if (!slot)
+                       host_invariant("native retry open join lost stream");
+                   auto& attempt = slot->attempt;
+                   if (auto* opened = std::get_if<StreamOpened>(&result)) {
+                       attempt.opened(opened->id);
+                       if (attempt.cancelled()) {
+                           streams_.write([number, lower = opened->id](HostStreams& streams) {
+                               streams.replace_lower(number, lower);
+                           });
+                           attempt.complete();
+                           finish_observation(number, Cancelled{}, std::move(done));
+                           return;
+                       }
+                       finish_retry_notice(number,
+                                           std::make_unique<AttemptNotice>(AttemptOpened{
+                                               attempt.response_id(), attempt.index(),
+                                               opened->wire_bytes, std::move(opened->evidence)}),
+                                           std::move(done));
+                   } else {
+                       auto error = std::move(std::get<Failure>(result));
+                       auto decision = attempt.reject(error);
+                       // Even exhausted re-open refusals carry the exact new attempt ID.
+                       // A zero delay declares a terminal refusal, never another send.
+                       finish_retry_notice(
+                           number,
+                           std::make_unique<AttemptNotice>(AttemptRejected{
+                               attempt.response_id(), attempt.index(), decision.delay_ms,
+                               static_cast<std::uint8_t>(decision.reason), std::move(error)}),
+                           std::move(done));
+                   }
+               });
     }
-    invoke(slot->service.drop_keepalive({std::move(slot->ticket)}), Extent::not_submitted, std::move(done));
-  }
-  template <class Done> void user_selected(HostAccessSelection input, Done done) {
-    auto selected = registry_.on_user_selected(std::move(input.image), std::move(input.input), {{}, {}, {}, secrets_});
-    if(auto* immediate = std::get_if<AccessSelectionResult>(&selected)) {
-      done(std::move(*immediate));
-      return;
+    void retry_delay(HostNumber number, RetryDone done) {
+        auto* slot = retry_slot(number);
+        if (!slot || !slot->attempt.begin_delay())
+            host_invariant("native retry delay admission invariant");
+        auto delay = slot->attempt.delay_ms();
+        auto opened = delays_.begin(
+            {delay}, [this, number, done](HostNumber receipt, DelayTaken result) mutable noexcept {
+                auto* current = retry_slot(number);
+                if (!current || (current->timer.value && current->timer.value != receipt.value))
+                    host_invariant("native retry timer receipt mismatch");
+                current->timer = {};
+                bool elapsed = result.status && result.outcome == DelayOutcome::elapsed;
+                auto turn = streams_.read(
+                    [number](HostStreams const& streams) { return streams.cache_turn(number); });
+                if (cache_turn_closed(turn))
+                    current->attempt.request_cancel();
+                if (current->attempt.delay_joined(elapsed)) {
+                    retry_open(number, std::move(done));
+                } else if (current->attempt.cancelled() ||
+                           result.outcome == DelayOutcome::cancelled) {
+                    finish_observation(number, Cancelled{}, std::move(done));
+                } else {
+                    finish_observation(number,
+                                       host_failure(FailureKind::unavailable, Extent::not_submitted,
+                                                    "native retry timer join failed; system=" +
+                                                        std::to_string(result.system)),
+                                       std::move(done));
+                }
+            });
+        if (!opened.status) {
+            if (slot->attempt.delay_joined(false))
+                host_invariant("native retry delay refused but advanced");
+            finish_observation(number,
+                               host_failure(FailureKind::unavailable, Extent::not_submitted,
+                                            "native retry timer admission failed; system=" +
+                                                std::to_string(opened.status.system)),
+                               std::move(done));
+        } else if (slot->attempt.state() == retry::Attempt::State::Waiting)
+            slot->timer = opened.id;
     }
-    invoke(std::move(std::get<BoundInvocation<AccessSelectionResult>>(selected)), Extent::not_submitted, std::move(done));
-  }
-  template <class Done> void activate_endpoint(std::string endpoint, Done done) {
-    auto services = registry_.settlement_services();
-    if(!services) {
-      done(CloseResult(host_failure(FailureKind::closed, Extent::not_submitted, "transport retirement registry unavailable")));
-      return;
+    void retry_next(HostNumber number, bool presentation, RetryDone done) {
+        auto* slot = retry_slot(number);
+        if (!slot)
+            host_invariant("native retry lost logical stream");
+        using State = retry::Attempt::State;
+        auto& attempt = slot->attempt;
+        if (slot->pending) {
+            finish_retry_notice(number, std::move(slot->pending), std::move(done));
+            return;
+        }
+        if (attempt.cancelled() && attempt.state() == State::Terminal) {
+            finish_observation(number, Cancelled{}, std::move(done));
+            return;
+        }
+        if (attempt.state() == State::Ready) {
+            retry_delay(number, std::move(done));
+            return;
+        }
+        if (attempt.state() != State::Active || !attempt.lower()) {
+            finish_observation(number,
+                               host_failure(FailureKind::closed, Extent::unknown,
+                                            "native logical retry is not active"),
+                               std::move(done));
+            return;
+        }
+        auto operation = attempt.service().next({*attempt.lower()});
+        invoke(std::move(operation), Extent::unknown,
+               [this, number, presentation,
+                done = std::move(done)](Observation value) mutable noexcept {
+                   auto* slot = retry_slot(number);
+                   if (!slot)
+                       host_invariant("native retry pull join lost stream");
+                   auto& attempt = slot->attempt;
+                   attempt.observe(value);
+                   if (auto* failure = std::get_if<Failure>(&value)) {
+                       auto decision = attempt.reject(*failure);
+                       if (!decision.retry) {
+                           finish_observation(number, std::move(value), std::move(done));
+                           return;
+                       }
+                       // No new lower request until the exact rejected carrier physically joins.
+                       auto close = attempt.service().close(
+                           {*attempt.lower(), GenerationDisposition::discard, false});
+                       invoke(std::move(close), Extent::unknown,
+                              [this, number, failure = std::move(*failure), decision,
+                               done = std::move(done)](CloseResult result) mutable noexcept {
+                                  auto* current = retry_slot(number);
+                                  if (!current)
+                                      host_invariant("native rejected retry lost stream");
+                                  auto& attempt = current->attempt;
+                                  auto* error = std::get_if<Failure>(&result);
+                                  attempt.rejected_joined(!error);
+                                  if (error) {
+                                      error->extent = Extent::unknown;
+                                      finish_observation(number, std::move(*error),
+                                                         std::move(done));
+                                      return;
+                                  }
+                                  if (attempt.cancelled()) {
+                                      streams_.write([number](HostStreams& streams) {
+                                          streams.replace_lower(number, {0});
+                                      });
+                                      finish_observation(number, Cancelled{}, std::move(done));
+                                      return;
+                                  }
+                                  finish_retry_notice(
+                                      number,
+                                      std::make_unique<AttemptNotice>(AttemptRejected{
+                                          attempt.response_id(), attempt.index(), decision.delay_ms,
+                                          static_cast<std::uint8_t>(decision.reason),
+                                          std::move(failure)}),
+                                      std::move(done));
+                              });
+                       return;
+                   }
+                   if (std::holds_alternative<Completed>(value) ||
+                       std::holds_alternative<Cancelled>(value))
+                       attempt.complete();
+                   if (auto* activity = std::get_if<Activity>(&value);
+                       presentation && activity && !activity->http_status &&
+                       activity->headers.empty() && activity->evidence.empty() &&
+                       !activity->wire_send && !activity->first_socket_frame) {
+                       defer([this, number, done = std::move(done)]() mutable noexcept {
+                           retry_next(number, true, std::move(done));
+                       });
+                       return;
+                   }
+                   finish_observation(number, std::move(value), std::move(done));
+               });
     }
-    auto selected = registry_.bind(std::move(endpoint));
-    if(selected) std::erase_if(services.value, [selected](BoundService const& service) { return selected.same_generation(service); });
-    retire_transports(std::make_unique<TransportRetirement<Done>>(TransportRetirement<Done>{std::move(services.value), 0, {}, std::move(done)}));
-  }
-  template <class Done> void retire_cache_turn(RetireCacheTurn input, Done done) {
-    if(input.turn.empty()) {
-      done(CacheRetireResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "empty cache turn retirement")));
-      return;
+    template <class Done> void next_observed(HostNumber number, Done done, bool poll = false) {
+        auto found = streams_.write(
+            [number, poll](HostStreams& streams) { return streams.begin_pull(number, poll); });
+        if (auto* failure = std::get_if<Failure>(&found)) {
+            done(HostObservation(std::move(*failure)));
+            return;
+        }
+        auto entry = std::move(std::get<HostStreamAccess>(found));
+        if (entry.heartbeat_token.value) {
+            if (!heartbeat_current(entry.heartbeat_token)) {
+                finish_observation(number,
+                                   host_failure(FailureKind::closed, Extent::not_submitted,
+                                                "native keepalive token retired"),
+                                   std::move(done));
+                return;
+            }
+            streams_.write([number](HostStreams& streams) { streams.authorize_heartbeat(number); });
+        }
+        if (retry_slot(number)) {
+            retry_next(number, false, std::move(done));
+            return;
+        }
+        invoke(entry.service.next({entry.lower}), Extent::unknown,
+               [this, number, done = std::move(done)](Observation value) mutable noexcept {
+                   finish_observation(number, std::move(value), std::move(done));
+               });
     }
-    auto services = registry_.settlement_services();
-    if(!services) {
-      done(CacheRetireResult(host_failure(FailureKind::closed, Extent::not_submitted, "cache retirement registry unavailable")));
-      return;
+    // One public presentation credit may consume several lower observations.
+    // The generated host remains Pulling and retains the exact generation
+    // throughout. Only a head, semantic value or terminal joins the credit.
+    void presentation_step(HostNumber number, HostStreamAccess entry,
+                           AsyncObservation::Producer producer) noexcept {
+        auto operation = entry.service.next({entry.lower});
+        invoke(std::move(operation), Extent::unknown,
+               [this, number, producer](Observation value) mutable noexcept {
+                   if (auto* activity = std::get_if<Activity>(&value);
+                       activity && !activity->http_status && activity->headers.empty() &&
+                       activity->evidence.empty() && !activity->wire_send &&
+                       !activity->first_socket_frame) {
+                       // A new FF task avoids reentrant module calls and lets cancellation
+                       // or drain run between heartbeat observations. The candidate task
+                       // carries the same ticket; on rejection the original completion
+                       // port joins the credit with an explicit failure.
+                       auto resume = [this, number, producer]() mutable noexcept {
+                           auto access = streams_.read([number](HostStreams const& streams)
+                                                           -> std::optional<HostStreamAccess> {
+                               return streams.pulling(number) ? streams.lookup(number)
+                                                              : std::nullopt;
+                           });
+                           if (!access)
+                               host_invariant("native presentation lost its pending stream");
+                           presentation_step(number, std::move(*access), producer);
+                       };
+                       static_assert(sizeof(decltype(resume)) <= Task::sbo_size &&
+                                         alignof(decltype(resume)) <= Task::align,
+                                     "presentation heartbeat continuation must remain inline");
+                       Task continuation{std::move(resume)};
+                       if (ff_.try_dispatch_batch(&continuation, 1) == 1)
+                           return;
+                       value = host_failure(FailureKind::unavailable, Extent::unknown,
+                                            "native presentation continuation refused");
+                   }
+                   finish_observation(number, std::move(value),
+                                      [producer](Observed joined) mutable noexcept {
+                                          producer.complete(std::move(joined));
+                                      });
+               });
     }
-    auto free = cache_retirements_.read([](auto const& slots) -> std::optional<std::size_t> {
-      auto found = std::find(slots.begin(), slots.end(), nullptr);
-      if(found == slots.end()) return {};
-      return static_cast<std::size_t>(found - slots.begin());
-    });
-    if(!free || next_cache_retirement_ == std::numeric_limits<std::uint64_t>::max()) {
-      done(CacheRetireResult(host_failure(FailureKind::unavailable, Extent::not_submitted, "cache retirement owner slots exhausted")));
-      return;
+    void next_presentation(HostNumber number, AsyncObservation::Producer producer) noexcept {
+        auto found = streams_.write(
+            [number](HostStreams& streams) { return streams.begin_pull(number, true); });
+        if (auto* failure = std::get_if<Failure>(&found)) {
+            producer.complete(HostObservation(std::move(*failure)));
+            return;
+        }
+        auto entry = std::move(std::get<HostStreamAccess>(found));
+        if (entry.heartbeat_token.value) {
+            if (!heartbeat_current(entry.heartbeat_token)) {
+                finish_observation(number,
+                                   host_failure(FailureKind::closed, Extent::not_submitted,
+                                                "native keepalive token retired"),
+                                   [producer](Observed joined) mutable noexcept {
+                                       producer.complete(std::move(joined));
+                                   });
+                return;
+            }
+            streams_.write([number](HostStreams& streams) { streams.authorize_heartbeat(number); });
+        }
+        if (retry_slot(number)) {
+            retry_next(number, true, [producer](Observed joined) mutable noexcept {
+                producer.complete(std::move(joined));
+            });
+            return;
+        }
+        presentation_step(number, std::move(entry), producer);
     }
-    auto ticket = CacheRetirementTicket{*free, next_cache_retirement_++};
-    closed_cache_turns_.write([turn = input.turn](auto& guard) { guard.insert(turn); });
-    auto batch = std::make_unique<CacheRetirementCompletion<Done>>(ticket.incarnation, std::move(input), std::move(services.value), std::move(done));
-    cache_retirements_.write([ticket, batch = std::move(batch)](auto& slots) mutable {
-      if(slots[ticket.slot]) host_invariant("native cache retirement slot reused");
-      slots[ticket.slot] = std::move(batch);
-    });
-    retire_next(ticket);
-  }
-  template <class Done> void count(HostRequest input, Done done) {
-    auto service = registry_.bind(std::move(input.endpoint));
-    if(!service) {
-      done(CountResult(host_failure(FailureKind::closed)));
-      return;
+    template <class Done> void cancel(HostNumber number, Done done) {
+        auto entry =
+            streams_.read([number](HostStreams const& streams) { return streams.lookup(number); });
+        if (!entry) {
+            done(CancelResult(host_failure(FailureKind::closed, Extent::unknown)));
+            return;
+        }
+        if (auto* slot = retry_slot(number)) {
+            using State = retry::Attempt::State;
+            slot->attempt.request_cancel();
+            auto state = slot->attempt.state();
+            if (state == State::Waiting && slot->timer.value) {
+                auto status = delays_.cancel(slot->timer);
+                if (!status) {
+                    done(CancelResult(host_failure(FailureKind::unavailable, Extent::unknown,
+                                                   "native retry timer cancellation refused")));
+                    return;
+                }
+            }
+            if (!slot->attempt.lower() || state == State::JoiningRejected) {
+                done(CancelResult(CancelSignalled{}));
+                return;
+            }
+        }
+        invoke(entry->service.cancel({entry->lower}), Extent::unknown, std::move(done));
     }
-    auto decoded = decode_host_request(std::move(input.request), std::move(input.right_batch), std::move(input.frozen_tools), std::move(input.frozen_input),
-                                       std::move(input.message_slots), input.resolved_policy, std::move(input.active_input));
-    if(auto* error = std::get_if<Failure>(&decoded)) {
-      done(CountResult(std::move(*error)));
-      return;
+    template <class Done>
+    void close(HostNumber number, Done done,
+               GenerationDisposition disposition = GenerationDisposition::discard) {
+        auto entry =
+            streams_.write([number](HostStreams& streams) { return streams.begin_close(number); });
+        if (!entry) {
+            done(CloseResult(host_failure(FailureKind::closed, Extent::unknown)));
+            return;
+        }
+        if (auto* slot = retry_slot(number); slot && !slot->attempt.lower()) {
+            if (disposition == GenerationDisposition::accept) {
+                streams_.write([number](HostStreams& streams) { streams.close_failed(number); });
+                done(CloseResult(host_failure(FailureKind::invalid_request, Extent::not_submitted,
+                                              "native retry has no accepted carrier")));
+                return;
+            }
+            slot->attempt.request_cancel();
+            slot->attempt.retire(true);
+            retries_.erase(number.value);
+            streams_.write([number](HostStreams& streams) { streams.join(number); });
+            done(CloseResult(Joined{}));
+            return;
+        }
+        auto endpoint = disposition == GenerationDisposition::accept
+                            ? streams_.read([number](HostStreams const& streams) {
+                                  return streams.capture_endpoint(number);
+                              })
+                            : std::string{};
+        bool authorize = !endpoint.empty() &&
+                         registry_.bind(endpoint).same_generation(entry->service) &&
+                         keepalive_.read([number](KeepaliveState const& value) {
+                             return value.latest_capture.value == number.value;
+                         });
+        auto capture_left = authorize ? streams_.read([number](HostStreams const& streams) {
+            return streams.capture_left(number);
+        })
+                                      : std::nullopt;
+        auto service = entry->service;
+        // Stateless shape streams physically join on terminal presentation.
+        // Acceptance of host-local cache source evidence is not shape-level
+        // carrier acceptance; the latter is reserved for real provider scope.
+        auto host_only = streams_.read(
+            [number](HostStreams const& streams) { return streams.host_anchor_only(number); });
+        auto operation =
+            service.close({entry->lower, host_only ? GenerationDisposition::discard : disposition,
+                           authorize && !host_only});
+        invoke(
+            std::move(operation), Extent::unknown,
+            [this, number, endpoint = std::move(endpoint), service = std::move(service), authorize,
+             capture_left = std::move(capture_left), disposition,
+             done = std::move(done)](CloseResult result) mutable noexcept {
+                if (auto* joined = std::get_if<Joined>(&result)) {
+                    if (auto* slot = retry_slot(number)) {
+                        slot->attempt.retire(true);
+                        retries_.erase(number.value);
+                    }
+                    streams_.write([number, disposition](HostStreams& streams) {
+                        streams.join(number, disposition == GenerationDisposition::accept);
+                    });
+                    if (joined->carrier) {
+                        auto left = joined->carrier_requires_current_left ? std::move(capture_left)
+                                                                          : std::nullopt;
+                        bool current = authorize &&
+                                       registry_.bind(endpoint).same_generation(service) &&
+                                       left_current(left) &&
+                                       keepalive_.read([number](KeepaliveState const& value) {
+                                           return value.latest_capture.value == number.value;
+                                       });
+                        if (current) {
+                            keepalive_.write([&](KeepaliveState& value) {
+                                value.slot.emplace(KeepaliveSlot{number, std::move(endpoint),
+                                                                 service, *joined->carrier,
+                                                                 std::move(left)});
+                            });
+                            joined->keepalive_token = number.value;
+                        } else {
+                            // A retired offer cannot escape as host authority.
+                            if (joined->anthropic)
+                                joined->anthropic->keepalive_available = false;
+                            auto drop = service.drop_keepalive({std::move(*joined->carrier)});
+                            joined->carrier.reset();
+                            invoke(
+                                std::move(drop), Extent::not_submitted,
+                                [result = std::move(result),
+                                 done = std::move(done)](CloseResult released) mutable noexcept {
+                                    if (std::holds_alternative<Failure>(released))
+                                        std::fputs(
+                                            "native model host: stale keepalive carrier release refused\n",
+                                            stderr);
+                                    done(std::move(result));
+                                });
+                            return;
+                        }
+                    }
+                } else
+                    streams_.write(
+                        [number](HostStreams& streams) { streams.close_failed(number); });
+                done(std::move(result));
+            });
     }
-    bool split = std::get<ir::RequestRef>(decoded)->has_prefix();
-    invoke(service.count({std::move(std::get<ir::RequestRef>(decoded)), input.timeout_ms, CountMode::generation, split}), Extent::not_submitted,
-           std::move(done));
-  }
-  template <class Done> void compact(HostCompact input, Done done) {
-    auto service = registry_.bind(std::move(input.input.endpoint));
-    if(!service) {
-      done(CompactResult(host_failure(FailureKind::closed)));
-      return;
+    template <class Done> void accept_stream(HostNumber number, Done done) {
+        auto turn = streams_.read(
+            [number](HostStreams const& streams) { return streams.cache_turn(number); });
+        if (cache_turn_closed(turn)) {
+            done(CloseResult(host_failure(FailureKind::closed, Extent::unknown,
+                                          "native cache acceptance turn retired")));
+            return;
+        }
+        close(number, std::move(done), GenerationDisposition::accept);
     }
-    auto decoded = decode_host_request(std::move(input.input.request), std::move(input.input.right_batch), std::move(input.input.frozen_tools),
-                                       std::move(input.input.frozen_input), std::move(input.input.message_slots), input.input.resolved_policy,
-                                       std::move(input.input.active_input));
-    if(auto* error = std::get_if<Failure>(&decoded)) {
-      done(CompactResult(std::move(*error)));
-      return;
+    template <class Done> void prepare_keepalive(HostKeepaliveOpen input, Done done) {
+        if (paid_carrier_ && paid_carrier_->token == input.token.value) {
+            auto permit = keepalive_account_.apply({keepalive::Action::current,
+                                                    paid_carrier_->account, paid_carrier_->epoch,
+                                                    paid_carrier_->binding, anchor::now() / 1000.});
+            if (!permit.accepted) {
+                done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted,
+                                                     "native paid keepalive permit unavailable")));
+                return;
+            }
+        }
+        auto slot =
+            keepalive_.read([&](KeepaliveState const& value) -> std::optional<KeepaliveSlot> {
+                if (!value.slot || value.slot->token.value != input.token.value ||
+                    value.slot->endpoint != input.endpoint)
+                    return {};
+                return value.slot;
+            });
+        if (!slot || !input.timeout_ms ||
+            !registry_.bind(input.endpoint).same_generation(slot->service) ||
+            !left_current(slot->left)) {
+            done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted,
+                                                 "native keepalive token retired")));
+            return;
+        }
+        auto number = streams_.write([service = slot->service, poll = input.poll,
+                                      token = input.token](HostStreams& streams) mutable {
+            return streams.prepare(std::move(service), poll, {}, {}, {}, {}, token);
+        });
+        if (!number) {
+            done(HostGenerateResult(host_failure(FailureKind::unavailable)));
+            return;
+        }
+        invoke(slot->service.prepare_keepalive({std::move(slot->ticket), input.timeout_ms}),
+               Extent::not_submitted,
+               [this, number = *number,
+                done = std::move(done)](GenerateResult result) mutable noexcept {
+                   if (auto* opened = std::get_if<StreamOpened>(&result)) {
+                       streams_.write([number, lower = opened->id](HostStreams& streams) {
+                           streams.publish(number, lower);
+                       });
+                       done(HostGenerateResult(HostOpened{number, opened->wire_bytes, -1,
+                                                          std::move(opened->evidence)}));
+                   } else {
+                       streams_.write([number](HostStreams& streams) { streams.refuse(number); });
+                       done(HostGenerateResult(std::move(std::get<Failure>(result))));
+                   }
+               });
     }
-    bool split = std::get<ir::RequestRef>(decoded)->has_prefix();
-    invoke(service.compact({std::move(std::get<ir::RequestRef>(decoded)), input.target, input.input.timeout_ms, split}), Extent::not_submitted,
-           std::move(done));
-  }
-  template <class Done> void drain(Done done) {
-    if(drain_.read([](auto const& batch) { return bool(batch); })) {
-      done(RegistryJoin{{RegistryCode::invariant}});
-      return;
+    template <class Done> void drop_keepalive(HostDropKeepalive input, Done done) {
+        auto slot =
+            keepalive_.write([input](KeepaliveState& value) -> std::optional<KeepaliveSlot> {
+                if (!value.slot || value.slot->token.value != input.token.value)
+                    return {};
+                auto old = std::move(value.slot);
+                value.slot.reset();
+                return old;
+            });
+        if (!slot) {
+            done(CloseResult(Joined{})); // idempotent, never drops a different token
+            return;
+        }
+        invoke(slot->service.drop_keepalive({std::move(slot->ticket)}), Extent::not_submitted,
+               std::move(done));
     }
-    auto completion = std::make_unique<DrainCompletion<Done>>(std::move(done));
-    drain_.write([completion = std::move(completion)](auto& batch) mutable { batch = std::move(completion); });
-    abandon_keepalive();
-    (void)registry_.shutdown();
-    delays_.drain([this]() {
-      auto ids = streams_.read([](HostStreams const& streams) { return streams.open_ids(); });
-      drain_.write([ids = std::move(ids)](auto& batch) mutable { batch->ids = std::move(ids); });
-      advance();
-    });
-  }
+    template <class Done> void user_selected(HostAccessSelection input, Done done) {
+        auto selected = registry_.on_user_selected(std::move(input.image), std::move(input.input),
+                                                   {{}, {}, {}, secrets_});
+        if (auto* immediate = std::get_if<AccessSelectionResult>(&selected)) {
+            done(std::move(*immediate));
+            return;
+        }
+        invoke(std::move(std::get<BoundInvocation<AccessSelectionResult>>(selected)),
+               Extent::not_submitted, std::move(done));
+    }
+    template <class Done> void activate_endpoint(std::string endpoint, Done done) {
+        auto services = registry_.settlement_services();
+        if (!services) {
+            done(CloseResult(host_failure(FailureKind::closed, Extent::not_submitted,
+                                          "transport retirement registry unavailable")));
+            return;
+        }
+        auto selected = registry_.bind(std::move(endpoint));
+        if (selected)
+            std::erase_if(services.value, [selected](BoundService const& service) {
+                return selected.same_generation(service);
+            });
+        retire_transports(std::make_unique<TransportRetirement<Done>>(
+            TransportRetirement<Done>{std::move(services.value), 0, {}, std::move(done)}));
+    }
+    template <class Done> void retire_cache_turn(RetireCacheTurn input, Done done) {
+        if (input.turn.empty()) {
+            done(CacheRetireResult(host_failure(FailureKind::invalid_request, Extent::not_submitted,
+                                                "empty cache turn retirement")));
+            return;
+        }
+        auto services = registry_.settlement_services();
+        if (!services) {
+            done(CacheRetireResult(host_failure(FailureKind::closed, Extent::not_submitted,
+                                                "cache retirement registry unavailable")));
+            return;
+        }
+        auto free = cache_retirements_.read([](auto const& slots) -> std::optional<std::size_t> {
+            auto found = std::find(slots.begin(), slots.end(), nullptr);
+            if (found == slots.end())
+                return {};
+            return static_cast<std::size_t>(found - slots.begin());
+        });
+        if (!free || next_cache_retirement_ == std::numeric_limits<std::uint64_t>::max()) {
+            done(CacheRetireResult(host_failure(FailureKind::unavailable, Extent::not_submitted,
+                                                "cache retirement owner slots exhausted")));
+            return;
+        }
+        auto ticket = CacheRetirementTicket{*free, next_cache_retirement_++};
+        closed_cache_turns_.write([turn = input.turn](auto& guard) { guard.insert(turn); });
+        auto batch = std::make_unique<CacheRetirementCompletion<Done>>(
+            ticket.incarnation, std::move(input), std::move(services.value), std::move(done));
+        cache_retirements_.write([ticket, batch = std::move(batch)](auto& slots) mutable {
+            if (slots[ticket.slot])
+                host_invariant("native cache retirement slot reused");
+            slots[ticket.slot] = std::move(batch);
+        });
+        retire_next(ticket);
+    }
+    template <class Done> void count(HostRequest input, Done done) {
+        auto service = registry_.bind(std::move(input.endpoint));
+        if (!service) {
+            done(CountResult(host_failure(FailureKind::closed)));
+            return;
+        }
+        auto decoded = decode_host_request(
+            std::move(input.request), std::move(input.right_batch), std::move(input.frozen_tools),
+            std::move(input.frozen_input), std::move(input.message_slots), input.resolved_policy,
+            std::move(input.active_input));
+        if (auto* error = std::get_if<Failure>(&decoded)) {
+            done(CountResult(std::move(*error)));
+            return;
+        }
+        bool split = std::get<ir::RequestRef>(decoded)->has_prefix();
+        invoke(service.count({std::move(std::get<ir::RequestRef>(decoded)), input.timeout_ms,
+                              CountMode::generation, split}),
+               Extent::not_submitted, std::move(done));
+    }
+    template <class Done> void compact(HostCompact input, Done done) {
+        auto service = registry_.bind(std::move(input.input.endpoint));
+        if (!service) {
+            done(CompactResult(host_failure(FailureKind::closed)));
+            return;
+        }
+        auto decoded = decode_host_request(
+            std::move(input.input.request), std::move(input.input.right_batch),
+            std::move(input.input.frozen_tools), std::move(input.input.frozen_input),
+            std::move(input.input.message_slots), input.input.resolved_policy,
+            std::move(input.input.active_input));
+        if (auto* error = std::get_if<Failure>(&decoded)) {
+            done(CompactResult(std::move(*error)));
+            return;
+        }
+        bool split = std::get<ir::RequestRef>(decoded)->has_prefix();
+        invoke(service.compact({std::move(std::get<ir::RequestRef>(decoded)), input.target,
+                                input.input.timeout_ms, split}),
+               Extent::not_submitted, std::move(done));
+    }
+    template <class Done> void drain(Done done) {
+        if (drain_.read([](auto const& batch) { return bool(batch); })) {
+            done(RegistryJoin{{RegistryCode::invariant}});
+            return;
+        }
+        auto completion = std::make_unique<DrainCompletion<Done>>(std::move(done));
+        drain_.write([completion = std::move(completion)](auto& batch) mutable {
+            batch = std::move(completion);
+        });
+        abandon_keepalive();
+        (void)registry_.shutdown();
+        delays_.drain([this]() {
+            auto ids = streams_.read([](HostStreams const& streams) { return streams.open_ids(); });
+            drain_.write(
+                [ids = std::move(ids)](auto& batch) mutable { batch->ids = std::move(ids); });
+            advance();
+        });
+    }
 };
 class ModelHostLane {
-  using Executor = flux_foundry::uv_executor;
-  using Task = flux_foundry::task_wrapper_sbo;
-  uv_loop_t loop_{};
-  uv_thread_t thread_{};
-  std::binary_semaphore ready_{0};
-  std::optional<Executor> ff_;
-  std::unique_ptr<ModelHostState> state_;
-  std::size_t capacity_;
-  ::pal::native_v1::detail::BlockingReplies<> replies_;
-  HostInit init_{};
-  bool started_ = false;
-  std::atomic<bool> accepting_{true};
-  using PollIndex = std::map<std::uint64_t, std::unique_ptr<AsyncObservation>>;
-  const std::thread::id consumer_ = std::this_thread::get_id();
-  execution::OwnerCell<PollIndex> polls_;
-  bool on_consumer() const noexcept { return consumer_ == std::this_thread::get_id(); }
-  // Closed entries whose notification raced the producer's final access
-  // remain exclusively owned here and are reclaimed without waiting.
-  std::vector<std::unique_ptr<AsyncObservation>> retired_polls_;
-  void collect_retired_polls() noexcept {
-    std::erase_if(retired_polls_, [](auto const& channel) { return channel->reclaimable(); });
-  }
-  static void entry(void* raw) noexcept { static_cast<ModelHostLane*>(raw)->run(); }
-  void run() noexcept {
-    auto owner = RecoveryOwnerId::mint();
-    if(!owner) {
-      init_ = {HostInitCode::identity, UV_EOVERFLOW};
-      ready_.release();
-      return;
+    using Executor = flux_foundry::uv_executor;
+    using Task = flux_foundry::task_wrapper_sbo;
+    uv_loop_t loop_{};
+    uv_thread_t thread_{};
+    std::binary_semaphore ready_{0};
+    std::optional<Executor> ff_;
+    std::unique_ptr<ModelHostState> state_;
+    std::size_t capacity_;
+    ::pal::native_v1::detail::BlockingReplies<> replies_;
+    HostInit init_{};
+    bool started_ = false;
+    std::atomic<bool> accepting_{true};
+    using PollIndex = std::map<std::uint64_t, std::unique_ptr<AsyncObservation>>;
+    const std::thread::id consumer_ = std::this_thread::get_id();
+    execution::OwnerCell<PollIndex> polls_;
+    bool on_consumer() const noexcept {
+        return consumer_ == std::this_thread::get_id();
     }
-    if(auto error = uv_loop_init(&loop_); error) {
-      init_ = {HostInitCode::loop, error};
-      ready_.release();
-      return;
+    // Closed entries whose notification raced the producer's final access
+    // remain exclusively owned here and are reclaimed without waiting.
+    std::vector<std::unique_ptr<AsyncObservation>> retired_polls_;
+    void collect_retired_polls() noexcept {
+        std::erase_if(retired_polls_, [](auto const& channel) { return channel->reclaimable(); });
     }
-    ff_.emplace(std::nothrow, &loop_, capacity_ * 2 + 16, 16);
-    if(ff_->error()) {
-      init_ = {HostInitCode::executor, ff_->error()};
-      ff_.reset();
-      (void)uv_loop_close(&loop_);
-      ready_.release();
-      return;
+    static void entry(void* raw) noexcept {
+        static_cast<ModelHostLane*>(raw)->run();
     }
-    state_ = std::make_unique<ModelHostState>(loop_, *ff_, capacity_, *owner);
-    init_ = {HostInitCode::ok, 0};
-    ready_.release();
-    (void)uv_run(&loop_, UV_RUN_DEFAULT);
-    state_.reset();
-    if(uv_loop_close(&loop_)) std::fputs("native model FF loop did not join\n", stderr);
-  }
-  template <class R, class F> R wait(F fn, R unavailable, R full, bool drain = false) noexcept {
-    if(!init_ || (!drain && !accepting_.load(std::memory_order_acquire))) return unavailable;
-    auto ticket = replies_.try_reserve();
-    if(!ticket) return full;
-    Task task{[this, ticket = *ticket, fn = std::move(fn)]() mutable noexcept {
-      state_->collect();
-      fn(*state_, [this, ticket](R value) noexcept { replies_.complete(ticket, std::move(value)); });
-    }};
-    if(ff_->try_dispatch_batch(&task, 1) != 1) {
-      replies_.refuse(*ticket);
-      return full;
-    }
-    return replies_.template take<R>(*ticket);
-  }
-
-public:
-  explicit ModelHostLane(std::size_t capacity = 16) : capacity_(capacity), replies_(capacity && capacity <= 128 ? capacity + 2 : 0) {
-    if(!capacity_ || capacity_ > 128) {
-      init_ = {HostInitCode::executor, UV_EINVAL};
-      return;
-    }
-    if(auto error = uv_thread_create(&thread_, entry, this); error) {
-      init_ = {HostInitCode::thread, error};
-      return;
-    }
-    started_ = true;
-    ready_.acquire();
-  }
-  ModelHostLane(ModelHostLane const&) = delete;
-  ModelHostLane& operator=(ModelHostLane const&) = delete;
-  ~ModelHostLane() {
-    accepting_.store(false, std::memory_order_release);
-    if(started_) {
-      if(init_) {
-        auto joined = wait<RegistryJoin>([](ModelHostState& state, auto done) { state.drain(std::move(done)); }, {{RegistryCode::closed}},
-                                         {{RegistryCode::capacity}}, true);
-        if(joined.status.code == RegistryCode::capacity) host_invariant("native model host could not admit its final drain");
-        if(!joined) std::fputs("native model host: unjoined generation quarantined\n", stderr);
-        ff_->close();
-      }
-      if(uv_thread_join(&thread_)) host_invariant("native model host thread join failed");
-      if(on_consumer()) {
-        auto channels = polls_.write([](PollIndex& values) {
-          PollIndex owned;
-          owned.swap(values);
-          return owned;
-        });
-        for(auto const& [number, channel] : channels) {
-          (void)number;
-          auto disposition = channel->after_producer_join();
-          if(disposition == PollRetire::abandoned) std::fputs("native model host: abandoned poll receipt after producer join\n", stderr);
-          else if(disposition == PollRetire::unresolved) std::fputs("native model host: missing abandoned poll receipt after producer join\n", stderr);
+    void run() noexcept {
+        auto owner = RecoveryOwnerId::mint();
+        if (!owner) {
+            init_ = {HostInitCode::identity, UV_EOVERFLOW};
+            ready_.release();
+            return;
         }
-      } else {
-        // The native producer has joined; no owner access is attempted
-        // from a foreign consumer thread during object destruction.
-        std::fputs("native model host: consumer destroyed off its owner thread\n", stderr);
-      }
-    }
-  }
-  HostInit status() const noexcept { return init_; }
-  PollAdmission begin_poll(HostNumber number, bool presentation = false) noexcept {
-    if(!on_consumer()) return {{PollCode::wrong_owner}};
-    if(!init_ || !accepting_.load(std::memory_order_acquire)) return {{PollCode::unavailable}};
-    collect_retired_polls();
-    // Reserve the consumer credit before FF admission. The capability
-    // only submits to the stable SPSC channel, not the consumer registry.
-    auto admission = polls_.write([number](PollIndex& values) -> std::pair<PollAdmission, std::optional<AsyncObservation::Producer>> {
-      auto found = values.find(number.value);
-      if(found == values.end()) return {PollAdmission{{PollCode::missing}}, {}};
-      auto admitted = found->second->preview();
-      if(!admitted.status) return {admitted, {}};
-      if(!found->second->admit(admitted.ticket)) host_invariant("native model poll credit changed");
-      return {admitted, found->second->producer(admitted.ticket)};
-    });
-    auto admitted = admission.first;
-    if(!admitted.status) return admitted;
-    auto producer = *admission.second;
-    Task task{[this, producer, number, presentation]() mutable noexcept {
-      state_->collect();
-      if(presentation) {
-        state_->next_presentation(number, producer);
-        return;
-      }
-      state_->next_observed(number, [producer](Observed value) noexcept { producer.complete(std::move(value)); }, true);
-    }};
-    if(ff_->try_dispatch_batch(&task, 1) != 1) {
-      polls_.write([number, ticket = admitted.ticket](PollIndex& values) {
-        auto found = values.find(number.value);
-        if(found == values.end() || !found->second->refuse(ticket)) host_invariant("native model poll refusal credit changed");
-      });
-      return {{PollCode::refused}};
-    }
-    return admitted;
-  }
-  PollAdmission begin_presentation_poll(HostNumber number) noexcept { return begin_poll(number, true); }
-  PollTaken take_poll(PollKey key) noexcept { return take_observed_poll(key).raw(); }
-  ObservedPoll take_observed_poll(PollKey key) noexcept {
-    if(!on_consumer()) return {{PollCode::wrong_owner}};
-    collect_retired_polls();
-    return polls_.write([key](PollIndex& values) -> ObservedPoll {
-      auto found = values.find(key.stream.value);
-      if(found == values.end()) return {{PollCode::missing}};
-      return found->second->take_observed(key.ticket);
-    });
-  }
-  PollStatus close_poll(HostNumber number) noexcept {
-    if(!on_consumer()) return {PollCode::wrong_owner};
-    collect_retired_polls();
-    auto retired = polls_.write([number](PollIndex& values) -> std::pair<PollStatus, std::unique_ptr<AsyncObservation>> {
-      auto found = values.find(number.value);
-      if(found == values.end()) return {PollStatus{PollCode::missing}, nullptr};
-      auto closed = found->second->close();
-      if(!closed) return {closed, nullptr};
-      auto channel = std::move(found->second);
-      values.erase(found);
-      return {closed, std::move(channel)};
-    });
-    if(retired.second && !retired.second->reclaimable()) retired_polls_.push_back(std::move(retired.second));
-    return retired.first;
-  }
-  LeftReceipt prepare_left(LeftUpdate value) noexcept {
-    return wait<LeftReceipt>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.prepare_left(std::move(value))); },
-                             {LeftCode::stale, "native model host closed"}, {LeftCode::capacity, "native model host queue full"});
-  }
-  LeftReceipt synchronize_left(LeftSync value) noexcept {
-    return wait<LeftReceipt>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.synchronize_left(std::move(value))); },
-                             {LeftCode::stale, "native model host closed"}, {LeftCode::capacity, "native model host queue full"});
-  }
-  budget::Reply measure_budget(budget::Input value) noexcept {
-    return wait<budget::Reply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.measure_budget(std::move(value))); },
-                               {budget::Code::closed, "native model host closed"}, {budget::Code::capacity, "native model host queue full"});
-  }
-  budget::CountPlan plan_count_request(budget::PlanningInput input) noexcept { return plan_request(std::move(input), false, false).budget.count; }
-  budget::GenerationBudget plan_generation_budget(budget::PlanningInput input) noexcept { return plan_request(std::move(input), true, false).budget; }
-
-  budget::PreparedGeneration prepare_generation(budget::PrepareGeneration input) noexcept {
-    return plan_request(std::move(input.budget), input.retain_usage, true);
-  }
-
-  PreparedCompact prepare_compact_generation(PrepareCompactGeneration input) noexcept {
-    if(input.budget.limits.verify) return host_failure(FailureKind::invalid_request, Extent::not_submitted, "compact source preparation cannot count");
-    return wait<PreparedCompact>(
-        [input = std::move(input)](ModelHostState& state, auto done) mutable {
-          auto pending = input.pending;
-          auto tail = input.tail;
-          measure_planned(state, std::move(input.budget), false, true,
-                          [&state, pending, tail, replay = std::move(input.replay), done = std::move(done)](budget::PreparedGeneration prepared) mutable {
-                            if(!prepared.input) {
-                              done(PreparedCompact(PreparedCompactGeneration{std::move(prepared)}));
-                              return;
-                            }
-                            auto started = state.begin_compact({*prepared.input, pending, tail, std::move(replay)});
-                            if(auto* failure = std::get_if<Failure>(&started)) {
-                              done(PreparedCompact(std::move(*failure)));
-                              return;
-                            }
-                            done(PreparedCompact(PreparedCompactGeneration{std::move(prepared), std::get<compact::AttemptId>(started)}));
-                          });
-        },
-        host_failure(FailureKind::closed), host_failure(FailureKind::unavailable));
-  }
-
-private:
-  template <class Done> static void measure_planned(ModelHostState& state, budget::PlanningInput input, bool retain_usage, bool retain_input, Done done) {
-    auto measured = state.measure_request(std::move(input.request), retain_usage, {}, retain_input);
-    // The constexpr policy runs to completion in this stack frame.
-    budget::plan_budget(measured.reply, input.limits, [&measured, &done, retain_input, limits = input.limits](budget::Planned plan) noexcept {
-      std::optional<budget::GenerateSeed> generation;
-      if(retain_input && plan.measured)
-        generation.emplace(
-            budget::GenerateSeed{measured.endpoint,
-                                 measured.right,
-                                 {limits.standard},
-                                 {limits.window, limits.max_input, limits.standard, plan.measured.estimate, plan.policy.target},
-                                 measured.active_input,
-                                 measured.recovery ? std::optional<budget::RecoverySeed>(budget::RecoverySeed{measured.recovery, limits}) : std::nullopt});
-      std::optional<budget::CountSeed> seed;
-      if(plan.policy.terms) seed.emplace(budget::CountSeed{std::move(measured.endpoint), std::move(measured.right), *plan.policy.terms, measured.active_input});
-      done(budget::PreparedGeneration{{{std::move(plan), std::move(seed)}, std::move(measured.usage)}, std::move(generation)});
-    });
-  }
-  budget::PreparedGeneration plan_request(budget::PlanningInput input, bool retain_usage, bool retain_input) noexcept {
-    return wait<budget::PreparedGeneration>(
-        [input = std::move(input), retain_usage, retain_input](ModelHostState& state, auto done) mutable {
-          measure_planned(state, std::move(input), retain_usage, retain_input, std::move(done));
-        },
-        {budget::Code::closed, "native model host closed"}, {budget::Code::capacity, "native model host queue full"});
-  }
-
-public:
-  budget::Planned plan_budget(budget::PlanningInput input) noexcept {
-    return wait<budget::Planned>(
-        [input = std::move(input)](ModelHostState& state, auto done) mutable {
-          budget::plan_budget(state.measure_budget(std::move(input.request)), input.limits, std::move(done));
-        },
-        {{budget::Code::closed, "native model host closed"}, {}}, {{budget::Code::capacity, "native model host queue full"}, {}});
-  }
-  budget::Reply remember_budget(budget::Remember value) noexcept {
-    return wait<budget::Reply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.remember_budget(std::move(value))); },
-                               {budget::Code::closed, "native model host closed"}, {budget::Code::capacity, "native model host queue full"});
-  }
-  budget::Reply remember_usage(budget::RememberUsage value) noexcept {
-    return wait<budget::Reply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.remember_usage(std::move(value))); },
-                               {budget::Code::closed, "native model host closed"}, {budget::Code::capacity, "native model host queue full"});
-  }
-  LeftReceipt forget_left(LeftAccess value) noexcept {
-    return wait<LeftReceipt>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.forget_left(std::move(value))); },
-                             {LeftCode::stale, "native model host closed"}, {LeftCode::capacity, "native model host queue full"});
-  }
-  MountReply mount(MountInput value) noexcept { return mount_config(MountRequest(std::move(value))); }
-  MountReply mount_config(MountRequest value) noexcept {
-    return wait<MountReply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.mount(std::move(value))); },
-                            {{RegistryCode::closed}}, {{RegistryCode::capacity}});
-  }
-  CloseResult configure_secrets(security::SecretStoreSetup input) noexcept {
-    return wait<CloseResult>([input = std::move(input)](ModelHostState& state, auto done) mutable { done(state.configure_secrets(std::move(input))); },
-                             CloseResult(host_failure(FailureKind::closed, Extent::not_submitted)),
-                             CloseResult(host_failure(FailureKind::unavailable, Extent::not_submitted)));
-  }
-  RegistryStatus retire(std::string endpoint) noexcept {
-    return wait<RegistryStatus>([endpoint = std::move(endpoint)](ModelHostState& state, auto done) mutable { done(state.retire(std::move(endpoint))); },
-                                {RegistryCode::closed}, {RegistryCode::capacity});
-  }
-  RegistryStatus retain(EndpointIds endpoints) noexcept {
-    return wait<RegistryStatus>([endpoints = std::move(endpoints)](ModelHostState& state, auto done) mutable { done(state.retain(std::move(endpoints))); },
-                                {RegistryCode::closed}, {RegistryCode::capacity});
-  }
-  DelayOpened begin_delay(DelayMilliseconds value) noexcept {
-    return wait<DelayOpened>([value](ModelHostState& state, auto done) { done(state.begin_delay(value)); }, {{PollCode::unavailable}}, {{PollCode::overflow}});
-  }
-  DelayTaken take_delay(HostNumber id) noexcept {
-    return wait<DelayTaken>([id](ModelHostState& state, auto done) { done(state.take_delay(id)); }, {{PollCode::unavailable}}, {{PollCode::busy}});
-  }
-  PollStatus cancel_delay(HostNumber id) noexcept {
-    return wait<PollStatus>([id](ModelHostState& state, auto done) { done(state.cancel_delay(id)); }, {PollCode::unavailable}, {PollCode::busy});
-  }
-  HostBindingPolicyReply binding_policy(HostBindingPolicyQuery value) noexcept {
-    return wait<HostBindingPolicyReply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.binding_policy(std::move(value))); },
-                                        {{RegistryCode::closed}}, {{RegistryCode::capacity}});
-  }
-  HostCacheLifetimeReply cache_lifetime(HostCacheLifetimeQuery value) noexcept {
-    return wait<HostCacheLifetimeReply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.cache_lifetime(std::move(value))); },
-                                        {{RegistryCode::closed}}, {{RegistryCode::capacity}});
-  }
-  anchor::Reply cache_anchor(anchor::Query value) noexcept {
-    return wait<anchor::Reply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.cache_anchor(std::move(value))); },
-                               host_failure(FailureKind::closed, Extent::not_submitted), host_failure(FailureKind::unavailable, Extent::not_submitted));
-  }
-  reminder::Receipt cache_reminder(reminder::Command value) noexcept {
-    return wait<reminder::Receipt>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.cache_reminder(std::move(value))); },
-                                   {reminder::Code::closed}, {reminder::Code::capacity});
-  }
-  keepalive::Receipt keepalive_account(keepalive::Command value) noexcept {
-    return wait<keepalive::Receipt>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.keepalive_account(std::move(value))); },
-                                    {keepalive::Code::closed}, {keepalive::Code::capacity});
-  }
-  RegistryJoin shutdown() noexcept {
-    return wait<RegistryJoin>([](ModelHostState& state, auto done) { done(state.shutdown()); }, {{RegistryCode::closed}}, {{RegistryCode::capacity}});
-  }
-#define HOST_OPERATION(Name, Argument, Result, FailureExtent)                                                                                                  \
-  Result Name(Argument value) noexcept {                                                                                                                       \
-    return wait<Result>([value = std::move(value)](ModelHostState& state, auto done) mutable { state.Name(std::move(value), std::move(done)); },               \
-                        Result(host_failure(FailureKind::closed, Extent::FailureExtent)),                                                                      \
-                        Result(host_failure(FailureKind::unavailable, Extent::FailureExtent)));                                                                \
-  }
-  template <class Result, class Input, class Function> Result open_stream(Input value, Function function) noexcept {
-    PollIndex staged;
-    int poll_fd = -1;
-    if(value.poll) {
-      if(!on_consumer()) return host_failure(FailureKind::unavailable, Extent::not_submitted, "native poll wrong owner");
-      collect_retired_polls();
-      if(polls_.read([this](PollIndex const& values) { return values.size() >= capacity_; }))
-        return host_failure(FailureKind::unavailable, Extent::not_submitted, "native poll capacity");
-      auto channel = std::unique_ptr<AsyncObservation>(new(std::nothrow) AsyncObservation());
-      if(!channel) return host_failure(FailureKind::unavailable, Extent::not_submitted, "native poll allocation");
-      auto poll_opened = channel->opened();
-      if(!poll_opened.status)
-        return host_failure(FailureKind::unavailable, Extent::not_submitted,
-                            "native poll descriptor initialization: " + std::to_string(poll_opened.status.system));
-      poll_fd = poll_opened.fd;
-      staged.emplace(0, std::move(channel));
-    }
-    auto result = wait<Result>([value = std::move(value), function = std::move(function)](
-                                   ModelHostState& state, auto done) mutable { function(state, std::move(value), std::move(done)); },
-                               Result(host_failure(FailureKind::closed)), Result(host_failure(FailureKind::unavailable)));
-    if(!staged.empty()) {
-      if(auto* opened = std::get_if<HostOpened>(&result)) {
-        opened->poll_fd = poll_fd;
-        auto number = opened->id.value;
-        auto node = staged.extract(0);
-        node.key() = number;
-        polls_.write([node = std::move(node)](PollIndex& values) mutable {
-          if(!values.insert(std::move(node)).inserted) host_invariant("native model poll identity reused");
-        });
-      }
-    }
-    return result;
-  }
-  HostRecoveryBudgetOpening prepare_recovery_budget(HostRecoveryBudgetProbe value) noexcept {
-    return open_stream<HostRecoveryBudgetOpening>(std::move(value), [](ModelHostState& state, HostRecoveryBudgetProbe input, auto done) {
-      state.prepare_recovery_budget(std::move(input), std::move(done));
-    });
-  }
-  recovery::BudgetResult finish_recovery_budget(HostRecoveryBudgetFinish value) noexcept {
-    return wait<recovery::BudgetResult>(
-        [value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.finish_recovery_budget(std::move(value))); },
-        host_failure(FailureKind::closed), host_failure(FailureKind::unavailable));
-  }
-  HostGenerateResult generate_recovery(HostRecoveryGenerate value) noexcept {
-    return open_stream<HostGenerateResult>(
-        std::move(value), [](ModelHostState& state, HostRecoveryGenerate input, auto done) { state.generate_recovery(std::move(input), std::move(done)); });
-  }
-  HostGenerateResult generate(HostGenerate value) noexcept {
-    return open_stream<HostGenerateResult>(std::move(value),
-                                           [](ModelHostState& state, HostGenerate input, auto done) { state.generate(std::move(input), std::move(done)); });
-  }
-  HostGenerateResult prepare_keepalive(HostKeepaliveOpen value) noexcept {
-    return open_stream<HostGenerateResult>(
-        std::move(value), [](ModelHostState& state, HostKeepaliveOpen input, auto done) { state.prepare_keepalive(std::move(input), std::move(done)); });
-  }
-
-private:
-  template <class Result, class Input, class Start> Result open_measured(GenerateOpening opening, Input input, Start start) noexcept {
-    if(!opening.seed.right || opening.seed.endpoint != opening.mount.endpoint() || !opening.timeout_ms)
-      return host_failure(FailureKind::invalid_request, Extent::not_submitted, "retained request binding mismatch");
-    if(!valid_measured_prefix(opening.projection, opening.left, opening.seed.active_input))
-      return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid retained request prefix");
-    input.input = {std::move(opening.seed.endpoint), {}, opening.timeout_ms};
-    input.mount.emplace(std::move(opening.mount));
-    input.poll = opening.poll;
-    input.left = std::move(opening.left);
-    return open_stream<Result>(std::move(input), [right = std::move(opening.seed.right), projection = std::move(opening.projection),
-                                                  start](ModelHostState& state, Input args, auto done) mutable {
-      auto wire = project_measured_input(std::move(right), std::move(projection));
-      if(auto* error = std::get_if<Failure>(&wire)) {
-        done(Result(std::move(*error)));
-        return;
-      }
-      start(state, std::move(args), std::move(done), std::move(std::get<ir::RequestRef>(wire)));
-    });
-  }
-
-public:
-  HostGenerateResult generate_retained(RetainedGenerate value) noexcept {
-    if(value.response_id.empty()) return host_failure(FailureKind::invalid_request, Extent::not_submitted, "missing response identity");
-    auto recovery_seed = value.opening.seed.recovery;
-    return open_measured<HostGenerateResult>(std::move(value.opening),
-                                             HostGenerate{{},
-                                                          std::move(value.response_id),
-                                                          value.stream,
-                                                          {},
-                                                          {},
-                                                          false,
-                                                          {},
-                                                          std::move(value.cache_scope),
-                                                          std::move(value.context),
-                                                          value.retry,
-                                                          std::move(value.recovery),
-                                                          std::move(recovery_seed)},
-                                             [](ModelHostState& state, HostGenerate input, auto done, ir::RequestRef right) {
-                                               state.generate(std::move(input), std::move(done), std::move(right));
-                                             });
-  }
-  HostAuxResult prepare_retained_aux(RetainedAux value) noexcept {
-    if(value.kind == AuxKind::describe_compact) value.opening.poll = false;
-    return open_measured<HostAuxResult>(std::move(value.opening), HostAux{{}, value.kind, value.mode, value.target, {}, false, {}},
-                                        [](ModelHostState& state, HostAux input, auto done, ir::RequestRef right) {
-                                          state.prepare_aux(std::move(input), std::move(done), {}, std::move(right));
-                                        });
-  }
-  HostAuxResult prepare_aux(HostAux value) noexcept {
-    if(value.kind == AuxKind::describe_compact) value.poll = false;
-    return open_stream<HostAuxResult>(std::move(value),
-                                      [](ModelHostState& state, HostAux input, auto done) { state.prepare_aux(std::move(input), std::move(done)); });
-  }
-  HostBudgetOpening prepare_budget_count(HostBudgetCount input) noexcept {
-    auto& request = input.request;
-    if(request.kind != AuxKind::count || request.mode != CountMode::generation || request.target)
-      return host_failure(FailureKind::invalid_request, Extent::not_submitted, "budget count requires generation input");
-    return open_count(std::move(request), input.terms);
-  }
-  HostBudgetOpening open_retained_count(RetainedCount input) noexcept {
-    auto terms = input.seed.terms;
-    return open_measured_count(std::move(input), CountMode::generation, terms);
-  }
-  CompactStarted begin_compact(CompactStart input) noexcept {
-    return wait<CompactStarted>([input = std::move(input)](ModelHostState& state, auto done) mutable { done(state.begin_compact(std::move(input))); },
-                                host_failure(FailureKind::closed), host_failure(FailureKind::unavailable));
-  }
-  compact::Step control_compact(compact::Control input) noexcept {
-    compact::Step refused{compact::Action::refused, 0, "native compact owner unavailable"};
-    return wait<compact::Step>([input](ModelHostState& state, auto done) { done(state.control_compact(input)); }, refused, refused);
-  }
-  compact::ReplayCompleted complete_compact_replay(compact::CompleteReplay input) noexcept {
-    return wait<compact::ReplayCompleted>([input](ModelHostState& state, auto done) { done(state.complete_compact_replay(input)); },
-                                          host_failure(FailureKind::closed), host_failure(FailureKind::unavailable));
-  }
-  compact::FailureDisposition finish_compact(compact::Finish input) noexcept {
-    return wait<compact::FailureDisposition>([input](ModelHostState& state, auto done) { done(state.finish_compact(input)); },
-                                             compact::FailureDisposition::invalid, compact::FailureDisposition::invalid);
-  }
-  HostAuxResult open_owned_compact(OwnedCompactOpening input) noexcept {
-    auto operation = input.operation;
-    auto describe = operation != compact::OwnedOp::submit;
-    auto seed = input.opening.seed;
-    if(describe) input.opening.poll = false;
-    return open_measured<HostAuxResult>(
-        std::move(input.opening), HostAux{{}, describe ? AuxKind::describe_compact : AuxKind::compact, CountMode::generation, 0, {}, false, {}},
-        [attempt = input.attempt, operation, seed = std::move(seed)](ModelHostState& state, HostAux args, auto done, ir::RequestRef right) mutable {
-          state.prepare_owned_compact(std::move(args), attempt, operation, std::move(seed), std::move(right), std::move(done));
-        });
-  }
-  HostBudgetOpening open_compact_count(CompactCountOpening input) noexcept {
-    auto stage = input.stage;
-    auto& opening = input.opening;
-    if(!opening.seed.right || opening.seed.endpoint != opening.mount.endpoint() || !opening.timeout_ms)
-      return host_failure(FailureKind::invalid_request, Extent::not_submitted, "retained request binding mismatch");
-    if(!valid_measured_prefix(opening.projection, opening.left, opening.seed.active_input))
-      return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid retained request prefix");
-    auto mode = stage == compact::CountStage::source ? CountMode::compact_source : CountMode::generation;
-    auto facts = opening.seed.compact_facts;
-    bool poll = opening.poll && (stage != compact::CountStage::pending || compact::needs_pending_count(facts.estimate, facts.target));
-    HostAux args{{opening.seed.endpoint, {}, opening.timeout_ms}, AuxKind::count, mode, 0, std::move(opening.mount), poll, std::move(opening.left)};
-    return open_stream<HostBudgetOpening>(std::move(args), [seed = std::move(opening.seed), projection = std::move(opening.projection), attempt = input.attempt,
-                                                            stage](ModelHostState& state, HostAux args, auto done) mutable {
-      state.prepare_compact_count(std::move(args), attempt, stage, std::move(seed), std::move(projection), std::move(done));
-    });
-  }
-  OwnedSuccessorResult open_owned_successor(OwnedSuccessorOpening input) noexcept {
-    if(input.limits.verify || !input.timeout_ms)
-      return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid native successor preparation");
-    return open_stream<OwnedSuccessorResult>(std::move(input), [](ModelHostState& state, OwnedSuccessorOpening args, auto done) {
-      state.prepare_owned_successor(std::move(args), std::move(done));
-    });
-  }
-  HostBudgetOpening open_source_price(GenerateOpening input) noexcept {
-    auto price = input.seed.source_price;
-    return open_measured_count(std::move(input), CountMode::compact_source, price);
-  }
-
-private:
-  template <class Opening> HostBudgetOpening open_measured_count(Opening input, CountMode mode, HostCountPolicy terms) noexcept {
-    if(!input.seed.right || input.seed.endpoint != input.mount.endpoint() || !input.timeout_ms)
-      return host_failure(FailureKind::invalid_request, Extent::not_submitted, "retained count binding mismatch");
-    if(!valid_measured_prefix(input.projection, input.left, input.seed.active_input))
-      return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid retained count prefix binding");
-    HostAux args{{std::move(input.seed.endpoint), {}, input.timeout_ms}, AuxKind::count, mode, 0, std::move(input.mount), input.poll, std::move(input.left)};
-    return open_count(std::move(args), terms, std::move(input.seed.right), std::move(input.projection));
-  }
-
-  HostBudgetOpening open_count(HostAux request, HostCountPolicy terms, ir::RequestRef retained = {}, CountProjection projection = {}) noexcept {
-    return open_stream<HostBudgetOpening>(std::move(request), [terms, retained = std::move(retained),
-                                                               projection = std::move(projection)](ModelHostState& state, HostAux args, auto done) mutable {
-      if(retained) {
-        auto wire = project_measured_input(std::move(retained), std::move(projection));
-        if(auto* failure = std::get_if<Failure>(&wire)) {
-          done(HostBudgetOpening(std::move(*failure)));
-          return;
+        if (auto error = uv_loop_init(&loop_); error) {
+            init_ = {HostInitCode::loop, error};
+            ready_.release();
+            return;
         }
-        retained = std::move(std::get<ir::RequestRef>(wire));
-      }
-      state.prepare_scored_count(std::move(args), terms, std::move(retained), std::move(done));
-    });
-  }
+        ff_.emplace(std::nothrow, &loop_, capacity_ * 2 + 16, 16);
+        if (ff_->error()) {
+            init_ = {HostInitCode::executor, ff_->error()};
+            ff_.reset();
+            (void)uv_loop_close(&loop_);
+            ready_.release();
+            return;
+        }
+        state_ = std::make_unique<ModelHostState>(loop_, *ff_, capacity_, *owner);
+        init_ = {HostInitCode::ok, 0};
+        ready_.release();
+        (void)uv_run(&loop_, UV_RUN_DEFAULT);
+        state_.reset();
+        if (uv_loop_close(&loop_))
+            std::fputs("native model FF loop did not join\n", stderr);
+    }
+    template <class R, class F> R wait(F fn, R unavailable, R full, bool drain = false) noexcept {
+        if (!init_ || (!drain && !accepting_.load(std::memory_order_acquire)))
+            return unavailable;
+        auto ticket = replies_.try_reserve();
+        if (!ticket)
+            return full;
+        Task task{[this, ticket = *ticket, fn = std::move(fn)]() mutable noexcept {
+            state_->collect();
+            fn(*state_,
+               [this, ticket](R value) noexcept { replies_.complete(ticket, std::move(value)); });
+        }};
+        if (ff_->try_dispatch_batch(&task, 1) != 1) {
+            replies_.refuse(*ticket);
+            return full;
+        }
+        return replies_.template take<R>(*ticket);
+    }
 
-public:
-  HostObservation next(HostNumber number) noexcept { return next_observed(number).raw(); }
-  HOST_OPERATION(recover_transform, HostRecoveryTransform, Observed, not_submitted)
-  HOST_OPERATION(next_observed, HostNumber, Observed, unknown)
-  HOST_OPERATION(cancel, HostNumber, CancelResult, unknown)
-  HOST_OPERATION(close, HostNumber, CloseResult, unknown)
-  HOST_OPERATION(accept_stream, HostNumber, CloseResult, unknown)
-  HOST_OPERATION(drop_keepalive, HostDropKeepalive, CloseResult, not_submitted)
-  HOST_OPERATION(activate_endpoint, std::string, CloseResult, not_submitted)
-  HOST_OPERATION(user_selected, HostAccessSelection, AccessSelectionResult, not_submitted)
-  HOST_OPERATION(retire_cache_turn, RetireCacheTurn, CacheRetireResult, not_submitted)
-  HOST_OPERATION(count, HostRequest, CountResult, not_submitted)
-  HOST_OPERATION(compact, HostCompact, CompactResult, not_submitted)
+  public:
+    explicit ModelHostLane(std::size_t capacity = 16)
+        : capacity_(capacity), replies_(capacity && capacity <= 128 ? capacity + 2 : 0) {
+        if (!capacity_ || capacity_ > 128) {
+            init_ = {HostInitCode::executor, UV_EINVAL};
+            return;
+        }
+        if (auto error = uv_thread_create(&thread_, entry, this); error) {
+            init_ = {HostInitCode::thread, error};
+            return;
+        }
+        started_ = true;
+        ready_.acquire();
+    }
+    ModelHostLane(ModelHostLane const&) = delete;
+    ModelHostLane& operator=(ModelHostLane const&) = delete;
+    ~ModelHostLane() {
+        accepting_.store(false, std::memory_order_release);
+        if (started_) {
+            if (init_) {
+                auto joined = wait<RegistryJoin>(
+                    [](ModelHostState& state, auto done) { state.drain(std::move(done)); },
+                    {{RegistryCode::closed}}, {{RegistryCode::capacity}}, true);
+                if (joined.status.code == RegistryCode::capacity)
+                    host_invariant("native model host could not admit its final drain");
+                if (!joined)
+                    std::fputs("native model host: unjoined generation quarantined\n", stderr);
+                ff_->close();
+            }
+            if (uv_thread_join(&thread_))
+                host_invariant("native model host thread join failed");
+            if (on_consumer()) {
+                auto channels = polls_.write([](PollIndex& values) {
+                    PollIndex owned;
+                    owned.swap(values);
+                    return owned;
+                });
+                for (auto const& [number, channel] : channels) {
+                    (void)number;
+                    auto disposition = channel->after_producer_join();
+                    if (disposition == PollRetire::abandoned)
+                        std::fputs(
+                            "native model host: abandoned poll receipt after producer join\n",
+                            stderr);
+                    else if (disposition == PollRetire::unresolved)
+                        std::fputs(
+                            "native model host: missing abandoned poll receipt after producer join\n",
+                            stderr);
+                }
+            } else {
+                // The native producer has joined; no owner access is attempted
+                // from a foreign consumer thread during object destruction.
+                std::fputs("native model host: consumer destroyed off its owner thread\n", stderr);
+            }
+        }
+    }
+    HostInit status() const noexcept {
+        return init_;
+    }
+    PollAdmission begin_poll(HostNumber number, bool presentation = false) noexcept {
+        if (!on_consumer())
+            return {{PollCode::wrong_owner}};
+        if (!init_ || !accepting_.load(std::memory_order_acquire))
+            return {{PollCode::unavailable}};
+        collect_retired_polls();
+        // Reserve the consumer credit before FF admission. The capability
+        // only submits to the stable SPSC channel, not the consumer registry.
+        auto admission = polls_.write(
+            [number](PollIndex& values)
+                -> std::pair<PollAdmission, std::optional<AsyncObservation::Producer>> {
+                auto found = values.find(number.value);
+                if (found == values.end())
+                    return {PollAdmission{{PollCode::missing}}, {}};
+                auto admitted = found->second->preview();
+                if (!admitted.status)
+                    return {admitted, {}};
+                if (!found->second->admit(admitted.ticket))
+                    host_invariant("native model poll credit changed");
+                return {admitted, found->second->producer(admitted.ticket)};
+            });
+        auto admitted = admission.first;
+        if (!admitted.status)
+            return admitted;
+        auto producer = *admission.second;
+        Task task{[this, producer, number, presentation]() mutable noexcept {
+            state_->collect();
+            if (presentation) {
+                state_->next_presentation(number, producer);
+                return;
+            }
+            state_->next_observed(
+                number,
+                [producer](Observed value) noexcept { producer.complete(std::move(value)); }, true);
+        }};
+        if (ff_->try_dispatch_batch(&task, 1) != 1) {
+            polls_.write([number, ticket = admitted.ticket](PollIndex& values) {
+                auto found = values.find(number.value);
+                if (found == values.end() || !found->second->refuse(ticket))
+                    host_invariant("native model poll refusal credit changed");
+            });
+            return {{PollCode::refused}};
+        }
+        return admitted;
+    }
+    PollAdmission begin_presentation_poll(HostNumber number) noexcept {
+        return begin_poll(number, true);
+    }
+    PollTaken take_poll(PollKey key) noexcept {
+        return take_observed_poll(key).raw();
+    }
+    ObservedPoll take_observed_poll(PollKey key) noexcept {
+        if (!on_consumer())
+            return {{PollCode::wrong_owner}};
+        collect_retired_polls();
+        return polls_.write([key](PollIndex& values) -> ObservedPoll {
+            auto found = values.find(key.stream.value);
+            if (found == values.end())
+                return {{PollCode::missing}};
+            return found->second->take_observed(key.ticket);
+        });
+    }
+    PollStatus close_poll(HostNumber number) noexcept {
+        if (!on_consumer())
+            return {PollCode::wrong_owner};
+        collect_retired_polls();
+        auto retired = polls_.write(
+            [number](
+                PollIndex& values) -> std::pair<PollStatus, std::unique_ptr<AsyncObservation>> {
+                auto found = values.find(number.value);
+                if (found == values.end())
+                    return {PollStatus{PollCode::missing}, nullptr};
+                auto closed = found->second->close();
+                if (!closed)
+                    return {closed, nullptr};
+                auto channel = std::move(found->second);
+                values.erase(found);
+                return {closed, std::move(channel)};
+            });
+        if (retired.second && !retired.second->reclaimable())
+            retired_polls_.push_back(std::move(retired.second));
+        return retired.first;
+    }
+    LeftReceipt prepare_left(LeftUpdate value) noexcept {
+        return wait<LeftReceipt>(
+            [value = std::move(value)](ModelHostState& state, auto done) mutable {
+                done(state.prepare_left(std::move(value)));
+            },
+            {LeftCode::stale, "native model host closed"},
+            {LeftCode::capacity, "native model host queue full"});
+    }
+    LeftReceipt synchronize_left(LeftSync value) noexcept {
+        return wait<LeftReceipt>(
+            [value = std::move(value)](ModelHostState& state, auto done) mutable {
+                done(state.synchronize_left(std::move(value)));
+            },
+            {LeftCode::stale, "native model host closed"},
+            {LeftCode::capacity, "native model host queue full"});
+    }
+    budget::Reply measure_budget(budget::Input value) noexcept {
+        return wait<budget::Reply>(
+            [value = std::move(value)](ModelHostState& state, auto done) mutable {
+                done(state.measure_budget(std::move(value)));
+            },
+            {budget::Code::closed, "native model host closed"},
+            {budget::Code::capacity, "native model host queue full"});
+    }
+    budget::CountPlan plan_count_request(budget::PlanningInput input) noexcept {
+        return plan_request(std::move(input), false, false).budget.count;
+    }
+    budget::GenerationBudget plan_generation_budget(budget::PlanningInput input) noexcept {
+        return plan_request(std::move(input), true, false).budget;
+    }
+
+    budget::PreparedGeneration prepare_generation(budget::PrepareGeneration input) noexcept {
+        return plan_request(std::move(input.budget), input.retain_usage, true);
+    }
+
+    PreparedCompact prepare_compact_generation(PrepareCompactGeneration input) noexcept {
+        if (input.budget.limits.verify)
+            return host_failure(FailureKind::invalid_request, Extent::not_submitted,
+                                "compact source preparation cannot count");
+        return wait<PreparedCompact>(
+            [input = std::move(input)](ModelHostState& state, auto done) mutable {
+                auto pending = input.pending;
+                auto tail = input.tail;
+                measure_planned(
+                    state, std::move(input.budget), false, true,
+                    [&state, pending, tail, replay = std::move(input.replay),
+                     done = std::move(done)](budget::PreparedGeneration prepared) mutable {
+                        if (!prepared.input) {
+                            done(PreparedCompact(PreparedCompactGeneration{std::move(prepared)}));
+                            return;
+                        }
+                        auto started = state.begin_compact(
+                            {*prepared.input, pending, tail, std::move(replay)});
+                        if (auto* failure = std::get_if<Failure>(&started)) {
+                            done(PreparedCompact(std::move(*failure)));
+                            return;
+                        }
+                        done(PreparedCompact(PreparedCompactGeneration{
+                            std::move(prepared), std::get<compact::AttemptId>(started)}));
+                    });
+            },
+            host_failure(FailureKind::closed), host_failure(FailureKind::unavailable));
+    }
+
+  private:
+    template <class Done>
+    static void measure_planned(ModelHostState& state, budget::PlanningInput input,
+                                bool retain_usage, bool retain_input, Done done) {
+        auto measured =
+            state.measure_request(std::move(input.request), retain_usage, {}, retain_input);
+        // The constexpr policy runs to completion in this stack frame.
+        budget::plan_budget(
+            measured.reply, input.limits,
+            [&measured, &done, retain_input, limits = input.limits](budget::Planned plan) noexcept {
+                std::optional<budget::GenerateSeed> generation;
+                if (retain_input && plan.measured)
+                    generation.emplace(budget::GenerateSeed{
+                        measured.endpoint,
+                        measured.right,
+                        {limits.standard},
+                        {limits.window, limits.max_input, limits.standard, plan.measured.estimate,
+                         plan.policy.target},
+                        measured.active_input,
+                        measured.recovery ? std::optional<budget::RecoverySeed>(
+                                                budget::RecoverySeed{measured.recovery, limits})
+                                          : std::nullopt});
+                std::optional<budget::CountSeed> seed;
+                if (plan.policy.terms)
+                    seed.emplace(budget::CountSeed{std::move(measured.endpoint),
+                                                   std::move(measured.right), *plan.policy.terms,
+                                                   measured.active_input});
+                done(budget::PreparedGeneration{
+                    {{std::move(plan), std::move(seed)}, std::move(measured.usage)},
+                    std::move(generation)});
+            });
+    }
+    budget::PreparedGeneration plan_request(budget::PlanningInput input, bool retain_usage,
+                                            bool retain_input) noexcept {
+        return wait<budget::PreparedGeneration>(
+            [input = std::move(input), retain_usage, retain_input](ModelHostState& state,
+                                                                   auto done) mutable {
+                measure_planned(state, std::move(input), retain_usage, retain_input,
+                                std::move(done));
+            },
+            {budget::Code::closed, "native model host closed"},
+            {budget::Code::capacity, "native model host queue full"});
+    }
+
+  public:
+    budget::Planned plan_budget(budget::PlanningInput input) noexcept {
+        return wait<budget::Planned>(
+            [input = std::move(input)](ModelHostState& state, auto done) mutable {
+                budget::plan_budget(state.measure_budget(std::move(input.request)), input.limits,
+                                    std::move(done));
+            },
+            {{budget::Code::closed, "native model host closed"}, {}},
+            {{budget::Code::capacity, "native model host queue full"}, {}});
+    }
+    budget::Reply remember_budget(budget::Remember value) noexcept {
+        return wait<budget::Reply>(
+            [value = std::move(value)](ModelHostState& state, auto done) mutable {
+                done(state.remember_budget(std::move(value)));
+            },
+            {budget::Code::closed, "native model host closed"},
+            {budget::Code::capacity, "native model host queue full"});
+    }
+    budget::Reply remember_usage(budget::RememberUsage value) noexcept {
+        return wait<budget::Reply>(
+            [value = std::move(value)](ModelHostState& state, auto done) mutable {
+                done(state.remember_usage(std::move(value)));
+            },
+            {budget::Code::closed, "native model host closed"},
+            {budget::Code::capacity, "native model host queue full"});
+    }
+    LeftReceipt forget_left(LeftAccess value) noexcept {
+        return wait<LeftReceipt>(
+            [value = std::move(value)](ModelHostState& state, auto done) mutable {
+                done(state.forget_left(std::move(value)));
+            },
+            {LeftCode::stale, "native model host closed"},
+            {LeftCode::capacity, "native model host queue full"});
+    }
+    MountReply mount(MountInput value) noexcept {
+        return mount_config(MountRequest(std::move(value)));
+    }
+    MountReply mount_config(MountRequest value) noexcept {
+        return wait<MountReply>(
+            [value = std::move(value)](ModelHostState& state, auto done) mutable {
+                done(state.mount(std::move(value)));
+            },
+            {{RegistryCode::closed}}, {{RegistryCode::capacity}});
+    }
+    CloseResult configure_secrets(security::SecretStoreSetup input) noexcept {
+        return wait<CloseResult>(
+            [input = std::move(input)](ModelHostState& state, auto done) mutable {
+                done(state.configure_secrets(std::move(input)));
+            },
+            CloseResult(host_failure(FailureKind::closed, Extent::not_submitted)),
+            CloseResult(host_failure(FailureKind::unavailable, Extent::not_submitted)));
+    }
+    RegistryStatus retire(std::string endpoint) noexcept {
+        return wait<RegistryStatus>(
+            [endpoint = std::move(endpoint)](ModelHostState& state, auto done) mutable {
+                done(state.retire(std::move(endpoint)));
+            },
+            {RegistryCode::closed}, {RegistryCode::capacity});
+    }
+    RegistryStatus retain(EndpointIds endpoints) noexcept {
+        return wait<RegistryStatus>(
+            [endpoints = std::move(endpoints)](ModelHostState& state, auto done) mutable {
+                done(state.retain(std::move(endpoints)));
+            },
+            {RegistryCode::closed}, {RegistryCode::capacity});
+    }
+    DelayOpened begin_delay(DelayMilliseconds value) noexcept {
+        return wait<DelayOpened>(
+            [value](ModelHostState& state, auto done) { done(state.begin_delay(value)); },
+            {{PollCode::unavailable}}, {{PollCode::overflow}});
+    }
+    DelayTaken take_delay(HostNumber id) noexcept {
+        return wait<DelayTaken>(
+            [id](ModelHostState& state, auto done) { done(state.take_delay(id)); },
+            {{PollCode::unavailable}}, {{PollCode::busy}});
+    }
+    PollStatus cancel_delay(HostNumber id) noexcept {
+        return wait<PollStatus>(
+            [id](ModelHostState& state, auto done) { done(state.cancel_delay(id)); },
+            {PollCode::unavailable}, {PollCode::busy});
+    }
+    HostBindingPolicyReply binding_policy(HostBindingPolicyQuery value) noexcept {
+        return wait<HostBindingPolicyReply>(
+            [value = std::move(value)](ModelHostState& state, auto done) mutable {
+                done(state.binding_policy(std::move(value)));
+            },
+            {{RegistryCode::closed}}, {{RegistryCode::capacity}});
+    }
+    HostCacheLifetimeReply cache_lifetime(HostCacheLifetimeQuery value) noexcept {
+        return wait<HostCacheLifetimeReply>(
+            [value = std::move(value)](ModelHostState& state, auto done) mutable {
+                done(state.cache_lifetime(std::move(value)));
+            },
+            {{RegistryCode::closed}}, {{RegistryCode::capacity}});
+    }
+    anchor::Reply cache_anchor(anchor::Query value) noexcept {
+        return wait<anchor::Reply>(
+            [value = std::move(value)](ModelHostState& state, auto done) mutable {
+                done(state.cache_anchor(std::move(value)));
+            },
+            host_failure(FailureKind::closed, Extent::not_submitted),
+            host_failure(FailureKind::unavailable, Extent::not_submitted));
+    }
+    reminder::Receipt cache_reminder(reminder::Command value) noexcept {
+        return wait<reminder::Receipt>(
+            [value = std::move(value)](ModelHostState& state, auto done) mutable {
+                done(state.cache_reminder(std::move(value)));
+            },
+            {reminder::Code::closed}, {reminder::Code::capacity});
+    }
+    keepalive::Receipt keepalive_account(keepalive::Command value) noexcept {
+        return wait<keepalive::Receipt>(
+            [value = std::move(value)](ModelHostState& state, auto done) mutable {
+                done(state.keepalive_account(std::move(value)));
+            },
+            {keepalive::Code::closed}, {keepalive::Code::capacity});
+    }
+    RegistryJoin shutdown() noexcept {
+        return wait<RegistryJoin>([](ModelHostState& state, auto done) { done(state.shutdown()); },
+                                  {{RegistryCode::closed}}, {{RegistryCode::capacity}});
+    }
+#define HOST_OPERATION(Name, Argument, Result, FailureExtent)                                      \
+    Result Name(Argument value) noexcept {                                                         \
+        return wait<Result>(                                                                       \
+            [value = std::move(value)](ModelHostState& state, auto done) mutable {                 \
+                state.Name(std::move(value), std::move(done));                                     \
+            },                                                                                     \
+            Result(host_failure(FailureKind::closed, Extent::FailureExtent)),                      \
+            Result(host_failure(FailureKind::unavailable, Extent::FailureExtent)));                \
+    }
+    template <class Result, class Input, class Function>
+    Result open_stream(Input value, Function function) noexcept {
+        PollIndex staged;
+        int poll_fd = -1;
+        if (value.poll) {
+            if (!on_consumer())
+                return host_failure(FailureKind::unavailable, Extent::not_submitted,
+                                    "native poll wrong owner");
+            collect_retired_polls();
+            if (polls_.read([this](PollIndex const& values) { return values.size() >= capacity_; }))
+                return host_failure(FailureKind::unavailable, Extent::not_submitted,
+                                    "native poll capacity");
+            auto channel = std::unique_ptr<AsyncObservation>(new (std::nothrow) AsyncObservation());
+            if (!channel)
+                return host_failure(FailureKind::unavailable, Extent::not_submitted,
+                                    "native poll allocation");
+            auto poll_opened = channel->opened();
+            if (!poll_opened.status)
+                return host_failure(FailureKind::unavailable, Extent::not_submitted,
+                                    "native poll descriptor initialization: " +
+                                        std::to_string(poll_opened.status.system));
+            poll_fd = poll_opened.fd;
+            staged.emplace(0, std::move(channel));
+        }
+        auto result = wait<Result>(
+            [value = std::move(value), function = std::move(function)](ModelHostState& state,
+                                                                       auto done) mutable {
+                function(state, std::move(value), std::move(done));
+            },
+            Result(host_failure(FailureKind::closed)),
+            Result(host_failure(FailureKind::unavailable)));
+        if (!staged.empty()) {
+            if (auto* opened = std::get_if<HostOpened>(&result)) {
+                opened->poll_fd = poll_fd;
+                auto number = opened->id.value;
+                auto node = staged.extract(0);
+                node.key() = number;
+                polls_.write([node = std::move(node)](PollIndex& values) mutable {
+                    if (!values.insert(std::move(node)).inserted)
+                        host_invariant("native model poll identity reused");
+                });
+            }
+        }
+        return result;
+    }
+    HostRecoveryBudgetOpening prepare_recovery_budget(HostRecoveryBudgetProbe value) noexcept {
+        return open_stream<HostRecoveryBudgetOpening>(
+            std::move(value), [](ModelHostState& state, HostRecoveryBudgetProbe input, auto done) {
+                state.prepare_recovery_budget(std::move(input), std::move(done));
+            });
+    }
+    recovery::BudgetResult finish_recovery_budget(HostRecoveryBudgetFinish value) noexcept {
+        return wait<recovery::BudgetResult>(
+            [value = std::move(value)](ModelHostState& state, auto done) mutable {
+                done(state.finish_recovery_budget(std::move(value)));
+            },
+            host_failure(FailureKind::closed), host_failure(FailureKind::unavailable));
+    }
+    HostGenerateResult generate_recovery(HostRecoveryGenerate value) noexcept {
+        return open_stream<HostGenerateResult>(
+            std::move(value), [](ModelHostState& state, HostRecoveryGenerate input, auto done) {
+                state.generate_recovery(std::move(input), std::move(done));
+            });
+    }
+    HostGenerateResult generate(HostGenerate value) noexcept {
+        return open_stream<HostGenerateResult>(
+            std::move(value), [](ModelHostState& state, HostGenerate input, auto done) {
+                state.generate(std::move(input), std::move(done));
+            });
+    }
+    HostGenerateResult prepare_keepalive(HostKeepaliveOpen value) noexcept {
+        return open_stream<HostGenerateResult>(
+            std::move(value), [](ModelHostState& state, HostKeepaliveOpen input, auto done) {
+                state.prepare_keepalive(std::move(input), std::move(done));
+            });
+    }
+
+  private:
+    template <class Result, class Input, class Start>
+    Result open_measured(GenerateOpening opening, Input input, Start start) noexcept {
+        if (!opening.seed.right || opening.seed.endpoint != opening.mount.endpoint() ||
+            !opening.timeout_ms)
+            return host_failure(FailureKind::invalid_request, Extent::not_submitted,
+                                "retained request binding mismatch");
+        if (!valid_measured_prefix(opening.projection, opening.left, opening.seed.active_input))
+            return host_failure(FailureKind::invalid_request, Extent::not_submitted,
+                                "invalid retained request prefix");
+        input.input = {std::move(opening.seed.endpoint), {}, opening.timeout_ms};
+        input.mount.emplace(std::move(opening.mount));
+        input.poll = opening.poll;
+        input.left = std::move(opening.left);
+        return open_stream<Result>(
+            std::move(input),
+            [right = std::move(opening.seed.right), projection = std::move(opening.projection),
+             start](ModelHostState& state, Input args, auto done) mutable {
+                auto wire = project_measured_input(std::move(right), std::move(projection));
+                if (auto* error = std::get_if<Failure>(&wire)) {
+                    done(Result(std::move(*error)));
+                    return;
+                }
+                start(state, std::move(args), std::move(done),
+                      std::move(std::get<ir::RequestRef>(wire)));
+            });
+    }
+
+  public:
+    HostGenerateResult generate_retained(RetainedGenerate value) noexcept {
+        if (value.response_id.empty())
+            return host_failure(FailureKind::invalid_request, Extent::not_submitted,
+                                "missing response identity");
+        auto recovery_seed = value.opening.seed.recovery;
+        return open_measured<HostGenerateResult>(
+            std::move(value.opening),
+            HostGenerate{{},
+                         std::move(value.response_id),
+                         value.stream,
+                         {},
+                         {},
+                         false,
+                         {},
+                         std::move(value.cache_scope),
+                         std::move(value.context),
+                         value.retry,
+                         std::move(value.recovery),
+                         std::move(recovery_seed)},
+            [](ModelHostState& state, HostGenerate input, auto done, ir::RequestRef right) {
+                state.generate(std::move(input), std::move(done), std::move(right));
+            });
+    }
+    HostAuxResult prepare_retained_aux(RetainedAux value) noexcept {
+        if (value.kind == AuxKind::describe_compact)
+            value.opening.poll = false;
+        return open_measured<HostAuxResult>(
+            std::move(value.opening),
+            HostAux{{}, value.kind, value.mode, value.target, {}, false, {}},
+            [](ModelHostState& state, HostAux input, auto done, ir::RequestRef right) {
+                state.prepare_aux(std::move(input), std::move(done), {}, std::move(right));
+            });
+    }
+    HostAuxResult prepare_aux(HostAux value) noexcept {
+        if (value.kind == AuxKind::describe_compact)
+            value.poll = false;
+        return open_stream<HostAuxResult>(std::move(value),
+                                          [](ModelHostState& state, HostAux input, auto done) {
+                                              state.prepare_aux(std::move(input), std::move(done));
+                                          });
+    }
+    HostBudgetOpening prepare_budget_count(HostBudgetCount input) noexcept {
+        auto& request = input.request;
+        if (request.kind != AuxKind::count || request.mode != CountMode::generation ||
+            request.target)
+            return host_failure(FailureKind::invalid_request, Extent::not_submitted,
+                                "budget count requires generation input");
+        return open_count(std::move(request), input.terms);
+    }
+    HostBudgetOpening open_retained_count(RetainedCount input) noexcept {
+        auto terms = input.seed.terms;
+        return open_measured_count(std::move(input), CountMode::generation, terms);
+    }
+    CompactStarted begin_compact(CompactStart input) noexcept {
+        return wait<CompactStarted>(
+            [input = std::move(input)](ModelHostState& state, auto done) mutable {
+                done(state.begin_compact(std::move(input)));
+            },
+            host_failure(FailureKind::closed), host_failure(FailureKind::unavailable));
+    }
+    compact::Step control_compact(compact::Control input) noexcept {
+        compact::Step refused{compact::Action::refused, 0, "native compact owner unavailable"};
+        return wait<compact::Step>(
+            [input](ModelHostState& state, auto done) { done(state.control_compact(input)); },
+            refused, refused);
+    }
+    compact::ReplayCompleted complete_compact_replay(compact::CompleteReplay input) noexcept {
+        return wait<compact::ReplayCompleted>(
+            [input](ModelHostState& state, auto done) {
+                done(state.complete_compact_replay(input));
+            },
+            host_failure(FailureKind::closed), host_failure(FailureKind::unavailable));
+    }
+    compact::FailureDisposition finish_compact(compact::Finish input) noexcept {
+        return wait<compact::FailureDisposition>(
+            [input](ModelHostState& state, auto done) { done(state.finish_compact(input)); },
+            compact::FailureDisposition::invalid, compact::FailureDisposition::invalid);
+    }
+    HostAuxResult open_owned_compact(OwnedCompactOpening input) noexcept {
+        auto operation = input.operation;
+        auto describe = operation != compact::OwnedOp::submit;
+        auto seed = input.opening.seed;
+        if (describe)
+            input.opening.poll = false;
+        return open_measured<HostAuxResult>(
+            std::move(input.opening),
+            HostAux{{},
+                    describe ? AuxKind::describe_compact : AuxKind::compact,
+                    CountMode::generation,
+                    0,
+                    {},
+                    false,
+                    {}},
+            [attempt = input.attempt, operation, seed = std::move(seed)](
+                ModelHostState& state, HostAux args, auto done, ir::RequestRef right) mutable {
+                state.prepare_owned_compact(std::move(args), attempt, operation, std::move(seed),
+                                            std::move(right), std::move(done));
+            });
+    }
+    HostBudgetOpening open_compact_count(CompactCountOpening input) noexcept {
+        auto stage = input.stage;
+        auto& opening = input.opening;
+        if (!opening.seed.right || opening.seed.endpoint != opening.mount.endpoint() ||
+            !opening.timeout_ms)
+            return host_failure(FailureKind::invalid_request, Extent::not_submitted,
+                                "retained request binding mismatch");
+        if (!valid_measured_prefix(opening.projection, opening.left, opening.seed.active_input))
+            return host_failure(FailureKind::invalid_request, Extent::not_submitted,
+                                "invalid retained request prefix");
+        auto mode = stage == compact::CountStage::source ? CountMode::compact_source
+                                                         : CountMode::generation;
+        auto facts = opening.seed.compact_facts;
+        bool poll = opening.poll && (stage != compact::CountStage::pending ||
+                                     compact::needs_pending_count(facts.estimate, facts.target));
+        HostAux args{{opening.seed.endpoint, {}, opening.timeout_ms},
+                     AuxKind::count,
+                     mode,
+                     0,
+                     std::move(opening.mount),
+                     poll,
+                     std::move(opening.left)};
+        return open_stream<HostBudgetOpening>(
+            std::move(args), [seed = std::move(opening.seed),
+                              projection = std::move(opening.projection), attempt = input.attempt,
+                              stage](ModelHostState& state, HostAux args, auto done) mutable {
+                state.prepare_compact_count(std::move(args), attempt, stage, std::move(seed),
+                                            std::move(projection), std::move(done));
+            });
+    }
+    OwnedSuccessorResult open_owned_successor(OwnedSuccessorOpening input) noexcept {
+        if (input.limits.verify || !input.timeout_ms)
+            return host_failure(FailureKind::invalid_request, Extent::not_submitted,
+                                "invalid native successor preparation");
+        return open_stream<OwnedSuccessorResult>(
+            std::move(input), [](ModelHostState& state, OwnedSuccessorOpening args, auto done) {
+                state.prepare_owned_successor(std::move(args), std::move(done));
+            });
+    }
+    HostBudgetOpening open_source_price(GenerateOpening input) noexcept {
+        auto price = input.seed.source_price;
+        return open_measured_count(std::move(input), CountMode::compact_source, price);
+    }
+
+  private:
+    template <class Opening>
+    HostBudgetOpening open_measured_count(Opening input, CountMode mode,
+                                          HostCountPolicy terms) noexcept {
+        if (!input.seed.right || input.seed.endpoint != input.mount.endpoint() || !input.timeout_ms)
+            return host_failure(FailureKind::invalid_request, Extent::not_submitted,
+                                "retained count binding mismatch");
+        if (!valid_measured_prefix(input.projection, input.left, input.seed.active_input))
+            return host_failure(FailureKind::invalid_request, Extent::not_submitted,
+                                "invalid retained count prefix binding");
+        HostAux args{{std::move(input.seed.endpoint), {}, input.timeout_ms},
+                     AuxKind::count,
+                     mode,
+                     0,
+                     std::move(input.mount),
+                     input.poll,
+                     std::move(input.left)};
+        return open_count(std::move(args), terms, std::move(input.seed.right),
+                          std::move(input.projection));
+    }
+
+    HostBudgetOpening open_count(HostAux request, HostCountPolicy terms,
+                                 ir::RequestRef retained = {},
+                                 CountProjection projection = {}) noexcept {
+        return open_stream<HostBudgetOpening>(
+            std::move(request),
+            [terms, retained = std::move(retained), projection = std::move(projection)](
+                ModelHostState& state, HostAux args, auto done) mutable {
+                if (retained) {
+                    auto wire = project_measured_input(std::move(retained), std::move(projection));
+                    if (auto* failure = std::get_if<Failure>(&wire)) {
+                        done(HostBudgetOpening(std::move(*failure)));
+                        return;
+                    }
+                    retained = std::move(std::get<ir::RequestRef>(wire));
+                }
+                state.prepare_scored_count(std::move(args), terms, std::move(retained),
+                                           std::move(done));
+            });
+    }
+
+  public:
+    HostObservation next(HostNumber number) noexcept {
+        return next_observed(number).raw();
+    }
+    HOST_OPERATION(recover_transform, HostRecoveryTransform, Observed, not_submitted)
+    HOST_OPERATION(next_observed, HostNumber, Observed, unknown)
+    HOST_OPERATION(cancel, HostNumber, CancelResult, unknown)
+    HOST_OPERATION(close, HostNumber, CloseResult, unknown)
+    HOST_OPERATION(accept_stream, HostNumber, CloseResult, unknown)
+    HOST_OPERATION(drop_keepalive, HostDropKeepalive, CloseResult, not_submitted)
+    HOST_OPERATION(activate_endpoint, std::string, CloseResult, not_submitted)
+    HOST_OPERATION(user_selected, HostAccessSelection, AccessSelectionResult, not_submitted)
+    HOST_OPERATION(retire_cache_turn, RetireCacheTurn, CacheRetireResult, not_submitted)
+    HOST_OPERATION(count, HostRequest, CountResult, not_submitted)
+    HOST_OPERATION(compact, HostCompact, CompactResult, not_submitted)
 #undef HOST_OPERATION
 };
 }

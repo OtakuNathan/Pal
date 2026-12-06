@@ -6,6 +6,6 @@ namespace pal::native_v1::model::shapes {
 // model and provider bind the stream; tier reports the effective service mode
 // and can resolve during the stream. The shape parser validates wire types.
 struct ProviderIdentity {
-  std::string generation, model, tier, provider;
+    std::string generation, model, tier, provider;
 };
 }

@@ -1,5 +1,6 @@
 #pragma once
-#if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__cpp_exceptions) || defined(__EXCEPTIONS))
+#if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) &&                                                   \
+    (defined(__cpp_exceptions) || defined(__EXCEPTIONS))
 #error "IR no-exceptions target compiled with exceptions enabled"
 #endif
 #include "pal_native/ir_ref.hpp"
@@ -29,531 +30,669 @@ namespace pal::native_v1::ir {
 using Json = nlohmann::ordered_json;
 enum class ErrorKind { syntax, limit, schema };
 struct Error {
-  ErrorKind kind;
-  // Static, payload-free diagnostic; safe to report across a boundary.
-  std::string_view diagnostic;
+    ErrorKind kind;
+    // Static, payload-free diagnostic; safe to report across a boundary.
+    std::string_view diagnostic;
 };
 template <class T> using Result = std::variant<T, Error>;
 using Status = std::optional<Error>; // empty only means a successful validation
 
 struct ShapeId {
-  std::string value;
+    std::string value;
 };
 enum class Role { system, developer, user, assistant, tool };
 enum class State { in_progress, complete, incomplete };
 enum class Scope { persistent, next_user_message };
-enum class Region { unspecified, stable_system, settled_history, active_input, active_history, active_dynamic };
+enum class Region {
+    unspecified,
+    stable_system,
+    settled_history,
+    active_input,
+    active_history,
+    active_dynamic
+};
 enum class Thinking { off, minimal, low, medium, high, xhigh, max };
 enum class ThinkingSelection { configured, lowest_supported };
 enum class ReasoningContext { automatic, current_turn, all_turns };
 struct Text {
-  std::string text;
+    std::string text;
 };
 struct Image {
-  std::string source;
-  std::optional<std::string> media_type;
+    std::string source;
+    std::optional<std::string> media_type;
 };
 struct ArtifactRef {
-  std::string artifact_id, kind, file_name, summary, status;
-  std::vector<std::string> available_actions;
+    std::string artifact_id, kind, file_name, summary, status;
+    std::vector<std::string> available_actions;
 };
 struct Reasoning {
-  std::string text;
-  bool redacted = false;
+    std::string text;
+    bool redacted = false;
 };
 struct ToolCall {
-  std::string call_id, name;
-  Json arguments = Json::object();
+    std::string call_id, name;
+    Json arguments = Json::object();
 };
 struct SnapshotRef {
-  std::string snapshot_id, path, digest;
-  std::uint64_t size_bytes;
-  std::string origin_call_id, coverage;
+    std::string snapshot_id, path, digest;
+    std::uint64_t size_bytes;
+    std::string origin_call_id, coverage;
 };
 struct ToolResult {
-  std::string call_id, name, content;
-  bool ok = true;
-  std::string status = "ok";
-  std::optional<Json> structured, context_delivery;
-  std::string replay_result_ref;
-  std::vector<SnapshotRef> snapshot_refs;
-  std::optional<Effect> effect;
+    std::string call_id, name, content;
+    bool ok = true;
+    std::string status = "ok";
+    std::optional<Json> structured, context_delivery;
+    std::string replay_result_ref;
+    std::vector<SnapshotRef> snapshot_refs;
+    std::optional<Effect> effect;
 };
 // Authored extension boundary: fixed IR fields move as native values;
 // only the two open object fields still require canonical JSON decoding.
 struct AuthoredToolResult {
-  ToolResult value;
-  std::optional<std::string> structured_json, context_delivery_json;
+    ToolResult value;
+    std::optional<std::string> structured_json, context_delivery_json;
 };
 using Part = std::variant<Text, Image, ArtifactRef, Reasoning, ToolCall, ToolResult>;
 struct Replay {
-  ShapeId shape;
-  std::string endpoint_id, model_id;
-  Json payload = Json::object();
-  std::optional<Json> source_payload;
+    ShapeId shape;
+    std::string endpoint_id, model_id;
+    Json payload = Json::object();
+    std::optional<Json> source_payload;
 };
 struct Message {
-  Role role = Role::user;
-  std::vector<Part> parts;
-  std::string message_id;
-  State state = State::complete;
-  std::string semantic_kind;
-  Region prompt_region = Region::unspecified;
-  std::optional<Replay> replay;
-  Json metadata = Json::object();
-  Scope instruction_scope = Scope::persistent;
+    Role role = Role::user;
+    std::vector<Part> parts;
+    std::string message_id;
+    State state = State::complete;
+    std::string semantic_kind;
+    Region prompt_region = Region::unspecified;
+    std::optional<Replay> replay;
+    Json metadata = Json::object();
+    Scope instruction_scope = Scope::persistent;
 };
 enum class MetadataSelection { all, model };
 inline bool history_local_field(std::string_view key) noexcept {
-  return key == "conversation_origin" || key == "conversation_timestamp" || key == "result_snapshots" || key == "continuity_part_index" ||
-         key == "continuity_id" || key == "interjection_sources" || key == "from_user_id" || key == "source_metadata" ||
-         key == "control_payload"; // historical channel ingress fields; never provider data
+    return key == "conversation_origin" || key == "conversation_timestamp" ||
+           key == "result_snapshots" || key == "continuity_part_index" || key == "continuity_id" ||
+           key == "interjection_sources" || key == "from_user_id" || key == "source_metadata" ||
+           key == "control_payload"; // historical channel ingress fields; never provider data
 }
 // Authored context metadata controls local visibility, never provider grammar.
 inline bool authored_prompt_context(Message const& message) noexcept {
-  auto flag = message.metadata.find("pal_authored");
-  return (message.role == Role::user || message.role == Role::developer) && message.semantic_kind == "pal_prompt_context" && flag != message.metadata.end() &&
-         flag->is_boolean() && flag->get<bool>();
+    auto flag = message.metadata.find("pal_authored");
+    return (message.role == Role::user || message.role == Role::developer) &&
+           message.semantic_kind == "pal_prompt_context" && flag != message.metadata.end() &&
+           flag->is_boolean() && flag->get<bool>();
 }
 inline bool authored_context_field(std::string_view key) noexcept {
-  return key == "pal_authored" || key == "scope_turn_id" || key == "context_key" || key == "context_kind" || key == "context_title" ||
-         key == "context_action" || key == "source_revision" || key == "withdrawn" || key == "event_id" || key == "replaces_revision" ||
-         key == "history_fact" || key == "checklist_active" || key == "remaining" || key == "remaining_count";
+    return key == "pal_authored" || key == "scope_turn_id" || key == "context_key" ||
+           key == "context_kind" || key == "context_title" || key == "context_action" ||
+           key == "source_revision" || key == "withdrawn" || key == "event_id" ||
+           key == "replaces_revision" || key == "history_fact" || key == "checklist_active" ||
+           key == "remaining" || key == "remaining_count";
 }
 inline bool adapted_tool_inventory(Message const& message) noexcept {
-  auto flag = message.metadata.find("protocol_tool_inventory_adapted");
-  return message.role == Role::assistant && flag != message.metadata.end() && flag->is_boolean() && flag->get<bool>();
+    auto flag = message.metadata.find("protocol_tool_inventory_adapted");
+    return message.role == Role::assistant && flag != message.metadata.end() &&
+           flag->is_boolean() && flag->get<bool>();
 }
 // Tool-authored user contexts carry arbitrary plugin satellites. Their
 // exact call-derived identity separates them from provider control fields.
 inline bool authored_tool_context(Message const& message) noexcept {
-  if(message.role != Role::user || message.replay) return false;
-  if(message.semantic_kind != "reference") {
-    auto flag = message.metadata.find("pal_authored");
-    if(message.semantic_kind != "runtime_context_skill" || flag == message.metadata.end() || !flag->is_boolean() || !flag->get<bool>()) return false;
-  }
-  auto call = message.metadata.find("source_tool_call_id"), name = message.metadata.find("source_tool_name");
-  if(call == message.metadata.end() || name == message.metadata.end() || !call->is_string() || !name->is_string()) return false;
-  auto source = std::string_view(call->get_ref<std::string const&>());
-  if(source.empty() || name->get_ref<std::string const&>().empty()) return false;
-  auto identity = std::string_view(message.message_id);
-  constexpr std::string_view prefix = "tool-context:";
-  if(!identity.starts_with(prefix)) return false;
-  identity.remove_prefix(prefix.size());
-  if(!identity.starts_with(source)) return false;
-  identity.remove_prefix(source.size());
-  if(!identity.starts_with(':')) return false;
-  identity.remove_prefix(1);
-  if(identity.empty()) return false;
-  for(auto c : identity)
-    if(c < '0' || c > '9') return false;
-  return true;
+    if (message.role != Role::user || message.replay)
+        return false;
+    if (message.semantic_kind != "reference") {
+        auto flag = message.metadata.find("pal_authored");
+        if (message.semantic_kind != "runtime_context_skill" || flag == message.metadata.end() ||
+            !flag->is_boolean() || !flag->get<bool>())
+            return false;
+    }
+    auto call = message.metadata.find("source_tool_call_id"),
+         name = message.metadata.find("source_tool_name");
+    if (call == message.metadata.end() || name == message.metadata.end() || !call->is_string() ||
+        !name->is_string())
+        return false;
+    auto source = std::string_view(call->get_ref<std::string const&>());
+    if (source.empty() || name->get_ref<std::string const&>().empty())
+        return false;
+    auto identity = std::string_view(message.message_id);
+    constexpr std::string_view prefix = "tool-context:";
+    if (!identity.starts_with(prefix))
+        return false;
+    identity.remove_prefix(prefix.size());
+    if (!identity.starts_with(source))
+        return false;
+    identity.remove_prefix(source.size());
+    if (!identity.starts_with(':'))
+        return false;
+    identity.remove_prefix(1);
+    if (identity.empty())
+        return false;
+    for (auto c : identity)
+        if (c < '0' || c > '9')
+            return false;
+    return true;
 }
 // Background observations preserve delivery provenance in the history
 // owner, not in the provider payload. Do not classify arbitrary metadata
 // or replay-bearing messages as local just because a plugin supplied it.
 inline bool authored_runtime_artifact(Message const& message) noexcept {
-  return message.role == Role::user && message.semantic_kind == "runtime_context_artifact" && !message.replay;
+    return message.role == Role::user && message.semantic_kind == "runtime_context_artifact" &&
+           !message.replay;
 }
 inline bool runtime_artifact_field(std::string_view key) noexcept {
-  return key == "delivery_failed" || key == "event_id" || key == "event_kind" || key == "origin_turn" || key == "session_id" || key == "source" ||
-         key == "observation_id" || key == "source_revision" || key == "opening_turn_id";
+    return key == "delivery_failed" || key == "event_id" || key == "event_kind" ||
+           key == "origin_turn" || key == "session_id" || key == "source" ||
+           key == "observation_id" || key == "source_revision" || key == "opening_turn_id";
 }
 enum class SummaryLocal { none, text, native_window };
 inline SummaryLocal summary_local_kind(Message const& message) noexcept {
-  if(message.role != Role::assistant || message.semantic_kind != "runtime_context_summary") return SummaryLocal::none;
-  if(message.replay) return message.replay->payload.contains("_pal_compaction") ? SummaryLocal::native_window : SummaryLocal::none;
-  auto schema = message.metadata.find("schema"), kind = message.metadata.find("kind");
-  if(schema == message.metadata.end() || !schema->is_string() || *schema != "pal.compaction.continuity.v1" || kind == message.metadata.end() ||
-     !kind->is_string() || (*kind != "pal" && *kind != "bunshin"))
-    return SummaryLocal::none;
-  return SummaryLocal::text;
+    if (message.role != Role::assistant || message.semantic_kind != "runtime_context_summary")
+        return SummaryLocal::none;
+    if (message.replay)
+        return message.replay->payload.contains("_pal_compaction") ? SummaryLocal::native_window
+                                                                   : SummaryLocal::none;
+    auto schema = message.metadata.find("schema"), kind = message.metadata.find("kind");
+    if (schema == message.metadata.end() || !schema->is_string() ||
+        *schema != "pal.compaction.continuity.v1" || kind == message.metadata.end() ||
+        !kind->is_string() || (*kind != "pal" && *kind != "bunshin"))
+        return SummaryLocal::none;
+    return SummaryLocal::text;
 }
 inline bool summary_local_field(SummaryLocal kind, std::string_view key) noexcept {
-  if(kind == SummaryLocal::text)
-    return key == "schema" || key == "kind" || key == "summary" || key == "continuity" || key == "memory_candidates" || key == "compaction_diagnostics" ||
-           key == "conversation_history";
-  if(kind == SummaryLocal::native_window) return key == "compact_source_ids" || key == "retained_result_refs" || key == "conversation_history";
-  return false;
+    if (kind == SummaryLocal::text)
+        return key == "schema" || key == "kind" || key == "summary" || key == "continuity" ||
+               key == "memory_candidates" || key == "compaction_diagnostics" ||
+               key == "conversation_history";
+    if (kind == SummaryLocal::native_window)
+        return key == "compact_source_ids" || key == "retained_result_refs" ||
+               key == "conversation_history";
+    return false;
 }
 inline bool model_local_field(Message const& message, std::string_view key) noexcept {
-  return authored_tool_context(message) || history_local_field(key) || (authored_context_field(key) && authored_prompt_context(message)) ||
-         (runtime_artifact_field(key) && authored_runtime_artifact(message)) || summary_local_field(summary_local_kind(message), key) ||
-         (key == "protocol_tool_inventory_adapted" && adapted_tool_inventory(message));
+    return authored_tool_context(message) || history_local_field(key) ||
+           (authored_context_field(key) && authored_prompt_context(message)) ||
+           (runtime_artifact_field(key) && authored_runtime_artifact(message)) ||
+           summary_local_field(summary_local_kind(message), key) ||
+           (key == "protocol_tool_inventory_adapted" && adapted_tool_inventory(message));
 }
 // A sealed batch owns its bytes and exactly one cross-owner read lineage.
 // The shared lifetime pin is independent of Lease's access authority.
 class MessageBatch {
-public:
-  using Values = std::vector<Message>;
-  using Read = lease::access::shared_access<Values const, lease::access::shared>;
+  public:
+    using Values = std::vector<Message>;
+    using Read = lease::access::shared_access<Values const, lease::access::shared>;
 
-private:
-  struct Seal {
-    Values const values;
-    Read const authority;
-    explicit Seal(Values input) : values(std::move(input)), authority(lease::access::make_ro<lease::access::shared>(values)) {}
-  };
-  std::shared_ptr<Seal const> seal_;
-  explicit MessageBatch(Values values) : seal_(std::make_shared<Seal const>(std::move(values))) {}
-  friend class NativeValues;
-  friend class MessageRange;
-  // The caller is a pinned range holding the same authority. This local
-  // standard iterator representation cannot outlive that range.
-  std::span<Message const> span(std::size_t first, std::size_t count) const noexcept {
-    if(!seal_) return {};
-    return seal_->authority.read([first, count](Values const& values) { return std::span<Message const>(values).subspan(first, count); });
-  }
-
-public:
-  class Identity {
-    std::weak_ptr<Seal const> owner_;
-    explicit Identity(MessageBatch const& batch) noexcept : owner_(batch.seal_) {}
-    friend class MessageBatch;
+  private:
+    struct Seal {
+        Values const values;
+        Read const authority;
+        explicit Seal(Values input)
+            : values(std::move(input)),
+              authority(lease::access::make_ro<lease::access::shared>(values)) {}
+    };
+    std::shared_ptr<Seal const> seal_;
+    explicit MessageBatch(Values values) : seal_(std::make_shared<Seal const>(std::move(values))) {}
+    friend class NativeValues;
+    friend class MessageRange;
+    // The caller is a pinned range holding the same authority. This local
+    // standard iterator representation cannot outlive that range.
+    std::span<Message const> span(std::size_t first, std::size_t count) const noexcept {
+        if (!seal_)
+            return {};
+        return seal_->authority.read([first, count](Values const& values) {
+            return std::span<Message const>(values).subspan(first, count);
+        });
+    }
 
   public:
-    [[nodiscard]] bool matches(MessageBatch const& batch) const noexcept { return !owner_.owner_before(batch.seal_) && !batch.seal_.owner_before(owner_); }
-    [[nodiscard]] bool expired() const noexcept { return owner_.expired(); }
-  };
-  MessageBatch() noexcept = default;
-  [[nodiscard]] Identity identity() const noexcept { return Identity(*this); }
-  explicit operator bool() const noexcept { return bool(seal_); }
-  // Existing local immutable STL views, retained for migration callers.
-  Values const& operator*() const noexcept { return seal_->values; }
-  Values const* operator->() const noexcept { return &seal_->values; }
-  template <class F> auto read(F fn) const {
-    using R = std::invoke_result_t<F, Values const&>;
-    static_assert(!std::is_reference_v<R> && !std::is_pointer_v<R> && !std::ranges::borrowed_range<R>);
-    return seal_->authority.read(std::move(fn));
-  }
-  friend bool operator==(MessageBatch const&, MessageBatch const&) = default;
+    class Identity {
+        std::weak_ptr<Seal const> owner_;
+        explicit Identity(MessageBatch const& batch) noexcept : owner_(batch.seal_) {}
+        friend class MessageBatch;
+
+      public:
+        [[nodiscard]] bool matches(MessageBatch const& batch) const noexcept {
+            return !owner_.owner_before(batch.seal_) && !batch.seal_.owner_before(owner_);
+        }
+        [[nodiscard]] bool expired() const noexcept {
+            return owner_.expired();
+        }
+    };
+    MessageBatch() noexcept = default;
+    [[nodiscard]] Identity identity() const noexcept {
+        return Identity(*this);
+    }
+    explicit operator bool() const noexcept {
+        return bool(seal_);
+    }
+    // Existing local immutable STL views, retained for migration callers.
+    Values const& operator*() const noexcept {
+        return seal_->values;
+    }
+    Values const* operator->() const noexcept {
+        return &seal_->values;
+    }
+    template <class F> auto read(F fn) const {
+        using R = std::invoke_result_t<F, Values const&>;
+        static_assert(!std::is_reference_v<R> && !std::is_pointer_v<R> &&
+                      !std::ranges::borrowed_range<R>);
+        return seal_->authority.read(std::move(fn));
+    }
+    friend bool operator==(MessageBatch const&, MessageBatch const&) = default;
 };
 // Immutable field projection. Sealed sources retain the actual owner and
 // read through its one established lineage; a local unsealed message
 // owns a scoped read Lease. No JSON reference is stored or exported.
 class MetadataView {
-  using JsonRead = lease::access::shared_access<Json const>;
-  using LocalRead = lease::access::shared_access<Message const>;
-  struct BatchSource {
-    MessageBatch batch;
-    std::size_t index;
-  };
-  using Source = std::variant<JsonRead, LocalRead, BatchSource>;
-  Source source_;
-  MetadataSelection selection_;
-  bool authored_ = false, adapted_ = false, tool_context_ = false, runtime_artifact_ = false;
-  friend struct MessageView;
-  SummaryLocal summary_ = SummaryLocal::none;
-  bool visible(std::string_view key) const noexcept {
-    return selection_ == MetadataSelection::all ||
-           (!tool_context_ && !history_local_field(key) && !(authored_ && authored_context_field(key)) && !(runtime_artifact_ && runtime_artifact_field(key)) &&
-            !(adapted_ && key == "protocol_tool_inventory_adapted") && !summary_local_field(summary_, key));
-  }
-  template <class F> auto read_message(F fn) const -> std::invoke_result_t<F, Message const&> {
-    using R = std::invoke_result_t<F, Message const&>;
-    if(auto* local = std::get_if<LocalRead>(&source_)) return local->read(std::move(fn));
-    if(auto* sealed = std::get_if<BatchSource>(&source_))
-      return sealed->batch.read([index = sealed->index, fn = std::move(fn)](MessageBatch::Values const& values) mutable -> R { return fn(values[index]); });
-    std::terminate(); // a standalone JSON projection has no enclosing message
-  }
-  template <class F> auto read_fields(F fn) const {
-    using R = std::invoke_result_t<F, Json const&>;
-    if(auto* json = std::get_if<JsonRead>(&source_)) return json->read(std::move(fn));
-    return read_message([fn = std::move(fn)](Message const& m) mutable -> R { return fn(m.metadata); });
-  }
-  void classify() noexcept {
-    read_message([this](Message const& message) {
-      authored_ = authored_prompt_context(message);
-      adapted_ = adapted_tool_inventory(message);
-      tool_context_ = authored_tool_context(message);
-      runtime_artifact_ = authored_runtime_artifact(message);
-      summary_ = summary_local_kind(message);
-    });
-  }
+    using JsonRead = lease::access::shared_access<Json const>;
+    using LocalRead = lease::access::shared_access<Message const>;
+    struct BatchSource {
+        MessageBatch batch;
+        std::size_t index;
+    };
+    using Source = std::variant<JsonRead, LocalRead, BatchSource>;
+    Source source_;
+    MetadataSelection selection_;
+    bool authored_ = false, adapted_ = false, tool_context_ = false, runtime_artifact_ = false;
+    friend struct MessageView;
+    SummaryLocal summary_ = SummaryLocal::none;
+    bool visible(std::string_view key) const noexcept {
+        return selection_ == MetadataSelection::all ||
+               (!tool_context_ && !history_local_field(key) &&
+                !(authored_ && authored_context_field(key)) &&
+                !(runtime_artifact_ && runtime_artifact_field(key)) &&
+                !(adapted_ && key == "protocol_tool_inventory_adapted") &&
+                !summary_local_field(summary_, key));
+    }
+    template <class F> auto read_message(F fn) const -> std::invoke_result_t<F, Message const&> {
+        using R = std::invoke_result_t<F, Message const&>;
+        if (auto* local = std::get_if<LocalRead>(&source_))
+            return local->read(std::move(fn));
+        if (auto* sealed = std::get_if<BatchSource>(&source_))
+            return sealed->batch.read(
+                [index = sealed->index, fn = std::move(fn)](
+                    MessageBatch::Values const& values) mutable -> R { return fn(values[index]); });
+        std::terminate(); // a standalone JSON projection has no enclosing message
+    }
+    template <class F> auto read_fields(F fn) const {
+        using R = std::invoke_result_t<F, Json const&>;
+        if (auto* json = std::get_if<JsonRead>(&source_))
+            return json->read(std::move(fn));
+        return read_message(
+            [fn = std::move(fn)](Message const& m) mutable -> R { return fn(m.metadata); });
+    }
+    void classify() noexcept {
+        read_message([this](Message const& message) {
+            authored_ = authored_prompt_context(message);
+            adapted_ = adapted_tool_inventory(message);
+            tool_context_ = authored_tool_context(message);
+            runtime_artifact_ = authored_runtime_artifact(message);
+            summary_ = summary_local_kind(message);
+        });
+    }
 
-public:
-  MetadataView(Json const& fields, MetadataSelection selection) noexcept : source_(lease::access::make_ro(fields)), selection_(selection) {}
-  MetadataView(Json&&, MetadataSelection) = delete;
-  MetadataView(Message const& message, MetadataSelection selection) noexcept : source_(lease::access::make_ro(message)), selection_(selection) { classify(); }
-  MetadataView(Message&&, MetadataSelection) = delete;
+  public:
+    MetadataView(Json const& fields, MetadataSelection selection) noexcept
+        : source_(lease::access::make_ro(fields)), selection_(selection) {}
+    MetadataView(Json&&, MetadataSelection) = delete;
+    MetadataView(Message const& message, MetadataSelection selection) noexcept
+        : source_(lease::access::make_ro(message)), selection_(selection) {
+        classify();
+    }
+    MetadataView(Message&&, MetadataSelection) = delete;
 
-private:
-  MetadataView(MessageBatch batch, std::size_t index, MetadataSelection selection) noexcept
-      : source_(BatchSource{std::move(batch), index}), selection_(selection) {
-    classify();
-  }
+  private:
+    MetadataView(MessageBatch batch, std::size_t index, MetadataSelection selection) noexcept
+        : source_(BatchSource{std::move(batch), index}), selection_(selection) {
+        classify();
+    }
 
-public:
-  bool is_object() const noexcept {
-    return read_fields([](Json const& fields) { return fields.is_object(); });
-  }
-  bool tool_context() const noexcept { return tool_context_; }
-  std::size_t size() const {
-    return read_fields([this](Json const& fields) {
-      if(selection_ == MetadataSelection::all) return fields.size();
-      std::size_t count = 0;
-      for(auto it = fields.begin(); it != fields.end(); ++it) count += visible(it.key());
-      return count;
-    });
-  }
-  [[nodiscard]] bool continuity_start() const noexcept {
-    if(tool_context_) return false;
-    return read_fields([](Json const& fields) {
-      auto value = fields.find("continuity_part_index");
-      return value != fields.end() && ((value->is_number() && *value == 0) || (value->is_boolean() && !value->get<bool>()));
-    });
-  }
-  [[nodiscard]] bool contains(std::string_view key) const {
-    return visible(key) && read_fields([key](Json const& fields) { return fields.contains(key); });
-  }
-  [[nodiscard]] bool same_visible_field(MetadataView other, std::string_view key) const {
-    if(!visible(key) || !other.visible(key)) return false;
-    return read_fields([key, other = std::move(other)](Json const& fields) {
-      auto a = fields.find(key);
-      if(a == fields.end()) return false;
-      return other.read_fields([key, address = std::addressof(*a)](Json const& right) {
-        auto b = right.find(key);
-        return b != right.end() && address == std::addressof(*b);
-      });
-    });
-  }
-  template <class R, class F> [[nodiscard]] R read_field(std::string_view key, R absent, F fn) const {
-    static_assert(!std::is_pointer_v<R> && !std::is_reference_v<R> && !std::ranges::borrowed_range<R>);
-    if(!visible(key)) return absent;
-    return read_fields([key, absent = std::move(absent), fn = std::move(fn)](Json const& fields) mutable -> R {
-      auto it = fields.find(key);
-      if(it == fields.end()) return std::move(absent);
-      return fn(*it);
-    });
-  }
-  [[nodiscard]] bool is_true(std::string_view key) const {
-    return read_field(key, false, [](Json const& value) { return value.is_boolean() && value.get<bool>(); });
-  }
-  Json materialize() const {
-    return read_fields([this](Json const& fields) {
-      if(selection_ == MetadataSelection::all) return fields;
-      Json out = Json::object();
-      for(auto it = fields.begin(); it != fields.end(); ++it)
-        if(visible(it.key())) out[it.key()] = it.value();
-      return out;
-    });
-  }
+  public:
+    bool is_object() const noexcept {
+        return read_fields([](Json const& fields) { return fields.is_object(); });
+    }
+    bool tool_context() const noexcept {
+        return tool_context_;
+    }
+    std::size_t size() const {
+        return read_fields([this](Json const& fields) {
+            if (selection_ == MetadataSelection::all)
+                return fields.size();
+            std::size_t count = 0;
+            for (auto it = fields.begin(); it != fields.end(); ++it)
+                count += visible(it.key());
+            return count;
+        });
+    }
+    [[nodiscard]] bool continuity_start() const noexcept {
+        if (tool_context_)
+            return false;
+        return read_fields([](Json const& fields) {
+            auto value = fields.find("continuity_part_index");
+            return value != fields.end() && ((value->is_number() && *value == 0) ||
+                                             (value->is_boolean() && !value->get<bool>()));
+        });
+    }
+    [[nodiscard]] bool contains(std::string_view key) const {
+        return visible(key) &&
+               read_fields([key](Json const& fields) { return fields.contains(key); });
+    }
+    [[nodiscard]] bool same_visible_field(MetadataView other, std::string_view key) const {
+        if (!visible(key) || !other.visible(key))
+            return false;
+        return read_fields([key, other = std::move(other)](Json const& fields) {
+            auto a = fields.find(key);
+            if (a == fields.end())
+                return false;
+            return other.read_fields([key, address = std::addressof(*a)](Json const& right) {
+                auto b = right.find(key);
+                return b != right.end() && address == std::addressof(*b);
+            });
+        });
+    }
+    template <class R, class F>
+    [[nodiscard]] R read_field(std::string_view key, R absent, F fn) const {
+        static_assert(!std::is_pointer_v<R> && !std::is_reference_v<R> &&
+                      !std::ranges::borrowed_range<R>);
+        if (!visible(key))
+            return absent;
+        return read_fields(
+            [key, absent = std::move(absent), fn = std::move(fn)](Json const& fields) mutable -> R {
+                auto it = fields.find(key);
+                if (it == fields.end())
+                    return std::move(absent);
+                return fn(*it);
+            });
+    }
+    [[nodiscard]] bool is_true(std::string_view key) const {
+        return read_field(
+            key, false, [](Json const& value) { return value.is_boolean() && value.get<bool>(); });
+    }
+    Json materialize() const {
+        return read_fields([this](Json const& fields) {
+            if (selection_ == MetadataSelection::all)
+                return fields;
+            Json out = Json::object();
+            for (auto it = fields.begin(); it != fields.end(); ++it)
+                if (visible(it.key()))
+                    out[it.key()] = it.value();
+            return out;
+        });
+    }
 };
 struct MessageView {
-  Role role;
-  std::span<Part const> const parts;
-  std::string_view const message_id;
-  State state;
-  std::string_view const semantic_kind;
-  Region prompt_region;
-  bool const replay;
-  Scope instruction_scope;
-  // The metadata projection retains the shared seal or a scoped local
-  // message authority. Span/string views above are bounded by this pin.
-  MetadataView const metadata;
-  MessageView(Message const& m, MetadataSelection selection = MetadataSelection::all, std::optional<Region> region = {}) noexcept
-      : role(m.role), parts(m.parts), message_id(m.message_id), state(m.state), semantic_kind(m.semantic_kind), prompt_region(region.value_or(m.prompt_region)),
-        replay(bool(m.replay)), instruction_scope(m.instruction_scope), metadata(m, selection) {}
-  MessageView(Message&&, MetadataSelection = MetadataSelection::all, std::optional<Region> = {}) = delete;
-  template <class F> auto read_optional_replay(F fn) const {
-    using R = std::invoke_result_t<F, std::optional<Replay> const&>;
-    static_assert(!std::is_reference_v<R> && !std::is_pointer_v<R> && !std::ranges::borrowed_range<R>);
-    return metadata.read_message([fn = std::move(fn)](Message const& m) mutable -> R { return fn(m.replay); });
-  }
-  template <class F> auto read_replay(F fn) const {
-    return read_optional_replay([fn = std::move(fn)](std::optional<Replay> const& value) mutable {
-      if(!value) std::terminate(); // callers must first test replay presence
-      return fn(*value);
-    });
-  }
-  [[nodiscard]] bool same_replay_storage(MessageView other) const noexcept {
-    return read_optional_replay([&](std::optional<Replay> const& left) {
-      return other.read_optional_replay([&](std::optional<Replay> const& right) { return std::addressof(left) == std::addressof(right); });
-    });
-  }
+    Role role;
+    std::span<Part const> const parts;
+    std::string_view const message_id;
+    State state;
+    std::string_view const semantic_kind;
+    Region prompt_region;
+    bool const replay;
+    Scope instruction_scope;
+    // The metadata projection retains the shared seal or a scoped local
+    // message authority. Span/string views above are bounded by this pin.
+    MetadataView const metadata;
+    MessageView(Message const& m, MetadataSelection selection = MetadataSelection::all,
+                std::optional<Region> region = {}) noexcept
+        : role(m.role), parts(m.parts), message_id(m.message_id), state(m.state),
+          semantic_kind(m.semantic_kind), prompt_region(region.value_or(m.prompt_region)),
+          replay(bool(m.replay)), instruction_scope(m.instruction_scope), metadata(m, selection) {}
+    MessageView(Message&&, MetadataSelection = MetadataSelection::all,
+                std::optional<Region> = {}) = delete;
+    template <class F> auto read_optional_replay(F fn) const {
+        using R = std::invoke_result_t<F, std::optional<Replay> const&>;
+        static_assert(!std::is_reference_v<R> && !std::is_pointer_v<R> &&
+                      !std::ranges::borrowed_range<R>);
+        return metadata.read_message(
+            [fn = std::move(fn)](Message const& m) mutable -> R { return fn(m.replay); });
+    }
+    template <class F> auto read_replay(F fn) const {
+        return read_optional_replay(
+            [fn = std::move(fn)](std::optional<Replay> const& value) mutable {
+                if (!value)
+                    std::terminate(); // callers must first test replay presence
+                return fn(*value);
+            });
+    }
+    [[nodiscard]] bool same_replay_storage(MessageView other) const noexcept {
+        return read_optional_replay([&](std::optional<Replay> const& left) {
+            return other.read_optional_replay([&](std::optional<Replay> const& right) {
+                return std::addressof(left) == std::addressof(right);
+            });
+        });
+    }
 
-private:
-  friend struct ReadMessage;
-  MessageView(MessageBatch batch, std::size_t index, MetadataSelection selection, std::optional<Region> region = {}) noexcept
-      : role((*batch)[index].role), parts((*batch)[index].parts), message_id((*batch)[index].message_id), state((*batch)[index].state),
-        semantic_kind((*batch)[index].semantic_kind), prompt_region(region.value_or((*batch)[index].prompt_region)), replay(bool((*batch)[index].replay)),
-        instruction_scope((*batch)[index].instruction_scope), metadata(std::move(batch), index, selection) {}
+  private:
+    friend struct ReadMessage;
+    MessageView(MessageBatch batch, std::size_t index, MetadataSelection selection,
+                std::optional<Region> region = {}) noexcept
+        : role((*batch)[index].role), parts((*batch)[index].parts),
+          message_id((*batch)[index].message_id), state((*batch)[index].state),
+          semantic_kind((*batch)[index].semantic_kind),
+          prompt_region(region.value_or((*batch)[index].prompt_region)),
+          replay(bool((*batch)[index].replay)),
+          instruction_scope((*batch)[index].instruction_scope),
+          metadata(std::move(batch), index, selection) {}
 };
 struct ReadMessage {
-  MetadataSelection selection;
-  std::optional<Region> region;
-  MessageBatch batch;
-  MessageView operator()(Message const& m) const noexcept {
-    if(!batch) return {m, selection, region};
-    auto index = batch.read([address = std::addressof(m)](MessageBatch::Values const& values) { return static_cast<std::size_t>(address - values.data()); });
-    return MessageView(batch, index, selection, region);
-  }
+    MetadataSelection selection;
+    std::optional<Region> region;
+    MessageBatch batch;
+    MessageView operator()(Message const& m) const noexcept {
+        if (!batch)
+            return {m, selection, region};
+        auto index = batch.read([address = std::addressof(m)](MessageBatch::Values const& values) {
+            return static_cast<std::size_t>(address - values.data());
+        });
+        return MessageView(batch, index, selection, region);
+    }
 };
 class MessageRange : private std::ranges::transform_view<std::span<Message const>, ReadMessage> {
-  using View = std::ranges::transform_view<std::span<Message const>, ReadMessage>;
-  // The transform functor pins the seal and its existing read lineage.
-  // Standard iterators borrow the range locally.
+    using View = std::ranges::transform_view<std::span<Message const>, ReadMessage>;
+    // The transform functor pins the seal and its existing read lineage.
+    // Standard iterators borrow the range locally.
 
-  friend class MessageSlice;
-  MessageRange(MessageBatch batch, std::size_t first, std::size_t count, MetadataSelection selection = MetadataSelection::all,
-               std::optional<Region> region = {}) noexcept
-      : View(batch.span(first, count), ReadMessage{selection, region, batch}) {}
+    friend class MessageSlice;
+    MessageRange(MessageBatch batch, std::size_t first, std::size_t count,
+                 MetadataSelection selection = MetadataSelection::all,
+                 std::optional<Region> region = {}) noexcept
+        : View(batch.span(first, count), ReadMessage{selection, region, batch}) {}
 
-public:
-  MessageRange(MessageBatch batch) noexcept : MessageRange(std::move(batch), 0, std::dynamic_extent) {}
-  MessageRange(std::span<Message const> values, MetadataSelection selection = MetadataSelection::all, std::optional<Region> region = {}) noexcept
-      : View(values, ReadMessage{selection, region, {}}) {}
-  MessageRange(std::vector<Message> const& values) noexcept : MessageRange(std::span<Message const>(values)) {}
-  MessageRange(std::vector<Message>&&) = delete;
-  // Transform iterators borrow the range as well as its pinned messages.
-  auto begin() const& { return View::begin(); }
-  auto end() const& { return View::end(); }
-  auto begin() const&& = delete;
-  auto end() const&& = delete;
-  using View::size;
-  using View::operator[];
-  using View::front;
-  using View::empty;
+  public:
+    MessageRange(MessageBatch batch) noexcept
+        : MessageRange(std::move(batch), 0, std::dynamic_extent) {}
+    MessageRange(std::span<Message const> values,
+                 MetadataSelection selection = MetadataSelection::all,
+                 std::optional<Region> region = {}) noexcept
+        : View(values, ReadMessage{selection, region, {}}) {}
+    MessageRange(std::vector<Message> const& values) noexcept
+        : MessageRange(std::span<Message const>(values)) {}
+    MessageRange(std::vector<Message>&&) = delete;
+    // Transform iterators borrow the range as well as its pinned messages.
+    auto begin() const& {
+        return View::begin();
+    }
+    auto end() const& {
+        return View::end();
+    }
+    auto begin() const&& = delete;
+    auto end() const&& = delete;
+    using View::size;
+    using View::operator[];
+    using View::front;
+    using View::empty;
 };
 struct ToolDefinition {
-  std::string name, description;
-  Json input_schema = Json::object();
+    std::string name, description;
+    Json input_schema = Json::object();
 };
 struct ToolSurface {
-  std::vector<ToolDefinition> definitions;
-  bool unique_names;
+    std::vector<ToolDefinition> definitions;
+    bool unique_names;
 };
 using ToolBatch = Ref<ToolSurface>;
 inline std::span<ToolDefinition const> tool_definitions(ToolBatch const& batch) noexcept {
-  return batch ? std::span<ToolDefinition const>(batch->definitions) : std::span<ToolDefinition const>{};
+    return batch ? std::span<ToolDefinition const>(batch->definitions)
+                 : std::span<ToolDefinition const>{};
 }
 std::span<ToolDefinition const> tool_definitions(ToolBatch const&&) = delete;
 // Detached effective settings, resolved before request assembly.
 struct ResolvedPolicy {
-  std::uint64_t max_output_tokens;
-  std::optional<Thinking> thinking_level;
-  std::optional<std::uint64_t> thinking_budget_tokens;
-  ThinkingSelection thinking_selection;
-  std::optional<ReasoningContext> reasoning_context;
+    std::uint64_t max_output_tokens;
+    std::optional<Thinking> thinking_level;
+    std::optional<std::uint64_t> thinking_budget_tokens;
+    ThinkingSelection thinking_selection;
+    std::optional<ReasoningContext> reasoning_context;
 };
 struct Policy {
-  std::uint64_t max_output_tokens = 0;
-  std::optional<double> temperature;
-  std::optional<Thinking> thinking_level;
-  std::optional<std::uint64_t> thinking_budget_tokens;
-  std::string tool_choice = "auto";
-  ThinkingSelection thinking_selection = ThinkingSelection::configured;
-  std::optional<ReasoningContext> reasoning_context;
+    std::uint64_t max_output_tokens = 0;
+    std::optional<double> temperature;
+    std::optional<Thinking> thinking_level;
+    std::optional<std::uint64_t> thinking_budget_tokens;
+    std::string tool_choice = "auto";
+    ThinkingSelection thinking_selection = ThinkingSelection::configured;
+    std::optional<ReasoningContext> reasoning_context;
 };
 class MessageSlice {
-  friend class NativeValues;
-  MessageBatch batch_;
-  std::size_t first_, count_;
-  std::optional<Region> region_;
-  MetadataSelection metadata_ = MetadataSelection::all;
-  MessageSlice(MessageBatch batch, std::size_t first, std::size_t count, std::optional<Region> region = {},
-               MetadataSelection metadata = MetadataSelection::all) noexcept
-      : batch_(std::move(batch)), first_(first), count_(count), region_(region), metadata_(metadata) {}
-  MetadataSelection effective(MetadataSelection selection) const noexcept {
-    return metadata_ == MetadataSelection::model ? MetadataSelection::model : selection;
-  }
-  MessageSlice subrange(std::size_t first, std::size_t count, std::optional<Region> region, MetadataSelection selection) const noexcept {
-    return MessageSlice(batch_, first_ + first, count, region ? region : region_, effective(selection));
-  }
-
-public:
-  class View;
-  class Identity {
-    MessageBatch::Identity batch_;
-    std::size_t first_, count_;
-    MetadataSelection selection_;
-    std::optional<Region> region_;
-    friend class View;
-    Identity(MessageBatch::Identity batch, std::size_t first, std::size_t count, MetadataSelection selection, std::optional<Region> region) noexcept
-        : batch_(std::move(batch)), first_(first), count_(count), selection_(selection), region_(region) {}
-
-  public:
-    [[nodiscard]] bool matches(View) const noexcept;
-  };
-  class View {
+    friend class NativeValues;
     MessageBatch batch_;
     std::size_t first_, count_;
-    MetadataSelection selection_;
     std::optional<Region> region_;
-    friend class Identity;
-    friend class MessageSlice;
-    View(MessageBatch batch, std::size_t first, std::size_t count, MetadataSelection selection, std::optional<Region> region) noexcept
-        : batch_(std::move(batch)), first_(first), count_(count), selection_(selection), region_(region) {}
+    MetadataSelection metadata_ = MetadataSelection::all;
+    MessageSlice(MessageBatch batch, std::size_t first, std::size_t count,
+                 std::optional<Region> region = {},
+                 MetadataSelection metadata = MetadataSelection::all) noexcept
+        : batch_(std::move(batch)), first_(first), count_(count), region_(region),
+          metadata_(metadata) {}
+    MetadataSelection effective(MetadataSelection selection) const noexcept {
+        return metadata_ == MetadataSelection::model ? MetadataSelection::model : selection;
+    }
+    MessageSlice subrange(std::size_t first, std::size_t count, std::optional<Region> region,
+                          MetadataSelection selection) const noexcept {
+        return MessageSlice(batch_, first_ + first, count, region ? region : region_,
+                            effective(selection));
+    }
 
   public:
-    [[nodiscard]] Identity identity() const noexcept { return {batch_.identity(), first_, count_, selection_, region_}; }
-    [[nodiscard]] MessageRange messages() const& noexcept { return {batch_, first_, count_, selection_, region_}; }
-    [[nodiscard]] MessageRange messages() && noexcept { return {std::move(batch_), first_, count_, selection_, region_}; }
-  };
-  [[nodiscard]] View view(MetadataSelection selection = MetadataSelection::all) const& noexcept {
-    return {batch_, first_, count_, effective(selection), region_};
-  }
-  View view(MetadataSelection = MetadataSelection::all) const&& = delete;
-  [[nodiscard]] static Result<MessageSlice> select(MessageBatch const& batch, std::size_t first, std::size_t count) {
-    if(!batch || first > batch->size() || count > batch->size() - first) return Error{ErrorKind::schema, "invalid frozen input range"};
-    return MessageSlice(batch, first, count);
-  }
-  [[nodiscard]] bool extend(MessageBatch const& owner, std::size_t index) noexcept {
-    if(!batch_ || owner != batch_ || region_ || metadata_ != MetadataSelection::all || index != first_ + count_ || index >= batch_->size()) return false;
-    ++count_;
-    return true;
-  }
-  [[nodiscard]] explicit operator bool() const noexcept { return bool(batch_); }
+    class View;
+    class Identity {
+        MessageBatch::Identity batch_;
+        std::size_t first_, count_;
+        MetadataSelection selection_;
+        std::optional<Region> region_;
+        friend class View;
+        Identity(MessageBatch::Identity batch, std::size_t first, std::size_t count,
+                 MetadataSelection selection, std::optional<Region> region) noexcept
+            : batch_(std::move(batch)), first_(first), count_(count), selection_(selection),
+              region_(region) {}
+
+      public:
+        [[nodiscard]] bool matches(View) const noexcept;
+    };
+    class View {
+        MessageBatch batch_;
+        std::size_t first_, count_;
+        MetadataSelection selection_;
+        std::optional<Region> region_;
+        friend class Identity;
+        friend class MessageSlice;
+        View(MessageBatch batch, std::size_t first, std::size_t count, MetadataSelection selection,
+             std::optional<Region> region) noexcept
+            : batch_(std::move(batch)), first_(first), count_(count), selection_(selection),
+              region_(region) {}
+
+      public:
+        [[nodiscard]] Identity identity() const noexcept {
+            return {batch_.identity(), first_, count_, selection_, region_};
+        }
+        [[nodiscard]] MessageRange messages() const& noexcept {
+            return {batch_, first_, count_, selection_, region_};
+        }
+        [[nodiscard]] MessageRange messages() && noexcept {
+            return {std::move(batch_), first_, count_, selection_, region_};
+        }
+    };
+    [[nodiscard]] View view(MetadataSelection selection = MetadataSelection::all) const& noexcept {
+        return {batch_, first_, count_, effective(selection), region_};
+    }
+    View view(MetadataSelection = MetadataSelection::all) const&& = delete;
+    [[nodiscard]] static Result<MessageSlice> select(MessageBatch const& batch, std::size_t first,
+                                                     std::size_t count) {
+        if (!batch || first > batch->size() || count > batch->size() - first)
+            return Error{ErrorKind::schema, "invalid frozen input range"};
+        return MessageSlice(batch, first, count);
+    }
+    [[nodiscard]] bool extend(MessageBatch const& owner, std::size_t index) noexcept {
+        if (!batch_ || owner != batch_ || region_ || metadata_ != MetadataSelection::all ||
+            index != first_ + count_ || index >= batch_->size())
+            return false;
+        ++count_;
+        return true;
+    }
+    [[nodiscard]] explicit operator bool() const noexcept {
+        return bool(batch_);
+    }
 };
 inline bool MessageSlice::Identity::matches(View view) const noexcept {
-  return selection_ == view.selection_ && region_ == view.region_ && first_ == view.first_ && count_ == view.count_ && batch_.matches(view.batch_);
+    return selection_ == view.selection_ && region_ == view.region_ && first_ == view.first_ &&
+           count_ == view.count_ && batch_.matches(view.batch_);
 }
 class MessageSlices {
-  using Inventory = Ref<std::vector<MessageSlice>>;
-  Inventory inventory_;
-  MetadataSelection selection_;
-  friend class NativeValues;
-  MessageSlices(Inventory ranges, std::size_t count, MetadataSelection selection) noexcept
-      : inventory_(std::move(ranges)), selection_(selection), count(count) {}
+    using Inventory = Ref<std::vector<MessageSlice>>;
+    Inventory inventory_;
+    MetadataSelection selection_;
+    friend class NativeValues;
+    MessageSlices(Inventory ranges, std::size_t count, MetadataSelection selection) noexcept
+        : inventory_(std::move(ranges)), selection_(selection), count(count) {}
 
-public:
-  std::size_t const count;
-  [[nodiscard]] auto slices() const& noexcept {
-    return *inventory_ | std::views::transform([selection = selection_](MessageSlice const& s) { return s.view(selection); });
-  }
-  auto slices() const&& = delete;
+  public:
+    std::size_t const count;
+    [[nodiscard]] auto slices() const& noexcept {
+        return *inventory_ | std::views::transform([selection = selection_](MessageSlice const& s) {
+            return s.view(selection);
+        });
+    }
+    auto slices() const&& = delete;
 };
 using FrozenInput = Ref<MessageSlices>;
 using InputPin = std::variant<MessageBatch, FrozenInput>;
 // A detached range selector; region is satellite metadata, never a
 // mutation or copy of the underlying message and its replay payload.
 struct InputRange {
-  InputPin source;
-  std::size_t first, count;
-  std::optional<Region> region;
+    InputPin source;
+    std::size_t first, count;
+    std::optional<Region> region;
 };
 // Exact model-facing active R ranges, distinct from a detached compact
 // source or frozen L. The seal owns the projected values, not a table.
 class ActiveInput {
-  FrozenInput value_;
-  explicit ActiveInput(FrozenInput value) noexcept : value_(std::move(value)) {}
-  friend class NativeValues;
+    FrozenInput value_;
+    explicit ActiveInput(FrozenInput value) noexcept : value_(std::move(value)) {}
+    friend class NativeValues;
 
-public:
-  ActiveInput() noexcept = default;
-  explicit operator bool() const noexcept { return bool(value_); }
-  MessageSlices const* operator->() const noexcept { return value_.operator->(); }
-  FrozenInput pin() const noexcept { return value_; }
-  friend bool operator==(ActiveInput const&, ActiveInput const&) = default;
+  public:
+    ActiveInput() noexcept = default;
+    explicit operator bool() const noexcept {
+        return bool(value_);
+    }
+    MessageSlices const* operator->() const noexcept {
+        return value_.operator->();
+    }
+    FrozenInput pin() const noexcept {
+        return value_;
+    }
+    friend bool operator==(ActiveInput const&, ActiveInput const&) = default;
 };
 
 // Provider-neutral semantic assistant fragments. These are immutable
 // detached values, not transport state or execution authority.
 enum class AssistantItemKind { message, reasoning, tool_call, unknown };
 struct AssistantItemCommit {
-  std::string item_id;
-  AssistantItemKind kind;
-  std::optional<std::string> tool_call_id;
+    std::string item_id;
+    AssistantItemKind kind;
+    std::optional<std::string> tool_call_id;
 };
 using AssistantDelta = std::variant<Text, Reasoning, ToolCall, AssistantItemCommit>;
 using AssistantDeltaRef = Ref<AssistantDelta>;
@@ -561,97 +700,111 @@ using AssistantDeltaRef = Ref<AssistantDelta>;
 // balanced tree, so one receipt pins O(log n) roots, not a cumulative copy
 // of text or an unbounded recursively destroyed linked chain.
 struct AssistantPreviewNode {
-  std::size_t count;
-  AssistantDeltaRef delta;
-  std::shared_ptr<const AssistantPreviewNode> left, right;
+    std::size_t count;
+    AssistantDeltaRef delta;
+    std::shared_ptr<const AssistantPreviewNode> left, right;
 };
 enum class PreviewPartKind { none, text, reasoning, tool };
 struct AssistantPreview {
-  std::vector<std::shared_ptr<const AssistantPreviewNode>> roots;
-  std::uint64_t sequence = 0;
-  std::size_t part_count = 0;
-  bool has_tool_calls = false;
-  PreviewPartKind last = PreviewPartKind::none;
-  bool last_redacted = false;
+    std::vector<std::shared_ptr<const AssistantPreviewNode>> roots;
+    std::uint64_t sequence = 0;
+    std::size_t part_count = 0;
+    bool has_tool_calls = false;
+    PreviewPartKind last = PreviewPartKind::none;
+    bool last_redacted = false;
 };
 using AssistantPreviewRef = Ref<AssistantPreview>;
 // Derived, immutable projection view from the history owner. The stamp
 // identifies the owner's cut; object identity, not a caller-supplied stamp,
 // is the proof that already encoded wire bytes still belong to this value.
 struct LeftStamp {
-  std::string incarnation, cut_id;
-  std::uint64_t cut_revision = 0, left_generation = 0;
+    std::string incarnation, cut_id;
+    std::uint64_t cut_revision = 0, left_generation = 0;
 };
 struct FrozenLeft;
 using FrozenLeftRef = Ref<FrozenLeft>;
 struct FrozenLeftData {
-  LeftStamp stamp;
-  FrozenLeftRef parent;
-  MessageBatch segment;
-  std::size_t message_count, depth;
+    LeftStamp stamp;
+    FrozenLeftRef parent;
+    MessageBatch segment;
+    std::size_t message_count, depth;
 };
 class FrozenLeft final {
-  const FrozenLeftData data_;
-  lease::access::shared_access<FrozenLeftData const> read_;
+    const FrozenLeftData data_;
+    lease::access::shared_access<FrozenLeftData const> read_;
 
-public:
-  explicit FrozenLeft(FrozenLeftData data) : data_(std::move(data)), read_(lease::access::make_ro(data_)) {}
-  FrozenLeft(FrozenLeft const&) = delete;
-  FrozenLeft& operator=(FrozenLeft const&) = delete;
-  // Borrow only on the owner loop. The enclosing Ref pins the stable
-  // referent; Lease expresses access, not lifetime. Do not escape a view.
-  template <class F> auto read(F fn) const {
-    using Result = std::invoke_result_t<F, FrozenLeftData const&>;
-    static_assert(std::is_void_v<Result> || std::is_integral_v<Result> || std::is_same_v<Result, FrozenLeftRef> || std::is_same_v<Result, MessageBatch> ||
-                      std::is_same_v<Result, LeftStamp>,
-                  "frozen read returns only owning/scalar values, not a borrowed view");
-    auto ro = read_;
-    return ro.read(std::move(fn));
-  }
+  public:
+    explicit FrozenLeft(FrozenLeftData data)
+        : data_(std::move(data)), read_(lease::access::make_ro(data_)) {}
+    FrozenLeft(FrozenLeft const&) = delete;
+    FrozenLeft& operator=(FrozenLeft const&) = delete;
+    // Borrow only on the owner loop. The enclosing Ref pins the stable
+    // referent; Lease expresses access, not lifetime. Do not escape a view.
+    template <class F> auto read(F fn) const {
+        using Result = std::invoke_result_t<F, FrozenLeftData const&>;
+        static_assert(std::is_void_v<Result> || std::is_integral_v<Result> ||
+                          std::is_same_v<Result, FrozenLeftRef> ||
+                          std::is_same_v<Result, MessageBatch> || std::is_same_v<Result, LeftStamp>,
+                      "frozen read returns only owning/scalar values, not a borrowed view");
+        auto ro = read_;
+        return ro.read(std::move(fn));
+    }
 };
 struct Request {
-  MessageBatch messages;
-  ToolBatch tools;
-  Policy policy;
-  std::optional<std::string> model_hint;
-  std::string logical_scope_id;
-  Json metadata = Json::object();
-  std::string request_instructions;
-  // If present, messages is the mutable/current R projection only.
-  // The sealed L chain is not rescanned at the request boundary.
-  FrozenLeftRef left = {};
-  FrozenInput frozen_input{}; // Detached operation prefix, independent of generation promotion.
-  ActiveInput active_input{}; // Ordered after L / detached leading input, before authored tail.
-  bool has_prefix() const noexcept { return bool(left) || bool(frozen_input) || bool(active_input); }
+    MessageBatch messages;
+    ToolBatch tools;
+    Policy policy;
+    std::optional<std::string> model_hint;
+    std::string logical_scope_id;
+    Json metadata = Json::object();
+    std::string request_instructions;
+    // If present, messages is the mutable/current R projection only.
+    // The sealed L chain is not rescanned at the request boundary.
+    FrozenLeftRef left = {};
+    FrozenInput frozen_input{}; // Detached operation prefix, independent of generation promotion.
+    ActiveInput active_input{}; // Ordered after L / detached leading input, before authored tail.
+    bool has_prefix() const noexcept {
+        return bool(left) || bool(frozen_input) || bool(active_input);
+    }
 };
 using RequestRef = Ref<Request>;
-enum class Finish { stop, tool_calls, length, content_filter, error, stub, fallback, compact_required };
+enum class Finish {
+    stop,
+    tool_calls,
+    length,
+    content_filter,
+    error,
+    stub,
+    fallback,
+    compact_required
+};
 using CounterValue = std::variant<std::int64_t, std::uint64_t, double>;
 struct Counter {
-  std::string name;
-  CounterValue value;
+    std::string name;
+    CounterValue value;
 };
 struct Usage {
-  std::int64_t input_tokens = 0, uncached_input_tokens = 0, cached_input_tokens = 0, cache_write_input_tokens = 0, output_tokens = 0, reasoning_tokens = 0;
-  bool reasoning_tokens_reported = false;
-  double cost = 0;
-  bool reported = false;
-  std::string usage_anomaly;
-  std::vector<std::string> reported_fields;
-  std::vector<Counter> raw_counters;
-  std::optional<std::int64_t> raw_input_tokens;
-  std::string input_accounting = "unknown";
-  bool final = false;
+    std::int64_t input_tokens = 0, uncached_input_tokens = 0, cached_input_tokens = 0,
+                 cache_write_input_tokens = 0, output_tokens = 0, reasoning_tokens = 0;
+    bool reasoning_tokens_reported = false;
+    double cost = 0;
+    bool reported = false;
+    std::string usage_anomaly;
+    std::vector<std::string> reported_fields;
+    std::vector<Counter> raw_counters;
+    std::optional<std::int64_t> raw_input_tokens;
+    std::string input_accounting = "unknown";
+    bool final = false;
 };
 [[nodiscard]] Json encode_usage_facts(Usage const&);
 struct Response {
-  Message message;
-  Finish finish_reason = Finish::error;
-  Usage usage;
-  std::uint64_t provider_response_count = 1;
-  std::string provider_generation_id, returned_model, actual_provider, service_tier;
-  std::vector<std::string> attempt_ids;
-  std::string reasoning_context;
+    Message message;
+    Finish finish_reason = Finish::error;
+    Usage usage;
+    std::uint64_t provider_response_count = 1;
+    std::string provider_generation_id, returned_model, actual_provider, service_tier;
+    std::vector<std::string> attempt_ids;
+    std::string reasoning_context;
 };
 
 struct WireUnit;
@@ -664,26 +817,30 @@ using WireDescriptionRef = Ref<WireDescription>;
 // Core-owned control blocks/deleters are essential across dlclose: a returned
 // response may remain in history after its converter image has unloaded.
 class NativeValues final {
-public:
-  [[nodiscard]] static Result<ToolBatch> seal_tools(std::vector<ToolDefinition>);
-  [[nodiscard]] static Result<ToolBatch> seal_provider_tools(std::vector<std::string>);
-  [[nodiscard]] static Result<MessageBatch> seal_messages(std::vector<Message>);
-  [[nodiscard]] static Result<FrozenInput> seal_input(std::vector<MessageSlice>);
-  [[nodiscard]] static Result<FrozenInput> compose_input(std::vector<InputRange>);
-  [[nodiscard]] static Result<ActiveInput> seal_active_input(std::vector<MessageSlice>);
-  [[nodiscard]] static Result<ActiveInput> as_active_input(FrozenInput);
-  [[nodiscard]] static Result<ActiveInput> join_active_input(ActiveInput, ActiveInput);
-  [[nodiscard]] static Result<FrozenInput> append_active(FrozenInput const&, ActiveInput const&);
-  [[nodiscard]] static Result<FrozenInput> insert_input(FrozenInput const&, std::size_t, MessageBatch);
-  [[nodiscard]] static Result<FrozenInput> splice_input(FrozenInput const&, std::size_t, MessageBatch);
-  [[nodiscard]] static Result<FrozenInput> model_input(FrozenInput const&);
-  [[nodiscard]] static Result<FrozenLeftRef> seal_left(LeftStamp, MessageBatch, FrozenLeftRef parent = {});
-  [[nodiscard]] static Result<RequestRef> seal_request(Request);
-  [[nodiscard]] static Result<ResponseRef> seal_response(Response);
-  [[nodiscard]] static Result<WireUnitBatchRef> seal_wire_units(std::vector<WireUnit>);
-  [[nodiscard]] static Result<WireDescriptionRef> seal_wire_description(WireDescriptionData);
-  [[nodiscard]] static Result<AssistantDeltaRef> seal_assistant_delta(AssistantDelta);
-  [[nodiscard]] static Result<AssistantPreviewRef> append_assistant_preview(AssistantPreviewRef, AssistantDeltaRef);
+  public:
+    [[nodiscard]] static Result<ToolBatch> seal_tools(std::vector<ToolDefinition>);
+    [[nodiscard]] static Result<ToolBatch> seal_provider_tools(std::vector<std::string>);
+    [[nodiscard]] static Result<MessageBatch> seal_messages(std::vector<Message>);
+    [[nodiscard]] static Result<FrozenInput> seal_input(std::vector<MessageSlice>);
+    [[nodiscard]] static Result<FrozenInput> compose_input(std::vector<InputRange>);
+    [[nodiscard]] static Result<ActiveInput> seal_active_input(std::vector<MessageSlice>);
+    [[nodiscard]] static Result<ActiveInput> as_active_input(FrozenInput);
+    [[nodiscard]] static Result<ActiveInput> join_active_input(ActiveInput, ActiveInput);
+    [[nodiscard]] static Result<FrozenInput> append_active(FrozenInput const&, ActiveInput const&);
+    [[nodiscard]] static Result<FrozenInput> insert_input(FrozenInput const&, std::size_t,
+                                                          MessageBatch);
+    [[nodiscard]] static Result<FrozenInput> splice_input(FrozenInput const&, std::size_t,
+                                                          MessageBatch);
+    [[nodiscard]] static Result<FrozenInput> model_input(FrozenInput const&);
+    [[nodiscard]] static Result<FrozenLeftRef> seal_left(LeftStamp, MessageBatch,
+                                                         FrozenLeftRef parent = {});
+    [[nodiscard]] static Result<RequestRef> seal_request(Request);
+    [[nodiscard]] static Result<ResponseRef> seal_response(Response);
+    [[nodiscard]] static Result<WireUnitBatchRef> seal_wire_units(std::vector<WireUnit>);
+    [[nodiscard]] static Result<WireDescriptionRef> seal_wire_description(WireDescriptionData);
+    [[nodiscard]] static Result<AssistantDeltaRef> seal_assistant_delta(AssistantDelta);
+    [[nodiscard]] static Result<AssistantPreviewRef> append_assistant_preview(AssistantPreviewRef,
+                                                                              AssistantDeltaRef);
 };
 
 // Canonical native boundary (not a replacement for the permissive legacy
@@ -701,111 +858,134 @@ public:
 [[nodiscard]] Result<RequestRef> decode_request(Json, std::size_t reserve_hint = 0);
 // The JSON envelope carries only externally authored suffix messages.
 // A sealed owner batch is consumed directly, never serialized through it.
-[[nodiscard]] Result<RequestRef> decode_request_with_prefix(Json, MessageBatch, std::size_t reserve_hint = 0);
-[[nodiscard]] Result<RequestRef> decode_request_with_tools(Json, MessageBatch, ToolBatch, std::size_t reserve_hint = 0);
-[[nodiscard]] Result<RequestRef> decode_request_with_input(Json, MessageBatch, ToolBatch, FrozenInput, std::size_t reserve_hint = 0);
-[[nodiscard]] Result<RequestRef> decode_request_with_policy(Json, MessageBatch, ToolBatch, FrozenInput, std::optional<ResolvedPolicy>,
-                                                            std::size_t reserve_hint = 0, ActiveInput active = {});
+[[nodiscard]] Result<RequestRef> decode_request_with_prefix(Json, MessageBatch,
+                                                            std::size_t reserve_hint = 0);
+[[nodiscard]] Result<RequestRef> decode_request_with_tools(Json, MessageBatch, ToolBatch,
+                                                           std::size_t reserve_hint = 0);
+[[nodiscard]] Result<RequestRef>
+decode_request_with_input(Json, MessageBatch, ToolBatch, FrozenInput, std::size_t reserve_hint = 0);
+[[nodiscard]] Result<RequestRef> decode_request_with_policy(Json, MessageBatch, ToolBatch,
+                                                            FrozenInput,
+                                                            std::optional<ResolvedPolicy>,
+                                                            std::size_t reserve_hint = 0,
+                                                            ActiveInput active = {});
 [[nodiscard]] Result<Json> encode_request(Request const&);
 [[nodiscard]] Result<ResponseRef> decode_response(Json);
 [[nodiscard]] Result<Json> encode_response(Response const&);
 // Detached semantic/scalar receipt. It is intentionally a distinct type
 // from the complete durable response encoding.
 struct ReplayLocator {
-  ShapeId shape;
-  std::string endpoint_id, model_id;
-  bool has_source;
+    ShapeId shape;
+    std::string endpoint_id, model_id;
+    bool has_source;
 };
 struct ResponseFacts {
-  Json semantic;
-  ReplayLocator replay;
+    Json semantic;
+    ReplayLocator replay;
 };
 [[nodiscard]] Result<ResponseFacts> encode_response_facts(ResponseRef);
 struct ToolCallLocator {
-  std::string call_id;
-  std::size_t part_index;
+    std::string call_id;
+    std::size_t part_index;
 };
 struct TerminalPartsFacts {
-  std::size_t count = 0;
-  std::string text, reasoning;
-  std::vector<ToolCallLocator> calls;
+    std::size_t count = 0;
+    std::string text, reasoning;
+    std::vector<ToolCallLocator> calls;
 };
 struct TerminalFacts {
-  Json semantic;
-  ReplayLocator replay;
-  TerminalPartsFacts parts;
+    Json semantic;
+    ReplayLocator replay;
+    TerminalPartsFacts parts;
 };
 [[nodiscard]] Result<TerminalFacts> encode_terminal_facts(ResponseRef);
 
 struct TerminalPartsIndex {
-  std::size_t count = 0, answer_bytes = 0, reasoning_bytes = 0;
-  std::vector<ToolCallLocator> calls;
+    std::size_t count = 0, answer_bytes = 0, reasoning_bytes = 0;
+    std::vector<ToolCallLocator> calls;
 };
 struct TerminalIndex {
-  Json semantic;
-  ReplayLocator replay;
-  TerminalPartsIndex parts;
+    Json semantic;
+    ReplayLocator replay;
+    TerminalPartsIndex parts;
 };
 struct ClassifiedTerminalIndex {
-  TerminalIndex index;
-  bool has_nonblank_answer;
+    TerminalIndex index;
+    bool has_nonblank_answer;
 };
 [[nodiscard]] Result<ClassifiedTerminalIndex> encode_classified_terminal_index(ResponseRef);
 [[nodiscard]] Result<TerminalIndex> encode_terminal_index(ResponseRef);
 // The consumer reads synchronously while the response (or joined buffer) is pinned.
 template <class Member, class Consume>
-  requires(std::is_same_v<Member, Text> || std::is_same_v<Member, Reasoning>)
-[[nodiscard]] auto read_terminal_text(ResponseRef response, std::size_t expected, Consume consume) -> Result<std::invoke_result_t<Consume, std::string_view>> {
-  if(!response) return Error{ErrorKind::schema, "missing terminal response pin"};
-  std::string_view single = "";
-  std::size_t extent = 0;
-  for(auto const& part : response->message.parts) {
-    auto* member = std::get_if<Member>(&part);
-    if(!member || member->text.empty()) continue;
-    if(member->text.size() > expected - extent) return Error{ErrorKind::schema, "terminal text extent changed"};
-    extent += member->text.size();
-    single = member->text;
-  }
-  if(extent != expected) return Error{ErrorKind::schema, "terminal text extent changed"};
-  if(single.size() == extent) return consume(single);
-  auto bytes = std::unique_ptr<char[]>(new(std::nothrow) char[extent]);
-  if(!bytes) return Error{ErrorKind::limit, "terminal text allocation failed"};
-  std::size_t position = 0;
-  for(auto const& part : response->message.parts) {
-    if(auto* member = std::get_if<Member>(&part)) {
-      std::memcpy(bytes.get() + position, member->text.data(), member->text.size());
-      position += member->text.size();
+    requires(std::is_same_v<Member, Text> || std::is_same_v<Member, Reasoning>)
+[[nodiscard]] auto read_terminal_text(ResponseRef response, std::size_t expected, Consume consume)
+    -> Result<std::invoke_result_t<Consume, std::string_view>> {
+    if (!response)
+        return Error{ErrorKind::schema, "missing terminal response pin"};
+    std::string_view single = "";
+    std::size_t extent = 0;
+    for (auto const& part : response->message.parts) {
+        auto* member = std::get_if<Member>(&part);
+        if (!member || member->text.empty())
+            continue;
+        if (member->text.size() > expected - extent)
+            return Error{ErrorKind::schema, "terminal text extent changed"};
+        extent += member->text.size();
+        single = member->text;
     }
-  }
-  return consume(std::string_view(bytes.get(), extent));
+    if (extent != expected)
+        return Error{ErrorKind::schema, "terminal text extent changed"};
+    if (single.size() == extent)
+        return consume(single);
+    auto bytes = std::unique_ptr<char[]>(new (std::nothrow) char[extent]);
+    if (!bytes)
+        return Error{ErrorKind::limit, "terminal text allocation failed"};
+    std::size_t position = 0;
+    for (auto const& part : response->message.parts) {
+        if (auto* member = std::get_if<Member>(&part)) {
+            std::memcpy(bytes.get() + position, member->text.data(), member->text.size());
+            position += member->text.size();
+        }
+    }
+    return consume(std::string_view(bytes.get(), extent));
 }
 [[nodiscard]] std::optional<std::string_view> finish_name(Finish) noexcept;
 
 template <class Consume>
-[[nodiscard]] auto present_terminal_text(ResponseRef response, std::size_t bytes, bool terminal, Consume consume)
+[[nodiscard]] auto present_terminal_text(ResponseRef response, std::size_t bytes, bool terminal,
+                                         Consume consume)
     -> Result<std::invoke_result_t<Consume, std::string_view, std::string_view>> {
-  if(!response || !response->message.replay || response->message.role != Role::assistant || response->message.state != State::complete)
-    return Error{ErrorKind::schema, "invalid accepted response pin"};
-  auto reason = finish_name(response->finish_reason);
-  if(!reason) return Error{ErrorKind::schema, "invalid accepted finish reason"};
-  return read_terminal_text<Text>(std::move(response), bytes, [&](std::string_view text) {
-    if(terminal && text.empty()) return consume("The LLM completed this turn without producing a final answer.", "fallback");
-    return consume(text, terminal ? *reason : std::string_view("tool_calls"));
-  });
+    if (!response || !response->message.replay || response->message.role != Role::assistant ||
+        response->message.state != State::complete)
+        return Error{ErrorKind::schema, "invalid accepted response pin"};
+    auto reason = finish_name(response->finish_reason);
+    if (!reason)
+        return Error{ErrorKind::schema, "invalid accepted finish reason"};
+    return read_terminal_text<Text>(std::move(response), bytes, [&](std::string_view text) {
+        if (terminal && text.empty())
+            return consume("The LLM completed this turn without producing a final answer.",
+                           "fallback");
+        return consume(text, terminal ? *reason : std::string_view("tool_calls"));
+    });
 }
 enum class ReplayMember { canonical, source };
-[[nodiscard]] Result<bool> response_replay_contains(ResponseRef, ReplayMember, std::string_view key);
+[[nodiscard]] Result<bool> response_replay_contains(ResponseRef, ReplayMember,
+                                                    std::string_view key);
 [[nodiscard]] Result<Json> read_response_parts(ResponseRef);
 // Consume only the addressed call while the sealed owner is held for this synchronous read.
 template <class Consume>
-[[nodiscard]] auto visit_response_tool_call(ResponseRef response, std::size_t index, std::string_view call_id, Consume consume)
+[[nodiscard]] auto visit_response_tool_call(ResponseRef response, std::size_t index,
+                                            std::string_view call_id, Consume consume)
     -> Result<std::invoke_result_t<Consume, ToolCall const&>> {
-  if(!response || index >= response->message.parts.size()) return Error{ErrorKind::schema, "invalid native tool part locator"};
-  auto const* call = std::get_if<ToolCall>(&response->message.parts[index]);
-  if(!call || call->call_id != call_id) return Error{ErrorKind::schema, "native tool part identity changed"};
-  return consume(*call);
+    if (!response || index >= response->message.parts.size())
+        return Error{ErrorKind::schema, "invalid native tool part locator"};
+    auto const* call = std::get_if<ToolCall>(&response->message.parts[index]);
+    if (!call || call->call_id != call_id)
+        return Error{ErrorKind::schema, "native tool part identity changed"};
+    return consume(*call);
 }
-[[nodiscard]] Result<Json> read_response_tool_call(ResponseRef, std::size_t part_index, std::string call_id);
+[[nodiscard]] Result<Json> read_response_tool_call(ResponseRef, std::size_t part_index,
+                                                   std::string call_id);
 
 [[nodiscard]] Result<Json> encode_assistant_preview_parts(AssistantPreviewRef);
 [[nodiscard]] Result<Json> encode_assistant_preview_commits(AssistantPreviewRef);

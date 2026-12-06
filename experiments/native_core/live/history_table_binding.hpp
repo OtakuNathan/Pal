@@ -3,66 +3,91 @@
 #include "../model/replay_guard.hpp"
 #include "../execution/owner_cell.hpp"
 namespace portal::pal_live {
-inline ::pal::native_v1::history::TableRead read_tool_references(::pal::native_v1::history::ToolReferencePin pin) {
-  return ::pal::native_v1::history::read_tool_reference_facts(std::move(pin));
+inline ::pal::native_v1::history::TableRead
+read_tool_references(::pal::native_v1::history::ToolReferencePin pin) {
+    return ::pal::native_v1::history::read_tool_reference_facts(std::move(pin));
 }
-inline ::pal::native_v1::history::TableRead read_selected_turn(::pal::native_v1::history::TableSelectionPin pin) {
-  if(pin.owner != std::this_thread::get_id()) return {{::pal::native_v1::history::TableCode::wrong_owner, "foreign turn owner"}, {}};
-  if(!pin.value) return {{::pal::native_v1::history::TableCode::invalid, "empty selected turn pin"}, {}};
-  return ::pal::native_v1::history::encode_turn(*pin.value);
+inline ::pal::native_v1::history::TableRead
+read_selected_turn(::pal::native_v1::history::TableSelectionPin pin) {
+    if (pin.owner != std::this_thread::get_id())
+        return {{::pal::native_v1::history::TableCode::wrong_owner, "foreign turn owner"}, {}};
+    if (!pin.value)
+        return {{::pal::native_v1::history::TableCode::invalid, "empty selected turn pin"}, {}};
+    return ::pal::native_v1::history::encode_turn(*pin.value);
 }
-inline ::pal::native_v1::history::TableRead read_selected_metadata(::pal::native_v1::history::TableSelectionPin pin) {
-  using namespace ::pal::native_v1::history;
-  if(pin.owner != std::this_thread::get_id()) return {{TableCode::wrong_owner, "foreign turn owner"}, {}};
-  if(!pin.value) return {{TableCode::invalid, "empty selected turn pin"}, {}};
-  return {{}, pin.value->metadata.dump()};
+inline ::pal::native_v1::history::TableRead
+read_selected_metadata(::pal::native_v1::history::TableSelectionPin pin) {
+    using namespace ::pal::native_v1::history;
+    if (pin.owner != std::this_thread::get_id())
+        return {{TableCode::wrong_owner, "foreign turn owner"}, {}};
+    if (!pin.value)
+        return {{TableCode::invalid, "empty selected turn pin"}, {}};
+    return {{}, pin.value->metadata.dump()};
 }
-inline ::pal::native_v1::history::TableRead read_selected_message(::pal::native_v1::history::TableSelectionPin pin,
-                                                                  ::pal::native_v1::history::TableNumber position) {
-  using namespace ::pal::native_v1::history;
-  if(pin.owner != std::this_thread::get_id()) return {{TableCode::wrong_owner, "foreign turn owner"}, {}};
-  if(!pin.value || position.value >= pin.value->messages->size()) return {{TableCode::invalid, "invalid selected message position"}, {}};
-  auto encoded = ::pal::native_v1::ir::encode_message((*pin.value->messages)[position.value]);
-  if(auto* e = std::get_if<::pal::native_v1::ir::Error>(&encoded)) return {table_error(*e), {}};
-  return {{}, std::get<::pal::native_v1::ir::Json>(encoded).dump()};
+inline ::pal::native_v1::history::TableRead
+read_selected_message(::pal::native_v1::history::TableSelectionPin pin,
+                      ::pal::native_v1::history::TableNumber position) {
+    using namespace ::pal::native_v1::history;
+    if (pin.owner != std::this_thread::get_id())
+        return {{TableCode::wrong_owner, "foreign turn owner"}, {}};
+    if (!pin.value || position.value >= pin.value->messages->size())
+        return {{TableCode::invalid, "invalid selected message position"}, {}};
+    auto encoded = ::pal::native_v1::ir::encode_message((*pin.value->messages)[position.value]);
+    if (auto* e = std::get_if<::pal::native_v1::ir::Error>(&encoded))
+        return {table_error(*e), {}};
+    return {{}, std::get<::pal::native_v1::ir::Json>(encoded).dump()};
 }
-inline ::pal::native_v1::history::TableRead read_submission(::pal::native_v1::history::SubmissionPin pin) {
-  using namespace ::pal::native_v1::history;
-  namespace ir = ::pal::native_v1::ir;
-  if(pin.owner != std::this_thread::get_id()) return {{TableCode::wrong_owner, "foreign submission owner"}, {}};
-  if(!pin.value) return {{TableCode::invalid, "missing submission pin"}, {}};
-  auto values = ir::Json::array();
-  for(auto const& span : pin.value->spans)
-    for(std::size_t i = 0; i < span.size(); ++i) {
-      auto encoded = ir::encode_message(span.at(i));
-      if(auto* error = std::get_if<ir::Error>(&encoded)) return {table_error(*error), {}};
-      values.push_back(std::move(std::get<ir::Json>(encoded)));
-    }
-  return {{}, values.dump()};
+inline ::pal::native_v1::history::TableRead
+read_submission(::pal::native_v1::history::SubmissionPin pin) {
+    using namespace ::pal::native_v1::history;
+    namespace ir = ::pal::native_v1::ir;
+    if (pin.owner != std::this_thread::get_id())
+        return {{TableCode::wrong_owner, "foreign submission owner"}, {}};
+    if (!pin.value)
+        return {{TableCode::invalid, "missing submission pin"}, {}};
+    auto values = ir::Json::array();
+    for (auto const& span : pin.value->spans)
+        for (std::size_t i = 0; i < span.size(); ++i) {
+            auto encoded = ir::encode_message(span.at(i));
+            if (auto* error = std::get_if<ir::Error>(&encoded))
+                return {table_error(*error), {}};
+            values.push_back(std::move(std::get<ir::Json>(encoded)));
+        }
+    return {{}, values.dump()};
 }
 bool stamp_printable(std::uint32_t scalar) noexcept;
 using ::pal::native_v1::history::complete_frozen_source;
 using ::pal::native_v1::history::read_frozen_ids;
-inline auto project_frozen_compact(::pal::native_v1::history::FrozenSpanPin pin, std::string stable, bool require_full_cut) {
-  return ::pal::native_v1::history::project_frozen_compact(std::move(pin), std::move(stable), require_full_cut, ::pal::native_v1::model::replay::window_schema);
+inline auto project_frozen_compact(::pal::native_v1::history::FrozenSpanPin pin, std::string stable,
+                                   bool require_full_cut) {
+    return ::pal::native_v1::history::project_frozen_compact(
+        std::move(pin), std::move(stable), require_full_cut,
+        ::pal::native_v1::model::replay::window_schema);
 }
-inline auto insert_compact_seed(::pal::native_v1::history::CompactSuccessorPin pin, std::string payload) {
-  return ::pal::native_v1::history::insert_compact_seed(std::move(pin), std::move(payload), ::pal::native_v1::model::replay::window_schema);
+inline auto insert_compact_seed(::pal::native_v1::history::CompactSuccessorPin pin,
+                                std::string payload) {
+    return ::pal::native_v1::history::insert_compact_seed(
+        std::move(pin), std::move(payload), ::pal::native_v1::model::replay::window_schema);
 }
 // Both the legacy prefix and the sealed marker retain their immutable owner pins.
 struct CompactSeedPins {
-  ::pal::native_v1::model::replay::CompactOutputPin output;
-  std::shared_ptr<const ::pal::native_v1::ir::Json> prefix;
-  ::pal::native_v1::model::replay::CompactMarkerPin marker{};
-  ::pal::native_v1::history::CompactPrefixRef prefix_view() const noexcept {
-    if(prefix) return lease::access::make_ro(*prefix);
-    return {};
-  }
+    ::pal::native_v1::model::replay::CompactOutputPin output;
+    std::shared_ptr<const ::pal::native_v1::ir::Json> prefix;
+    ::pal::native_v1::model::replay::CompactMarkerPin marker{};
+    ::pal::native_v1::history::CompactPrefixRef prefix_view() const noexcept {
+        if (prefix)
+            return lease::access::make_ro(*prefix);
+        return {};
+    }
 };
-inline auto insert_pinned_compact_seed(::pal::native_v1::history::CompactSuccessorPin pin, std::string envelope, CompactSeedPins pins) {
-  if(!pins.output.value) return ::pal::native_v1::history::FrozenCompactInput{{::pal::native_v1::history::TableCode::invalid, "missing compact output pin"}};
-  return ::pal::native_v1::history::insert_compact_seed(std::move(pin), std::move(envelope), ::pal::native_v1::model::replay::window_schema,
-                                                        lease::access::make_ro(*pins.output.value), pins.prefix_view(), std::move(pins.marker));
+inline auto insert_pinned_compact_seed(::pal::native_v1::history::CompactSuccessorPin pin,
+                                       std::string envelope, CompactSeedPins pins) {
+    if (!pins.output.value)
+        return ::pal::native_v1::history::FrozenCompactInput{
+            {::pal::native_v1::history::TableCode::invalid, "missing compact output pin"}};
+    return ::pal::native_v1::history::insert_compact_seed(
+        std::move(pin), std::move(envelope), ::pal::native_v1::model::replay::window_schema,
+        lease::access::make_ro(*pins.output.value), pins.prefix_view(), std::move(pins.marker));
 }
 using ::pal::native_v1::history::read_compact_input;
 using ::pal::native_v1::history::read_frozen_compact_refs;
@@ -71,312 +96,468 @@ using ::pal::native_v1::history::compose_history_ranges;
 using ::pal::native_v1::history::read_frozen_turn;
 using ::pal::native_v1::history::read_diagnostic_right;
 class HistoryTable {
-  using Table = ::pal::native_v1::history::TurnTable;
-  using TableNumber = ::pal::native_v1::history::TableNumber;
-  using TurnInputs = ::pal::native_v1::history::TurnInputs;
-  using Outcome = ::pal::native_v1::history::TableOutcome;
-  ::pal::native_v1::execution::OwnerCell<Table> table_;
-  const std::thread::id owner_ = std::this_thread::get_id();
+    using Table = ::pal::native_v1::history::TurnTable;
+    using TableNumber = ::pal::native_v1::history::TableNumber;
+    using TurnInputs = ::pal::native_v1::history::TurnInputs;
+    using Outcome = ::pal::native_v1::history::TableOutcome;
+    ::pal::native_v1::execution::OwnerCell<Table> table_;
+    const std::thread::id owner_ = std::this_thread::get_id();
 
-  template <class F> auto read_owner(F fn) const {
-    using R = std::invoke_result_t<F, Table const&>;
-    if(owner_ != std::this_thread::get_id()) return R{Outcome{::pal::native_v1::history::TableCode::wrong_owner, "foreign turn owner"}};
-    return table_.read(std::move(fn));
-  }
-  template <class F> auto write_owner(F fn) {
-    using R = std::invoke_result_t<F, Table&>;
-    if(owner_ != std::this_thread::get_id()) {
-      if constexpr(std::is_same_v<R, Outcome>) return Outcome{::pal::native_v1::history::TableCode::wrong_owner, "foreign turn owner"};
-      else return R{Outcome{::pal::native_v1::history::TableCode::wrong_owner, "foreign turn owner"}};
+    template <class F> auto read_owner(F fn) const {
+        using R = std::invoke_result_t<F, Table const&>;
+        if (owner_ != std::this_thread::get_id())
+            return R{
+                Outcome{::pal::native_v1::history::TableCode::wrong_owner, "foreign turn owner"}};
+        return table_.read(std::move(fn));
     }
-    return table_.write(std::move(fn));
-  }
+    template <class F> auto write_owner(F fn) {
+        using R = std::invoke_result_t<F, Table&>;
+        if (owner_ != std::this_thread::get_id()) {
+            if constexpr (std::is_same_v<R, Outcome>)
+                return Outcome{::pal::native_v1::history::TableCode::wrong_owner,
+                               "foreign turn owner"};
+            else
+                return R{Outcome{::pal::native_v1::history::TableCode::wrong_owner,
+                                 "foreign turn owner"}};
+        }
+        return table_.write(std::move(fn));
+    }
 
-public:
-  explicit HistoryTable(TableNumber initial) : table_(initial) {}
-  auto checkpoint(::pal::native_v1::history::CheckpointCursor prior) {
-    return write_owner([prior = std::move(prior)](Table& table) mutable { return table.checkpoint(std::move(prior)); });
-  }
-  auto index_range(::pal::native_v1::history::RecordRange range) const {
-    return read_owner([range](Table const& table) { return table.index_range(range); });
-  }
-  auto index() const {
-    return read_owner([](Table const& table) { return table.index(); });
-  }
-  auto view_context(std::string const& id, TableNumber token, bool settled) const {
-    return read_owner([&id, token, settled](Table const& table) { return table.view_context(id, token, settled); });
-  }
-  auto round_safety(std::string const& id) const {
-    return read_owner([&id](Table const& table) { return table.round_safety(id); });
-  }
-  auto preamble_batch(std::string const& epoch, TableNumber token) const {
-    return read_owner([&epoch, token](Table const& table) { return table.preamble_batch(epoch, token); });
-  }
-  auto legacy_preamble(std::string const& incarnation, TableNumber generation, TableNumber expected, bool materialize) const {
-    return read_owner([&](Table const& table) { return table.legacy_preamble(incarnation, generation, expected, materialize); });
-  }
-  auto frozen_preamble(std::string const& epoch, TableNumber known) const {
-    return read_owner([&epoch, known](Table const& table) { return table.frozen_preamble(epoch, known); });
-  }
-  auto latest_effort_pin(::pal::native_v1::history::EffortRoute route) const {
-    return read_owner([&route](Table const& table) { return table.latest_effort_pin(route); });
-  }
-  auto has_effort_update(::pal::native_v1::history::EffortRoute route, bool include_window) const {
-    return read_owner([&route, include_window](Table const& table) { return table.has_effort_update(route, include_window); });
-  }
-  auto has_successful_tool(std::string const& alias) const {
-    return read_owner([&alias](Table const& table) { return table.has_successful_tool(alias); });
-  }
-  auto is_active(std::string const& id) const {
-    return read_owner([&id](Table const& table) { return table.is_active(id); });
-  }
-  auto prefix_contains_turn(std::string const& id, TableNumber whole, TableNumber intra) const {
-    return read_owner([&id, whole, intra](Table const& table) { return table.prefix_contains_turn(id, {whole.value, intra.value}); });
-  }
-  auto contains_message(std::string const& id, std::string const& identity) const {
-    return read_owner([&id, &identity](Table const& table) { return table.contains_message(id, identity); });
-  }
-  auto initial_snapshot_references() const {
-    return read_owner([](Table const& table) { return table.initial_snapshot_references(); });
-  }
-  auto check_snapshot_epoch(TableNumber expected) const {
-    return read_owner([expected](Table const& table) { return table.check_snapshot_epoch(expected); });
-  }
-  auto compact_result_ids() const {
-    return read_owner([](Table const& table) { return table.compact_references<::pal::native_v1::ir::ToolResult>(); });
-  }
-  auto compact_artifact_ids() const {
-    return read_owner([](Table const& table) { return table.compact_references<::pal::native_v1::ir::ArtifactRef>(); });
-  }
-  auto conversation_membership(::pal::native_v1::history::ConversationKeys keys) const {
-    return read_owner([&keys](Table const& table) { return table.conversation_membership(keys); });
-  }
-  auto identity_at(TableNumber position) const {
-    return read_owner([position](Table const& table) { return table.identity_at(position); });
-  }
-  auto lookup(std::string const& id) const {
-    return read_owner([&id](Table const& table) { return table.lookup(id); });
-  }
-  auto project_request_seed(std::string const& id, TableNumber token, ::pal::native_v1::history::ProjectionHead head) {
-    using Result = ::pal::native_v1::history::TableSeedProjection;
-    if(owner_ != std::this_thread::get_id()) return Result{{{::pal::native_v1::history::TableCode::wrong_owner, "foreign turn owner"}}};
-    auto cached = table_.read([&id, token, &head](Table const& table) { return table.cached_request_seed(id, token, head); });
-    if(cached) return std::move(*cached);
-    return write_owner([&id, token, &head](Table& table) {
-      return table.project_request_seed(id, token, head, [](auto const& seed) {
-        return ::pal::native_v1::history::compact_continuity(seed, ::pal::native_v1::model::replay::window_schema);
-      });
-    });
-  }
-  auto project_settled(std::string const& id, TableNumber token) {
-    using Result = ::pal::native_v1::history::TableProjectionBatch;
-    if(owner_ != std::this_thread::get_id()) return Result{{::pal::native_v1::history::TableCode::wrong_owner, "foreign turn owner"}};
-    auto cached = table_.read([&id, token](Table const& table) { return table.cached_projection(id, token); });
-    if(cached) return std::move(*cached);
-    return write_owner([&id, token](Table& table) { return table.project_settled(id, token); });
-  }
-  ::pal::native_v1::history::TableProjectionWithFacts project_settled_with_facts(std::string const& id, TableNumber token) {
-    return {project_settled(id, token)};
-  }
-  ::pal::native_v1::history::TableProjectionWithFacts project_scoped_settled(std::string const& id, TableNumber token) {
-    using namespace ::pal::native_v1::history;
-    if(owner_ != std::this_thread::get_id()) return {TableProjectionBatch{{TableCode::wrong_owner, "foreign turn owner"}}};
-    auto cached = table_.read([&id, token](Table const& table) { return table.cached_projection(id, token, ProjectionScope::preserve); });
-    if(cached) return {std::move(*cached)};
-    return {write_owner([&id, token](Table& table) { return table.project_settled(id, token, ProjectionScope::preserve); })};
-  }
-  auto active_record_facts(std::string const& id, TableNumber token) {
-    return write_owner([&](Table& table) { return table.active_record(id, token, true); });
-  }
-  auto generation_effort(std::string const& id, TableNumber token, ::pal::native_v1::history::GenerationEffort policy) const {
-    return read_owner([&](Table const& table) { return table.generation_effort(id, token, policy); });
-  }
-  auto active_record(std::string const& id, TableNumber token) {
-    return write_owner([&id, token](Table& table) { return table.active_record(id, token); });
-  }
-  auto project_active(std::string const& id, TableNumber token) {
-    using Result = ::pal::native_v1::history::TableActiveProjection;
-    if(owner_ != std::this_thread::get_id()) return Result{{{::pal::native_v1::history::TableCode::wrong_owner, "foreign turn owner"}}};
-    auto cached = table_.read([&id, token](Table const& table) { return table.cached_active_projection(id, token); });
-    if(cached) return std::move(*cached);
-    return write_owner([&id, token](Table& table) { return table.project_active(id, token); });
-  }
-  auto project_scoped_active(std::string const& id, TableNumber token, std::string const& dynamic_id) {
-    using namespace ::pal::native_v1::history;
-    using Result = TableActiveProjection;
-    if(owner_ != std::this_thread::get_id()) return Result{{{TableCode::wrong_owner, "foreign turn owner"}}};
-    auto cached = table_.read([&](Table const& table) { return table.cached_active_projection(id, token, ProjectionScope::preserve, dynamic_id); });
-    if(cached) return std::move(*cached);
-    return write_owner([&](Table& table) { return table.project_active(id, token, ProjectionScope::preserve, dynamic_id); });
-  }
-  auto promotable(TableNumber whole, TableNumber intra, bool include_active) const {
-    return read_owner([whole, intra, include_active](Table const& table) { return table.promotable({whole.value, intra.value}, include_active); });
-  }
-  auto submission_candidates(TableNumber whole, TableNumber intra) const {
-    return read_owner([whole, intra](Table const& table) { return table.submission_candidates({whole.value, intra.value}); });
-  }
-  auto prepare_submission(::pal::native_v1::history::SubmissionFence fence, ::pal::native_v1::history::SubmissionIds ids, TableNumber expected) const {
-    return read_owner([fence = std::move(fence), ids = std::move(ids), expected](Table const& table) mutable {
-      return table.prepare_submission(std::move(fence), std::move(ids), expected.value);
-    });
-  }
-  auto validate_submission(::pal::native_v1::history::SubmissionPin pin, ::pal::native_v1::history::SubmissionFence fence, TableNumber whole, TableNumber intra,
-                           ::pal::native_v1::history::SubmissionIds ids) const {
-    return read_owner([pin = std::move(pin), fence = std::move(fence), whole, intra, ids = std::move(ids)](Table const& table) mutable {
-      return table.validate_submission(std::move(pin), std::move(fence), {whole.value, intra.value}, std::move(ids));
-    });
-  }
-  auto restrict_compact_cut(::pal::native_v1::history::FrozenSpanPin pin, TableNumber whole, TableNumber intra) const {
-    return read_owner([pin = std::move(pin), whole, intra](Table const& table) { return table.restrict_compact_cut(pin, {whole.value, intra.value}); });
-  }
-  auto project_compact_successor(::pal::native_v1::history::FrozenSpanPin pin, std::string stable) const {
-    return read_owner([&](Table const& table) {
-      return ::pal::native_v1::history::project_compact_successor(table, pin, std::move(stable), ::pal::native_v1::model::replay::window_schema);
-    });
-  }
-  auto capture_mixed_source(TableNumber whole, TableNumber intra, std::string suffix, ::pal::native_v1::history::BorrowedTurnTokens borrowed) const {
-    return read_owner([&](Table const& table) { return table.capture_mixed_source({whole.value, intra.value}, std::move(suffix), borrowed, stamp_printable); });
-  }
-  auto capture_frozen_source(TableNumber whole, TableNumber intra, std::string suffix, ::pal::native_v1::history::BorrowedTurnTokens borrowed) const {
-    return read_owner([&](Table const& table) { return table.capture_frozen_source({whole.value, intra.value}, std::move(suffix), borrowed); });
-  }
-  auto capture_diagnostic_right(TableNumber whole, TableNumber intra) const {
-    return read_owner([whole, intra](Table const& table) { return table.capture_diagnostic_right({whole.value, intra.value}); });
-  }
-  auto capture_frozen_span(TableNumber whole, TableNumber intra, std::string stamp) const {
-    return read_owner([whole, intra, stamp = std::move(stamp)](Table const& table) mutable {
-      return table.capture_frozen_span({whole.value, intra.value}, std::move(stamp));
-    });
-  }
-  auto validate_frozen_span(::pal::native_v1::history::FrozenSpanPin pin, TableNumber whole, TableNumber intra, std::string stamp) const {
-    return read_owner([pin = std::move(pin), whole, intra, stamp = std::move(stamp)](Table const& table) mutable {
-      return table.validate_frozen_span(std::move(pin), {whole.value, intra.value}, stamp);
-    });
-  }
-  auto prepare_compact_install(::pal::native_v1::history::FrozenSpanPin pin, TableNumber whole, TableNumber intra, std::string stamp, std::string seed,
-                               bool references) {
-    return write_owner([pin = std::move(pin), whole, intra, stamp = std::move(stamp), seed = std::move(seed), references](Table& table) mutable {
-      return table.prepare_compact_install(std::move(pin), {whole.value, intra.value}, std::move(stamp), std::move(seed), references);
-    });
-  }
-  auto prepare_pinned_compact_install(::pal::native_v1::history::FrozenSpanPin pin, TableNumber whole, TableNumber intra, std::string stamp, std::string seed,
-                                      bool references, CompactSeedPins pins) {
-    return write_owner(
-        [pin = std::move(pin), whole, intra, stamp = std::move(stamp), seed = std::move(seed), references, pins = std::move(pins)](Table& table) mutable {
-          auto decode = [pins = std::move(pins)](std::string_view shell) -> ::pal::native_v1::history::TurnResult {
-            if(!pins.output.value) return ::pal::native_v1::history::TableOutcome{::pal::native_v1::history::TableCode::invalid, "missing compact output pin"};
-            return ::pal::native_v1::history::decode_pinned_compact_turn(shell, lease::access::make_ro(*pins.output.value),
-                                                                         ::pal::native_v1::model::replay::window_schema, pins.prefix_view(), pins.marker);
-          };
-          return table.prepare_compact_install(std::move(pin), {whole.value, intra.value}, std::move(stamp), std::move(seed), references, std::move(decode));
+  public:
+    explicit HistoryTable(TableNumber initial) : table_(initial) {}
+    auto checkpoint(::pal::native_v1::history::CheckpointCursor prior) {
+        return write_owner([prior = std::move(prior)](Table& table) mutable {
+            return table.checkpoint(std::move(prior));
         });
-  }
-  auto select_history(std::string const& input, TableNumber known) {
-    using Result = ::pal::native_v1::history::TableSelection;
-    if(owner_ != std::this_thread::get_id()) return Result{{::pal::native_v1::history::TableCode::wrong_owner, "foreign turn owner"}};
-    auto cached = table_.read([&input, known](Table const& table) { return table.cached_selection(input, known); });
-    if(cached) return std::move(*cached);
-    return write_owner([&input](Table& table) { return table.select_history(input); });
-  }
-  auto select_scoped_history(std::string const& input, TableNumber known) {
-    using namespace ::pal::native_v1::history;
-    using Result = TableSelection;
-    if(owner_ != std::this_thread::get_id()) return Result{{TableCode::wrong_owner, "foreign turn owner"}};
-    auto cached = table_.read([&input, known](Table const& table) { return table.cached_selection(input, known, ProjectionScope::preserve); });
-    if(cached) return std::move(*cached);
-    return write_owner([&input](Table& table) { return table.select_history(input, ProjectionScope::preserve); });
-  }
-  auto control_selection(TableNumber token) const {
-    return read_owner([token](Table const& table) { return table.control_selection(token); });
-  }
-  auto read(std::string const& id, TableNumber token) {
-    return write_owner([&id, token](Table& table) { return table.read(id, token); });
-  }
-  auto open_round(std::string const& id) const {
-    return read_owner([&id](Table const& table) { return table.open_round(id); });
-  }
-  auto read_boundary(std::string const& id, TableNumber token, TableNumber count, bool prefix) const {
-    return read_owner([&id, token, count, prefix](Table const& table) { return table.read_boundary(id, token, count, prefix); });
-  }
-  auto read_base(std::string const& id, TableNumber token) const {
-    return read_owner([&id, token](Table const& table) { return table.read_base(id, token); });
-  }
-  auto read_round(std::string const& id, TableNumber token) const {
-    return read_owner([&id, token](Table const& table) { return table.read_round(id, token); });
-  }
-  auto stream_delta(std::string const& id, std::string message_id, TableNumber sequence, ::pal::native_v1::ir::AssistantDeltaRef delta, std::string timestamp) {
-    return write_owner([&id, message_id = std::move(message_id), sequence, delta = std::move(delta), timestamp = std::move(timestamp)](Table& table) mutable {
-      return table.stream_delta(id, std::move(message_id), sequence, std::move(delta), std::move(timestamp));
-    });
-  }
-  auto stream_response(std::string const& id, ::pal::native_v1::ir::ResponseRef response, bool provisional, std::string timestamp) {
-    return write_owner([&id, response = std::move(response), provisional, timestamp = std::move(timestamp)](Table& table) mutable {
-      return table.stream_response(id, std::move(response), provisional, std::move(timestamp));
-    });
-  }
-  auto stream_assistant(std::string const& id, std::string const& payload) {
-    return write_owner([&id, &payload](Table& table) { return table.stream_assistant(id, payload); });
-  }
-  auto prepare_prompt_plan(std::string const& id, ::pal::native_v1::history::PromptPlanInput input, bool references) {
-    return write_owner(
-        [&id, input = std::move(input), references](Table& table) mutable { return table.prepare_prompt_plan(id, std::move(input), references); });
-  }
-  auto prepare_context(std::string const& id, ::pal::native_v1::history::ContextAppend input, bool references) {
-    return write_owner([&id, input = std::move(input), references](Table& table) mutable { return table.prepare_context(id, std::move(input), references); });
-  }
-  auto prepare_opening(std::string const& id, ::pal::native_v1::history::OpeningInput input, bool references) {
-    return write_owner([&id, input = std::move(input), references](Table& table) mutable { return table.prepare_opening(id, std::move(input), references); });
-  }
-  auto prepare_interjection(std::string const& id, ::pal::native_v1::history::InterjectionAppend input, bool references) {
-    return write_owner(
-        [&id, input = std::move(input), references](Table& table) mutable { return table.prepare_interjection(id, std::move(input), references); });
-  }
-  auto prepare_tool_contexts(std::string const& id, ::pal::native_v1::history::ToolContexts input, bool references) {
-    return write_owner(
-        [&id, input = std::move(input), references](Table& table) mutable { return table.prepare_tool_contexts(id, std::move(input), references); });
-  }
-  auto prepare_record_action(std::string const& id, ::pal::native_v1::history::RecordAction action, bool references) {
-    return write_owner(
-        [&id, action = std::move(action), references](Table& table) mutable { return table.prepare_record_action(id, std::move(action), references); });
-  }
-  auto prepare_record_rollback(std::string const& id, ::pal::native_v1::history::RecordRollbackPin pin, bool references) {
-    return write_owner([&id, pin = std::move(pin), references](Table& table) mutable { return table.prepare_record_rollback(id, std::move(pin), references); });
-  }
-  auto prepare_tool_result(std::string const& id, std::string message_id, std::string const& payload, std::string timestamp, bool rollback, bool references) {
-    return write_owner([&id, message_id = std::move(message_id), &payload, timestamp = std::move(timestamp), rollback, references](Table& table) mutable {
-      return table.prepare_tool_result(id, std::move(message_id), payload, std::move(timestamp), rollback, references);
-    });
-  }
-  auto prepare_hinted_tool_result(std::string id, std::string message_id, std::string payload, std::string timestamp,
-                                  ::pal::native_v1::history::ToolSuccessHint hint, bool rollback, bool references) {
-    return write_owner([id = std::move(id), message_id = std::move(message_id), payload = std::move(payload), timestamp = std::move(timestamp),
-                        hint = std::move(hint), rollback, references](Table& table) mutable {
-      return table.prepare_tool_result(id, std::move(message_id), payload, std::move(timestamp), rollback, references, std::move(hint));
-    });
-  }
-  auto prepare_typed_tool_result(std::string id, std::string message_id, ::pal::native_v1::history::ToolResultPublicationInput input, std::string timestamp,
-                                 bool rollback, bool references) {
-    return write_owner([id = std::move(id), message_id = std::move(message_id), input = std::move(input), timestamp = std::move(timestamp), rollback,
-                        references](Table& table) mutable {
-      return table.prepare_typed_tool_result(id, std::move(message_id), std::move(input.result), std::move(timestamp), rollback, references,
-                                             std::move(input.hint));
-    });
-  }
-  auto prepare_tool_rollback(std::string const& id, std::string const& call_id, ::pal::native_v1::history::ToolRollbackPin pin, bool references) {
-    return write_owner([&id, &call_id, pin = std::move(pin), references](Table& table) mutable {
-      return table.prepare_tool_rollback(id, call_id, std::move(pin), references);
-    });
-  }
-  auto prepare(int kind, TurnInputs inputs) {
-    return write_owner([kind, inputs = std::move(inputs)](Table& table) mutable {
-      return table.prepare(static_cast<::pal::native_v1::history::TableChange>(kind), std::move(inputs));
-    });
-  }
-  auto publish(TableNumber ticket) noexcept {
-    return write_owner([ticket](Table& table) { return table.publish(ticket); });
-  }
-  auto abort(TableNumber ticket) noexcept {
-    return write_owner([ticket](Table& table) { return table.abort(ticket); });
-  }
+    }
+    auto index_range(::pal::native_v1::history::RecordRange range) const {
+        return read_owner([range](Table const& table) { return table.index_range(range); });
+    }
+    auto index() const {
+        return read_owner([](Table const& table) { return table.index(); });
+    }
+    auto view_context(std::string const& id, TableNumber token, bool settled) const {
+        return read_owner([&id, token, settled](Table const& table) {
+            return table.view_context(id, token, settled);
+        });
+    }
+    auto round_safety(std::string const& id) const {
+        return read_owner([&id](Table const& table) { return table.round_safety(id); });
+    }
+    auto preamble_batch(std::string const& epoch, TableNumber token) const {
+        return read_owner(
+            [&epoch, token](Table const& table) { return table.preamble_batch(epoch, token); });
+    }
+    auto legacy_preamble(std::string const& incarnation, TableNumber generation,
+                         TableNumber expected, bool materialize) const {
+        return read_owner([&](Table const& table) {
+            return table.legacy_preamble(incarnation, generation, expected, materialize);
+        });
+    }
+    auto frozen_preamble(std::string const& epoch, TableNumber known) const {
+        return read_owner(
+            [&epoch, known](Table const& table) { return table.frozen_preamble(epoch, known); });
+    }
+    auto latest_effort_pin(::pal::native_v1::history::EffortRoute route) const {
+        return read_owner([&route](Table const& table) { return table.latest_effort_pin(route); });
+    }
+    auto has_effort_update(::pal::native_v1::history::EffortRoute route,
+                           bool include_window) const {
+        return read_owner([&route, include_window](Table const& table) {
+            return table.has_effort_update(route, include_window);
+        });
+    }
+    auto has_successful_tool(std::string const& alias) const {
+        return read_owner(
+            [&alias](Table const& table) { return table.has_successful_tool(alias); });
+    }
+    auto is_active(std::string const& id) const {
+        return read_owner([&id](Table const& table) { return table.is_active(id); });
+    }
+    auto prefix_contains_turn(std::string const& id, TableNumber whole, TableNumber intra) const {
+        return read_owner([&id, whole, intra](Table const& table) {
+            return table.prefix_contains_turn(id, {whole.value, intra.value});
+        });
+    }
+    auto contains_message(std::string const& id, std::string const& identity) const {
+        return read_owner(
+            [&id, &identity](Table const& table) { return table.contains_message(id, identity); });
+    }
+    auto initial_snapshot_references() const {
+        return read_owner([](Table const& table) { return table.initial_snapshot_references(); });
+    }
+    auto check_snapshot_epoch(TableNumber expected) const {
+        return read_owner(
+            [expected](Table const& table) { return table.check_snapshot_epoch(expected); });
+    }
+    auto compact_result_ids() const {
+        return read_owner([](Table const& table) {
+            return table.compact_references<::pal::native_v1::ir::ToolResult>();
+        });
+    }
+    auto compact_artifact_ids() const {
+        return read_owner([](Table const& table) {
+            return table.compact_references<::pal::native_v1::ir::ArtifactRef>();
+        });
+    }
+    auto conversation_membership(::pal::native_v1::history::ConversationKeys keys) const {
+        return read_owner(
+            [&keys](Table const& table) { return table.conversation_membership(keys); });
+    }
+    auto identity_at(TableNumber position) const {
+        return read_owner([position](Table const& table) { return table.identity_at(position); });
+    }
+    auto lookup(std::string const& id) const {
+        return read_owner([&id](Table const& table) { return table.lookup(id); });
+    }
+    auto project_request_seed(std::string const& id, TableNumber token,
+                              ::pal::native_v1::history::ProjectionHead head) {
+        using Result = ::pal::native_v1::history::TableSeedProjection;
+        if (owner_ != std::this_thread::get_id())
+            return Result{
+                {{::pal::native_v1::history::TableCode::wrong_owner, "foreign turn owner"}}};
+        auto cached = table_.read([&id, token, &head](Table const& table) {
+            return table.cached_request_seed(id, token, head);
+        });
+        if (cached)
+            return std::move(*cached);
+        return write_owner([&id, token, &head](Table& table) {
+            return table.project_request_seed(id, token, head, [](auto const& seed) {
+                return ::pal::native_v1::history::compact_continuity(
+                    seed, ::pal::native_v1::model::replay::window_schema);
+            });
+        });
+    }
+    auto project_settled(std::string const& id, TableNumber token) {
+        using Result = ::pal::native_v1::history::TableProjectionBatch;
+        if (owner_ != std::this_thread::get_id())
+            return Result{
+                {::pal::native_v1::history::TableCode::wrong_owner, "foreign turn owner"}};
+        auto cached = table_.read(
+            [&id, token](Table const& table) { return table.cached_projection(id, token); });
+        if (cached)
+            return std::move(*cached);
+        return write_owner([&id, token](Table& table) { return table.project_settled(id, token); });
+    }
+    ::pal::native_v1::history::TableProjectionWithFacts
+    project_settled_with_facts(std::string const& id, TableNumber token) {
+        return {project_settled(id, token)};
+    }
+    ::pal::native_v1::history::TableProjectionWithFacts
+    project_scoped_settled(std::string const& id, TableNumber token) {
+        using namespace ::pal::native_v1::history;
+        if (owner_ != std::this_thread::get_id())
+            return {TableProjectionBatch{{TableCode::wrong_owner, "foreign turn owner"}}};
+        auto cached = table_.read([&id, token](Table const& table) {
+            return table.cached_projection(id, token, ProjectionScope::preserve);
+        });
+        if (cached)
+            return {std::move(*cached)};
+        return {write_owner([&id, token](Table& table) {
+            return table.project_settled(id, token, ProjectionScope::preserve);
+        })};
+    }
+    auto active_record_facts(std::string const& id, TableNumber token) {
+        return write_owner([&](Table& table) { return table.active_record(id, token, true); });
+    }
+    auto generation_effort(std::string const& id, TableNumber token,
+                           ::pal::native_v1::history::GenerationEffort policy) const {
+        return read_owner(
+            [&](Table const& table) { return table.generation_effort(id, token, policy); });
+    }
+    auto active_record(std::string const& id, TableNumber token) {
+        return write_owner([&id, token](Table& table) { return table.active_record(id, token); });
+    }
+    auto project_active(std::string const& id, TableNumber token) {
+        using Result = ::pal::native_v1::history::TableActiveProjection;
+        if (owner_ != std::this_thread::get_id())
+            return Result{
+                {{::pal::native_v1::history::TableCode::wrong_owner, "foreign turn owner"}}};
+        auto cached = table_.read(
+            [&id, token](Table const& table) { return table.cached_active_projection(id, token); });
+        if (cached)
+            return std::move(*cached);
+        return write_owner([&id, token](Table& table) { return table.project_active(id, token); });
+    }
+    auto project_scoped_active(std::string const& id, TableNumber token,
+                               std::string const& dynamic_id) {
+        using namespace ::pal::native_v1::history;
+        using Result = TableActiveProjection;
+        if (owner_ != std::this_thread::get_id())
+            return Result{{{TableCode::wrong_owner, "foreign turn owner"}}};
+        auto cached = table_.read([&](Table const& table) {
+            return table.cached_active_projection(id, token, ProjectionScope::preserve, dynamic_id);
+        });
+        if (cached)
+            return std::move(*cached);
+        return write_owner([&](Table& table) {
+            return table.project_active(id, token, ProjectionScope::preserve, dynamic_id);
+        });
+    }
+    auto promotable(TableNumber whole, TableNumber intra, bool include_active) const {
+        return read_owner([whole, intra, include_active](Table const& table) {
+            return table.promotable({whole.value, intra.value}, include_active);
+        });
+    }
+    auto submission_candidates(TableNumber whole, TableNumber intra) const {
+        return read_owner([whole, intra](Table const& table) {
+            return table.submission_candidates({whole.value, intra.value});
+        });
+    }
+    auto prepare_submission(::pal::native_v1::history::SubmissionFence fence,
+                            ::pal::native_v1::history::SubmissionIds ids,
+                            TableNumber expected) const {
+        return read_owner(
+            [fence = std::move(fence), ids = std::move(ids), expected](Table const& table) mutable {
+                return table.prepare_submission(std::move(fence), std::move(ids), expected.value);
+            });
+    }
+    auto validate_submission(::pal::native_v1::history::SubmissionPin pin,
+                             ::pal::native_v1::history::SubmissionFence fence, TableNumber whole,
+                             TableNumber intra,
+                             ::pal::native_v1::history::SubmissionIds ids) const {
+        return read_owner([pin = std::move(pin), fence = std::move(fence), whole, intra,
+                           ids = std::move(ids)](Table const& table) mutable {
+            return table.validate_submission(std::move(pin), std::move(fence),
+                                             {whole.value, intra.value}, std::move(ids));
+        });
+    }
+    auto restrict_compact_cut(::pal::native_v1::history::FrozenSpanPin pin, TableNumber whole,
+                              TableNumber intra) const {
+        return read_owner([pin = std::move(pin), whole, intra](Table const& table) {
+            return table.restrict_compact_cut(pin, {whole.value, intra.value});
+        });
+    }
+    auto project_compact_successor(::pal::native_v1::history::FrozenSpanPin pin,
+                                   std::string stable) const {
+        return read_owner([&](Table const& table) {
+            return ::pal::native_v1::history::project_compact_successor(
+                table, pin, std::move(stable), ::pal::native_v1::model::replay::window_schema);
+        });
+    }
+    auto capture_mixed_source(TableNumber whole, TableNumber intra, std::string suffix,
+                              ::pal::native_v1::history::BorrowedTurnTokens borrowed) const {
+        return read_owner([&](Table const& table) {
+            return table.capture_mixed_source({whole.value, intra.value}, std::move(suffix),
+                                              borrowed, stamp_printable);
+        });
+    }
+    auto capture_frozen_source(TableNumber whole, TableNumber intra, std::string suffix,
+                               ::pal::native_v1::history::BorrowedTurnTokens borrowed) const {
+        return read_owner([&](Table const& table) {
+            return table.capture_frozen_source({whole.value, intra.value}, std::move(suffix),
+                                               borrowed);
+        });
+    }
+    auto capture_diagnostic_right(TableNumber whole, TableNumber intra) const {
+        return read_owner([whole, intra](Table const& table) {
+            return table.capture_diagnostic_right({whole.value, intra.value});
+        });
+    }
+    auto capture_frozen_span(TableNumber whole, TableNumber intra, std::string stamp) const {
+        return read_owner([whole, intra, stamp = std::move(stamp)](Table const& table) mutable {
+            return table.capture_frozen_span({whole.value, intra.value}, std::move(stamp));
+        });
+    }
+    auto validate_frozen_span(::pal::native_v1::history::FrozenSpanPin pin, TableNumber whole,
+                              TableNumber intra, std::string stamp) const {
+        return read_owner([pin = std::move(pin), whole, intra,
+                           stamp = std::move(stamp)](Table const& table) mutable {
+            return table.validate_frozen_span(std::move(pin), {whole.value, intra.value}, stamp);
+        });
+    }
+    auto prepare_compact_install(::pal::native_v1::history::FrozenSpanPin pin, TableNumber whole,
+                                 TableNumber intra, std::string stamp, std::string seed,
+                                 bool references) {
+        return write_owner([pin = std::move(pin), whole, intra, stamp = std::move(stamp),
+                            seed = std::move(seed), references](Table& table) mutable {
+            return table.prepare_compact_install(std::move(pin), {whole.value, intra.value},
+                                                 std::move(stamp), std::move(seed), references);
+        });
+    }
+    auto prepare_pinned_compact_install(::pal::native_v1::history::FrozenSpanPin pin,
+                                        TableNumber whole, TableNumber intra, std::string stamp,
+                                        std::string seed, bool references, CompactSeedPins pins) {
+        return write_owner([pin = std::move(pin), whole, intra, stamp = std::move(stamp),
+                            seed = std::move(seed), references,
+                            pins = std::move(pins)](Table& table) mutable {
+            auto decode = [pins = std::move(pins)](
+                              std::string_view shell) -> ::pal::native_v1::history::TurnResult {
+                if (!pins.output.value)
+                    return ::pal::native_v1::history::TableOutcome{
+                        ::pal::native_v1::history::TableCode::invalid,
+                        "missing compact output pin"};
+                return ::pal::native_v1::history::decode_pinned_compact_turn(
+                    shell, lease::access::make_ro(*pins.output.value),
+                    ::pal::native_v1::model::replay::window_schema, pins.prefix_view(),
+                    pins.marker);
+            };
+            return table.prepare_compact_install(std::move(pin), {whole.value, intra.value},
+                                                 std::move(stamp), std::move(seed), references,
+                                                 std::move(decode));
+        });
+    }
+    auto select_history(std::string const& input, TableNumber known) {
+        using Result = ::pal::native_v1::history::TableSelection;
+        if (owner_ != std::this_thread::get_id())
+            return Result{
+                {::pal::native_v1::history::TableCode::wrong_owner, "foreign turn owner"}};
+        auto cached = table_.read(
+            [&input, known](Table const& table) { return table.cached_selection(input, known); });
+        if (cached)
+            return std::move(*cached);
+        return write_owner([&input](Table& table) { return table.select_history(input); });
+    }
+    auto select_scoped_history(std::string const& input, TableNumber known) {
+        using namespace ::pal::native_v1::history;
+        using Result = TableSelection;
+        if (owner_ != std::this_thread::get_id())
+            return Result{{TableCode::wrong_owner, "foreign turn owner"}};
+        auto cached = table_.read([&input, known](Table const& table) {
+            return table.cached_selection(input, known, ProjectionScope::preserve);
+        });
+        if (cached)
+            return std::move(*cached);
+        return write_owner([&input](Table& table) {
+            return table.select_history(input, ProjectionScope::preserve);
+        });
+    }
+    auto control_selection(TableNumber token) const {
+        return read_owner([token](Table const& table) { return table.control_selection(token); });
+    }
+    auto read(std::string const& id, TableNumber token) {
+        return write_owner([&id, token](Table& table) { return table.read(id, token); });
+    }
+    auto open_round(std::string const& id) const {
+        return read_owner([&id](Table const& table) { return table.open_round(id); });
+    }
+    auto read_boundary(std::string const& id, TableNumber token, TableNumber count,
+                       bool prefix) const {
+        return read_owner([&id, token, count, prefix](Table const& table) {
+            return table.read_boundary(id, token, count, prefix);
+        });
+    }
+    auto read_base(std::string const& id, TableNumber token) const {
+        return read_owner([&id, token](Table const& table) { return table.read_base(id, token); });
+    }
+    auto read_round(std::string const& id, TableNumber token) const {
+        return read_owner([&id, token](Table const& table) { return table.read_round(id, token); });
+    }
+    auto stream_delta(std::string const& id, std::string message_id, TableNumber sequence,
+                      ::pal::native_v1::ir::AssistantDeltaRef delta, std::string timestamp) {
+        return write_owner([&id, message_id = std::move(message_id), sequence,
+                            delta = std::move(delta),
+                            timestamp = std::move(timestamp)](Table& table) mutable {
+            return table.stream_delta(id, std::move(message_id), sequence, std::move(delta),
+                                      std::move(timestamp));
+        });
+    }
+    auto stream_response(std::string const& id, ::pal::native_v1::ir::ResponseRef response,
+                         bool provisional, std::string timestamp) {
+        return write_owner([&id, response = std::move(response), provisional,
+                            timestamp = std::move(timestamp)](Table& table) mutable {
+            return table.stream_response(id, std::move(response), provisional,
+                                         std::move(timestamp));
+        });
+    }
+    auto stream_assistant(std::string const& id, std::string const& payload) {
+        return write_owner(
+            [&id, &payload](Table& table) { return table.stream_assistant(id, payload); });
+    }
+    auto prepare_prompt_plan(std::string const& id,
+                             ::pal::native_v1::history::PromptPlanInput input, bool references) {
+        return write_owner([&id, input = std::move(input), references](Table& table) mutable {
+            return table.prepare_prompt_plan(id, std::move(input), references);
+        });
+    }
+    auto prepare_context(std::string const& id, ::pal::native_v1::history::ContextAppend input,
+                         bool references) {
+        return write_owner([&id, input = std::move(input), references](Table& table) mutable {
+            return table.prepare_context(id, std::move(input), references);
+        });
+    }
+    auto prepare_opening(std::string const& id, ::pal::native_v1::history::OpeningInput input,
+                         bool references) {
+        return write_owner([&id, input = std::move(input), references](Table& table) mutable {
+            return table.prepare_opening(id, std::move(input), references);
+        });
+    }
+    auto prepare_interjection(std::string const& id,
+                              ::pal::native_v1::history::InterjectionAppend input,
+                              bool references) {
+        return write_owner([&id, input = std::move(input), references](Table& table) mutable {
+            return table.prepare_interjection(id, std::move(input), references);
+        });
+    }
+    auto prepare_tool_contexts(std::string const& id, ::pal::native_v1::history::ToolContexts input,
+                               bool references) {
+        return write_owner([&id, input = std::move(input), references](Table& table) mutable {
+            return table.prepare_tool_contexts(id, std::move(input), references);
+        });
+    }
+    auto prepare_record_action(std::string const& id,
+                               ::pal::native_v1::history::RecordAction action, bool references) {
+        return write_owner([&id, action = std::move(action), references](Table& table) mutable {
+            return table.prepare_record_action(id, std::move(action), references);
+        });
+    }
+    auto prepare_record_rollback(std::string const& id,
+                                 ::pal::native_v1::history::RecordRollbackPin pin,
+                                 bool references) {
+        return write_owner([&id, pin = std::move(pin), references](Table& table) mutable {
+            return table.prepare_record_rollback(id, std::move(pin), references);
+        });
+    }
+    auto prepare_tool_result(std::string const& id, std::string message_id,
+                             std::string const& payload, std::string timestamp, bool rollback,
+                             bool references) {
+        return write_owner([&id, message_id = std::move(message_id), &payload,
+                            timestamp = std::move(timestamp), rollback,
+                            references](Table& table) mutable {
+            return table.prepare_tool_result(id, std::move(message_id), payload,
+                                             std::move(timestamp), rollback, references);
+        });
+    }
+    auto prepare_hinted_tool_result(std::string id, std::string message_id, std::string payload,
+                                    std::string timestamp,
+                                    ::pal::native_v1::history::ToolSuccessHint hint, bool rollback,
+                                    bool references) {
+        return write_owner([id = std::move(id), message_id = std::move(message_id),
+                            payload = std::move(payload), timestamp = std::move(timestamp),
+                            hint = std::move(hint), rollback, references](Table& table) mutable {
+            return table.prepare_tool_result(id, std::move(message_id), payload,
+                                             std::move(timestamp), rollback, references,
+                                             std::move(hint));
+        });
+    }
+    auto prepare_typed_tool_result(std::string id, std::string message_id,
+                                   ::pal::native_v1::history::ToolResultPublicationInput input,
+                                   std::string timestamp, bool rollback, bool references) {
+        return write_owner([id = std::move(id), message_id = std::move(message_id),
+                            input = std::move(input), timestamp = std::move(timestamp), rollback,
+                            references](Table& table) mutable {
+            return table.prepare_typed_tool_result(id, std::move(message_id),
+                                                   std::move(input.result), std::move(timestamp),
+                                                   rollback, references, std::move(input.hint));
+        });
+    }
+    auto prepare_tool_rollback(std::string const& id, std::string const& call_id,
+                               ::pal::native_v1::history::ToolRollbackPin pin, bool references) {
+        return write_owner([&id, &call_id, pin = std::move(pin), references](Table& table) mutable {
+            return table.prepare_tool_rollback(id, call_id, std::move(pin), references);
+        });
+    }
+    auto prepare(int kind, TurnInputs inputs) {
+        return write_owner([kind, inputs = std::move(inputs)](Table& table) mutable {
+            return table.prepare(static_cast<::pal::native_v1::history::TableChange>(kind),
+                                 std::move(inputs));
+        });
+    }
+    auto publish(TableNumber ticket) noexcept {
+        return write_owner([ticket](Table& table) { return table.publish(ticket); });
+    }
+    auto abort(TableNumber ticket) noexcept {
+        return write_owner([ticket](Table& table) { return table.abort(ticket); });
+    }
 };
 }

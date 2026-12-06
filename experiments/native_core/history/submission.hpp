@@ -7,195 +7,259 @@
 
 namespace pal::native_v1::history {
 struct SubmissionPosition {
-  std::uint64_t whole = 0, intra = 0;
-  auto operator<=>(SubmissionPosition const&) const = default;
+    std::uint64_t whole = 0, intra = 0;
+    auto operator<=>(SubmissionPosition const&) const = default;
 };
 struct SubmissionFence {
-  std::string incarnation, cut_id;
-  std::uint64_t revision = 0;
-  SubmissionPosition position;
-  bool operator==(SubmissionFence const&) const = default;
+    std::string incarnation, cut_id;
+    std::uint64_t revision = 0;
+    SubmissionPosition position;
+    bool operator==(SubmissionFence const&) const = default;
 };
 struct SubmissionIds {
-  std::set<std::string, std::less<>> values;
+    std::set<std::string, std::less<>> values;
 };
 // A detached slice of a sealed base plus, only if selected, the live draft.
 // No mutable Record or lease borrow escapes the owner's read operation.
 struct SubmissionSpan {
-  MessageSeries base;
-  std::size_t begin = 0, end = 0;
-  std::optional<ir::Message> draft;
-  [[nodiscard]] std::size_t size() const noexcept { return end - begin + bool(draft); }
-  [[nodiscard]] ir::Message const& at(std::size_t index) const noexcept { return index < end - begin ? (*base)[begin + index] : *draft; }
+    MessageSeries base;
+    std::size_t begin = 0, end = 0;
+    std::optional<ir::Message> draft;
+    [[nodiscard]] std::size_t size() const noexcept {
+        return end - begin + bool(draft);
+    }
+    [[nodiscard]] ir::Message const& at(std::size_t index) const noexcept {
+        return index < end - begin ? (*base)[begin + index] : *draft;
+    }
 };
 // Diagnostic evidence is an immutable physical R snapshot, not a
 // submission/compaction authority. No record or table borrow escapes.
 struct DiagnosticRight {
-  std::vector<SubmissionSpan> spans;
-  std::size_t count = 0;
+    std::vector<SubmissionSpan> spans;
+    std::size_t count = 0;
 };
 struct DiagnosticRightPin {
-  std::shared_ptr<DiagnosticRight const> value;
+    std::shared_ptr<DiagnosticRight const> value;
 };
 struct SubmissionProof {
-  std::uint64_t table = 0;
-  SubmissionFence fence;
-  SubmissionPosition target;
-  std::size_t count = 0;
-  SubmissionIds required;
-  std::vector<SubmissionSpan> spans;
+    std::uint64_t table = 0;
+    SubmissionFence fence;
+    SubmissionPosition target;
+    std::size_t count = 0;
+    SubmissionIds required;
+    std::vector<SubmissionSpan> spans;
 };
 struct SubmissionPin {
-  std::shared_ptr<SubmissionProof const> value;
-  std::thread::id owner;
+    std::shared_ptr<SubmissionProof const> value;
+    std::thread::id owner;
 };
 // A compact proof owns exact immutable L spans, not a record/table borrow.
 enum class TurnState { active, settled, interrupted, aborted };
 struct FrozenTurnHeader {
-  TurnState state;
-  std::uint64_t revision;
-  ir::Json metadata;
-  std::uint64_t borrowed_token{};
+    TurnState state;
+    std::uint64_t revision;
+    ir::Json metadata;
+    std::uint64_t borrowed_token{};
 };
 struct FrozenTurnSpan {
-  std::string turn_id;
-  SubmissionSpan messages;
-  std::optional<FrozenTurnHeader> header;
+    std::string turn_id;
+    SubmissionSpan messages;
+    std::optional<FrozenTurnHeader> header;
 };
 struct FrozenSpanProof {
-  struct MessagePosition {
-    std::size_t turn, message;
-  };
-  std::uint64_t table = 0;
-  SubmissionPosition cut;
-  std::vector<FrozenTurnSpan> turns;
-  std::optional<std::vector<MessagePosition>> compact_reference_messages{};
+    struct MessagePosition {
+        std::size_t turn, message;
+    };
+    std::uint64_t table = 0;
+    SubmissionPosition cut;
+    std::vector<FrozenTurnSpan> turns;
+    std::optional<std::vector<MessagePosition>> compact_reference_messages{};
 };
 struct FrozenSpanPin {
-  std::shared_ptr<FrozenSpanProof const> value;
-  std::thread::id owner;
-  std::string stamp;
+    std::shared_ptr<FrozenSpanProof const> value;
+    std::thread::id owner;
+    std::string stamp;
 };
 
 // Canonical IR equality without JSON serialization. JSON mappings are
 // order-independent and numbers follow Python's exact numeric equality
 // (including bool), not lossy promotion of a 64-bit integer to double.
 namespace submission_detail {
-inline bool numeric(ir::Json const& v) noexcept { return v.is_number() || v.is_boolean(); }
-inline bool unsigned_like(ir::Json const& v) noexcept { return v.is_number_unsigned() || v.is_boolean(); }
-inline std::uint64_t unsigned_value(ir::Json const& v) noexcept { return v.is_boolean() ? std::uint64_t(v.get<bool>()) : v.get<std::uint64_t>(); }
+inline bool numeric(ir::Json const& v) noexcept {
+    return v.is_number() || v.is_boolean();
+}
+inline bool unsigned_like(ir::Json const& v) noexcept {
+    return v.is_number_unsigned() || v.is_boolean();
+}
+inline std::uint64_t unsigned_value(ir::Json const& v) noexcept {
+    return v.is_boolean() ? std::uint64_t(v.get<bool>()) : v.get<std::uint64_t>();
+}
 inline bool numeric_equal(ir::Json const& a, ir::Json const& b) noexcept {
-  if(a.is_number_float()) {
-    auto d = a.get<double>();
-    if(b.is_number_float()) return d == b.get<double>();
-    if(!std::isfinite(d) || std::trunc(d) != d) return false;
-    if(unsigned_like(b)) return d >= 0 && d < 18446744073709551616.0 && static_cast<std::uint64_t>(d) == unsigned_value(b);
-    return d >= -9223372036854775808.0 && d < 9223372036854775808.0 && static_cast<std::int64_t>(d) == b.get<std::int64_t>();
-  }
-  if(b.is_number_float()) return numeric_equal(b, a);
-  if(unsigned_like(a)) {
-    if(unsigned_like(b)) return unsigned_value(a) == unsigned_value(b);
-    auto n = b.get<std::int64_t>();
-    return n >= 0 && unsigned_value(a) == static_cast<std::uint64_t>(n);
-  }
-  if(unsigned_like(b)) return numeric_equal(b, a);
-  return a.get<std::int64_t>() == b.get<std::int64_t>();
+    if (a.is_number_float()) {
+        auto d = a.get<double>();
+        if (b.is_number_float())
+            return d == b.get<double>();
+        if (!std::isfinite(d) || std::trunc(d) != d)
+            return false;
+        if (unsigned_like(b))
+            return d >= 0 && d < 18446744073709551616.0 &&
+                   static_cast<std::uint64_t>(d) == unsigned_value(b);
+        return d >= -9223372036854775808.0 && d < 9223372036854775808.0 &&
+               static_cast<std::int64_t>(d) == b.get<std::int64_t>();
+    }
+    if (b.is_number_float())
+        return numeric_equal(b, a);
+    if (unsigned_like(a)) {
+        if (unsigned_like(b))
+            return unsigned_value(a) == unsigned_value(b);
+        auto n = b.get<std::int64_t>();
+        return n >= 0 && unsigned_value(a) == static_cast<std::uint64_t>(n);
+    }
+    if (unsigned_like(b))
+        return numeric_equal(b, a);
+    return a.get<std::int64_t>() == b.get<std::int64_t>();
 }
 inline bool json_equal(ir::Json const& a, ir::Json const& b) noexcept {
-  if(numeric(a) && numeric(b)) return numeric_equal(a, b);
-  if(a.type() != b.type()) return false;
-  if(a.is_object()) {
-    if(a.size() != b.size()) return false;
-    for(auto it = a.begin(); it != a.end(); ++it) {
-      auto found = b.find(it.key());
-      if(found == b.end() || !json_equal(it.value(), *found)) return false;
+    if (numeric(a) && numeric(b))
+        return numeric_equal(a, b);
+    if (a.type() != b.type())
+        return false;
+    if (a.is_object()) {
+        if (a.size() != b.size())
+            return false;
+        for (auto it = a.begin(); it != a.end(); ++it) {
+            auto found = b.find(it.key());
+            if (found == b.end() || !json_equal(it.value(), *found))
+                return false;
+        }
+        return true;
     }
-    return true;
-  }
-  if(a.is_array()) {
-    if(a.size() != b.size()) return false;
-    for(std::size_t i = 0; i < a.size(); ++i)
-      if(!json_equal(a[i], b[i])) return false;
-    return true;
-  }
-  return a == b;
+    if (a.is_array()) {
+        if (a.size() != b.size())
+            return false;
+        for (std::size_t i = 0; i < a.size(); ++i)
+            if (!json_equal(a[i], b[i]))
+                return false;
+        return true;
+    }
+    return a == b;
 }
 // A frozen compact fence is representation-sensitive: preserve ordered open
 // replay/metadata objects and distinguish integral, floating and boolean
 // representations. Equal signed/unsigned integers serialize identically.
 inline bool frozen_json_equal(ir::Json const& a, ir::Json const& b) noexcept {
-  if(a.is_number_integer() && b.is_number_integer()) return numeric_equal(a, b);
-  if(a.type() != b.type()) return false;
-  if(a.is_number_float()) return a.get<double>() == b.get<double>() && std::signbit(a.get<double>()) == std::signbit(b.get<double>());
-  if(a.is_object()) {
-    if(a.size() != b.size()) return false;
-    auto right = b.begin();
-    for(auto left = a.begin(); left != a.end(); ++left, ++right)
-      if(left.key() != right.key() || !frozen_json_equal(left.value(), right.value())) return false;
-    return true;
-  }
-  if(a.is_array()) {
-    if(a.size() != b.size()) return false;
-    for(std::size_t i = 0; i < a.size(); ++i)
-      if(!frozen_json_equal(a[i], b[i])) return false;
-    return true;
-  }
-  return a == b;
+    if (a.is_number_integer() && b.is_number_integer())
+        return numeric_equal(a, b);
+    if (a.type() != b.type())
+        return false;
+    if (a.is_number_float())
+        return a.get<double>() == b.get<double>() &&
+               std::signbit(a.get<double>()) == std::signbit(b.get<double>());
+    if (a.is_object()) {
+        if (a.size() != b.size())
+            return false;
+        auto right = b.begin();
+        for (auto left = a.begin(); left != a.end(); ++left, ++right)
+            if (left.key() != right.key() || !frozen_json_equal(left.value(), right.value()))
+                return false;
+        return true;
+    }
+    if (a.is_array()) {
+        if (a.size() != b.size())
+            return false;
+        for (std::size_t i = 0; i < a.size(); ++i)
+            if (!frozen_json_equal(a[i], b[i]))
+                return false;
+        return true;
+    }
+    return a == b;
 }
-template <class T, class Equal> bool optional_equal(std::optional<T> const& a, std::optional<T> const& b, Equal equal) noexcept {
-  return bool(a) == bool(b) && (!a || equal(*a, *b));
+template <class T, class Equal>
+bool optional_equal(std::optional<T> const& a, std::optional<T> const& b, Equal equal) noexcept {
+    return bool(a) == bool(b) && (!a || equal(*a, *b));
 }
 inline bool snapshot_equal(ir::SnapshotRef const& a, ir::SnapshotRef const& b) noexcept {
-  return a.snapshot_id == b.snapshot_id && a.path == b.path && a.digest == b.digest && a.size_bytes == b.size_bytes && a.origin_call_id == b.origin_call_id &&
-         a.coverage == b.coverage;
+    return a.snapshot_id == b.snapshot_id && a.path == b.path && a.digest == b.digest &&
+           a.size_bytes == b.size_bytes && a.origin_call_id == b.origin_call_id &&
+           a.coverage == b.coverage;
 }
-template <class Equal> inline bool replay_equal_with(ir::Replay const& a, ir::Replay const& b, Equal equal) noexcept {
-  return a.shape.value == b.shape.value && a.endpoint_id == b.endpoint_id && a.model_id == b.model_id && equal(a.payload, b.payload) &&
-         optional_equal(a.source_payload, b.source_payload, equal);
+template <class Equal>
+inline bool replay_equal_with(ir::Replay const& a, ir::Replay const& b, Equal equal) noexcept {
+    return a.shape.value == b.shape.value && a.endpoint_id == b.endpoint_id &&
+           a.model_id == b.model_id && equal(a.payload, b.payload) &&
+           optional_equal(a.source_payload, b.source_payload, equal);
 }
-inline bool replay_equal(ir::Replay const& a, ir::Replay const& b) noexcept { return replay_equal_with(a, b, json_equal); }
-template <class Equal> inline bool part_equal_with(ir::Part const& a, ir::Part const& b, Equal equal) noexcept {
-  return std::visit(
-      [&b, equal](auto const& x) {
-        using T = std::decay_t<decltype(x)>;
-        auto* y = std::get_if<T>(&b);
-        if(!y) return false;
-        if constexpr(std::is_same_v<T, ir::Text>) return x.text == y->text;
-        else if constexpr(std::is_same_v<T, ir::Image>) return x.source == y->source && x.media_type == y->media_type;
-        else if constexpr(std::is_same_v<T, ir::ArtifactRef>)
-          return x.artifact_id == y->artifact_id && x.kind == y->kind && x.file_name == y->file_name && x.summary == y->summary && x.status == y->status &&
-                 x.available_actions == y->available_actions;
-        else if constexpr(std::is_same_v<T, ir::Reasoning>) return x.text == y->text && x.redacted == y->redacted;
-        else if constexpr(std::is_same_v<T, ir::ToolCall>) return x.call_id == y->call_id && x.name == y->name && equal(x.arguments, y->arguments);
-        else {
-          static_assert(std::is_same_v<T, ir::ToolResult>);
-          return x.call_id == y->call_id && x.name == y->name && x.content == y->content && x.ok == y->ok && x.status == y->status &&
-                 optional_equal(x.structured, y->structured, equal) && optional_equal(x.context_delivery, y->context_delivery, equal) &&
-                 x.replay_result_ref == y->replay_result_ref && x.effect == y->effect && x.snapshot_refs.size() == y->snapshot_refs.size() &&
-                 std::equal(x.snapshot_refs.begin(), x.snapshot_refs.end(), y->snapshot_refs.begin(), snapshot_equal);
-        }
-      },
-      a);
+inline bool replay_equal(ir::Replay const& a, ir::Replay const& b) noexcept {
+    return replay_equal_with(a, b, json_equal);
 }
-inline bool part_equal(ir::Part const& a, ir::Part const& b) noexcept { return part_equal_with(a, b, json_equal); }
+template <class Equal>
+inline bool part_equal_with(ir::Part const& a, ir::Part const& b, Equal equal) noexcept {
+    return std::visit(
+        [&b, equal](auto const& x) {
+            using T = std::decay_t<decltype(x)>;
+            auto* y = std::get_if<T>(&b);
+            if (!y)
+                return false;
+            if constexpr (std::is_same_v<T, ir::Text>)
+                return x.text == y->text;
+            else if constexpr (std::is_same_v<T, ir::Image>)
+                return x.source == y->source && x.media_type == y->media_type;
+            else if constexpr (std::is_same_v<T, ir::ArtifactRef>)
+                return x.artifact_id == y->artifact_id && x.kind == y->kind &&
+                       x.file_name == y->file_name && x.summary == y->summary &&
+                       x.status == y->status && x.available_actions == y->available_actions;
+            else if constexpr (std::is_same_v<T, ir::Reasoning>)
+                return x.text == y->text && x.redacted == y->redacted;
+            else if constexpr (std::is_same_v<T, ir::ToolCall>)
+                return x.call_id == y->call_id && x.name == y->name &&
+                       equal(x.arguments, y->arguments);
+            else {
+                static_assert(std::is_same_v<T, ir::ToolResult>);
+                return x.call_id == y->call_id && x.name == y->name && x.content == y->content &&
+                       x.ok == y->ok && x.status == y->status &&
+                       optional_equal(x.structured, y->structured, equal) &&
+                       optional_equal(x.context_delivery, y->context_delivery, equal) &&
+                       x.replay_result_ref == y->replay_result_ref && x.effect == y->effect &&
+                       x.snapshot_refs.size() == y->snapshot_refs.size() &&
+                       std::equal(x.snapshot_refs.begin(), x.snapshot_refs.end(),
+                                  y->snapshot_refs.begin(), snapshot_equal);
+            }
+        },
+        a);
+}
+inline bool part_equal(ir::Part const& a, ir::Part const& b) noexcept {
+    return part_equal_with(a, b, json_equal);
+}
 template <class Equal, class MetadataEqual>
-inline bool message_equal_with(ir::Message const& a, ir::Message const& b, Equal equal, MetadataEqual metadata_equal) noexcept {
-  if(&a == &b) return true;
-  return a.role == b.role && a.message_id == b.message_id && a.state == b.state && a.semantic_kind == b.semantic_kind && a.prompt_region == b.prompt_region &&
-         a.instruction_scope == b.instruction_scope && metadata_equal(a.metadata, b.metadata) &&
-         optional_equal(a.replay, b.replay, [&](auto const& x, auto const& y) { return replay_equal_with(x, y, equal); }) && a.parts.size() == b.parts.size() &&
-         std::equal(a.parts.begin(), a.parts.end(), b.parts.begin(), [&](auto const& x, auto const& y) { return part_equal_with(x, y, equal); });
+inline bool message_equal_with(ir::Message const& a, ir::Message const& b, Equal equal,
+                               MetadataEqual metadata_equal) noexcept {
+    if (&a == &b)
+        return true;
+    return a.role == b.role && a.message_id == b.message_id && a.state == b.state &&
+           a.semantic_kind == b.semantic_kind && a.prompt_region == b.prompt_region &&
+           a.instruction_scope == b.instruction_scope && metadata_equal(a.metadata, b.metadata) &&
+           optional_equal(
+               a.replay, b.replay,
+               [&](auto const& x, auto const& y) { return replay_equal_with(x, y, equal); }) &&
+           a.parts.size() == b.parts.size() &&
+           std::equal(a.parts.begin(), a.parts.end(), b.parts.begin(),
+                      [&](auto const& x, auto const& y) { return part_equal_with(x, y, equal); });
 }
-inline bool message_equal(ir::Message const& a, ir::Message const& b) noexcept { return message_equal_with(a, b, json_equal, json_equal); }
-inline bool frozen_message_equal(ir::Message const& a, ir::Message const& b) noexcept { return message_equal_with(a, b, frozen_json_equal, frozen_json_equal); }
+inline bool message_equal(ir::Message const& a, ir::Message const& b) noexcept {
+    return message_equal_with(a, b, json_equal, json_equal);
+}
+inline bool frozen_message_equal(ir::Message const& a, ir::Message const& b) noexcept {
+    return message_equal_with(a, b, frozen_json_equal, frozen_json_equal);
+}
 inline bool admitted(ir::Message const& message, SubmissionIds const& ids) noexcept {
-  return message.state == ir::State::complete && (ids.values.contains(message.message_id) || message.semantic_kind == "pal_prompt_context");
+    return message.state == ir::State::complete && (ids.values.contains(message.message_id) ||
+                                                    message.semantic_kind == "pal_prompt_context");
 }
 // Publication derives protocol closure for each boundary once. A later
 // submission never scans the already frozen intra-turn prefix.
 struct ProtocolIndex {
-  std::vector<std::uint8_t> closed;
-  std::size_t complete_extent = 0;
+    std::vector<std::uint8_t> closed;
+    std::size_t complete_extent = 0;
 };
 
 }
