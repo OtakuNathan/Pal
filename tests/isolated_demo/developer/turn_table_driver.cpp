@@ -999,7 +999,28 @@ void pinned_history_range_contract() {
   refused = compose_history_ranges({{PinnedHistoryMessage{wire.dump(), wire.dump(), owner, owner}}});
   check(!refused.outcome && !refused.raw && !refused.wire);
 }
+void restored_stamp_contract() {
+  TurnTable table;
+  auto original = turn("settled", "settled", 2, "text");
+  auto prepared = table.prepare(TableChange::append, {{original}});
+  check(bool(prepared.outcome) && bool(table.publish(prepared.ticket)));
+  auto keys = table.index().keys;
+  OwnerStamp stamp{"incarnation", "cut", 1, 0, 5, 7};
+  auto unchanged = table.prepare_restored_stamp({{original}}, stamp);
+  check(bool(unchanged.outcome) && unchanged.stamp == stamp);
+  auto old = turn("settled", "settled", 2, "older");
+  auto changed = table.prepare_restored_stamp({{old}}, stamp);
+  check(bool(changed.outcome) && changed.stamp && changed.stamp->revision == 6 && changed.stamp->generation == 8 && changed.stamp->whole == 1 &&
+        changed.stamp->intra == 0 && changed.stamp->cut_id.starts_with("recovery-"));
+  auto wrong = table.prepare_restored_stamp({{turn("different", "settled", 2, "text")}}, stamp);
+  check(wrong.outcome.code == TableCode::schema && !wrong.stamp);
+  stamp.generation = std::numeric_limits<std::uint64_t>::max();
+  auto exhausted = table.prepare_restored_stamp({{old}}, stamp);
+  check(exhausted.outcome.code == TableCode::exhausted && !exhausted.stamp);
+  check(table.index().keys == keys);
+}
 int main(int argc, char** argv) {
+  restored_stamp_contract();
   if(argc == 2 && std::string_view(argv[1]) == "--diagnostic-right") {
     diagnostic_right_contract();
     return 0;
