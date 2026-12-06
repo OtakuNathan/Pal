@@ -52,6 +52,15 @@ Message-level owner data and model-control separation is still in
 progress; do not infer completion of that migration from Request
 layout or the independent wire oracle.
 
+## Provider diagnostics (IR 23 / model ABI 82)
+
+Native decoders write provider diagnostics into MessageOwnerRecord, not
+message metadata. The old durable/legacy record codec alone restores the
+historical provider_response_metadata satellite. Model input and budget
+fingerprint serialization exclude it. Diagnostic-only history changes
+do not invalidate the model projection. The other owner fields and
+ordered model controls still require the full Message cutover.
+
 ## Frozen effective L and current R
 
 A native `Request` optionally carries a `FrozenLeftRef`; when present its

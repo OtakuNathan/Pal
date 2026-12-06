@@ -120,3 +120,54 @@ No production activation, provider credentials or real provider
 submissions. The next structural cutover is message-level model
 controls/owner records and their history projection, followed by the
 native service/turn ownership switch.
+
+## 2026-12-06 — Message diagnostic owner and independent CLI comparison
+
+Implementation 36a5edc7; test harness/regression update 5a9c9ae5.
+Provider-reported response diagnostics now reside in an independent
+MessageOwnerRecord field in native storage, not in the general message
+metadata map. The actual decoder writes the owner record directly.
+The old record decoder/importer and explicit durable export retain
+provider diagnostics. The semantic request and budget encoder does not
+serialize or validate those diagnostics; local record validation is
+performed at owner import/seal. The Python compatibility DTO has a
+separate diagnostic field, so the legacy request route cannot reject
+a later turn merely because a previous response contained diagnostics.
+Other message owner metadata and model control fields remain migration
+debt; this is not the completed Message IR separation.
+
+The native layout is now ABI 82 / IR SONAME 23. Frozen build
+build/native-cutover-message-diagnostics was compiled from 36a5edc7;
+its detached source checkout build/native-cutover-source-36a5edc7 was
+advanced to 5a9c9ae5 for test-only changes. The modified native/Python
+business sources are identical between these two commits.
+
+Evidence:
+- GCC Release / Lease checking / exception-disabled model ABI full
+  CTest **57/57**. The extension resolves the new IR and host SONAMEs.
+- IR/History/Strict Model/SDK and independent protocol tests
+  **467 passed, no skips**. New tests check old record roundtrip,
+  rejection of malformed diagnostic records at import, actual native
+  history readback, a stable L pin after diagnostic-only update, and
+  a real following model generation with no diagnostic leakage.
+- Real HTTP/direct projection, budget and anchor checks plus new
+  independent CLI test **16 passed, no skips**.
+- Independent legacy process test uses the exact clean 27874658 checkout
+  and a separate isolated candidate process through their actual
+  pal run / pal client commands. Both use only a private temporary
+  runtime, synthetic key and local HTTP fixture; the child environment
+  does not inherit provider credentials. Both perform two normal
+  messages with a human think update, graceful shutdown, restart
+  without reprovisioning, and a third message with restored history.
+  The same model/effort result and three generation submissions are
+  verified. Actual legacy codec wire comparison remains separately
+  covered for all four shapes. Cross-shape interactive full independent
+  resident comparison is still outstanding.
+- Mypy contracts: 103 source files, no issues. Valgrind Memcheck of
+  four actual shape images and the standalone Resident driver: all
+  passed. No new state topology or TLC proof is claimed.
+
+This preserves and improves the actual legacy oracle baseline but
+does not yet remove the Python TurnExecutor/LLMRuntime ownership.
+The next cutover is the remaining typed per-message model controls
+and local history owner data, rather than adding more whitelist entries.
