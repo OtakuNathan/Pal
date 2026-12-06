@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import random
+import hashlib
 from types import SimpleNamespace
 
 import pytest
@@ -37,8 +38,12 @@ def test_native_archive_plan_matches_original_set_semantics(native_module):
             for i in range(rng.randrange(12))
         ]
         compact = frozenset(str(i) for i in range(len(batches)) if rng.randrange(2) == 0)
-        assert planner.plan(incarnation, live, compact, batches) == _portable_archive_plan(
+        facts = tuple(planner.admit(filename(item["operation_id"]), item) for item in batches)
+        assert planner.plan_admitted(incarnation, live, compact, facts) == _portable_archive_plan(
             incarnation, live, compact, batches)
+        assert planner.plan_authenticated(incarnation, live, compact, tuple(
+            (filename(item["operation_id"]), item) for item in batches)) == _portable_archive_plan(
+                incarnation, live, compact, batches)
 
 
 def test_native_archive_plan_preserves_committed_order_and_coverage(native_module):
@@ -52,7 +57,8 @@ def test_native_archive_plan_preserves_committed_order_and_coverage(native_modul
         batch("summary", "current", ["retired"]),
         batch("empty", "other", []),
     ]
-    assert planner.plan("current", {("current", "live")}, frozenset({"summary"}), batches) == (
+    facts = tuple(planner.admit(filename(item["operation_id"]), item) for item in batches)
+    assert planner.plan_admitted("current", {("current", "live")}, frozenset({"summary"}), facts) == (
         (2, ArchiveDisposition.PUBLISH), (4, ArchiveDisposition.OVERLAP), (5, ArchiveDisposition.PUBLISH),
         (0, ArchiveDisposition.RETIRE_COVERED), (1, ArchiveDisposition.VERIFY_PUBLISHED),
         (3, ArchiveDisposition.RETIRE_COVERED), (6, ArchiveDisposition.RETIRE_COVERED),
@@ -65,10 +71,13 @@ def test_native_archive_plan_is_bound_to_actual_data_reconciliation(native_modul
 
     monkeypatch.setattr("pal.memory.persistence.archive._portable_archive_plan", forbidden)
     writer = ConversationTextJournal(tmp_path)
-    store = HistoryArchiveStore(tmp_path, writer, planner=NativeArchivePlanner(native_module))
+    planner = NativeArchivePlanner(native_module)
+    store = HistoryArchiveStore(tmp_path, writer, planner=planner)
     retired = batch("reset", "old", ["a"], kind="reset", target="current")
     store.stage(batch("late", "old", ["a"]))
     store.stage(retired)
+    monkeypatch.setattr(planner, "admit", forbidden)
+    monkeypatch.setattr(planner, "plan_admitted", forbidden)
     snapshot = {"modules": {"memory": {"payload": {"history_root": {"incarnation": "current"},
                                                   "l1_turns": object()}}}}
     store.reconcile(snapshot, live_rows=[], compact_ids=frozenset())
@@ -95,6 +104,77 @@ def test_native_archive_overlap_preserves_staged_record(native_module, tmp_path)
 def test_native_archive_plan_rejects_missing_or_invalid_contract():
     with pytest.raises(RuntimeError, match="contract unavailable"):
         NativeArchivePlanner(object())
-    invalid = NativeArchivePlanner(SimpleNamespace(plan_archive_reconciliation=lambda _: (0, ((0, 0), (0, 1)))))
+    invalid = NativeArchivePlanner(SimpleNamespace(plan_archive_reconciliation=lambda _: (0, ((0, 0), (0, 1))),
+                                                  admit_archive_batch=lambda _: (0, None),
+                                                  plan_authenticated_archive_reconciliation=lambda _: (0, ((0, 0), (0, 1)))))
     with pytest.raises(ValueError, match="invalid receipt"):
-        invalid.plan("current", set(), frozenset(), [batch("a", "old", []), batch("b", "old", [])])
+        invalid.plan_admitted("current", set(), frozenset(), (
+            ("compact", "prepared", "a", "old", None, ()), ("compact", "prepared", "b", "old", None, ())))
+
+
+def filename(operation):
+    return hashlib.sha256(operation.encode("utf-8")).hexdigest() + ".json"
+
+
+def test_native_admission_returns_only_authenticated_archive_facts(native_module):
+    planner = NativeArchivePlanner(native_module)
+    operation = "中文\0operation"
+    value = batch(operation, "old", ["a", "a", "中文"], kind="reset", target="current", opaque=True)
+    # An opaque body would fail ordinary serialization. Admission reads only
+    # the identity fields from the already authenticated plaintext object.
+    facts = planner.admit(filename(operation), value)
+    assert facts == ("reset", "prepared", operation, "old", "current", ("a", "a", "中文"))
+    assert planner.plan_admitted("current", set(), frozenset(), (facts,)) == (
+        (0, ArchiveDisposition.PUBLISH),)
+    value["target_incarnation"] = {"old": "not a string"}
+    assert planner.admit(filename(operation), value)[4] is None
+
+
+@pytest.mark.parametrize("changes", [
+    {"kind": "bad"}, {"state": []}, {"operation_id": 1}, {"source_incarnation": None},
+    {"timezone": {}}, {"records": None},
+])
+def test_native_archive_admission_rejects_invalid_batch(native_module, changes):
+    planner = NativeArchivePlanner(native_module)
+    with pytest.raises(ValueError, match="invalid history outbox batch"):
+        planner.admit(filename("op"), {**batch("op", "source", []), **changes})
+
+
+@pytest.mark.parametrize("row", [None, {}, {"type": "header", "message_id": "m", "conversation_id": "source"},
+                                 {"type": "message", "message_id": 2, "conversation_id": "source"},
+                                 {"type": "message", "message_id": "m", "conversation_id": "other"}])
+def test_native_archive_admission_rejects_invalid_record(native_module, row):
+    planner = NativeArchivePlanner(native_module)
+    value = batch("op", "source", ["valid"])
+    value["records"].append(row)
+    with pytest.raises(ValueError, match="invalid history outbox record"):
+        planner.admit(filename("op"), value)
+
+
+def test_native_archive_admission_refuses_wrong_authenticated_filename(native_module, tmp_path, monkeypatch):
+    planner = NativeArchivePlanner(native_module)
+    store = HistoryArchiveStore(tmp_path, ConversationTextJournal(tmp_path), planner=planner)
+    value = batch("op", "old", ["a"])
+    store.stage(value)
+    path = store._path("op")
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_path", lambda *_: pytest.fail("native read recomputed Python path digest"))
+        loaded = store._read(path)
+        assert loaded == value
+    foreign = path.with_name(filename("other"))
+    path.rename(foreign)
+    snapshot = {"modules": {"memory": {"payload": {"history_root": {"incarnation": "current"}}}}}
+    content = foreign.read_bytes()
+    with pytest.raises(ValueError, match="invalid history outbox batch"):
+        store.reconcile(snapshot, live_rows=[], compact_ids=frozenset())
+    assert foreign.read_bytes() == content
+    assert store.pending_count() == 1
+
+
+def test_native_bulk_admission_has_no_partial_classification(native_module):
+    good = batch("good", "prior", ["a"], state="committed")
+    bad = batch("bad", "prior", ["b"])
+    bad["records"].append({"type": "message", "message_id": "x", "conversation_id": "foreign"})
+    receipt = native_module.plan_authenticated_archive_reconciliation((
+        "current", (), (), ((filename("good"), good), (filename("bad"), bad))))
+    assert receipt == (3, ())

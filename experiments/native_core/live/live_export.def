@@ -752,6 +752,14 @@ BEGIN_CALLABLE_GROUP(plan_archive_reconciliation)
     DECL_CALLABLE(::pal::native_v1::persistence::archive::Receipt, ::pal::native_v1::persistence::archive::Query)
 END_CALLABLE_GROUP
 
+BEGIN_CALLABLE_GROUP(admit_archive_batch)
+    DECL_CALLABLE(::pal::native_v1::persistence::archive::AdmissionReceipt, ::pal::native_v1::persistence::archive::AdmissionQuery)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(plan_authenticated_archive_reconciliation)
+    DECL_CALLABLE(::pal::native_v1::persistence::archive::Receipt, ::pal::native_v1::persistence::archive::AuthenticatedQuery)
+END_CALLABLE_GROUP
+
 BEGIN_CALLABLE_GROUP(load_runtime_config)
     DECL_CALLABLE(::pal::native_v1::config::LoadReceipt, std::string)
 END_CALLABLE_GROUP

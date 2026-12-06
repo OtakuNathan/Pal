@@ -53,16 +53,24 @@ class HistoryArchiveStore:
         self.directory = root / "data" / "core" / "history-outbox"
         self.codec = EncryptedJsonEnvelopeCodec(root, "pal_resident_history_outbox_v1")
         self._lock = threading.RLock()
-        self._plan = planner.plan if planner is not None else _portable_archive_plan
+        self._planner = planner
 
     def _path(self, operation_id: str) -> Path:
         return self.directory / (hashlib.sha256(operation_id.encode("utf-8")).hexdigest() + ".json")
 
-    def _read(self, path: Path) -> dict:
+    def _decrypt(self, path: Path) -> dict:
+        if path.parent != self.directory:
+            raise ValueError("invalid history outbox batch")
         envelope = json.loads(path.read_text(encoding="utf-8"))
         if set(envelope) != {"schema_version", "ciphertext"} or envelope["schema_version"] != 1:
             raise ValueError("unsupported history outbox envelope")
-        batch = self.codec.decrypt(envelope["ciphertext"])
+        return self.codec.decrypt(envelope["ciphertext"])
+
+    def _read(self, path: Path) -> dict:
+        batch = self._decrypt(path)
+        if self._planner is not None:
+            self._planner.admit(path.name, batch)
+            return batch
         if (batch.get("kind") not in {"compact", "reset"}
                 or batch.get("state") not in {"prepared", "committed"}
                 or not isinstance(batch.get("operation_id"), str)
@@ -131,9 +139,16 @@ class HistoryArchiveStore:
                 if compact_ids is None:
                     raise ValueError("archive row capture has no matching summary index")
                 live = {(incarnation, row["message_id"]) for row in live_rows}
-            batches = [(path, self._read(path)) for path in sorted(self.directory.glob("*.json"))]
-
-            for index, decision in self._plan(incarnation, live, compact_ids, [batch for _, batch in batches]):
+            if self._planner is not None:
+                batches = [(path, self._decrypt(path)) for path in sorted(self.directory.glob("*.json"))]
+                # Admission and classification share one detached native
+                # inventory. No filesystem publication precedes its receipt.
+                decisions = self._planner.plan_authenticated(
+                    incarnation, live, compact_ids, tuple((path.name, batch) for path, batch in batches))
+            else:
+                batches = [(path, self._read(path)) for path in sorted(self.directory.glob("*.json"))]
+                decisions = _portable_archive_plan(incarnation, live, compact_ids, [batch for _, batch in batches])
+            for index, decision in decisions:
                 path, batch = batches[index]
                 if decision is ArchiveDisposition.RETIRE_COVERED:
                     self._retire(path)

@@ -113,4 +113,26 @@ int main() {
   archive_query.batches.back().kind = static_cast<archive::Kind>(99);
   auto invalid = archive::plan(std::move(archive_query));
   if(invalid.code != archive::Code::invalid || !invalid.decisions.empty()) return 20;
+  archive::AdmissionQuery admission;
+  admission.filename = "9bf5a24e4aa779981ac41f1a0f8713ec758e12df95fa51866869849c06e51175.json";
+  admission.kind = "reset";
+  admission.state = "prepared";
+  admission.operation = "operation";
+  admission.source = "old";
+  admission.target = "current";
+  admission.timezone = "UTC";
+  admission.rows = std::vector<archive::RowFacts>{{"message", "a", "old"}};
+  auto admitted = archive::admit(admission);
+  if(admitted.code != archive::AdmissionCode::ok || !admitted.batch || admitted.batch->message_ids != std::vector<std::string>{"a"}) return 21;
+  auto wrong_name = admission;
+  wrong_name.filename[0] = '0';
+  if(archive::admit(std::move(wrong_name)).code != archive::AdmissionCode::invalid_batch) return 22;
+  auto valid_batch = admission;
+  admission.rows->push_back({"message", "b", "foreign"});
+  auto refused_batch = archive::admit(admission);
+  if(refused_batch.code != archive::AdmissionCode::invalid_record || refused_batch.batch) return 23;
+  auto inventory = archive::admit_and_plan({"current", {}, {}, {valid_batch}});
+  if(inventory.code != archive::Code::ok || inventory.decisions.size() != 1 || inventory.decisions.front().disposition != D::publish) return 24;
+  auto bad_inventory = archive::admit_and_plan({"current", {}, {}, {std::move(valid_batch), std::move(admission)}});
+  if(bad_inventory.code != archive::Code::invalid_record || !bad_inventory.decisions.empty()) return 25;
 }

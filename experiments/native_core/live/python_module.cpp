@@ -140,6 +140,15 @@ inline ::pal::native_v1::persistence::archive::Receipt plan_archive_reconciliati
   WithoutGil unlock;
   return ::pal::native_v1::persistence::archive::plan(std::move(value));
 }
+inline ::pal::native_v1::persistence::archive::AdmissionReceipt admit_archive_batch(::pal::native_v1::persistence::archive::AdmissionQuery value) {
+  WithoutGil unlock;
+  return ::pal::native_v1::persistence::archive::admit(std::move(value));
+}
+inline ::pal::native_v1::persistence::archive::Receipt
+plan_authenticated_archive_reconciliation(::pal::native_v1::persistence::archive::AuthenticatedQuery value) {
+  WithoutGil unlock;
+  return ::pal::native_v1::persistence::archive::admit_and_plan(std::move(value));
+}
 inline ::pal::native_v1::config::LoadReceipt load_runtime_config(std::string path) {
   WithoutGil unlock;
   return ::pal::native_v1::config::load_runtime_config(std::move(path));
@@ -853,6 +862,8 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::export_decode_memory_checkpoint_metadata(*state->context, module, portal::pal_live::decode_memory_checkpoint_metadata);
     portal::export_decode_retired_memory_checkpoint_metadata(*state->context, module, portal::pal_live::decode_retired_memory_checkpoint_metadata);
     portal::export_plan_archive_reconciliation(*state->context, module, portal::pal_live::plan_archive_reconciliation);
+    portal::export_admit_archive_batch(*state->context, module, portal::pal_live::admit_archive_batch);
+    portal::export_plan_authenticated_archive_reconciliation(*state->context, module, portal::pal_live::plan_authenticated_archive_reconciliation);
     portal::exports::ExecutionSearchRank::register_all(*state->context, module);
     portal::exports::ExecutionGate::register_all(*state->context, module);
     portal::exports::ExecutionResultPolicy::register_all(*state->context, module);

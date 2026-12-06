@@ -1,4 +1,5 @@
 #include "pal_native/archive_plan.hpp"
+#include "format.hpp"
 #include <algorithm>
 #include <set>
 #include <string_view>
@@ -7,6 +8,41 @@
 #endif
 
 namespace pal::native_v1::persistence::archive {
+AdmissionReceipt admit(AdmissionQuery query) noexcept {
+  if(!query.kind || (*query.kind != "compact" && *query.kind != "reset") || !query.state || (*query.state != "prepared" && *query.state != "committed") ||
+     !query.operation || !query.source || !query.timezone || !query.rows)
+    return {AdmissionCode::invalid_batch, {}};
+  auto name = sha256(std::span(reinterpret_cast<unsigned char const*>(query.operation->data()), query.operation->size()));
+  if(!name.failure.ok()) return {AdmissionCode::hash_unavailable, {}};
+  if(query.filename != hex(name.value) + ".json") return {AdmissionCode::invalid_batch, {}};
+  Batch batch{*query.kind == "compact" ? Kind::compact : Kind::reset,
+              *query.state == "prepared" ? State::prepared : State::committed,
+              std::move(*query.operation),
+              std::move(*query.source),
+              std::move(query.target),
+              {}};
+  batch.message_ids.reserve(query.rows->size());
+  for(auto& row : *query.rows) {
+    if(!row.type || *row.type != "message" || !row.identity || !row.source || *row.source != batch.source) return {AdmissionCode::invalid_record, {}};
+    batch.message_ids.push_back(std::move(*row.identity));
+  }
+  return {AdmissionCode::ok, std::move(batch)};
+}
+
+Receipt admit_and_plan(AuthenticatedQuery query) noexcept {
+  Query admitted{std::move(query.incarnation), std::move(query.live), std::move(query.compact_ids), {}};
+  admitted.batches.reserve(query.batches.size());
+  for(auto& candidate : query.batches) {
+    auto receipt = admit(std::move(candidate));
+    if(receipt.code == AdmissionCode::invalid_batch) return {Code::invalid_batch, {}};
+    if(receipt.code == AdmissionCode::invalid_record) return {Code::invalid_record, {}};
+    if(receipt.code == AdmissionCode::hash_unavailable) return {Code::hash_unavailable, {}};
+    if(receipt.code != AdmissionCode::ok || !receipt.batch) return {Code::invalid, {}};
+    admitted.batches.push_back(std::move(*receipt.batch));
+  }
+  return plan(std::move(admitted));
+}
+
 Receipt plan(Query query) noexcept {
   // Local views borrow only the owning Query for this synchronous call;
   // nothing is retained in the detached receipt.
