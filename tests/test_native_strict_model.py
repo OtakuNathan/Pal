@@ -428,3 +428,28 @@ def test_generated_closure_admits_next_turn_without_materializing_history(native
     finally:
         runtime.close()
         fixture.close()
+
+
+def test_strict_compact_checks_endpoint_before_touching_source_or_successor(native_module, tmp_path, monkeypatch):
+    host = NativeModelHost(native_module)
+    host.configure_secrets(tmp_path)
+    try:
+        spec = endpoint("compact", "gpt-6.2-sol", provider="openai", wire_shape="openai_response",
+                        base_url="https://api.openai.com/v1", transport="http")
+        invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=lambda _: pytest.fail("unexpected credential lookup")), native_model_host=host, native_model_auto=True, native_model_required=True,
+            native_projection_bridge=NativeProjectionBridge(host, direct=True))
+        runtime = LLMRuntime(EndpointResolver(endpoints=(spec,)), Settings("compact"), endpoint_invoker=invoker)
+        source = LLMRequestIR((LLMMessageIR(MessageRole.USER, (TextPartIR("source"),)),), (), GenerationPolicyIR(128))
+        successor = replace(source, messages=(LLMMessageIR(MessageRole.USER, (TextPartIR("pending"),)),))
+        checked = []
+
+        def refuse(endpoint, request=None, **kwargs):
+            checked.append((endpoint.endpoint_id, request))
+            return False
+
+        monkeypatch.setattr(runtime, "_native_direct_for", refuse)
+        with pytest.raises(LLMRequestPreparationError, match="native-only compact route is not admitted"):
+            asyncio.run(runtime.acompact_native(source, next_request=successor))
+        assert checked == [("compact", None)]
+    finally:
+        host.close()
