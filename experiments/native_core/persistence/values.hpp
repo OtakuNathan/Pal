@@ -116,11 +116,40 @@ inline bool nonempty(Json const& object, std::string_view name) {
   return found != object.end() && found->is_string() && !found->get_ref<std::string const&>().empty() &&
          found->get_ref<std::string const&>().find_first_not_of(" \t\r\n") != std::string::npos;
 }
+// Snapshot identities have always rejected blank strings at the Python
+// edge, including Unicode whitespace. Preserve that cold disk contract
+// when the journal becomes the sole validation authority.
+inline bool snapshot_identity_text(std::string_view text) noexcept {
+  while(!text.empty()) {
+    auto first = static_cast<unsigned char>(text.front());
+    if((first >= 0x09 && first <= 0x0d) || (first >= 0x1c && first <= 0x20)) {
+      text.remove_prefix(1);
+      continue;
+    }
+    if(text.starts_with("\xc2\x85") || text.starts_with("\xc2\xa0")) {
+      text.remove_prefix(2);
+      continue;
+    }
+    if(text.size() >= 3) {
+      auto second = static_cast<unsigned char>(text[1]), third = static_cast<unsigned char>(text[2]);
+      if((first == 0xe1 && second == 0x9a && third == 0x80) ||
+         (first == 0xe2 && second == 0x80 && ((third >= 0x80 && third <= 0x8a) || third == 0xa8 || third == 0xa9 || third == 0xaf)) ||
+         (first == 0xe2 && second == 0x81 && third == 0x9f) || (first == 0xe3 && second == 0x80 && third == 0x80)) {
+        text.remove_prefix(3);
+        continue;
+      }
+    }
+    return true;
+  }
+  return false;
+}
 inline bool unsigned_number(Json const& value) { return value.is_number_unsigned() || (value.is_number_integer() && value.get<std::int64_t>() >= 0); }
 inline bool identity(Json const& value, bool indexed) {
   if(!value.is_object() || value.size() != (indexed ? 7 : 8)) return false;
-  for(auto name : {"schema_version", "logical_coroutine_id", "workflow_id", "stage_key", "runtime_spec_hash"})
-    if(!nonempty(value, name)) return false;
+  for(auto name : {"schema_version", "logical_coroutine_id", "workflow_id", "stage_key", "runtime_spec_hash"}) {
+    auto found = value.find(name);
+    if(found == value.end() || !found->is_string() || !snapshot_identity_text(found->get_ref<std::string const&>())) return false;
+  }
   auto fence = value.find("producer_fencing_token"), modules = value.find("modules");
   if(fence == value.end() || !unsigned_number(*fence) || fence->get<std::uint64_t>() == 0 || modules == value.end() || !modules->is_object() ||
      value["schema_version"] != "1" || value["logical_coroutine_id"] != "pal:resident")

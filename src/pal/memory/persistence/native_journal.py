@@ -6,9 +6,9 @@ from pathlib import Path
 from typing import Any, Callable, Protocol, cast
 
 from pal.foundation.encryption import _load_or_create_runtime_master_key, _read_runtime_master_key
-from pal.memory.persistence.contracts import EMPTY_HISTORY_CURSOR, HistoryCursor, NativeHistoryCapture, validate_runtime_snapshot
+from pal.memory.persistence.contracts import EMPTY_HISTORY_CURSOR, HistoryCursor, NativeHistoryCapture
 from pal.memory.persistence.journal_fence import HEAD_NAME, entry_exists, journal_fence, mapped_present
-from pal.memory.persistence.journal_wire import JournalCode, MappedJournalError, WriteExtent, _pack_native, _unpack
+from pal.memory.persistence.journal_wire import JournalCode, MappedJournalError, WriteExtent, _pack_native, _unpack_native
 
 Receipt = tuple[int, int, int, int, int, int, str, bool, bytes]
 AdmissionReceipt = tuple[int, int, int]
@@ -202,28 +202,31 @@ class NativeMappedJournalStore:
     def save(self, snapshot: dict[str, Any], *, rebase: bool = False) -> bool:
         binding = self._require_blocking()
         self._history_cursor = EMPTY_HISTORY_CURSOR
-        changed, _ = self._receipt(binding.save(_pack_native(validate_runtime_snapshot(snapshot)), rebase))
+        changed, _ = self._receipt(binding.save(_pack_native(snapshot), rebase))
         return changed
 
     def save_history(self, shell: dict[str, Any], capture: NativeHistoryCapture, *, rebase: bool = False) -> bool:
         binding = self._require_blocking()
         self._history_cursor = EMPTY_HISTORY_CURSOR
         changed, _ = self._receipt(binding.save_history(
-            _pack_native(validate_runtime_snapshot(shell)), capture.payload, rebase))
+            _pack_native(shell), capture.payload, rebase))
         self._history_cursor = capture.cursor
         return changed
 
     def reset(self, snapshot: dict[str, Any]) -> bool:
         binding = self._require_blocking()
         self._history_cursor = EMPTY_HISTORY_CURSOR
-        changed, _ = self._receipt(binding.reset(_pack_native(validate_runtime_snapshot(snapshot))))
+        changed, _ = self._receipt(binding.reset(_pack_native(snapshot)))
         return changed
 
     def _restore_payload(self, payload: bytes) -> dict[str, Any] | None:
         if not payload:
             return None
-        restored = validate_runtime_snapshot(_unpack(payload))
-        if restored["sequence"] != self.sequence or restored["runtime_spec_hash"] != self.runtime_spec_hash:
+        restored = _unpack_native(payload)
+        # The owner has already validated and encoded the entire snapshot.
+        # This constant-time check binds the detached value to its receipt.
+        if (not isinstance(restored, dict) or restored.get("sequence") != self.sequence
+                or restored.get("runtime_spec_hash") != self.runtime_spec_hash):
             raise MappedJournalError(JournalCode.INVALID)
         return restored
 
@@ -234,19 +237,19 @@ class NativeMappedJournalStore:
 
     async def save_async(self, snapshot: dict[str, Any], *, rebase: bool = False) -> bool:
         self._history_cursor = EMPTY_HISTORY_CURSOR
-        packed = _pack_native(validate_runtime_snapshot(snapshot))
+        packed = _pack_native(snapshot)
         changed, _ = await self._submit(lambda binding: binding.submit_save(packed, rebase))
         return changed
 
     async def save_history_async(self, shell: dict[str, Any], capture: NativeHistoryCapture, *, rebase: bool = False) -> bool:
         self._history_cursor = EMPTY_HISTORY_CURSOR
-        packed = _pack_native(validate_runtime_snapshot(shell))
+        packed = _pack_native(shell)
         changed, _ = await self._submit(lambda binding: binding.submit_history(packed, capture.payload, rebase))
         self._history_cursor = capture.cursor
         return changed
 
     async def reset_async(self, snapshot: dict[str, Any]) -> bool:
         self._history_cursor = EMPTY_HISTORY_CURSOR
-        packed = _pack_native(validate_runtime_snapshot(snapshot))
+        packed = _pack_native(snapshot)
         changed, _ = await self._submit(lambda binding: binding.submit_reset(packed))
         return changed

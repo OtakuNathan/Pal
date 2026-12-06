@@ -82,13 +82,23 @@ def _object_pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def _unpack(data: bytes) -> Any:
+def _unpack_native(data: bytes) -> Any:
+    """Deserialize a value furnished by the validated native journal owner.
+
+    This is a value converter, not an independent snapshot validator. The
+    native owner authenticates records, verifies the indexed schema, and
+    encodes only bounded plain values before publishing the reply.
+    """
     try:
-        value = msgpack.unpackb(data, raw=False, strict_map_key=True, object_pairs_hook=_object_pairs,
-                                max_array_len=MAX_NODES, max_map_len=MAX_NODES, max_str_len=MAX_RECORD)
-        if not _plain(value):
-            raise MappedJournalError(JournalCode.INVALID)
-        return value
+        return msgpack.unpackb(data, raw=False, strict_map_key=True, object_pairs_hook=_object_pairs,
+                               max_array_len=MAX_NODES, max_map_len=MAX_NODES, max_str_len=MAX_RECORD)
     except (ValueError, TypeError, OverflowError) as exc:
         raise MappedJournalError(JournalCode.INVALID) from exc
 
+
+
+def _unpack(data: bytes) -> Any:
+    value = _unpack_native(data)
+    if not _plain(value):
+        raise MappedJournalError(JournalCode.INVALID)
+    return value

@@ -297,6 +297,63 @@ def test_missing_v2_head_never_selects_stale_legacy_after_import(tmp_path):
     assert recovered.read() == value
 
 
+@pytest.mark.parametrize("async_mode", [False, True])
+def test_native_journal_sole_snapshot_validation_authority(native_module, tmp_path, monkeypatch, async_mode):
+    import asyncio
+    import pal.memory.persistence.journal_wire as wire
+
+    if not getattr(native_module, "PERSISTENCE_ASYNC_ENABLED" if async_mode else "PERSISTENCE_V2_ENABLED", False):
+        pytest.skip("native journal extension required")
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("native journal receipt underwent a second recursive validation")
+
+    value = snapshot("opaque Unicode 中文🙂")
+    value["stage_key"] = "  nonblank \u3000"
+    store = NativeMappedJournalStore(tmp_path, native_module, async_mode=async_mode)
+
+    async def invoke(op, *args):
+        method = getattr(store, op + ("_async" if async_mode else ""))
+        return await method(*args) if async_mode else method(*args)
+
+    async def run():
+        assert await invoke("save", value)
+        assert await invoke("read") == value
+        head = disk_head(tmp_path)
+        # No Python coercion or schema gate may replace the typed native
+        # refusal on either write entry point. The durable head stays put.
+        for patch in (
+            {"schema_version": "unsupported"},
+            {"unknown_field": "not in the snapshot envelope"},
+            {"modules": []},
+            {"sequence": -1},
+            {"producer_fencing_token": 0},
+            {"workflow_id": ""},
+            {"stage_key": "\x1c\x1d\x1e\x1f\v\f\t\r\n "},
+            {"stage_key": "\u0085\u00a0\u1680" + "".join(chr(i) for i in range(0x2000, 0x200b))
+                          + "\u2028\u2029\u202f\u205f\u3000"},
+            {"runtime_spec_hash": " 　"},
+        ):
+            bad = {**value, **patch}
+            for op in ("save", "reset"):
+                with pytest.raises(MappedJournalError) as error:
+                    await invoke(op, bad)
+                assert error.value.code is JournalCode.INVALID
+                assert error.value.extent is WriteExtent.NOT_APPLIED
+                assert disk_head(tmp_path) == head
+        # The successful native-produced value is merely converted, with
+        # constant-time receipt binding; portable reads retain full checks.
+        with monkeypatch.context() as scoped:
+            scoped.setattr(wire, "_plain", forbidden)
+            assert await invoke("read") == value
+        assert MappedJournalStore(tmp_path, read_only=True).read() == value
+
+    try:
+        asyncio.run(run())
+    finally:
+        store.close()
+
+
 def test_native_missing_head_with_generation_evidence_is_not_empty(native_module, tmp_path):
     if not getattr(native_module, "PERSISTENCE_V2_ENABLED", False):
         pytest.skip("native journal extension required")
