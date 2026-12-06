@@ -93,6 +93,8 @@ class PreparedLLMRequest:
     usage_prefix: NativeUsagePrefix | None = field(default=None, repr=False, compare=False)
     generation_input: NativeGenerationInput | None = field(default=None, repr=False, compare=False)
 
+    switch_history_incompatible: bool = field(default=False, kw_only=True)
+
     @property
     def compact_required(self) -> bool:
         return (

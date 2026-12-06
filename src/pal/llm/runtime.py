@@ -1446,15 +1446,7 @@ class LLMRuntime:
         effort_updates=(bool(self.endpoint_invoker.model_binding_policy(endpoint,prepared.request.metadata).wire_options.get("effort_updates"))
                         if self._native_model_required() and isinstance(self.endpoint_invoker,ShapeEndpointInvoker) else None)
         guard = without_replay_payload(self._native_replay_policy(endpoint,bindings,check_replay=True,host=host,effort_updates=effort_updates))
-        incompatible = capture.history.unbound_opaque
-        if self._native_model_required():
-            assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
-            # Admission also covers nonopaque replay, images and other history
-            # features outside the narrower opaque-replay guard below.
-            reason = self.endpoint_invoker.native_model_route(endpoint, prepared.request)
-            if reason not in {NativeRouteReason.DIRECT, NativeRouteReason.HISTORY}:
-                raise LLMRequestPreparationError(f"native-only request route is not admitted ({reason.value})")
-            incompatible = incompatible or reason is NativeRouteReason.HISTORY
+        incompatible = capture.history.unbound_opaque or prepared.switch_history_incompatible
         try:
             host.measure_budget(endpoint.endpoint_id, _SWITCH_HISTORY_SCOPE, "", prepared.request, replay_policy=guard)
         except NativeBudgetError as exc:
@@ -2893,11 +2885,14 @@ class LLMRuntime:
             # Only an identical immutable message tuple can share a guard.
             if check_replay and request.messages is not prepared.messages:
                 self._measure_native_budget(endpoint, request, replay_policy=without_replay_payload(replay_policy))
-            return (yield from self._budget_program(endpoint, prepared, verify=check_replay and count_native,
-                                                   control=stream_control, poll_native=poll_native,
-                                                   replay_policy=replay_policy, retain_for=retain_for,
-                                                   compact_preparation=compact_preparation, host=native_host,
-                                                   switch_advice=switch_advice_host is not None))
+            result = yield from self._budget_program(
+                endpoint, prepared, verify=check_replay and count_native, control=stream_control,
+                poll_native=poll_native, replay_policy=replay_policy, retain_for=retain_for,
+                compact_preparation=compact_preparation, host=native_host, switch_advice=switch_advice_host is not None,
+            )
+            if switch_advice_host is not None and reason is NativeRouteReason.HISTORY:
+                return replace(result, switch_history_incompatible=True)
+            return result
 
         if compact_preparation is not None:
             raise LLMRequestPreparationError("Native compact source route changed during preparation")
