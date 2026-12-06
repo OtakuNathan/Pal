@@ -11,7 +11,7 @@ from pal.llm.serde import message_from_payload
 from pal.shared.json_values import thaw_json, freeze_json_mapping
 from pal.memory.contracts import L1CloseKind, OpeningInput, RegisteredInterjectionPrefix
 from pal.memory.history_contracts import CutPosition, OpeningEffortPolicy
-from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
+from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture, NativeArchiveCapture
 from pal.memory.native_selection import NativeActiveRead, NativeActiveSelection, NativeActiveTurn, NativeSettledHistory
 from pal.memory.native_submission import NativeDiagnosticRight, NativeCompactRestriction, NativeFrozenSource, NativeFrozenSpan, NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
 from pal.memory.visibility_values import ContextRecordFacts, PreamblePin, RoundSafetyEvidence, portable_round_safety
@@ -222,6 +222,7 @@ class TurnTable(Protocol):
     def restored_cut_extent(self, position: int, include_boundary: bool) -> tuple[int, int]: ...
     def prepare_restored_root(self, original: list[Mapping[str, Any]], raw: Any) -> StampTuple | None: ...
     def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture | None: ...
+    def checkpoint_archive(self) -> NativeArchiveCapture | None: ...
     def id_range(self, start: int, stop: int | None) -> tuple[int, tuple[str, ...]]: ...
     def ids(self) -> tuple[str, ...]: ...
     def read_boundary(self, turn_id: str, count: int, *, prefix: bool) -> L1TurnIR | None: ...
@@ -471,6 +472,9 @@ class PythonTurnTable:
 
     def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture | None:
         return None  # Explicitly unsupported on the Python table.
+
+    def checkpoint_archive(self) -> NativeArchiveCapture | None:
+        return None
 
     def id_range(self, start: int, stop: int | None) -> tuple[int, tuple[str, ...]]:
         return len(self._records), tuple(turn.turn_id for turn in self._records[start:stop])

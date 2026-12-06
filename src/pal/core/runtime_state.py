@@ -12,7 +12,7 @@ from pal.core.native_resident_manifest import NativeResidentManifest
 from pal.memory.persistence.contracts import (
     RUNTIME_SNAPSHOT_SCHEMA_VERSION as RUNTIME_SNAPSHOT_SCHEMA_VERSION,
     RuntimeSnapshotIdentity as RuntimeSnapshotIdentity,
-    HistoryCursor, NativeHistoryCapture,
+    HistoryCursor, NativeHistoryCapture, NativeArchiveRows,
     validate_runtime_snapshot as validate_runtime_snapshot,
 )
 
@@ -45,25 +45,32 @@ class RuntimeSnapshotCoordinator:
     native_manifest: NativeResidentManifest | None = None
 
     async def snapshot(self, identity: RuntimeSnapshotIdentity) -> dict[str, Any]:
-        snapshot, _ = await self._snapshot(identity, None)
+        snapshot, _, _ = await self._snapshot(identity, None)
         return snapshot
 
+    async def snapshot_archive(self, identity: RuntimeSnapshotIdentity) -> tuple[dict[str, Any], NativeArchiveRows | None]:
+        snapshot, _, rows = await self._snapshot(identity, None, archive=True)
+        return snapshot, rows
+
     async def snapshot_native_history(self, identity: RuntimeSnapshotIdentity, prior: HistoryCursor) -> tuple[dict[str, Any], NativeHistoryCapture]:
-        snapshot, capture = await self._snapshot(identity, prior)
+        snapshot, capture, _ = await self._snapshot(identity, prior)
         if capture is None:
             raise RuntimeError("native checkpoint requires the memory state owner")
         return snapshot, capture
 
-    async def _snapshot(self, identity: RuntimeSnapshotIdentity, prior: HistoryCursor | None) -> tuple[dict[str, Any], NativeHistoryCapture | None]:
+    async def _snapshot(self, identity: RuntimeSnapshotIdentity, prior: HistoryCursor | None, *, archive: bool = False) -> tuple[dict[str, Any], NativeHistoryCapture | None, NativeArchiveRows | None]:
         from pal.memory.runtime_state import MemoryRuntimeStatePort
 
         modules: dict[str, dict[str, Any]] = {}
         capture = None
+        archive_rows = None
         for port in self._ports():
             if prior is not None and port.module_id == "memory":
                 if not isinstance(port, MemoryRuntimeStatePort):
                     raise TypeError("native checkpoint requires the typed memory runtime state port")
                 payload, capture = port.snapshot_native_history(prior)
+            elif archive and port.module_id == "memory" and isinstance(port, MemoryRuntimeStatePort):
+                payload, archive_rows = port.snapshot_archive_state()
             else:
                 payload = await _maybe_await(port.snapshot_state())
             if not isinstance(payload, Mapping):
@@ -76,7 +83,7 @@ class RuntimeSnapshotCoordinator:
             "schema_version": RUNTIME_SNAPSHOT_SCHEMA_VERSION,
             **identity.to_dict(),
             "modules": modules,
-        }, capture
+        }, capture, archive_rows
 
     async def restore(
         self,

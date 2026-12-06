@@ -10,13 +10,13 @@ import traceback
 from typing import Any, Callable
 from uuid import uuid4
 
-from pal.memory.persistence.conversation import ConversationHistoryReference, ConversationTextJournal, records_from_memory_payload
+from pal.memory.persistence.conversation import ConversationHistoryReference, ConversationTextJournal, records_from_memory_payload, finalize_native_archive_rows
 from pal.memory.persistence.archive import HistoryArchiveStore
 from pal.memory.persistence.reply_stream import PortableReplyStream, ReplyStreamPort
 from pal.memory.persistence.checkpoint import RESIDENT_LOGICAL_COROUTINE_ID
 from pal.memory.persistence.journal import ResidentJournalStore
 from pal.memory.persistence.journal_wire import MappedJournalError, WriteExtent
-from pal.memory.persistence.contracts import RuntimeSnapshotCoordinatorPort, RuntimeSnapshotIdentity, ResidentJournalPort, NativeResidentJournalPort, AsyncResidentJournalPort
+from pal.memory.persistence.contracts import RuntimeSnapshotCoordinatorPort, RuntimeSnapshotIdentity, ResidentJournalPort, NativeResidentJournalPort, AsyncResidentJournalPort, NativeArchiveRows
 from pal.llm.serde import message_from_payload
 from pal.memory.history_contracts import LeftSnapshot
 from pal.memory.contracts import MEMORY
@@ -119,6 +119,9 @@ class ResidentHistory:
     async def _capture(self, reason: str) -> dict:
         return await self.coordinator.snapshot(self._capture_identity(reason))
 
+    async def _capture_archive(self, reason: str) -> tuple[dict, NativeArchiveRows | None]:
+        return await self.coordinator.snapshot_archive(self._capture_identity(reason))
+
     def protect(self, snapshot: dict, *, conservative: bool = False, restoring: bool = False) -> None:
         self._protect_references(snapshot_references(snapshot), conservative=conservative, restoring=restoring)
 
@@ -189,11 +192,15 @@ class ResidentHistory:
         try:
             native = self.native_history_store if reason not in {"compact", "archive_reconcile"} else None
             capture = None
+            archive_rows = None
             if native is not None:
                 snapshot, capture = await self.coordinator.snapshot_native_history(self._capture_identity(reason), native.history_cursor)
                 references = capture.references
             else:
-                snapshot = await self._capture(reason)
+                if reason in {"compact", "archive_reconcile"}:
+                    snapshot, archive_rows = await self._capture_archive(reason)
+                else:
+                    snapshot = await self._capture(reason)
                 references = snapshot_references(snapshot)
             snapshots.own(prepared_owner, references)
             # Only L1 references belong to a persisted recovery point.
@@ -218,7 +225,7 @@ class ResidentHistory:
             # Only archive boundaries inspect or publish the outbox.
             # Ordinary rounds, restore and shutdown save work only.
             if reason in {"compact", "archive_reconcile"}:
-                await self._publish_pending(snapshot)
+                await self._publish_pending(snapshot, archive=archive_rows)
             if self.status == "saved":
                 self._notice_sent = False
             return True
@@ -234,9 +241,16 @@ class ResidentHistory:
             self.last_save_ms = (time.monotonic() - started) * 1000
             snapshots.release(prepared_owner)
 
-    async def _publish_pending(self, snapshot: dict) -> bool:
+    async def _publish_pending(self, snapshot: dict, *, archive: NativeArchiveRows | None = None) -> bool:
         try:
-            await asyncio.to_thread(self.archives.reconcile, snapshot)
+            if archive is None:
+                await asyncio.to_thread(self.archives.reconcile, snapshot)
+            else:
+                def reconcile_native() -> None:
+                    live_rows = finalize_native_archive_rows(archive.require_rows())
+                    self.archives.reconcile(snapshot, live_rows=live_rows)
+
+                await asyncio.to_thread(reconcile_native)
             self.archive_error = ""
             self.status, self.last_error = "saved", ""
             return True
@@ -280,7 +294,7 @@ class ResidentHistory:
             for turn_id in self._streams.pending():
                 self.finish_partial_stream(turn_id)
             coordinator = self.coordinator
-            before = await self._capture("before_reset")
+            before, archive_rows = await self._capture_archive("before_reset")
             snapshots = self.context.execution_runtime.result_snapshots
             owner = snapshots.new_owner()
             snapshots.own(owner, snapshot_references(before))
@@ -294,7 +308,7 @@ class ResidentHistory:
                     "operation_id": operation_id, "kind": "reset", "source_incarnation": incarnation,
                     "timezone": str(self.text_store.timezone),
                     "records": [{**row, "conversation_id": incarnation, "archive_op_id": operation_id}
-                                for row in records_from_memory_payload(payload)],
+                                for row in (records_from_memory_payload(payload) if archive_rows is None else finalize_native_archive_rows(archive_rows.require_rows()))],
                 })
                 reset_started = True
                 await coordinator.reset("soft_reset")

@@ -98,8 +98,29 @@ class NativeHistoryCapture:
     references: tuple[ResultSnapshotRef, ...]
 
 
+@dataclass(frozen=True)
+class NativeArchiveRows:
+    code: int
+    diagnostic: str
+    # Unredacted, detached archive candidates; only the archive boundary
+    # may turn these into externally readable records.
+    rows: list[dict[str, Any]] | None
+
+    def require_rows(self) -> list[dict[str, Any]]:
+        if self.code != 0 or self.rows is None:
+            raise ValueError(f"native archive projection refused ({self.code}): {self.diagnostic}")
+        return self.rows
+
+
+@dataclass(frozen=True)
+class NativeArchiveCapture:
+    history: NativeHistoryCapture
+    archive: NativeArchiveRows
+
+
 class RuntimeSnapshotCoordinatorPort(Protocol):
     async def snapshot(self, identity: RuntimeSnapshotIdentity) -> dict[str, Any]: ...
+    async def snapshot_archive(self, identity: RuntimeSnapshotIdentity) -> tuple[dict[str, Any], NativeArchiveRows | None]: ...
     async def snapshot_native_history(self, identity: RuntimeSnapshotIdentity, prior: HistoryCursor) -> tuple[dict[str, Any], NativeHistoryCapture]: ...
     async def restore(self, snapshot: Mapping[str, Any]) -> None: ...
     async def reset(self, reason: str) -> tuple[str, ...]: ...

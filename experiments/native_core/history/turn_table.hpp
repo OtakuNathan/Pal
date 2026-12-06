@@ -8,6 +8,7 @@
 #include "pal_native/utf8_whitespace.hpp"
 #include "round_phase.hpp"
 #include "submission.hpp"
+#include "archive_projection.hpp"
 #include "frozen_text_stamp.hpp"
 #include "interjection.hpp"
 #include "replay_repair_loader.hpp"
@@ -43,6 +44,11 @@ struct TableCheckpoint {
   CheckpointCursor cursor{};
   std::vector<std::uint8_t> payload{};
   std::string references{};
+};
+struct TableArchiveCheckpoint {
+  TableCheckpoint checkpoint;
+  TableOutcome archive_outcome;
+  std::string archive_rows;
 };
 struct TableCutExtent {
   TableOutcome outcome;
@@ -2365,6 +2371,24 @@ public:
     constexpr std::size_t max_capture_bytes = 256ull * 1024 * 1024;
     if(packed.size() > max_capture_bytes || references.size() > max_capture_bytes) return {{TableCode::limit, "checkpoint capture exceeds transfer bound"}};
     return {{}, {table_id_, std::move(current.keys)}, std::move(packed), std::move(references)};
+  }
+  // Both detached views are captured in one native owner call. No caller
+  // reconstitutes a history IR or observes a later turn between the views.
+  [[nodiscard]] TableArchiveCheckpoint checkpoint_archive() {
+    auto captured = checkpoint({});
+    if(!captured.outcome) return {std::move(captured), {TableCode::invalid, "checkpoint capture refused"}, {}};
+    auto rows = ir::Json::array();
+    for(auto const& record : current_.records) {
+      auto visible = visible_series(record);
+      if(auto* error = std::get_if<TableOutcome>(&visible)) return {std::move(captured), *error, {}};
+      auto series = std::move(std::get<MessageSeries>(visible));
+      auto extent = series->size();
+      auto outcome = project_archive_turn(rows, record.turn.id, record.turn.metadata, {std::move(series), 0, extent, {}});
+      if(!outcome) return {std::move(captured), outcome, {}};
+    }
+    auto encoded = rows.dump();
+    if(encoded.size() > 256ull * 1024 * 1024) return {std::move(captured), {TableCode::limit, "archive capture exceeds transfer bound"}, {}};
+    return {std::move(captured), {}, std::move(encoded)};
   }
   [[nodiscard]] TablePosition restrict_compact_cut(FrozenSpanPin pin, SubmissionPosition floor) const {
     if(!pin.value) return {{TableCode::invalid, "missing frozen compact span"}};

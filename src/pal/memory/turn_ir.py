@@ -9,7 +9,7 @@ from pal.shared.tool_protocol import ToolContextMessageIR, ToolCallIR, ToolResul
 from pal.shared.json_values import freeze_json_mapping, thaw_json
 from pal.memory.history_contracts import CutPosition, SnapshotReferenceSource, CompactReferenceSource, EffortHistorySource, OpeningEffortPolicy
 from pal.memory.continuity import ANCHOR_KEY, Continuity
-from pal.memory.persistence.contracts import EMPTY_HISTORY_CURSOR, HistoryCursor, NativeHistoryCapture
+from pal.memory.persistence.contracts import EMPTY_HISTORY_CURSOR, HistoryCursor, NativeHistoryCapture, NativeArchiveCapture
 from pal.memory.visibility_values import LegacyPreambleSource, IndexedMessages, PreamblePin, RoundSafetyEvidence
 from pal.memory.native_submission import NativeDiagnosticRight, NativeCompactRestriction, NativeFrozenSource, NativeFrozenSpan
 from pal.foundation.native_ir_pin import NativeIRPin
@@ -421,6 +421,9 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
 
     def prepare_restored_root(self, original: list[Mapping[str, Any]], raw: Any) -> StampTuple | None:
         return self._records.prepare_restored_root(original, raw)
+
+    def capture_native_archive(self) -> NativeArchiveCapture | None:
+        return self._records.checkpoint_archive()
 
     def capture_complete_native_history(self) -> NativeHistoryCapture | None:
         """A full detached checkpoint of the selected owner, not an L1 IR view."""

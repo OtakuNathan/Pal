@@ -34,17 +34,20 @@ def _archive_preview(text: str, refs: Iterable[ResultSnapshotRef]) -> str:
     return text
 
 
+def finalize_native_archive_rows(rows: list[dict]) -> list[dict]:
+    # The native facts are unredacted and never written directly. The same
+    # archival boundary masks snapshot hints and credentials in both paths.
+    for row in rows:
+        refs = row.pop("_preview_refs", ())
+        if refs:
+            row["text"] = _archive_preview(row["text"], (ResultSnapshotRef.from_dict(ref) for ref in refs))
+    return _finalize_records(rows)
+
+
 def history_records(snapshot: LeftSnapshot) -> list[dict]:
     source = snapshot.native_source
     if source is not None and source.read_archive_rows is not None:
-        rows = source.read_archive_rows()
-        for row in rows:
-            # This is the same archival masking boundary as the legacy IR
-            # path. Native candidates are never written before this step.
-            refs = row.pop("_preview_refs", ())
-            if refs:
-                row["text"] = _archive_preview(row["text"], (ResultSnapshotRef.from_dict(ref) for ref in refs))
-        return _finalize_records(rows)
+        return finalize_native_archive_rows(source.read_archive_rows())
     return conversation_records(snapshot.turns)
 
 

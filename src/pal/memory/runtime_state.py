@@ -13,7 +13,7 @@ from pal.llm.ir import LLMMessageIR, MessageRole, MessageState, ReasoningPartIR
 from pal.llm.serde import message_from_payload, message_to_payload
 from pal.llm.replay_acceptance import is_legacy_uncommitted_reasoning
 from pal.memory.contracts import CompactionReceipt, L2Entry
-from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture
+from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture, NativeArchiveRows
 from pal.memory.persistence.journal_wire import unpack_complete_history
 from pal.memory.service import MemoryService
 from pal.memory.turn_ir import L1TurnIR, L1TurnState, L1TurnStore, _repair_replay, retain_assistant_drafts
@@ -126,6 +126,12 @@ class MemoryRuntimeStatePort:
             }
             for turn in self.service.l1_store.turns.turns
         ])
+
+    def snapshot_archive_state(self) -> tuple[Mapping[str, Any], NativeArchiveRows | None]:
+        capture = self.service.l1_store.turns.capture_native_archive()
+        if capture is None:
+            return self.snapshot_state(), None
+        return self._snapshot_shell(unpack_complete_history(capture.history)), capture.archive
 
     def snapshot_native_history(self, prior: HistoryCursor) -> tuple[Mapping[str, Any], NativeHistoryCapture]:
         capture = self.service.l1_store.turns.checkpoint_native(prior)

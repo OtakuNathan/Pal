@@ -109,6 +109,15 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableCheckpo
     return out.release();
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::TableArchiveCheckpoint> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableArchiveCheckpoint value) {
+    using namespace ::pal::native_v1::history;
+    auto archive =
+        history_py_detail::checked(Py_BuildValue("(iNN)", static_cast<int>(value.archive_outcome.code), table_py_detail::diagnostic(ctx, value.archive_outcome),
+                                                 converter<std::string>::to(ctx, std::move(value.archive_rows))));
+    return history_py_detail::checked(Py_BuildValue("(NN)", converter<TableCheckpoint>::to(ctx, value.checkpoint), archive));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::TableCutExtent> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableCutExtent const& value) {
     return history_py_detail::checked(Py_BuildValue("(iNNN)", static_cast<int>(value.outcome.code), table_py_detail::diagnostic(ctx, value.outcome),

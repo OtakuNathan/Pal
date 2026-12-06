@@ -81,7 +81,7 @@ class HistoryArchiveStore:
         path.unlink()
         _fsync_directory(self.directory)
 
-    def reconcile(self, snapshot: dict) -> None:
+    def reconcile(self, snapshot: dict, *, live_rows: list[dict] | None = None) -> None:
         """Use a successfully saved working state, never a speculative snapshot.
 
         A prepared batch may be abandoned only when its source is still in
@@ -91,7 +91,8 @@ class HistoryArchiveStore:
         with self._lock:
             payload = memory_payload(snapshot)
             incarnation = payload["history_root"]["incarnation"]
-            live = record_keys(payload)
+            live = (record_keys(payload) if live_rows is None else
+                    {(incarnation, row["message_id"]) for row in live_rows})
             compact_ids = {
                 message.get("metadata", {}).get("conversation_history", {}).get("compact_op_id")
                 for turn in payload["l1_turns"] for message in turn["messages"]
