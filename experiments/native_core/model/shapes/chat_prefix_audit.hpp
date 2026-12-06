@@ -317,7 +317,7 @@ public:
     return span_end(item, row_targets, true);
   }
   void observe(ir::MessageView message, ChatMarkerTargets targets) {
-    index_->observe(message, targets.last, message.metadata.continuity_start() ? targets.first : std::nullopt);
+    index_->observe(message, targets.last, message.continuity_start() ? targets.first : std::nullopt);
     if(draft_target_) context_ = std::move(draft_target_);
     else if(draft_row_) context_ = std::move(draft_row_);
     draft_target_.reset();

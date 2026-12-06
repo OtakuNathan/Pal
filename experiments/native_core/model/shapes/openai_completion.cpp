@@ -164,7 +164,7 @@ struct CompletionConverter {
       if(auto error =
              render_message(config, state.leading, m, [&](ir::Json row, bool mergeable) { return append_wire_row(state, std::move(row), mergeable, targets); }))
         return error;
-      if(state.markers) state.markers->index().observe(m, targets.last, m.metadata.continuity_start() ? targets.first : std::nullopt);
+      if(state.markers) state.markers->index().observe(m, targets.last, m.continuity_start() ? targets.first : std::nullopt);
     }
     return {};
   }

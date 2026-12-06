@@ -1328,6 +1328,9 @@ public:
       for(std::size_t i = 0, end = visible_extent(record); i < end; ++i) {
         auto const& message = visible_at(record, i);
         if(auto* update = std::get_if<ir::EffortUpdate>(&message.controls.effort); update && route.matches(*update)) return {{}, true};
+        if(auto* old = std::get_if<ir::MalformedEffortUpdate>(&message.controls.effort);
+           old && old->historical_binding && route.matches(*old->historical_binding))
+          return {{}, true};
         if(!include_window) continue;
         auto result = read_window_effort<TableSuccess>(message, route, [](ir::Json const& pin) -> TableSuccess {
           auto base = pin.find("base"), effective = pin.find("effective");
@@ -1522,7 +1525,6 @@ public:
   static ir::Message normalized_message(ir::Message const& source) {
     auto view = ir::MetadataView(source, ir::MetadataSelection::model);
     auto metadata = view.materialize();
-    if(view.continuity_start()) metadata["continuity_part_index"] = 0;
     return {source.role,   source.parts,        source.message_id,        source.state, source.semantic_kind, source.prompt_region,
             source.replay, std::move(metadata), source.instruction_scope, {},           source.controls};
   }
@@ -2385,9 +2387,6 @@ public:
 
 private:
   static bool same_model_fields(ir::Json const& a, ir::Json const& b) {
-    const bool left_continuity = ir::MetadataView(a, ir::MetadataSelection::model).continuity_start();
-    const bool right_continuity = ir::MetadataView(b, ir::MetadataSelection::model).continuity_start();
-    if(left_continuity != right_continuity) return false;
     auto left = a.begin(), right = b.begin();
     for(;;) {
       while(left != a.end() && ir::history_local_field(left.key())) ++left;

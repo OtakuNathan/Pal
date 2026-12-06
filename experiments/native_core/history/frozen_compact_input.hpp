@@ -37,7 +37,7 @@ template <class CheckWindow> inline std::variant<ir::Message, TableOutcome> comp
       text = "<conversation_summary>\n" + text + "\n</conversation_summary>";
     text += "\n\n";
     value.parts.emplace_back(ir::Text{std::move(text)});
-    value.metadata["continuity_part_index"] = 0;
+    value.controls.cache_boundary = ir::CacheBoundary::continuity_start;
   }
   return value;
 }

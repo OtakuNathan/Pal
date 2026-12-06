@@ -303,8 +303,7 @@ struct ResponsesConverter {
     return {};
   }
   static std::optional<MarkerPath> continuity_path(ProjectionState const& state, ir::MessageView message, std::size_t first) {
-    if(state.first_omitted || !message.metadata.continuity_start() || first < state.input.frozen_items ||
-       first - state.input.frozen_items >= state.input.tail.size())
+    if(state.first_omitted || !message.continuity_start() || first < state.input.frozen_items || first - state.input.frozen_items >= state.input.tail.size())
       return {};
     auto const& item = state.input.tail[first - state.input.frozen_items];
     auto content = item.find("content");

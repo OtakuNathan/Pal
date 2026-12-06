@@ -76,7 +76,6 @@ inline std::variant<ir::RequestRef, Failure> project_measured_input(ir::RequestR
     for(auto const& m : tail) {
       auto view = ir::MetadataView(m, ir::MetadataSelection::model);
       auto metadata = view.materialize();
-      if(view.continuity_start()) metadata["continuity_part_index"] = 0;
       joined.push_back(
           {m.role, m.parts, m.message_id, m.state, m.semantic_kind, m.prompt_region, m.replay, std::move(metadata), m.instruction_scope, {}, m.controls});
     }

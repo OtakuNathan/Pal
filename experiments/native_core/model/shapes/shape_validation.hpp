@@ -87,7 +87,6 @@ inline std::optional<Failure> validate_messages(EndpointConfig const& config, ir
       return failure(FailureKind::unsupported, Extent::not_submitted, "native converter message feature not yet implemented");
     // Committed item evidence is local metadata, not wire authority.
     auto fields = m.metadata.size();
-    if(m.metadata.contains("continuity_part_index") && m.metadata.continuity_start()) --fields;
     if(m.role == ir::Role::assistant && m.metadata.is_true("protocol_tool_inventory_adapted")) --fields;
     if(m.metadata.contains("preserve_replay_for_output_recovery")) {
       if(!config.response_hooks || !m.metadata.is_true("preserve_replay_for_output_recovery") || m.role != ir::Role::assistant || !m.replay ||

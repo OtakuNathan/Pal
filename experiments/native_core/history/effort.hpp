@@ -10,10 +10,12 @@ namespace pal::native_v1::history {
 struct EffortRoute {
   std::string model, shape, origin;
   std::vector<std::string> endpoints;
-  bool matches(ir::EffortUpdate const& marker) const noexcept {
+  template <class Marker> bool matches_binding(Marker const& marker) const noexcept {
     return marker.model_id == model && marker.wire_shape == shape && (marker.route_origin.empty() || marker.route_origin == origin) &&
            std::find(endpoints.begin(), endpoints.end(), marker.endpoint_id) != endpoints.end();
   }
+  bool matches(ir::EffortUpdate const& marker) const noexcept { return matches_binding(marker); }
+  bool matches(ir::EffortBindingIdentity const& marker) const noexcept { return matches_binding(marker); }
   bool matches(ir::Json const& marker) const noexcept {
     if(!marker.is_object()) return false;
     auto string = [&](std::string_view key) { return prompt_context::field(marker, key).get_ptr<std::string const*>(); };

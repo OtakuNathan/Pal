@@ -364,6 +364,7 @@ Json encode_part(Part const& p) {
 Status validate_message(MessageView m) {
   IR_STATUS(identifier(m.message_id));
   IR_REQUIRE(m.metadata.is_object(), "expected IR object");
+  IR_REQUIRE(m.valid_model_controls(), "invalid typed model controls");
   IR_STATUS(valid_enum(m.role, Role_names));
   IR_STATUS(valid_enum(m.state, State_names));
   IR_STATUS(valid_enum(m.instruction_scope, Scope_names));
@@ -412,14 +413,17 @@ Status validate_message(MessageView m) {
   return {};
 }
 std::optional<EffortUpdate> parse_effort_record(Json const& raw);
+std::optional<EffortBindingIdentity> legacy_effort_binding(Json const& raw);
 Status validate_message_record(MessageView m) {
   IR_REQUIRE(m.valid_owner_diagnostics(), "invalid provider diagnostic record");
   IR_REQUIRE(m.valid_legacy_effort_spelling([](EffortEvent const& event, Json const& raw) {
     auto decoded = parse_effort_record(raw);
     if(auto* typed = std::get_if<EffortUpdate>(&event)) return decoded && *decoded == *typed;
-    return std::holds_alternative<MalformedEffortUpdate>(event) && !decoded;
+    auto* malformed = std::get_if<MalformedEffortUpdate>(&event);
+    return malformed && !decoded && malformed->historical_binding == legacy_effort_binding(raw);
   }),
              "legacy effort spelling differs from its semantic event");
+  IR_REQUIRE(m.valid_legacy_continuity_spelling(), "legacy continuity spelling differs from its cache boundary");
   return validate_message(std::move(m));
 }
 Status decode_temperature(Json& v, Policy& p) {
@@ -617,8 +621,31 @@ std::optional<EffortUpdate> parse_effort_record(Json const& raw) {
     return {};
   return EffortUpdate{*endpoint, *model, *shape, *effort, origin != raw.end() && origin->is_string() ? origin->get<std::string>() : std::string{}};
 }
-Status import_legacy_effort(Message& message) {
+std::optional<EffortBindingIdentity> legacy_effort_binding(Json const& raw) {
+  if(!raw.is_object()) return {};
+  auto string = [&](char const* key) -> std::string const* {
+    auto it = raw.find(key);
+    return it == raw.end() ? nullptr : it->get_ptr<std::string const*>();
+  };
+  auto endpoint = string("endpoint_id"), model = string("model_id"), shape = string("wire_shape");
+  if(!endpoint || !model || !shape) return {};
+  std::string route_origin;
+  if(auto origin = raw.find("route_origin"); origin != raw.end() && !origin->is_null()) {
+    if(origin->is_string()) route_origin = origin->get<std::string>();
+    else if(origin->is_boolean() ? origin->get<bool>() : origin->is_number() ? origin->get<double>() != 0 : !origin->empty()) return {};
+  }
+  return EffortBindingIdentity{*endpoint, *model, *shape, std::move(route_origin)};
+}
+Status import_legacy_model_controls(Message& message) {
   if(authored_tool_context(message)) return {};
+  if(auto boundary = message.metadata.find("continuity_part_index"); boundary != message.metadata.end()) {
+    IR_REQUIRE(message.controls.cache_boundary == CacheBoundary::none && !message.owner.legacy_continuity_record, "duplicate cache boundary record");
+    auto raw = std::move(*boundary);
+    message.metadata.erase(boundary);
+    auto starts = legacy_continuity_starts(raw);
+    if(starts) message.controls.cache_boundary = CacheBoundary::continuity_start;
+    if(!starts || !raw.is_number_integer()) message.owner.legacy_continuity_record.emplace(std::move(raw));
+  }
   auto marker = message.metadata.find("pal_effort_update");
   if(marker == message.metadata.end()) return {};
   IR_REQUIRE(!message.controls.has_effort(), "duplicate effort control record");
@@ -630,8 +657,8 @@ Status import_legacy_effort(Message& message) {
   } else {
     // Preserve old data for inspection/compaction; the model receives a
     // typed malformed state, never an invented or silently absent update.
+    message.controls.effort = MalformedEffortUpdate{legacy_effort_binding(raw)};
     message.owner.legacy_effort_record.emplace(std::move(raw));
-    message.controls.effort = MalformedEffortUpdate{};
   }
   return {};
 }
@@ -674,7 +701,7 @@ Result<Message> decode_message(Json v) {
     }
   }
   if(auto it = v.find("instruction_scope"); it != v.end()) IR_ASSIGN(m.instruction_scope, parse_enum(*it, Scope_names));
-  IR_STATUS(import_legacy_effort(m));
+  IR_STATUS(import_legacy_model_controls(m));
   IR_STATUS(validate_message_record(m));
   return m;
 }
@@ -868,7 +895,7 @@ Result<Json> encode_assistant_preview_commits(AssistantPreviewRef preview) {
 }
 Result<MessageBatch> NativeValues::seal_messages(std::vector<Message> values) {
   for(auto& m : values) {
-    IR_STATUS(import_legacy_effort(m));
+    IR_STATUS(import_legacy_model_controls(m));
     IR_STATUS(validate_message_record(m));
   }
   return MessageBatch(std::move(values));

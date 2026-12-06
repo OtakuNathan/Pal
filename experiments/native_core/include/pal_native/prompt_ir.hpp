@@ -98,7 +98,14 @@ struct EffortUpdate {
   std::string endpoint_id, model_id, wire_shape, effort, route_origin;
   bool operator==(EffortUpdate const&) const = default;
 };
+struct EffortBindingIdentity {
+  std::string endpoint_id, model_id, wire_shape, route_origin;
+  bool operator==(EffortBindingIdentity const&) const = default;
+};
 struct MalformedEffortUpdate {
+  // Old records sometimes contain a binding/pin without a level. It is
+  // historical evidence, but cannot authorize a model configuration update.
+  std::optional<EffortBindingIdentity> historical_binding;
   bool operator==(MalformedEffortUpdate const&) const = default;
 };
 using EffortEvent = std::variant<std::monostate, EffortUpdate, MalformedEffortUpdate>;
@@ -108,8 +115,11 @@ inline Json effort_record(EffortUpdate const& update) {
   value["effort"] = update.effort;
   return value;
 }
+enum class CacheBoundary { none, continuity_start };
+inline bool legacy_continuity_starts(Json const& value) noexcept { return (value.is_number() && value == 0) || (value.is_boolean() && !value.get<bool>()); }
 struct MessageModelControls {
   EffortEvent effort;
+  CacheBoundary cache_boundary = CacheBoundary::none;
   [[nodiscard]] bool has_effort() const noexcept { return !std::holds_alternative<std::monostate>(effort); }
   bool operator==(MessageModelControls const&) const = default;
 };
@@ -117,6 +127,7 @@ struct MessageModelControls {
 struct MessageOwnerRecord {
   std::optional<Json> provider_diagnostics;
   std::optional<Json> legacy_effort_record;
+  std::optional<Json> legacy_continuity_record;
 };
 struct Message {
   Role role = Role::user;
@@ -332,13 +343,6 @@ public:
       return count;
     });
   }
-  [[nodiscard]] bool continuity_start() const noexcept {
-    if(tool_context_) return false;
-    return read_fields([](Json const& fields) {
-      auto value = fields.find("continuity_part_index");
-      return value != fields.end() && ((value->is_number() && *value == 0) || (value->is_boolean() && !value->get<bool>()));
-    });
-  }
   [[nodiscard]] bool contains(std::string_view key) const {
     return visible(key) && read_fields([key](Json const& fields) { return fields.contains(key); });
   }
@@ -402,6 +406,15 @@ struct MessageView {
       return fn(*value);
     });
   }
+  [[nodiscard]] bool valid_model_controls() const noexcept {
+    return metadata.read_message([](Message const& message) {
+      return !message.controls.effort.valueless_by_exception() &&
+             (message.controls.cache_boundary == CacheBoundary::none || message.controls.cache_boundary == CacheBoundary::continuity_start);
+    });
+  }
+  [[nodiscard]] bool continuity_start() const noexcept {
+    return metadata.read_message([](Message const& message) { return message.controls.cache_boundary == CacheBoundary::continuity_start; });
+  }
   [[nodiscard]] bool has_effort_update() const noexcept {
     return metadata.read_message([](Message const& message) { return message.controls.has_effort(); });
   }
@@ -421,7 +434,15 @@ struct MessageView {
   [[nodiscard]] Json effort_identity() const {
     return metadata.read_message([](Message const& message) -> Json {
       if(auto* update = std::get_if<EffortUpdate>(&message.controls.effort)) return effort_record(*update);
-      if(message.controls.has_effort()) return Json::object(); // explicit malformed event
+      if(auto* malformed = std::get_if<MalformedEffortUpdate>(&message.controls.effort)) {
+        Json invalid = Json::object();
+        if(malformed->historical_binding) {
+          auto const& binding = *malformed->historical_binding;
+          invalid = {{"endpoint_id", binding.endpoint_id}, {"model_id", binding.model_id}, {"wire_shape", binding.wire_shape}};
+          if(!binding.route_origin.empty()) invalid["route_origin"] = binding.route_origin;
+        }
+        return invalid; // still no valid level
+      }
       return nullptr;
     });
   }
@@ -429,6 +450,7 @@ struct MessageView {
   [[nodiscard]] Json semantic_fields() const {
     auto fields = metadata.materialize();
     if(has_effort_update()) fields["pal_effort_update"] = effort_identity();
+    if(continuity_start()) fields["continuity_part_index"] = 0;
     return fields;
   }
   // Cold compatibility export only. The ordinary metadata projection
@@ -439,6 +461,7 @@ struct MessageView {
       return metadata.read_message([fields = std::move(fields)](Message const& message) mutable {
         if(message.owner.provider_diagnostics) fields["provider_response_metadata"] = *message.owner.provider_diagnostics;
         if(message.owner.legacy_effort_record) fields["pal_effort_update"] = *message.owner.legacy_effort_record;
+        if(message.owner.legacy_continuity_record) fields["continuity_part_index"] = *message.owner.legacy_continuity_record;
         return std::move(fields);
       });
     return fields;
@@ -446,6 +469,12 @@ struct MessageView {
   template <class Check> [[nodiscard]] bool valid_legacy_effort_spelling(Check check) const {
     return metadata.read_message([check = std::move(check)](Message const& message) mutable {
       return !message.owner.legacy_effort_record || check(message.controls.effort, *message.owner.legacy_effort_record);
+    });
+  }
+  [[nodiscard]] bool valid_legacy_continuity_spelling() const noexcept {
+    return metadata.read_message([](Message const& message) {
+      return !message.owner.legacy_continuity_record ||
+             (legacy_continuity_starts(*message.owner.legacy_continuity_record) == (message.controls.cache_boundary == CacheBoundary::continuity_start));
     });
   }
   [[nodiscard]] bool valid_owner_diagnostics() const noexcept {

@@ -186,7 +186,8 @@ inline bool message_equal_with(ir::Message const& a, ir::Message const& b, Equal
   return a.role == b.role && a.message_id == b.message_id && a.state == b.state && a.semantic_kind == b.semantic_kind && a.prompt_region == b.prompt_region &&
          a.instruction_scope == b.instruction_scope && a.controls == b.controls && metadata_equal(a.metadata, b.metadata) &&
          (scope == MessageEquality::model || (optional_equal(a.owner.provider_diagnostics, b.owner.provider_diagnostics, equal) &&
-                                              optional_equal(a.owner.legacy_effort_record, b.owner.legacy_effort_record, equal))) &&
+                                              optional_equal(a.owner.legacy_effort_record, b.owner.legacy_effort_record, equal) &&
+                                              optional_equal(a.owner.legacy_continuity_record, b.owner.legacy_continuity_record, equal))) &&
          optional_equal(a.replay, b.replay, [&](auto const& x, auto const& y) { return replay_equal_with(x, y, equal); }) && a.parts.size() == b.parts.size() &&
          std::equal(a.parts.begin(), a.parts.end(), b.parts.begin(), [&](auto const& x, auto const& y) { return part_equal_with(x, y, equal); });
 }

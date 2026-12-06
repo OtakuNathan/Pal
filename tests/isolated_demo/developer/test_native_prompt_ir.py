@@ -113,6 +113,23 @@ def test_legacy_effort_record_has_one_typed_semantic_event(driver):
     record["metadata"]["pal_effort_update"] = {"effort": "high"}
     assert run(driver, "request", req) == req
     assert run(driver, "semantic_request", req)["messages"][0]["metadata"] == {"pal_effort_update": {}}
+    # A legacy pin carries route evidence without authorizing an update.
+    route_only = {k: v for k, v in marker.items() if k != "effort"}
+    record["metadata"]["pal_effort_update"] = {**route_only, "base": "low", "effective": "high"}
+    assert run(driver, "request", req) == req
+    assert run(driver, "semantic_request", req)["messages"][0]["metadata"] == {"pal_effort_update": route_only}
+
+
+@pytest.mark.parametrize("old,semantic", [(0, {"continuity_part_index": 0}),
+    (False, {"continuity_part_index": 0}), (0.0, {"continuity_part_index": 0}), (3, {})])
+def test_legacy_cache_boundary_is_typed_or_owner_only(driver, old, semantic):
+    assistant = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("summary"),), message_id="continuity")
+    record = message_to_payload(assistant)
+    record["metadata"] = {"continuity_part_index": old}
+    request = request_to_payload(LLMRequestIR((assistant,), (), GenerationPolicyIR(128)))
+    request["messages"] = [record]
+    assert run(driver, "request", request) == request
+    assert run(driver, "semantic_request", request)["messages"][0]["metadata"] == semantic
 
 
 def test_native_boundary_rejects_invalid_authority_and_numeric_loss(driver):
