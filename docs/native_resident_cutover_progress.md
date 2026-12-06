@@ -1164,3 +1164,41 @@ included in this image.
   native archive path; no whole-restore latency or memory claim.
 
 No new state topology, full-stage gate, remote CI or activation.
+
+## 2026-12-06 — Native archive reconciliation classification
+
+Implementation a2685d97. Native resident composition binds the archive
+classification contract once. Authenticated outbox batches contribute
+only their detached source/target/operation identities, kind/state and
+message IDs; the live identity set and compact summary index come from
+the same saved snapshot. C++ owns the static committed/coverage/overlap
+classification and stable committed-first order. It returns a typed
+decision for each input index; the existing archive writer consumes
+those decisions in order, including its separate disk-presence check
+for unknown coverage. No body, path or filesystem authority crosses the
+classification contract. Portable classification remains the existing
+set semantics. No new state machine, persistence state transition,
+redaction, archive-effect or recovery installation behavior introduced.
+
+Exact isolated integration 1f16e1d0 on eb201ae0; actual extension and
+exception-disabled persistence library/driver rebuilt. Parallel
+file-helper changes are not part of this artifact.
+- 43 focused pytest cases passed, no skips: native plan vs portable
+  set semantics over 300 deterministic randomized inventories,
+  exact order/coverage/overlap, real encrypted archive staging and
+  reconciliation, unknown coverage refusal with staged data intact,
+  archive checkpoint, frozen archive, archive transactions and daily
+  dialogue journal. Native tests forbid portable classification and
+  include opaque body values that never cross Portal.
+- Standalone CTest passed; Valgrind zero live blocks and zero memory
+  errors. Mypy 116 configured sources plus explicit adapter clean.
+- Seven interleaved trials with 20 archive rows per batch, median
+  ms per classification including the Python/Portal DTO boundary:
+  10 batches 0.0170 -> 0.0217; 100 batches 0.2015 -> 0.2409;
+  1,000 batches 2.0911 -> 2.2464. This isolated cold component is
+  slightly slower while Python retains the adapter; this is a
+  domain-ownership change, not a performance improvement. Archive
+  IO, encryption and install/lifecycle authority remain outside
+  this pure contract.
+
+No full-stage gate, remote CI or production activation.
