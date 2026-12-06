@@ -971,28 +971,28 @@ def _sampling_option(value: object) -> str:
     return value
 
 
-def native_policy_capabilities(binding: EndpointCodec, metadata: Mapping[str, Any]) -> Mapping[str, Any]:
+def _native_policy_selection(binding: EndpointCodec, metadata: Mapping[str, Any]) -> Mapping[str, Any] | None:
     from pal.llm.cache_policy import CacheProfileError
-    caps = dict(binding.spec.request_capabilities)
     selection = metadata.get("cache_policy_selection")
     if selection is None:
         snapshot = metadata.get("cache_policy_snapshot")
         if isinstance(snapshot, Mapping) and isinstance(entry := snapshot.get(binding.spec.endpoint_id), Mapping):
             selection = entry.get("policy")
-    if selection is not None:
-        if not isinstance(selection, Mapping):
-            raise CacheProfileError("cache policy selection must be an object")
-        caps["prompt_cache"] = selection
-    return caps
+    if selection is not None and not isinstance(selection, Mapping):
+        raise CacheProfileError("cache policy selection must be an object")
+    return selection
+
+
+def native_policy_capabilities(binding: EndpointCodec, metadata: Mapping[str, Any]) -> Mapping[str, Any]:
+    caps = binding.spec.request_capabilities
+    selection = _native_policy_selection(binding, metadata)
+    return caps if selection is None else {**caps, "prompt_cache": selection}
 
 
 def native_binding_policy(host: NativeModelHost, binding: EndpointCodec, metadata: Mapping[str, Any], *,
                           minimum: int = 1024, threshold: int = 1024) -> NativeBindingPolicy:
-    spec = binding.spec
-    return host.binding_policy(_native_model_assembly(binding) or "default_assembly",
-        provider=spec.provider, model=spec.model_id, shape=spec.wire_shape, url=spec.base_url,
-        capabilities=native_policy_capabilities(binding, metadata), minimum=minimum, threshold=threshold,
-        auth=spec.auth_kind, transport=spec.transport, context_window=spec.context_window or 0)
+    return host.bound_binding_policy(binding.spec, _native_model_assembly(binding) or "default_assembly",
+        selection=_native_policy_selection(binding, metadata), minimum=minimum, threshold=threshold)
 
 
 def native_observer_context(binding: EndpointCodec, metadata: Mapping[str, Any], policy: NativeBindingPolicy) -> ShapeContext:

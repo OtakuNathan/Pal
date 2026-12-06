@@ -945,6 +945,16 @@ BindingEconomicValue = tuple[bool, int, int, float, float, float, str]
 BindingRouteValue = tuple[str, str, int, int, int]
 BindingPolicyValue = tuple[int, int, bool, str, str, str, str, str, str, str, BindingMarkerValue | None, BindingEconomicValue | None, str, BindingRouteValue]
 TypedBindingPolicyValue = tuple[BindingPolicyValue, tuple[str, ...] | None, tuple[tuple[str, tuple[str, ...]], ...], str]
+BoundBindingPolicyKey = tuple[int, str, int, int, str | None]
+
+
+@dataclass(frozen=True, slots=True)
+class _BoundBindingPolicyCommand:
+    # Strong ownership prevents the identity key from being reused for a
+    # different spec. The spec is the existing sealed immutable value.
+    spec: LLMEndpointSpec
+    command: BindingPolicyCommand
+
 
 
 @dataclass(frozen=True, slots=True)
@@ -1346,6 +1356,7 @@ class NativeModelHost:
         self._endpoint_plans: dict[str, _EndpointPlanCache] = {}
         self._cache_lifetimes: dict[CacheLifetimeCommand, NativeCacheLifetime] = {}
         self._binding_policies: dict[BindingPolicyCommand, NativeBindingPolicy] = {}
+        self._bound_binding_commands: dict[BoundBindingPolicyKey, _BoundBindingPolicyCommand] = {}
         self._replay_policies: dict[str, _ReplayPolicyCache] = {}
         try:
             self._prepare_replay_policy = binding_module.prepare_replay_policy if binding_module.MODEL_REPLAY_GUARD_PIN_ENABLED == 1 else None
@@ -1663,6 +1674,7 @@ class NativeModelHost:
         self._replay_policies.clear()
         self._cache_lifetimes.clear()
         self._binding_policies.clear()
+        self._bound_binding_commands.clear()
 
     @staticmethod
     def _mount_receipt(receipt: tuple[int, int, int, int]) -> None:
@@ -1679,6 +1691,8 @@ class NativeModelHost:
             raise NativeModelMountError(RegistryCode(code), system)
         self._endpoint_plans.pop(endpoint, None)
         self._replay_policies.pop(endpoint, None)
+        self._bound_binding_commands = {key: value for key, value in self._bound_binding_commands.items()
+                                        if value.spec.endpoint_id != endpoint}
 
     def retain_endpoints(self, endpoints: tuple[str, ...]) -> None:
         code, system = self._require().retain(endpoints)
@@ -1687,6 +1701,8 @@ class NativeModelHost:
         retained = frozenset(endpoints)
         self._endpoint_plans = {key: value for key, value in self._endpoint_plans.items() if key in retained}
         self._replay_policies = {key: value for key, value in self._replay_policies.items() if key in retained}
+        self._bound_binding_commands = {key: value for key, value in self._bound_binding_commands.items()
+                                        if value.spec.endpoint_id in retained}
 
     def _request(self, endpoint: str, request: LLMRequestIR, timeout_ms: int) -> RequestValue:
         if not 0 < timeout_ms <= 0xFFFFFFFF:
@@ -2028,16 +2044,63 @@ class NativeModelHost:
         return NativeRecoveryBudgetReceipt(ticket, admitted, estimate, target, high, premium,
             RecoveryBudgetSource(source), _failure(failure) if failure is not None else None, instruction_id)
 
+    @staticmethod
+    def _policy_json(value: Mapping[str, Any]) -> str:
+        from pal.shared.json_values import thaw_json
+        return json.dumps(thaw_json(value), ensure_ascii=False, sort_keys=True,
+                          allow_nan=False, separators=(",", ":"))
+
+    def _binding_policy_command(self, assembly: str, *, provider: str, model: str, shape: str, url: str,
+                                capabilities: Mapping[str, Any], minimum: int, threshold: int,
+                                auth: str, transport: str, context_window: int) -> BindingPolicyCommand:
+        return (str(self._image(assembly)), provider, model, shape, url,
+                self._policy_json(capabilities), minimum, threshold, auth, transport, context_window)
+
     def binding_policy(self, assembly: str, *, provider: str, model: str, shape: str, url: str,
                        capabilities: Mapping[str, Any], minimum: int, threshold: int,
                        auth: str = "api_key_ref", transport: str = "http", context_window: int = 0) -> NativeBindingPolicy:
-        from pal.shared.json_values import freeze_json_mapping, thaw_json
-        from pal.llm.cache_policy import CacheProfileError
         if not self.owns_binding_policy:
             raise RuntimeError("native model endpoint binding policy unavailable")
-        key: BindingPolicyCommand = (str(self._image(assembly)), provider, model, shape, url,
-            json.dumps(thaw_json(capabilities), ensure_ascii=False, sort_keys=True,
-                       allow_nan=False, separators=(",", ":")), minimum, threshold, auth, transport, context_window)
+        key = self._binding_policy_command(assembly, provider=provider, model=model, shape=shape,
+            url=url, capabilities=capabilities, minimum=minimum, threshold=threshold,
+            auth=auth, transport=transport, context_window=context_window)
+        return self._binding_policy_for_command(key)
+
+    def bound_binding_policy(self, spec: LLMEndpointSpec, assembly: str, *,
+                             selection: Mapping[str, Any] | None, minimum: int, threshold: int) -> NativeBindingPolicy:
+        if not self.owns_binding_policy:
+            raise RuntimeError("native model endpoint binding policy unavailable")
+        if type(spec) is not LLMEndpointSpec or not spec._validated:
+            raise ValueError("native model policy requires a sealed endpoint spec")
+        # Only an explicitly selected overlay varies between requests. Do
+        # not recreate or serialize the entire sealed capability map on a
+        # warm lookup. An overlay is compared by canonical bytes, never by
+        # its mutable Python identity.
+        overlay = self._policy_json(selection) if selection is not None else None
+        lookup: BoundBindingPolicyKey = (id(spec), assembly, minimum, threshold, overlay)
+        existing = self._bound_binding_commands.get(lookup)
+        if existing is not None and existing.spec is spec:
+            return self._binding_policy_for_command(existing.command)
+        capabilities = spec.request_capabilities
+        if overlay is not None:
+            # Use the same detached overlay that formed the key. A live
+            # caller mapping may change after serialization.
+            capabilities = {**capabilities, "prompt_cache": json.loads(overlay)}
+        command = self._binding_policy_command(assembly, provider=spec.provider, model=spec.model_id,
+            shape=spec.wire_shape, url=spec.base_url, capabilities=capabilities,
+            minimum=minimum, threshold=threshold, auth=spec.auth_kind,
+            transport=spec.transport, context_window=spec.context_window or 0)
+        value = self._binding_policy_for_command(command)
+        # One authoritative DTO cache; this second map retains only the
+        # precomputed command key, not another policy implementation.
+        if len(self._bound_binding_commands) >= 256:
+            self._bound_binding_commands.clear()
+        self._bound_binding_commands[lookup] = _BoundBindingPolicyCommand(spec, command)
+        return value
+
+    def _binding_policy_for_command(self, key: BindingPolicyCommand) -> NativeBindingPolicy:
+        from pal.shared.json_values import freeze_json_mapping
+        from pal.llm.cache_policy import CacheProfileError
         cached = self._binding_policies.get(key)
         if cached is not None:
             return cached
