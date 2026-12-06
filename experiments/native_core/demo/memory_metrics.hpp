@@ -21,16 +21,17 @@ struct MemoryTotals {
     std::size_t unreadable{0};
 };
 
-// Sum PSS/RSS over the tree rooted at `root` (root included) from /proc. False plus
-// a diagnostic when /proc or the root itself is unavailable.
+// Sum PSS/RSS over the tree rooted at `root` (root included) from Linux /proc.
+// False plus a diagnostic on other platforms or when counters are unavailable.
 bool sample_process_tree(pid_t root, MemoryTotals& totals, std::string& diagnostic);
 
 // Wait until the tree's accumulated CPU time has stopped growing for `quiet`, so two
-// paths are sampled at comparable idle points. False on timeout.
+// paths are sampled at comparable idle points. False on timeout/unavailable counters.
 bool wait_until_quiet(pid_t root, std::chrono::milliseconds quiet,
                       std::chrono::milliseconds timeout, std::string& diagnostic);
 
-// Peak whole-tree sample over one bounded run, taken on its own thread.
+// Peak whole-tree sample over one bounded Linux run, taken on its own thread.
+// Other platforms reject start/stop with an explicit unsupported diagnostic.
 class TreeMemoryMonitor {
   public:
     TreeMemoryMonitor(pid_t root, std::chrono::milliseconds interval);
