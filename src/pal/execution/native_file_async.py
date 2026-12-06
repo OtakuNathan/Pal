@@ -104,8 +104,12 @@ class NativeFilePending:
             if hint == b'\x01':
                 continue
             if hint == b'\x03':
+                if self.kind == 0:
+                    _before_effect('admit native file notification', LogicalCode.CLOSED)
                 _status('admit native file notification', LogicalCode.CLOSED)
             if hint == b'\x02':
+                if self.kind == 0:
+                    _before_effect('admit native file notification', LogicalCode.UNAVAILABLE)
                 raise FileRegistryError('Native file notification admission refused')
             if not hint:
                 # A final result may have been published just before EOF.
@@ -185,6 +189,7 @@ class NativeFilePending:
 
     async def result(self) -> Any:
         delivery = None
+        payload: dict[str, Any] | None = None
         try:
             try:
                 output = await self._next()
@@ -199,19 +204,41 @@ class NativeFilePending:
                 if payload.get('context_delivery'):
                     delivery = _delivery(payload['context_delivery'])
                 return payload
+            except ToolExecutionError as exc:
+                if self.kind:
+                    raise
+                payload = _execution_error(exc)
+                return payload
             except Exception as exc:
                 if self.kind:
                     raise
-                return self.registry.presentation_failed(self.begin[0], self.begin[2], exc)
+                payload = self.registry.presentation_failed(self.begin[0], self.begin[2], exc)
+                return payload
         finally:
             try:
                 # Only a final value may finish registry metadata. Unclaimed
                 # helper intents are instead released by the native EOF route.
                 if self._last is not None and self._last[2] not in (3, 4):
-                    self._feedback(delivery=delivery)
-                    ack = await self._next()
-                    _status('finish native file execution metadata', ack[0])
-                    _policy(ack[1])
+                    try:
+                        self._feedback(delivery=delivery)
+                        ack = await self._next()
+                        _status('finish native file execution metadata', ack[0])
+                        _policy(ack[1])
+                    except Exception as exc:
+                        if self.kind or payload is None:
+                            raise
+                        recovered = self.registry.presentation_failed(self.begin[0], self.begin[2], exc)
+                        # The physical operation and any partial edit report
+                        # survive failure of the final metadata acknowledgement.
+                        original = payload.get('structured') or {}
+                        for key in ('file_path', 'applied_edit_indices', 'failed_edits', 'bytes_written', 'created', 'operation'):
+                            if key in original:
+                                recovered['structured'][key] = original[key]
+                        text = payload.get('llm_text') or payload.get('text')
+                        if isinstance(text, str) and text:
+                            recovered['llm_text'] += '\nOriginal operation result:\n' + text
+                            recovered['text'] = recovered['llm_text']
+                        return recovered
             finally:
                 self._socket.close()
 
