@@ -673,3 +673,41 @@ file-cancellation commit 02adb8f0):
   portable, 17.91 ms native (~27% less component latency). This is not
   provider or whole-turn performance.
 No state topology or production activation change.
+
+## 2026-12-06 — Native resident checkpoint manifest
+
+Implementation dabbb865. The native resident now calls one typed
+manifest contract for the runtime-spec fingerprint, deterministic
+module ordering, exact module/schema admission and the legacy schema
+fingerprint proof. The C++ value-only library is linked into the
+resident owner target and exported through Portal; it carries only
+module descriptors and stored-record shape facts, not payloads,
+callbacks or executable state. It reproduces legacy canonical UTF-8
+JSON and SHA-256 bytes. The existing historic empty-checklist addition
+is the only admitted module-set upgrade; unreadable versions, extra
+modules, duplicate descriptors and an unproven legacy digest are
+explicit refusals. Complete manifest validation precedes preparation
+of any module payload. Existing payload codecs, snapshot header
+validation, callback preparation/install and checkpoint coordination
+remain separate migration debt; no execution or recovery behavior
+was added.
+
+Exact ABI 87 native image rebuilt at dabbb865:
+- Native manifest, runtime state, legacy resident checkpoint, native
+  compact checkpoint, mapped journal, native profile and independent
+  legacy resident CLI: 69 passed, no skips. The independent real CLI
+  comparison includes process restart and cross-shape model switches.
+- Standalone driver covers fixed independent SHA-256 vectors, ordering,
+  duplicate IDs, exact admission, old-schema proof and refusals.
+  Python oracle adds Unicode/escaping and empty-registry parity plus
+  synthetic payload preparation ordering and refusal before callbacks.
+- Exception-disabled driver CTest and Valgrind Memcheck passed:
+  zero live blocks, zero memory errors. Mypy 115 source files clean.
+- Separate import-boundary run exposed the pre-existing
+  `pal.execution.file_edit -> pal.execution.native_file_text ->
+  pal.execution.file_edit` cycle (both imports verified in dabbb865's
+  parent); 18 other portable tests in that run passed. This is not a
+  clean architecture gate and was not modified by this checkpoint
+  change.
+
+No state topology changes, production deployment or remote CI.
