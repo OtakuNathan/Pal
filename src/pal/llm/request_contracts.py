@@ -10,8 +10,8 @@ from pal.llm.ir import LLMRequestIR, NativeControlHistory, NativeHistoryProjecti
 from pal.llm.projection_contracts import EndpointBinding
 
 
-# These fields are consumed by the owner, prompt compiler or accounting, not
-# the provider codec. Unknown fields are refused until explicitly audited.
+# Legacy interprocess semantic RPC vocabulary. Native in-process generation
+# does not use this owner-field list for admission or serialization.
 NATIVE_LOCAL_REQUEST_FIELDS = frozenset({
     "_pal_replay_compatible_bindings", "artifact_scope_key", "artifact_turn_id",
     "cache_policy_selection", "cache_policy_snapshot", "context_candidates",

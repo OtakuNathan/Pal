@@ -84,13 +84,12 @@ inline std::variant<ir::RequestRef, Failure> project_measured_input(ir::RequestR
     if(auto* error = std::get_if<ir::Error>(&sealed)) return invalid(error->diagnostic);
     batch = std::move(std::get<ir::MessageBatch>(sealed));
   }
-  if(batch == source->messages && !layout.detached && !layout.active_input && source->metadata.empty()) return source;
+  if(batch == source->messages && !layout.detached && !layout.active_input) return source;
   ir::Request wire{std::move(batch),
                    source->tools,
                    source->policy,
                    source->model_hint,
                    source->logical_scope_id,
-                   ir::Json::object(),
                    source->request_instructions,
                    {},
                    std::move(layout.detached),

@@ -109,12 +109,17 @@ def test_native_only_generation_compiles_then_admits_or_explicitly_refuses(nativ
         malformed = replace(authored, message_id="tool-context:other:0")
         mismatch = asyncio.run(collect_generation(runtime.generate(replace(request, messages=(malformed,)))))
         assert mismatch.response.finish_reason is LLMFinishReason.ERROR
-        bad = replace(request, metadata={"unported_provider_feature": True})
-        refused = asyncio.run(collect_generation(runtime.generate(bad)))
-        assert refused.response.finish_reason is LLMFinishReason.ERROR
-        assert len(fixture.requests) == 3
-        with pytest.raises(LLMRequestPreparationError, match="request_features"):
-            asyncio.run(runtime.preflight(LLMPreflightRequest(bad)))
+        # The request owner's local data is not a provider extension and
+        # cannot affect native route selection, budget, or outgoing bytes.
+        annotated = replace(request, metadata={"future_owner_data": {"diagnostic": "not model input"}})
+        before = len(fixture.requests)
+        asyncio.run(runtime.preflight(LLMPreflightRequest(annotated)))
+        assert len(fixture.requests) == before
+        accepted = asyncio.run(collect_generation(runtime.generate(annotated)))
+        assert accepted.response.text == "ok"
+        assert len(fixture.requests) == before + 1
+        assert fixture.requests[-1] == fixture.requests[0]
+        assert annotated.metadata["future_owner_data"]["diagnostic"] == "not model input"
         with pytest.raises(NativeModelError) as error:
             invoker.encode_request(spec, request)
         assert error.value.failure.extent is SubmissionExtent.NOT_SUBMITTED

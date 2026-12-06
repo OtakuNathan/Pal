@@ -385,7 +385,7 @@ class Book {
       messages = std::move(std::get<0>(decoded));
     }
     return ir::NativeValues::seal_request({std::move(messages), std::move(tools), std::move(surface.policy), std::move(surface.model_hint),
-                                           std::move(surface.logical_scope_id), ir::Json::object(), std::move(surface.request_instructions)});
+                                           std::move(surface.logical_scope_id), std::move(surface.request_instructions)});
   }
   ir::Result<Prepared> prepare(Input input, ir::RequestRef retained = {}) {
     if(!valid(input)) return schema("invalid native budget identity");

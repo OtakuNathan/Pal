@@ -35,7 +35,7 @@ from pal.llm.native_model_service import (
     NativeFailure, NativeInputLayout, NativeItem, NativeKeepaliveCompleted, NativeModelError, NativeModelHost, NativeStreamReceipt, NativeObservation, NativePollError, NativeDelayTicket, NativeDelayOutcome, PollCode,
     NativeReasoning, NativeText, NativeTool, SubmissionExtent, read_native_preview, read_native_preview_commits, NativeCacheMarkerEvidence, NativeWireDescription, NativeAnthropicEvidence, NativeGenerationCacheScope, NativeGenerationContext,
 )
-from pal.llm.request_contracts import NATIVE_LOCAL_REQUEST_FIELDS, NativeGenerationInput
+from pal.llm.request_contracts import NativeGenerationInput
 from pal.llm.shapes.base import EncodedRequest, ShapeContext
 from pal.llm.serde import message_to_payload
 from pal.llm.transport_contracts import (
@@ -46,7 +46,6 @@ from pal.shared import LLMFinishReason
 from pal.shared.json_values import thaw_json
 from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
 
-_LOCAL_REQUEST = NATIVE_LOCAL_REQUEST_FIELDS
 _LOCAL_MESSAGE = frozenset({"conversation_origin", "conversation_timestamp", "result_snapshots", "continuity_id", "continuity_part_index", "interjection_sources",
                             "from_user_id", "source_metadata", "control_payload"})
 _WIRE_MESSAGE = frozenset({"committed_items", "pal_effort_update", "preserve_replay_for_output_recovery"})
@@ -478,7 +477,7 @@ class NativeRouteAdmission:
             if not generation_context and (request.metadata.get("purpose") == "memory_compaction_engine" or legacy_scope):
                 return NativeRouteReason.WIRE_POLICY
         policy = request.policy
-        if (set(request.metadata) - _LOCAL_REQUEST or policy.thinking_selection != "configured"
+        if (policy.thinking_selection != "configured"
                 or (policy.thinking_budget_tokens is not None and not (shape_policy and context.wire_shape == WireShape.ANTHROPIC_MESSAGES))
                 or policy.tool_choice not in {"auto", "omit", "required", "none"}
                 or (request.request_instructions and not (bool(native_binding.wire_options.get("instructions")) if native_binding is not None else
@@ -593,10 +592,9 @@ def _admit(binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedReques
                     or request.policy.reasoning_context is not None
                     or (effort_route and not anthropic_scope)))):
             raise _unsupported("native direct model policies")
-    if ((request.request_instructions and not (bool(native_binding.wire_options.get("instructions")) if native_binding is not None else
-                                               _native_request_instructions(binding,root_instructions)))
-            or set(request.metadata) - _LOCAL_REQUEST):
-        raise _unsupported("request instruction or metadata")
+    if request.request_instructions and not (bool(native_binding.wire_options.get("instructions")) if native_binding is not None else
+                                             _native_request_instructions(binding,root_instructions)):
+        raise _unsupported("request instructions")
     if retained and split and encoded is None:
         return binding, request, None
     messages = request.messages if split else tuple(_sanitize_message(message) for message in request.messages)
@@ -1417,10 +1415,9 @@ def iterate_native_auxiliary(
     if (kind is NativeAuxKind.COUNT and counter is None
             or kind in (NativeAuxKind.COMPACT, NativeAuxKind.DESCRIBE_COMPACT) and compact != "openai_responses"):
         raise _unsupported("native auxiliary operation")
-    if ((request.request_instructions and not (bool(policy.wire_options.get("instructions")) if policy is not None else
-                                               _native_request_instructions(binding,host.supports_root_instructions)))
-            or set(request.metadata) - _LOCAL_REQUEST):
-        raise _unsupported("native auxiliary request instruction or metadata")
+    if request.request_instructions and not (bool(policy.wire_options.get("instructions")) if policy is not None else
+                                             _native_request_instructions(binding,host.supports_root_instructions)):
+        raise _unsupported("native auxiliary request instructions")
     if kind is NativeAuxKind.COMPACT:
         from pal.llm.cache_policy import native_response_marker_policy, resolve_mode, request_cache_context
         from pal.llm.cache_policy import binding_marker

@@ -112,7 +112,7 @@ inline ir::Result<ir::RequestRef> build_successor(ir::RequestRef base, bool pend
   auto created = ir::NativeValues::seal_messages(std::move(messages));
   if(auto* error = std::get_if<ir::Error>(&created)) return *error;
   auto seed = std::get<ir::MessageBatch>(std::move(created));
-  ir::Request next{seed, base->tools, base->policy, base->model_hint, base->logical_scope_id, ir::Json::object(), base->request_instructions};
+  ir::Request next{seed, base->tools, base->policy, base->model_hint, base->logical_scope_id, base->request_instructions};
   if(!pending) return ir::NativeValues::seal_request(std::move(next));
 
   auto frozen = base->frozen_input;

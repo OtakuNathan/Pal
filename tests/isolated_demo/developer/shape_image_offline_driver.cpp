@@ -90,39 +90,45 @@ int main(int argc, char** argv) {
   auto descriptor = entry();
   check(descriptor && descriptor->version == m::module_abi && descriptor->size == sizeof(m::ModuleV1) && descriptor->shape_id == spec.shape);
   check(descriptor->create && descriptor->destroy);
-  auto io = std::make_shared<FixtureHttp>();
-  io->observations.emplace_back(http::Head{200, {}, http::ReceivedFraming::bytes});
-  io->observations.emplace_back(http::Chunk{std::string(spec.payload)});
-  io->observations.emplace_back(http::End{});
+  std::optional<std::string> baseline_body;
+  for(bool annotated : {false, true}) {
+    auto io = std::make_shared<FixtureHttp>();
+    io->observations.emplace_back(http::Head{200, {}, http::ReceivedFraming::bytes});
+    io->observations.emplace_back(http::Chunk{std::string(spec.payload)});
+    io->observations.emplace_back(http::End{});
 
-  m::EndpointConfig config{"fixture", "offline", "https://example.invalid/v1", {std::string(spec.shape)}, {}, ir::Json::object()};
-  auto service = std::unique_ptr<m::Service, decltype(descriptor->destroy)>(descriptor->create(config, {io}), descriptor->destroy);
-  check(bool(service));
-  auto input = ir_test::take(ir::parse_json(
-      R"({"messages":[{"role":"user","parts":[{"kind":"text","text":"hello"}],"message_id":"u","state":"complete","semantic_kind":"","prompt_region":"unspecified","replay":null,"metadata":{}}],"tools":[],"policy":{"max_output_tokens":128,"temperature":null,"thinking_level":null,"thinking_budget_tokens":null,"tool_choice":"auto","thinking_selection":"configured","reasoning_context":null},"model_hint":null,"logical_scope_id":"","metadata":{},"request_instructions":""})"));
-  auto request = ir_test::take(ir::decode_request(std::move(input)));
-  auto opened = run(service->generate({std::move(request), "assistant", false, 1000}), *io);
-  check(std::holds_alternative<m::StreamOpened>(opened));
-  auto id = std::get<m::StreamOpened>(opened).id;
-  std::optional<ir::Json> response;
-  for(unsigned i = 0; i < 16 && !response; ++i) {
-    auto receipt = run(service->next({id}), *io);
-    if(auto* completed = std::get_if<m::Completed>(&receipt)) {
-      response.emplace(ir_test::take(ir::encode_response(*completed->response)));
-    } else {
-      check(std::holds_alternative<m::Activity>(receipt));
+    m::EndpointConfig config{"fixture", "offline", "https://example.invalid/v1", {std::string(spec.shape)}, {}, ir::Json::object()};
+    auto service = std::unique_ptr<m::Service, decltype(descriptor->destroy)>(descriptor->create(config, {io}), descriptor->destroy);
+    check(bool(service));
+    auto input = ir_test::take(ir::parse_json(
+        R"({"messages":[{"role":"user","parts":[{"kind":"text","text":"hello"}],"message_id":"u","state":"complete","semantic_kind":"","prompt_region":"unspecified","replay":null,"metadata":{}}],"tools":[],"policy":{"max_output_tokens":128,"temperature":null,"thinking_level":null,"thinking_budget_tokens":null,"tool_choice":"auto","thinking_selection":"configured","reasoning_context":null},"model_hint":null,"logical_scope_id":"","metadata":{},"request_instructions":""})"));
+    if(annotated) input["metadata"] = ir::Json{{"arbitrary_local_diagnostic", {{"revision", 42}, {"detail", "owner only"}}}};
+    auto request = ir_test::take(ir::decode_request(std::move(input)));
+    auto opened = run(service->generate({std::move(request), "assistant", false, 1000}), *io);
+    check(std::holds_alternative<m::StreamOpened>(opened));
+    auto id = std::get<m::StreamOpened>(opened).id;
+    std::optional<ir::Json> response;
+    for(unsigned i = 0; i < 16 && !response; ++i) {
+      auto receipt = run(service->next({id}), *io);
+      if(auto* completed = std::get_if<m::Completed>(&receipt)) {
+        response.emplace(ir_test::take(ir::encode_response(*completed->response)));
+      } else {
+        check(std::holds_alternative<m::Activity>(receipt));
+      }
     }
+    check(response && response->at("finish_reason") == "stop");
+    check(response->at("message").at("parts") == ir::Json::array({{{"kind", "text"}, {"text", "hello back"}}}));
+    check(response->at("usage").at("input_tokens") == 3 && response->at("usage").at("output_tokens") == 2);
+    check(io->request && io->request->method == "POST" && io->request->url == std::string("https://example.invalid") + std::string(spec.path));
+    check(io->request->body && !io->request->chunk_body);
+    if(baseline_body) check(*io->request->body == *baseline_body);
+    else baseline_body = *io->request->body;
+    auto body = ir_test::take(ir::parse_json(*io->request->body));
+    auto expected_request = ir_test::take(ir::parse_json(spec.expected_request));
+    if(body != expected_request) std::cerr << "unexpected fixture request: " << body.dump() << '\n';
+    check(body == expected_request);
+    check(std::holds_alternative<m::Joined>(run(service->close({id}), *io)));
+    check(service->quiescent() && io->observations.empty() && !io->pending);
+    service.reset();
   }
-  check(response && response->at("finish_reason") == "stop");
-  check(response->at("message").at("parts") == ir::Json::array({{{"kind", "text"}, {"text", "hello back"}}}));
-  check(response->at("usage").at("input_tokens") == 3 && response->at("usage").at("output_tokens") == 2);
-  check(io->request && io->request->method == "POST" && io->request->url == std::string("https://example.invalid") + std::string(spec.path));
-  check(io->request->body && !io->request->chunk_body);
-  auto body = ir_test::take(ir::parse_json(*io->request->body));
-  auto expected_request = ir_test::take(ir::parse_json(spec.expected_request));
-  if(body != expected_request) std::cerr << "unexpected fixture request: " << body.dump() << '\n';
-  check(body == expected_request);
-  check(std::holds_alternative<m::Joined>(run(service->close({id}), *io)));
-  check(service->quiescent() && io->observations.empty() && !io->pending);
-  service.reset();
 }

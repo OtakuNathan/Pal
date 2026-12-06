@@ -623,7 +623,6 @@ struct Request {
   Policy policy;
   std::optional<std::string> model_hint;
   std::string logical_scope_id;
-  Json metadata = Json::object();
   std::string request_instructions;
   // If present, messages is the mutable/current R projection only.
   // The sealed L chain is not rescanned at the request boundary.

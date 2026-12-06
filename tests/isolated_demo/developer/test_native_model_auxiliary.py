@@ -244,7 +244,7 @@ def test_typed_budget_surface_omits_local_metadata_and_preserves_suffix(native_m
         binding = host._require()
         assert binding.measure_budget(raw) == binding.measure_budget(typed)
         with monkeypatch.context() as guard:
-            guard.setattr(native_model_service, "request_envelope", lambda *_a, **_k: pytest.fail("typed budget rebuilt full envelope"))
+            guard.setattr(native_model_service, "semantic_request_envelope", lambda *_a, **_k: pytest.fail("typed budget rebuilt full envelope"))
             assert host.measure_budget("endpoint", "scope", "", req).estimate > 0
             empty = replace(req, messages=())
             no_suffix = host._budget_value("endpoint", "scope", "", empty, typed_surface=True)
@@ -260,8 +260,12 @@ def test_typed_budget_surface_omits_local_metadata_and_preserves_suffix(native_m
             assert error.value.code is code
         with pytest.raises(TypeError):
             binding.measure_budget((*typed[:5], (*envelope[:2], object(), *envelope[3:]), *typed[6:]))
-        extension = replace(req, metadata={"unknown_extension": "retained legacy"})
-        assert len(host._budget_value("endpoint", "scope", "", extension, typed_surface=True)[5]) == 3
+        extension = replace(req, metadata={"unknown_extension": {"owner_diagnostic": "local only"}})
+        extended = host._budget_value("endpoint", "scope", "", extension, typed_surface=True)
+        assert extended[5] == typed[5]
+        extension_raw = host._budget_value("endpoint", "scope", "", extension, typed_surface=False)
+        assert json.loads(extension_raw[5][0])["metadata"] == {}
+        assert binding.measure_budget(extended) == binding.measure_budget(typed)
         inline_tool = replace(req, tools=(ToolDefinitionIR("test", "description", {"type": "object"}),))
         assert len(host._budget_value("endpoint", "scope", "", inline_tool, typed_surface=True)[5]) == 3
     finally:

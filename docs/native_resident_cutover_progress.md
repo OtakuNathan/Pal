@@ -40,3 +40,41 @@ now follows the independently enabled catalog binding. The rebuilt edge
 passed 41 focused bridge/timer/prompt tests, with four explicitly skipped
 because the minimal ABI lacks registered channel bodies. Full payload/HTTP/
 model checked build is separate; it is not covered by this result.
+
+## 2026-12-06 — Separate semantic Request from owner records
+
+Full GCC Release, Lease-checked, exception-disabled model build of the
+preceding owner-target change completed; CTest **57/57** including the
+existing private socket operator dogfood (build/native-resident-cutover-full,
+ctest.log). This is the baseline before changing Request layout.
+
+- Removed the generic JSON metadata member from native ir::Request.
+  Shape and count projection no longer validate or branch on local
+  request metadata. This does not change semantic policy, replay,
+  role/part or tool validity checks. ABI 81 / IR SONAME 22 requires
+  coherent rebuild and prevents loading older shape/assembly images.
+- The legacy record codec explicitly owns its detached owner metadata
+  (legacy_request_record.hpp); legacy record roundtrip and cache-anchor
+  export retain that data. Native semantic request decoding accepts the
+  old object container but never stores it in Request. The Python model
+  adapter now serializes only semantic input; canonical external record
+  export remains lossless.
+- Removed request-metadata whitelist selection from native generation,
+  auxiliary and budget admission; the retained typed budget surface
+  cannot select a different codec based on an owner annotation. Actual
+  request/shape policy guards remain. The separate legacy Bunshin RPC
+  boundary and its existing authorization/field checks are unchanged.
+- Extended the IR record/semantic differential test, each actual shape
+  image offline fixture (same body bytes with/without local annotation),
+  strict resident loopback generation and retained budget tests.
+- Focused adapter verification against the prior compatible full native
+  image: strict model tests **21 passed**, typed budget and anchor tests
+  **9 passed**. The new request-layout host compiled after fixing two
+  residual recovery/budget uses. The initial full rebuilt source attempt
+  was deliberately stopped once unrelated concurrent file-registry work
+  changed its source; coherent verification of the new ABI uses a frozen
+  commit snapshot instead.
+
+Message-level history and response satellites have not yet been separated;
+the remaining message metadata checks, Python service ownership, and all
+remaining cutover gates are open.

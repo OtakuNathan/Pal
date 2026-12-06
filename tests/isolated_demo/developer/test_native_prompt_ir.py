@@ -65,6 +65,8 @@ def test_canonical_request_and_response(driver):
         model_hint="model", logical_scope_id="scope", metadata={"key": "value"}, request_instructions="temporary")
     payload = request_to_payload(req)
     assert run(driver, "request", payload) == payload
+    assert run(driver, "semantic_request", payload) == {**payload, "metadata": {}}
+    run(driver, "semantic_request", {**payload, "metadata": []}, valid=False)
     reply = LLMResponseIR(messages()[3], LLMFinishReason.TOOL_CALLS,
         LLMUsageIR(input_tokens=100, output_tokens=3, raw_counters=(("negative", -1), ("cost", 0.2)),
             reported_fields=("input_tokens",), raw_input_tokens=110, final=True), provider_generation_id="reply", attempt_ids=("attempt",))

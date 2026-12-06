@@ -1,5 +1,6 @@
 #pragma once
 #include "pal_native/cache_anchor_values.hpp"
+#include "pal_native/legacy_request_record.hpp"
 #include <algorithm>
 #include <chrono>
 #include <map>
@@ -202,8 +203,9 @@ public:
     if(last != source.point.message_id) return Failure{FailureKind::protocol, Extent::not_submitted, "native anchor message identity changed"};
     auto empty = ir::NativeValues::seal_messages({});
     if(auto* error = std::get_if<ir::Error>(&empty)) return Failure{FailureKind::protocol, Extent::not_submitted, std::string(error->diagnostic)};
-    auto shell = ir::encode_request(ir::Request{std::move(std::get<ir::MessageBatch>(empty)), source.request->tools, source.request->policy,
-                                                source.request->model_hint, source.request->logical_scope_id, std::move(source.context.metadata), ""});
+    auto shell = ir::encode_request_record(ir::Request{std::move(std::get<ir::MessageBatch>(empty)), source.request->tools, source.request->policy,
+                                                       source.request->model_hint, source.request->logical_scope_id, ""},
+                                           std::move(source.context.metadata));
     if(auto* error = std::get_if<ir::Error>(&shell)) return Failure{FailureKind::protocol, Extent::not_submitted, std::string(error->diagnostic)};
     return Selection{std::get<ir::Json>(std::move(shell)).dump(),
                      std::move(source.point.message_id),

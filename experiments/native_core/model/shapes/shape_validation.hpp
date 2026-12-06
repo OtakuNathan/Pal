@@ -148,7 +148,7 @@ inline std::optional<Failure> validate_basic(EndpointConfig const& config, ir::R
   auto const& r = *request;
   auto const& p = r.policy;
   if(!r.messages || !p.max_output_tokens) return invalid_shape_request("invalid prompt");
-  if((!features.tools && !ir::tool_definitions(r.tools).empty()) || (!features.instructions && !r.request_instructions.empty()) || !r.metadata.empty() ||
+  if((!features.tools && !ir::tool_definitions(r.tools).empty()) || (!features.instructions && !r.request_instructions.empty()) ||
      (!features.reasoning && p.thinking_level && *p.thinking_level != ir::Thinking::off) || (!features.reasoning && p.thinking_budget_tokens) ||
      (!features.reasoning_context && p.reasoning_context) || p.thinking_selection != ir::ThinkingSelection::configured ||
      (p.tool_choice != "auto" && p.tool_choice != "omit" && (!features.tools || (p.tool_choice != "required" && p.tool_choice != "none"))))

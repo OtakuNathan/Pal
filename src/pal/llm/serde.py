@@ -84,7 +84,15 @@ def request_from_payload(payload: Mapping[str, Any]) -> LLMRequestIR:
 
 def request_envelope(request: LLMRequestIR, messages: Iterable[LLMMessageIR],
                      tools: tuple[ToolDefinitionIR, ...], *, retained_policy: bool = False) -> dict[str, Any]:
-    """Encode the inline portion selected at the model boundary."""
+    """Encode a legacy record, including its owner data outside the model view."""
+    value = semantic_request_envelope(request, messages, tools, retained_policy=retained_policy)
+    value["metadata"] = thaw_json(request.metadata)
+    return value
+
+
+def semantic_request_envelope(request: LLMRequestIR, messages: Iterable[LLMMessageIR],
+                              tools: tuple[ToolDefinitionIR, ...], *, retained_policy: bool = False) -> dict[str, Any]:
+    """Encode only the selected model input; owner data is never serialized here."""
     policy = request.policy
     if retained_policy:
         fields = {"temperature": policy.temperature, "tool_choice": policy.tool_choice}
@@ -99,7 +107,8 @@ def request_envelope(request: LLMRequestIR, messages: Iterable[LLMMessageIR],
                    "input_schema": thaw_json(tool.input_schema)} for tool in tools],
         "policy": fields,
         "model_hint": request.model_hint, "logical_scope_id": request.logical_scope_id,
-        "metadata": thaw_json(request.metadata), "request_instructions": request.request_instructions,
+        # The empty field is required by the old envelope format only.
+        "metadata": {}, "request_instructions": request.request_instructions,
     }
 
 

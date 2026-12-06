@@ -1,4 +1,5 @@
 #include "pal_native/prompt_ir.hpp"
+#include "pal_native/legacy_request_record.hpp"
 #include <iostream>
 #include <iterator>
 #include <fstream>
@@ -71,6 +72,10 @@ int main(int argc, char** argv) {
     DRIVER_TRY(out, encode_messages(batch));
     std::cout << out.dump();
   } else if(mode == "request") {
+    DRIVER_TRY(record, decode_request_record(std::move(json), 1024));
+    DRIVER_TRY(out, encode_request_record(*record.semantic, std::move(record.owner_metadata)));
+    std::cout << out.dump();
+  } else if(mode == "semantic_request") {
     DRIVER_TRY(request, decode_request(std::move(json), 1024));
     DRIVER_TRY(out, encode_request(*request));
     std::cout << out.dump();

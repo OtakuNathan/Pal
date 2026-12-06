@@ -2,6 +2,7 @@
 #error "Native IR must compile with exceptions disabled"
 #endif
 #include "pal_native/prompt_ir.hpp"
+#include "pal_native/legacy_request_record.hpp"
 #include "pal_native/wire_diagnostics.hpp"
 #include "pal_native/utf8_whitespace.hpp"
 #include "pal_native/json_tokens.hpp"
@@ -998,7 +999,6 @@ namespace {
 Status validate_request(Request const& request) {
   IR_REQUIRE(bool(request.messages), "missing message batch");
   IR_REQUIRE(!(request.left && request.frozen_input), "conflicting frozen prefixes");
-  IR_STATUS(object(request.metadata));
   for(auto const& m : *request.messages)
     for(auto const& p : m.parts) IR_REQUIRE(!std::holds_alternative<ArtifactRef>(p), "unresolved artifact at request boundary");
   return validate_policy(request.policy);
@@ -1091,7 +1091,9 @@ Result<RequestRef> decode_request_with_policy(Json v, MessageBatch prefix, ToolB
   IR_ASSIGN(request.policy, decode_policy(std::move(field(v, "policy")), policy));
   IR_ASSIGN(request.model_hint, optional_text(v, "model_hint"));
   IR_ASSIGN(request.logical_scope_id, text(v, "logical_scope_id"));
-  IR_ASSIGN(request.metadata, take_object(v, "metadata"));
+  // The legacy record's local data cannot become semantic request input.
+  // Validate its container at the old format boundary, not in a shape.
+  IR_STATUS(object(field(v, "metadata")));
   IR_ASSIGN(request.request_instructions, text(v, "request_instructions"));
   return NativeValues::seal_request(std::move(request));
 }
@@ -1151,8 +1153,21 @@ Result<Json> encode_request(Request const& request) {
               {"policy", encode_policy(request.policy)},
               {"model_hint", nullable(request.model_hint)},
               {"logical_scope_id", request.logical_scope_id},
-              {"metadata", request.metadata},
+              {"metadata", Json::object()},
               {"request_instructions", request.request_instructions}};
+}
+Result<LegacyRequestRecord> decode_request_record(Json v, std::size_t hint) {
+  IR_REQUIRE(v.is_object() && v.contains("metadata"), "missing legacy request metadata");
+  IR_TRY(owner, take_object(v, "metadata"));
+  v["metadata"] = Json::object();
+  IR_TRY(semantic, decode_request(std::move(v), hint));
+  return LegacyRequestRecord{std::move(semantic), std::move(owner)};
+}
+Result<Json> encode_request_record(Request const& request, Json owner_metadata) {
+  IR_STATUS(object(owner_metadata));
+  IR_TRY(value, encode_request(request));
+  value["metadata"] = std::move(owner_metadata);
+  return value;
 }
 namespace {
 Result<std::int64_t> integer(Json& j) {

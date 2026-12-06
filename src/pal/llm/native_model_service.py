@@ -22,8 +22,8 @@ from pal.llm.native_selection_commit import NativeSelectionCommit, compile_switc
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.output_recovery import RecoveryPolicyInput, OutputRecoverySettings
 from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, LLMResponseDeltaKind, NativePresentationUpdate, NativeFrozenPreamble, NativeProjectedMessages, NativeCompactBatch, NativeCompactOutput, NativeCompactPayload, NativeCompactPrefix, NativeSealedCompactMarker, NativeHistoryBatch, NativeHistoryFacts, NativeHistoryProjection, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
-from pal.llm.request_contracts import NATIVE_LOCAL_REQUEST_FIELDS, NativeGenerationInput, NativeUsagePrefix
-from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, request_from_payload, request_envelope, response_from_native_facts, response_from_payload
+from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix
+from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, request_from_payload, semantic_request_envelope, response_from_native_facts, response_from_payload
 from pal.llm.transport_contracts import LLMTransportError
 from pal.llm.response_evidence import NativeProviderEvidence
 from pal.llm.native_diagnostic_values import NativeDiagnosticFrames
@@ -1668,10 +1668,10 @@ class NativeModelHost:
                                ) -> tuple[BudgetEnvelope, object | None, object | None]:
         policy = request.policy
         frozen = request.native_tools
-        # The typed budget surface has no inline tool definitions or
-        # extension metadata. Unported surfaces keep the full legacy codec.
+        # The retained budget surface requires a policy pin and frozen tools.
+        # Owner data never participates in the shape or envelope selection.
         if (not self.retains_budget_surface or not self.retains_policy or policy.native_policy_pin is None
-                or (frozen is None and request.tools) or not NATIVE_LOCAL_REQUEST_FIELDS.issuperset(request.metadata)):
+                or (frozen is None and request.tools)):
             return self._encode_right(request if messages is request.messages else replace(
                 request, messages=messages, native_history_projection=None))
         right = None
@@ -1700,7 +1700,7 @@ class NativeModelHost:
         slots: list[MessageSlot] = []
 
         policy_pin = request.policy.native_policy_pin if self.retains_policy else None
-        envelope = request_envelope(request, self._inline_messages(messages, slots) if self._compact_slots else messages,
+        envelope = semantic_request_envelope(request, self._inline_messages(messages, slots) if self._compact_slots else messages,
                                     () if frozen is not None else request.tools, retained_policy=policy_pin is not None)
         payload = json.dumps(envelope, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         encoded: InlineEnvelope = (payload, tuple(slots)) if slots else payload
