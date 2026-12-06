@@ -1008,6 +1008,14 @@ void restored_stamp_contract() {
   OwnerStamp stamp{"incarnation", "cut", 1, 0, 5, 7};
   auto unchanged = table.prepare_restored_stamp({{original}}, stamp);
   check(bool(unchanged.outcome) && unchanged.stamp == stamp);
+  ir::Json root = {
+      {"incarnation", "incarnation"}, {"left_generation", 7}, {"cut", {{"turn_count", 1}, {"intra_messages", 0}, {"revision", 5}, {"cut_id", "cut"}}}};
+  auto imported = table.prepare_restored_root({{original}}, root.dump());
+  check(bool(imported.outcome) && imported.stamp == stamp);
+  root["cut"]["revision"] = true;
+  auto invalid = table.prepare_restored_root({{original}}, root.dump());
+  check(invalid.outcome.code == TableCode::schema && !invalid.stamp);
+
   auto old = turn("settled", "settled", 2, "older");
   auto changed = table.prepare_restored_stamp({{old}}, stamp);
   check(bool(changed.outcome) && changed.stamp && changed.stamp->revision == 6 && changed.stamp->generation == 8 && changed.stamp->whole == 1 &&
