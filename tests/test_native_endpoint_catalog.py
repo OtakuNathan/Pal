@@ -90,3 +90,22 @@ def test_native_catalog_unconfigured_host_refuses(native_module):
         assert error.value.status is SettingsCode.UNAVAILABLE
     finally:
         host.close()
+
+
+def test_sealed_endpoint_metadata_payload_is_explicit_and_detached():
+    from dataclasses import asdict
+    from pal.llm.contracts import LLMMetadata
+    from pal.shared.json_values import freeze_json_mapping
+
+    capabilities = {"nested": {"items": [1, "中文"]}}
+    legacy = LLMMetadata(endpoint_id="fixture", capabilities=capabilities,
+                         replay_compatible_bindings=[["shape", "endpoint", "model"]],
+                         effort_append_from={"high": ("low",)})
+    native = LLMMetadata(endpoint_id="fixture", capabilities=dict(freeze_json_mapping(capabilities)),
+                         replay_compatible_bindings=[["shape", "endpoint", "model"]],
+                         effort_append_from={"high": ("low",)})
+    payload = native.to_payload()
+    assert payload == asdict(legacy) == legacy.to_payload()
+    payload["capabilities"]["nested"]["items"].append("changed")
+    assert native.to_payload()["capabilities"] == capabilities
+    assert "effort_append_from" not in LLMMetadata().to_payload()
