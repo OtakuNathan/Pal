@@ -208,7 +208,7 @@ class MemoryRuntimeStatePort:
                     "memory runtime snapshot receipt identity mismatch"
                 )
             receipts[receipt.op_id] = receipt
-        turns = self.service.l1_store.turns.new_like()
+        restored_turns: list[L1TurnIR] = []
         turn_ids: set[str] = set()
         conversation_turns: set[str] = set()
         original_turns = list(value.get("l1_turns") or ())
@@ -221,9 +221,12 @@ class MemoryRuntimeStatePort:
                     "memory runtime snapshot contains a duplicate/empty L1 turn"
                 )
             turn_ids.add(turn.turn_id)
-            turns.append(turn)
+            restored_turns.append(turn)
             if turn.metadata.get("conversation_tracking"):
                 conversation_turns.add(turn.turn_id)
+        # The candidate has no listeners and is private until install.
+        # Publish its complete validated inventory in one table transaction.
+        turns = self.service.l1_store.turns.new_like(restored_turns)
         entries: dict[str, L2Entry] = {}
         for raw in list(value.get("l2_entries") or ()):
             if not isinstance(raw, Mapping):
