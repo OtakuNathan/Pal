@@ -2375,8 +2375,8 @@ public:
   }
   // Both detached views are captured in one native owner call. No caller
   // reconstitutes a history IR or observes a later turn between the views.
-  [[nodiscard]] TableArchiveCheckpoint checkpoint_archive() {
-    auto captured = checkpoint({});
+  [[nodiscard]] TableArchiveCheckpoint checkpoint_archive(CheckpointCursor prior) {
+    auto captured = checkpoint(std::move(prior));
     if(!captured.outcome) return {std::move(captured), {TableCode::invalid, "checkpoint capture refused"}, {}};
     ArchiveProjection projection;
     projection.compact_ids.emplace();

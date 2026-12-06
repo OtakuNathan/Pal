@@ -198,7 +198,7 @@ class ResidentHistory:
             archive_rows = None
             if native is not None:
                 if archive_boundary:
-                    snapshot, archive_capture = await self.coordinator.snapshot_native_archive(self._capture_identity(reason))
+                    snapshot, archive_capture = await self.coordinator.snapshot_native_archive(self._capture_identity(reason), native.history_cursor)
                     capture, archive_rows = archive_capture.history, archive_capture.archive
                 else:
                     snapshot, capture = await self.coordinator.snapshot_native_history(self._capture_identity(reason), native.history_cursor)

@@ -197,7 +197,7 @@ class NativeTableBinding(Protocol):
     def restored_cut_extent(self, position: int, include_boundary: bool) -> tuple[int, str, int, int]: ...
     def prepare_restored_root(self, original: tuple[str, ...], payload: str) -> tuple[int, str, StampTuple | None]: ...
     def checkpoint(self, prior: HistoryCursor) -> tuple[int, str, int, tuple[tuple[str, int], ...], bytes, str]: ...
-    def checkpoint_archive(self) -> tuple[tuple[int, str, int, tuple[tuple[str, int], ...], bytes, str], tuple[int, str, str, tuple[str, ...]]]: ...
+    def checkpoint_archive(self, prior: HistoryCursor) -> tuple[tuple[int, str, int, tuple[tuple[str, int], ...], bytes, str], tuple[int, str, str, tuple[str, ...]]]: ...
     def index(self) -> tuple[int, str, tuple[tuple[str, int], ...]]: ...
     def is_active(self, turn_id: str) -> tuple[int, str, bool]: ...
     def contains_message(self, turn_id: str, identity: str) -> tuple[int, str, bool]: ...
@@ -1160,10 +1160,10 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
     def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture:
         return self._checkpoint_receipt(self._native.checkpoint(prior))
 
-    def checkpoint_archive(self) -> NativeArchiveCapture | None:
+    def checkpoint_archive(self, prior: HistoryCursor) -> NativeArchiveCapture | None:
         if not self._archive_checkpoint:
             return None
-        receipt, (code, diagnostic, raw_rows, raw_ids) = self._native.checkpoint_archive()
+        receipt, (code, diagnostic, raw_rows, raw_ids) = self._native.checkpoint_archive(prior)
         capture = self._checkpoint_receipt(receipt)
         rows = None
         compact_ids = None
@@ -1696,7 +1696,7 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
     if enabled != 1 or not callable(constructor):
         raise RuntimeError("native L1 pilot requires a payload-enabled native extension with round ownership")
     archive_version = getattr(binding, "HISTORY_ARCHIVE_CHECKPOINT_ENABLED", 0)
-    if archive_version != 2:
+    if archive_version != 3:
         raise RuntimeError("unsupported native archive checkpoint receipt version")
     try:
         projection_facts = binding.HISTORY_PROJECTION_FACTS_ENABLED == 1
@@ -1899,4 +1899,4 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
     except AttributeError:
         preamble_batch = False
     return lambda: NativeTurnTable(constructor, initial_snapshot_references=initial_snapshot_references, compact_references=compact_references, conversation_membership=conversation_membership, preamble_batch=preamble_batch, opening=opening, registered_opening=registered_opening, interjection=interjection, projection_facts=projection_facts, compact_id_reader=compact_id_reader, range_composer=range_composer, tool_success=tool_success, tool_hint=tool_hint, typed_tool_result=typed_tool_result, effort_history=effort_history, metadata_reader=metadata_reader, scoped_prompt=scoped_prompt, legacy_preamble=legacy_preamble,
-                                   preamble=preamble, context_facts=context_facts, selection=selection, control_selection=control_selection, submission=submission, active_projection=active_projection, scoped_projection=scoped_projection, response_pin=response_pin, delta_pin=delta_pin, tool_reference_reader=binding.read_tool_references if tool_mutation else None, context_mutation=context_mutation, tool_context=tool_context, prompt_plan=prompt_plan, native_text_context_digest=native_text_context_digest, record_action=record_action, replay_repair_root=repair_root, active_record=active_record, frozen_span=frozen_span, frozen_readers=frozen_readers, complete_source=complete_source, compact_install=compact_install, compact_restriction=compact_restriction, boundary_read=boundary_read, diagnostic_right_reader=diagnostic_reader, archive_checkpoint=archive_version == 2)
+                                   preamble=preamble, context_facts=context_facts, selection=selection, control_selection=control_selection, submission=submission, active_projection=active_projection, scoped_projection=scoped_projection, response_pin=response_pin, delta_pin=delta_pin, tool_reference_reader=binding.read_tool_references if tool_mutation else None, context_mutation=context_mutation, tool_context=tool_context, prompt_plan=prompt_plan, native_text_context_digest=native_text_context_digest, record_action=record_action, replay_repair_root=repair_root, active_record=active_record, frozen_span=frozen_span, frozen_readers=frozen_readers, complete_source=complete_source, compact_install=compact_install, compact_restriction=compact_restriction, boundary_read=boundary_read, diagnostic_right_reader=diagnostic_reader, archive_checkpoint=archive_version == 3)

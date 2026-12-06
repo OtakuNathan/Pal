@@ -40,7 +40,7 @@ def _memory(table_factory, *, malformed=False):
 def test_native_archive_capture_is_bound_to_complete_snapshot_without_ir(
     native_module, table_factory, monkeypatch, tmp_path,
 ):
-    assert native_module.HISTORY_ARCHIVE_CHECKPOINT_ENABLED == 2
+    assert native_module.HISTORY_ARCHIVE_CHECKPOINT_ENABLED == 3
     memory = _memory(table_factory)
     memory.l1_store.turns.append(L1TurnIR(
         "summary-turn", (LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("private summary"),),
@@ -118,7 +118,7 @@ def test_malformed_summary_index_does_not_refuse_complete_checkpoint(table_facto
         archive.require_rows()
 
 
-@pytest.mark.parametrize("version", [0, 1])
+@pytest.mark.parametrize("version", [0, 1, 2])
 def test_archive_capture_contract_refuses_old_receipt_at_binding(version):
     from pal.memory.native_turn_storage import native_turn_table_factory
     module = SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1, HISTORY_ROUND_ENABLED=1, HistoryTable=lambda *_: None,
@@ -194,13 +194,24 @@ def test_native_archive_save_uses_packed_capture_and_retains_journal_cursor(
     monkeypatch.setattr(owner, "_save_async", forbidden)
     calls = []
     original = NativeTurnTable.checkpoint_native
+    archive_calls = []
+    original_archive = NativeTurnTable.checkpoint_archive
 
     def delta(table, prior):
         capture = original(table, prior)
         calls.append((prior, len(msgpack.unpackb(capture.payload, raw=False)["changed"])))
         return capture
 
+    def archive_delta(table, prior):
+        capture = original_archive(table, prior)
+        assert capture is not None
+        packed = msgpack.unpackb(capture.history.payload, raw=False)
+        archive_calls.append((prior, len(packed["changed"]),
+                              {row["message_id"] for row in capture.archive.require_rows()}))
+        return capture
+
     monkeypatch.setattr(NativeTurnTable, "checkpoint_native", delta)
+    monkeypatch.setattr(NativeTurnTable, "checkpoint_archive", archive_delta)
     try:
         async def run():
             assert await owner.checkpoint_async("compact")
@@ -210,14 +221,28 @@ def test_native_archive_save_uses_packed_capture_and_retains_journal_cursor(
             cursor = store.history_cursor
             assert cursor[0] and cursor[1]
             assert MappedJournalStore(tmp_path, read_only=True).read()["modules"]["memory"]["payload"] == expected_memory
-            # Another full archive capture is valid on an existing journal
-            # base. Following ordinary saves retain the acknowledged cursor.
+            # Add one new record after the first archive save. The next
+            # archive receipt encodes only that record but has all rows.
+            memory.l1_store.turns.append(L1TurnIR(
+                "new-turn", (LLMMessageIR(MessageRole.USER, (TextPartIR("new data"),),
+                                          message_id="new-message", semantic_kind="user_request"),),
+                L1TurnState.SETTLED))
             assert await owner.checkpoint_async("archive_reconcile")
-            assert store.history_cursor == cursor
+            updated = store.history_cursor
+            assert updated != cursor
+            assert await owner.checkpoint_async("archive_reconcile")
+            assert store.history_cursor == updated
             assert await owner.checkpoint_async("round")
-            assert calls == [(cursor, 0)]
+            assert archive_calls == [
+                ((0, ()), 3, {"user", "answer"}),
+                (cursor, 1, {"user", "answer", "new-message"}),
+                (updated, 0, {"user", "answer", "new-message"}),
+            ]
+            assert calls == [(updated, 0)]
             assert refs and all(facts == (reference,) for facts in refs)
-            assert MappedJournalStore(tmp_path, read_only=True).read()["modules"]["memory"]["payload"] == expected_memory
+            persisted = MappedJournalStore(tmp_path, read_only=True).read()["modules"]["memory"]["payload"]
+            assert persisted["l1_turns"][:-1] == expected_memory["l1_turns"]
+            assert persisted["l1_turns"][-1]["turn_id"] == "new-turn"
         asyncio.run(run())
     finally:
         store.close()
