@@ -78,6 +78,13 @@ def _unsupported(reason: str) -> NativeModelError:
 
 
 def _local_message_fields(message: LLMMessageIR) -> frozenset[str]:
+    # Settlement may synthesize a text-only assistant closure to keep a
+    # finished tool round legal. Its author flag is L1 provenance, not
+    # provider metadata. Do not grant this rule to provider replay.
+    if (message.role is MessageRole.ASSISTANT and message.semantic_kind == "runtime_generated_closure"
+            and message.replay is None and message.metadata.get("pal_authored") is True
+            and len(message.parts) == 1 and isinstance(message.parts[0], TextPartIR)):
+        return _LOCAL_MESSAGE | {"pal_authored"}
     if message.role is MessageRole.ASSISTANT and message.semantic_kind == "runtime_context_summary":
         if (message.replay is None and message.metadata.get("schema") == "pal.compaction.continuity.v1"
                 and message.metadata.get("kind") in ("pal", "bunshin")):

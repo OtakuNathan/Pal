@@ -159,26 +159,34 @@ inline bool runtime_artifact_field(std::string_view key) noexcept {
   return key == "delivery_failed" || key == "event_id" || key == "event_kind" || key == "origin_turn" || key == "session_id" || key == "source" ||
          key == "observation_id" || key == "source_revision" || key == "opening_turn_id";
 }
-enum class SummaryLocal { none, text, native_window };
-inline SummaryLocal summary_local_kind(Message const& message) noexcept {
-  if(message.role != Role::assistant || message.semantic_kind != "runtime_context_summary") return SummaryLocal::none;
-  if(message.replay) return message.replay->payload.contains("_pal_compaction") ? SummaryLocal::native_window : SummaryLocal::none;
+enum class SemanticLocal { none, text_summary, native_window, generated_closure };
+inline SemanticLocal semantic_local_kind(Message const& message) noexcept {
+  // L1 settlement synthesizes an ordinary assistant text message after a
+  // closed tool exchange. The author flag belongs only to that owner.
+  if(message.role == Role::assistant && message.semantic_kind == "runtime_generated_closure" && !message.replay && message.parts.size() == 1 &&
+     std::holds_alternative<Text>(message.parts.front())) {
+    auto authored = message.metadata.find("pal_authored");
+    if(authored != message.metadata.end() && authored->is_boolean() && authored->get<bool>()) return SemanticLocal::generated_closure;
+  }
+  if(message.role != Role::assistant || message.semantic_kind != "runtime_context_summary") return SemanticLocal::none;
+  if(message.replay) return message.replay->payload.contains("_pal_compaction") ? SemanticLocal::native_window : SemanticLocal::none;
   auto schema = message.metadata.find("schema"), kind = message.metadata.find("kind");
   if(schema == message.metadata.end() || !schema->is_string() || *schema != "pal.compaction.continuity.v1" || kind == message.metadata.end() ||
      !kind->is_string() || (*kind != "pal" && *kind != "bunshin"))
-    return SummaryLocal::none;
-  return SummaryLocal::text;
+    return SemanticLocal::none;
+  return SemanticLocal::text_summary;
 }
-inline bool summary_local_field(SummaryLocal kind, std::string_view key) noexcept {
-  if(kind == SummaryLocal::text)
+inline bool semantic_local_field(SemanticLocal kind, std::string_view key) noexcept {
+  if(kind == SemanticLocal::generated_closure) return key == "pal_authored";
+  if(kind == SemanticLocal::text_summary)
     return key == "schema" || key == "kind" || key == "summary" || key == "continuity" || key == "memory_candidates" || key == "compaction_diagnostics" ||
            key == "conversation_history";
-  if(kind == SummaryLocal::native_window) return key == "compact_source_ids" || key == "retained_result_refs" || key == "conversation_history";
+  if(kind == SemanticLocal::native_window) return key == "compact_source_ids" || key == "retained_result_refs" || key == "conversation_history";
   return false;
 }
 inline bool model_local_field(Message const& message, std::string_view key) noexcept {
   return authored_tool_context(message) || history_local_field(key) || (authored_context_field(key) && authored_prompt_context(message)) ||
-         (runtime_artifact_field(key) && authored_runtime_artifact(message)) || summary_local_field(summary_local_kind(message), key) ||
+         (runtime_artifact_field(key) && authored_runtime_artifact(message)) || semantic_local_field(semantic_local_kind(message), key) ||
          (key == "protocol_tool_inventory_adapted" && adapted_tool_inventory(message));
 }
 // A sealed batch owns its bytes and exactly one cross-owner read lineage.
@@ -243,11 +251,11 @@ class MetadataView {
   MetadataSelection selection_;
   bool authored_ = false, adapted_ = false, tool_context_ = false, runtime_artifact_ = false;
   friend struct MessageView;
-  SummaryLocal summary_ = SummaryLocal::none;
+  SemanticLocal semantic_local_ = SemanticLocal::none;
   bool visible(std::string_view key) const noexcept {
     return selection_ == MetadataSelection::all ||
            (!tool_context_ && !history_local_field(key) && !(authored_ && authored_context_field(key)) && !(runtime_artifact_ && runtime_artifact_field(key)) &&
-            !(adapted_ && key == "protocol_tool_inventory_adapted") && !summary_local_field(summary_, key));
+            !(adapted_ && key == "protocol_tool_inventory_adapted") && !semantic_local_field(semantic_local_, key));
   }
   template <class F> auto read_message(F fn) const -> std::invoke_result_t<F, Message const&> {
     using R = std::invoke_result_t<F, Message const&>;
@@ -267,7 +275,7 @@ class MetadataView {
       adapted_ = adapted_tool_inventory(message);
       tool_context_ = authored_tool_context(message);
       runtime_artifact_ = authored_runtime_artifact(message);
-      summary_ = summary_local_kind(message);
+      semantic_local_ = semantic_local_kind(message);
     });
   }
 

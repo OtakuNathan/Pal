@@ -1676,6 +1676,12 @@ def test_native_generated_closure_preserves_tool_protocol_and_uuid(native_module
     assert UUID(actual.messages[-1].message_id).version == 4
     assert replace(actual.messages[-1], message_id=expected.messages[-1].message_id) == expected.messages[-1]
     assert actual.messages[:-1] == expected.messages[:-1]
+    # The owner-generated closure must be a native retained-history source,
+    # not an unported provider feature on the very next turn.
+    batch = memory.history.native_projection_batch(actual)
+    assert batch is not None and batch.facts is not None
+    assert batch.message_ids == tuple(message.message_id for message in actual.messages)
+    assert memory.history.get("t").messages[-1].metadata == {"pal_authored": True}
 
 
 @pytest.mark.parametrize("tracking", [False, True])

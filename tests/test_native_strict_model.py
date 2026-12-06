@@ -341,3 +341,75 @@ def test_native_skill_and_compact_owner_metadata_do_not_refuse_history(native_mo
     finally:
         runtime.close()
         fixture.close()
+
+
+@pytest.mark.parametrize("shape", list(WireShape))
+def test_generated_closure_admits_next_turn_without_materializing_history(native_module, tmp_path, monkeypatch, shape):
+    from pal.llm.ir import NativeHistoryProjection, NativeProjectedMessages, PromptRegionIR, ReplayEnvelope
+    from pal.llm.native_model_invocation import NativeRouteReason
+    from pal.memory.native_turn_storage import native_turn_table_factory
+    from pal.memory.turn_ir import L1TurnIR, L1TurnStore
+    from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
+
+    fixture = LocalImageProvider(shape)
+    host = NativeModelHost(native_module)
+    monkeypatch.setenv("PAL_STRICT_CLOSURE_FIXTURE", "synthetic-key")
+    host.configure_secrets(tmp_path)
+    invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=lambda _: "unused"),
+        native_model_host=host, native_model_auto=True, native_model_required=True,
+        native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    provider = {WireShape.ANTHROPIC_MESSAGES: "anthropic", WireShape.GEMINI_INTERACTIONS: "google"}.get(shape, "openai")
+    spec = endpoint("closure-history", "vision", provider=provider, wire_shape=shape.value, transport="http",
+                    base_url=fixture.url, credential_ref="PAL_STRICT_CLOSURE_FIXTURE",
+                    supports_streaming=False, capabilities_blob={"prompt_cache": {"enabled": False}})
+    runtime = LLMRuntime(EndpointResolver(endpoints=(spec,)), Settings(active=spec.endpoint_id),
+                         endpoint_invoker=invoker)
+    opening = LLMMessageIR(MessageRole.USER, (TextPartIR("inspect fixture"),), message_id="opening")
+    call = LLMMessageIR(MessageRole.ASSISTANT, (ToolCallIR("closure-call", "inspect_fixture", {}),), message_id="call")
+    result = LLMMessageIR(MessageRole.TOOL, (ToolResultIR("closure-call", "inspect_fixture", "fixture result"),), message_id="result")
+    settled = L1TurnIR("settled-tool", (opening, call, result)).settle()
+    closure = settled.messages[-1]
+    assert closure.semantic_kind == "runtime_generated_closure" and closure.metadata == {"pal_authored": True}
+    right = LLMMessageIR(MessageRole.USER, (TextPartIR("follow-up after interrupted tool round"),),
+                         message_id="next", prompt_region=PromptRegionIR.ACTIVE_INPUT)
+    request = LLMRequestIR((*settled.messages, right), (), GenerationPolicyIR(128))
+    try:
+        assert invoker.native_model_route(spec, request) is NativeRouteReason.DIRECT
+        store = L1TurnStore(table_factory=native_turn_table_factory(native_module))
+        store.append(settled)
+        batch = store.native_projection_batch(settled)
+        assert batch is not None and batch.facts is not None
+
+        def forbidden():
+            pytest.fail("retained closure history materialized in Python")
+
+        view = NativeProjectedMessages((), (batch,), (right,), forbidden)
+        retained = replace(request, messages=view,
+                           native_history_projection=NativeHistoryProjection(0, (batch,), view))
+        assert invoker.native_model_route(spec, retained) is NativeRouteReason.DIRECT
+        assert not fixture.requests
+        asyncio.run(runtime.preflight(LLMPreflightRequest(retained)))
+        assert not fixture.requests
+        outcome = asyncio.run(collect_generation(runtime.generate(retained)))
+        assert outcome.response.text == "ok"
+        import json
+        body = json.dumps(fixture.requests[-1])
+        assert "Tool interaction closed without a further assistant reply." in body
+        assert "pal_authored" not in body
+        assert not view.materialized
+
+        for invalid in (
+            replace(closure, role=MessageRole.USER),
+            replace(closure, semantic_kind="assistant_reply"),
+            replace(closure, metadata={"pal_authored": False}),
+            replace(closure, metadata={"pal_authored": True, "unreviewed_provider_field": 1}),
+            replace(closure, replay=ReplayEnvelope(shape, spec.endpoint_id, spec.model_id, {})),
+        ):
+            bad = replace(request, messages=(invalid, right))
+            assert invoker.native_model_route(spec, bad) is NativeRouteReason.HISTORY
+            bad_turn = L1TurnIR("bad-" + str(id(invalid)), (invalid,), settled.state)
+            store.append(bad_turn)
+            assert store.native_projection_batch(bad_turn) is None
+    finally:
+        runtime.close()
+        fixture.close()
