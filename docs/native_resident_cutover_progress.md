@@ -204,3 +204,13 @@ commit 707817c4). Evidence:
 The remaining message owner metadata, protocol receipt ledger and
 production Python business-owner dependencies are not resolved by this
 change. This is not a production cutover. No activation performed.
+- The independent CLI normal-turn/think/restart case passed again.
+  The separate independent socket matrix now also passes on both
+  exact legacy and ABI 84 native candidate processes: Responses ->
+  Anthropic -> Completion -> Interactions, a normal generation after
+  each switch, with actual local provider submissions asserted.
+  The oracle records the legacy panel correlation defect rather than
+  requiring the native candidate to reproduce it. Intermediate
+  Compact progress receipts are not mistaken for a completed switch.
+  This exercises the existing hybrid candidate, not the future
+  independent Native Service composition.
