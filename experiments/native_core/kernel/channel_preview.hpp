@@ -7,6 +7,7 @@
 #include <new>
 #include <span>
 #include <type_traits>
+#include <utility>
 #include <variant>
 
 namespace pal::native_v1::presentation {
@@ -26,10 +27,13 @@ class ChannelPreview {
     template <class Unit> struct Storage {
         using unit_type = Unit;
         std::unique_ptr<Unit[]> data;
-        std::size_t capacity{};
+        std::size_t capacity;
+        Storage() noexcept : data{}, capacity{} {}
+        Storage(std::unique_ptr<Unit[]> value, std::size_t count) noexcept
+            : data(std::move(value)), capacity(count) {}
     };
     std::variant<Storage<std::uint8_t>, Storage<std::uint16_t>, Storage<std::uint32_t>> storage_{
-        Storage<std::uint8_t>{}};
+        std::in_place_index<0>};
     std::size_t size_{};
     const std::size_t byte_limit_;
 
@@ -62,7 +66,7 @@ class ChannelPreview {
               limit.value, static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()))) {}
     Reserve reserve(Text input) noexcept {
         return std::visit(
-            [this](auto const& current, auto units) {
+            [this](auto const& current, auto units) -> Reserve {
                 using Existing = typename std::decay_t<decltype(current)>::unit_type;
                 using Incoming = typename decltype(units)::value_type;
                 using Unit =
@@ -73,16 +77,20 @@ class ChannelPreview {
     }
     Delivery append_reserved(Text input) noexcept {
         return std::visit(
-            [this](auto& current, auto units) {
+            [this](auto& current, auto units) -> Delivery {
                 using Existing = typename std::decay_t<decltype(current)>::unit_type;
                 using Incoming = typename decltype(units)::value_type;
                 if (units.empty())
                     return Delivery::recorded;
-                if (sizeof(Incoming) > sizeof(Existing) || units.size() > current.capacity - size_)
+                if constexpr (sizeof(Incoming) > sizeof(Existing)) {
                     return Delivery::unreserved;
-                std::copy(units.begin(), units.end(), current.data.get() + size_);
-                size_ += units.size();
-                return Delivery::recorded;
+                } else {
+                    if (units.size() > current.capacity - size_)
+                        return Delivery::unreserved;
+                    std::copy(units.begin(), units.end(), current.data.get() + size_);
+                    size_ += units.size();
+                    return Delivery::recorded;
+                }
             },
             storage_, input.units);
     }
