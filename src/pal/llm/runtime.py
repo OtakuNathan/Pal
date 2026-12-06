@@ -104,6 +104,7 @@ from pal.llm.response_hooks import (
     ProviderResponseHookRegistry,
 )
 from pal.llm.usage import LLMUsageLedger
+from pal.llm.native_usage import NativeUsageLedger
 from pal.llm.chatgpt import QUOTA_CODE, exception_error, is_chatgpt
 from pal.llm.shapes.base import ShapeDecodeError
 from pal.llm.transport import (
@@ -270,7 +271,7 @@ class LLMRuntime:
     _selection_loaded: bool = field(default=False, init=False)
     _observed_configured_selection: str | None = field(default=None, init=False)
     event_sink: Callable[[dict[str, Any]], None] | None = None
-    usage_ledger: LLMUsageLedger = field(default_factory=LLMUsageLedger, repr=False)
+    usage_ledger: LLMUsageLedger | NativeUsageLedger = field(default_factory=LLMUsageLedger, repr=False)
     cache_profile_generation: int = field(default=1, init=False)
     model_hooks: ModelHookRegistry = field(init=False)
     model_adapters: dict[str, BoundModelAdapter] = field(default_factory=dict, init=False)

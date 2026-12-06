@@ -25,6 +25,8 @@ from pal.foundation import PalV2Database
 from pal.identity import IdentityRepository, IdentityService, register_with_core as register_identity_with_core
 from pal.llm.native_settings import NativeRuntimeSettingsRepository
 from pal.llm.native_endpoint_catalog import NativeLLMEndpointRepository
+from pal.llm.native_usage import NativeUsageLedger
+from pal.llm.usage import LLMUsageLedger
 from pal.llm import (
     EndpointResolver,
     LLMEndpointRepository,
@@ -264,12 +266,15 @@ def compose_runtime(
         runtime_settings_repository: RuntimeSettingRepository | NativeRuntimeSettingsRepository = (
             NativeRuntimeSettingsRepository(native_model_host, registration.runtime.db_path))
         llm_repository: LLMEndpointRepository | NativeLLMEndpointRepository = NativeLLMEndpointRepository(native_model_host)
+        usage_ledger: LLMUsageLedger | NativeUsageLedger = NativeUsageLedger(native_model_host)
     else:
         runtime_settings_repository = RuntimeSettingRepository()
         llm_repository = LLMEndpointRepository()
+        usage_ledger = LLMUsageLedger()
     llm_runtime = LLMRuntime(
         endpoint_resolver=EndpointResolver(repository=llm_repository),
         settings_repository=runtime_settings_repository,
+        usage_ledger=usage_ledger,
         endpoint_invoker=build_default_endpoint_invoker(
             credentials=credential_resolver,
             runtime_root=registration.runtime.runtime_root,

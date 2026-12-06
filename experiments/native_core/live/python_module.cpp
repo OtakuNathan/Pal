@@ -292,6 +292,7 @@ namespace portal::pal_live {
 #include "model_host_converters.hpp"
 #include "model_settings_converters.hpp"
 #include "endpoint_catalog_converters.hpp"
+#include "model_usage_converters.hpp"
 #endif
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
 #include "history_table_converters.hpp"
@@ -908,6 +909,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MODEL_SWITCH_ASSESSMENT_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_SETTINGS_STORE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_ENDPOINT_CATALOG_ENABLED", model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_USAGE_LEDGER_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_INITIAL_COUNT_SETTLEMENT_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_ANCHOR_SOURCE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_LOGICAL_RETRY_ENABLED", model_enabled) != 0 ||

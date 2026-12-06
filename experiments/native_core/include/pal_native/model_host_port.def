@@ -68,3 +68,5 @@ PAL_HOST_CALL(binding_policy, HostBindingPolicyReply, HostBindingPolicyQuery)
 PAL_HOST_CALL(apply_settings, settings::Reply, settings::Command)
 
 PAL_HOST_CALL(read_endpoint_catalog, endpoints::Inventory, endpoints::Query)
+
+PAL_HOST_CALL(apply_usage, usage::Reply, usage::Command)

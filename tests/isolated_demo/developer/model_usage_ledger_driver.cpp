@@ -1,0 +1,47 @@
+#include "usage_ledger.hpp"
+#if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
+#error Model usage ledger must compile without exceptions
+#endif
+using namespace pal::native_v1::model::usage;
+int main() {
+  Ledger ledger;
+  if(ledger.apply(ReadSnapshot{}).code != Code::unavailable) return 1;
+  if(!ledger.apply(Configure{"fixture", "stamp"}).accepted) return 2;
+  Identity id{" e ", "model", "provider"};
+  Facts facts;
+  facts.input = 100;
+  facts.cached = 80;
+  facts.uncached = 20;
+  facts.output = 10;
+  facts.reported = true;
+  facts.cost = 0.2;
+  facts.fields = {"input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens", "cost"};
+  auto accepted = ledger.apply(Attempt{id, "attempt", true, false, facts, 0.});
+  if(accepted.code != Code::ok || !accepted.accepted || ledger.apply(Attempt{id, "attempt", true, false, facts, 0.}).accepted) return 3;
+  if(!ledger.apply(Success{id, facts, 1, true}).accepted || !ledger.apply(FailedRequest{"e"}).accepted) return 4;
+  if(!ledger.apply(Attempt{id, "keep", true, true, facts, 0.1}).accepted) return 5;
+  auto result = ledger.apply(ReadSnapshot{});
+  if(!result.snapshot || result.snapshot->total.input_tokens != 100 || result.snapshot->total.request_count != 2 ||
+     result.snapshot->total.provider_request_count != 1 || result.snapshot->keepalive.input_tokens != 100 || result.snapshot->by_endpoint.size() != 1 ||
+     result.snapshot->by_endpoint[0].endpoint_id != "e" || result.snapshot->estimated_keepalive_cost != 0.1 || result.snapshot->known_cost != 0.4)
+    return 6;
+  if(!ledger.apply(FailedAttempt{id}).accepted) return 7;
+  result = ledger.apply(ReadSnapshot{});
+  if(result.snapshot->total.cost_complete || result.snapshot->total.cost_unknown_attempt_count != 1 || result.snapshot->total.cache_partition_reported ||
+     result.snapshot->total.reported_fields.size() != 0)
+    return 8;
+
+  Ledger overflow;
+  if(!overflow.apply(Configure{"fixture", "stamp"}).accepted) return 9;
+  Facts large;
+  large.input = std::numeric_limits<std::int64_t>::max();
+  if(!overflow.apply(Success{id, large, 1, false}).accepted) return 10;
+  Facts next;
+  next.input = 1;
+  auto refusal = overflow.apply(Success{{"other", "model", "provider"}, next, 1, false});
+  if(refusal.code != Code::overflow) return 11;
+  auto preserved = overflow.apply(ReadSnapshot{});
+  if(preserved.snapshot->by_endpoint.size() != 1 || preserved.snapshot->total.request_count != 1 ||
+     preserved.snapshot->total.input_tokens != static_cast<std::uint64_t>(large.input))
+    return 12;
+}

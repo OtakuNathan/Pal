@@ -1024,6 +1024,9 @@ BEGIN_CLASS(pal_live, ModelHost)
     BEGIN_MEMBER_CALLABLE_GROUP(status)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostInit)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(apply_usage)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::usage::Reply, ::pal::native_v1::model::usage::Command)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(read_endpoint_catalog)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::endpoints::Inventory, ::pal::native_v1::model::endpoints::Query)
     END_MEMBER_CALLABLE_GROUP
