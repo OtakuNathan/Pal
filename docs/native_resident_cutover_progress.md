@@ -401,3 +401,24 @@ build/native-cutover-channel-record. Strict model, model switch,
 Responses route, independent legacy resident and auxiliary model
 regressions: 153 passed, eight expected shape-specific Compact skips.
 Mypy: 107 files clean. No state topology changes.
+
+## 2026-12-06 — Native model switch assessment
+
+Implementation 8158a7a2. The model owner now performs guarded history
+measurement, fixed-surface measurement and the switch/Compact advice
+decision in one typed model-host Portal operation on the existing FF lane.
+Only the three replay-binding incompatibilities become Compact advice;
+other failures preserve the failing measurement stage. Its two cache
+scopes are internal to the owner, separate from generation boundaries.
+Strict composition requires MODEL_SWITCH_ASSESSMENT_ENABLED. The initial
+request preparation and endpoint/settings transaction still run in Python;
+the LLMRuntime owner has not been removed.
+
+ABI 87 extension/host rebuilt from 8158a7a2, with exact detached source.
+- Model switch, strict native model, Responses route, independent legacy
+  resident, shape auxiliary and budget regression: 180 passed, eight
+  shape-specific Compact skips and two budget driver build skips.
+- The warm-switch test verifies one model-host assessment per switch,
+  no frozen history preparation in that assessment, and no provider I/O.
+- Mypy 107 files and exception-disabled human-control owner CTest passed.
+No state topology changes or production activation.
