@@ -330,3 +330,31 @@ rebuilt at dcc5ce51; source checkout advanced to e845645c (test only).
   sources at 6565b989, 98.7 ms at e845645c (~14% lower latency). Measured
   from prepare_restore_state entry to result, excluding disk I/O.
 No state topology changes or production activation.
+
+## 2026-12-06 — Native prepared restore owner stamp
+
+Implementation 600001df/da20fa5b, standalone driver c125aa94.
+The table owner now prepares a complete detached OwnerStamp over the
+normalized native history. It owns the intra-cut comparison, generation
+and revision changes, recovery UUID and exhaustion checks. The former
+scalar comparison Portal entry was replaced by the typed OwnerStamp
+contract; strict native composition requires HISTORY_RESTORE_STAMP_ENABLED.
+No root is installed on preparation failure. The cut authority itself
+reuses the same value schema and existing Jacquard lifecycle.
+The raw legacy payload normalizer remains a separate outstanding stage.
+
+ABI 87 artifact build/native-cutover-channel-record rebuilt at 600001df;
+detached source advanced to c125aa94 (type-only imports and driver test).
+Evidence:
+- Live native history, strict model, model switch, mapped journal,
+  independent legacy resident and L/R projection: 299 passed.
+- Seven restore tests, including UUID creation without Python uuid4,
+  complete/intra-turn cuts and overflow refusal before install.
+- Portable recovery/checkpoint/profile: 43 passed; Mypy 106 files clean.
+- CTest turn table, history cut, shape repair and four shape images
+  passed (7 distinct tests). Standalone stamp test and Memcheck passed.
+- The architecture import-cycle check fails on the pre-existing
+  pal.execution.file_state -> pal.execution.file_reference_locks ->
+  pal.execution.file_state cycle. Reproduced against frozen 6565b989;
+  not attributed to this restore change. No full CI success claimed.
+No state topology was changed. No new TLC verification claimed.
