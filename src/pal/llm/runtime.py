@@ -2896,7 +2896,8 @@ class LLMRuntime:
             return (yield from self._budget_program(endpoint, prepared, verify=check_replay and count_native,
                                                    control=stream_control, poll_native=poll_native,
                                                    replay_policy=replay_policy, retain_for=retain_for,
-                                                   compact_preparation=compact_preparation, switch_advice_host=switch_advice_host))
+                                                   compact_preparation=compact_preparation, host=native_host,
+                                                   switch_advice=switch_advice_host is not None))
 
         if compact_preparation is not None:
             raise LLMRequestPreparationError("Native compact source route changed during preparation")
@@ -3262,10 +3263,11 @@ class LLMRuntime:
     def _budget_program(self, endpoint, request, *, verify, control=None,
                         poll_native: bool, replay_policy=None, retain_for: Literal["generate", "auxiliary"] | None = None,
                         compact_preparation: NativeCompactPreparation | None = None,
-                        switch_advice_host: NativeModelHost | None = None) -> Generator[NativePull, None, PreparedLLMRequest]:
+                        host: NativeModelHost | None = None, switch_advice: bool = False) -> Generator[NativePull, None, PreparedLLMRequest]:
         price = self._route_standard_input(endpoint)
         counter = self.model_adapters[endpoint.endpoint_id].input_counter
-        host = switch_advice_host or self._native_budget_host(endpoint, request)
+        if host is None:
+            host = self._native_budget_host(endpoint, request)
         if compact_preparation is not None and host is None:
             raise LLMRequestPreparationError("Native compact source route changed during preparation")
         plan = None
@@ -3276,7 +3278,7 @@ class LLMRuntime:
             measured = self._measure_native_budget(endpoint, request, host=host, replay_policy=replay_policy, limits=limits,
                                                    retain_generate=retain_for == "generate" or (retain_for == "auxiliary" and host.retains_aux_input),
                                                    retain_usage=retain_for == "generate" and not request.metadata.get("compaction_policy"),
-                                                   compact_preparation=compact_preparation, switch_advice=switch_advice_host is not None)
+                                                   compact_preparation=compact_preparation, switch_advice=switch_advice)
             plan = measured.plan
             if limits is not None and plan is None:
                 raise NativeBudgetError(BudgetCode.INVALID, "native measurement omitted its requested policy")
