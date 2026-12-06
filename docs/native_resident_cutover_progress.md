@@ -214,3 +214,11 @@ change. This is not a production cutover. No activation performed.
   Compact progress receipts are not mistaken for a completed switch.
   This exercises the existing hybrid candidate, not the future
   independent Native Service composition.
+- Additional verification on the exact ABI 84 artifact (not later
+  execution changes): Memcheck passed all four offline shape-image
+  drivers with error-exitcode enabled and definite/indirect leaks
+  treated as errors. This checks the actual DSO load/use/unload path,
+  not the entire production process.
+- Test-only commits 0c83579f and fd5514ea additionally verify final
+  endpoint restoration after restart, ordinary Unicode user text,
+  and repeated portable/native journal reopen with owner records.
