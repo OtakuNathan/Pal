@@ -20,6 +20,7 @@ from pal.llm.compaction import native_origin
 from pal.llm.native_message_envelope import NativeMessageEnvelopeError, native_message_shell
 from pal.llm.native_selection_commit import NativeSelectionCommit, compile_switch_advice
 from pal.llm.native_settings import SettingsCommand, SettingsReceipt
+from pal.llm.native_endpoint_catalog import EndpointCatalogReceipt
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.output_recovery import RecoveryPolicyInput, OutputRecoverySettings
 from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, LLMResponseDeltaKind, NativePresentationUpdate, NativeFrozenPreamble, NativeProjectedMessages, NativeCompactBatch, NativeCompactOutput, NativeCompactPayload, NativeCompactPrefix, NativeSealedCompactMarker, NativeHistoryBatch, NativeHistoryFacts, NativeHistoryProjection, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
@@ -993,6 +994,7 @@ class NativeCarrierSettlement:
 
 class NativeModelBinding(Protocol):
     def apply_settings(self, value: SettingsCommand) -> SettingsReceipt: ...
+    def read_endpoint_catalog(self, enabled_only: bool) -> EndpointCatalogReceipt: ...
     def status(self) -> tuple[int, int]: ...
     def keepalive_account(self, command: KeepaliveAccountCommand) -> KeepaliveAccountValue: ...
     def binding_policy(self, command: BindingPolicyCommand) -> BindingPolicyValue: ...
@@ -1109,6 +1111,7 @@ class NativeCompactAdmission(Protocol):
 
 class NativeModelModule(Protocol):
     MODEL_SETTINGS_STORE_ENABLED: int
+    MODEL_ENDPOINT_CATALOG_ENABLED: int
     MODEL_SWITCH_ASSESSMENT_ENABLED: int
     def compile_model_retry_policy(self, value: tuple[int, int, int, int, int, bool, bool, bool, int, int, int]) -> tuple[int, bool, bool, int]: ...
     MODEL_RETRY_POLICY_ENABLED: int
@@ -1418,6 +1421,7 @@ class NativeModelHost:
         except AttributeError:
             self.compile_retry_policy = None
         self.owns_settings_store = getattr(binding_module, "MODEL_SETTINGS_STORE_ENABLED", 0) == 1
+        self.owns_endpoint_catalog = getattr(binding_module, "MODEL_ENDPOINT_CATALOG_ENABLED", 0) == 1
         try:
             self.owns_switch_assessment = binding_module.MODEL_SWITCH_ASSESSMENT_ENABLED == 1
         except AttributeError:
@@ -2769,6 +2773,11 @@ class NativeModelHost:
         if not self.supports_anthropic_keepalive_host:
             raise LLMTransportError("native keepalive host unavailable")
         _tagged(self._require().drop_keepalive(token))
+
+    def read_endpoint_catalog(self, enabled_only: bool) -> EndpointCatalogReceipt:
+        if not self.owns_endpoint_catalog:
+            raise LLMTransportError("native endpoint catalogue unavailable")
+        return self._require().read_endpoint_catalog(enabled_only)
 
     def apply_settings(self, value: SettingsCommand) -> SettingsReceipt:
         if not self.owns_settings_store:

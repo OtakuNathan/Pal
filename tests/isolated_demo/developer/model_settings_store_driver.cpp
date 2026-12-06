@@ -47,4 +47,24 @@ int main() {
   if(batch.extent != Extent::committed || store.read({{Kind::literal, "lead"}}).value != "90") return 12;
   auto conflict = store.batch({{{"reminder", std::string("off")}}, {{"lead", "30"}}, "stamp"});
   if(conflict.code != Code::stale || store.read({{Kind::literal, "lead"}}).value != "90") return 13;
+  if(sqlite3_exec(db.get(),
+                  "CREATE TABLE llm_endpoints(endpoint_id TEXT PRIMARY KEY,provider TEXT,model_id TEXT,display_name TEXT,wire_shape TEXT,transport TEXT,"
+                  "base_url TEXT,auth_kind TEXT,credential_ref TEXT,context_window INTEGER,max_output_tokens INTEGER,thinking_levels_blob TEXT,"
+                  "default_thinking_level TEXT,supports_tools INTEGER,supports_streaming INTEGER,supports_vision INTEGER,input_modalities_blob TEXT,"
+                  "output_modalities_blob TEXT,priority INTEGER,enabled INTEGER,capabilities_blob TEXT,notes TEXT);"
+                  "INSERT INTO llm_endpoints VALUES('openai-a','openai','a',NULL,'openai_response','http','https://example.invalid','api_key_ref','fixture',"
+                  "NULL,1000,'[\"off\"]','off',1,1,0,'[\"text\"]','[\"text\"]',2,1,'{}',NULL);"
+                  "INSERT INTO llm_endpoints VALUES('openai-b','openai','b','name','openai_response','http','https://example.invalid','api_key_ref','fixture',"
+                  "2000,NULL,'[\"off\"]','off',1,1,0,'[]','[]',1,0,'{}',NULL);",
+                  nullptr, nullptr, nullptr) != SQLITE_OK)
+    return 14;
+  auto enabled = store.catalog({true});
+  if(!enabled || enabled.rows.size() != 1 || enabled.rows[0].endpoint_id != "openai-a" || enabled.rows[0].context_window ||
+     enabled.rows[0].max_output_tokens != 1000)
+    return 15;
+  auto all = store.catalog({false});
+  if(!all || all.rows.size() != 2 || all.rows.front().endpoint_id != "openai-b" || all.rows.front().enabled) return 16;
+  if(sqlite3_exec(db.get(), "UPDATE llm_endpoints SET priority='bad' WHERE endpoint_id='openai-a'", nullptr, nullptr, nullptr) != SQLITE_OK) return 17;
+  auto invalid = store.catalog({true});
+  if(invalid.code != Code::invalid || !invalid.rows.empty()) return 18;
 }

@@ -34,6 +34,7 @@ from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import _failure as native_failure_exception, NativeDelay, NativePull, NativeProgramItem, materialize_presentation, join_native_recovery_count, native_binding_policy, NativeRouteReason
 from pal.llm.native_model_service import NativeSwitchAdviceError, SwitchAssessmentStage
 from pal.llm.native_settings import NativeRuntimeSettingsRepository, NativeSettingsError, SettingsExtent
+from pal.llm.native_endpoint_catalog import NativeLLMEndpointRepository
 from pal.llm.native_model_service import RecoveryAction, NativeRecoveryBudgetReceipt, NativeStreamReceipt, NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeRoutePolicy, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import CacheTurnInvokerPort, KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort, SemanticRequestInvokerPort, SemanticCompactInvokerPort, SemanticRetryInvokerPort, SemanticGenerationInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
@@ -166,8 +167,8 @@ class ModelSwitchAdvice:
 
 @dataclass
 class EndpointResolver:
-    repository: LLMEndpointRepository | None = None
-    endpoints: tuple[LLMEndpointModel, ...] = ()
+    repository: LLMEndpointRepository | NativeLLMEndpointRepository | None = None
+    endpoints: tuple[LLMEndpointModel | LLMEndpointSpec, ...] = ()
 
     def __post_init__(self) -> None:
         if self.endpoints:
@@ -176,10 +177,13 @@ class EndpointResolver:
         else:
             self.refresh()
 
-    def refresh(self) -> tuple[LLMEndpointModel, ...]:
-        if self.repository is not None:
-            self.endpoints = tuple(self.repository.list_enabled())
-        self._validate()
+    def refresh(self) -> tuple[LLMEndpointModel | LLMEndpointSpec, ...]:
+        candidate = tuple(self.repository.list_enabled()) if self.repository is not None else self.endpoints
+        # Prepare the entire new inventory before publishing it. A refused
+        # row cannot leave a partially refreshed resolver.
+        for endpoint in candidate:
+            LLMEndpointSpec.from_value(endpoint)
+        self.endpoints = candidate
         return self.endpoints
 
     def _validate(self) -> None:
@@ -191,9 +195,9 @@ class EndpointResolver:
         *,
         preferred_endpoint_id: str | None = None,
         include_remaining: bool = True,
-    ) -> list[LLMEndpointModel]:
+    ) -> list[LLMEndpointModel | LLMEndpointSpec]:
         items = list(self.endpoints)
-        ordered: list[LLMEndpointModel] = []
+        ordered: list[LLMEndpointModel | LLMEndpointSpec] = []
         seen: set[str] = set()
         for endpoint_id in (preferred_endpoint_id,):
             normalized = str(endpoint_id or "").strip()
@@ -211,7 +215,7 @@ class EndpointResolver:
         self,
         *,
         preferred_endpoint_id: str | None = None,
-    ) -> LLMEndpointModel | None:
+    ) -> LLMEndpointModel | LLMEndpointSpec | None:
         return next((item for item in self.endpoints if item.endpoint_id == preferred_endpoint_id), None)
 
 

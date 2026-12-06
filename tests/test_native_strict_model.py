@@ -286,6 +286,10 @@ def test_staged_bunshin_manager_inherits_native_model_profile(native_module, tmp
                                  database=provisioned.database, native_core=True)
         try:
             assert handle.core.context.native_model_service is True
+            from pal.llm.native_endpoint_catalog import NativeLLMEndpointRepository
+            from pal.llm.endpoint_spec import LLMEndpointSpec
+            assert isinstance(handle.llm_runtime.endpoint_resolver.repository, NativeLLMEndpointRepository)
+            assert all(isinstance(row, LLMEndpointSpec) for row in handle.llm_runtime.endpoint_resolver.endpoints)
             record = next(row for row in handle.plugin_host.list_plugins() if row["plugin_id"] == "bunshin")
             assert record["attached"], record.get("last_error")
             manager = handle.core.context.module_registry.require("bunshin").ports["bunshin"]

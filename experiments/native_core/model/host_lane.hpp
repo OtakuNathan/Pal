@@ -728,6 +728,7 @@ public:
       : loop_(loop), ff_(ff), delays_(&loop, capacity), socket_pool_(std::make_shared<HostSocketPool>(&loop, capacity)), recovery_owner_(owner),
         streams_(capacity, recovery_owner_), lefts_(capacity * 4), budgets_(256), capacity_(capacity), cache_retirements_(capacity) {}
   settings::Reply apply_settings(settings::Command value) noexcept { return settings_.apply(std::move(value)); }
+  endpoints::Inventory read_endpoint_catalog(endpoints::Query value) noexcept { return settings_.catalog(value); }
   HostBindingPolicyReply binding_policy(HostBindingPolicyQuery value) noexcept {
     return registry_.describe_binding(std::move(value.image), std::move(value.query));
   }
@@ -2296,6 +2297,11 @@ public:
   }
   PollStatus cancel_delay(HostNumber id) noexcept {
     return wait<PollStatus>([id](ModelHostState& state, auto done) { done(state.cancel_delay(id)); }, {PollCode::unavailable}, {PollCode::busy});
+  }
+  endpoints::Inventory read_endpoint_catalog(endpoints::Query value) noexcept {
+    return wait<endpoints::Inventory>([value](ModelHostState& state, auto done) mutable { done(state.read_endpoint_catalog(value)); },
+                                      {settings::Code::unavailable, 0, "native model owner closed"},
+                                      {settings::Code::busy, 0, "native model owner queue full"});
   }
   settings::Reply apply_settings(settings::Command value) noexcept {
     return wait<settings::Reply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.apply_settings(std::move(value))); },

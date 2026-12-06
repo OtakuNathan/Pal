@@ -160,6 +160,10 @@ public:
     lane_.reset();
   }
   auto status() const noexcept { return lane_->status(); }
+  auto read_endpoint_catalog(::pal::native_v1::model::endpoints::Query value) noexcept {
+    Unlock unlock;
+    return lane_->read_endpoint_catalog(value);
+  }
   auto apply_settings(::pal::native_v1::model::settings::Command value) noexcept {
     Unlock unlock;
     return lane_->apply_settings(std::move(value));

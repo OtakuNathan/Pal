@@ -1,5 +1,6 @@
 #pragma once
 #include "pal_native/model_settings_values.hpp"
+#include "endpoint_catalog.hpp"
 #include "pal_native/sqlite_helpers.hpp"
 #include "pal_native/text_trim.hpp"
 #include <type_traits>
@@ -95,6 +96,7 @@ public:
     database_ = std::move(candidate);
     return {};
   }
+  [[nodiscard]] endpoints::Inventory catalog(endpoints::Query query) { return endpoints::read_catalog(database_.get(), query); }
   [[nodiscard]] Reply read(Read value) {
     if(!database_) return {Code::unavailable};
     auto key = detail::setting_key(std::move(value.key));
