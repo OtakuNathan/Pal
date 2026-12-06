@@ -127,6 +127,37 @@ def test_native_portable_cross_write_random_order_and_deltas(native_module, tmp_
         assert stores[1].read() == value
 
 
+def test_native_and_portable_preserve_history_owner_records_across_reopen(native_module, tmp_path):
+    if not getattr(native_module, "PERSISTENCE_V2_ENABLED", False):
+        pytest.skip("native journal extension required")
+    value = snapshot("Unicode history 中文🙂")
+    message = value["modules"]["memory"]["payload"]["l1_turns"][0]["messages"][0]
+    message["metadata"] = {
+        "conversation_origin": "local synthetic fixture",
+        "continuity_part_index": 0,
+        "provider_diagnostics": {"detail": "opaque diagnostic"},
+        "pal_effort_update": {"endpoint_id": "fixture", "model_id": "model"},
+    }
+    assert MappedJournalStore(tmp_path).save(value)
+    assert NativeMappedJournalStore(tmp_path, native_module).read() == value
+
+    # Change only owner data, retaining the exact message body and legacy
+    # noncanonical marker. Reopen from disk for every read and write.
+    message["metadata"]["provider_diagnostics"]["detail"] = "changed diagnostic"
+    for writer, reader in (
+        (lambda: NativeMappedJournalStore(tmp_path, native_module), lambda: MappedJournalStore(tmp_path)),
+        (lambda: MappedJournalStore(tmp_path), lambda: NativeMappedJournalStore(tmp_path, native_module)),
+    ):
+        store = writer()
+        assert store.read() is not None
+        value["stage_key"] += "-next"
+        assert store.save(value)
+        value["sequence"] += 1
+        assert reader().read() == value
+        assert reader().read() == value
+    assert "Unicode history 中文🙂" == message["text"]
+
+
 def test_native_writer_refuses_read_fence_and_legacy_bypass(native_module, tmp_path):
     if not getattr(native_module, "PERSISTENCE_V2_ENABLED", False):
         pytest.skip("native journal extension required")
