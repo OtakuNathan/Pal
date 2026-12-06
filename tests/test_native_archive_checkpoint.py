@@ -40,7 +40,7 @@ def _memory(table_factory, *, malformed=False):
 def test_native_archive_capture_is_bound_to_complete_snapshot_without_ir(
     native_module, table_factory, monkeypatch, tmp_path,
 ):
-    assert native_module.HISTORY_ARCHIVE_CHECKPOINT_ENABLED == 5
+    assert native_module.HISTORY_ARCHIVE_CHECKPOINT_ENABLED == 6
     memory = _memory(table_factory)
     memory.l1_store.turns.append(L1TurnIR(
         "summary-turn", (LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("private summary"),),
@@ -118,7 +118,7 @@ def test_malformed_summary_index_does_not_refuse_complete_checkpoint(table_facto
         archive.require_rows()
 
 
-@pytest.mark.parametrize("version", [0, 1, 2, 3, 4])
+@pytest.mark.parametrize("version", [0, 1, 2, 3, 4, 5])
 def test_archive_capture_contract_refuses_old_receipt_at_binding(version):
     from pal.memory.native_turn_storage import native_turn_table_factory
     module = SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1, HISTORY_ROUND_ENABLED=1, HistoryTable=lambda *_: None,
@@ -328,8 +328,10 @@ def test_archive_identity_cache_invalidates_on_record_revision_and_stream_draft(
     first = store.capture_native_archive(identities_only=True)
     assert first.archive.require_live_ids() == {"user", "answer"}
     assert (first.archive.index_projected, first.archive.index_reused) == (1, 0)
+    assert not first.archive.index_cache_hit
     warm = store.capture_native_archive(first.history.cursor, identities_only=True)
     assert (warm.archive.index_projected, warm.archive.index_reused) == (0, 1)
+    assert warm.archive.index_cache_hit
 
     # A new revision of the same identity must not inherit the old reply index.
     replacement = replace(old, revision=old.revision + 1, metadata={
@@ -341,6 +343,7 @@ def test_archive_identity_cache_invalidates_on_record_revision_and_stream_draft(
     replaced = store.capture_native_archive(warm.history.cursor, identities_only=True)
     assert replaced.archive.require_live_ids() == {"user", "reply"}
     assert (replaced.archive.index_projected, replaced.archive.index_reused) == (1, 0)
+    assert not replaced.archive.index_cache_hit
 
     store.begin("active", user_message=LLMMessageIR(MessageRole.USER, (TextPartIR("next"),),
                                                     message_id="active-user", semantic_kind="user_request"))
@@ -353,6 +356,65 @@ def test_archive_identity_cache_invalidates_on_record_revision_and_stream_draft(
     changed = store.capture_native_archive(empty.history.cursor, identities_only=True)
     assert changed.archive.require_live_ids() == {"user", "reply", "active-user", "draft"}
     assert (changed.archive.index_projected, changed.archive.index_reused) == (1, 1)
+    assert not changed.archive.index_cache_hit
     full = store.capture_native_archive()
     assert changed.archive.require_live_ids() == frozenset(
         row["message_id"] for row in finalize_native_archive_rows(full.archive.require_rows()))
+
+
+def test_merged_archive_index_is_exact_and_independent_of_recovery_cursor(table_factory):
+    store = _memory(table_factory).l1_store.turns
+    first = store.capture_native_archive(identities_only=True)
+    assert not first.archive.index_cache_hit
+    full_rows = store.capture_native_archive()
+    assert not full_rows.archive.index_cache_hit
+    # A request for a full recovery record is not a change to the archive.
+    full_recovery = store.capture_native_archive(identities_only=True)
+    assert full_recovery.archive.index_cache_hit
+    assert full_recovery.archive.identity_rows == first.archive.identity_rows
+    assert full_recovery.archive.require_compact_ids() == first.archive.require_compact_ids()
+    assert msgpack.unpackb(full_recovery.history.payload, raw=False)["changed"]
+
+    store.replace_all(())
+    empty = store.capture_native_archive(first.history.cursor, identities_only=True)
+    assert not empty.archive.index_cache_hit
+    assert empty.archive.require_live_ids() == frozenset()
+    assert empty.archive.require_compact_ids() == frozenset()
+    warm = store.capture_native_archive(empty.history.cursor, identities_only=True)
+    assert warm.archive.index_cache_hit
+    assert (warm.archive.index_projected, warm.archive.index_reused) == (0, 0)
+
+
+def test_merged_archive_index_does_not_retain_oversized_detached_index(table_factory):
+    # One large passive message ID exceeds the extra merge-cache budget.
+    identity = "user-" + "x" * (4 * 1024 * 1024)
+    turn = L1TurnIR("large", (LLMMessageIR(MessageRole.USER, (TextPartIR("body"),),
+                                         message_id=identity, semantic_kind="user_request"),),
+                    L1TurnState.SETTLED)
+    store = L1TurnStore((turn,), table_factory=table_factory)
+    first = store.capture_native_archive(identities_only=True)
+    warm = store.capture_native_archive(first.history.cursor, identities_only=True)
+    assert not warm.archive.index_cache_hit
+    assert (warm.archive.index_projected, warm.archive.index_reused) == (0, 1)
+    assert warm.archive.require_live_ids() == {identity}
+
+
+def test_merged_archive_index_refuses_changed_malformed_revision(table_factory):
+    from dataclasses import replace
+
+    store = _memory(table_factory).l1_store.turns
+    first = store.capture_native_archive(identities_only=True)
+    previous = store.get("turn")
+    assert first.archive.require_live_ids() == {"user", "answer"}
+    store.replace(replace(previous, revision=previous.revision + 1,
+                          metadata={"conversation_replies": {"invalid": True}}))
+    invalid = store.capture_native_archive(first.history.cursor, identities_only=True)
+    assert not invalid.archive.index_cache_hit
+    assert msgpack.unpackb(invalid.history.payload, raw=False)["changed"]
+    with pytest.raises(ValueError, match="invalid conversation reply ledger"):
+        invalid.archive.require_live_ids()
+    store.replace(replace(previous, revision=previous.revision + 2))
+    valid = store.capture_native_archive(invalid.history.cursor, identities_only=True)
+    assert not valid.archive.index_cache_hit
+    assert valid.archive.require_live_ids() == first.archive.require_live_ids()
+    assert store.capture_native_archive(valid.history.cursor, identities_only=True).archive.index_cache_hit

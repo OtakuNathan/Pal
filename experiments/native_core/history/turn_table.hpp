@@ -52,6 +52,7 @@ struct TableArchiveCheckpoint {
   std::vector<std::string> compact_ids;
   std::string archive_identities{};
   std::size_t index_projected{}, index_reused{};
+  bool index_cache_hit{};
 };
 struct TableCutExtent {
   TableOutcome outcome;
@@ -811,6 +812,14 @@ class TurnTable final {
   const std::uint64_t table_id_ = allocate_table();
   const std::thread::id owner_ = std::this_thread::get_id();
   Data current_;
+  // One exact ordered inventory; never owns history or a projection pin.
+  struct MergedArchiveIndex {
+    std::vector<TurnKey> keys;
+    std::string encoded;
+    std::vector<std::string> compact_ids;
+  };
+  std::optional<MergedArchiveIndex> merged_archive_index_;
+  static constexpr std::size_t max_merged_archive_cache_bytes = 4ull * 1024 * 1024;
   std::map<std::uint64_t, Candidate> pending_;
   std::uint64_t epoch_ = 0, next_ticket_ = 1, next_token_ = 1;
   // Derived closed-record revision, independent of active R mutations.
@@ -2382,6 +2391,14 @@ public:
   [[nodiscard]] TableArchiveCheckpoint checkpoint_archive(CheckpointCursor prior, bool identities_only) {
     auto captured = checkpoint(std::move(prior));
     if(!captured.outcome) return {std::move(captured), {TableCode::invalid, "checkpoint capture refused"}, {}};
+    if(identities_only && merged_archive_index_) {
+      if(merged_archive_index_->keys == captured.cursor.keys) {
+        auto reused = captured.cursor.keys.size();
+        return {std::move(captured), {}, {}, merged_archive_index_->compact_ids, merged_archive_index_->encoded, 0, reused, true};
+      }
+      // A changed order or record revision never publishes the former merge.
+      merged_archive_index_.reset();
+    }
     ArchiveProjection projection;
     projection.compact_ids.emplace();
     projection.identities_only = identities_only;
@@ -2422,13 +2439,31 @@ public:
     }
     auto encoded = identities_only ? indices.dump() : projection.rows.dump();
     if(encoded.size() > 256ull * 1024 * 1024) return {std::move(captured), {TableCode::limit, "archive capture exceeds transfer bound"}, {}};
+    std::vector<std::string> compact_ids{projection.compact_ids->begin(), projection.compact_ids->end()};
+    if(identities_only) {
+      // Cap the extra detached cache, including key/ID storage. Large
+      // indices still produce identical receipts without retention.
+      auto remaining = max_merged_archive_cache_bytes;
+      auto charge = [&](std::size_t bytes) {
+        if(bytes > remaining) return false;
+        remaining -= bytes;
+        return true;
+      };
+      auto fits = charge(sizeof(MergedArchiveIndex)) && charge(encoded.size());
+      for(auto const& key : captured.cursor.keys)
+        if(fits) fits = charge(sizeof(TurnKey)) && charge(key.id.size());
+      for(auto const& id : compact_ids)
+        if(fits) fits = charge(sizeof(std::string)) && charge(id.size());
+      if(fits) merged_archive_index_.emplace(MergedArchiveIndex{captured.cursor.keys, encoded, compact_ids});
+    }
     return {std::move(captured),
             {},
             identities_only ? std::string{} : std::move(encoded),
-            {projection.compact_ids->begin(), projection.compact_ids->end()},
+            std::move(compact_ids),
             identities_only ? std::move(encoded) : std::string{},
             projected,
-            reused};
+            reused,
+            false};
   }
   [[nodiscard]] TablePosition restrict_compact_cut(FrozenSpanPin pin, SubmissionPosition floor) const {
     if(!pin.value) return {{TableCode::invalid, "missing frozen compact span"}};

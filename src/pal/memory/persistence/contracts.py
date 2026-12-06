@@ -110,6 +110,7 @@ class NativeArchiveRows:
     index_mode: bool = False
     index_projected: int = 0
     index_reused: int = 0
+    index_cache_hit: bool = False
 
     def require_rows(self) -> list[dict[str, Any]]:
         if self.code != 0 or self.rows is None:
