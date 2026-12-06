@@ -502,13 +502,13 @@ class LLMRuntime:
         premium_submitted = False
         marker_compact = (isinstance(invoker, ShapeEndpointInvoker) and invoker.native_model_host is not None
                           and invoker.native_model_host.supports_compact_cache_markers)
-        direct = (isinstance(invoker, ShapeEndpointInvoker) and self._native_direct_for(endpoint, request, allow_marker_generation=marker_compact)
-                  and (next_request is None or self._native_direct_for(endpoint, next_request, allow_marker_generation=marker_compact)))
-
         if self._native_model_required():
             direct = self._native_direct_for(endpoint, None, allow_marker_generation=marker_compact)
             if not direct:
                 raise LLMRequestPreparationError("native-only compact route is not admitted")
+        else:
+            direct = (isinstance(invoker, ShapeEndpointInvoker) and self._native_direct_for(endpoint, request, allow_marker_generation=marker_compact)
+                      and (next_request is None or self._native_direct_for(endpoint, next_request, allow_marker_generation=marker_compact)))
 
         gate: NativeCompactAdmission | None = None
         host = invoker.native_model_host if direct and isinstance(invoker, ShapeEndpointInvoker) else None
