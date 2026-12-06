@@ -54,12 +54,15 @@ def test_independent_legacy_wire_and_local_request_annotations(build, legacy_roo
     base = LLMRequestIR((), (), GenerationPolicyIR(128))
     owner_record = {"future_local_observation": {"revision": 1, "detail": "owner only"}}
     plain = replace(base, messages=left + right)
-    annotated = replace(base, messages=right, metadata=owner_record)
-    updated = replace(annotated, metadata={"another_owner_record": [1, "local"]})
+    annotated_left = (left[0], replace(left[1], metadata={"conversation_origin": "user"}), left[2])
+    annotated_right = (replace(right[0], metadata={"conversation_timestamp": "old timestamp"}),)
+    annotated = replace(base, messages=annotated_right, metadata=owner_record)
+    updated = replace(annotated, messages=(replace(right[0], metadata={"conversation_timestamp": "new timestamp"}),),
+                      metadata={"another_owner_record": [1, "local"]})
     successor = replace(base, messages=next_right)
     steps = [
         entry("full", plain),
-        entry("seal", annotated, segment=left, left_stamp=stamp(1)),
+        entry("seal", annotated, segment=annotated_left, left_stamp=stamp(1)),
         entry("reuse", updated),
         entry("reuse", successor),
     ]
@@ -67,7 +70,7 @@ def test_independent_legacy_wire_and_local_request_annotations(build, legacy_roo
     assert len(metrics) == len(wire) == len(steps)
     assert wire[0] == wire[1] == wire[2], "owner annotations changed frozen semantic wire bytes"
     expected = legacy_payloads(legacy_root, shape, [
-        plain, replace(annotated, messages=left + right),
-        replace(updated, messages=left + right), replace(successor, messages=left + next_right),
+        plain, replace(annotated, messages=annotated_left + annotated_right),
+        replace(updated, messages=annotated_left + updated.messages), replace(successor, messages=left + next_right),
     ])
     assert [json.loads(body) for body in wire] == expected
