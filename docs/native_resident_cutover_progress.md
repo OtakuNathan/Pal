@@ -890,3 +890,32 @@ configuration. Focused checks only:
 
 No new state topology, full-stage rerun, production deployment or
 remote CI.
+
+## 2026-12-06 — Native typed model assembly descriptor admission
+
+Implementation 64008d65, defensive wire-value check 1eef0984.
+Common descriptor admission for effort vocabulary, declared chronological
+transition relation, cache mode and auxiliary route now lives on the
+native ModelHost FF owner lane. The selected assembly SO still owns
+model-specific decisions. The host extracts strong typed effort values
+from the existing wire descriptor once, validates the complete generic
+contract, and returns an immutable DTO; Python no longer validates the
+vocabulary or relation or interprets route legality. Invalid descriptor
+facts are never cached as valid. Invalid/nonfinite wire JSON and invalid
+UTF-8 are refused before serializing the exception-disabled value;
+failure clears unusable options and typed fields. The old raw host call
+remains ABI-compatible but is not called by the current Python facade;
+the typed contract uses an additive host symbol, so the assembly/shape
+ABI remains unchanged. No provider access or generation behavior changed.
+
+Exact model host, Portal extension and test fixture assembly rebuilt
+at 1eef0984. Focused checks only:
+- 33 passed, no skips: current model thinking policy against the
+  portable oracle, selected image policy, strict configured-effort
+  integration, and an actual test-only assembly with malformed
+  vocabulary, transition, route, mode, nonfinite, and UTF-8 cases.
+  The valid descriptor preserves ordering and typed values, and is
+  retained only after successful admission.
+- Mypy 116 sources clean; actual model host uses its existing
+  exception-disabled build.
+No new state topology, whole-stage acceptance or production activation.
