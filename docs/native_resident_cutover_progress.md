@@ -919,3 +919,35 @@ at 1eef0984. Focused checks only:
 - Mypy 116 sources clean; actual model host uses its existing
   exception-disabled build.
 No new state topology, whole-stage acceptance or production activation.
+
+## 2026-12-06 — Eliminate repeat sealed endpoint policy serialization
+
+Implementation 02df8068 (Python facade only; actual policy authority
+remains the native model owner introduced in 64008d65 / 1eef0984).
+Normal bound policy reads reuse one precomputed command for the exact
+sealed endpoint, assembly and limits. Only an actual request cache
+overlay is canonicalized on a warm lookup; the full sealed capability
+map is no longer thawed or serialized. On a cold overlay lookup the
+same detached canonical bytes supply both its index and the native
+command, so a caller mutation cannot misbind a cached descriptor.
+There remains one policy DTO cache; the bounded secondary index holds
+only command keys and the exact immutable spec. Existing generation
+clear/retirement discards the corresponding retained keys. Unknown or
+unsealed endpoint values fail explicitly. No new policy interpretation
+or provider operation is introduced.
+
+Python source 02df8068 verified with exact existing native image
+1eef0984; no C++ changes in between, no rebuild needed.
+- Focused bound-cache, selected image and strict configured-effort:
+  5 passed, no skips. Tests forbid full capability serialization on
+  warm reads and cover distinct overlays, mutation during capture,
+  resealed endpoint identity, limits, and generation invalidation.
+- Mypy 116 files clean.
+- Seven interleaved trials of 3,000 real warm policy lookups, excluding
+  any upstream generation, medians: small capabilities 78.561 -> 3.257
+  ms (no overlay), 77.975 -> 10.173 ms (overlay); nested 40-row
+  extension 270.446 -> 3.669 ms (no overlay), 271.209 -> 10.418 ms
+  (overlay). This is the eliminated facade serialization/lookup cost,
+  not a whole-turn performance claim.
+
+No state topology change, full-stage test or production activation.
