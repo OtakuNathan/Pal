@@ -1,5 +1,6 @@
 #pragma once
 #include "pal_native/model_host_values.hpp"
+#include "pal_native/json_values.hpp"
 #include <algorithm>
 #include <set>
 
@@ -28,20 +29,29 @@ inline std::optional<std::vector<std::string>> vocabulary(ir::Json const& value,
 inline HostTypedBindingPolicyReply validate_binding_descriptor(HostBindingPolicyReply raw, std::string shape) {
   using namespace binding_descriptor;
   HostTypedBindingPolicyReply result{raw.status, std::move(raw.value), {}, {}, {}};
-  if(!result.status || !result.value.valid) return result;
   auto& policy = result.value;
   auto& options = policy.wire_options;
-  if(!options.is_object() || (policy.mode != "disabled" && policy.mode != "implicit" && policy.mode != "hybrid" && policy.mode != "explicit")) {
-    result.diagnostic = "invalid native model endpoint policy";
+  if(!result.status || !policy.valid) {
+    // No wire options are needed for a refused descriptor. Never serialize
+    // potentially malformed values from an image that failed its contract.
+    options = ir::Json::object();
     return result;
+  }
+  auto refuse = [&](std::string_view reason) {
+    result.diagnostic = reason;
+    options = ir::Json::object();
+    result.effort_allowed.reset();
+    result.effort_append.clear();
+    return std::move(result);
+  };
+  if(ir::validate_wire_json(options)) return refuse("invalid native model wire options");
+  if(!options.is_object() || (policy.mode != "disabled" && policy.mode != "implicit" && policy.mode != "hybrid" && policy.mode != "explicit")) {
+    return refuse("invalid native model endpoint policy");
   }
   auto allowed = options.find("effort_allowed_levels");
   if(allowed != options.end() && !allowed->is_null()) {
     auto parsed = vocabulary(*allowed, true);
-    if(!parsed) {
-      result.diagnostic = "invalid native model effort vocabulary";
-      return result;
-    }
+    if(!parsed) { return refuse("invalid native model effort vocabulary"); }
     result.effort_allowed = std::move(*parsed);
   }
   auto declared = options.find("effort_updates");
@@ -53,8 +63,7 @@ inline HostTypedBindingPolicyReply validate_binding_descriptor(HostBindingPolicy
   constexpr std::string_view bad_relation = "invalid native model effort transition policy";
   if((declared != options.end() && !declared->is_boolean()) || (append != options.end() && !append->is_object()) ||
      (append != options.end() && !append->empty()) != updates) {
-    result.diagnostic = bad_relation;
-    return result;
+    return refuse(bad_relation);
   }
   if(append != options.end()) {
     result.effort_append.reserve(append->size());
@@ -62,16 +71,14 @@ inline HostTypedBindingPolicyReply validate_binding_descriptor(HostBindingPolicy
       auto bases = vocabulary(it.value(), false);
       if(!recognized(it.key()) || !permitted(it.key()) || !bases ||
          !std::all_of(bases->begin(), bases->end(), [&](std::string const& level) { return permitted(level); })) {
-        result.diagnostic = bad_relation;
-        return result;
+        return refuse(bad_relation);
       }
       result.effort_append.emplace_back(it.key(), std::move(*bases));
     }
   }
   auto const& route = policy.route;
   if((!route.counter.empty() && route.counter != shape) || (route.compact != "semantic_checkpoint" && route.compact != "openai_responses")) {
-    result.diagnostic = "invalid native auxiliary route descriptor";
-    return result;
+    return refuse("invalid native auxiliary route descriptor");
   }
   // Only the typed fields cross the host boundary for these contracts.
   options.erase("effort_allowed_levels");

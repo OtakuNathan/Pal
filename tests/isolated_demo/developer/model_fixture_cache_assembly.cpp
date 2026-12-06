@@ -1,4 +1,5 @@
 #include "pal_native/model_assembly.hpp"
+#include <limits>
 namespace pal::native_v1::model {
 namespace {
 class Fixture final : public ModelAssembler {
@@ -27,6 +28,8 @@ public:
       }
       if(mode == "route") result.route.counter = "anthropic_messages";
       if(mode == "mode") result.mode = "mystery";
+      if(mode == "wire_nonfinite") result.wire_options["fixture"] = std::numeric_limits<double>::quiet_NaN();
+      if(mode == "wire_utf8") result.wire_options["fixture"] = std::string(1, static_cast<char>(0xff));
       if(mode == "valid") {
         result.wire_options["effort_updates"] = true;
         result.wire_options["effort_allowed_levels"] = ir::Json::array({"high", "low"});

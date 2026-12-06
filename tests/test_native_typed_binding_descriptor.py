@@ -21,6 +21,8 @@ def _query(case):
     ("transition_outside", "invalid native model effort transition policy"),
     ("route", "invalid native auxiliary route descriptor"),
     ("mode", "invalid native model endpoint policy"),
+    ("wire_nonfinite", "invalid native model wire options"),
+    ("wire_utf8", "invalid native model wire options"),
 ])
 def test_native_owner_refuses_malformed_assembly_descriptor(native_module, case, diagnostic):
     assert native_module.MODEL_TYPED_BINDING_POLICY_ENABLED
