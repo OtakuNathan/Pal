@@ -106,4 +106,28 @@ template <> struct py_backend::converter<::pal::native_v1::model::settings::Effo
                                                     effective, value.needs_persistence ? Py_True : Py_False));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::settings::EffortBatchQuery> {
+  using Value = ::pal::native_v1::model::settings::EffortBatchQuery;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    using namespace ::pal::native_v1::model::settings;
+    if(!PyTuple_CheckExact(raw)) return {};
+    Value result;
+    result.entries.reserve(PyTuple_GET_SIZE(raw));
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(raw); ++i) {
+      auto item = converter<EffortQuery>::from(ctx, PyTuple_GET_ITEM(raw, i));
+      if(!item) return {};
+      result.entries.push_back(std::move(*item));
+    }
+    return result;
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::settings::EffortBatchResolution> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::settings::EffortBatchResolution value) {
+    using namespace ::pal::native_v1::model::settings;
+    py_backend::object_ref rows(history_py_detail::checked(PyTuple_New(value.entries.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < value.entries.size(); ++i)
+      PyTuple_SET_ITEM(rows.get(), i, history_py_detail::checked(converter<EffortResolution>::to(ctx, std::move(value.entries[i]))));
+    return history_py_detail::checked(Py_BuildValue("(NN)", converter<Reply>::to(ctx, std::move(value.dispatch)), rows.release()));
+  }
+};
 }

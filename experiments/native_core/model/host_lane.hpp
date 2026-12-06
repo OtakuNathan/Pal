@@ -734,6 +734,9 @@ public:
   settings::Reply apply_settings(settings::Command value) noexcept { return settings_.apply(std::move(value)); }
   endpoints::Inventory read_endpoint_catalog(endpoints::Query value) noexcept { return settings_.catalog(value); }
   settings::EffortResolution resolve_configured_effort(settings::EffortQuery value) noexcept { return settings::resolve_effort(settings_, std::move(value)); }
+  settings::EffortBatchResolution resolve_configured_effort_batch(settings::EffortBatchQuery value) noexcept {
+    return settings::resolve_effort_batch(settings_, std::move(value));
+  }
   usage::Reply apply_usage(usage::Command value) noexcept { return usage_ledger_.apply(std::move(value)); }
   HostBindingPolicyReply binding_policy(HostBindingPolicyQuery value) noexcept {
     return registry_.describe_binding(std::move(value.image), std::move(value.query));
@@ -2316,6 +2319,11 @@ public:
     return wait<endpoints::Inventory>([value](ModelHostState& state, auto done) mutable { done(state.read_endpoint_catalog(value)); },
                                       {settings::Code::unavailable, 0, "native model owner closed"},
                                       {settings::Code::busy, 0, "native model owner queue full"});
+  }
+  settings::EffortBatchResolution resolve_configured_effort_batch(settings::EffortBatchQuery value) noexcept {
+    return wait<settings::EffortBatchResolution>(
+        [value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.resolve_configured_effort_batch(std::move(value))); },
+        {{settings::Code::unavailable}, {}}, {{settings::Code::busy}, {}});
   }
   settings::EffortResolution resolve_configured_effort(settings::EffortQuery value) noexcept {
     return wait<settings::EffortResolution>(

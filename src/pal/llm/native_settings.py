@@ -40,6 +40,8 @@ SettingsCommand = (
 SettingsReceipt = tuple[int, int, int, int, str | None]
 EffortQuery = tuple[str, tuple[str, ...], tuple[str, ...] | None, str, bool, str]
 EffortReceipt = tuple[SettingsReceipt, bool, str | None, bool]
+EffortDeclaration = tuple[str, tuple[str, ...], tuple[str, ...] | None, str]
+EffortBatchReceipt = tuple[SettingsReceipt, tuple[EffortReceipt, ...]]
 EffortSelectionInput = tuple[tuple[str, ...], tuple[str, ...] | None, str, str]
 EffortSelection = tuple[int, str | None, bool]
 
@@ -47,8 +49,10 @@ EffortSelection = tuple[int, str | None, bool]
 class ModelSettingsHost(Protocol):
     owns_settings_store: bool
     owns_effort_resolution: bool
+    owns_effort_batch: bool
     resolve_effort_setting: Callable[[EffortSelectionInput], EffortSelection] | None
     def resolve_configured_effort(self, value: EffortQuery) -> EffortReceipt: ...
+    def resolve_configured_effort_batch(self, value: tuple[EffortQuery, ...]) -> EffortBatchReceipt: ...
     def apply_settings(self, value: SettingsCommand) -> SettingsReceipt: ...
 
 
@@ -77,6 +81,7 @@ class NativeRuntimeSettingsRepository:
             raise RuntimeError("native model settings store contract unavailable")
         self._host = host
         self.owns_effort_resolution = getattr(host, "owns_effort_resolution", False)
+        self.owns_effort_batch = getattr(host, "owns_effort_batch", False)
         # The old plugin transaction context contributes detached values.
         # It has no ownership of the SQLite connection or any durable state.
         self._batches: ContextVar[tuple[_PendingBatch, ...]] = ContextVar("native_settings_batch", default=())
@@ -166,8 +171,13 @@ class NativeRuntimeSettingsRepository:
             if code == 0 and persist and needs and effective is not None:
                 self.set_think_level(endpoint, effective)
             return decision
-        storage, valid, effective, needs = self._host.resolve_configured_effort(
+        receipt = self._host.resolve_configured_effort(
             (endpoint, declared, allowed, default, persist, utc_now() if persist else ""))
+        return self._effort_receipt(receipt, persist=persist)
+
+    @staticmethod
+    def _effort_receipt(receipt: EffortReceipt, *, persist: bool) -> EffortSelection:
+        storage, valid, effective, needs = receipt
         code, sqlite_code, cleanup, applied, _ = storage
         status, extent = SettingsCode(code), SettingsExtent(applied)
         if status is not SettingsCode.OK:
@@ -177,6 +187,37 @@ class NativeRuntimeSettingsRepository:
         if extent is not expected:
             raise NativeSettingsError(SettingsCode.INVALID, sqlite_code, cleanup, extent)
         return (0 if valid else 1, effective, needs)
+
+    def resolve_model_effort_batch(self, entries: tuple[EffortDeclaration, ...], *, persist: bool) -> tuple[EffortSelection, ...]:
+        if not self.owns_effort_batch:
+            raise RuntimeError("native effort batch owner unavailable")
+        if not entries:
+            return ()
+        if self._batches.get():
+            staged = []
+            for endpoint, declared, allowed, default in entries:
+                item = self.resolve_model_effort(endpoint, declared, allowed, default, persist=persist)
+                staged.append(item)
+                if item[0] != 0:
+                    break
+            return tuple(staged)
+        stamp = utc_now() if persist else ""
+        queries = tuple((self._endpoint(endpoint), declared, allowed, default, persist, stamp)
+                        for endpoint, declared, allowed, default in entries)
+        dispatch, results = self._host.resolve_configured_effort_batch(queries)
+        code, sqlite_code, cleanup, applied, _ = dispatch
+        status, extent = SettingsCode(code), SettingsExtent(applied)
+        if status is not SettingsCode.OK:
+            raise NativeSettingsError(status, sqlite_code, cleanup, extent)
+        if extent is not SettingsExtent.NOT_APPLIED or len(results) > len(entries):
+            raise NativeSettingsError(SettingsCode.INVALID, sqlite_code, cleanup, extent)
+        decisions = tuple(self._effort_receipt(result, persist=persist) for result in results)
+        # A short result is legitimate only if its final ordered entry
+        # explicitly refused the model declaration.
+        if (any(item[0] != 0 for item in decisions[:-1])
+                or len(decisions) != len(entries) and (not decisions or decisions[-1][0] == 0)):
+            raise NativeSettingsError(SettingsCode.INVALID, sqlite_code, cleanup, extent)
+        return decisions
 
     def get_think_level(self, endpoint_id: str) -> str | None:
         endpoint = self._endpoint(endpoint_id)

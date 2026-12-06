@@ -33,7 +33,7 @@ from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import _failure as native_failure_exception, NativeDelay, NativePull, NativeProgramItem, materialize_presentation, join_native_recovery_count, native_binding_policy, NativeRouteReason
 from pal.llm.native_model_service import NativeSwitchAdviceError, SwitchAssessmentStage
-from pal.llm.native_settings import NativeRuntimeSettingsRepository, NativeSettingsError, SettingsExtent
+from pal.llm.native_settings import NativeRuntimeSettingsRepository, NativeSettingsError, SettingsExtent, EffortDeclaration
 from pal.llm.native_endpoint_catalog import NativeLLMEndpointRepository
 from pal.llm.native_model_service import RecoveryAction, NativeRecoveryBudgetReceipt, NativeStreamReceipt, NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeRoutePolicy, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import CacheTurnInvokerPort, KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort, SemanticRequestInvokerPort, SemanticCompactInvokerPort, SemanticRetryInvokerPort, SemanticGenerationInvokerPort
@@ -1571,9 +1571,26 @@ class LLMRuntime:
         }
 
     def thinking_levels_snapshot(self) -> dict[str, str]:
+        endpoints = self.endpoint_resolver.enabled()
+        settings = self.settings_repository
+        if (self._native_model_required() and isinstance(settings, NativeRuntimeSettingsRepository)
+                and settings.owns_effort_batch):
+            entries: tuple[EffortDeclaration, ...] = tuple(
+                self._effort_declaration(endpoint) for endpoint in endpoints)
+            decisions = settings.resolve_model_effort_batch(entries, persist=True)
+            levels = {}
+            for entry, (code, effective, _) in zip(entries, decisions):
+                endpoint_id, _, allowed, _ = entry
+                if code != 0:
+                    raise ValueError(f"endpoint {endpoint_id} declares unsupported thinking levels; allowed: {', '.join(allowed or ())}")
+                if effective is not None:
+                    levels[endpoint_id] = effective
+            if len(decisions) != len(entries):
+                raise RuntimeError("native effort snapshot omitted a setting")
+            return levels
         return {
             endpoint.endpoint_id: level
-            for endpoint in self.endpoint_resolver.enabled()
+            for endpoint in endpoints
             if (level := self._effective_thinking_level(endpoint)) is not None
         }
 
@@ -3406,15 +3423,23 @@ class LLMRuntime:
         endpoint = self._endpoint_by_id(selected)
         return [endpoint] if endpoint is not None else []
 
+    def _effort_declaration(self, endpoint: LLMEndpointModel) -> EffortDeclaration:
+        declared = LLMEndpointSpec.from_value(endpoint).thinking_levels_blob
+        allowed = None
+        if self._native_model_required() and not _is_stub_endpoint(endpoint):
+            invoker = self.endpoint_invoker
+            assert isinstance(invoker, ShapeEndpointInvoker)
+            allowed = invoker.model_binding_policy(endpoint, {}).effort_allowed_levels
+        default = str(getattr(endpoint, "default_thinking_level", None) or "")
+        return endpoint.endpoint_id, declared, allowed, default
+
     def _native_effort_setting(self, endpoint: LLMEndpointModel, persisted: str | None, *, persist: bool = False) -> tuple[tuple[str, ...], str | None, bool]:
         invoker = self.endpoint_invoker
         assert isinstance(invoker, ShapeEndpointInvoker)
         host = invoker.native_model_host
         if host is None or host.resolve_effort_setting is None:
             raise RuntimeError("native model effort setting owner unavailable")
-        declared = LLMEndpointSpec.from_value(endpoint).thinking_levels_blob
-        allowed = invoker.model_binding_policy(endpoint, {}).effort_allowed_levels
-        default = str(getattr(endpoint, "default_thinking_level", None) or "")
+        _, declared, allowed, default = self._effort_declaration(endpoint)
         if persisted is None:
             assert isinstance(self.settings_repository, NativeRuntimeSettingsRepository)
             code, effective, needs_persistence = self.settings_repository.resolve_model_effort(

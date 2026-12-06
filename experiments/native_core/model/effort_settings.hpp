@@ -26,4 +26,18 @@ inline EffortResolution resolve_effort(Store& store, EffortQuery query) {
   }
   return {std::move(storage), true, std::move(decision.effective), decision.needs_persistence};
 }
+// Preserve the previous ordered per-setting semantics: stop on first
+// refusal, retaining any earlier committed default repairs.
+inline EffortBatchResolution resolve_effort_batch(Store& store, EffortBatchQuery query) {
+  EffortBatchResolution result;
+  result.entries.reserve(query.entries.size());
+  for(auto& item : query.entries) {
+    auto resolved = resolve_effort(store, std::move(item));
+    bool stopped = !resolved.storage || !resolved.declaration_valid;
+    result.entries.push_back(std::move(resolved));
+    if(stopped) break;
+  }
+  return result;
+}
+
 }

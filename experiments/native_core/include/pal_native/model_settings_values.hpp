@@ -64,5 +64,13 @@ struct EffortResolution {
   std::optional<std::string> effective;
   bool needs_persistence = false;
 };
+struct EffortBatchQuery {
+  std::vector<EffortQuery> entries;
+};
+struct EffortBatchResolution {
+  // Lane admission and per-setting storage outcomes are distinct.
+  Reply dispatch;
+  std::vector<EffortResolution> entries;
+};
 using Command = std::variant<Configure, Read, Write, Commit, Batch>;
 }

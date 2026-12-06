@@ -26,7 +26,7 @@ template <class T> T no_lane() noexcept {
   else if constexpr(std::is_same_v<T, budget::CountPlan>) return {{{budget::Code::closed, "native model host unavailable"}, {}}, {}};
   else if constexpr(std::is_same_v<T, budget::Planned>) return {{budget::Code::closed, "native model host unavailable"}, {}};
   else if constexpr(std::is_same_v<T, settings::Reply>) return {settings::Code::unavailable};
-  else if constexpr(std::is_same_v<T, settings::EffortResolution>) return {{settings::Code::unavailable}};
+  else if constexpr(std::is_same_v<T, settings::EffortResolution> || std::is_same_v<T, settings::EffortBatchResolution>) return {{settings::Code::unavailable}};
   else if constexpr(std::is_same_v<T, usage::Reply>) return {usage::Code::unavailable};
   else if constexpr(std::is_same_v<T, endpoints::Inventory>) return {settings::Code::unavailable, 0, "native model owner unavailable"};
   else if constexpr(std::is_same_v<T, budget::SwitchAssessmentReply>) return {budget::Code::closed, "native model host unavailable"};
