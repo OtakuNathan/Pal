@@ -116,11 +116,16 @@ Notes:
   Lease owner cell, Portal declarations/converters/method bodies and Jacquard
   models used by the resident, together with the portable Python adapter.
   A standalone Worker supplies its own FF lane; it does not redefine grant
-  policy. `FileRegistry` accepts an explicit logical backend factory and
-  retires replaced/rejected stores and all stores at close. Its revision,
-  staged-proof maps, lock and synchronous file algorithms remain Python
-  compatibility ownership; exporting the native grant core does not migrate
-  those responsibilities. The added allocation/indeterminate/unavailable
+  policy. `FileRegistry` can select `NativeFileRegistry`: revision CAS,
+  staged proofs, immutable result identities, irreversible retirement,
+  visibility and one-use running tickets then live in Lease cells on the
+  same FF lane. A sync cannot replace the grant store during an admitted
+  file handler. Failed candidates are retired before refusal and publication
+  replaces the whole checked candidate. The adapter has no authority map.
+  The Python reference remains available; an explicit logical backend factory
+  also supports the earlier grant-only seam. Waiting on the existing registry
+  lock, synchronous file algorithms and OS/CAS stripes are still Python
+  compatibility responsibilities. The added allocation/indeterminate/unavailable
   codes preserve existing numeric statuses and let a lane quarantine an
   accepted STL failure without reporting empty successful authority.
 - `PAL_NATIVE_EXECUTION_SNAPSHOT_PILOT=1` also selects native snapshot

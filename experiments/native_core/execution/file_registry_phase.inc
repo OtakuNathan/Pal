@@ -1,0 +1,13 @@
+BEGIN_MACHINE(FileRegistryPhase)
+ STATE(Ready)
+ STATE(Running)
+ STATE(Closed)
+ EVENT(Start)
+ EVENT(Finish)
+ EVENT(Seal)
+ INIT(Ready)
+ TERMINAL(Closed)
+ ON(Ready, Start, Running)
+ ON(Running, Finish, Ready)
+ ON(Ready, Seal, Closed)
+END_MACHINE

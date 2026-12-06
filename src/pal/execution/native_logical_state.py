@@ -175,12 +175,24 @@ class NativeLogicalState:
         self._store = _required_value("create", binding.logical_create())
         if self._store <= 0:
             raise RuntimeError("invalid native logical store identity")
+        self._owned = True
+
+    @classmethod
+    def _registry_view(cls, binding: NativeLogicalBinding, store: int) -> NativeLogicalState:
+        # The native registry's exact running ticket owns retirement. This
+        # scoped adapter sends owning values; it owns no independent store.
+        if store <= 0:
+            raise RuntimeError("invalid native registry store identity")
+        value = cls.__new__(cls)
+        value._binding, value._store, value._owned = binding, store, False
+        return value
 
     def new_isolated(self) -> LogicalExecutionStateBackend:
         return NativeLogicalState(self._binding)
 
     def close(self) -> None:
-        _accepted("retire store", self._binding.logical_retire(self._store), LogicalCode.CLOSED)
+        if self._owned:
+            _accepted("retire store", self._binding.logical_retire(self._store), LogicalCode.CLOSED)
 
     def begin_input(self, *, execution_lifetime_id: str, input_id: str,
                     retention_user_turns: int = DEFAULT_RESULT_RETENTION_USER_TURNS) -> LogicalExecutionContext:

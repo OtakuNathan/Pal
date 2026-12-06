@@ -9,6 +9,7 @@ struct GateWithoutGil {
   ~GateWithoutGil() { PyEval_RestoreThread(state); }
 };
 namespace logical = ::pal::native_v1::execution::logical;
+namespace file_registry = ::pal::native_v1::execution::file_registry;
 namespace snapshots = ::pal::native_v1::execution::snapshots;
 class ExecutionGate {
   ::pal::native_v1::execution::GateLane lane_;
@@ -24,6 +25,7 @@ public:
 
   using LogicalWithoutGil = GateWithoutGil;
 #include "execution_logical_methods.inc"
+#include "execution_file_registry_methods.inc"
   snapshots::Receipt<snapshots::LedgerNumber> result_snapshot_create(std::string root) noexcept {
     GateWithoutGil unlock;
     return lane_.snapshot_create(std::move(root));

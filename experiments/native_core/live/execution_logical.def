@@ -67,3 +67,19 @@
     BEGIN_MEMBER_CALLABLE_GROUP(logical_reset)
         DECL_MEMBER_FUNCTION(::pal::native_v1::execution::logical::Status, ::pal::native_v1::execution::logical::StoreNumber)
     END_MEMBER_CALLABLE_GROUP
+
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_configure)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<pal::native_v1::execution::file_registry::Error>, pal::native_v1::execution::file_registry::Configure)
+END_MEMBER_CALLABLE_GROUP
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_sync)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<pal::native_v1::execution::file_registry::Error>, pal::native_v1::execution::file_registry::Sync)
+END_MEMBER_CALLABLE_GROUP
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_begin)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<pal::native_v1::execution::file_registry::Admission>, pal::native_v1::execution::file_registry::Begin)
+END_MEMBER_CALLABLE_GROUP
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_finish)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<pal::native_v1::execution::file_registry::Error>, pal::native_v1::execution::file_registry::Finish)
+END_MEMBER_CALLABLE_GROUP
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_close)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<pal::native_v1::execution::file_registry::Error>)
+END_MEMBER_CALLABLE_GROUP

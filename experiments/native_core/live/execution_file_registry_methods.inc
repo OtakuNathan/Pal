@@ -1,0 +1,25 @@
+logical::Receipt<file_registry::Error> file_registry_configure(file_registry::Configure request) noexcept {
+  LogicalWithoutGil unlock;
+  return lane_.file_registry_call<logical::Receipt<file_registry::Error>>(
+      [request](file_registry::Registry& registry, logical::StorePool&) { return registry.configure(request.capacity); });
+}
+logical::Receipt<file_registry::Error> file_registry_sync(file_registry::Sync request) noexcept {
+  LogicalWithoutGil unlock;
+  return lane_.file_registry_call<logical::Receipt<file_registry::Error>>(
+      [request = std::move(request)](file_registry::Registry& registry, logical::StorePool& pool) mutable { return registry.sync(pool, std::move(request)); });
+}
+logical::Receipt<file_registry::Admission> file_registry_begin(file_registry::Begin request) noexcept {
+  LogicalWithoutGil unlock;
+  return lane_.file_registry_call<logical::Receipt<file_registry::Admission>>(
+      [request = std::move(request)](file_registry::Registry& registry, logical::StorePool& pool) mutable { return registry.begin(pool, std::move(request)); });
+}
+logical::Receipt<file_registry::Error> file_registry_finish(file_registry::Finish request) noexcept {
+  LogicalWithoutGil unlock;
+  return lane_.file_registry_call<logical::Receipt<file_registry::Error>>(
+      [request = std::move(request)](file_registry::Registry& registry, logical::StorePool&) mutable { return registry.finish(std::move(request)); });
+}
+logical::Receipt<file_registry::Error> file_registry_close() noexcept {
+  LogicalWithoutGil unlock;
+  return lane_.file_registry_call<logical::Receipt<file_registry::Error>>(
+      [](file_registry::Registry& registry, logical::StorePool& pool) { return registry.close(pool); });
+}

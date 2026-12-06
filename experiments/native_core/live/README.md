@@ -241,6 +241,26 @@ ownership checks passed 129 cases. The paired Shell checkout additionally
 checks both DSO import orders and standalone grant/reference parity. These
 are local development results, not a release or runtime activation.
 
+`EXECUTION_FILE_REGISTRY_ENABLED=1` adds the shared file registry to that FF
+lane, using the same logical StorePool. `NativeFileRegistry` is its typed
+codec; it retains no Python revision, live, staged or retirement map.
+`FileRegistry(native_registry=...)` retains the existing synchronous handler
+and its waiting lock while native tickets freeze each running scope's exact
+revision/store. Sync validates a complete candidate before publication;
+retired result/operation identities cannot return. Finish consumes one exact
+ticket and stages only the actual returned proof. Scope closure refuses a
+running handler. `file_registry_phase.inc` and its guarded TLC model check
+frozen execution, closure and no resurrection; removing the freeze guard
+must produce a counterexample. This is not a proof of file-system atomicity
+or migration of the remaining Python waiting/I/O implementation.
+
+The rebuilt checked resident and shared file suites passed 207 cases,
+including the existing file contracts through the new FF registry. The
+actual registry driver builds/runs with exceptions disabled; all 103 strict
+contract typing targets passed. The standalone lane also tests quarantine
+after a partially accepted registry mutation. These are scoped development
+checks, without changing a live runtime.
+
 `EXECUTION_LOGICAL_ENABLED=1` adds typed logical store operations to
 the existing ExecutionGate owner lane. The Python adapter routes
 portable envelopes through typed value receipts; store and restore

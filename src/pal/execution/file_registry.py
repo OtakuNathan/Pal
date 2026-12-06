@@ -37,7 +37,7 @@ class _Scope:
     closed: bool = False
 
 
-def _fingerprint(value):
+def _fingerprint(value: object) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
@@ -63,15 +63,18 @@ def _validate_proof(original, delivered):
 
 
 class FileRegistry:
-    def __init__(self, *, capacity=4096, backend_factory: Callable[[], LogicalExecutionStateBackend] = InMemoryLogicalExecutionState):
+    def __init__(self, *, capacity=4096, backend_factory: Callable[[], LogicalExecutionStateBackend] = InMemoryLogicalExecutionState, native_registry=None):
         self.scopes = {}
         self.capacity = capacity
         self.lock = threading.RLock()
         self._backend_factory = backend_factory
         self._closed = False
+        self._native_registry = native_registry
 
     def close(self):
         with self.lock:
+            if self._native_registry is not None:
+                return self._native_registry.close()
             self._closed = True
             # Keep a failed owner reachable for explicit cleanup/retry.
             failure = None
@@ -98,6 +101,8 @@ class FileRegistry:
 
     def sync(self, scope, revision, live, pending=(), closed=False, visible=None):
         with self.lock:
+            if self._native_registry is not None:
+                return self._native_registry.sync(scope, revision, live, pending, closed, visible)
             state = self._scope(scope)
             if (type(revision) is not int or revision < 0 or not isinstance(live, dict)
                     or type(closed) is not bool or not isinstance(pending, (list, tuple))
@@ -157,6 +162,8 @@ class FileRegistry:
 
     def execute(self, scope, revision, operation_id, action, args):
         with self.lock:
+            if self._native_registry is not None:
+                return self._native_registry.execute(scope, revision, operation_id, action, args, _invoke_file)
             state = self._scope(scope)
             if type(revision) is not int or state.closed or revision != state.revision or revision < 0:
                 raise FileRegistryError('Synchronize current file context before execution')
@@ -164,35 +171,40 @@ class FileRegistry:
                 raise FileRegistryError('File arguments must be an object')
             if operation_id in state.retired_operations or operation_id in state.staged:
                 raise FileRegistryError('Operation was already executed; query its receipt')
-            context = state.backend.context(scope)
-            cache = SessionFileStateCache(state.backend, context, state.visible)
-            if action == 'read':
-                tool = FileReadTool(cache=cache,
-                    visibility_cache=SessionFileVisibilityCache(state.backend, context, state.visible),
-                    visibility_scope=scope, defer_delivery=True)
-            elif action == 'edit':
-                tool = FileEditTool(cache=cache)
-            elif action == 'write':
-                tool = FileWriteTool(cache=cache)
-            else:
-                raise FileRegistryError('Unknown file action')
-            try:
-                result = tool.invoke(args)
-            except ToolExecutionError as exc:
-                reason = exception_reason(exc)
-                return {'status': 'error', 'llm_text': reason, 'text': reason,
-                    'structured': {'error_code': exc.error_code, **exc.details},
-                    'effect_receipt': {'outcome': exc.effect_receipt.outcome,
-                        'receipt': exc.effect_receipt.receipt} if exc.effect_receipt else None,
-                    'recovery_hint': exc.recovery_hint}
-            # Both Pal and standalone result types are dataclasses. Receipt is
-            # a facade model only in Pal, so serialize that boundary explicitly.
-            payload = {'status': result.status, 'llm_text': result.llm_text,
-                'text': result.text, 'structured': result.structured,
-                'recovery_hint': result.recovery_hint, 'context_delivery': result.context_delivery}
-            receipt = result.effect_receipt
-            payload['effect_receipt'] = ({'outcome': receipt.outcome, 'receipt': receipt.receipt}
-                                         if receipt else None)
-            if result.context_delivery:
-                state.staged[operation_id] = result.context_delivery
+            payload = _invoke_file(state.backend, scope, state.visible, action, args)
+            if payload.get('context_delivery'):
+                state.staged[operation_id] = payload['context_delivery']
             return payload
+
+
+def _invoke_file(backend, scope, visible, action, args):
+    context = backend.context(scope)
+    cache = SessionFileStateCache(backend, context, visible)
+    if action == 'read':
+        tool = FileReadTool(cache=cache,
+            visibility_cache=SessionFileVisibilityCache(backend, context, visible),
+            visibility_scope=scope, defer_delivery=True)
+    elif action == 'edit':
+        tool = FileEditTool(cache=cache)
+    elif action == 'write':
+        tool = FileWriteTool(cache=cache)
+    else:
+        raise FileRegistryError('Unknown file action')
+    try:
+        result = tool.invoke(args)
+    except ToolExecutionError as exc:
+        reason = exception_reason(exc)
+        return {'status': 'error', 'llm_text': reason, 'text': reason,
+            'structured': {'error_code': exc.error_code, **exc.details},
+            'effect_receipt': {'outcome': exc.effect_receipt.outcome,
+                'receipt': exc.effect_receipt.receipt} if exc.effect_receipt else None,
+            'recovery_hint': exc.recovery_hint}
+    # Both Pal and standalone result types are dataclasses. Receipt is
+    # a facade model only in Pal, so serialize that boundary explicitly.
+    payload = {'status': result.status, 'llm_text': result.llm_text,
+        'text': result.text, 'structured': result.structured,
+        'recovery_hint': result.recovery_hint, 'context_delivery': result.context_delivery}
+    receipt = result.effect_receipt
+    payload['effect_receipt'] = ({'outcome': receipt.outcome, 'receipt': receipt.receipt}
+                                 if receipt else None)
+    return payload

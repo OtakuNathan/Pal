@@ -1,6 +1,7 @@
 #pragma once
 #include "worker_authority.hpp"
 #include "logical_state.hpp"
+#include "file_registry.hpp"
 #include "snapshot_capture_pool.hpp"
 #include "pal_native/static_flow.hpp"
 #include <uv.h>
@@ -62,6 +63,7 @@ class GateLane final {
   GateAuthority authority_;
   WorkerAuthority workers_;
   logical::StorePool logical_;
+  std::optional<OwnerCell<file_registry::Registry>> file_registry_;
   snapshots::Pool snapshots_;
   snapshots::files::CapturePool captures_;
   GateCode init_ = GateCode::unavailable, exit_ = GateCode::ok;
@@ -105,6 +107,7 @@ class GateLane final {
       ready_.release();
       return;
     }
+    file_registry_.emplace();
     init_ = GateCode::ok;
     ready_.release();
     (void)uv_run(&loop_, UV_RUN_DEFAULT);
@@ -123,6 +126,12 @@ class GateLane final {
       exit_ = GateCode::busy;
       std::fputs("native snapshot owner teardown failed\n", stderr);
     }
+    const auto files_closed = file_registry_->write([this](file_registry::Registry& value) { return value.close(logical_); });
+    if(files_closed.code != logical::Code::ok || files_closed.value != file_registry::Error::none) {
+      exit_ = GateCode::busy;
+      std::fputs("native file registry stopped with unjoined file operation\n", stderr);
+    }
+    file_registry_.reset();
     if(logical_.close_all() != logical::Code::ok) {
       exit_ = GateCode::wrong_phase;
       std::fputs("native logical owner teardown failed\n", stderr);
@@ -491,6 +500,13 @@ public:
   [[nodiscard]] logical::Receipt<logical::StoreNumber> logical_create() noexcept {
     using R = logical::Receipt<logical::StoreNumber>;
     return command<R>([this](GateAuthority&) noexcept { return logical_.create(); }, R{logical::Code::closed}, R{logical::Code::full}, logical_shift);
+  }
+  template <class R, class F> [[nodiscard]] R file_registry_call(F fn) noexcept {
+    return command<R>(
+        [this, fn = std::move(fn)](GateAuthority&) mutable noexcept {
+          return file_registry_->write([this, fn = std::move(fn)](file_registry::Registry& value) mutable { return fn(value, logical_); });
+        },
+        R{logical::Code::closed}, R{logical::Code::full}, logical_shift);
   }
   [[nodiscard]] logical::Status logical_retire(logical::StoreNumber id) noexcept {
     using R = logical::Status;

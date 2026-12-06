@@ -130,7 +130,8 @@ def test_pending_ack_partial_visibility_and_terminal_retirement(tmp_path):
     with pytest.raises(FileRegistryError):
         registry.sync('scope', 3, live)
     assert registry.execute('scope', 2, 'retired', 'edit', edit)['status'] != 'ok'
-    assert not registry.scopes['scope'].staged
+    with pytest.raises(FileRegistryError):
+        registry.sync('scope', 3, {}, pending=['read'])
     assert path.read_text() == 'first\nsecond\nthird\n'
 
 
