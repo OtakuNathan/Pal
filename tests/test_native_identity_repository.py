@@ -109,3 +109,34 @@ def test_native_identity_bind_refuses_missing_database_without_creation(native_m
         NativeIdentityRepository(native_module, path)
     assert error.value.status is StorageCode.STORAGE
     assert not path.exists()
+
+
+def test_native_identity_initial_defaults_match_independent_legacy_database(native_module, tmp_path):
+    legacy_db = PalV2Database(tmp_path / "legacy.sqlite")
+    legacy_db.initialize((PalPersonaModel, UserPreferencesModel))
+    try:
+        legacy_service = IdentityService(IdentityRepository())
+        legacy_service.ensure_defaults()
+        expected = legacy_service.refresh_projection()
+        expected_fragments = IdentityPromptFragmentProvider(legacy_service).build_prompt_fragments(PromptAssemblyContext())
+    finally:
+        legacy_db.close()
+
+    native_db = PalV2Database(tmp_path / "native.sqlite")
+    native_db.initialize((PalPersonaModel, UserPreferencesModel))
+    repository = NativeIdentityRepository(native_module, native_db.db_path)
+    service = IdentityService(repository, native_projection=NativeIdentityProjection(native_module))
+    try:
+        service.ensure_defaults()
+        assert service.refresh_projection() == expected
+        assert IdentityPromptFragmentProvider(service).build_prompt_fragments(PromptAssemblyContext()) == expected_fragments
+        with sqlite3.connect(native_db.db_path) as sql:
+            before = sql.execute("SELECT updated_at FROM pal_personas").fetchone(), sql.execute(
+                "SELECT updated_at FROM user_preferences").fetchone()
+        service.ensure_defaults()
+        with sqlite3.connect(native_db.db_path) as sql:
+            assert before == (sql.execute("SELECT updated_at FROM pal_personas").fetchone(),
+                              sql.execute("SELECT updated_at FROM user_preferences").fetchone())
+    finally:
+        service.close()
+        native_db.close()
