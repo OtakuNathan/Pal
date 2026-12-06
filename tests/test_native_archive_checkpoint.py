@@ -93,4 +93,4 @@ def test_archive_refusal_is_not_a_checkpoint_save_failure(tmp_path, monkeypatch)
     assert asyncio.run(instance.history.checkpoint_async("compact"))
     assert instance.history.store.sequence == 1
     assert instance.history.status == "degraded"
-    assert "invalid archive facts" in instance.history.archive_error
+    assert instance.history.archive_error == "ValueError: resident history archive failed"
