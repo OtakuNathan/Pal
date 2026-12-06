@@ -1390,3 +1390,38 @@ extension rebuilt. Parallel file-helper changes are not included.
   memory or latency claim.
 
 No new state topology, full-stage gate, remote CI or activation.
+
+## 2026-12-06 — Exact merged archive index reuse
+
+Implementation f536fcc2. The native history owner retains at most one
+detached, merged archive identity index. Reuse requires exact equality
+of the current ordered record identities and revision tokens, independent
+of the caller's recovery cursor. On a hit, neither per-record facts nor the
+global first-occurrence merge and JSON serialization run again. Recovery
+capture and its byte/reference bounds are still checked on each call.
+The additional cache has a 4 MiB accounting budget (encoded index,
+record keys, compact IDs and container element sizes); oversized indices
+remain valid but are not retained. It contains no dialogue bodies,
+projection pins or secondary authority. A changed inventory invalidates
+the merge before projection; failed projections never publish a hit.
+Full-row capture remains unchanged. The typed v6 receipt reports actual
+merge reuse alongside per-record counts.
+
+Exact isolated integration 6ed2b1a5 on 89ba3edc; actual native extension
+rebuilt. Concurrent file-helper changes are not included.
+- 125 focused pytest cases passed without skips: native archive/index
+  and frozen projection, identical inventory with different recovery
+  cursor, same-ID replacement, draft revision, empty replacement,
+  malformed changed revision, oversized cache exclusion, archive
+  planning/transactions, mapped journal, checkpoint metadata and
+  daily conversation history.
+- Mypy 116 sources clean.
+- Seven paired trials (two synthetic visible text messages per turn,
+  approximately 1 KiB each, already acknowledged recovery cursor):
+  100 turns cold 0.2677 ms, exact merge hit 0.1300 ms;
+  1,000 turns cold 2.7367 ms, exact merge hit 1.2572 ms.
+  The preceding revision-cache cut measured warm 0.1832/2.0066 ms in
+  its separate trials. This is detached archive capture including
+  the existing recovery delta and facade decode, not total turn latency.
+
+No new state topology, full-stage gate, remote CI or activation.
