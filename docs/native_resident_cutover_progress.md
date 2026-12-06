@@ -781,3 +781,35 @@ stage-based verification cadence:
 Full independent resident, CI, formal and memory gates remain deferred
 to the appropriate major-stage exit, not reported as passing here.
 No production activation or remote CI.
+
+## 2026-12-06 — Complete native memory snapshot DTO export
+
+Implementation 49d0a5d7. Full MemoryRuntimeStatePort snapshots now
+use the existing C++ checkpoint owner with an empty prior cursor when
+the native L1 table is selected. This is the same typed complete
+capture used by the incremental journal, not a new table or an
+independent authority. The Portal MessagePack receipt is converted
+directly to the established legacy-shaped snapshot DTO, checking
+complete extent, identity and order. Partial/mismatched receipts
+are refused. Native capture errors are never converted into portable
+reads. Portable table snapshot behavior remains unchanged.
+
+Focused checks against Python source 49d0a5d7 and existing exact
+native extension 605ef3b6 (the only intervening C++ change is in the
+unrelated file mutation service; no rebuild required for this
+Python-only integration):
+- 6 passed, no skips: new full-capture Unicode/embedded-NUL, nested
+  owner metadata, streamed draft, empty, repeat and mutated receipt
+  cases; existing cold snapshot/restore, model effort and native
+  delta/portable checkpoint parity cases.
+- The new differential test forbids both NativeTurnTable.get and
+  Python message_to_payload during a complete native export.
+- Mypy 116 files clean. Import-boundary check remains blocked by
+  the previously recorded file_edit/native_file_text cycle; three
+  other checks passed. No new file-module changes were made here.
+
+The separate archive reader for persisted payloads, durable snapshot
+reference coordination and restore codecs still need their own
+migration work. This is a complete data export, not a claim that
+the whole checkpoint coordinator has moved. No topology change,
+full-stage rerun or production activation.
