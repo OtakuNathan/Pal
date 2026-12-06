@@ -813,3 +813,42 @@ reference coordination and restore codecs still need their own
 migration work. This is a complete data export, not a claim that
 the whole checkpoint coordinator has moved. No topology change,
 full-stage rerun or production activation.
+
+## 2026-12-06 — Same-capture native archive and checkpoint facts
+
+Implementation cf4bf5af; test-only presentation correction 7399b6cd.
+The archive boundaries (compact, archive reconciliation, and pre-reset
+archive staging) now consume a complete checkpoint and detached visible
+archive facts from one Native History Owner call. Frozen L and full
+checkpoint projection use one C++ record projector. There is no
+Python-to-C++ re-encoding of the saved DTO and no Python message IR
+reconstruction for the archive's live record keys or staged rows.
+The original shared masking/redaction and archive commit/reconciliation
+rules remain intact. Snapshot-reference ownership and restore code
+were not changed.
+
+Recovery and archive outcomes stay separate: an invalid archive ledger
+does not prevent publishing an otherwise valid recovery checkpoint;
+the archive remains degraded and the original redacted error surface
+is retained. Pre-reset archive refusal still prevents staging/reset.
+No state topology was changed.
+
+Exact native image rebuilt at cf4bf5af; detached Python source advanced
+to 7399b6cd (test-only).
+- Focused native archive capture, frozen archive, complete checkpoint:
+  8 passed, no skips. The new tests forbid Python IR materialization,
+  verify byte-value checkpoint/portable archive parity, and independently
+  check a malformed archive ledger preserves the complete checkpoint.
+- Focused portable archive/error/reset/redaction regressions: 5 passed,
+  27 deselected. Mypy 116 files clean.
+- Nine interleaved trials of complete snapshot plus final redacted
+  archive rows, both using the native snapshot owner. Median at 100
+  synthetic two-message turns: previous 7.536 ms, same-capture 6.955 ms;
+  at 1,000: 76.337 vs 72.091 ms. This is only a modest component gain,
+  not whole-turn performance; Python final masking and full snapshot
+  serialization remain. Archive reconciliation no longer reconstructs
+  IR from the raw snapshot.
+
+Full stage gates deferred as requested. No production deployment or
+remote CI. The remaining Python coordinator, archive filesystem owner,
+and unrelated runtime owners are not declared migrated.
