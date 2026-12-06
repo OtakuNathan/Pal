@@ -58,3 +58,21 @@ logical::Receipt<std::optional<file_registry::Effect>> file_registry_effect(file
   return lane_.file_registry_call<logical::Receipt<std::optional<file_registry::Effect>>>(
       [request = std::move(request)](file_registry::Registry& registry, logical::StorePool&) { return registry.effect(request); });
 }
+
+logical::Receipt<file_mutation::Prepared> file_registry_helper_prepare(file_mutation::Request request) noexcept {
+  LogicalWithoutGil unlock;
+  return lane_.file_registry_helper_prepare(std::move(request));
+}
+logical::Receipt<file_mutation::Result> file_registry_helper_finish(file_mutation::HelperCompletion request) noexcept {
+  LogicalWithoutGil unlock;
+  return lane_.file_registry_helper_finish(request);
+}
+logical::Receipt<std::uint64_t> file_registry_helper_release() noexcept {
+  LogicalWithoutGil unlock;
+  return lane_.file_registry_helper_release();
+}
+
+logical::Receipt<file_mutation::Claimed> file_registry_helper_claim(std::uint64_t intent) noexcept {
+  LogicalWithoutGil unlock;
+  return lane_.file_registry_helper_claim(intent);
+}

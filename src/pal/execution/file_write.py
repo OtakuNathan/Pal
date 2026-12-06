@@ -93,9 +93,8 @@ class FileWriteTool:
         except (OSError, ValueError) as exc:
             return _err(RuntimeStatus.INVALID, ERR_WRITE_FAILED, file_path=file_path, details=exception_reason(exc))
 
-        from pal.execution.file_state import file_commit_port
         from pal.execution.native_logical_state import NativeLogicalState
-        if isinstance(self.cache, SessionFileStateCache) and isinstance(self.cache.backend, NativeLogicalState) and file_commit_port.get() is None:
+        if isinstance(self.cache, SessionFileStateCache) and isinstance(self.cache.backend, NativeLogicalState):
             result = self.cache.backend.mutate_file(resolved, session=self.cache.context.execution_lifetime_id,
                 content=content, visible=self.cache.visible_result_ids)
             if isinstance(result, CapabilityResult):

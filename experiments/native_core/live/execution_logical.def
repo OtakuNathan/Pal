@@ -109,3 +109,17 @@ END_MEMBER_CALLABLE_GROUP
 BEGIN_MEMBER_CALLABLE_GROUP(file_registry_effect)
     DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<std::optional<pal::native_v1::execution::file_registry::Effect>>, pal::native_v1::execution::file_registry::Cancel)
 END_MEMBER_CALLABLE_GROUP
+
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_helper_prepare)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<pal::native_v1::execution::file_mutation::Prepared>, pal::native_v1::execution::file_mutation::Request)
+END_MEMBER_CALLABLE_GROUP
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_helper_finish)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<pal::native_v1::execution::file_mutation::Result>, pal::native_v1::execution::file_mutation::HelperCompletion)
+END_MEMBER_CALLABLE_GROUP
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_helper_release)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<std::uint64_t>)
+END_MEMBER_CALLABLE_GROUP
+
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_helper_claim)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<pal::native_v1::execution::file_mutation::Claimed>, std::uint64_t)
+END_MEMBER_CALLABLE_GROUP

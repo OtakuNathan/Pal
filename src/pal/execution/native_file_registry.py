@@ -184,7 +184,7 @@ class NativeFileRegistry:
                     'stage': stage, 'uv_error': uv_error, 'system_error': system_error, 'applied': applied,
                     'directory_synced': synced, 'work_started': started, 'cancellation': cancellation,
                     'native_failure': failure, 'owner_code': owner_code, 'digest': digest, 'total_lines': total},
-                'effect_receipt': {'outcome': 'applied' if applied else 'unknown', 'receipt': {}},
+                'effect_receipt': {'outcome': 'applied' if applied else 'unknown' if started else 'not_started', 'receipt': {}},
                 'recovery_hint': 'Read the current file and reconcile this operation; do not repeat an applied write.'}
         finally:
             _receipt('finish file execution', self._binding.file_registry_finish((scope, ticket, delivered)))

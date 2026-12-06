@@ -15,6 +15,8 @@ with tempfile.TemporaryDirectory(prefix='file-mutation-tlc-') as directory:
     for model, config, failure in (
         ('FileMutationPhase', 'FileMutationPhase', None),
         ('FileMutationGuards', 'FileMutationGuards', None),
+        ('FileMutationGuards', 'FileMutationHelperGuards', None),
+        ('FileMutationGuards', 'FileMutationHelperUpgradeUnsafe', 'Invariant NoUnknownUpgrade is violated'),
         ('FileMutationGuards', 'FileMutationEarlyUnsafe', 'Invariant JoinedReceipt is violated'),
         ('FileMutationGuards', 'FileMutationEffectsUnsafe', 'Invariant KnownEffect is violated'),
         ('FileMutationGuards', 'FileMutationRevisionUnsafe', 'Invariant CurrentAdmission is violated'),

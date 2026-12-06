@@ -46,6 +46,11 @@ template <> struct Reader<file_mutation::Request> {
     return aggregate<file_mutation::Request, StoreNumber, GrantQuery, file_io::Request, file_text::Request, file_commit::Request>(ctx, value);
   }
 };
+template <> struct Reader<file_mutation::HelperCompletion> {
+  static std::optional<file_mutation::HelperCompletion> from(ContextT& ctx, PyObject* value) {
+    return aggregate<file_mutation::HelperCompletion, std::uint64_t, std::uint64_t, bool>(ctx, value);
+  }
+};
 template <> struct Writer<file_mutation::Result> {
   static PyObject* to(ContextT& ctx, file_mutation::Result const& value) {
     if(!value.context)
@@ -58,6 +63,15 @@ template <> struct Writer<file_mutation::Result> {
     return pack(ctx, static_cast<std::uint64_t>(result.failure), static_cast<std::uint64_t>(result.owner_code), result.created, result.effect, result.plan,
                 result.request.text.covered, parents, static_cast<std::uint64_t>(result.observation.stage),
                 static_cast<std::int64_t>(result.observation.error));
+  }
+};
+
+template <> struct Writer<file_mutation::Claimed> {
+  static PyObject* to(ContextT& ctx, file_mutation::Claimed const& value) { return pack(ctx, value.accepted, value.refusal); }
+};
+template <> struct Writer<file_mutation::Prepared> {
+  static PyObject* to(ContextT& ctx, file_mutation::Prepared const& value) {
+    return pack(ctx, value.intent, value.expected, value.before, value.plan, value.covered, value.parents, value.refusal);
   }
 };
 
@@ -79,4 +93,12 @@ template <> struct py_backend::converter<::pal::native_v1::execution::file_mutat
     return optional<::pal::native_v1::execution::file_mutation::Request>(std::move(*result));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::execution::file_mutation::HelperCompletion> {
+  static optional<::pal::native_v1::execution::file_mutation::HelperCompletion> from(context_t& ctx, PyObject* value) {
+    auto result = logical_py_detail::read<::pal::native_v1::execution::file_mutation::HelperCompletion>(ctx, value);
+    if(!result) return {};
+    return optional<::pal::native_v1::execution::file_mutation::HelperCompletion>(std::move(*result));
+  }
+};
+
 }

@@ -66,6 +66,9 @@ def commit_mounted_file(key: str, **fields: Any) -> None:
 
 def _commit(files: dict[str, str], request: dict[str, Any]) -> dict[str, Any]:
     key = request["path"]
+    create_parents = request.get("create_parents", False)
+    if type(create_parents) is not bool:
+        raise ValueError("create_parents must be a boolean")
     if key not in files:
         raise PermissionError("file is outside the assigned write scope")
     target = Path(files[key])
@@ -78,7 +81,7 @@ def _commit(files: dict[str, str], request: dict[str, Any]) -> dict[str, Any]:
             target.unlink()
         else:
             atomic_compare_and_swap_utf8(target, expected_content=request["expected_content"],
-                                         new_content=request["new_content"])
+                                         new_content=request["new_content"], create_parents=create_parents)
     except FileContentChangedError as exc:
         return {"conflict": str(exc).replace(str(target), key)}
     except ToolExecutionError as exc:

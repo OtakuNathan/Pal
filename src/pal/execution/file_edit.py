@@ -90,9 +90,8 @@ class FileEditTool:
         if len(failures) == len(edits):
             return _batch_error(file_path, failures)
 
-        from pal.execution.file_state import file_commit_port
         from pal.execution.native_logical_state import NativeLogicalState
-        if isinstance(self.cache, SessionFileStateCache) and isinstance(self.cache.backend, NativeLogicalState) and file_commit_port.get() is None:
+        if isinstance(self.cache, SessionFileStateCache) and isinstance(self.cache.backend, NativeLogicalState):
             try:
                 resolved = resolve_file_path(file_path)
             except (OSError, ValueError) as exc:
@@ -197,14 +196,7 @@ class FileEditTool:
             )
         except ToolExecutionError as exc:
             self.cache.invalidate(file_path)
-            if exc.effect_receipt is not None and exc.effect_receipt.outcome == EffectOutcome.APPLIED:
-                exc.details.update(applied_edit_indices=applied,
-                                   failed_edits=_failure_details(failures))
-                exc.public_reason += "\n" + json.dumps({
-                    "applied_edit_indices": exc.details["applied_edit_indices"],
-                    "failed_edits": [{"edit_index": item["edit_index"], "error_code": item["error_code"]}
-                                     for item in exc.details["failed_edits"]],
-                }, separators=(",", ":"))
+            _applied_failure(exc, applied, failures)
             raise
         except FileContentChangedError as exc:
             self.cache.invalidate(file_path)
@@ -354,6 +346,17 @@ def _batch_error(file_path: str, failures: dict[int, CapabilityResult]) -> Capab
     return _err(first.status, "No edits applied.\n" + json.dumps(details, ensure_ascii=False),
                 **{**dict(first.structured), "file_path": file_path, "edit_index": first_index,
                    "applied_edit_indices": [], "failed_edits": details})
+
+
+def _applied_failure(exc: ToolExecutionError, applied: list[int], failures: dict[int, CapabilityResult]) -> None:
+    if exc.effect_receipt is not None and exc.effect_receipt.outcome == EffectOutcome.APPLIED:
+        exc.details.update(applied_edit_indices=applied,
+                           failed_edits=_failure_details(failures))
+        exc.public_reason += "\n" + json.dumps({
+            "applied_edit_indices": exc.details["applied_edit_indices"],
+            "failed_edits": [{"edit_index": item["edit_index"], "error_code": item["error_code"]}
+                             for item in exc.details["failed_edits"]],
+        }, separators=(",", ":"))
 
 
 def _validate_edit(edit: Any) -> tuple[str, str] | None:

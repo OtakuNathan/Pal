@@ -250,11 +250,29 @@ template <class Hook> logical::Status guard(Hook hook, Context& value) noexcept 
   } catch(...) { return {logical::Code::allocation_failed}; }
 #endif
 }
-// Hooks are synchronous loans on the FF owner; only Context ownership crosses
-// work/suspension boundaries. The shared FF controller spans all three jobs.
-template <class Authorize, class Admit, class Publish, class Sink>
-void start(uv_loop_t* loop, Request request, Authorize authorization, Admit admission, Publish publication, Sink sink,
-           file_cancellation::Control control) noexcept {
+// Owner finalization is shared by local CAS and the protected host boundary.
+// Every physical fact is collected before publication can fail.
+template <class Publish> void finalize(Result& output, Publish publication) noexcept {
+  if(!output.context) return;
+  auto& value = *output.context;
+  if(value.failure != Failure::none) {
+    if(value.effect.work_started) {
+      auto finalized = guard(publication, value);
+      if(finalized.code != logical::Code::ok) value.owner_code = finalized.code;
+    }
+    return;
+  }
+  auto published = guard(publication, value);
+  if(published.code != logical::Code::ok || !published.value) {
+    value.owner_code = published.code;
+    fail(value, Failure::owner);
+  } else require(value.flow.dispatch<Flow::Event::Publish>());
+}
+// The prepare continuation receives ownership only after exact authorization,
+// native planning and a fresh revision/liveness check on the real FF owner.
+// No Store/Context loan escapes an owner callback.
+template <class Authorize, class Admit, class Sink>
+void prepare(uv_loop_t* loop, Request request, Authorize authorization, Admit admission, Sink sink, file_cancellation::Control control) noexcept {
   using R = logical::Receipt<Result>;
   std::unique_ptr<Context> context(new(std::nothrow) Context(std::move(request)));
   if(!context) {
@@ -266,7 +284,7 @@ void start(uv_loop_t* loop, Request request, Authorize authorization, Admit admi
     sink(R{logical::Code::ok, {std::move(context)}});
     return;
   }
-  auto observed = [loop, authorization, admission, publication, sink, control](R input) mutable noexcept {
+  auto observed = [loop, authorization, admission, sink, control](R input) mutable noexcept {
     if(input.code != logical::Code::ok || !input.value.context || input.value.context->failure != Failure::none) {
       sink(std::move(input));
       return;
@@ -281,59 +299,52 @@ void start(uv_loop_t* loop, Request request, Authorize authorization, Admit admi
       sink(std::move(input));
       return;
     }
-    auto planned = [loop, admission, publication, sink, control](R input) mutable noexcept {
-      if(input.code != logical::Code::ok || !input.value.context || input.value.context->failure != Failure::none) {
-        sink(std::move(input));
-        return;
-      }
-      auto& value = *input.value.context;
-      auto admitted = guard(admission, value);
-      if(admitted.code != logical::Code::ok || !admitted.value) {
-        value.owner_code = admitted.code;
-        fail(value, Failure::owner);
-        sink(std::move(input));
-        return;
-      }
-      auto prepared = guard(
-          [](Context& v) {
-            prepare_commit(v);
-            return logical::Status{logical::Code::ok, v.failure == Failure::none};
-          },
-          value);
-      if(prepared.code != logical::Code::ok || !prepared.value) {
-        value.owner_code = prepared.code;
-        if(value.failure == Failure::none) fail(value, Failure::owner);
-        sink(std::move(input));
-        return;
-      }
-      auto committed = [publication, sink](R output) mutable noexcept {
-        if(output.code != logical::Code::ok || !output.value.context) {
-          sink(std::move(output));
-          return;
-        }
-        auto& value = *output.value.context;
-        if(value.failure != Failure::none) {
-          if(value.effect.work_started) {
-            auto finalized = guard(publication, value);
-            if(finalized.code != logical::Code::ok) value.owner_code = finalized.code;
-          }
-          sink(std::move(output));
-          return;
-        }
-        auto published = guard(publication, value);
-        if(published.code != logical::Code::ok || !published.value) {
-          value.owner_code = published.code;
+    auto planned = [admission, sink](R input) mutable noexcept {
+      if(input.code == logical::Code::ok && input.value.context && input.value.context->failure == Failure::none) {
+        auto& value = *input.value.context;
+        auto admitted = guard(admission, value);
+        if(admitted.code != logical::Code::ok || !admitted.value) {
+          value.owner_code = admitted.code;
           fail(value, Failure::owner);
-        } else require(value.flow.dispatch<Flow::Event::Publish>());
-        sink(std::move(output));
-      };
-      using Op = Operation<Step::commit>;
-      file_backend::start<Op>(loop, std::move(input.value.context), file_backend::Receiver<Op, decltype(committed)>{std::move(committed)}, control);
+        }
+      }
+      sink(std::move(input));
     };
     using Op = Operation<Step::plan>;
     file_backend::start<Op>(loop, std::move(input.value.context), file_backend::Receiver<Op, decltype(planned)>{std::move(planned)}, control);
   };
   using Op = Operation<Step::observe>;
   file_backend::start<Op>(loop, std::move(context), file_backend::Receiver<Op, decltype(observed)>{std::move(observed)}, control);
+}
+template <class Authorize, class Admit, class Publish, class Sink>
+void start(uv_loop_t* loop, Request request, Authorize authorization, Admit admission, Publish publication, Sink sink,
+           file_cancellation::Control control) noexcept {
+  using R = logical::Receipt<Result>;
+  auto prepared = [loop, publication, sink, control](R input) mutable noexcept {
+    if(input.code != logical::Code::ok || !input.value.context || input.value.context->failure != Failure::none) {
+      sink(std::move(input));
+      return;
+    }
+    auto& value = *input.value.context;
+    auto status = guard(
+        [](Context& v) {
+          prepare_commit(v);
+          return logical::Status{logical::Code::ok, v.failure == Failure::none};
+        },
+        value);
+    if(status.code != logical::Code::ok || !status.value) {
+      value.owner_code = status.code;
+      if(value.failure == Failure::none) fail(value, Failure::owner);
+      sink(std::move(input));
+      return;
+    }
+    auto committed = [publication, sink](R output) mutable noexcept {
+      if(output.code == logical::Code::ok) finalize(output.value, publication);
+      sink(std::move(output));
+    };
+    using Op = Operation<Step::commit>;
+    file_backend::start<Op>(loop, std::move(input.value.context), file_backend::Receiver<Op, decltype(committed)>{std::move(committed)}, control);
+  };
+  prepare(loop, std::move(request), std::move(authorization), std::move(admission), std::move(prepared), std::move(control));
 }
 }
