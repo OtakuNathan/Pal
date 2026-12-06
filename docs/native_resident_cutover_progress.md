@@ -425,3 +425,35 @@ No state topology changes or production activation.
 - Subsequently built the exception-disabled native budget driver from
   8158a7a2 and reran the budget suite: 29 passed, no skips. The two
   build-related skips above are resolved (182 distinct tests passed).
+
+## 2026-12-06 — Journal snapshot validation authority
+
+Implementation ae9c4887/09fb83ef. The existing FF journal owner is now
+the sole snapshot schema/value validator on its selected native disk
+path: the facade submits MessagePack values on full, delta and reset
+operations without an additional Python snapshot-schema decision. On
+read the detached decoder only converts the owner's already bounded,
+encoded value and binds sequence/spec to the returned receipt. The
+portable decoder retains its independent recursive validation. Native
+identity checks preserve the former Python blank-string rule including
+Unicode whitespace. The new binding refuses an older extension without
+the snapshot authority contract. This does not remove the Python
+RuntimeSnapshotCoordinator, module payload preparation, or memory-shell
+owner.
+
+Exact ABI 87 extension rebuilt from 09fb83ef in
+build/native-cutover-channel-record (includes independent file-text
+commit e4f1064e). Evidence:
+- Real native/portable disk parity, compact and resident checkpoint,
+  runtime state, profile and independent legacy resident: 66 passed,
+  no skips. Invalid full save/reset envelopes leave the committed head
+  unchanged in both native blocking and async cases.
+- Mypy: 108 files clean. Exception-disabled native resident journal
+  CTest passed; Valgrind: zero errors, zero definite/indirect loss,
+  200 bytes still reachable.
+- Synthetic 1000-turn / 2000-message, 1,115,878-byte decoded checkpoint,
+  21 interleaved samples: Python receipt value conversion median
+  9.99 ms with independent recursive validation vs 3.70 ms without
+  (~63% less conversion latency). This excludes native replay, crypto,
+  I/O and subsequent restore; not an end-to-end speedup claim.
+No state topology change, new TLC proof or production activation.
