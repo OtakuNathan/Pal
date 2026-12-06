@@ -528,3 +528,39 @@ to b7fb97f2 for the driver. Evidence:
   control owner CTests passed; settings driver Memcheck zero errors and
   zero live blocks.
 No new state topology or production activation.
+
+## 2026-12-06 — Native durable identity owner
+
+Implementation fd186e56, independent default bootstrap parity 8bdcc7b5.
+The resident now uses the native durable IdentityRepository instead of
+constructing a Python/Peewee identity repository. Existing persona and
+preference tables are read under one coherent SQLite transaction. The
+default/bootstrap changes and timezone update have typed native
+transactions and preserve arbitrary stored preference JSON, original
+creation timestamps and non-default configuration. Identity storage
+has a dedicated FF lane with a leased OwnerCell; the synchronous Portal
+edge releases the interpreter while joining the typed receipt, and
+shutdown releases the repository binding. The previously migrated
+ProjectionOwner remains the sole published profile/prompt owner.
+The arbitrary user JSON/legacy Python display converter remains a cold
+compatibility boundary; no Python ORM or repeated preference rendering
+is on the native identity path. Setup/wizard and independent portable
+runtime retain their legacy repository. Shared SQLite RAII and whitespace
+helpers are reused by the model settings store, with its existing
+behavior and tests preserved.
+
+ABI 87 extension rebuilt from fd186e56; detached source advanced to
+8bdcc7b5 for the additional test. Live Portal now requires SQLite >=3.24;
+same verified local development package as the model settings build.
+- 68 tests passed across native identity, projection, frozen preamble,
+  runtime prompt facts, object inspection, native model settings,
+  strict model and independent legacy resident. Additional independent
+  initial defaults/unchanged timestamp test passed (69 distinct tests).
+- Real legacy-schema fixtures exercise opaque large integers and Unicode,
+  no Python ORM access in selected native identity operations, missing
+  DB refusal, second-table rollback, close and reopen.
+- Mypy 111 files clean; exception-disabled identity repository/projection
+  and model settings CTests passed. Identity storage driver Memcheck
+  reports zero errors, zero definite/indirect/possible loss, 200 bytes
+  still reachable (as in the journal FF lane baseline).
+No state topology change or production activation.

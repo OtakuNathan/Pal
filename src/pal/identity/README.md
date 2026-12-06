@@ -19,13 +19,16 @@ Exposes:
 - `IdentityService`
 
 In the selected native resident, bootstrap binds the typed
-`IdentityProjection` Portal owner once. The repository remains the cold
-database effect, publishing detached profile values after a read or
-refresh; the native owner caches the current persona/preference data and
-its derived prompt text in one publication. Python does not maintain a
-second resident projection. Explicit introspection still returns the
-existing Python DTOs. Arbitrary user-defined preference values keep their
-legacy JSON and display spelling at the cold converter boundary.
+`IdentityRepository` and `IdentityProjection` Portal owners once.
+The durable repository reads the existing SQLite persona/preference tables
+on its leased FF lane, with coherent read snapshots and atomic defaults/
+timezone transactions. It does not create a second database. The
+projection owner caches the current data and derived prompt text in one
+publication. Python holds neither a second resident projection nor a
+Peewee identity repository on this path. Explicit introspection still
+returns the existing Python DTOs. Arbitrary user preference JSON and its
+legacy display spelling remain a cold converter obligation; no Python
+JSON conversion occurs on ordinary prompt reads.
 
 The initializer's detached system text is a pinned view for the prompt
 provider, not a second mutable persona. The native projection returns

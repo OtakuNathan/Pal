@@ -496,10 +496,11 @@ Host file boundaries and the other ownership gates remain unfinished work.
 
 ### Native model settings persistence
 
-The complete native model host (IR + HTTP + live Portal) also requires
-SQLite3 development headers and library, version 3.24 or newer. It uses
-the existing `pal_runtime_settings` table directly; no additional
-database or schema migration is created. CMake's standard
+The live Portal extension requires SQLite3 development headers and
+library, version 3.24 or newer. Its identity repository uses the existing
+`pal_personas` and `user_preferences` tables; the complete native model
+host (IR + HTTP + live Portal) also uses `pal_runtime_settings` directly.
+No additional database or schema migration is created. CMake's standard
 `SQLite3_INCLUDE_DIR` and `SQLite3_LIBRARY` overrides select a locally
 prepared dependency. For wheel builds the corresponding optional
 environment variables are `PAL_NATIVE_SQLITE3_INCLUDE_DIR` and
