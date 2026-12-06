@@ -278,6 +278,9 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_frozen_turn)
     DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::FrozenSpanPin, ::pal::native_v1::history::TableNumber)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(read_frozen_archive)
+    DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::FrozenSpanPin)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_frozen_ids)
     DECL_CALLABLE(::pal::native_v1::history::TableIdRange, ::pal::native_v1::history::FrozenSpanPin)
 END_CALLABLE_GROUP

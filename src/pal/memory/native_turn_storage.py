@@ -280,6 +280,8 @@ class NativeTableModule(Protocol):
     read_frozen_compact_refs: Callable[[object, bool], tuple[int, str, str]]
     complete_frozen_source: CompleteFrozenSource
     HISTORY_FROZEN_SOURCE_ENABLED: int
+    HISTORY_FROZEN_ARCHIVE_ENABLED: int
+    read_frozen_archive: Callable[[object], tuple[int, str, str]]
     read_frozen_turn: Callable[[object, int], tuple[int, str, str]]
     read_frozen_ids: Callable[[object], tuple[int, str, int, tuple[str, ...]]]
     HISTORY_FROZEN_SPAN_ENABLED: int
@@ -441,6 +443,7 @@ class FrozenSourceReaders(NamedTuple):
     insert_seed: InsertCompactSeed | None = None
     insert_pinned: InsertPinnedCompactSeed | None = None
     prefix_pins: bool = False
+    archive: Callable[[object], tuple[int, str, str]] | None = None
 
 
 def _project_compact_input(readers: tuple[ProjectCompactInput, ReadCompactInput],
@@ -555,6 +558,15 @@ def _read_diagnostic_right(read: Callable[[object], tuple[int, str, str]], pin: 
     if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
         raise L1TurnProtocolError("invalid diagnostic R snapshot")
     return value
+
+
+def _read_frozen_archive(read: Callable[[object], tuple[int, str, str]], pin: object) -> list[dict[str, Any]]:
+    code, detail, payload = read(pin)
+    _check("read frozen dialogue archive", code, detail)
+    rows = json.loads(payload)
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise L1TurnProtocolError("invalid native frozen dialogue archive")
+    return rows
 
 
 def _read_frozen_turn(read: Callable[[object, int], tuple[int, str, str]], pin: object, position: int) -> L1TurnIR:
@@ -951,10 +963,12 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         proof = NativeFrozenSpan(whole, intra, stamp, pin)
         read_refs = self._frozen_readers.refs
         compact_input = self._frozen_readers.compact_input
+        archive = self._frozen_readers.archive
         return NativeFrozenSource(proof, summary, partial(_read_frozen_turn, self._frozen_readers.turn),
                                   partial(_read_compact_ids, self._frozen_readers.ids, "read frozen message identities"), replay, MappingProxyType(aliases),
                                   partial(_read_frozen_compact_refs, read_refs, pin) if read_refs is not None else None,
-                                  partial(_project_compact_input, compact_input, self._compact_id_reader, self._range_composer, pin) if compact_input else None)
+                                  partial(_project_compact_input, compact_input, self._compact_id_reader, self._range_composer, pin) if compact_input else None,
+                                  partial(_read_frozen_archive, archive, pin) if archive else None)
 
     def capture_diagnostic_right(self, whole: int, intra: int) -> NativeDiagnosticRight | None:
         if self._diagnostic_right_reader is None:
@@ -1822,9 +1836,10 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         prefix_pins = binding.HISTORY_COMPACT_PREFIX_ENABLED == 1
     except AttributeError:
         prefix_pins = False
+    archive_reader = binding.read_frozen_archive if getattr(binding, "HISTORY_FROZEN_ARCHIVE_ENABLED", 0) == 1 else None
     frozen_readers = FrozenSourceReaders(binding.read_frozen_turn, binding.read_frozen_ids,
                       binding.read_frozen_compact_refs if has_compact_refs else None, compact_input,
-                      binding.insert_compact_seed if has_successor else None, insert_pinned, prefix_pins) if has_frozen_source else None
+                      binding.insert_compact_seed if has_successor else None, insert_pinned, prefix_pins, archive_reader) if has_frozen_source else None
     try:
         diagnostic_reader = binding.read_diagnostic_right if binding.HISTORY_DIAGNOSTIC_RIGHT_ENABLED == 1 else None
     except AttributeError:

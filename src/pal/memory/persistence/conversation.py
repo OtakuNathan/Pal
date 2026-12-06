@@ -23,16 +23,33 @@ from pal.memory.contracts import L2Entry
 from pal.memory.history_contracts import LeftSnapshot
 from pal.memory.turn_ir import L1TurnIR
 from pal.shared.json_values import thaw_json
+from pal.shared.result_snapshot import ResultSnapshotRef
 from pal.shared.tool_protocol import ToolResultIR
 
 
+def _archive_preview(text: str, refs: Iterable[ResultSnapshotRef]) -> str:
+    for ref in refs:
+        for hint in snapshot_hint_variants(ref):
+            text = text.replace(hint, "[External snapshot omitted; archived preview only.]")
+    return text
+
+
 def history_records(snapshot: LeftSnapshot) -> list[dict]:
+    source = snapshot.native_source
+    if source is not None and source.read_archive_rows is not None:
+        rows = source.read_archive_rows()
+        for row in rows:
+            # This is the same archival masking boundary as the legacy IR
+            # path. Native candidates are never written before this step.
+            refs = row.pop("_preview_refs", ())
+            if refs:
+                row["text"] = _archive_preview(row["text"], (ResultSnapshotRef.from_dict(ref) for ref in refs))
+        return _finalize_records(rows)
     return conversation_records(snapshot.turns)
 
 
 def conversation_records(turns: Iterable[L1TurnIR]) -> list[dict]:
     records = []
-    seen = set()
     for turn in turns:
         replies = turn.metadata.get("conversation_replies", ())
         for message in turn.messages:
@@ -67,10 +84,7 @@ def conversation_records(turns: Iterable[L1TurnIR]) -> list[dict]:
                 for part in message.parts:
                     if not isinstance(part, ToolResultIR):
                         continue
-                    text = part.content
-                    for ref in part.snapshot_refs:
-                        for hint in snapshot_hint_variants(ref):
-                            text = text.replace(hint, "[External snapshot omitted; archived preview only.]")
+                    text = _archive_preview(part.content, part.snapshot_refs)
                     records.append({**base, "message_id": f"{message.message_id}:{part.call_id}",
                                     "role": "tool", "tool_name": part.name, "call_id": part.call_id,
                                     "ok": part.ok, "status": part.status,
@@ -85,7 +99,12 @@ def conversation_records(turns: Iterable[L1TurnIR]) -> list[dict]:
                             "message_id": reply["message_id"], "timestamp": reply.get("timestamp"),
                             "origin": "channel_submission", "partial": bool(reply.get("partial")),
                             "text": reply["text"]})
+    return _finalize_records(records)
+
+
+def _finalize_records(records: Iterable[dict]) -> list[dict]:
     unique = []
+    seen = set()
     for record in records:
         if record["message_id"] not in seen:
             seen.add(record["message_id"])
