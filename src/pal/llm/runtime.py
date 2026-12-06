@@ -2854,7 +2854,11 @@ class LLMRuntime:
         prepared = replace(hooked, policy=policy, model_hint=endpoint.model_id, metadata={
             **dict(hooked.metadata), REPLAY_BINDINGS_KEY: replay_bindings,
         })
-        if not _is_stub_endpoint(endpoint) and not self._native_direct_for(endpoint, prepared):
+        # A prepared request has its replay bindings and effective policy.
+        # Reuse its route decision when selecting the budget owner.
+        stub = _is_stub_endpoint(endpoint)
+        direct = (not stub or switch_advice_host is None) and self._native_direct_for(endpoint, prepared)
+        if not stub and not direct:
             if self._native_model_required():
                 assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
                 reason = self.endpoint_invoker.native_model_route(endpoint, prepared)
@@ -2874,7 +2878,10 @@ class LLMRuntime:
                 # The caller converts HISTORY into a mandatory Compact result.
             if (poll_native and isinstance(self.endpoint_invoker, ShapeEndpointInvoker) and self.endpoint_invoker.native_model_auto):
                 raise LLMEndpointSpecStaleError("native request route changed during compilation")
-        native_host = switch_advice_host or self._native_budget_host(endpoint, prepared)
+        native_host = switch_advice_host
+        if native_host is None and direct:
+            assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
+            native_host = self.endpoint_invoker.native_model_host
         if native_host is not None:
             replay_policy = self._native_replay_policy(endpoint,replay_bindings,check_replay=check_replay,host=native_host,
                 effort_updates=bool(selected_binding.wire_options.get("effort_updates")) if selected_binding is not None else None)
