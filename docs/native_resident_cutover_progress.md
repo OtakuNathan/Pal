@@ -386,3 +386,18 @@ to 60156dec for the standalone test only.
   native_logical_state -> native_file_operations -> native_file_commit
   -> native_logical_state. The entire architecture gate is still red.
 No change to state topology or production activation.
+
+## 2026-12-06 — Native model effort setting decision
+
+Implementation c47df510. The native model policy owns declared versus
+model-image-supported effort validation, persisted/default selection and
+whether the persistent setting needs correction. Strict model composition
+requires the Portal operation; the Python repository remains the external
+database effect and the compatibility edge normalizes legacy strings.
+This does not complete the persistent endpoint/settings owner.
+
+ABI 87 extension/host rebuilt from c47df510 in
+build/native-cutover-channel-record. Strict model, model switch,
+Responses route, independent legacy resident and auxiliary model
+regressions: 153 passed, eight expected shape-specific Compact skips.
+Mypy: 107 files clean. No state topology changes.
