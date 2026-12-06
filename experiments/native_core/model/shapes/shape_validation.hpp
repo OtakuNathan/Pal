@@ -36,11 +36,9 @@ inline bool replay_identity(ir::Replay const& replay, EndpointConfig const& conf
   // the converter's structural and ordered semantic replay validation.
   return replay_binding(config, replay.shape.value, replay.endpoint_id, replay.model_id);
 }
-inline bool effort_binding(EndpointConfig const& config, ir::Json const& marker) {
-  if(!marker.is_object() || !marker.contains("wire_shape") || marker.at("wire_shape") != config.shape.value || !marker.contains("model_id") ||
-     marker.at("model_id") != config.model_id || !marker.contains("endpoint_id") || !marker.at("endpoint_id").is_string())
-    return false;
-  auto const& endpoint = marker.at("endpoint_id").get_ref<std::string const&>();
+inline bool effort_binding(EndpointConfig const& config, ir::EffortUpdate const& marker) {
+  if(marker.wire_shape != config.shape.value || marker.model_id != config.model_id) return false;
+  auto const& endpoint = marker.endpoint_id;
   if(endpoint == config.endpoint_id) return true;
   auto aliases = config.model_options.find("replay_aliases");
   if(aliases == config.model_options.end() || !aliases->is_array()) return false;
@@ -100,10 +98,11 @@ inline std::optional<Failure> validate_messages(EndpointConfig const& config, ir
         return invalid_shape_request("invalid private recovery replay");
       --fields;
     }
+    if(m.has_effort_update() && (!features.effort_updates || m.role != ir::Role::user || m.malformed_effort_update()))
+      return failure(FailureKind::unsupported, Extent::not_submitted, "native converter effort update not supported");
     if(fields) {
       auto committed = m.metadata.read_field("committed_items", false, [](ir::Json const& v) { return v.is_array(); });
-      auto effort = m.metadata.read_field("pal_effort_update", false, [](ir::Json const& v) { return v.is_object(); });
-      if(fields != 1 || !((m.role == ir::Role::assistant && committed) || (features.effort_updates && m.role == ir::Role::user && effort)))
+      if(fields != 1 || m.role != ir::Role::assistant || !committed)
         return failure(FailureKind::unsupported, Extent::not_submitted, "native converter metadata feature not yet implemented");
     }
     if(m.replay && (m.role != ir::Role::assistant || !m.read_replay([&](ir::Replay const& replay) { return replay_identity(replay, config); })))

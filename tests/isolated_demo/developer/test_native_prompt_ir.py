@@ -96,6 +96,25 @@ def test_provider_diagnostics_are_preserved_in_owner_records_not_model_messages(
         message_from_payload(malformed)
 
 
+def test_legacy_effort_record_has_one_typed_semantic_event(driver):
+    user = LLMMessageIR(MessageRole.USER, (TextPartIR("follow-up"),), message_id="effort")
+    marker = {"endpoint_id": "model-route", "model_id": "model", "wire_shape": "openai_response",
+              "route_origin": "binding", "effort": "high"}
+    annotated = {**marker, "legacy_annotation": {"owner": "not strategy"}}
+    record = message_to_payload(user)
+    record["metadata"] = {"pal_effort_update": annotated}
+    req = request_to_payload(LLMRequestIR((user,), (), GenerationPolicyIR(128)))
+    req["messages"] = [record]
+    assert run(driver, "request", req) == req
+    semantic = run(driver, "semantic_request", req)
+    assert semantic["messages"][0]["metadata"] == {"pal_effort_update": marker}
+    # A malformed legacy control remains inspectable as an owner record;
+    # it does not become a fabricated valid update or disappear altogether.
+    record["metadata"]["pal_effort_update"] = {"effort": "high"}
+    assert run(driver, "request", req) == req
+    assert run(driver, "semantic_request", req)["messages"][0]["metadata"] == {"pal_effort_update": {}}
+
+
 def test_native_boundary_rejects_invalid_authority_and_numeric_loss(driver):
     source = message_to_payload(messages()[3]); source["role"] = "user"
     run(driver, "messages", [source], valid=False)

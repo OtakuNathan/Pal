@@ -28,9 +28,7 @@ inline ir::Result<Fingerprint> fingerprint(ir::MessageView message) {
     content = ir::Json::array(
         {std::move(replay.at("wire_shape")), std::move(replay.at("endpoint_id")), std::move(replay.at("model_id")), std::move(replay.at("payload"))});
   } else content = std::move(value.at("parts"));
-  ir::Json effort = nullptr;
-  auto& metadata = value.at("metadata");
-  if(auto found = metadata.find("pal_effort_update"); !message.metadata.tool_context() && found != metadata.end()) effort = std::move(*found);
+  auto effort = message.effort_identity();
   ir::Json proof =
       ir::Json::array({std::move(value.at("role")), message.prompt_region == ir::Region::active_dynamic,
                        message.instruction_scope == ir::Scope::persistent ? "persistent" : "next_user_message", std::move(content), std::move(effort)});

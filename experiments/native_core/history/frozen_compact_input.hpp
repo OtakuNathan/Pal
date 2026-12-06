@@ -289,7 +289,7 @@ inline ir::Result<ir::MessageBatch> decode_pinned_history_message(ir::Json shell
 inline bool same_range_message(ir::MessageView a, ir::MessageView b) noexcept {
   using namespace submission_detail;
   if(a.message_id != b.message_id || a.role != b.role || a.state != b.state || a.semantic_kind != b.semantic_kind || a.prompt_region != b.prompt_region ||
-     a.instruction_scope != b.instruction_scope)
+     a.instruction_scope != b.instruction_scope || !a.same_model_controls(b))
     return false;
   if(a.replay != b.replay) return false;
   if(a.replay && !a.same_replay_storage(b) && !a.read_replay([&](ir::Replay const& left) {
@@ -407,7 +407,7 @@ inline FrozenCompactInput compose_history_ranges(HistoryRanges selected) {
         return {{TableCode::invalid, "history range contains unclosed or duplicate message"}};
       if(out.leading == out.ids.size() && (message.role == ir::Role::system || message.role == ir::Role::developer)) ++out.leading;
       out.ids.emplace_back(message.message_id);
-      out.facts.effort_update |= !message.metadata.tool_context() && message.metadata.contains("pal_effort_update");
+      out.facts.effort_update |= message.has_effort_update();
       out.facts.scoped_instruction |= message.instruction_scope == ir::Scope::next_user_message;
       if(message.replay)
         message.read_replay([&](ir::Replay const& replay) {

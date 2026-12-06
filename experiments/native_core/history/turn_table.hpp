@@ -929,7 +929,7 @@ class TurnTable final {
         for(auto const& message : *messages)
           if(message.role != ir::Role::system && message.role != ir::Role::developer) return {TableCode::schema, "non-instruction in frozen prompt"};
         auto wire = messages;
-        if(std::any_of(messages->begin(), messages->end(), [](auto const& message) { return !message.metadata.empty(); })) {
+        if(std::any_of(messages->begin(), messages->end(), [](auto const& message) { return !message.metadata.empty() || message.controls.has_effort(); })) {
           std::vector<ir::Message> projected;
           projected.reserve(messages->size());
           ProjectionFacts facts;
@@ -950,7 +950,7 @@ class TurnTable final {
         }
         bool plain = wire && std::all_of(messages->begin(), messages->end(), [](auto const& m) {
                        return m.prompt_region == ir::Region::stable_system && m.state == ir::State::complete && m.instruction_scope == ir::Scope::persistent &&
-                              !m.replay && !m.metadata.contains("pal_effort_update") &&
+                              !m.replay && !m.controls.has_effort() &&
                               std::all_of(m.parts.begin(), m.parts.end(), [](auto const& part) { return std::holds_alternative<ir::Text>(part); });
                      });
         auto value = std::make_shared<const PreambleValue>(PreambleValue{*stable, sources, std::move(messages), std::move(wire), plain});
@@ -1002,7 +1002,7 @@ class TurnTable final {
       record.has_snapshot_references |= message.metadata.contains("result_snapshots");
       if(turn.state != TurnState::active) {
         record.has_effort_window |= message.replay && message.replay->payload.contains("_pal_compaction");
-        record.has_effort_update |= !ir::authored_tool_context(message) && message.metadata.contains("pal_effort_update");
+        record.has_effort_update |= message.controls.has_effort();
       }
       for(std::size_t p = 0; p < message.parts.size(); ++p) {
         auto const& part = message.parts[p];
@@ -1327,7 +1327,7 @@ public:
       if(record.turn.state != TurnState::active && !record.has_effort_update && !(include_window && record.has_effort_window)) continue;
       for(std::size_t i = 0, end = visible_extent(record); i < end; ++i) {
         auto const& message = visible_at(record, i);
-        if(!ir::authored_tool_context(message) && route.matches(prompt_context::field(message.metadata, "pal_effort_update"))) return {{}, true};
+        if(auto* update = std::get_if<ir::EffortUpdate>(&message.controls.effort); update && route.matches(*update)) return {{}, true};
         if(!include_window) continue;
         auto result = read_window_effort<TableSuccess>(message, route, [](ir::Json const& pin) -> TableSuccess {
           auto base = pin.find("base"), effective = pin.find("effective");
@@ -1509,11 +1509,11 @@ public:
       facts.unbound_reasoning |= std::holds_alternative<ir::Reasoning>(part) && !message.replay;
     }
     bool tool_context = ir::authored_tool_context(message);
-    facts.effort_update |= !tool_context && message.metadata.contains("pal_effort_update");
+    facts.effort_update |= message.controls.has_effort();
     facts.observe_replay(message);
     bool normalize = false;
     for(auto it = message.metadata.begin(); it != message.metadata.end(); ++it) {
-      if(!tool_context && (it.key() == "committed_items" || it.key() == "pal_effort_update")) continue;
+      if(!tool_context && it.key() == "committed_items") continue;
       if(!ir::model_local_field(message, it.key())) return TableOutcome{TableCode::unsupported, "projection requires model metadata"};
       normalize = true;
     }
@@ -1523,8 +1523,8 @@ public:
     auto view = ir::MetadataView(source, ir::MetadataSelection::model);
     auto metadata = view.materialize();
     if(view.continuity_start()) metadata["continuity_part_index"] = 0;
-    return {source.role,   source.parts,        source.message_id,       source.state, source.semantic_kind, source.prompt_region,
-            source.replay, std::move(metadata), source.instruction_scope};
+    return {source.role,   source.parts,        source.message_id,        source.state, source.semantic_kind, source.prompt_region,
+            source.replay, std::move(metadata), source.instruction_scope, {},           source.controls};
   }
   static std::variant<ir::Message, TableOutcome> wire_projection(ir::Message const& message, ir::Region region, ProjectionFacts& facts,
                                                                  bool active_generation = false) {
@@ -2411,7 +2411,7 @@ private:
        (old_context != before.metadata.end() && !submission_detail::frozen_json_equal(*old_context, *new_context)))
       return;
     if(before.messages != after.messages && !std::ranges::equal(*before.messages, *after.messages, [](auto const& a, auto const& b) {
-         return submission_detail::message_equal_with(a, b, submission_detail::frozen_json_equal, same_model_fields);
+         return submission_detail::message_equal_with(a, b, submission_detail::frozen_json_equal, same_model_fields, submission_detail::MessageEquality::model);
        }))
       return;
     for(std::size_t i = 0; i < prior.projections.size(); ++i) {

@@ -92,9 +92,31 @@ struct Replay {
   Json payload = Json::object();
   std::optional<Json> source_payload;
 };
-// Provider diagnostics are owner data, not a model-protocol annotation.
+// An ordered model-strategy event is not a general metadata field.
+// The binding and level are validated by the bound strategy.
+struct EffortUpdate {
+  std::string endpoint_id, model_id, wire_shape, effort, route_origin;
+  bool operator==(EffortUpdate const&) const = default;
+};
+struct MalformedEffortUpdate {
+  bool operator==(MalformedEffortUpdate const&) const = default;
+};
+using EffortEvent = std::variant<std::monostate, EffortUpdate, MalformedEffortUpdate>;
+inline Json effort_record(EffortUpdate const& update) {
+  Json value = {{"endpoint_id", update.endpoint_id}, {"model_id", update.model_id}, {"wire_shape", update.wire_shape}};
+  if(!update.route_origin.empty()) value["route_origin"] = update.route_origin;
+  value["effort"] = update.effort;
+  return value;
+}
+struct MessageModelControls {
+  EffortEvent effort;
+  [[nodiscard]] bool has_effort() const noexcept { return !std::holds_alternative<std::monostate>(effort); }
+  bool operator==(MessageModelControls const&) const = default;
+};
+// Diagnostics and noncanonical old record spelling are not wire authority.
 struct MessageOwnerRecord {
   std::optional<Json> provider_diagnostics;
+  std::optional<Json> legacy_effort_record;
 };
 struct Message {
   Role role = Role::user;
@@ -107,6 +129,7 @@ struct Message {
   Json metadata = Json::object();
   Scope instruction_scope = Scope::persistent;
   MessageOwnerRecord owner{};
+  MessageModelControls controls{};
 };
 enum class MetadataSelection { all, model };
 inline bool history_local_field(std::string_view key) noexcept {
@@ -379,16 +402,51 @@ struct MessageView {
       return fn(*value);
     });
   }
+  [[nodiscard]] bool has_effort_update() const noexcept {
+    return metadata.read_message([](Message const& message) { return message.controls.has_effort(); });
+  }
+  [[nodiscard]] bool malformed_effort_update() const noexcept {
+    return metadata.read_message([](Message const& message) { return std::holds_alternative<MalformedEffortUpdate>(message.controls.effort); });
+  }
+  template <class R, class F> [[nodiscard]] R read_effort(R absent, F fn) const {
+    static_assert(!std::is_pointer_v<R> && !std::is_reference_v<R> && !std::ranges::borrowed_range<R>);
+    return metadata.read_message([absent = std::move(absent), fn = std::move(fn)](Message const& message) mutable -> R {
+      if(auto* update = std::get_if<EffortUpdate>(&message.controls.effort)) return fn(*update);
+      return std::move(absent);
+    });
+  }
+  [[nodiscard]] bool same_model_controls(MessageView other) const noexcept {
+    return metadata.read_message([&](Message const& a) { return other.metadata.read_message([&](Message const& b) { return a.controls == b.controls; }); });
+  }
+  [[nodiscard]] Json effort_identity() const {
+    return metadata.read_message([](Message const& message) -> Json {
+      if(auto* update = std::get_if<EffortUpdate>(&message.controls.effort)) return effort_record(*update);
+      if(message.controls.has_effort()) return Json::object(); // explicit malformed event
+      return nullptr;
+    });
+  }
+  // Legacy model-envelope export. The typed event is encoded only here.
+  [[nodiscard]] Json semantic_fields() const {
+    auto fields = metadata.materialize();
+    if(has_effort_update()) fields["pal_effort_update"] = effort_identity();
+    return fields;
+  }
   // Cold compatibility export only. The ordinary metadata projection
   // does not expose the provider diagnostics.
   [[nodiscard]] Json legacy_owner_fields() const {
-    auto fields = metadata.materialize();
+    auto fields = semantic_fields();
     if(metadata.selection_ == MetadataSelection::all)
       return metadata.read_message([fields = std::move(fields)](Message const& message) mutable {
         if(message.owner.provider_diagnostics) fields["provider_response_metadata"] = *message.owner.provider_diagnostics;
+        if(message.owner.legacy_effort_record) fields["pal_effort_update"] = *message.owner.legacy_effort_record;
         return std::move(fields);
       });
     return fields;
+  }
+  template <class Check> [[nodiscard]] bool valid_legacy_effort_spelling(Check check) const {
+    return metadata.read_message([check = std::move(check)](Message const& message) mutable {
+      return !message.owner.legacy_effort_record || check(message.controls.effort, *message.owner.legacy_effort_record);
+    });
   }
   [[nodiscard]] bool valid_owner_diagnostics() const noexcept {
     return metadata.read_message([](Message const& message) {

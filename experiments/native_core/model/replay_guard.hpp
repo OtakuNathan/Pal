@@ -166,15 +166,13 @@ struct Summary {
   // Preserve the first occurrence of each distinct route/marker fact,
   // not one copy of every opaque item in settled history.
   std::vector<RouteFact> routes;
-  bool valid_payload = true, invalid_payload_window = false;
+  bool valid_payload = true, invalid_payload_window = false, malformed_effort = false;
   template <class Equal> void add(ir::MessageView message, Equal equal) {
-    if(!message.metadata.tool_context())
-      (void)message.metadata.read_field("pal_effort_update", false, [&](ir::Json const& effort) {
-        if(!effort.is_object()) return false;
-        efforts.insert(
-            {{text(effort, "wire_shape"), text(effort, "endpoint_id"), text(effort, "model_id")}, text(effort, "route_origin"), text(effort, "effort")});
-        return true;
-      });
+    malformed_effort |= message.malformed_effort_update();
+    (void)message.read_effort(false, [&](ir::EffortUpdate const& effort) {
+      efforts.insert({{effort.wire_shape, effort.endpoint_id, effort.model_id}, effort.route_origin, effort.effort});
+      return true;
+    });
     if(!message.replay) return;
     message.read_replay([&](ir::Replay const& replay) {
       bool window = replay.payload.contains("_pal_compaction"), opaque = has_opaque(message);
@@ -190,6 +188,7 @@ struct Summary {
     });
   }
   Issue effort_issue(Policy const& policy) const {
+    if(malformed_effort) return Issue::effort_binding;
     for(auto const& mark : efforts) {
       if(!policy.updates || !policy.levels.contains(mark.level) || mark.binding.shape != policy.target.shape || mark.binding.model != policy.target.model ||
          (!mark.origin.empty() && mark.origin != policy.origin))

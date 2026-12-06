@@ -10,6 +10,10 @@ namespace pal::native_v1::history {
 struct EffortRoute {
   std::string model, shape, origin;
   std::vector<std::string> endpoints;
+  bool matches(ir::EffortUpdate const& marker) const noexcept {
+    return marker.model_id == model && marker.wire_shape == shape && (marker.route_origin.empty() || marker.route_origin == origin) &&
+           std::find(endpoints.begin(), endpoints.end(), marker.endpoint_id) != endpoints.end();
+  }
   bool matches(ir::Json const& marker) const noexcept {
     if(!marker.is_object()) return false;
     auto string = [&](std::string_view key) { return prompt_context::field(marker, key).get_ptr<std::string const*>(); };
@@ -107,9 +111,8 @@ template <class RetainedUpdate>
   ir::Json pin = {{"endpoint_id", route.endpoints.front()}, {"model_id", route.model}, {"wire_shape", route.shape}};
   if(!route.origin.empty()) pin["route_origin"] = route.origin;
   if(effective != policy.desired && EffortPolicy::contains(policy.append_from, base)) {
-    auto update = pin;
-    update["effort"] = policy.desired;
-    message.metadata["pal_effort_update"] = std::move(update);
+    if(message.controls.has_effort() || message.metadata.contains("pal_effort_update")) return {TableCode::schema, "duplicate opening effort event"};
+    message.controls.effort = ir::EffortUpdate{route.endpoints.front(), route.model, route.shape, policy.desired, route.origin};
     effective = policy.desired;
   }
   pin["epoch"] = std::move(epoch);

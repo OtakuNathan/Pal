@@ -292,15 +292,14 @@ struct ResponsesConverter {
       if(auto error = update(config, state, pin->at("effective"))) return error;
     return {};
   }
-  static ShapeStatus append_user_effort(EndpointConfig const& config, ProjectionState& state, ir::Json const& marker, bool has_content) {
-    if(!marker.is_object() || !enabled(config, "effort_updates") || !marker.contains("effort") || !declared(config, marker.at("effort")) ||
-       !effort_binding(config, marker))
+  static ShapeStatus append_user_effort(EndpointConfig const& config, ProjectionState& state, ir::EffortUpdate const& marker, bool has_content) {
+    if(!enabled(config, "effort_updates") || !declared(config, ir::Json(marker.effort)) || !effort_binding(config, marker))
       return unsupported_request("responses effort update policy");
-    if(auto origin = marker.find("route_origin"); origin != marker.end() && !origin->is_null() && *origin != "") {
+    if(!marker.route_origin.empty()) {
       auto actual = config.model_options.find("native_origin");
-      if(actual == config.model_options.end() || *actual != *origin) return unsupported_request("responses effort update lineage");
+      if(actual == config.model_options.end() || *actual != marker.route_origin) return unsupported_request("responses effort update lineage");
     }
-    if(has_content && marker.at("effort") != "off") return update(config, state, marker.at("effort"));
+    if(has_content && marker.effort != "off") return update(config, state, ir::Json(marker.effort));
     return {};
   }
   static std::optional<MarkerPath> continuity_path(ProjectionState const& state, ir::MessageView message, std::size_t first) {
@@ -440,8 +439,8 @@ struct ResponsesConverter {
           } else if(auto* image = std::get_if<ir::Image>(&part)) content.push_back(response_image(lease::access::make_ro(*image)));
           else return unsupported_request("responses user content part");
         }
-        if(auto error = message.metadata.read_field("pal_effort_update", ShapeStatus{},
-                                                    [&](ir::Json const& marker) { return append_user_effort(config, state, marker, !content.empty()); }))
+        if(auto error =
+               message.read_effort(ShapeStatus{}, [&](ir::EffortUpdate const& marker) { return append_user_effort(config, state, marker, !content.empty()); }))
           return error;
         if(!content.empty()) {
           auto block = content.size() - 1;

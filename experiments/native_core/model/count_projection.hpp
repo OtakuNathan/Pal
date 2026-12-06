@@ -26,8 +26,7 @@ inline std::variant<ir::RequestRef, Failure> project_measured_input(ir::RequestR
         // Retain the provider-private marker for the bound model review.
         // This structural projection is not replay or submission authority.
         continue;
-      } else if(it.key() != "committed_items" && it.key() != "pal_effort_update")
-        return host_failure(FailureKind::unsupported, Extent::not_submitted, "message metadata");
+      } else if(it.key() != "committed_items") return host_failure(FailureKind::unsupported, Extent::not_submitted, "message metadata");
     }
   }
   if(!layout.preamble.empty()) {
@@ -78,7 +77,8 @@ inline std::variant<ir::RequestRef, Failure> project_measured_input(ir::RequestR
       auto view = ir::MetadataView(m, ir::MetadataSelection::model);
       auto metadata = view.materialize();
       if(view.continuity_start()) metadata["continuity_part_index"] = 0;
-      joined.push_back({m.role, m.parts, m.message_id, m.state, m.semantic_kind, m.prompt_region, m.replay, std::move(metadata), m.instruction_scope});
+      joined.push_back(
+          {m.role, m.parts, m.message_id, m.state, m.semantic_kind, m.prompt_region, m.replay, std::move(metadata), m.instruction_scope, {}, m.controls});
     }
     auto sealed = ir::NativeValues::seal_messages(std::move(joined));
     if(auto* error = std::get_if<ir::Error>(&sealed)) return invalid(error->diagnostic);

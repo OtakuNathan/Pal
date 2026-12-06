@@ -411,8 +411,15 @@ Status validate_message(MessageView m) {
   }
   return {};
 }
+std::optional<EffortUpdate> parse_effort_record(Json const& raw);
 Status validate_message_record(MessageView m) {
   IR_REQUIRE(m.valid_owner_diagnostics(), "invalid provider diagnostic record");
+  IR_REQUIRE(m.valid_legacy_effort_spelling([](EffortEvent const& event, Json const& raw) {
+    auto decoded = parse_effort_record(raw);
+    if(auto* typed = std::get_if<EffortUpdate>(&event)) return decoded && *decoded == *typed;
+    return std::holds_alternative<MalformedEffortUpdate>(event) && !decoded;
+  }),
+             "legacy effort spelling differs from its semantic event");
   return validate_message(std::move(m));
 }
 Status decode_temperature(Json& v, Policy& p) {
@@ -596,6 +603,39 @@ Result<ToolResult> decode_authored_tool_result(AuthoredToolResult input) {
   IR_STATUS(open(input.context_delivery_json, result.context_delivery));
   return std::move(result);
 }
+namespace {
+std::optional<EffortUpdate> parse_effort_record(Json const& raw) {
+  if(!raw.is_object()) return {};
+  auto string = [&](char const* key) -> std::string const* {
+    auto it = raw.find(key);
+    return it == raw.end() ? nullptr : it->get_ptr<std::string const*>();
+  };
+  auto endpoint = string("endpoint_id"), model = string("model_id"), shape = string("wire_shape"), effort = string("effort");
+  auto origin = raw.find("route_origin");
+  if(!endpoint || !model || !shape || !effort || endpoint->empty() || model->empty() || shape->empty() || effort->empty() ||
+     (origin != raw.end() && !origin->is_null() && !origin->is_string()))
+    return {};
+  return EffortUpdate{*endpoint, *model, *shape, *effort, origin != raw.end() && origin->is_string() ? origin->get<std::string>() : std::string{}};
+}
+Status import_legacy_effort(Message& message) {
+  if(authored_tool_context(message)) return {};
+  auto marker = message.metadata.find("pal_effort_update");
+  if(marker == message.metadata.end()) return {};
+  IR_REQUIRE(!message.controls.has_effort(), "duplicate effort control record");
+  auto raw = std::move(*marker);
+  message.metadata.erase(marker);
+  if(auto typed = parse_effort_record(raw)) {
+    if(raw != effort_record(*typed)) message.owner.legacy_effort_record.emplace(std::move(raw));
+    message.controls.effort = std::move(*typed);
+  } else {
+    // Preserve old data for inspection/compaction; the model receives a
+    // typed malformed state, never an invented or silently absent update.
+    message.owner.legacy_effort_record.emplace(std::move(raw));
+    message.controls.effort = MalformedEffortUpdate{};
+  }
+  return {};
+}
+}
 Result<Message> decode_message(Json v) {
   IR_STATUS(fields(v, {"role", "parts", "message_id", "state", "semantic_kind", "prompt_region", "replay", "metadata"}, {"instruction_scope"}));
   Message m;
@@ -634,6 +674,7 @@ Result<Message> decode_message(Json v) {
     }
   }
   if(auto it = v.find("instruction_scope"); it != v.end()) IR_ASSIGN(m.instruction_scope, parse_enum(*it, Scope_names));
+  IR_STATUS(import_legacy_effort(m));
   IR_STATUS(validate_message_record(m));
   return m;
 }
@@ -661,7 +702,7 @@ Json encode_validated_message(MessageView m, ReplayEncoding replay_encoding, Par
             {"message_id", m.message_id},        {"state", *name(m.state, State_names)},
             {"semantic_kind", m.semantic_kind},  {"prompt_region", *name(m.prompt_region, Region_names)},
             {"replay", std::move(replay)},       {"metadata", nullptr}};
-  v["metadata"] = owner_encoding == OwnerEncoding::record ? m.legacy_owner_fields() : m.metadata.materialize();
+  v["metadata"] = owner_encoding == OwnerEncoding::record ? m.legacy_owner_fields() : m.semantic_fields();
   if(m.instruction_scope != Scope::persistent) v["instruction_scope"] = *name(m.instruction_scope, Scope_names);
   return v;
 }
@@ -826,7 +867,10 @@ Result<Json> encode_assistant_preview_commits(AssistantPreviewRef preview) {
   return items;
 }
 Result<MessageBatch> NativeValues::seal_messages(std::vector<Message> values) {
-  for(auto const& m : values) IR_STATUS(validate_message_record(m));
+  for(auto& m : values) {
+    IR_STATUS(import_legacy_effort(m));
+    IR_STATUS(validate_message_record(m));
+  }
   return MessageBatch(std::move(values));
 }
 Result<MessageBatch> decode_messages(Json v, std::size_t hint) {
