@@ -55,6 +55,22 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostBindingPol
                                                     n(policy.route.max_input), n(policy.route.standard_input)));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::HostTypedBindingPolicyReply> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostTypedBindingPolicyReply value) {
+    using namespace ::pal::native_v1::model;
+    py_backend::object_ref allowed(value.effort_allowed ? catalog_py_detail::strings_to(ctx, *value.effort_allowed) : Py_NewRef(Py_None),
+                                   py_backend::ref_policy::owned);
+    py_backend::object_ref append(history_py_detail::checked(PyTuple_New(value.effort_append.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < value.effort_append.size(); ++i) {
+      auto& entry = value.effort_append[i];
+      PyTuple_SET_ITEM(append.get(), i,
+                       history_py_detail::checked(
+                           Py_BuildValue("(NN)", converter<std::string>::to(ctx, std::move(entry.first)), catalog_py_detail::strings_to(ctx, entry.second))));
+    }
+    return history_py_detail::checked(Py_BuildValue("(NNNN)", converter<HostBindingPolicyReply>::to(ctx, {value.status, std::move(value.value)}),
+                                                    allowed.release(), append.release(), converter<std::string>::to(ctx, std::move(value.diagnostic))));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::HostCacheLifetimeQuery> {
   using Input = ::pal::native_v1::model::HostCacheLifetimeQuery;
   static optional<Input> from(context_t& ctx, PyObject* value) {

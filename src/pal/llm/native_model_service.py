@@ -944,6 +944,7 @@ BindingMarkerValue = tuple[bool, int]
 BindingEconomicValue = tuple[bool, int, int, float, float, float, str]
 BindingRouteValue = tuple[str, str, int, int, int]
 BindingPolicyValue = tuple[int, int, bool, str, str, str, str, str, str, str, BindingMarkerValue | None, BindingEconomicValue | None, str, BindingRouteValue]
+TypedBindingPolicyValue = tuple[BindingPolicyValue, tuple[str, ...] | None, tuple[tuple[str, tuple[str, ...]], ...], str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1001,6 +1002,7 @@ class NativeModelBinding(Protocol):
     def status(self) -> tuple[int, int]: ...
     def keepalive_account(self, command: KeepaliveAccountCommand) -> KeepaliveAccountValue: ...
     def binding_policy(self, command: BindingPolicyCommand) -> BindingPolicyValue: ...
+    def typed_binding_policy(self, command: BindingPolicyCommand) -> TypedBindingPolicyValue: ...
     def cache_lifetime(self, command: CacheLifetimeCommand) -> CacheLifetimeValue: ...
     def cache_reminder(self, command: CacheReminderCommand) -> CacheReminderValue: ...
     def cache_anchor(self, query: tuple[str, str, bool]) -> Tagged: ...
@@ -1433,7 +1435,8 @@ class NativeModelHost:
         except AttributeError:
             self.owns_switch_assessment = False
         try:
-            self.owns_binding_policy = binding_module.MODEL_BINDING_POLICY_ENABLED == 1
+            self.owns_binding_policy = (binding_module.MODEL_BINDING_POLICY_ENABLED == 1
+                                        and getattr(binding_module, "MODEL_TYPED_BINDING_POLICY_ENABLED", 0) == 1)
         except AttributeError:
             self.owns_binding_policy = False
         try:
@@ -2038,39 +2041,21 @@ class NativeModelHost:
         cached = self._binding_policies.get(key)
         if cached is not None:
             return cached
-        code, system, valid, why, mode, dialect, profile, strategy, affinity, affinity_profile, marker, economic, options, route = self._require().binding_policy(key)
+        raw, allowed, append, descriptor_error = self._require().typed_binding_policy(key)
+        code, system, valid, why, mode, dialect, profile, strategy, affinity, affinity_profile, marker, economic, options, route = raw
         if code != RegistryCode.OK:
             raise NativeModelMountError(RegistryCode(code), system)
         if not valid:
             raise CacheProfileError(why)
+        if descriptor_error:
+            raise LLMTransportError(descriptor_error)
+        # The owner has validated the descriptor and extracted typed effort
+        # fields. This adapter only constructs the immutable public DTO.
         wire = json.loads(options)
-        if not isinstance(wire, dict) or mode not in {"disabled", "implicit", "hybrid", "explicit"}:
-            raise LLMTransportError("invalid native model endpoint policy")
-        from pal.llm.ir import ThinkingLevel
-        # An image that declares chronological effort support must publish its
-        # transition relation. No Python/provider guess is allowed at runtime.
-        raw_append = wire.pop("effort_append_from", {})
-        raw_allowed = wire.pop("effort_allowed_levels", None)
-        levels = {level.value for level in ThinkingLevel}
-        if raw_allowed is not None and (not isinstance(raw_allowed, list) or not raw_allowed
-                or any(not isinstance(level, str) or level not in levels for level in raw_allowed)
-                or len(set(raw_allowed)) != len(raw_allowed)):
-            raise LLMTransportError("invalid native model effort vocabulary")
-        allowed = tuple(raw_allowed) if raw_allowed is not None else None
-        declared = wire.get("effort_updates", False)
-        if (type(declared) is not bool or not isinstance(raw_append, dict)
-                or any(desired not in levels or not isinstance(bases, list)
-                       or any(not isinstance(base, str) or base not in levels for base in bases)
-                       or len(set(bases)) != len(bases) for desired, bases in raw_append.items())
-                or bool(raw_append) != declared
-                or (allowed is not None and any(desired not in allowed or any(base not in allowed for base in bases)
-                                               for desired, bases in raw_append.items()))):
-            raise LLMTransportError("invalid native model effort transition policy")
-        append_from = freeze_json_mapping({desired: tuple(bases) for desired, bases in raw_append.items()})
+        if not isinstance(wire, dict):
+            raise LLMTransportError("invalid native model endpoint policy receipt")
+        append_from = freeze_json_mapping(dict(append))
         counter, compact, physical_window, max_input, standard_input = route
-        if (counter and counter != shape or compact not in {"semantic_checkpoint", "openai_responses"}
-                or any(type(n) is not int or n < 0 for n in (physical_window, max_input, standard_input))):
-            raise LLMTransportError("invalid native auxiliary route descriptor")
         value = NativeBindingPolicy(mode, dialect, profile, strategy, affinity, affinity_profile,
                                     marker, economic, freeze_json_mapping(wire),
                                     NativeRoutePolicy(WireShape(counter) if counter else None, compact,

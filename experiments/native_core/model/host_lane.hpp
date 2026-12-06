@@ -2,6 +2,7 @@
 #include "cache_anchor_book.hpp"
 #include "settings_store.hpp"
 #include "effort_settings.hpp"
+#include "binding_descriptor.hpp"
 #include "usage_ledger.hpp"
 #include "pal_native/model_host_values.hpp"
 #include "pal_native/model_registry.hpp"
@@ -736,6 +737,10 @@ public:
   usage::Reply apply_usage(usage::Command value) noexcept { return usage_ledger_.apply(std::move(value)); }
   HostBindingPolicyReply binding_policy(HostBindingPolicyQuery value) noexcept {
     return registry_.describe_binding(std::move(value.image), std::move(value.query));
+  }
+  HostTypedBindingPolicyReply typed_binding_policy(HostBindingPolicyQuery value) noexcept {
+    auto shape = value.query.shape;
+    return validate_binding_descriptor(binding_policy(std::move(value)), std::move(shape));
   }
   HostCacheLifetimeReply cache_lifetime(HostCacheLifetimeQuery value) noexcept {
     return registry_.describe_cache(std::move(value.image), std::move(value.query));
@@ -2320,6 +2325,11 @@ public:
   settings::Reply apply_settings(settings::Command value) noexcept {
     return wait<settings::Reply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.apply_settings(std::move(value))); },
                                  {settings::Code::unavailable}, {settings::Code::busy});
+  }
+  HostTypedBindingPolicyReply typed_binding_policy(HostBindingPolicyQuery value) noexcept {
+    return wait<HostTypedBindingPolicyReply>(
+        [value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.typed_binding_policy(std::move(value))); }, {{RegistryCode::closed}},
+        {{RegistryCode::capacity}});
   }
   HostBindingPolicyReply binding_policy(HostBindingPolicyQuery value) noexcept {
     return wait<HostBindingPolicyReply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.binding_policy(std::move(value))); },

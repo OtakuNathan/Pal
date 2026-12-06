@@ -922,6 +922,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MODEL_RETAINED_MARKER_KEEPALIVE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_CACHE_LIFETIME_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_BINDING_POLICY_ENABLED", model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_TYPED_BINDING_POLICY_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_SWITCH_ASSESSMENT_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_SETTINGS_STORE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_EFFORT_SETTINGS_OWNER_ENABLED", model_enabled) != 0 ||

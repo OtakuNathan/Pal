@@ -33,6 +33,15 @@ struct HostBindingPolicyQuery {
   BindingPolicyQuery query;
 };
 using HostBindingPolicyReply = RegistryValue<BindingPolicy>;
+// Host-only view of the model image's generic descriptor contract. The
+// assembly/shape ABI is unchanged; private strategy options stay opaque.
+struct HostTypedBindingPolicyReply {
+  RegistryStatus status{};
+  BindingPolicy value{};
+  std::optional<std::vector<std::string>> effort_allowed;
+  std::vector<std::pair<std::string, std::vector<std::string>>> effort_append;
+  std::string diagnostic;
+};
 class RecoveryBinding;
 using RecoveryBindingRef = std::shared_ptr<RecoveryBinding const>;
 struct RecoveryPermit {

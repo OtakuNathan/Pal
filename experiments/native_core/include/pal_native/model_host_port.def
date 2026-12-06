@@ -64,6 +64,7 @@ PAL_HOST_CALL(cache_reminder, reminder::Receipt, reminder::Command)
 PAL_HOST_CALL(cache_anchor, anchor::Reply, anchor::Query)
 
 PAL_HOST_CALL(binding_policy, HostBindingPolicyReply, HostBindingPolicyQuery)
+PAL_HOST_CALL(typed_binding_policy, HostTypedBindingPolicyReply, HostBindingPolicyQuery)
 
 PAL_HOST_CALL(apply_settings, settings::Reply, settings::Command)
 PAL_HOST_CALL(resolve_configured_effort, settings::EffortResolution, settings::EffortQuery)

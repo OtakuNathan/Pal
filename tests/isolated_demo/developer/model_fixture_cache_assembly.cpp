@@ -6,7 +6,7 @@ public:
   CacheLifetime describe_cache(CacheLifetimeQuery) const noexcept override {
     return {77, CacheLifetimeSource::model, keepalive::Terms{.125, 2., 3., 1.5, 77, 4}};
   }
-  BindingPolicy describe_binding(BindingPolicyQuery) const noexcept override {
+  BindingPolicy describe_binding(BindingPolicyQuery query) const noexcept override {
     BindingPolicy result;
     result.valid = true;
     result.mode = "disabled";
@@ -14,6 +14,25 @@ public:
     result.affinity = "none";
     result.wire_options = {{"send_temperature", false}, {"instructions", false}};
     result.route = {"", "semantic_checkpoint", 777000, 700000, 1000};
+    auto choice = query.capabilities.find("fixture_policy_case");
+    if(choice != query.capabilities.end() && choice->is_string()) {
+      auto const& mode = choice->get_ref<std::string const&>();
+      if(mode == "allowed_duplicate") result.wire_options["effort_allowed_levels"] = ir::Json::array({"low", "low"});
+      if(mode == "allowed_empty") result.wire_options["effort_allowed_levels"] = ir::Json::array();
+      if(mode == "transition_missing") result.wire_options["effort_updates"] = true;
+      if(mode == "transition_outside") {
+        result.wire_options["effort_updates"] = true;
+        result.wire_options["effort_allowed_levels"] = ir::Json::array({"low", "high"});
+        result.wire_options["effort_append_from"] = {{"high", ir::Json::array({"max"})}};
+      }
+      if(mode == "route") result.route.counter = "anthropic_messages";
+      if(mode == "mode") result.mode = "mystery";
+      if(mode == "valid") {
+        result.wire_options["effort_updates"] = true;
+        result.wire_options["effort_allowed_levels"] = ir::Json::array({"high", "low"});
+        result.wire_options["effort_append_from"] = {{"high", ir::Json::array({"low", "high"})}};
+      }
+    }
     return result;
   }
   ServiceBinding bind(EndpointConfig config, IoPorts io, std::unique_ptr<ShapeFactory> shape, StrategyAccess strategy) noexcept override {
