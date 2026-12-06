@@ -255,3 +255,24 @@ independent Native Resident service graph remains outstanding, as do the
 remaining generic message owner fields and protocol receipts. The
 Python DTO still reads the same durable legacy fields. No production
 activation or full CTest result is claimed for this ABI.
+
+## 2026-12-06 — Typed merged interjection provenance
+
+Implementation 6565b989, model ABI 86 / IR SONAME 27. Native history
+authors a typed source inventory directly, preserving source IDs, nested
+metadata and optional conversation text. The legacy converter imports
+canonical provenance into this record and retains malformed/noncanonical
+old values in the owner record. Durable export preserves both cases;
+semantic message encoding and model equality omit the source inventory.
+
+Exact detached source build/native-cutover-source-6565b989 and Release
+artifact build/native-cutover-interjection. Evidence:
+- Targeted CTest (turn table, shape repair, four actual images): 6/6.
+- Exception-disabled canonical IR, independent legacy wire, and SDK
+  protocol corpus: 271 passed.
+- Live-extension history, strict model, switch, mapped journal,
+  independent legacy resident and L/R projection: 293 passed.
+- Actual channel-to-followup-and-checkpoint interjection cases: 4 passed.
+- Memcheck of four shape images and standalone turn table passed.
+No state topology changes; no new TLC claim. Full independent Native
+Resident composition and remaining owner metadata are outstanding.

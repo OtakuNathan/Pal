@@ -76,6 +76,17 @@ not invalidate a previously published model projection. This migrates
 conversation provenance storage, not the remaining context and protocol
 receipt fields in the full Message cutover.
 
+## Interjection provenance (IR 27 / model ABI 86)
+
+The native History Owner stores a merged conversation's source inventory
+as typed InterjectionProvenance records with message identity, source-local
+metadata, and optional conversation text. The legacy converter retains
+noncanonical source arrays and other historical values as owner-only JSON.
+The native interjection producer constructs the typed source vector
+directly; only durable/legacy export reconstructs the old nested objects.
+Both canonical and noncanonical source records are excluded from the
+model semantic envelope and its projection equality.
+
 ## Frozen effective L and current R
 
 A native `Request` optionally carries a `FrozenLeftRef`; when present its
