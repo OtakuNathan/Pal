@@ -598,3 +598,42 @@ ABI 87 extension rebuilt and tested from exact f24784a7:
 - Mypy 112 source files clean. Exception-disabled native configuration
   driver CTest and Memcheck passed; zero live blocks and zero errors.
 No state topology change or production activation.
+
+## 2026-12-06 — Native model endpoint catalogue
+
+Implementation 89e861f2; explicit LLMMetadata conversion ed0d2183 and
+field-order parity 78a5d459. Strict native bootstrap no longer constructs
+Peewee endpoint or runtime-settings repositories. Catalogue reads run
+on the existing native model SQLite/FF owner lane, ordered and filtered
+as the legacy database contract. The typed .def generates the 22-column
+storage row, SQL projection, decoder and Portal converter. Each enabled
+row is validated at the existing cold endpoint DTO boundary; arbitrary
+JSON extension values preserve integer precision and metadata. The
+resolver retains immutable, validated LLMEndpointSpec values and
+publishes a refresh only after its full candidate is valid. This removes
+the resident ORM object inventory but does not yet retire the Python
+endpoint-spec validation or LLMRuntime/controller owner.
+
+The first independent real-resident run exposed a legacy
+dataclasses.asdict/deepcopy failure on nested immutable JSON mappings.
+Replaced that reflection in LLMMetadata.to_payload with an explicit
+typed DTO conversion, retaining legacy field order/optional omission.
+No mutable endpoint or compatibility fallback was reintroduced.
+
+Exact ABI 87 extension rebuilt from 89e861f2, detached source advanced
+to ed0d2183 and then 78a5d459 for the Python-only fixes.
+- Endpoint catalogue, settings, switch, strict native model, Responses
+  route and independent legacy resident: 116 passed, no skips after
+  fixing the real CLI turn and cross-shape failures.
+- Final field-order commit retested catalogue/metadata, prompt facts,
+  and independent legacy resident: 15 passed (subset plus prompt tests).
+- Actual legacy-schema fixture covers enabled/disabled ordering, optional
+  columns, Unicode, large JSON integers, immutable external-edit refresh
+  and no partial publication on invalid SQLite or JSON rows. Strict
+  private composition asserts the native repository and sealed specs.
+- Mypy 113 files clean, exception-disabled settings/catalogue driver
+  CTest and Memcheck passed (zero live blocks, zero errors).
+- 7 interleaved runs of 10,000 endpoint DTO admissions, median 126.54 ms
+  from ORM rows vs 1.00 ms from sealed specs. This measures avoidance
+  of repeated validation/conversion only, not provider or turn latency.
+No state topology or production activation change.

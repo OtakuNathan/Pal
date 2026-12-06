@@ -25,6 +25,16 @@ Owns:
 Projection sessions are process-local derived state. Recovery restores L1,
 including native replay envelopes, then rebuilds the projection.
 
+The strict native resident reads its enabled endpoint catalogue on the
+existing native model SQLite owner lane. The typed column contract is
+`endpoint_catalog_fields.def`; SQL selection, row decoding and Portal
+conversion use that same schema. Cold JSON extension values retain their
+original precision at the DTO boundary, and the existing validated
+`LLMEndpointSpec` contract is still enforced. The resident resolver
+receives sealed immutable snapshots, not Peewee model objects; refresh
+prepares the entire candidate before publication. CLI/provisioning
+edits continue to use the existing administrative database contract.
+
 Responses diagnostics record provider-reported `input_transformations` at
 attempt settlement, including native compact and keepalive as separate
 operations. The `llm_input_transformations` service-log event contains item
