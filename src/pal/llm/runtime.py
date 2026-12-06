@@ -1429,12 +1429,16 @@ class LLMRuntime:
                 or fixed.native_history_projection is not None
                 or any(m.prompt_region == PromptRegionIR.SETTLED_HISTORY for m in fixed.messages)):
             return None
-        host = self._native_budget_host(endpoint, fixed)
-        if host is None:
-            if self._native_model_required():
-                assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
-                reason = self.endpoint_invoker.native_model_route(endpoint, self._native_route_request(endpoint, fixed))
+        if self._native_model_required():
+            invoker = self.endpoint_invoker
+            assert isinstance(invoker, ShapeEndpointInvoker)
+            reason = invoker.native_model_route(endpoint, self._native_route_request(endpoint, fixed))
+            if reason is not NativeRouteReason.DIRECT:
                 raise LLMRequestPreparationError(f"native-only request route is not admitted ({reason.value})")
+            host = invoker.native_model_host
+        else:
+            host = self._native_budget_host(endpoint, fixed)
+        if host is None:
             return None
         request = capture.budget_request()
         # Advice never sends. A history binding refusal is the answer to this
