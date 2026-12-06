@@ -84,6 +84,10 @@ def _prepare(cache: object, path: Path, before: str, after: str, edits: list[Any
         raise FilePlanError(f'native mutation plan refused (code={code})')
     if value is None:
         raise FilePlanError('missing native mutation plan receipt')
+    return decode_plan(value)
+
+
+def decode_plan(value: Reply) -> Plan:
     stage, error, content, patch, before_digest, digest, total, matches, applied, failures, standalone, inherited, cancellation = value
     if stage or error or cancellation:
         raise FilePlanError('File mutation plan cancelled.' if cancellation else f'native file mutation planning failed (stage={stage}, error={error})', cancellation=cancellation)

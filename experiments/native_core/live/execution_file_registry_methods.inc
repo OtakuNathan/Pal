@@ -11,7 +11,9 @@ logical::Receipt<file_registry::Error> file_registry_sync(file_registry::Sync re
 logical::Receipt<file_registry::Admission> file_registry_begin(file_registry::Begin request) noexcept {
   LogicalWithoutGil unlock;
   return lane_.file_registry_call<logical::Receipt<file_registry::Admission>>(
-      [request = std::move(request),control=lane_.file_registry_controller()](file_registry::Registry& registry, logical::StorePool& pool) mutable { return registry.begin(pool, std::move(request),std::move(control)); });
+      [request = std::move(request), control = lane_.file_registry_controller()](file_registry::Registry& registry, logical::StorePool& pool) mutable {
+        return registry.begin(pool, std::move(request), std::move(control));
+      });
 }
 logical::Receipt<file_registry::Error> file_registry_finish(file_registry::Finish request) noexcept {
   LogicalWithoutGil unlock;
@@ -42,5 +44,17 @@ logical::Receipt<file_text::Result> file_registry_text(file_text::Request reques
 }
 logical::Status file_registry_cancel(file_registry::Cancel request) noexcept {
   LogicalWithoutGil unlock;
-  return lane_.file_registry_call<logical::Status>([request=std::move(request)](file_registry::Registry& registry,logical::StorePool&) { return registry.cancel(request); });
+  return lane_.file_registry_call<logical::Status>(
+      [request = std::move(request)](file_registry::Registry& registry, logical::StorePool&) { return registry.cancel(request); });
+}
+
+logical::Receipt<file_mutation::Result> file_registry_mutation(file_mutation::Request request) noexcept {
+  LogicalWithoutGil unlock;
+  return lane_.file_registry_mutation(std::move(request));
+}
+
+logical::Receipt<std::optional<file_registry::Effect>> file_registry_effect(file_registry::Cancel request) noexcept {
+  LogicalWithoutGil unlock;
+  return lane_.file_registry_call<logical::Receipt<std::optional<file_registry::Effect>>>(
+      [request = std::move(request)](file_registry::Registry& registry, logical::StorePool&) { return registry.effect(request); });
 }

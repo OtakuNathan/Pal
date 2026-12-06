@@ -7,6 +7,7 @@
 #include "file_io_awaitable.hpp"
 #include "file_read_service.hpp"
 #include "file_text_awaitable.hpp"
+#include "file_mutation_service.hpp"
 #include "snapshot_capture_pool.hpp"
 #include "pal_native/static_flow.hpp"
 #include <uv.h>
@@ -579,6 +580,34 @@ public:
           };
           auto sink = [receipt](R value) noexcept { receipt.deliver(std::move(value)); };
           file_read::start(&loop_, std::move(request), std::move(check), std::move(authorize), std::move(publish), std::move(sink), control);
+        },
+        [](bool stopped) { return R{stopped ? logical::Code::closed : logical::Code::full}; }, logical_shift);
+  }
+  logical::Receipt<file_mutation::Result> file_registry_mutation(file_mutation::Request request) noexcept {
+    using R = logical::Receipt<file_mutation::Result>;
+    if(!file_registry_controller()) return {logical::Code::invalid};
+    return boundary_command<R>(
+        [this, request = std::move(request), control = file_registry_controller()](auto receipt) mutable noexcept {
+          auto authorization = [this](file_mutation::Context& value) {
+            return logical_.inspect<logical::Status>(value.request.store, [&](logical::Store const& store) { return file_mutation::authorize(store, value); });
+          };
+          auto admission = [this](file_mutation::Context& value) {
+            return logical_.inspect<logical::Status>(value.request.store, [&](logical::Store const& store) { return file_mutation::admit(store, value); });
+          };
+          auto publication = [this](file_mutation::Context& value) {
+            return logical_.apply<logical::Status>(value.request.store, [&](logical::Store& store) { return file_mutation::publish(store, value); });
+          };
+          auto sink = [this, receipt](R value) noexcept {
+            if(value.value.context && value.value.context->effect.work_started) {
+              auto const& result = *value.value.context;
+              file_registry_->write([&](file_registry::Registry& registry) noexcept {
+                return registry.retain_effect(result.request.store, {result.effect, static_cast<std::uint64_t>(result.failure), result.owner_code,
+                                                                     result.plan.after_digest, result.plan.total});
+              });
+            }
+            receipt.deliver(std::move(value));
+          };
+          file_mutation::start(&loop_, std::move(request), std::move(authorization), std::move(admission), std::move(publication), std::move(sink), control);
         },
         [](bool stopped) { return R{stopped ? logical::Code::closed : logical::Code::full}; }, logical_shift);
   }

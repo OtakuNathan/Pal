@@ -170,15 +170,19 @@ def test_modern_mutations_do_not_call_reference_algorithms(binding, tmp_path, mo
         registry.close()
 
 
-def test_plan_refusal_has_no_file_or_parent_effect(binding, tmp_path, monkeypatch):
-    from pal.execution import native_file_text
+def test_plan_refusal_has_no_file_or_parent_effect(binding, tmp_path):
     path = tmp_path/'not-created'/'source'
-    registry = FileRegistry(native_registry=NativeFileRegistry(binding, capacity=64))
-    def refused(*args, **kwargs):
-        raise native_file_text.FilePlanError('injected plan refusal')
+    class InvalidInput:
+        def __getattr__(self, name):
+            return getattr(binding, name)
+        def file_registry_mutation(self, request):
+            store, authority, observation, text, commit = request
+            mode, name, before, _, full, covered, edits = text
+            return binding.file_registry_mutation((store, authority, observation,
+                (mode, name, before, b'\xc0\xaf', full, covered, edits), commit))
+    registry = FileRegistry(native_registry=NativeFileRegistry(InvalidInput(), capacity=64))
     try:
         registry.sync('scope', 0, {})
-        monkeypatch.setattr(native_file_text, 'prepare_write', refused)
         result = registry.execute('scope', 0, 'write', 'write', {'file_path':str(path),'content':'new'})
         assert result['status'] == 'error' and not path.parent.exists()
         assert not result.get('context_delivery') and not result.get('effect_receipt')

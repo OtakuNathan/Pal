@@ -101,3 +101,11 @@ END_MEMBER_CALLABLE_GROUP
 BEGIN_MEMBER_CALLABLE_GROUP(file_registry_cancel)
     DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Status, pal::native_v1::execution::file_registry::Cancel)
 END_MEMBER_CALLABLE_GROUP
+
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_mutation)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<pal::native_v1::execution::file_mutation::Result>, pal::native_v1::execution::file_mutation::Request)
+END_MEMBER_CALLABLE_GROUP
+
+BEGIN_MEMBER_CALLABLE_GROUP(file_registry_effect)
+    DECL_MEMBER_FUNCTION(pal::native_v1::execution::logical::Receipt<std::optional<pal::native_v1::execution::file_registry::Effect>>, pal::native_v1::execution::file_registry::Cancel)
+END_MEMBER_CALLABLE_GROUP

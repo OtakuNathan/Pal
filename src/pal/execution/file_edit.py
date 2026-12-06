@@ -10,7 +10,8 @@ import difflib
 import heapq
 import json
 from dataclasses import dataclass, field
-from typing import Any
+from pathlib import Path
+from typing import Any, TYPE_CHECKING
 
 from pal.execution.contracts import CapabilityResult
 from pal.execution.tool_facade import EffectOutcome, ToolExecutionError
@@ -18,6 +19,7 @@ from pal.execution.file_state import (
     FileContentChangedError,
     FileSnapshotReadError,
     FileStateCache,
+    FileState,
     SessionFileStateCache,
     atomic_compare_and_swap_utf8,
     line_number_at_offset,
@@ -33,6 +35,10 @@ from pal.execution.session_state import (
 )
 from pal.shared import RuntimeStatus
 from pal.shared.diagnostics import exception_reason
+
+
+if TYPE_CHECKING:
+    from pal.execution.native_file_text import Plan
 
 
 # Error codes
@@ -83,6 +89,24 @@ class FileEditTool:
                 failures[index] = _err(RuntimeStatus.INVALID, invalid[1], error_code=invalid[0])
         if len(failures) == len(edits):
             return _batch_error(file_path, failures)
+
+        from pal.execution.file_state import file_commit_port
+        from pal.execution.native_logical_state import NativeLogicalState
+        if isinstance(self.cache, SessionFileStateCache) and isinstance(self.cache.backend, NativeLogicalState) and file_commit_port.get() is None:
+            try:
+                resolved = resolve_file_path(file_path)
+            except (OSError, ValueError) as exc:
+                return _err(RuntimeStatus.ERROR, str(exc), error_code='READ_FAILED', file_path=file_path)
+            result = self.cache.backend.mutate_file(resolved, session=self.cache.context.execution_lifetime_id,
+                edits=edits, visible=self.cache.visible_result_ids)
+            if isinstance(result, CapabilityResult):
+                return result
+            plan = result.plan
+            failures.update(plan.errors(result.covered))
+            if not plan.match_count:
+                return _batch_error(file_path, failures)
+            cached_state = FileState(content='', mtime_ns=0, covered_ranges=result.covered, authority_result_ids=result.parents)
+            return self._present(file_path, resolved, edits, failures, cached_state, '', plan.content, list(plan.applied), plan)
 
         # 1. Check that file has been read (cached).
         # Capture presence before get_valid(), because stale entries are
@@ -206,6 +230,12 @@ class FileEditTool:
         else:
             self.cache.mark_read(resolved, new_content)
 
+        return self._present(file_path, resolved, edits, failures, cached_state, cached_content, new_content, applied, plan,
+                             replacements if plan is None else ())
+
+    def _present(self, file_path: str, resolved: Path, edits: list[Any], failures: dict[int, CapabilityResult],
+                 cached_state: FileState, cached_content: str, new_content: str, applied: list[int],
+                 plan: Plan | None, replacements: Any = ()) -> CapabilityResult:
         # 6. Generate unified diff patch.
         patch = plan.patch if plan is not None else _unified_diff(str(resolved), cached_content, new_content)
         failed = _failure_details(failures)

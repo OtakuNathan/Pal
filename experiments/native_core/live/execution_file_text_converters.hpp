@@ -40,12 +40,43 @@ template <> struct Writer<file_text::Result> {
                 static_cast<std::uint64_t>(value.cancellation));
   }
 };
+namespace file_mutation = ::pal::native_v1::execution::file_mutation;
+template <> struct Reader<file_mutation::Request> {
+  static std::optional<file_mutation::Request> from(ContextT& ctx, PyObject* value) {
+    return aggregate<file_mutation::Request, StoreNumber, GrantQuery, file_io::Request, file_text::Request, file_commit::Request>(ctx, value);
+  }
+};
+template <> struct Writer<file_mutation::Result> {
+  static PyObject* to(ContextT& ctx, file_mutation::Result const& value) {
+    if(!value.context)
+      return pack(ctx, static_cast<std::uint64_t>(file_mutation::Failure::cancelled), std::uint64_t{0}, false,
+                  file_commit::Result{file_commit::Stage::cancelled, UV_ECANCELED, 0, false, false, value.cancellation}, file_text::Result{}, Ranges{},
+                  std::vector<std::string>{}, std::uint64_t{0}, std::int64_t{0});
+    auto const& result = *value.context;
+    static const std::vector<std::string> empty;
+    auto const& parents = result.grant ? result.grant->result_ids : empty;
+    return pack(ctx, static_cast<std::uint64_t>(result.failure), static_cast<std::uint64_t>(result.owner_code), result.created, result.effect, result.plan,
+                result.request.text.covered, parents, static_cast<std::uint64_t>(result.observation.stage),
+                static_cast<std::int64_t>(result.observation.error));
+  }
+};
+
 }
 template <> struct py_backend::converter<::pal::native_v1::execution::file_text::Request> {
   static optional<::pal::native_v1::execution::file_text::Request> from(context_t& ctx, PyObject* value) {
     auto result = logical_py_detail::read<::pal::native_v1::execution::file_text::Request>(ctx, value);
     if(!result) return {};
     return optional<::pal::native_v1::execution::file_text::Request>(std::move(*result));
+  }
+};
+}
+
+namespace portal {
+template <> struct py_backend::converter<::pal::native_v1::execution::file_mutation::Request> {
+  static optional<::pal::native_v1::execution::file_mutation::Request> from(context_t& ctx, PyObject* value) {
+    auto result = logical_py_detail::read<::pal::native_v1::execution::file_mutation::Request>(ctx, value);
+    if(!result) return {};
+    return optional<::pal::native_v1::execution::file_mutation::Request>(std::move(*result));
   }
 };
 }

@@ -23,7 +23,7 @@ template <class T> struct List {
     return true;
   }
 };
-inline std::string_view view(file_io::Buffer const& value) noexcept { return {value.size ? value.bytes.get() : "", value.size}; }
+using file_buffer::view;
 inline bool append(file_io::Buffer& out, std::string_view value) noexcept { return out.append(value.data(), value.size()); }
 inline std::array<char, 64> digest(std::string_view value) noexcept {
   edge::digest_detail::Sha256 hash;
@@ -271,6 +271,9 @@ struct Request {
   bool full = false;
   logical::Ranges covered;
   std::vector<Edit> edits;
+  file_io::Buffer observed;
+  bool native_preimage = false;
+  std::string_view preimage() const noexcept { return native_preimage ? file_buffer::view(observed) : std::string_view(before.value); }
 };
 enum class Error : std::uint64_t { none, not_found, multiple, partial, overlap, no_change };
 struct EditFailure {
@@ -329,7 +332,7 @@ inline bool authority(Request const& request, std::string_view after, Lines cons
   std::ptrdiff_t delta = 0;
   for(std::size_t i = 0; i < replacements.size; ++i) {
     auto r = replacements[i];
-    if(!removed.push(old_lines.range(request.before.value, r.start, r.end))) return false;
+    if(!removed.push(old_lines.range(request.preimage(), r.start, r.end))) return false;
     auto start = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(r.start) + delta);
     auto length = request.edits[r.index].new_text.value.size();
     if(!result.standalone.push(new_lines.range(after, start, start + length))) return false;
@@ -380,7 +383,7 @@ inline bool edit(Request const& request, Lines const& old_lines, Result& result)
     auto const& e = request.edits[i];
     if(!e.enabled) continue;
     List<Replacement> found;
-    if(!offsets(request.before.value, e.old_text.value, found, i)) return false;
+    if(!offsets(request.preimage(), e.old_text.value, found, i)) return false;
     auto& failure = result.failures[i];
     failure.match_count = found.size;
     if(!found.size) {
@@ -393,7 +396,7 @@ inline bool edit(Request const& request, Lines const& old_lines, Result& result)
     }
     bool permitted = true;
     for(std::size_t j = 0; j < found.size; ++j) {
-      auto r = old_lines.range(request.before.value, found[j].start, found[j].end);
+      auto r = old_lines.range(request.preimage(), found[j].start, found[j].end);
       if(!failure.required.push(r)) return false;
       permitted &= request.full ||
                    std::any_of(request.covered.begin(), request.covered.end(), [&](auto c) noexcept { return c.first <= r.first && c.second >= r.second; });
@@ -428,13 +431,13 @@ inline bool edit(Request const& request, Lines const& old_lines, Result& result)
   std::size_t cursor = 0;
   for(std::size_t i = 0; i < n; ++i) {
     auto r = matches[i];
-    if(!append(result.content, std::string_view(request.before.value).substr(cursor, r.start - cursor)) ||
+    if(!append(result.content, std::string_view(request.preimage()).substr(cursor, r.start - cursor)) ||
        !append(result.content, request.edits[r.index].new_text.value))
       return false;
     cursor = r.end;
   }
-  if(!append(result.content, std::string_view(request.before.value).substr(cursor))) return false;
-  if(view(result.content) == request.before.value) {
+  if(!append(result.content, std::string_view(request.preimage()).substr(cursor))) return false;
+  if(view(result.content) == request.preimage()) {
     for(std::size_t i = 0; i < n; ++i) result.failures[matches[i].index].error = Error::no_change;
     result.content = {};
     return true;
@@ -454,11 +457,11 @@ inline bool edit(Request const& request, Lines const& old_lines, Result& result)
     for(std::size_t j = 0; j < current.size; ++j)
       if(!f.current.push(new_lines.range(view(result.content), current[j].start, current[j].end))) return false;
   }
-  Diff diff{request.before.value, view(result.content), request.path, old_lines, new_lines};
+  Diff diff{request.preimage(), view(result.content), request.path, old_lines, new_lines};
   return diff.render(result.patch);
 }
 inline bool compute(Request const& request, Result& result) noexcept {
-  bool valid = request.mode <= 1 && utf8(request.before.value) && utf8(request.after.value);
+  bool valid = request.mode <= 1 && utf8(request.preimage()) && utf8(request.after.value);
   for(auto const& e : request.edits)
     valid &= utf8(e.old_text.value) && utf8(e.new_text.value) && (!e.enabled || (!e.old_text.value.empty() && e.old_text.value != e.new_text.value));
   for(auto const& r : request.covered) valid &= r.first > 0 && r.second >= r.first;
@@ -468,8 +471,8 @@ inline bool compute(Request const& request, Result& result) noexcept {
     return true;
   }
   Lines old_lines;
-  if(!old_lines.build(request.before.value)) return false;
-  result.before_digest = digest(request.before.value);
+  if(!old_lines.build(request.preimage())) return false;
+  result.before_digest = digest(request.preimage());
   if(request.mode == 1) {
     if(!edit(request, old_lines, result)) return false;
   } else {
@@ -477,7 +480,7 @@ inline bool compute(Request const& request, Result& result) noexcept {
     Lines new_lines;
     if(!new_lines.build(view(result.content))) return false;
     result.total = static_cast<Line>(new_lines.values.size);
-    Diff diff{request.before.value, view(result.content), request.path, old_lines, new_lines};
+    Diff diff{request.preimage(), view(result.content), request.path, old_lines, new_lines};
     if(!diff.render(result.patch)) return false;
   }
   result.after_digest = digest(view(result.content));

@@ -66,6 +66,10 @@ class NativeFileCommit:
         _status('file commit', code)
         if value is None:
             raise RuntimeError('missing native file commit receipt')
+        self.check(path, lock_root, bucket, value)
+
+    @staticmethod
+    def check(path: Path, lock_root: Path, bucket: int, value: CommitResult) -> None:
         raw_stage, uv_error, system_error, applied, directory_synced, cancellation, work_started, symbol = value
         try:
             stage = CommitStage(raw_stage)

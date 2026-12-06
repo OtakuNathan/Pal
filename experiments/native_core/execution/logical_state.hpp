@@ -378,14 +378,16 @@ public:
     });
     return {Code::ok, true};
   }
-  [[nodiscard]] Status invalidate(FileKey const& q) {
-    auto found = sessions_.find(q.session);
+  [[nodiscard]] Status invalidate(FileKey const& q) { return invalidate_file(q.session, q.file); }
+  // Synchronous non-escaping views into the owning mutation request.
+  [[nodiscard]] Status invalidate_file(std::string const& session, std::string const& file) {
+    auto found = sessions_.find(session);
     if(found == sessions_.end()) return {Code::ok, true};
     if(!mutating()) return {Code::stale};
     auto& s = found->second;
-    s.snapshots.erase(q.file);
+    s.snapshots.erase(file);
     for(auto it = s.leases.begin(); it != s.leases.end();) {
-      if(it->second.file_key == q.file) it = s.leases.erase(it);
+      if(it->second.file_key == file) it = s.leases.erase(it);
       else ++it;
     }
     return {Code::ok, true};

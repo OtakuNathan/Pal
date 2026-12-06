@@ -25,6 +25,11 @@ def test_admitted_cancel_waits_for_physical_write_and_retains_effect(native_modu
         def file_registry_commit(self, request):
             path, _, bucket, old, new, parents = request
             return gate.native_transport.file_registry_commit((path, os.fsencode(lock_root), bucket, old, new, parents))
+        def file_registry_mutation(self, request):
+            store, authority, observation, text, commit = request
+            path, _, bucket, old, new, parents = commit
+            return gate.native_transport.file_registry_mutation((store, authority, observation, text,
+                (path, os.fsencode(lock_root), bucket, old, new, parents)))
     registry = FileRegistry(native_registry=NativeFileRegistry(Binding(), capacity=64))
     source = tmp_path/'source'
     source.write_text('old\n')

@@ -37,6 +37,15 @@ template <> struct Writer<file_registry::Visibility::value_type> {
     return write(ctx, std::vector<std::string>(value.begin(), value.end()));
   }
 };
+template <> struct Writer<file_registry::Effect> {
+  static PyObject* to(ContextT& ctx, file_registry::Effect const& value) {
+    // Commit's writer is declared later in the shared Portal codec includes.
+    auto const& e = value.physical;
+    return pack(ctx, static_cast<std::uint64_t>(e.stage), static_cast<std::int64_t>(e.uv_error), static_cast<std::int64_t>(e.system_error), e.applied,
+                e.directory_synced, static_cast<std::uint64_t>(e.cancellation), e.work_started, value.failure, static_cast<std::uint64_t>(value.owner_code),
+                std::string(value.digest.data(), 64), value.total);
+  }
+};
 template <> struct Writer<file_registry::Admission> {
   static PyObject* to(ContextT& ctx, file_registry::Admission const& value) { return pack(ctx, value.error, value.ticket, value.store, value.visible); }
 };

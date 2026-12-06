@@ -1,6 +1,7 @@
 #pragma once
 #include "owner_cell.hpp"
 #include "file_cancellation.hpp"
+#include "file_buffer.hpp"
 #include <uv.h>
 #include <array>
 #include <cerrno>
@@ -39,6 +40,9 @@ struct Request {
   std::optional<Bytes> expected;
   Bytes replacement;
   bool create_parents;
+  // Native service transfers storage; Portal retains its owning byte-string ABI.
+  file_buffer::Buffer observed, planned;
+  bool native_payload = false;
 };
 enum class Stage : std::uint64_t {
   none,
@@ -252,7 +256,7 @@ struct Utf8 {
     } else valid = false;
   }
 };
-inline Stage compare(std::string const& path, std::string const& expected) noexcept {
+inline Stage compare(std::string const& path, std::string_view expected) noexcept {
   const auto opened = fs([&](uv_fs_t* request) noexcept {
     int flags = O_RDONLY;
 #ifdef O_NONBLOCK
@@ -312,7 +316,7 @@ inline void transaction(State& state, Temporary& temporary) {
     error(state, Stage::temporary_open, code);
     return;
   }
-  auto const& bytes = input.replacement.value;
+  auto bytes = input.native_payload ? file_buffer::view(input.planned) : std::string_view(input.replacement.value);
   for(std::size_t offset = 0; offset < bytes.size();) {
     auto buffer = uv_buf_init(const_cast<char*>(bytes.data() + offset), static_cast<unsigned>(std::min<std::size_t>(bytes.size() - offset, 65536)));
     auto count = fs([&](uv_fs_t* request) noexcept { return uv_fs_write(nullptr, request, temporary.descriptor.value, &buffer, 1, -1, nullptr); });
@@ -342,7 +346,8 @@ inline void transaction(State& state, Temporary& temporary) {
       error(state, Stage::source_mode, code);
       return;
     }
-    if(auto mismatch = compare(input.path.value, input.expected->value); mismatch != Stage::none) {
+    if(auto mismatch = compare(input.path.value, input.native_payload ? file_buffer::view(input.observed) : std::string_view(input.expected->value));
+       mismatch != Stage::none) {
       error(state, mismatch, 0);
       return;
     }

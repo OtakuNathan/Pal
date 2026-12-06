@@ -1,5 +1,5 @@
 #pragma once
-#include "file_cancellation.hpp"
+#include "file_commit.hpp"
 #include "logical_state.hpp"
 #define SM_DEF "file_registry_phase.inc"
 #include "jacquard/machine.hpp"
@@ -80,6 +80,20 @@ struct Finish {
 struct Configure {
   std::uint64_t capacity;
 };
+// Fixed receipt slots are reserved before effects. The final callback stores
+// POD facts without allocation, before any Portal/Python presentation work.
+struct Effect {
+  file_commit::Result physical;
+  std::uint64_t failure = 0;
+  Code owner_code = Code::ok;
+  std::array<char, 64> digest{};
+  logical::Line total = 0;
+};
+struct Retained {
+  std::string operation;
+  Effect value;
+  bool ready = false;
+};
 // The same subset relation as the exported file engine: rendering offsets
 // do not grant source text. Only the canonical line geometry is authority.
 inline Error proof(Delivery const& original, Delivery const& delivered) noexcept {
@@ -118,6 +132,8 @@ class Registry final {
     std::uint64_t ticket = 0;
     std::string operation;
     file_cancellation::Control control{};
+    std::array<Retained, 64> effects{};
+    std::size_t effect_slot = 64;
   };
   Phase lifetime_;
   std::map<std::string, std::unique_ptr<OwnerCell<Scope>>, std::less<>> scopes_;
@@ -197,6 +213,12 @@ public:
         it = old.staged.erase(it);
       } else ++it;
     }
+    for(auto& retained : old.effects) {
+      if(retained.ready && !keep.contains(retained.operation)) {
+        old.retired_operations.insert(retained.operation);
+        retained = {};
+      }
+    }
     const auto previous = old.store;
     old.store = candidate.value;
     old.live = std::move(live);
@@ -220,9 +242,16 @@ public:
       if(request.action != "read" && request.action != "edit" && request.action != "write") return {Code::ok, {Error::action}};
       if(request.operation.empty()) return {Code::ok, {Error::result}};
       if(!next_) return {Code::overflow};
+      std::size_t slot = scope.effects.size();
+      for(std::size_t i = 0; i < scope.effects.size(); ++i) {
+        if(scope.effects[i].ready && scope.effects[i].operation == request.operation) return {Code::ok, {Error::already}};
+        if(request.action != "read" && !scope.effects[i].ready) slot = i;
+      }
+      if(request.action != "read" && slot == scope.effects.size()) return {Code::ok, {Error::capacity}};
       Admission result{Error::none, next_, scope.store, scope.visible};
       scope.operation = std::move(request.operation);
       scope.control = std::move(control);
+      scope.effect_slot = slot;
       scope.ticket = next_++;
       require(scope.phase.dispatch<Phase::Event::Start>());
       return {Code::ok, std::move(result)};
@@ -239,13 +268,42 @@ public:
       return {Code::ok, true};
     });
   }
+  [[nodiscard]] bool retain_effect(StoreNumber store, Effect value) noexcept {
+    for(auto const& [_, cell] : scopes_) {
+      bool matched = cell->write([&](Scope& scope) noexcept {
+        if(scope.store != store || scope.phase.state() != Phase::State::Running || scope.effect_slot >= scope.effects.size()) return false;
+        auto& retained = scope.effects[scope.effect_slot];
+        retained.value = value;
+        retained.ready = true;
+        return true;
+      });
+      if(matched) return true;
+    }
+    return false; // Local tools have no registry operation identity.
+  }
+  [[nodiscard]] Receipt<std::optional<Effect>> effect(Cancel const& query) const noexcept {
+    auto found = scopes_.find(query.scope);
+    if(found == scopes_.end()) return {Code::ok, {}};
+    return found->second->read([&](Scope const& scope) -> Receipt<std::optional<Effect>> {
+      if(scope.phase.state() == Phase::State::Running && scope.operation == query.operation && scope.effect_slot < scope.effects.size()) {
+        auto const& active = scope.effects[scope.effect_slot];
+        return {Code::ok, active.ready ? std::optional<Effect>{active.value} : std::nullopt};
+      }
+      for(auto const& retained : scope.effects)
+        if(retained.ready && retained.operation == query.operation) return {Code::ok, retained.value};
+      return {Code::ok, {}};
+    });
+  }
   [[nodiscard]] Receipt<Error> finish(Finish request) {
     auto found = scopes_.find(request.scope);
     if(found == scopes_.end()) return {Code::ok, Error::ticket};
     return found->second->write([&request](Scope& scope) -> Receipt<Error> {
       if(scope.phase.state() != Phase::State::Running || !request.ticket || request.ticket != scope.ticket) return {Code::ok, Error::ticket};
       if(request.delivery) scope.staged.emplace(scope.operation, std::move(*request.delivery));
-      scope.operation.clear();
+      if(scope.effect_slot < scope.effects.size() && scope.effects[scope.effect_slot].ready)
+        scope.effects[scope.effect_slot].operation = std::move(scope.operation);
+      else scope.operation.clear();
+      scope.effect_slot = scope.effects.size();
       scope.control = {};
       scope.ticket = 0;
       require(scope.phase.dispatch<Phase::Event::Finish>());

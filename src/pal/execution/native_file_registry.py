@@ -25,6 +25,7 @@ class NativeFileRegistryBinding(NativeFileOperationBinding, Protocol):
     def file_registry_sync(self, request: SyncValue) -> tuple[int, int | None]: ...
     def file_registry_begin(self, request: BeginValue) -> tuple[int, AdmissionValue | None]: ...
     def file_registry_finish(self, request: FinishValue) -> tuple[int, int | None]: ...
+    def file_registry_effect(self, request: tuple[str, str]) -> tuple[int, tuple[Any, ...] | None]: ...
     def file_registry_cancel(self, request: tuple[str, str]) -> tuple[int, bool | None]: ...
     def file_registry_close(self) -> tuple[int, int | None]: ...
 
@@ -169,5 +170,21 @@ class NativeFileRegistry:
             if result.get('context_delivery'):
                 delivered = _delivery(result['context_delivery'])
             return result
+        except Exception as exc:
+            code, retained = self._binding.file_registry_effect((scope, operation_id))
+            if code or retained is None:
+                raise
+            stage, uv_error, system_error, applied, synced, cancellation, started, failure, owner_code, digest, total = retained
+            # This is the exact native operation receipt, already retained
+            # before Portal conversion. A presentation failure cannot turn a
+            # known replacement into a blind retry.
+            reason = 'File execution finished, but presenting its result failed; inspect the retained receipt before retrying.'
+            return {'status': 'error', 'text': reason, 'llm_text': reason,
+                'structured': {'error_code': 'FILE_PRESENTATION_FAILED', 'presentation_failure': str(exc),
+                    'stage': stage, 'uv_error': uv_error, 'system_error': system_error, 'applied': applied,
+                    'directory_synced': synced, 'work_started': started, 'cancellation': cancellation,
+                    'native_failure': failure, 'owner_code': owner_code, 'digest': digest, 'total_lines': total},
+                'effect_receipt': {'outcome': 'applied' if applied else 'unknown', 'receipt': {}},
+                'recovery_hint': 'Read the current file and reconcile this operation; do not repeat an applied write.'}
         finally:
             _receipt('finish file execution', self._binding.file_registry_finish((scope, ticket, delivered)))
