@@ -564,3 +564,37 @@ same verified local development package as the model settings build.
   reports zero errors, zero definite/indirect/possible loss, 200 bytes
   still reachable (as in the journal FF lane baseline).
 No state topology change or production activation.
+
+## 2026-12-06 — Native typed startup configuration
+
+Implementation f24784a7. The native bootstrap no longer calls the
+portable TOML loader for its resident configuration. A single native
+typed field schema declares the 33 configuration fields and defaults,
+drives the exception-disabled parser, and generates the Portal
+converter. The C++ loader is also available through the independent
+pal_native_config library; its standalone driver has no libpython
+dependency. Missing/corrupt file behavior preserves legacy defaults
+with distinguishable typed receipts and warnings rather than silent
+parse success. Valid scalar coercion and URL/schedule normalization
+are compared against the independent Python loader. Nonfinite,
+unrepresentable and non-scalar text inputs are explicit native
+refusals/normalizations, not unsupported values silently accepted.
+Python still receives the existing RuntimeConfig value DTO while the
+enclosing resident service owners are being migrated; this is not
+completion of the entire configuration/module owner.
+
+Build uses toml++ 3.x headers, header-only. Matching local Debian
+3.4.0+ds-0.2+b1 development package was SHA256 verified and extracted
+under build/dependencies; no system install. CMake and wheel accept
+PAL_NATIVE_TOMLPLUSPLUS_INCLUDE_DIR. Actual build flags verified
+-fno-exceptions, TOML_EXCEPTIONS=0 and TOML_HEADER_ONLY=1.
+
+ABI 87 extension rebuilt and tested from exact f24784a7:
+- Native/portable configuration, wizard, native identity, strict
+  model and independent legacy resident: 107 passed, no skips.
+- All 33 native values tested against portable defaults and overrides;
+  legacy aliases, valid scalar/temporal conversions, malformed file,
+  negative/duplicate schedule and URL normalization and diagnostics.
+- Mypy 112 source files clean. Exception-disabled native configuration
+  driver CTest and Memcheck passed; zero live blocks and zero errors.
+No state topology change or production activation.

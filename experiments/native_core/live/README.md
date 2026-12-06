@@ -516,3 +516,25 @@ spelling by collecting detached read expectations and writes, then
 committing one native batch. Native failures carry SQLite status, cleanup
 status and write extent. A failure with unknown commit extent is not
 reported as rollback success.
+
+### Native startup runtime configuration
+
+The live Portal extension and independent resident-owner configuration
+build require toml++ 3.x headers (header-only, no TOML shared library).
+Set `PAL_NATIVE_TOMLPLUSPLUS_INCLUDE_DIR` to a local include directory
+containing `toml++/toml.hpp`, either as a CMake cache variable or the
+wheel-build environment variable. The build never downloads dependencies.
+
+`pal_native_config` is compiled with `-fno-exceptions` and
+`TOML_EXCEPTIONS=0`. The typed schema is
+`include/pal_native/runtime_config_fields.def`; it declares persisted
+keys, native types and defaults and also generates the Portal output
+converter. Native bootstrap loads the file before composition. Missing
+configuration uses the declared defaults; malformed or unreadable
+configuration has an explicit receipt and warning. Field normalization
+reports refused values and dropped schedule entries. Scalar conversion
+and URL/schedule normalization preserve supported legacy inputs;
+nonfinite or unrepresentable numeric values and non-scalar values for
+text fields are explicitly refused rather than silently manufacturing
+data. The original portable loader remains available for setup and
+independent legacy parity tests.
