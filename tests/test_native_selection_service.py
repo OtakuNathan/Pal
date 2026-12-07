@@ -323,3 +323,46 @@ def test_catalogue_effort_commit_refuses_stale_and_unregistered_levels(native_mo
         assert runtime.think_level == rows(path)["think_level:a"] == "high"
     finally:
         runtime.close()
+
+
+def test_catalogue_output_query_matches_portable_limits_without_facade_route(native_module, tmp_path, monkeypatch):
+    from tests.test_model_switch import Settings
+    sources = (endpoint("a"), endpoint("b", max_output_tokens=None, context_window=32000),
+               endpoint("c", max_output_tokens=None, context_window=None),
+               endpoint("d", max_output_tokens=None, context_window=100000))
+    config = RuntimeConfig(runtime_root=tmp_path, fallback_max_output_tokens=2048)
+    host = NativeModelHost(native_module)
+    host.configure_secrets(tmp_path)
+    settings = NativeRuntimeSettingsRepository(host, prepare_database(tmp_path / "native.sqlite"))
+    settings.set_active_llm_endpoint_id("a")
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("an output-limit query must not select a Python route or perform provider I/O")
+
+    native = LLMRuntime(EndpointResolver(endpoints=sources), settings, config=config,
+        endpoint_invoker=ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden),
+            native_model_host=host, native_model_auto=True, native_model_required=True,
+            native_projection_bridge=NativeProjectionBridge(host, direct=True)))
+    portable = LLMRuntime(EndpointResolver(endpoints=sources), Settings("a"), config=config,
+        endpoint_invoker=ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden)))
+    try:
+        generation = native.cache_profile_generation
+        assert host.owns_catalogue_output
+        monkeypatch.setattr(native, "_enabled_endpoints_for_preference", forbidden)
+        for preferred in (None, "a", "b", "c", "d", "missing", " ", " b "):
+            assert native.resolve_max_output_tokens(preferred_endpoint_id=preferred) == portable.resolve_max_output_tokens(preferred_endpoint_id=preferred)
+            with monkeypatch.context() as patch:
+                patch.setattr(native, "resolve_max_output_tokens", forbidden)
+                for requested in (None, 1, 8192, 65536, 2**100):
+                    assert native.resolve_output_budget(preferred_endpoint_id=preferred, requested=requested) == portable.resolve_output_budget(
+                        preferred_endpoint_id=preferred, requested=requested)
+        for requested in (0, -1):
+            with pytest.raises(ValueError, match="Requested output budget must be positive"):
+                native.resolve_output_budget(requested=requested)
+        assert host.read_catalogue_output((generation + 1, "a", None, 2048))[0] == NativeCatalogCode.STALE
+        assert host.read_catalogue_output((generation, "a", 0, 2048))[0] == NativeCatalogCode.INVALID
+        assert host.read_catalogue_output((generation, "b", None, 2048)) == (NativeCatalogCode.OK, 32000, 32000)
+        assert native.resolve_output_budget(preferred_endpoint_id="c") == 2048
+    finally:
+        native.close()
+        portable.close()

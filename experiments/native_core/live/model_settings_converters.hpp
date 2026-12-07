@@ -460,6 +460,35 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueR
     return history_py_detail::checked(Py_BuildValue("(iN)", static_cast<int>(value.code), endpoint));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueOutputQuery> {
+  using Value = ::pal::native_v1::model::HostCatalogueOutputQuery;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 4)) return {};
+    auto generation = history_py_detail::integer(PyTuple_GET_ITEM(raw, 0));
+    std::optional<std::string> preferred;
+    if(auto* value = PyTuple_GET_ITEM(raw, 1); value != Py_None) {
+      auto parsed = catalog_py_detail::text(ctx, value);
+      if(!parsed) return {};
+      preferred = std::move(*parsed);
+    }
+    std::optional<std::uint64_t> requested;
+    if(auto* value = PyTuple_GET_ITEM(raw, 2); value != Py_None) {
+      auto parsed = history_py_detail::integer(value);
+      if(!parsed) return {};
+      requested = *parsed;
+    }
+    auto fallback = history_py_detail::integer(PyTuple_GET_ITEM(raw, 3));
+    if(!generation || !fallback) return {};
+    return Value{*generation, std::move(preferred), requested, *fallback};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueOutputReceipt> {
+  static PyObject* to(context_t&, ::pal::native_v1::model::HostCatalogueOutputReceipt value) {
+    auto* limit = value.endpoint_limit ? PyLong_FromUnsignedLongLong(*value.endpoint_limit) : Py_NewRef(Py_None);
+    if(!limit) return nullptr;
+    return history_py_detail::checked(Py_BuildValue("(iNK)", static_cast<int>(value.code), limit, static_cast<unsigned long long>(value.budget)));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueEffortCommit> {
   using Value = ::pal::native_v1::model::HostCatalogueEffortCommit;
   static optional<Value> from(context_t& ctx, PyObject* raw) {

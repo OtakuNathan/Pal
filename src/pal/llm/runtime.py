@@ -324,7 +324,7 @@ class LLMRuntime:
         if self._selection_store() is not None:
             assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
             host = self.endpoint_invoker.native_model_host
-            if host is None or not host.owns_terminal_selection or not host.owns_catalogue_effort:
+            if host is None or not host.owns_terminal_selection or not host.owns_catalogue_effort or not host.owns_catalogue_output:
                 raise RuntimeError("native terminal model settings owner unavailable")
             if type(self.usage_ledger) is LLMUsageLedger:
                 self.usage_ledger = NativeUsageLedger(host, scope=self.usage_ledger.scope)
@@ -2071,8 +2071,33 @@ class LLMRuntime:
             levels = self.thinking_levels_snapshot()
         return LLMTurnSettings(thinking_levels=levels, cache_policy=self.cache_policy_snapshot())
 
+    def _catalogue_output(self, preferred_endpoint_id: str | None, requested: int | None) -> tuple[int | None, int]:
+        invoker = self.endpoint_invoker
+        assert isinstance(invoker, ShapeEndpointInvoker)
+        host = invoker.native_model_host
+        if host is None:
+            raise LLMRequestPreparationError("native catalogue output owner unavailable")
+        invalid_requested = requested is not None and requested < 1
+        preferred = str(preferred_endpoint_id).strip() if preferred_endpoint_id else None
+        ceiling = (1 << 64) - 1
+        code, limit, budget = host.read_catalogue_output((self.cache_profile_generation, preferred,
+            0 if invalid_requested else min(int(requested), ceiling) if requested is not None else None,
+            min(int(self.config.fallback_max_output_tokens), ceiling)))
+        status = NativeCatalogCode(code)
+        if status is NativeCatalogCode.STALE:
+            raise LLMEndpointSpecStaleError("native output catalogue generation is stale")
+        if status is NativeCatalogCode.INVALID and invalid_requested:
+            raise ValueError("Requested output budget must be positive")
+        if status is not NativeCatalogCode.OK:
+            raise LLMRequestPreparationError(f"native catalogue output {status.name.lower()}")
+        if budget < 1:
+            raise LLMRequestPreparationError("native catalogue output omitted its budget")
+        return limit, budget
+
     def resolve_output_budget(self, *, preferred_endpoint_id: str | None = None,
         preferred_endpoint_source: str | None = None, requested: int | None = None) -> int:
+        if self._selection_store() is not None:
+            return self._catalogue_output(preferred_endpoint_id, requested)[1]
         limit = self.resolve_max_output_tokens(preferred_endpoint_id=preferred_endpoint_id,
             preferred_endpoint_source=preferred_endpoint_source)
         if requested is not None:
@@ -2087,6 +2112,8 @@ class LLMRuntime:
         preferred_endpoint_id: str | None = None,
         preferred_endpoint_source: str | None = None,
     ) -> int | None:
+        if self._selection_store() is not None:
+            return self._catalogue_output(preferred_endpoint_id, None)[0]
         endpoints = self._enabled_endpoints_for_preference(
             preferred_endpoint_id=preferred_endpoint_id,
             preferred_endpoint_source=preferred_endpoint_source,

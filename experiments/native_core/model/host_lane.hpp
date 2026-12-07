@@ -888,6 +888,10 @@ public:
     if(pending_catalog_) return {HostCatalogCode::busy};
     return endpoint_configuration_.select_route(std::move(value), selection_.active());
   }
+  HostCatalogueOutputReceipt read_catalogue_output(HostCatalogueOutputQuery value) noexcept {
+    if(pending_catalog_) return {HostCatalogCode::busy};
+    return endpoint_configuration_.output_budget(std::move(value), selection_.active());
+  }
   HostCatalogueEffortReceipt write_catalogue_effort(HostCatalogueEffortCommit value) noexcept {
     if(pending_catalog_ || pending_selection_) return {HostCatalogCode::busy};
     auto route = endpoint_configuration_.select_route({value.generation, std::move(value.endpoint), false}, selection_.active());
@@ -3425,6 +3429,11 @@ public:
   GenerationCallReceipt generation_call(GenerationCallCommand value) noexcept {
     return wait<GenerationCallReceipt>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.generation_call(std::move(value))); },
                                        {GenerationCallCode::closed}, {GenerationCallCode::capacity});
+  }
+  HostCatalogueOutputReceipt read_catalogue_output(HostCatalogueOutputQuery value) noexcept {
+    return wait<HostCatalogueOutputReceipt>(
+        [value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.read_catalogue_output(std::move(value))); },
+        {HostCatalogCode::closed}, {HostCatalogCode::busy});
   }
   HostCatalogueEffortReceipt write_catalogue_effort(HostCatalogueEffortCommit value) noexcept {
     return wait<HostCatalogueEffortReceipt>(

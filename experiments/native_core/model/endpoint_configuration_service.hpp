@@ -78,6 +78,22 @@ public:
     }
     return {HostCatalogCode::ok, std::move(selected)};
   }
+  [[nodiscard]] HostCatalogueOutputReceipt output_budget(HostCatalogueOutputQuery query, std::optional<std::string> active) const {
+    auto route = select_route({query.generation, std::move(query.preferred), false}, std::move(active));
+    if(route.code != HostCatalogCode::ok) return {route.code};
+    if(!query.fallback || (query.requested && !*query.requested)) return {HostCatalogCode::invalid};
+    std::optional<std::uint64_t> limit;
+    if(route.endpoint) {
+      auto const& row = entries_.find(*route.endpoint)->second;
+      if(!row.generation_rules || !row.budget_rules) return {HostCatalogCode::invalid};
+      if(row.generation_rules->output_limit) limit = row.generation_rules->output_limit;
+      else if(row.budget_rules->watermark) limit = row.budget_rules->watermark;
+    }
+    auto ceiling = limit.value_or(query.requested ? policy::maximum_output_tokens : query.fallback);
+    auto budget = std::min(ceiling, policy::maximum_output_tokens);
+    if(query.requested) budget = std::min(budget, *query.requested);
+    return {HostCatalogCode::ok, limit, budget};
+  }
   [[nodiscard]] HostCatalogReplayReceipt replay_policy(HostCatalogReplayQuery query) const {
     if(!matches(query.endpoint, query.digest, query.generation)) return {HostCatalogCode::stale};
     auto it = entries_.find(query.endpoint);

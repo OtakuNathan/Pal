@@ -4,6 +4,7 @@
 #include <optional>
 
 namespace pal::native_v1::model::policy {
+inline constexpr std::uint64_t maximum_output_tokens = 65535;
 enum class Code { ok, configured_level_required, invalid_snapshot, invalid_level, unsupported_context, unsupported_budget, invalid_budget, invalid_limits };
 enum class Configured { unresolved, invalid, selected };
 struct Rules {

@@ -15,7 +15,6 @@ EffortSettingDecision resolve_effort_setting(EffortSettingInput input) noexcept 
   return {EffortSettingCode::ok, std::move(effective), true};
 }
 Decision compile(Input input) noexcept {
-  constexpr std::uint64_t maximum_output = 65535;
   constexpr auto level_count = static_cast<unsigned>(ir::Thinking::max) + 1;
   if(!input.rules.levels || (input.rules.levels >> level_count) || !input.output) return {Code::invalid_limits};
   auto context = input.context ? input.context : input.rules.default_context;
@@ -33,7 +32,7 @@ Decision compile(Input input) noexcept {
       return {Code::invalid_snapshot};
   }
   if(level && (static_cast<unsigned>(*level) >= level_count || !(input.rules.levels & (1u << static_cast<unsigned>(*level))))) return {Code::invalid_level};
-  auto output = std::min(input.output, maximum_output);
+  auto output = std::min(input.output, maximum_output_tokens);
   if(input.rules.output_limit) output = std::min(output, input.rules.output_limit);
   if(budget) {
     if(!input.rules.manual_budget) return {Code::unsupported_budget};

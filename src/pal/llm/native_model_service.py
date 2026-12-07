@@ -424,6 +424,8 @@ CatalogEndpointFacts = (
 )
 CatalogueRouteQuery = tuple[int, str | None, bool]
 CatalogueRouteReceipt = tuple[int, str | None]
+CatalogueOutputQuery = tuple[int, str | None, int | None, int]
+CatalogueOutputReceipt = tuple[int, int | None, int]
 CatalogReplayQuery = tuple[str, str, int, bool | None]
 CatalogReplayReceipt = tuple[int, ReplayPinValue | None]
 CatalogUpdateValue = tuple[int, tuple[CatalogEndpointFacts, ...]]
@@ -1203,6 +1205,7 @@ class NativeModelBinding(Protocol):
     def configure_catalog(self, value: CatalogUpdateValue) -> CatalogReceiptValue: ...
     def catalog_replay_policy(self, value: CatalogReplayQuery) -> CatalogReplayReceipt: ...
     def select_catalogue_route(self, value: CatalogueRouteQuery) -> CatalogueRouteReceipt: ...
+    def read_catalogue_output(self, value: CatalogueOutputQuery) -> CatalogueOutputReceipt: ...
     def write_catalogue_effort(self, value: CatalogueEffortCommit) -> CatalogueEffortReceipt: ...
     def compile_catalog_policy(self, value: CatalogPolicyQuery) -> CatalogPolicyReceipt: ...
     def prepare_catalogue_request(self, value: CataloguePreparationValue) -> CataloguePreparedValue: ...
@@ -1695,6 +1698,7 @@ class NativeModelHost:
         self.owns_terminal_selection = (self.owns_selection_transaction
             and callable(getattr(self._binding, "commit_selection", None)))
         self.owns_catalogue_effort = self.owns_selection_settings and callable(getattr(self._binding, "write_catalogue_effort", None))
+        self.owns_catalogue_output = self.owns_selection_settings and callable(getattr(self._binding, "read_catalogue_output", None))
         try:
             self.owns_endpoint_configuration = binding_module.MODEL_ENDPOINT_CONFIGURATION_ENABLED == 1
         except AttributeError:
@@ -3446,6 +3450,11 @@ class NativeModelHost:
             raise LLMTransportError("invalid cold endpoint access profile")
         return (str(self._image(assembly)), spec.endpoint_id, spec.model_id, spec.base_url,
                 spec.wire_shape, spec.auth_kind, spec.transport, spec.credential_ref, profile)
+
+    def read_catalogue_output(self, value: CatalogueOutputQuery) -> CatalogueOutputReceipt:
+        if not self.owns_catalogue_output:
+            raise LLMTransportError("native catalogue output owner unavailable")
+        return self._require().read_catalogue_output(value)
 
     def write_catalogue_effort(self, value: CatalogueEffortCommit) -> CatalogueEffortReceipt:
         if not self.owns_catalogue_effort:

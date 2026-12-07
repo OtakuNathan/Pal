@@ -1155,3 +1155,36 @@ comparison passed against the private candidate.
 This closes another settings operation, not the original Stage 2
 completion gate; the `LLMRuntime` composition and remaining
 high-level request lifecycle handoff are still open.
+
+## Catalogue-owned output limit and budget query (host ABI 119)
+
+The strict model service now exposes one value-only
+`HostCatalogueOutputQuery` over the existing model lane. It resolves
+the selected/explicit endpoint for the requested catalogue generation,
+reads its bound output ceiling (or the configured context-window
+fallback), and returns both the raw optional endpoint limit and the
+effective output budget. It preserves the distinction between an
+unknown endpoint limit, a caller-specified positive budget and the
+runtime fallback. The native policy compiler and this query share
+the same global output ceiling. No provider request, history scan,
+budget count, settings mutation or Python route selection is
+performed by this query.
+
+Strict `resolve_max_output_tokens` and `resolve_output_budget`
+consume that typed receipt. The facade normalizes numeric/text wire
+inputs only; a missing command refuses strict composition, a stale
+catalogue refuses the query, and missing endpoint rules are not a
+portable fallback. The portable implementation remains the independent
+local behavioral reference. This is a single read-only owner operation,
+not a new lifecycle state machine.
+
+The targeted differential fixture passes: explicit max, context
+fallback, unknown limits, missing endpoint, explicit whitespace,
+request bounds (including arbitrary precision positive integer
+inputs), and stale/invalid requests. It fences the old Python route
+selection and split limit lookup and requires no provider I/O.
+The actual exception-disabled model host and binding rebuilt on
+the private isolated overlay; contract mypy passed 120 files. The
+focused selection/model/strict-catalogue and fallback regressions
+passed 159 tests, no skips; both private operator variants passed.
+The original Stage 2 gate remains open.

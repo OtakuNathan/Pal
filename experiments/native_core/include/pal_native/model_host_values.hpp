@@ -99,6 +99,17 @@ struct HostCatalogueRouteReceipt {
   HostCatalogCode code = HostCatalogCode::ok;
   std::optional<std::string> endpoint{};
 };
+struct HostCatalogueOutputQuery {
+  std::uint64_t generation;
+  std::optional<std::string> preferred;
+  std::optional<std::uint64_t> requested;
+  std::uint64_t fallback;
+};
+struct HostCatalogueOutputReceipt {
+  HostCatalogCode code = HostCatalogCode::ok;
+  std::optional<std::uint64_t> endpoint_limit{};
+  std::uint64_t budget = 0;
+};
 struct HostCatalogueEffortCommit {
   std::uint64_t generation;
   std::optional<std::string> endpoint;
