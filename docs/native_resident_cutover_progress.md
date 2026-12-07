@@ -3234,3 +3234,32 @@ mypy 120 source files clean; the additional explicit import dependency
 is acyclic. This closes a post-publication fallibility seam, not the
 entire native Memory domain or standalone bootstrap. No full suite,
 deployment or remote CI.
+
+
+## 2026-12-07 — Independent native entry and configuration command
+
+Added the opt-in `pal-native` executable, distinct from the Python-linked
+demo and Portal extension. It implements the actual startup configuration
+owner's read-only inspection through an explicit runtime root. The build
+can select only this entry and its existing typed config owner; it does
+not need the Python runtime or provider/plugin graph. Missing config with
+defaults, malformed input, unreadable input and field diagnostics have
+explicit status; output contains known fields and syntax location, not
+authored values. Unsupported commands are refused. Existing native
+startup defaults and Python composition are not changed.
+
+Fresh Release bootstrap build and the existing pinned native full-profile
+build both passed `native_bootstrap_config_test` and
+`native_runtime_config_test`. The private CMake fixture tests clean,
+missing, invalid field, syntax error, unreadable input, invalid command,
+no file mutation/creation and no authored-value disclosure with unusable
+Python paths. The actual entry and config objects compile with
+-fno-exceptions; ELF DT_NEEDED lists only libstdc++ and libc, with no
+undefined Python symbols. Memcheck on the actual entry with a valid
+private TOML reports zero errors and zero live blocks (27 allocations,
+27 frees). No live deployment, no release or full-suite claim.
+
+Stage 0 now has a real independent entry target and implemented startup
+configuration command. It does not yet compose the whole resident or
+implement `run`; stages 0/6 exit gates remain open, and this must not
+be reported as the independent full-turn acceptance.

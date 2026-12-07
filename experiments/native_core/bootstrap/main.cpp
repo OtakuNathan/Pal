@@ -1,0 +1,65 @@
+#include "pal_native/runtime_config.hpp"
+#include <cstdio>
+#include <string>
+#include <string_view>
+
+#if defined(__EXCEPTIONS) || defined(_CPPUNWIND)
+#error Native bootstrap must compile without exceptions
+#endif
+
+namespace {
+using namespace pal::native_v1::config;
+constexpr char usage[] = "Usage: pal-native check-config --runtime-root <directory>\n"
+                         "       pal-native --help\n";
+// The public inspection command reports evidence, never values from the
+// configuration (URLs, names and other authored text may be sensitive).
+constexpr char const* spelling(LoadCode code) noexcept {
+  switch(code) {
+  case LoadCode::loaded:
+    return "loaded";
+  case LoadCode::missing:
+    return "missing";
+  case LoadCode::unreadable:
+    return "unreadable";
+  case LoadCode::malformed:
+    return "malformed";
+  }
+  return "unknown";
+}
+constexpr char const* spelling(FieldCode code) noexcept {
+  switch(code) {
+  case FieldCode::invalid_section:
+    return "invalid_section";
+  case FieldCode::invalid_value:
+    return "invalid_value";
+  case FieldCode::dropped_entry:
+    return "dropped_entry";
+  }
+  return "unknown";
+}
+
+int check_config(std::string root) {
+  if(root.back() != '/') root += '/';
+  Owner configuration(root + "config.toml");
+  auto result = configuration.read();
+  std::printf("config: %s\n", spelling(result.code));
+  if(result.code == LoadCode::missing) std::puts("configuration absent; startup defaults apply");
+  if(result.code == LoadCode::malformed) std::printf("syntax location: %u:%u\n", static_cast<unsigned>(result.line), static_cast<unsigned>(result.column));
+  for(auto const& diagnostic : result.diagnostics) std::printf("field: %s (%s)\n", diagnostic.field.c_str(), spelling(diagnostic.code));
+  // This is a diagnostic, not the runtime's compatibility policy: invalid
+  // settings must be visible to the caller even when defaults are available.
+  return (result.code == LoadCode::loaded || result.code == LoadCode::missing) && result.diagnostics.empty() ? 0 : 1;
+}
+}
+
+int main(int argc, char** argv) {
+  if(argc == 2 && std::string_view(argv[1]) == "--help") {
+    std::fputs(usage, stdout);
+    return 0;
+  }
+  if(argc != 4 || std::string_view(argv[1]) != "check-config" || std::string_view(argv[2]) != "--runtime-root" || !argv[3][0]) {
+    std::fputs(usage, stderr);
+    return 2;
+  }
+  return check_config(argv[3]);
+}
