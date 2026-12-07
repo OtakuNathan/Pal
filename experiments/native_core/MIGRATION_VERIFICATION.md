@@ -7858,3 +7858,45 @@ host SHA-256
 This is another real native model-owner configuration boundary, not
 completion of the remaining high-level turn/model/Resident Owner gates.
 No live runtime activation or remote CI was performed.
+
+### Committed public model metadata (51e0ed93, model host ABI 126)
+
+The strict native catalogue now publishes the public model instruction,
+effort and replay presentation facts with the admitted configuration.
+The new passive receipt includes the exact generation, committed
+selection and requested endpoint metadata. Candidate preparation
+requires the ordered replay presentation to contain exactly the
+existing admitted guard set, without duplicate rows. No replay guard
+or provider invocation behavior is changed. Public metadata reads
+consume the committed facts instead of re-querying the bound strategy
+or reconstructing compatibility in Python. The presentation facade
+still joins the corresponding endpoint DTO by identity.
+
+Evidence from the rebuilt passive-owner overlay:
+
+- **333 focused tests passed**: native selection service, native binding
+  policy and native effort batch. The new committed metadata regression
+  includes invalid candidate retention, stale generation, absent and
+  explicitly selected endpoints, independence from facade order and
+  previous Python policy readers, and missing presentation refusal.
+  The pinned independent legacy process (27874658) matches public
+  payloads after excluding the intentional native projection marker
+  and the native append-relation field if absent on the legacy side.
+- **320 strict-native and independent SDK shape tests passed**.
+- Exception-disabled standalone catalogue CTest passed. It checks
+  ordered binding facts, wrong-set refusal without publication, stale
+  and missing endpoint reads, and missing legacy declarations.
+- Unsuppressed standalone Memcheck: zero definite, indirect or possible
+  loss, zero memory errors; 200 bytes still reachable from the
+  Lease-backed JSON reader. No whole-resident leak verdict is claimed.
+- Projected overlay domain mypy: 120 source files passed.
+- No change to generated transition topology; no new TLC proof is claimed.
+
+The actual built extension links `libpal_native_model_host.so.126`.
+Host SHA-256
+`8d33859e01cdbd2e884479c0ab2f977b10c99a0da35f04b56eb7311170a45c3e`;
+extension SHA-256
+`e3a156fc9fa66c4a3946ca672e9e010249637c2d9b5df018450a02cf93e9544b`.
+These tests establish a passive catalogue ownership change, not a
+fully independent native Resident or an updated whole-process
+performance result. No live activation or remote CI was performed.
