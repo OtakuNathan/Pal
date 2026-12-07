@@ -9,12 +9,12 @@ from pal.shared.tool_protocol import ToolContextMessageIR, ToolCallIR, ToolResul
 from pal.shared.json_values import freeze_json_mapping, thaw_json
 from pal.memory.history_contracts import CutPosition, SnapshotReferenceSource, CompactReferenceSource, EffortHistorySource, OpeningEffortPolicy
 from pal.memory.continuity import ANCHOR_KEY, Continuity
-from pal.memory.persistence.contracts import EMPTY_HISTORY_CURSOR, HistoryCursor, NativeHistoryCapture, NativeArchiveCapture, NativeResetArchiveCapture
+from pal.memory.persistence.contracts import NativeRecoveryHistory, EMPTY_HISTORY_CURSOR, HistoryCursor, NativeHistoryCapture, NativeArchiveCapture, NativeResetArchiveCapture
 from pal.memory.visibility_values import LegacyPreambleSource, IndexedMessages, PreamblePin, RoundSafetyEvidence
 from pal.memory.native_submission import NativeDiagnosticRight, NativeCompactRestriction, NativeFrozenSource, NativeFrozenSpan
 from pal.foundation.native_ir_pin import NativeIRPin
 from pal.memory.contracts import InterjectionPublishedError
-from pal.memory.turn_storage import ConversationKeys, ContextAppend, InterjectionAppend, PromptPlanRequest, RecordAction, NativeRecordPublication, L1TurnProtocolError, NativeToolMutation, NativeToolPublication, NativeControlSelectionPort, PythonTurnTable, TurnChange, TurnTableFactory, _protocol_ids
+from pal.memory.turn_storage import ConversationKeys, ContextAppend, InterjectionAppend, PromptPlanRequest, RecordAction, NativeRecordPublication, NativeColdRestore, L1TurnProtocolError, NativeToolMutation, NativeToolPublication, NativeControlSelectionPort, PythonTurnTable, TurnChange, TurnTableFactory, _protocol_ids
 from pal.shared.result_snapshot import NativeHistoryReferenceFacts, NativeHistoryReplacementFacts
 from pal.llm.compaction import is_native_window
 from pal.llm.serde import message_to_payload
@@ -448,11 +448,19 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
 
     def restore_cold_snapshot(self, original: list[Mapping[str, Any]], raw_root: Any) -> tuple[frozenset[str], StampTuple | None] | None:
         """Only a private, empty candidate can import detached history records."""
+        self._require_cold_candidate()
+        result = self._records.prepare_cold_records(original, raw_root)
+        return self._publish_cold_candidate(result) if result is not None else None
+
+    def restore_cold_recovery(self, history: NativeRecoveryHistory, raw_root: Any) -> tuple[frozenset[str], StampTuple | None]:
+        self._require_cold_candidate()
+        return self._publish_cold_candidate(self._records.prepare_cold_recovery(history, raw_root))
+
+    def _require_cold_candidate(self) -> None:
         if self._records.ids() or self._change_listeners or self._change_validators or self._reference_hooks or self._replacement_reference_hooks:
             raise L1TurnProtocolError("cold history import requires a detached empty candidate")
-        result = self._records.prepare_cold_records(original, raw_root)
-        if result is None:
-            return None
+
+    def _publish_cold_candidate(self, result: NativeColdRestore) -> tuple[frozenset[str], StampTuple | None]:
         with result.reservation:
             continuity = (Continuity.from_message(result.summary_message, result.summary_metadata)
                           if result.summary_message is not None else None)

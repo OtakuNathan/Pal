@@ -27,7 +27,7 @@ from pal.shared.json_values import thaw_json
 from pal.shared.result_snapshot import NativeHistoryReplacementFacts, NativeHistoryReferenceFacts, ResultSnapshotRef, turn_snapshot_refs
 from pal.shared.tool_protocol import EffectOutcome, ToolContextMessageIR, ToolResultIR, ToolSuccessHint
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
-from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture, NativeArchiveCapture, NativeArchiveRows, NativeResetArchive, NativeResetArchiveCapture, NativeResetRecovery, NativeCheckpointPayload
+from pal.memory.persistence.contracts import NativeRecoveryHistory, HistoryCursor, NativeHistoryCapture, NativeArchiveCapture, NativeArchiveRows, NativeResetArchive, NativeResetArchiveCapture, NativeResetRecovery, NativeCheckpointPayload
 from pal.memory.native_selection import NativeActiveMetadata, NativeActiveRead, NativeActiveSelection, NativeActiveTurn, NativeSelectedTurn, NativeSettledHistory
 from pal.memory.native_ingress import InterjectionMemberWire, _interjection_member, _metadata_payload, _plain_user_text
 from pal.memory.native_prompt_inputs import PromptPlanWire, encode_candidate, encode_checklist, encode_stable, _encode_message
@@ -247,6 +247,8 @@ class NativeTableBinding(Protocol):
     def prepare_cold_snapshot(self, payloads: tuple[str, ...], repair_root: str, root: str) -> tuple[
         tuple[int, str, int, tuple[int, ...], tuple[str, ...], str, str, str], StampTuple | None]: ...
     def prepare_cold_snapshot_packed(self, payload: bytes, repair_root: str) -> tuple[
+        tuple[int, str, int, tuple[int, ...], tuple[str, ...], str, str, str], StampTuple | None]: ...
+    def prepare_cold_recovery_records(self, records: bytes, repair_root: str, root: str) -> tuple[
         tuple[int, str, int, tuple[int, ...], tuple[str, ...], str, str, str], StampTuple | None]: ...
     def publish(self, ticket: int) -> tuple[int, str]: ...
     def abort(self, ticket: int) -> tuple[int, str]: ...
@@ -1774,14 +1776,24 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         reply, stamp = self._native.prepare_cold_snapshot_packed(
             _pack_native((original, self._cold_root_value(raw_root)), default=detached_container),
             self._replay_repair_root)
+        return self._cold_receipt(reply, stamp, len(original), raw_root is not None)
+
+    def prepare_cold_recovery(self, history: NativeRecoveryHistory, raw_root: Any) -> NativeColdRestore:
+        reply, stamp = self._native.prepare_cold_recovery_records(
+            history.records, self._replay_repair_root,
+            json.dumps(self._cold_root_value(raw_root), ensure_ascii=False, allow_nan=False, separators=(",", ":")))
+        return self._cold_receipt(reply, stamp, history.count, raw_root is not None)
+
+    def _cold_receipt(self, reply: tuple[int, str, int, tuple[int, ...], tuple[str, ...], str, str, str],
+                      stamp: StampTuple | None, count: int, has_root: bool) -> NativeColdRestore:
         code, diagnostic, ticket, tokens, conversation, summary_turn, summary_message, summary_metadata = reply
         if code in (TableCode.SCHEMA, TableCode.INVALID, TableCode.SYNTAX, TableCode.DUPLICATE):
             raise ValueError(diagnostic)
         _check("prepare cold history", code, diagnostic)
         try:
-            if ticket <= 0 or len(tokens) != len(original) or any(token <= 0 for token in tokens):
+            if ticket <= 0 or len(tokens) != count or any(token <= 0 for token in tokens):
                 raise L1TurnProtocolError("invalid native cold history receipt")
-            if (stamp is None) != (raw_root is None):
+            if (stamp is not None) != has_root:
                 raise L1TurnProtocolError("native cold history stamp receipt is incomplete")
             if len(set(conversation)) != len(conversation):
                 raise L1TurnProtocolError("invalid native conversation identity receipt")
@@ -1842,7 +1854,7 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         raise RuntimeError("native L1 pilot requires a payload-enabled native extension with round ownership") from exc
     if enabled != 1 or not callable(constructor):
         raise RuntimeError("native L1 pilot requires a payload-enabled native extension with round ownership")
-    if getattr(binding, "HISTORY_COLD_RECORD_ENABLED", 0) != 3:
+    if getattr(binding, "HISTORY_COLD_RECORD_ENABLED", 0) != 4:
         raise RuntimeError("native cold history record contract unavailable")
     archive_version = getattr(binding, "HISTORY_ARCHIVE_CHECKPOINT_ENABLED", 0)
     if archive_version != 7:

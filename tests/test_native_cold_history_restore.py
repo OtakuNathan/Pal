@@ -116,7 +116,7 @@ def test_missing_cold_record_contract_refuses_native_table_factory():
     from types import SimpleNamespace
     from pal.memory.native_turn_storage import native_turn_table_factory
 
-    for version in (0, 1, 2):
+    for version in (0, 1, 2, 3):
         old = SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1, HISTORY_ROUND_ENABLED=1,
                               HISTORY_COLD_RECORD_ENABLED=version, HistoryTable=lambda _: None)
         with pytest.raises(RuntimeError, match="cold history record contract unavailable"):
@@ -302,3 +302,48 @@ def test_packed_cold_facade_accepts_explicit_frozen_value_containers(table_facto
     assert restored is not None
     assert restored.metadata["labels"] == ("one",)
     assert restored.metadata["nested"]["x"] == 7
+
+
+def test_detached_recovery_uses_the_same_candidate_and_preserves_live_state(native_module, table_factory, monkeypatch):
+    import msgpack
+    from pal.memory.persistence.contracts import NativeRecoveryHistory
+    from pal.memory.native_turn_storage import NativeTurnTable
+    from pal.memory.turn_storage import L1TurnProtocolError
+
+    records = [
+        row("seed", message("summary", "old context", MessageRole.ASSISTANT, semantic_kind="runtime_context_summary")),
+        row("tracked", message("u", "frozen"), message("draft", "unfinished", MessageRole.ASSISTANT,
+            state=MessageState.IN_PROGRESS), state="active", metadata={"conversation_tracking": True}),
+        row("tail", message("u2", "right")),
+    ]
+    root = {"incarnation": "saved", "left_generation": 2, "abandoned_run": None,
+            "cut": {"turn_count": 1, "intra_messages": 0, "revision": 3, "cut_id": "cut"}}
+    shell = {"history_root": root, "context_epoch": 7}
+    portable = MemoryRuntimeStatePort(MemoryService())
+    portable.install_prepared_state(portable.prepare_restore_state({**shell, "l1_turns": deepcopy(records)}))
+    service = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)),
+                            history_owner_factory=native_history_owner_factory(native_module))
+    service.l1_store.turns.restore_cold_records([row("old", message("old", "keep"))])
+    port = MemoryRuntimeStatePort(service)
+    original = port.snapshot_state()
+
+    history = NativeRecoveryHistory(msgpack.packb(records, use_bin_type=True), len(records), ())
+    with pytest.raises(L1TurnProtocolError, match="invalid native cold history receipt"):
+        port.prepare_restore_detached_history(shell, NativeRecoveryHistory(history.records, 999, ()))
+    assert port.snapshot_state() == original
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("detached recovery used the text or repacking facade")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(NativeTurnTable, "prepare_cold_records", forbidden)
+        patch.setattr(runtime_state, "_turn_from_payload", forbidden)
+        prepared = port.prepare_restore_detached_history(shell, history)
+        assert not prepared.turns._records._views
+        assert port.snapshot_state() == original
+        port.install_prepared_state(prepared)
+    assert port.snapshot_state() == portable.snapshot_state()
+    assert service._conversation_turns == {"tracked"}
+    assert not service.l1_store.turns._records._views
+    with pytest.raises(ValueError, match="duplicate payload"):
+        port.prepare_restore_detached_history({**shell, "l1_turns": []}, history)

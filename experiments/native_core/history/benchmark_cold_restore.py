@@ -3,6 +3,9 @@
 The selected source tree and native image are explicit. No bootstrap,
 channels, tools, network access or real checkpoint is involved. Compare
 common persisted facts after measuring the owner, not Python debug views.
+The optional wire workload includes envelope conversion and original reference
+inspection, starting from the same synthetic MessagePack value in both
+processes. It does not measure journal authentication or disk I/O.
 """
 from __future__ import annotations
 
@@ -38,7 +41,7 @@ def canonical_digest(value: object) -> str:
 
 
 def worker(mode: str, source: Path, image: Path, turns: int, messages: int,
-           text_bytes: int) -> dict:
+           text_bytes: int, wire_mode: bool) -> dict:
     import pal.memory.runtime_state as runtime_state
     from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
     from pal.llm.serde import message_to_payload
@@ -56,7 +59,7 @@ def worker(mode: str, source: Path, image: Path, turns: int, messages: int,
         from pal.memory.turn_ir import L1TurnStore
 
         assert Path(native.__file__).resolve().is_relative_to(image)
-        assert native.HISTORY_COLD_RECORD_ENABLED == 3
+        assert native.HISTORY_COLD_RECORD_ENABLED == 4
         assert native.PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED == 2
         provenance["image"] = str(Path(native.__file__).resolve())
         service = MemoryService(
@@ -72,6 +75,21 @@ def worker(mode: str, source: Path, image: Path, turns: int, messages: int,
         assert "_pal_native_resident" not in sys.modules
         service = MemoryService()
         port = runtime_state.MemoryRuntimeStatePort(service)
+
+    if wire_mode:
+        import msgpack
+        from types import SimpleNamespace
+        from pal.core.runtime_state import runtime_spec_hash
+        registry = SimpleNamespace(modules={"memory": SimpleNamespace(runtime_state_port=port)})
+        host = "pal:resident"
+        digest = runtime_spec_hash(registry, identity_parts={"host": host})
+        if mode == "native":
+            from pal.core.native_resident_manifest import NativeResidentManifest
+            from pal.memory.persistence.contracts import NativeRecoveryWire
+            manifest = NativeResidentManifest(native, host=host)
+            assert manifest.digest(registry) == digest
+        else:
+            from pal.memory.persistence.owner import snapshot_references
 
     gc.collect()
     baseline = memory_kib()
@@ -96,12 +114,37 @@ def worker(mode: str, source: Path, image: Path, turns: int, messages: int,
         "compaction_receipts": {},
     }
     input_digest = canonical_digest(payload)
+    if wire_mode:
+        raw = msgpack.packb({"schema_version": "1", "logical_coroutine_id": host,
+                             "workflow_id": host, "stage_key": "snapshot", "sequence": 1,
+                             "producer_fencing_token": 1, "runtime_spec_hash": digest,
+                             "modules": {"memory": {"schema_version": port.schema_version,
+                                                    "payload": payload}}}, use_bin_type=True)
+        wire_digest = hashlib.sha256(raw).hexdigest()
+        del rows, payload
+        gc.collect()
+    else:
+        wire_digest = None
     cpu = time.process_time()
     wall = time.perf_counter()
-    prepared = port.prepare_restore_state(payload)
+    if wire_mode and mode == "native":
+        admitted = manifest.admit_detached_recovery(registry, NativeRecoveryWire(1, digest, raw))
+        assert not admitted.history.references
+        prepared = port.prepare_restore_detached_history(
+            admitted.module_snapshot["modules"]["memory"]["payload"], admitted.history)
+        del admitted, raw
+    elif wire_mode:
+        snapshot = msgpack.unpackb(raw, raw=False)
+        assert not snapshot_references(snapshot)
+        prepared = port.prepare_restore_state(snapshot["modules"]["memory"]["payload"])
+        del snapshot, raw
+    else:
+        prepared = port.prepare_restore_state(payload)
     port.install_prepared_state(prepared)
     elapsed, cpu_elapsed = time.perf_counter() - wall, time.process_time() - cpu
-    del rows, payload, prepared
+    if not wire_mode:
+        del rows, payload
+    del prepared
     gc.collect()
     settled = memory_kib()
     if mode == "native":
@@ -116,6 +159,7 @@ def worker(mode: str, source: Path, image: Path, turns: int, messages: int,
             "messages": turns * messages, "text_bytes": text_bytes,
             "cpu_seconds": cpu_elapsed, "wall_seconds": elapsed,
             "baseline_kib": baseline, "settled_kib": settled,
+            "workload": "wire" if wire_mode else "dto", "wire_sha256": wire_digest,
             "input_sha256": input_digest, "common_bytes": len(common), "common_sha256": hashlib.sha256(common).hexdigest()}
 
 
@@ -128,6 +172,7 @@ def main() -> None:
     parser.add_argument("--messages", type=int, default=16)
     parser.add_argument("--text-bytes", type=int, default=8192)
     parser.add_argument("--pairs", type=int, default=2)
+    parser.add_argument("--wire", action="store_true")
     parser.add_argument("--worker", choices=("legacy", "native"))
     args = parser.parse_args()
     if min(args.turns, args.messages, args.text_bytes, args.pairs) < 1:
@@ -135,7 +180,7 @@ def main() -> None:
     legacy, source, image = (p.resolve() for p in (args.legacy_tree, args.native_tree, args.image_dir))
     if args.worker:
         print(json.dumps(worker(args.worker, legacy if args.worker == "legacy" else source,
-                                image, args.turns, args.messages, args.text_bytes)))
+                                image, args.turns, args.messages, args.text_bytes, args.wire)))
         return
     print(json.dumps({"sources": {
         mode: subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tree, text=True).strip()
@@ -158,7 +203,7 @@ def main() -> None:
             samples[mode].append(row)
             print(json.dumps(row), flush=True)
         a, b = samples["legacy"][-1], samples["native"][-1]
-        if any(a[key] != b[key] for key in ("input_sha256", "common_sha256", "common_bytes")):
+        if any(a[key] != b[key] for key in ("input_sha256", "wire_sha256", "common_sha256", "common_bytes")):
             raise RuntimeError("independent legacy/native persisted facts differ")
     print(json.dumps({"median": {
         mode: {

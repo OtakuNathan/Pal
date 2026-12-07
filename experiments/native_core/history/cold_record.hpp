@@ -186,6 +186,36 @@ inline Result decode_value(ir::Json row, std::string repair_root) {
   if(auto* error = std::get_if<ir::Error>(&sealed)) return invalid_ir(*error);
   return Record{std::move(identity), std::move(state), revision, std::move(metadata), std::get<ir::MessageBatch>(std::move(sealed))};
 }
+// Inspect the original persisted messages before any draft normalization.
+// These are explicit retention facts, not file-read or continuation grants.
+// Keep legacy authored reference values for the existing cold DTO converter.
+inline std::variant<ir::Json, TableOutcome> recovery_reference_facts(ir::Json records) {
+  if(!records.is_array()) return invalid("invalid cold recovery record inventory");
+  auto refs = ir::Json::array();
+  std::set<std::string, std::less<>> replay_shapes;
+  for(auto& row : records) {
+    if(!row.is_object() || !row.contains("messages") || !row["messages"].is_array())
+      return invalid("invalid cold recovery message inventory");
+    for(auto& raw : row["messages"]) {
+      if(!legacy_message_defaults(raw)) return invalid("invalid cold recovery message");
+      auto decoded = ir::decode_message(std::move(raw));
+      if(auto* error = std::get_if<ir::Error>(&decoded)) return invalid_ir(*error);
+      auto message = std::get<ir::Message>(std::move(decoded));
+      if(message.replay) replay_shapes.emplace(message.replay->shape.value);
+      for(auto const& part : message.parts)
+        if(auto* result = std::get_if<ir::ToolResult>(&part))
+          for(auto const& ref : result->snapshot_refs)
+            refs.push_back({{"snapshot_id", ref.snapshot_id}, {"path", ref.path}, {"digest", ref.digest},
+                            {"size_bytes", ref.size_bytes}, {"origin_call_id", ref.origin_call_id}, {"coverage", ref.coverage}});
+      auto explicit_refs = message.metadata.find("result_snapshots");
+      if(explicit_refs == message.metadata.end()) continue;
+      if(!explicit_refs->is_array()) return invalid("invalid cold recovery reference metadata");
+      for(auto& ref : *explicit_refs) refs.push_back(std::move(ref));
+    }
+  }
+  return ir::Json{{"count", records.size()}, {"references", std::move(refs)}, {"replay_shapes", std::move(replay_shapes)}};
+}
+
 inline Result decode(std::string_view payload, std::string repair_root) {
   auto parsed = ir::parse_json(payload);
   if(auto* error = std::get_if<ir::Error>(&parsed)) return invalid_ir(*error);

@@ -6,8 +6,10 @@ from enum import IntEnum
 from typing import Any, Awaitable, Callable, Mapping, Protocol, TYPE_CHECKING, cast
 
 from pal.memory.persistence.checkpoint import ResidentCheckpointError
-from pal.memory.persistence.contracts import NativeRecoveryWire, RuntimeSnapshotIdentity, RUNTIME_SNAPSHOT_SCHEMA_VERSION
+from pal.memory.persistence.contracts import NativeAdmittedRecovery, NativeRecoveryHistory, NativeRecoveryWire, RuntimeSnapshotIdentity, RUNTIME_SNAPSHOT_SCHEMA_VERSION
 from pal.memory.persistence.journal_wire import _pack_native, _unpack_native
+from pal.shared.result_snapshot import ResultSnapshotRef
+import json
 
 if TYPE_CHECKING:
     from pal.core.runtime_state import RuntimeStatePort
@@ -37,6 +39,7 @@ class RecoveryCode(IntEnum):
     IDENTITY_MISMATCH = 2
     INVALID_MANIFEST = 3
     ENCODE_FAILURE = 4
+    INVALID_HISTORY = 5
 
 
 class HeaderCode(IntEnum):
@@ -78,7 +81,7 @@ ManifestReceipt = tuple[int, str, str, bool, tuple[str, ...], str, tuple[str, ..
 
 class ManifestBinding(Protocol):
     def query(self, value: ManifestQuery) -> ManifestReceipt: ...
-    def admit_recovery(self, value: tuple[ManifestQuery, int, str, bytes]) -> tuple[int, ManifestReceipt, bool, bytes]: ...
+    def admit_recovery(self, value: tuple[ManifestQuery, int, str, bytes, bool]) -> tuple[int, ManifestReceipt, bool, bytes, bytes, int]: ...
 
 
 class ManifestModule(Protocol):
@@ -87,6 +90,7 @@ class ManifestModule(Protocol):
     def ResidentSnapshotTransaction(self, query: tuple[int, tuple[str, ...]]) -> SnapshotTransactionBinding: ...
     def ResidentManifest(self, version: int) -> ManifestBinding: ...
     def validate_resident_header(self, value: tuple[bytes, bytes]) -> int: ...
+    def read_cold_recovery_references(self, value: bytes) -> tuple[int, str, str]: ...
 
 
 @dataclass(frozen=True)
@@ -101,7 +105,7 @@ class NativeResidentManifest:
 
     def __init__(self, module: object, *, host: str) -> None:
         native = cast(ManifestModule, module)
-        if (getattr(native, "RESIDENT_MANIFEST_ENABLED", 0) != 3
+        if (getattr(native, "RESIDENT_MANIFEST_ENABLED", 0) != 4
                 or not callable(getattr(native, "ResidentManifest", None))
                 or not callable(getattr(native, "validate_resident_header", None))):
             raise RuntimeError("native resident manifest contract unavailable")
@@ -141,10 +145,46 @@ class NativeResidentManifest:
                       tuple(port.readable_schema_versions), int(port.state_order)) for port in ports)
 
     def admit_recovery(self, registry: Any, wire: NativeRecoveryWire) -> dict[str, Any]:
+        # Explicit whole-value converter for portable state ports.
+        snapshot, _, _ = self._admit_recovery(registry, wire, detach_history=False)
+        return snapshot
+
+    def admit_detached_recovery(self, registry: Any, wire: NativeRecoveryWire) -> NativeAdmittedRecovery:
+        if not callable(getattr(self._module, "read_cold_recovery_references", None)):
+            raise ResidentCheckpointError("native recovery reference contract unavailable")
+        snapshot, records, count = self._admit_recovery(registry, wire, detach_history=True)
+        code, diagnostic, payload = self._module.read_cold_recovery_references(records)
+        if code != 0:
+            raise ResidentCheckpointError(f"native recovery history refused: {diagnostic}")
+        try:
+            facts = json.loads(payload)
+        except (TypeError, ValueError) as error:
+            raise ResidentCheckpointError("invalid native recovery reference receipt") from error
+        if (not isinstance(facts, dict) or type(facts.get("count")) is not int
+                or facts["count"] != count or not isinstance(facts.get("references"), list)
+                or not isinstance(facts.get("replay_shapes"), list)):
+            raise ResidentCheckpointError("invalid native recovery reference receipt")
+        # Historical replay shape identity was checked by the old record
+        # reader. Preserve that cold compatibility check without building
+        # Python semantic records or putting shape policy in the manifest.
+        from pal.llm.ir import WireShape
+        refs: dict[str, ResultSnapshotRef] = {}
+        try:
+            for shape in facts["replay_shapes"]:
+                WireShape(shape)
+            for item in facts["references"]:
+                reference = ResultSnapshotRef.from_dict(item)
+                refs[reference.snapshot_id] = reference
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as error:
+            raise ResidentCheckpointError("invalid historical recovery reference or replay identity") from error
+        return NativeAdmittedRecovery(snapshot, NativeRecoveryHistory(records, count, tuple(refs.values())))
+
+    def _admit_recovery(self, registry: Any, wire: NativeRecoveryWire, *,
+                        detach_history: bool) -> tuple[dict[str, Any], bytes, int]:
         ports = self._ports(registry)
         query: ManifestQuery = (self._host, self._descriptors(ports), int(ManifestMode.COMPILE), "", ())
-        code, result, upgraded, payload = self._owner.admit_recovery(
-            (query, wire.sequence, wire.runtime_spec_hash, wire.payload))
+        code, result, upgraded, payload, records, count = self._owner.admit_recovery(
+            (query, wire.sequence, wire.runtime_spec_hash, wire.payload, detach_history))
         status = RecoveryCode(code)
         raw, digest, _, _, order, module, missing, extra, duplicates = result
         if status is RecoveryCode.INVALID_MANIFEST:
@@ -160,7 +200,13 @@ class NativeResidentManifest:
         if (not isinstance(snapshot, dict) or snapshot.get("sequence") != wire.sequence
                 or snapshot.get("runtime_spec_hash") != digest):
             raise ResidentCheckpointError("native resident recovery returned a foreign snapshot")
-        return snapshot
+        if detach_history:
+            memory = snapshot.get("modules", {}).get("memory", {}).get("payload", {})
+            if not records or type(count) is not int or count < 0 or "l1_turns" in memory:
+                raise ResidentCheckpointError("invalid detached history receipt")
+        elif records or count:
+            raise ResidentCheckpointError("unexpected detached history receipt")
+        return snapshot, records, count
 
     def _plan(self, ports: list[RuntimeStatePort], mode: ManifestMode,
               modules: Mapping[str, Any] | None = None, digest: str = "") -> ManifestPlan:

@@ -297,6 +297,20 @@ class NativeRecoveryWire:
     payload: bytes
 
 
+@dataclass(frozen=True)
+class NativeRecoveryHistory:
+    """Detached admitted journal records, never a Python L1 DTO."""
+    records: bytes = field(repr=False)
+    count: int
+    references: tuple[ResultSnapshotRef, ...] = field(repr=False)
+
+
+@dataclass(frozen=True)
+class NativeAdmittedRecovery:
+    module_snapshot: dict[str, Any] = field(repr=False)
+    history: NativeRecoveryHistory
+
+
 class AsyncResidentJournalPort(NativeResidentJournalPort, Protocol):
     archive_lane_enabled: bool
     async def reconcile_archive_async(self, checkpoint: Checkpoint, ranges: bool) -> ArchiveLaneJoin: ...

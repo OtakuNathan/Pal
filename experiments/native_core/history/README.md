@@ -551,17 +551,22 @@ inspect or change.
 
 ### Detached cold checkpoint record import
 
-`HISTORY_COLD_RECORD_ENABLED=3` binds the native cold-snapshot contract.
-Ordinary checkpoint restoration sends one bounded MessagePack value
-(records and optional saved root) to the fresh private table. The
-persistence reader retains object order for IR and rejects duplicate keys,
-binary/nonfinite values, invalid UTF-8 and malformed or oversized data.
-It shares the original record and cut validators with the explicit text
-adapter. No per-record Python JSON serialization or native JSON text
-parse is needed. The existing coordinator still materializes the recovery
-module DTO and the facade packs this value; this is not yet a direct
-journal-to-table ownership transfer. No Python L1TurnIR objects are
-constructed or re-encoded after normalization. The native decoder applies explicit
+`HISTORY_COLD_RECORD_ENABLED=4` binds the native cold-snapshot contract.
+The normal mapped-journal startup path receives an admitted detached
+MessagePack records inventory from the resident manifest (version 4).
+Only module metadata and the small saved root value become Python DTOs;
+the same records bytes feed the native original-reference inspector and
+the private table. The inspector validates original messages, including
+drafts, and returns only their explicit retention reference values.
+The existing result-store recovery validation and ownership order remain
+unchanged. No arbitrary text/structured result acquires protection.
+The explicit in-memory snapshot converter still supplies one bounded
+MessagePack value (records and optional root); neither path creates
+Python L1TurnIR objects or performs a per-record JSON text round trip.
+The persistence reader retains object order and enforces durable bounds.
+The native scanner and table currently decode the detached bytes
+separately; sharing a native prepared value is further integration debt.
+The native decoder applies explicit
 defaults for absent historical fields, preserves accepted records and
 owner annotations, separates unfinished drafts, and refuses contradictory
 record evidence and malformed present containers. The old unsigned

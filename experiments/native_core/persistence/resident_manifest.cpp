@@ -227,9 +227,23 @@ RecoveryReceipt Owner::admit_recovery(RecoveryQuery value) noexcept {
     auto exact = plan(std::move(descriptors));
     if(exact.code != Code::ok) return {RecoveryCode::invalid_manifest, std::move(exact), false};
   }
+  Bytes history;
+  std::uint64_t history_count = 0;
+  if(value.detach_history) {
+    auto memory = modules.find("memory");
+    if(memory == modules.end()) return {RecoveryCode::invalid_history, std::move(admitted), upgraded};
+    auto& payload = (*memory)["payload"];
+    auto records = payload.find("l1_turns");
+    if(records == payload.end() || !records->is_array()) return {RecoveryCode::invalid_history, std::move(admitted), upgraded};
+    history_count = records->size();
+    auto detached = encode_value(*records);
+    if(!detached.failure.ok()) return {RecoveryCode::encode_failure, std::move(admitted), upgraded};
+    history = std::move(detached.value);
+    payload.erase(records);
+  }
   auto packed = encode_value(snapshot);
   if(!packed.failure.ok()) return {RecoveryCode::encode_failure, std::move(admitted), upgraded};
-  return {RecoveryCode::ok, std::move(admitted), upgraded, std::move(packed.value)};
+  return {RecoveryCode::ok, std::move(admitted), upgraded, std::move(packed.value), std::move(history), history_count};
 }
 
 Receipt Owner::query(Query value) noexcept {

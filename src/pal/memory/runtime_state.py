@@ -17,7 +17,7 @@ from pal.memory.history_contracts import CutPosition
 from pal.memory.history_root import HistoryRoot
 from pal.memory.native_checkpoint_metadata import MemoryCheckpointFacts, NativeMemoryCheckpointMetadata
 from pal.memory.metadata_state import MemoryMetadataState
-from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture, NativeArchiveRows, NativeArchiveCapture, NativeResetArchiveCapture, MemoryMetadataWrite
+from pal.memory.persistence.contracts import NativeRecoveryHistory, HistoryCursor, NativeHistoryCapture, NativeArchiveRows, NativeArchiveCapture, NativeResetArchiveCapture, MemoryMetadataWrite
 from pal.memory.persistence.journal_wire import unpack_complete_history
 from pal.memory.service import MemoryService
 from pal.memory.turn_ir import L1TurnIR, L1TurnState, L1TurnStore, _repair_replay, retain_assistant_drafts
@@ -332,6 +332,14 @@ class MemoryRuntimeStatePort:
         }
 
     def prepare_restore_state(self, payload: Mapping[str, Any]) -> _PreparedMemoryState:
+        return self._prepare_restore_state(payload)
+
+    def prepare_restore_detached_history(self, payload: Mapping[str, Any], history: NativeRecoveryHistory) -> _PreparedMemoryState:
+        if "l1_turns" in payload or _expected_pending.get() is not None:
+            raise ValueError("detached recovery history is not a parked or duplicate payload")
+        return self._prepare_restore_state(payload, history)
+
+    def _prepare_restore_state(self, payload: Mapping[str, Any], history: NativeRecoveryHistory | None = None) -> _PreparedMemoryState:
         value = dict(payload)
         if self.native_checkpoint_metadata is not None:
             facts = self.native_checkpoint_metadata.decode(value)
@@ -349,7 +357,9 @@ class MemoryRuntimeStatePort:
         # native converter. The separately authenticated parked-cursor
         # contract is unchanged; never infer that authorization from data.
         turns = self.service.l1_store.turns.new_like()
-        native_snapshot = (turns.restore_cold_snapshot(original_turns, value.get("history_root"))
+        native_snapshot = (turns.restore_cold_recovery(history, value.get("history_root"))
+                           if history is not None else
+                           turns.restore_cold_snapshot(original_turns, value.get("history_root"))
                            if _expected_pending.get() is None else None)
         if native_snapshot is not None:
             native_conversation, _ = native_snapshot

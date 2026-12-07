@@ -5,6 +5,14 @@
 #include "../model/replay_guard.hpp"
 #include "../execution/owner_cell.hpp"
 namespace portal::pal_live {
+inline ::pal::native_v1::history::TableRead read_cold_recovery_references(::pal::native_v1::persistence::PackedValue input) {
+  using namespace ::pal::native_v1;
+  auto decoded = persistence::decode_value<ir::Json>(std::move(input.bytes));
+  if(!decoded.failure.ok()) return {{history::TableCode::syntax, "invalid packed recovery history"}, {}};
+  auto facts = history::cold_record::recovery_reference_facts(std::move(decoded.value));
+  if(auto* error = std::get_if<history::TableOutcome>(&facts)) return {*error, {}};
+  return {{}, std::get<ir::Json>(std::move(facts)).dump()};
+}
 inline ::pal::native_v1::history::TableRead read_tool_references(::pal::native_v1::history::ToolReferencePin pin) {
   return ::pal::native_v1::history::read_tool_reference_facts(std::move(pin));
 }
@@ -407,6 +415,20 @@ public:
       auto decoded = persistence::decode_value<ir::Json>(std::move(input.bytes));
       if(!decoded.failure.ok()) return {{{history::TableCode::syntax, "invalid packed cold history"}}, {}};
       return table.prepare_cold_snapshot_value(std::move(decoded.value), std::move(repair_root));
+    });
+  }
+  auto prepare_cold_recovery_records(::pal::native_v1::persistence::PackedValue records, std::string repair_root, std::string root_payload) {
+    using namespace ::pal::native_v1;
+    return write_owner([records = std::move(records), repair_root = std::move(repair_root), root_payload = std::move(root_payload)](
+                           Table& table) mutable -> history::TableColdSnapshotPrepared {
+      auto value = persistence::decode_value<ir::Json>(std::move(records.bytes));
+      if(!value.failure.ok()) return {{{history::TableCode::syntax, "invalid packed recovery records"}}, {}};
+      auto root = ir::parse_json(root_payload);
+      if(auto* error = std::get_if<ir::Error>(&root)) return {{history::table_error(*error)}, {}};
+      auto payload = ir::Json::array();
+      payload.push_back(std::move(value.value));
+      payload.push_back(std::get<ir::Json>(std::move(root)));
+      return table.prepare_cold_snapshot_value(std::move(payload), std::move(repair_root));
     });
   }
   auto publish(TableNumber ticket) noexcept {

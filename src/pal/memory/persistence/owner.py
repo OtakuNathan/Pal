@@ -19,7 +19,7 @@ from pal.memory.persistence.reply_stream import PortableReplyStream, ReplyStream
 from pal.memory.persistence.checkpoint import RESIDENT_LOGICAL_COROUTINE_ID
 from pal.memory.persistence.journal import ResidentJournalStore
 from pal.memory.persistence.journal_wire import MappedJournalError, WriteExtent, materialize_reset_recovery, interrupt_active_resident_turns
-from pal.memory.persistence.contracts import NativeRecoveryWire
+from pal.memory.persistence.contracts import NativeRecoveryWire, NativeRecoveryHistory
 from pal.memory.persistence.contracts import RuntimeSnapshotCoordinatorPort, RuntimeSnapshotIdentity, ResidentJournalPort, NativeResidentJournalPort, AsyncResidentJournalPort, NativeArchiveRows, NativeCheckpointShell
 from pal.llm.serde import message_from_payload
 from pal.memory.history_contracts import LeftSnapshot
@@ -135,6 +135,11 @@ class ResidentHistory:
 
     def protect(self, snapshot: dict, *, conservative: bool = False, restoring: bool = False) -> None:
         self._protect_references(snapshot_references(snapshot), conservative=conservative, restoring=restoring)
+
+    def protect_detached_recovery(self, history: NativeRecoveryHistory) -> None:
+        # Keep the existing store's recovery/validation authority. These
+        # facts describe retention of explicit persisted references only.
+        self._protect_references(history.references, restoring=True)
 
     def _protect_references(self, refs: tuple[ResultSnapshotRef, ...], *, conservative: bool = False, restoring: bool = False) -> None:
         references = {reference.snapshot_id: reference for reference in refs}

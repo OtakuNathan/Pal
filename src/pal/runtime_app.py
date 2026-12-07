@@ -247,10 +247,18 @@ class PalRuntimeApp:
         try:
             manifest = self._native_manifest
             native_recovery = manifest is not None and self.history.native_async_store is not None
+            detached_history = None
             if manifest is not None and native_recovery:
                 wire = await self.history.read_native_recovery_wire_async()
-                snapshot = (None if wire is None else manifest.admit_recovery(
-                    self.handle.core.context.module_registry, wire))
+                if wire is None:
+                    snapshot = None
+                elif self.history.native_history_store is not None:
+                    admitted = manifest.admit_detached_recovery(self.handle.core.context.module_registry, wire)
+                    snapshot, detached_history = admitted.module_snapshot, admitted.history
+                else:
+                    # Explicit portable state-port composition only; no
+                    # retry from the admitted native history route.
+                    snapshot = manifest.admit_recovery(self.handle.core.context.module_registry, wire)
             else:
                 snapshot = await self.history.read_recovery_async()
             if snapshot is None:
@@ -261,10 +269,13 @@ class PalRuntimeApp:
                 if native_recovery:
                     raise ResidentCheckpointError("native resident recovery manifest changed")
                 snapshot = self._upgrade_compatible_snapshot(snapshot, expected_spec)
-            self.history.protect(snapshot, restoring=True)
+            if detached_history is not None:
+                self.history.protect_detached_recovery(detached_history)
+            else:
+                self.history.protect(snapshot, restoring=True)
             await RuntimeSnapshotCoordinator(
                 self.handle.core.context.module_registry, native_manifest=self._native_manifest
-            ).restore(snapshot)
+            ).restore(snapshot, detached_history=detached_history)
             self._checkpoint_sequence = int(snapshot.get("sequence") or 0)
             # Retain a valid recovery point during this process's lifetime.
             # Persist the normalized interruption state before releasing old

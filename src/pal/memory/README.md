@@ -75,9 +75,11 @@ independent owner. Ownership listeners observe the published run, cut
 and payload together. Table replacements, checkpoint restore and borrowed
 contexts preserve the selected table backend. A cold restore prepares a
 detached table, cut owner and metadata owner before touching the live
-service. Ordinary native import uses one bounded MessagePack value for
-the records and saved cut; the coordinator still owns the module DTO
-conversion, but the history adapter no longer serializes per-turn JSON.
+service. Mapped native startup detaches bounded MessagePack history records from
+the admitted journal envelope. The module DTO excludes L1. Original
+reference inspection and private table preparation consume the native
+records without Python message construction or per-turn JSON; the saved
+root and module metadata remain scoped values.
 A saved cut is restored on that candidate, or an older payload
 without a cut is promoted there. The installation boundary only publishes
 the prepared owners and facade containers; a cut-owner refusal in prepare

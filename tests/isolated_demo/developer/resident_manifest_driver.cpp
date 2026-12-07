@@ -32,6 +32,17 @@ int main() {
     if(restored.is_discarded() || restored["modules"]["memory"] != snapshot["modules"]["memory"] ||
        restored["modules"]["checklist"]["payload"]["plan"] != nullptr || restored["runtime_spec_hash"] != plan(current).digest)
       return 81;
+    auto absent = owner.admit_recovery({current, 2, digest, Json::to_msgpack(snapshot), true});
+    if(absent.code != RecoveryCode::invalid_history || !absent.snapshot.empty() || !absent.history.empty()) return 84;
+    auto records = Json::array({Json{{"turn_id", "saved"}, {"messages", Json::array()}}});
+    snapshot["modules"]["memory"]["payload"]["l1_turns"] = records;
+    auto detached = owner.admit_recovery({current, 2, digest, Json::to_msgpack(snapshot), true});
+    if(detached.code != RecoveryCode::ok || !detached.upgraded || detached.history_count != 1) return 85;
+    auto shell = Json::from_msgpack(detached.snapshot, true, false);
+    auto saved = Json::from_msgpack(detached.history, true, false);
+    if(shell.is_discarded() || shell["modules"]["memory"]["payload"].contains("l1_turns") || saved != records ||
+       shell["modules"]["memory"]["payload"]["text"] != "value" || shell["runtime_spec_hash"] != plan(current).digest)
+      return 86;
     auto bad = owner.admit_recovery({current, 3, digest, Json::to_msgpack(snapshot)});
     if(bad.code != RecoveryCode::identity_mismatch || !bad.snapshot.empty()) return 82;
     snapshot["modules"]["memory"]["payload"] = "invalid";

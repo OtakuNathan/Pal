@@ -317,6 +317,9 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_tool_references)
     DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::ToolReferencePin)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(read_cold_recovery_references)
+    DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::persistence::PackedValue)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_selected_turn)
     DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::TableSelectionPin)
 END_CALLABLE_GROUP
@@ -546,6 +549,9 @@ BEGIN_CLASS(pal_live, HistoryTable)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(prepare_cold_snapshot_packed)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableColdSnapshotPrepared, ::pal::native_v1::persistence::PackedValue, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(prepare_cold_recovery_records)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableColdSnapshotPrepared, ::pal::native_v1::persistence::PackedValue, std::string, std::string)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(publish)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableOutcome, ::pal::native_v1::history::TableNumber)

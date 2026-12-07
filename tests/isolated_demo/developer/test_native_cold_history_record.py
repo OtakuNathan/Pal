@@ -151,3 +151,37 @@ def test_historical_observation_records_are_conserved_or_conservatively_removed(
         oracle(contradictory)
     reply = driver(contradictory)
     assert reply["code"] != 0 and "consumed tool calls" in reply["diagnostic"] and "record" not in reply
+
+
+def test_standalone_reference_inspector_only_reads_original_explicit_fields():
+    import msgpack
+    from pal.memory.persistence.owner import snapshot_references
+    from pal.shared.result_snapshot import ResultSnapshotRef
+    from pal.shared.tool_protocol import ToolResultIR
+
+    root = Path(os.environ.get("PAL_NATIVE_MODEL_BUILD", ""))
+    path = root / "native_cold_history_record_driver"
+    if not path.is_file():
+        pytest.skip("build native_cold_history_record_driver")
+    ref = ResultSnapshotRef("explicit", "/fixture/ref", "digest", 5)
+    fake = ResultSnapshotRef("unrelated", "/fixture/other", "digest", 1)
+    rows = [record(message_to_payload(LLMMessageIR(
+        MessageRole.TOOL, (ToolResultIR("call", "fixture", "old", snapshot_refs=(ref,),
+                                        structured={"unrelated": fake.to_dict()}),),
+        message_id="result")),
+        msg("draft", MessageRole.ASSISTANT, state=MessageState.IN_PROGRESS,
+            metadata={"result_snapshots": [{**ref.to_dict(), "size_bytes": "9"}]}))]
+    def inspect(value):
+        response = subprocess.run([str(path.resolve()), str(root.resolve()), "refs"],
+                                  input=msgpack.packb(value, use_bin_type=True),
+                                  capture_output=True, check=True, timeout=10)
+        return json.loads(response.stdout)
+    reply = inspect(rows)
+    assert reply["code"] == 0 and reply["facts"]["count"] == 1
+    refs = {}
+    for item in reply["facts"]["references"]:
+        value = ResultSnapshotRef.from_dict(item)
+        refs[value.snapshot_id] = value
+    assert tuple(refs.values()) == snapshot_references({"modules": {"memory": {"payload": {"l1_turns": rows}}}})
+    assert fake.snapshot_id not in refs
+    assert inspect([{"messages": None}])["code"] != 0

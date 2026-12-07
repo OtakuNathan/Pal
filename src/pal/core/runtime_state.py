@@ -13,7 +13,7 @@ from pal.memory.persistence.journal_wire import interrupt_active_resident_turns 
 from pal.memory.persistence.contracts import (
     RUNTIME_SNAPSHOT_SCHEMA_VERSION as RUNTIME_SNAPSHOT_SCHEMA_VERSION,
     RuntimeSnapshotIdentity as RuntimeSnapshotIdentity,
-    HistoryCursor, NativeHistoryCapture, NativeArchiveRows, NativeArchiveCapture, NativeResetArchiveCapture,
+    NativeRecoveryHistory, HistoryCursor, NativeHistoryCapture, NativeArchiveRows, NativeArchiveCapture, NativeResetArchiveCapture,
     NativeCheckpointShell, SnapshotModuleContribution,
     validate_runtime_snapshot as validate_runtime_snapshot,
 )
@@ -114,18 +114,31 @@ class RuntimeSnapshotCoordinator:
         snapshot: Mapping[str, Any],
         *,
         expected_identity: RuntimeSnapshotIdentity | None = None,
+        detached_history: NativeRecoveryHistory | None = None,
     ) -> None:
+        if detached_history is not None and self.native_manifest is None:
+            raise ValueError("detached recovery requires the native manifest owner")
         if self.native_manifest is not None:
             value = dict(snapshot)
             self.native_manifest.validate_header(value, expected_identity=expected_identity)
             modules = dict(value["modules"])
             ports = self.native_manifest.validate_exact(self.module_registry, modules)
             prepared_native: dict[str, Any] = {}
+            from pal.memory.runtime_state import MemoryRuntimeStatePort
+            if detached_history is not None:
+                memory_port = next((port for port in ports if port.module_id == "memory"), None)
+                if not isinstance(memory_port, MemoryRuntimeStatePort) or "l1_turns" in modules["memory"]["payload"]:
+                    raise ValueError("native detached history has no exact memory state port")
 
             async def apply(action: SnapshotAction, port: RuntimeStatePort) -> None:
                 if action is SnapshotAction.PREPARE:
-                    prepared_native[port.module_id] = await _maybe_await(port.prepare_restore_state(
-                        dict(modules[port.module_id]["payload"])))
+                    payload = dict(modules[port.module_id]["payload"])
+                    if detached_history is not None and port.module_id == "memory":
+                        if not isinstance(port, MemoryRuntimeStatePort):
+                            raise ValueError("native detached history owner changed")
+                        prepared_native[port.module_id] = port.prepare_restore_detached_history(payload, detached_history)
+                    else:
+                        prepared_native[port.module_id] = await _maybe_await(port.prepare_restore_state(payload))
                 elif action is SnapshotAction.INSTALL:
                     await _maybe_await(port.install_prepared_state(prepared_native[port.module_id]))
                 elif action is SnapshotAction.FINISH:

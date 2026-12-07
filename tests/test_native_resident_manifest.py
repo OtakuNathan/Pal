@@ -69,11 +69,12 @@ def test_fingerprint_matches_legacy_bytes(native):
 
 
 def test_native_manifest_requires_owner_contract():
-    previous_image = SimpleNamespace(RESIDENT_MANIFEST_ENABLED=1,
-                                     validate_resident_header=lambda _: 0,
-                                     plan_resident_manifest=lambda _: pytest.fail("old manifest route"))
-    with pytest.raises(RuntimeError, match="native resident manifest contract unavailable"):
-        NativeResidentManifest(previous_image, host=HOST)
+    for version in (1, 2, 3):
+        previous_image = SimpleNamespace(RESIDENT_MANIFEST_ENABLED=version,
+                                         validate_resident_header=lambda _: 0,
+                                         plan_resident_manifest=lambda _: pytest.fail("old manifest route"))
+        with pytest.raises(RuntimeError, match="native resident manifest contract unavailable"):
+            NativeResidentManifest(previous_image, host=HOST)
 
 
 def test_native_manifest_owner_uses_exact_descriptor_values(native_module):
@@ -379,3 +380,62 @@ def test_native_recovery_owns_exact_and_upgrade_envelopes(native):
     with pytest.raises(ValueError, match="module set mismatch"):
         native.admit_recovery(reg, wire(foreign))
     assert all(not handle.runtime_state_port.events for handle in reg.modules.values())
+
+
+def test_detached_recovery_retains_exact_explicit_original_reference_inventory(native):
+    from pal.llm.ir import LLMMessageIR, MessageRole, MessageState, TextPartIR
+    from pal.llm.serde import message_to_payload
+    from pal.memory.persistence.contracts import NativeRecoveryWire
+    from pal.memory.persistence.owner import snapshot_references
+    from pal.shared.result_snapshot import ResultSnapshotRef
+    from pal.shared.tool_protocol import ToolResultIR
+
+    first = ResultSnapshotRef("first", "/fixture/first", "digest1", 7)
+    second = ResultSnapshotRef("second", "/fixture/second", "digest2", 9)
+    # Duplicate metadata identity replaces the earlier value, but preserves
+    # insertion order. Keep original drafts in this read-only inventory.
+    override = {**first.to_dict(), "size_bytes": "11", "coverage": "legacy"}
+    draft_ref = {**second.to_dict(), "size_bytes": "12"}
+    fake = ResultSnapshotRef("not-a-reference", "/fixture/fake", "digest3", 3)
+    records = [{"turn_id": "saved", "state": "active", "revision": 4, "metadata": {},
+                "messages": [
+                    message_to_payload(LLMMessageIR(MessageRole.TOOL, (
+                        ToolResultIR("call", "fixture", "old output", snapshot_refs=(first, second),
+                                     structured={"unrelated": fake.to_dict()}),), message_id="r",
+                        metadata={"result_snapshots": [override]})),
+                    message_to_payload(LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("draft"),),
+                        message_id="d", state=MessageState.IN_PROGRESS,
+                        metadata={"result_snapshots": [draft_ref], "unrelated": fake.to_dict()})),
+                ]}]
+    reg = registry(Port("memory", "6", ("6",), 10), Port("custom", "1", ("1",), 20))
+    digest = native.digest(reg)
+    snapshot = {"schema_version": "1", "logical_coroutine_id": HOST, "workflow_id": HOST,
+                "stage_key": "snapshot", "sequence": 3, "producer_fencing_token": 1,
+                "runtime_spec_hash": digest,
+                "modules": {"memory": {"schema_version": "6", "payload": {"l1_turns": records, "context_epoch": 7}},
+                            "custom": {"schema_version": "1", "payload": {"opaque": [1, "中文"]}}}}
+    def receipt(value):
+        return NativeRecoveryWire(3, digest, msgpack.packb(value, use_bin_type=True))
+
+    admitted = native.admit_detached_recovery(reg, receipt(snapshot))
+    assert admitted.history.count == 1
+    assert msgpack.unpackb(admitted.history.records, raw=False) == records
+    assert admitted.history.references == snapshot_references(snapshot)
+    assert [item.snapshot_id for item in admitted.history.references] == ["first", "second"]
+    expected = deepcopy(snapshot)
+    del expected["modules"]["memory"]["payload"]["l1_turns"]
+    assert admitted.module_snapshot == expected
+    assert native.admit_recovery(reg, receipt(snapshot)) == snapshot
+    assert all(not handle.runtime_state_port.events for handle in reg.modules.values())
+
+    for invalid in (None, {}, [{"messages": [{}]}]):
+        value = deepcopy(snapshot)
+        value["modules"]["memory"]["payload"]["l1_turns"] = invalid
+        with pytest.raises(ResidentCheckpointError, match="(invalid_history|history refused)"):
+            native.admit_detached_recovery(reg, receipt(value))
+    bad_ref = deepcopy(snapshot)
+    bad_ref["modules"]["memory"]["payload"]["l1_turns"][0]["messages"][1]["metadata"]["result_snapshots"] = [{}]
+    with pytest.raises(ResidentCheckpointError, match="invalid historical recovery reference"):
+        native.admit_detached_recovery(reg, receipt(bad_ref))
+    # An unrelated text or structured object never becomes a retention fact.
+    assert fake not in admitted.history.references

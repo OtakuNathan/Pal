@@ -43,13 +43,17 @@ struct RecoveryQuery {
   std::uint64_t sequence{};
   std::string stored_digest;
   std::vector<unsigned char> snapshot;
+  bool detach_history = false;
 };
-enum class RecoveryCode { ok, invalid_header, identity_mismatch, invalid_manifest, encode_failure };
+enum class RecoveryCode { ok, invalid_header, identity_mismatch, invalid_manifest, encode_failure, invalid_history };
 struct RecoveryReceipt {
   RecoveryCode code = RecoveryCode::ok;
   Receipt manifest;
   bool upgraded = false;
   std::vector<unsigned char> snapshot;
+  // Only the admitted memory records, never a second module payload.
+  std::vector<unsigned char> history;
+  std::uint64_t history_count = 0;
 };
 
 // Owner-local memoization of a pure manifest compile; no module handles,

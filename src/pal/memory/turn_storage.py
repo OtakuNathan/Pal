@@ -11,7 +11,7 @@ from pal.llm.serde import message_from_payload
 from pal.shared.json_values import thaw_json, freeze_json_mapping
 from pal.memory.contracts import L1CloseKind, OpeningInput, RegisteredInterjectionPrefix
 from pal.memory.history_contracts import CutPosition, OpeningEffortPolicy
-from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture, NativeArchiveCapture, NativeResetArchiveCapture
+from pal.memory.persistence.contracts import NativeRecoveryHistory, HistoryCursor, NativeHistoryCapture, NativeArchiveCapture, NativeResetArchiveCapture
 from pal.memory.native_selection import NativeActiveRead, NativeActiveSelection, NativeActiveTurn, NativeSettledHistory
 from pal.memory.native_submission import NativeDiagnosticRight, NativeCompactRestriction, NativeFrozenSource, NativeFrozenSpan, NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
 from pal.memory.visibility_values import ContextRecordFacts, PreamblePin, RoundSafetyEvidence, portable_round_safety
@@ -232,6 +232,7 @@ class TurnTable(Protocol):
     def restored_cut_extent(self, position: int, include_boundary: bool) -> tuple[int, int]: ...
     def prepare_restored_root(self, original: list[Mapping[str, Any]], raw: Any) -> StampTuple | None: ...
     def prepare_cold_records(self, original: list[Mapping[str, Any]], raw_root: Any = None) -> NativeColdRestore | None: ...
+    def prepare_cold_recovery(self, history: NativeRecoveryHistory, raw_root: Any) -> NativeColdRestore: ...
     def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture | None: ...
     def checkpoint_archive(self, prior: HistoryCursor, identities_only: bool) -> NativeArchiveCapture | None: ...
     def checkpoint_reset_archive(self, request: tuple[str, str, str]) -> NativeResetArchiveCapture | None: ...
@@ -481,6 +482,9 @@ class PythonTurnTable:
 
     def prepare_cold_records(self, original: list[Mapping[str, Any]], raw_root: Any = None) -> NativeColdRestore | None:
         return None  # explicit portable history composition
+
+    def prepare_cold_recovery(self, history: NativeRecoveryHistory, raw_root: Any) -> NativeColdRestore:
+        raise L1TurnProtocolError("detached native recovery requires a native history owner")
 
     def prepare_restored_root(self, original: list[Mapping[str, Any]], raw: Any) -> StampTuple | None:
         return None
