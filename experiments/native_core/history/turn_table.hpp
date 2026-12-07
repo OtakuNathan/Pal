@@ -2436,6 +2436,9 @@ public:
     if(identities_only) {
       indices.get_ref<ir::Json::array_t&>().reserve(projection.identities.size());
       for(auto& item : projection.identities) indices.push_back(ir::Json::array({std::move(item.id), std::move(item.timestamp)}));
+    } else {
+      auto finalized = projection.finalize();
+      if(!finalized) return {std::move(captured), finalized, {}};
     }
     auto encoded = identities_only ? indices.dump() : projection.rows.dump();
     if(encoded.size() > 256ull * 1024 * 1024) return {std::move(captured), {TableCode::limit, "archive capture exceeds transfer bound"}, {}};

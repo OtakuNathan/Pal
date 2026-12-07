@@ -35,7 +35,7 @@ def msg(role, ident, text, *, semantic_kind="", metadata=None):
 def test_frozen_archive_projects_only_visible_records_and_keeps_masking(
     native_root, native_module, monkeypatch, tmp_path, legacy_hint,
 ):
-    assert native_module.HISTORY_FROZEN_ARCHIVE_ENABLED
+    assert native_module.HISTORY_FROZEN_ARCHIVE_ENABLED == 2
     root = native_root()
     ref = ResultSnapshotRef("snapshot", "/private/synthetic/output", "d" * 64,
                             12, "c", "preview")
@@ -82,6 +82,8 @@ def test_frozen_archive_projects_only_visible_records_and_keeps_masking(
     full = root.store.capture_native_archive()
     assert full is not None
     raw_rows = full.archive.require_rows()
+    assert "secret-value" not in repr(raw_rows)
+    assert next(row for row in raw_rows if row["message_id"] == "u")["redacted"] is True
     raw_preview = next(row for row in raw_rows if row["role"] == "tool")
     assert "_preview_refs" not in raw_preview
     assert raw_preview["preview_only"] is True
@@ -103,6 +105,8 @@ def test_frozen_archive_projects_only_visible_records_and_keeps_masking(
     monkeypatch.setattr(NativeFrozenSource, "materialize", lambda *_: pytest.fail("archive re-materialized native L"))
     monkeypatch.setattr("pal.memory.persistence.conversation._archive_preview",
                         lambda *_: pytest.fail("native archive re-materialized preview references"))
+    monkeypatch.setattr("pal.memory.persistence.conversation.redact_conversation_text",
+                        lambda *_: pytest.fail("native archive re-ran portable credential masking"))
     root.reset()
     del root
     # This pin remains an immutable archive input after the resident table
@@ -123,7 +127,7 @@ def test_frozen_archive_projects_only_visible_records_and_keeps_masking(
 
 
 def test_frozen_archive_combined_legacy_interjection_without_source_text(native_root, native_module):
-    assert native_module.HISTORY_FROZEN_ARCHIVE_ENABLED
+    assert native_module.HISTORY_FROZEN_ARCHIVE_ENABLED == 2
     root = native_root()
     turn = L1TurnIR("t", (
         msg(MessageRole.USER, "m", "merged fallback", semantic_kind="user_interjection",

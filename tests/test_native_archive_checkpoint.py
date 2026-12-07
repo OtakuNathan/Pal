@@ -40,7 +40,7 @@ def _memory(table_factory, *, malformed=False):
 def test_native_archive_capture_is_bound_to_complete_snapshot_without_ir(
     native_module, table_factory, monkeypatch, tmp_path,
 ):
-    assert native_module.HISTORY_ARCHIVE_CHECKPOINT_ENABLED == 6
+    assert native_module.HISTORY_ARCHIVE_CHECKPOINT_ENABLED == 7
     memory = _memory(table_factory)
     memory.l1_store.turns.append(L1TurnIR(
         "summary-turn", (LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("private summary"),),
@@ -121,12 +121,21 @@ def test_malformed_summary_index_does_not_refuse_complete_checkpoint(table_facto
         archive.require_rows()
 
 
-@pytest.mark.parametrize("version", [0, 1, 2, 3, 4, 5])
+@pytest.mark.parametrize("version", [0, 1, 2, 3, 4, 5, 6])
 def test_archive_capture_contract_refuses_old_receipt_at_binding(version):
     from pal.memory.native_turn_storage import native_turn_table_factory
     module = SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1, HISTORY_ROUND_ENABLED=1, HistoryTable=lambda *_: None,
                              HISTORY_ARCHIVE_CHECKPOINT_ENABLED=version)
     with pytest.raises(RuntimeError, match="unsupported native archive checkpoint receipt version"):
+        native_turn_table_factory(module)
+
+
+@pytest.mark.parametrize("version", [0, 1])
+def test_frozen_archive_contract_refuses_unmasked_receipt_at_binding(version):
+    from pal.memory.native_turn_storage import native_turn_table_factory
+    module = SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1, HISTORY_ROUND_ENABLED=1, HistoryTable=lambda *_: None,
+                             HISTORY_ARCHIVE_CHECKPOINT_ENABLED=7, HISTORY_FROZEN_ARCHIVE_ENABLED=version)
+    with pytest.raises(RuntimeError, match="unsupported native frozen archive receipt version"):
         native_turn_table_factory(module)
 
 
@@ -320,6 +329,9 @@ def test_archive_identity_index_preserves_legacy_stamp_comparison_and_first_dupl
     store = L1TurnStore((first, second), table_factory=table_factory)
     full = store.capture_native_archive()
     assert full is not None
+    raw_rows = full.archive.require_rows()
+    assert [row["message_id"] for row in raw_rows] == ["first-user", "duplicate", "second-user"]
+    assert raw_rows[1]["text"] == "first duplicate body"
     index = store.capture_native_archive(full.history.cursor, identities_only=True)
     assert index is not None and index.archive.rows is None and index.archive.index_mode
     assert index.archive.identity_rows == (
@@ -434,3 +446,40 @@ def test_merged_archive_index_refuses_changed_malformed_revision(table_factory):
     assert not valid.archive.index_cache_hit
     assert valid.archive.require_live_ids() == first.archive.require_live_ids()
     assert store.capture_native_archive(valid.history.cursor, identities_only=True).archive.index_cache_hit
+
+
+def test_redaction_refusal_preserves_recovery_and_no_partial_archive(table_factory):
+    turn = L1TurnIR("redaction-fixture", (
+        LLMMessageIR(MessageRole.USER, (TextPartIR("ordinary first row"),),
+                     message_id="first", semantic_kind="user_request"),
+        LLMMessageIR(MessageRole.USER, (TextPartIR('"\\ud800 password=fixture"'),),
+                     message_id="refused", semantic_kind="user_request"),
+    ), L1TurnState.SETTLED)
+    store = L1TurnStore((turn,), table_factory=table_factory)
+    captured = store.capture_native_archive()
+    assert captured is not None
+    assert captured.archive.code != 0 and captured.archive.rows is None
+    with pytest.raises(ValueError, match="archive text redaction refused"):
+        captured.archive.require_rows()
+    assert msgpack.unpackb(captured.history.payload, raw=False)["changed"]
+    assert store.get("redaction-fixture") == turn
+
+
+@pytest.mark.parametrize("undated", [False, True])
+def test_native_archive_rows_have_canonical_order_before_python(table_factory, undated):
+    stamps = ("b", "a", "a", None if undated else "c")
+    turns = tuple(L1TurnIR(f"turn-{i}", (
+        LLMMessageIR(MessageRole.USER, (TextPartIR(f"user text {i}"),),
+                     message_id=f"message-{i}", semantic_kind="user_request",
+                     metadata={"conversation_timestamp": stamp}),
+    ), L1TurnState.SETTLED) for i, stamp in enumerate(stamps))
+    store = L1TurnStore(turns, table_factory=table_factory)
+    captured = store.capture_native_archive()
+    assert captured is not None
+    raw = captured.archive.require_rows()
+    assert [row["message_id"] for row in raw] == (
+        ["message-0", "message-1", "message-2", "message-3"] if undated
+        else ["message-1", "message-2", "message-0", "message-3"]
+    )
+    from pal.memory.persistence.conversation import conversation_records
+    assert raw == conversation_records(turns)

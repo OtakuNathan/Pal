@@ -10,6 +10,8 @@ inline TableRead read_frozen_archive(FrozenSpanPin pin) {
     auto outcome = project_archive_turn(projection, turn.turn_id, turn.header->metadata, turn.messages);
     if(!outcome) return {outcome, {}};
   }
+  auto finalized = projection.finalize();
+  if(!finalized) return {finalized, {}};
   return {{}, projection.rows.dump()};
 }
 }

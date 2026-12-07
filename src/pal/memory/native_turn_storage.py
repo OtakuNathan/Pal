@@ -562,11 +562,17 @@ def _read_diagnostic_right(read: Callable[[object], tuple[int, str, str]], pin: 
     return value
 
 
+def _archive_row(value: object) -> bool:
+    return (isinstance(value, dict) and isinstance(value.get("message_id"), str)
+            and isinstance(value.get("text"), str) and type(value.get("redacted")) is bool
+            and "timestamp" in value and "_preview_refs" not in value)
+
+
 def _read_frozen_archive(read: Callable[[object], tuple[int, str, str]], pin: object) -> list[dict[str, Any]]:
     code, detail, payload = read(pin)
     _check("read frozen dialogue archive", code, detail)
     rows = json.loads(payload)
-    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+    if not isinstance(rows, list) or not all(_archive_row(row) for row in rows):
         raise L1TurnProtocolError("invalid native frozen dialogue archive")
     return rows
 
@@ -1183,7 +1189,7 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
                          and len({row[0] for row in decoded}) == len(decoded)
                          and projected + reused == len(capture.cursor[1]))
             elif valid:
-                valid = raw_index == "" and projected == reused == 0 and not cache_hit and all(isinstance(row, dict) for row in decoded)
+                valid = raw_index == "" and projected == reused == 0 and not cache_hit and all(_archive_row(row) for row in decoded)
             if not valid:
                 code, diagnostic = TableCode.INVALID, "invalid native archive checkpoint receipt"
             else:
@@ -1714,8 +1720,10 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
     if enabled != 1 or not callable(constructor):
         raise RuntimeError("native L1 pilot requires a payload-enabled native extension with round ownership")
     archive_version = getattr(binding, "HISTORY_ARCHIVE_CHECKPOINT_ENABLED", 0)
-    if archive_version != 6:
+    if archive_version != 7:
         raise RuntimeError("unsupported native archive checkpoint receipt version")
+    if getattr(binding, "HISTORY_FROZEN_ARCHIVE_ENABLED", 0) != 2:
+        raise RuntimeError("unsupported native frozen archive receipt version")
     try:
         projection_facts = binding.HISTORY_PROJECTION_FACTS_ENABLED == 1
     except AttributeError:
@@ -1884,7 +1892,7 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         prefix_pins = binding.HISTORY_COMPACT_PREFIX_ENABLED == 1
     except AttributeError:
         prefix_pins = False
-    archive_reader = binding.read_frozen_archive if getattr(binding, "HISTORY_FROZEN_ARCHIVE_ENABLED", 0) == 1 else None
+    archive_reader = binding.read_frozen_archive
     frozen_readers = FrozenSourceReaders(binding.read_frozen_turn, binding.read_frozen_ids,
                       binding.read_frozen_compact_refs if has_compact_refs else None, compact_input,
                       binding.insert_compact_seed if has_successor else None, insert_pinned, prefix_pins, archive_reader) if has_frozen_source else None
@@ -1917,4 +1925,4 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
     except AttributeError:
         preamble_batch = False
     return lambda: NativeTurnTable(constructor, initial_snapshot_references=initial_snapshot_references, compact_references=compact_references, conversation_membership=conversation_membership, preamble_batch=preamble_batch, opening=opening, registered_opening=registered_opening, interjection=interjection, projection_facts=projection_facts, compact_id_reader=compact_id_reader, range_composer=range_composer, tool_success=tool_success, tool_hint=tool_hint, typed_tool_result=typed_tool_result, effort_history=effort_history, metadata_reader=metadata_reader, scoped_prompt=scoped_prompt, legacy_preamble=legacy_preamble,
-                                   preamble=preamble, context_facts=context_facts, selection=selection, control_selection=control_selection, submission=submission, active_projection=active_projection, scoped_projection=scoped_projection, response_pin=response_pin, delta_pin=delta_pin, tool_reference_reader=binding.read_tool_references if tool_mutation else None, context_mutation=context_mutation, tool_context=tool_context, prompt_plan=prompt_plan, native_text_context_digest=native_text_context_digest, record_action=record_action, replay_repair_root=repair_root, active_record=active_record, frozen_span=frozen_span, frozen_readers=frozen_readers, complete_source=complete_source, compact_install=compact_install, compact_restriction=compact_restriction, boundary_read=boundary_read, diagnostic_right_reader=diagnostic_reader, archive_checkpoint=archive_version == 6)
+                                   preamble=preamble, context_facts=context_facts, selection=selection, control_selection=control_selection, submission=submission, active_projection=active_projection, scoped_projection=scoped_projection, response_pin=response_pin, delta_pin=delta_pin, tool_reference_reader=binding.read_tool_references if tool_mutation else None, context_mutation=context_mutation, tool_context=tool_context, prompt_plan=prompt_plan, native_text_context_digest=native_text_context_digest, record_action=record_action, replay_repair_root=repair_root, active_record=active_record, frozen_span=frozen_span, frozen_readers=frozen_readers, complete_source=complete_source, compact_install=compact_install, compact_restriction=compact_restriction, boundary_read=boundary_read, diagnostic_right_reader=diagnostic_reader, archive_checkpoint=archive_version == 7)

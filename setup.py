@@ -41,6 +41,8 @@ class NativeResidentBuild(build_ext):
             ("PAL_NATIVE_TOMLPLUSPLUS_INCLUDE_DIR", "PAL_NATIVE_TOMLPLUSPLUS_INCLUDE_DIR"),
             ("PAL_NATIVE_SQLITE3_INCLUDE_DIR", "SQLite3_INCLUDE_DIR"),
             ("PAL_NATIVE_SQLITE3_LIBRARY", "SQLite3_LIBRARY"),
+            ("PAL_NATIVE_PCRE2_INCLUDE_DIR", "PAL_NATIVE_PCRE2_INCLUDE_DIR"),
+            ("PAL_NATIVE_PCRE2_LIBRARY", "PAL_NATIVE_PCRE2_LIBRARY"),
         ):
             if value := os.environ.get(variable):
                 optional[cmake_name] = str(Path(value).resolve())

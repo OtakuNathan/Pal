@@ -115,8 +115,8 @@ class NativeHistoryCapture:
 class NativeArchiveRows:
     code: int
     diagnostic: str
-    # Unredacted, detached archive candidates; only the archive boundary
-    # may turn these into externally readable records.
+    # Detached searchable records, already preview-masked, credential-
+    # redacted and unique by first occurrence at the native owner.
     rows: list[dict[str, Any]] | None
     compact_ids: frozenset[str] | None = None
     identity_rows: tuple[tuple[str, Any], ...] | None = None

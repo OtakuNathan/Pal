@@ -123,6 +123,44 @@ if(PAL_NATIVE_SHAPES_ONLY)
     return()
 endif()
 
+# Searchable history masking is a passive owner operation; the native
+# shapes-only profile has no dependency on these rules or PCRE2.
+if(PAL_NATIVE_BUILD_RESIDENT_OWNER OR
+   (PAL_NATIVE_BUILD_IR AND (PAL_NATIVE_BUILD_APP OR PAL_NATIVE_BUILD_LIVE OR PAL_NATIVE_BUILD_TESTS)))
+    find_package(nlohmann_json 3.11 REQUIRED)
+    find_path(PAL_NATIVE_PCRE2_INCLUDE_DIR NAMES pcre2.h REQUIRED)
+    find_library(PAL_NATIVE_PCRE2_LIBRARY NAMES pcre2-8 REQUIRED)
+    # Match the selected Python oracle's Unicode categories even when the
+    # host PCRE2 uses a newer Unicode database. This is build-time only.
+    if(PAL_NATIVE_PYTHON_EXECUTABLE)
+        set(Python3_EXECUTABLE "${PAL_NATIVE_PYTHON_EXECUTABLE}")
+    endif()
+    find_package(Python3 3.11 COMPONENTS Interpreter REQUIRED)
+    set(PAL_NATIVE_ARCHIVE_UNICODE "${CMAKE_CURRENT_BINARY_DIR}/generated/archive_unicode.inc")
+    add_custom_command(OUTPUT "${PAL_NATIVE_ARCHIVE_UNICODE}"
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/security/generate_archive_unicode.py" "${PAL_NATIVE_ARCHIVE_UNICODE}"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/security/generate_archive_unicode.py" "${Python3_EXECUTABLE}"
+        VERBATIM)
+    add_library(pal_native_archive_redaction STATIC security/archive_redaction.cpp "${PAL_NATIVE_ARCHIVE_UNICODE}")
+    set_target_properties(pal_native_archive_redaction PROPERTIES POSITION_INDEPENDENT_CODE ON
+        CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+    target_include_directories(pal_native_archive_redaction PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/security
+        PRIVATE ${PAL_NATIVE_PCRE2_INCLUDE_DIR} "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    target_link_libraries(pal_native_archive_redaction PRIVATE nlohmann_json::nlohmann_json ${PAL_NATIVE_PCRE2_LIBRARY})
+    target_compile_definitions(pal_native_archive_redaction PRIVATE JSON_NOEXCEPTION)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(pal_native_archive_redaction PRIVATE -fno-exceptions)
+        target_compile_definitions(pal_native_archive_redaction PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+    endif()
+    if(PAL_NATIVE_BUILD_TESTS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        add_executable(native_archive_redaction_driver ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/archive_redaction_driver.cpp)
+        target_link_libraries(native_archive_redaction_driver PRIVATE pal_native_archive_redaction nlohmann_json::nlohmann_json)
+        target_compile_options(native_archive_redaction_driver PRIVATE -fno-exceptions)
+        target_compile_definitions(native_archive_redaction_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1 JSON_NOEXCEPTION)
+        add_test(NAME native_archive_redaction_test COMMAND native_archive_redaction_driver --self-test)
+    endif()
+endif()
+
 add_library(pal_native_demo_core STATIC
     demo/demo_input.cpp
     demo/evidence_compare.cpp
@@ -247,6 +285,7 @@ if(PAL_NATIVE_BUILD_APP)
     list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/persistence/archive_outbox[.]cpp$")
     list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/persistence/archive_calendar[.]cpp$")
     list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/persistence/runtime_key[.]cpp$")
+    list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/security/archive_redaction[.]cpp$")
     add_executable(pal-native-demo ${PAL_NATIVE_MODULE_SOURCES} demo/main.cpp)
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)
     target_link_libraries(pal-native-demo PRIVATE
@@ -257,6 +296,9 @@ if(PAL_NATIVE_BUILD_APP)
         ${PAL_NATIVE_LIBUV_LIBRARY}
         ${CMAKE_DL_LIBS}
         pthread)
+    if(TARGET pal_native_archive_redaction)
+        target_link_libraries(pal-native-demo PRIVATE pal_native_archive_redaction)
+    endif()
     target_include_directories(pal-native-demo PRIVATE
         ${PAL_NATIVE_FF_INCLUDE_DIR}
         ${PAL_NATIVE_JACQUARD_INCLUDE_DIR}
@@ -282,6 +324,9 @@ if(PAL_NATIVE_BUILD_LIVE)
         ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_PORTAL_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_SOURCE_DIR}/execution ${CMAKE_CURRENT_SOURCE_DIR}/persistence ${CMAKE_CURRENT_SOURCE_DIR}/control)
     target_link_libraries(_pal_native_resident PRIVATE pal_native_resident_owner ${PAL_NATIVE_LIBUV_LIBRARY} pthread OpenSSL::Crypto SQLite::SQLite3 nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
+    if(TARGET pal_native_archive_redaction)
+        target_link_libraries(_pal_native_resident PRIVATE pal_native_archive_redaction)
+    endif()
 endif()
 
 if(PAL_NATIVE_BUILD_TESTS)
@@ -829,7 +874,7 @@ if(PAL_NATIVE_BUILD_IR)
                 ${CMAKE_CURRENT_SOURCE_DIR}/include ${PAL_NATIVE_LEASE_INCLUDE_DIR}
                 ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/history)
             find_package(OpenSSL REQUIRED COMPONENTS Crypto)
-            target_link_libraries(native_turn_table_noexcept_driver PRIVATE nlohmann_json::nlohmann_json pthread OpenSSL::Crypto ${CMAKE_DL_LIBS})
+            target_link_libraries(native_turn_table_noexcept_driver PRIVATE pal_native_archive_redaction nlohmann_json::nlohmann_json pthread OpenSSL::Crypto ${CMAKE_DL_LIBS})
             target_compile_options(native_turn_table_noexcept_driver PRIVATE -fno-exceptions)
             target_compile_definitions(native_turn_table_noexcept_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
             if(PAL_NATIVE_MODEL_NOEXCEPT)
@@ -852,7 +897,7 @@ if(PAL_NATIVE_BUILD_IR)
                 ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/round_benchmark.cpp)
             target_include_directories(native_round_benchmark PRIVATE
                 ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/history)
-            target_link_libraries(native_round_benchmark PRIVATE pal_native_ir pthread)
+            target_link_libraries(native_round_benchmark PRIVATE pal_native_ir pal_native_archive_redaction pthread)
         endif()
         # Separate all-no-exceptions IR evidence target. Do not mix nlohmann
         # inline exception modes across the existing shape image ABI.
@@ -927,7 +972,7 @@ if(PAL_NATIVE_BUILD_IR)
         target_include_directories(native_model_left_noexcept_driver PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/model ${CMAKE_CURRENT_SOURCE_DIR}/execution ${CMAKE_CURRENT_SOURCE_DIR}/history
             ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
-        target_link_libraries(native_model_left_noexcept_driver PRIVATE nlohmann_json::nlohmann_json pthread)
+        target_link_libraries(native_model_left_noexcept_driver PRIVATE pal_native_archive_redaction nlohmann_json::nlohmann_json pthread)
         target_compile_options(native_model_left_noexcept_driver PRIVATE -fno-exceptions)
         target_compile_definitions(native_model_left_noexcept_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1 JSON_NOEXCEPTION)
         if(PAL_NATIVE_LEASE_CHECKING)

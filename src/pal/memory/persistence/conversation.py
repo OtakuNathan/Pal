@@ -35,14 +35,12 @@ def _archive_preview(text: str, refs: Iterable[ResultSnapshotRef]) -> str:
 
 
 def finalize_native_archive_rows(rows: list[dict]) -> list[dict]:
-    # Native facts still need credential redaction before persistence.
-    # Current native captures already omit snapshot hints; older detached
-    # capture receipts can carry preview references for this boundary to mask.
-    for row in rows:
-        refs = row.pop("_preview_refs", ())
-        if refs:
-            row["text"] = _archive_preview(row["text"], (ResultSnapshotRef.from_dict(ref) for ref in refs))
-    return _finalize_records(rows)
+    # Native owns first-occurrence projection, masking and canonical
+    # timestamp order. Only the historical non-string comparison contract
+    # needs the portable Python ordering semantics.
+    if rows and all(row["timestamp"] for row in rows) and not all(isinstance(row["timestamp"], str) for row in rows):
+        rows.sort(key=lambda row: row["timestamp"])
+    return rows
 
 
 def history_records(snapshot: LeftSnapshot) -> list[dict]:

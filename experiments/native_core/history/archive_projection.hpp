@@ -2,6 +2,7 @@
 #include "submission.hpp"
 #include "visibility.hpp"
 #include "table_outcome.hpp"
+#include "../security/archive_redaction.hpp"
 
 namespace pal::native_v1::history {
 struct ArchiveIdentity {
@@ -27,7 +28,36 @@ struct ArchiveProjection {
   }
   template <class Produce> void emit(std::string id, ir::Json timestamp, Produce produce) {
     if(identities_only) emit_identity(std::move(id), std::move(timestamp));
-    else rows.push_back(produce(std::move(id), std::move(timestamp)));
+    else if(seen.insert(id).second) rows.push_back(produce(std::move(id), std::move(timestamp)));
+  }
+  [[nodiscard]] TableOutcome finalize() {
+    // First-occurrence selection already happened before producing a body.
+    // A masking refusal publishes no archive rows.
+    using security::ArchiveRedactionFailure;
+    for(auto& row : rows) {
+      auto& original = row["text"].get_ref<std::string&>();
+      auto result = security::redact_archive_text(original);
+      if(auto* error = std::get_if<ArchiveRedactionFailure>(&result)) {
+        if(*error == ArchiveRedactionFailure::resource_limit) return {TableCode::limit, "archive text redaction exceeds resource bound"};
+        if(*error == ArchiveRedactionFailure::pattern_unavailable) return {TableCode::unsupported, "archive text redaction unavailable"};
+        return {TableCode::schema, "archive text redaction refused invalid text"};
+      }
+      auto text = std::move(std::get<std::string>(result));
+      auto changed = text != original;
+      original = std::move(text);
+      row["redacted"] = changed;
+    }
+    // UTF-8 byte order preserves Unicode string order. Legacy non-string
+    // timestamps remain with the explicit portable comparison edge.
+    if(std::all_of(rows.begin(), rows.end(), [](auto const& row) {
+         auto const& timestamp = row["timestamp"];
+         return timestamp.is_string() && !timestamp.template get_ref<std::string const&>().empty();
+       })) {
+      std::stable_sort(rows.begin(), rows.end(), [](auto const& a, auto const& b) {
+        return a["timestamp"].template get_ref<std::string const&>() < b["timestamp"].template get_ref<std::string const&>();
+      });
+    }
+    return {};
   }
 };
 namespace archive_detail {
@@ -115,8 +145,8 @@ inline Sources interjections(ArchiveProjection& projection, std::string const& t
 }
 
 // Detached passive archive projection. Snapshot hints are masked locally;
-// the archive boundary still owns credential redaction. Do not export
-// reasoning, tool arguments, structured output, replay, or snapshot metadata.
+// finalize() masks credentials before the detached rows cross the boundary.
+// Do not export reasoning, tool arguments, structured output, replay, or snapshot metadata.
 inline TableOutcome project_archive_turn(ArchiveProjection& projection, std::string const& turn_id, ir::Json const& metadata, SubmissionSpan const& messages) {
   using namespace archive_detail;
   if(!metadata.is_object()) return {TableCode::invalid, "archive source header unavailable"};

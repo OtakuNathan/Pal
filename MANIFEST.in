@@ -1,2 +1,3 @@
 recursive-include experiments/native_core *.cpp *.hpp *.inc *.def *.cmake CMakeLists.txt
 recursive-include experiments/native_core/dependencies *.patch *.md
+include experiments/native_core/security/generate_archive_unicode.py
