@@ -72,6 +72,60 @@ from tests.test_native_frozen_span import native_root  # noqa: E402,F401
 from tests.test_native_live_bridge import native_module  # noqa: E402,F401
 
 
+
+def test_standalone_typed_catalogue_generation_uses_actual_model_port():
+    root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    if not root:
+        pytest.skip("native model host build not supplied")
+    root = Path(root).resolve()
+    driver = root / "native_model_host_driver"
+    if not driver.exists():
+        pytest.skip("native model host driver not built")
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append((self.path, body))
+            response = {"id": "provider", "model": "offline", "choices": [{"index": 0,
+                "message": {"role": "assistant", "content": "native typed answer"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 9, "completion_tokens": 4}}
+            data = json.dumps(response).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, format, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        # No request JSON or Python model runtime is supplied to the
+        # executable; only the offline shape and fixture address.
+        result = subprocess.run([str(driver), "--typed-catalogue", str(root / "pal_model_openai_completion.so"),
+                                 f"http://127.0.0.1:{server.server_port}/v1"], stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=15,
+                                env={**os.environ, "PYTHONHOME": "/pal-fixture-no-python", "PYTHONPATH": "/pal-fixture-no-python"})
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        response = json.loads(result.stdout)
+        assert response["message"]["parts"][0]["text"] == "native typed answer"
+        assert response["message"]["message_id"] == "typed-response"
+        assert len(seen) == 1  # stale catalogue admission never reached the provider
+        path, wire = seen[0]
+        assert path == "/v1/chat/completions" and wire["model"] == "offline"
+        assert wire["messages"] == [{"role": "user", "content": [{"type": "text", "text": "typed native user"}]}]
+        assert wire["max_tokens"] == 64
+        assert not wire.get("tools")
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+
+
 def test_portal_native_model_host_owns_generation_and_submission(native_module):
     from dataclasses import replace
     from pal.llm.native_model_service import (
@@ -123,11 +177,9 @@ def test_portal_native_model_host_owns_generation_and_submission(native_module):
                 host.mount(host.prepare_endpoint_plan(replace(config, connection_scope="")))
         else:
             host.mount(config)
-        with pytest.raises(NativeModelError) as unsupported:
-            host.generate("endpoint", replace(request(), metadata={"unknown_native_feature": True}),
-                          "refused", stream=False, timeout_ms=3000)
-        assert unsupported.value.failure.kind is FailureKind.UNSUPPORTED
-        assert not seen
+        # Local request annotations are no longer model feature admission.
+        # A later actual send must match the otherwise identical plain request.
+        owner_annotated = replace(request(), metadata={"unknown_native_feature": True})
         with pytest.raises(NativeModelError) as mismatch:
             host.generate("endpoint", request(), "mismatch", stream=False, timeout_ms=3000,
                           expected_wire={"different": True})
@@ -137,7 +189,7 @@ def test_portal_native_model_host_owns_generation_and_submission(native_module):
         assert isinstance(host.next(prepared.stream_id), NativeCancelled)
         host.close_stream(prepared.stream_id)
         assert not seen
-        old_receipt = host.generate("endpoint", request(), "old", stream=False, timeout_ms=3000)
+        old_receipt = host.generate("endpoint", owner_annotated, "old", stream=False, timeout_ms=3000)
         old = old_receipt.stream_id
         assert old_receipt.wire_bytes > 0
         host.mount(replace(config, base_url=base + "/new/v1"))
@@ -217,6 +269,8 @@ def test_portal_native_model_host_owns_generation_and_submission(native_module):
         assert [(path.split("/")[1], header) for path, _, header in seen] == [
             ("poll", "one"), ("old", "one"), ("new", "one"), ("atomic-a", "a"), ("atomic-b", "b"),
         ]
+        assert seen[1][1] == seen[2][1]  # owner metadata never entered the provider document
+        assert "unknown_native_feature" not in json.dumps(seen[1][1])
         assert host.shutdown()
         with pytest.raises(NativeModelMountError) as retired:
             host.mount(config)

@@ -1,4 +1,6 @@
-#include "host_lane.hpp"
+#include "pal_native/model_host_port.hpp"
+#include "cache_anchor_book.hpp"
+#include <filesystem>
 #include <cstdlib>
 #include <iostream>
 #include <iterator>
@@ -20,12 +22,12 @@ m::MountInput mount(std::string image, std::string url) {
   return {std::move(image),         "endpoint", "offline",           std::move(url),     "openai_completion", "scope", "{}", "",
           {{"X-Arbitrary", "one"}}, true,       std::move(assembly), std::move(strategy)};
 }
-m::HostNumber opened(m::ModelHostLane& host, std::string request, std::string id) {
+m::HostNumber opened(m::ModelHostPort& host, std::string request, std::string id) {
   auto result = host.generate({{"endpoint", std::move(request), 3000}, std::move(id), false});
   check(std::holds_alternative<m::HostOpened>(result));
   return std::get<m::HostOpened>(result).id;
 }
-ir::Json finish(m::ModelHostLane& host, m::HostNumber id) {
+ir::Json finish(m::ModelHostPort& host, m::HostNumber id) {
   for(unsigned i = 0; i < 1000; ++i) {
     auto value = host.next(id).value;
     if(auto* complete = std::get_if<m::Completed>(&value)) {
@@ -39,6 +41,81 @@ ir::Json finish(m::ModelHostLane& host, m::HostNumber id) {
   std::abort();
 }
 int main(int argc, char** argv) {
+  if(argc == 4 && std::string_view(argv[1]) == "--typed-catalogue") {
+    m::ModelHostPort host(4);
+    check(bool(host.status()));
+    // The exact same catalogue/shape service as the resident extension,
+    // but all semantic and policy values here are authored in native C++.
+    auto digest = std::string(64, 'a');
+    m::HostEndpointFacts endpoint{"endpoint", digest, "fixture-origin"};
+    endpoint.replay_policy = m::replay::Policy{{"openai_completion", "endpoint", "offline"},
+                                               endpoint.replay_origin,
+                                               {},
+                                               {},
+                                               {},
+                                               false,
+                                               {},
+                                               m::replay::HistoryAdmission{false, false, false, false, false, false, false, false}};
+    endpoint.replay_policy->accepted.insert(endpoint.replay_policy->target);
+    endpoint.declared_levels = {"off"};
+    endpoint.replay_policy->levels.insert("off");
+    endpoint.generation_rules = m::HostGenerationRules{64, {}, std::vector<std::string>{"off"}, "off"};
+    endpoint.budget_rules = m::HostBudgetRules{4096, 4096, 4096, 4096, false};
+    endpoint.supports_vision = false;
+    endpoint.recovery_rules = m::HostRecoveryRules{false, 0, 0, 0};
+    auto catalog = host.configure_catalog({0, {std::move(endpoint)}});
+    check(catalog.code == m::HostCatalogCode::ok && catalog.generation == 1);
+    auto batch = ir::NativeValues::seal_messages({ir::Message{ir::Role::user, {ir::Text{"typed native user"}}, "u"}});
+    check(std::holds_alternative<ir::MessageBatch>(batch));
+    auto pin = std::get<ir::MessageBatch>(std::move(batch));
+    auto slice = ir::MessageSlice::select(std::move(pin), 0, 1);
+    check(std::holds_alternative<ir::MessageSlice>(slice));
+    auto active = ir::NativeValues::seal_active_input({std::get<ir::MessageSlice>(std::move(slice))});
+    check(std::holds_alternative<ir::ActiveInput>(active));
+    m::budget::Input input{{"endpoint", "pal:resident"}, m::budget::BoundaryProfile{catalog.generation, digest}, "[]", {}, ""};
+    input.active_input = std::get<ir::ActiveInput>(std::move(active));
+    ir::Policy authored;
+    authored.tool_choice = "none";
+    input.surface = m::budget::Surface{std::move(authored), "offline", "pal:resident", "", ""};
+    m::HostGenerationPolicyQuery query{
+        "endpoint", digest, catalog.generation, {64, {}, {}, {}, ir::ThinkingSelection::lowest_supported, {m::policy::Configured::selected, {}}}, {},
+        false,      ""};
+    m::HostCataloguePreparation operation{query, {std::move(input), {0, 0, 0, 16, 0, 0, false, false, false, true}}, false, true, true, true};
+    auto stale = operation;
+    stale.policy.digest = std::string(64, 'b');
+    stale.budget.request.boundary = m::budget::BoundaryProfile{catalog.generation, stale.policy.digest};
+    auto refused = host.prepare_catalogue_request(std::move(stale));
+    check(refused.admission.code == m::HostCatalogCode::stale && !refused.prepared);
+    auto prepared = host.prepare_catalogue_request(std::move(operation));
+    if(!prepared.prepared || !prepared.prepared->input) {
+      std::cerr << "typed preparation: catalogue=" << static_cast<int>(prepared.admission.code)
+                << " storage=" << static_cast<int>(prepared.admission.storage.code) << " policy=" << static_cast<int>(prepared.admission.result.decision.code);
+      if(prepared.prepared)
+        std::cerr << " budget=" << static_cast<int>(prepared.prepared->budget.count.plan.measured.code) << " "
+                  << prepared.prepared->budget.count.plan.measured.diagnostic;
+      if(prepared.failure) std::cerr << " failure=" << static_cast<int>(prepared.failure->kind) << " " << prepared.failure->diagnostic;
+      std::cerr << "\n";
+    }
+    check(prepared.admission.code == m::HostCatalogCode::ok && prepared.admission.storage && prepared.admission.result.decision.code == m::policy::Code::ok &&
+          prepared.prepared && prepared.prepared->input);
+    check(prepared.prepared->budget.count.plan.measured && prepared.prepared->budget.count.plan.policy.count == m::budget::CountAction::local);
+    auto prepared_value = std::move(*prepared.prepared->input);
+    // An opening missing the measured native active pin is refused before
+    // it can reach the provider; carry the exact owner-issued input.
+    auto wrong = host.generate_retained({{prepared_value, {0, "[]", {}}, mount(argv[2], argv[3]), {}, 3000, false}, "wrong-input", false});
+    auto* failure = std::get_if<m::Failure>(&wrong);
+    check(failure && failure->extent == m::Extent::not_submitted);
+    m::CountProjection projection{0, "[]", {}};
+    projection.active_input = prepared_value.active_input;
+    auto opening =
+        host.generate_retained({{std::move(prepared_value), std::move(projection), mount(argv[2], argv[3]), {}, 3000, false}, "typed-response", false});
+    check(std::holds_alternative<m::HostOpened>(opening));
+    auto final = finish(host, std::get<m::HostOpened>(opening).id);
+    check(final.at("finish_reason") == "stop" && final.at("message").at("message_id") == "typed-response");
+    check(bool(host.shutdown()));
+    std::cout << final.dump() << '\n';
+    return 0;
+  }
   if(argc == 2 && std::string_view(argv[1]) == "--anchor-book") {
     namespace a = m::anchor;
     auto batch = [](std::string id) {
@@ -90,7 +167,7 @@ int main(int argc, char** argv) {
   }
   if(argc == 2 && std::string_view(argv[1]) == "--delay") {
     {
-      m::ModelHostLane host(2);
+      m::ModelHostPort host(2);
       check(bool(host.status()));
       auto pending = host.begin_delay({40000});
       auto elapsed = host.begin_delay({1});
@@ -111,14 +188,14 @@ int main(int argc, char** argv) {
       check(bool(host.shutdown()));
     }
     {
-      m::ModelHostLane host(2);
+      m::ModelHostPort host(2);
       check(bool(host.begin_delay({40000}).status)); // destructor joins abandoned timer
     }
     return 0;
   }
 
   if(argc == 4 && std::string_view(argv[1]) == "--cache-profile") {
-    m::ModelHostLane host(4);
+    m::ModelHostPort host(4);
     check(bool(host.status()));
     m::CacheLifetimeQuery query{"openai", "gpt-6.2-sol", "openai_response", "https://api.openai.com/v1", "api_key_ref", "http", {"30m"}, {}, false};
     auto original = host.cache_lifetime({argv[2], query});
@@ -140,7 +217,7 @@ int main(int argc, char** argv) {
   if(argc == 5 && std::string_view(argv[1]) == "--retry") {
     std::string request(std::istreambuf_iterator<char>(std::cin), {});
     std::string mode = argv[4];
-    m::ModelHostLane host(4);
+    m::ModelHostPort host(4);
     check(bool(host.status()));
     check(bool(host.mount(mount(argv[2], std::string(argv[3]) + "/original/v1")).status));
     m::HostGenerate input{{"endpoint", std::move(request), 3000}, "retry", false};
@@ -204,7 +281,7 @@ int main(int argc, char** argv) {
   }
   if(argc == 4 && std::string_view(argv[1]) == "--marker-carrier") {
     std::string request(std::istreambuf_iterator<char>(std::cin), {});
-    m::ModelHostLane host(4);
+    m::ModelHostPort host(4);
     check(bool(host.status()));
     auto config = mount(argv[2], argv[3]);
     config.shape = "openai_response";
@@ -252,7 +329,7 @@ int main(int argc, char** argv) {
   }
   if(argc == 4 && std::string_view(argv[1]) == "--initial-budget") {
     std::string request(std::istreambuf_iterator<char>(std::cin), {});
-    m::ModelHostLane host(4);
+    m::ModelHostPort host(4);
     check(bool(host.status()));
     auto config = mount(argv[2], argv[3]);
     config.shape = "openai_response";
@@ -288,16 +365,14 @@ int main(int argc, char** argv) {
       check(terminal && std::holds_alternative<m::Joined>(host.close(id)));
     }
     constexpr auto largest = std::numeric_limits<m::budget::Tokens>::max();
-    auto wide = m::budget::settle_count_failure({largest, 1, 0, largest, largest, largest, false, false},
-                                                m::host_failure(m::FailureKind::provider, m::Extent::submitted));
-    auto* wide_receipt = std::get_if<m::budget::CountSettlement>(&wide);
-    check(wide_receipt && wide_receipt->estimate_high == 4 && wide_receipt->input_tokens == largest - 4);
+    auto wide = m::settle_budget_count({{largest, 1, 0, largest, largest, largest, false, false}, {}});
+    check(wide.code == m::budget::Code::ok && wide.estimate_high == 4 && wide.estimate == largest - 4);
     check(bool(host.shutdown()));
     return 0;
   }
   if(argc == 4 && std::string_view(argv[1]) == "--recovery") {
     std::string request(std::istreambuf_iterator<char>(std::cin), {});
-    m::ModelHostLane host(4);
+    m::ModelHostPort host(4);
     check(bool(host.status()));
     check(bool(host.mount(mount(argv[2], std::string(argv[3]) + "/original/v1")).status));
     m::HostGenerate input{{"endpoint", request, 3000}, "first", false};
@@ -352,7 +427,7 @@ int main(int argc, char** argv) {
   }
   if(argc == 7 && std::string_view(argv[1]) == "--api-key") {
     std::string request(std::istreambuf_iterator<char>(std::cin), {});
-    m::ModelHostLane host(8);
+    m::ModelHostPort host(8);
     check(bool(host.status()));
     check(std::holds_alternative<m::Joined>(host.configure_secrets({argv[4], argv[5], argv[6]})));
     auto config = mount(argv[2], argv[3]);
@@ -375,7 +450,7 @@ int main(int argc, char** argv) {
   std::string request(std::istreambuf_iterator<char>(std::cin), {});
   ir::Json result = ir::Json::array();
   {
-    m::ModelHostLane host(8);
+    m::ModelHostPort host(8);
     check(bool(host.status()));
     check(bool(host.mount(mount(argv[1], std::string(argv[3]) + "/old/v1")).status));
     auto prior = opened(host, request, "old");
@@ -392,7 +467,7 @@ int main(int argc, char** argv) {
   {
     // A caller abandoning an issued handle still joins its lower stream
     // and retires the trusted image on the FF owner during destruction.
-    m::ModelHostLane host(4);
+    m::ModelHostPort host(4);
     check(bool(host.status()) && bool(host.mount(mount(argv[1], std::string(argv[3]) + "/abandoned/v1")).status));
     (void)opened(host, request, "abandoned");
   }

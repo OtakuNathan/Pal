@@ -5,6 +5,33 @@
 The four shape images and their offline codec/image regressions can be built
 and tested independently of the resident. See [standalone shape module](shapes/README.md).
 
+### Independent ModelHostPort consumer
+
+With `PAL_NATIVE_BUILD_IR=ON` and `PAL_NATIVE_BUILD_HTTP=ON`, the
+actual `pal_native_model_host` service is available without
+`PAL_NATIVE_BUILD_LIVE` or the CPython extension. Its public native
+consumer contract is `pal_native/model_host_port.hpp`; the method
+inventory remains the single `model_host_port.def`. The host library
+publishes the same IR dependency and ABI to independent callers. The
+Python edge, when enabled, links this exact shared target rather than
+selecting a different implementation.
+
+The standalone `native_model_host_driver` also consumes that actual
+port, and no longer compiles a second ModelHostLane or request-policy
+translation units. Its synthetic provider fixture prepares a committed
+catalogue generation, seals a native ActiveInput, obtains a typed
+catalogue budget/retained request, and opens the existing shape using
+the exact retained input identity. A stale catalogue or missing
+measured active pin refuses before provider submission. The wire fixture
+verifies the exact user text and output token policy and the terminal
+response identity. It exercises an ordinary model-only turn with no
+tool execution, provider credentials, Python model runtime or JSON
+request construction on the native caller side.
+
+The remaining outer model and resident startup/turn composition is
+still separate migration work. A successful native port fixture is
+not evidence of the full independent resident graph.
+
 The one schema is `include/pal_native/model_service.def`; `model_import.inc`
 is a projection adapter for Portal's import generator, not a second set of
 method declarations. Every shape uses the same typed Generate, Next, Cancel,
