@@ -797,7 +797,12 @@ def test_real_native_history_startup_never_materializes_l1_module_dto(native_mod
     source = app(tmp_path)
     if upgrade:
         source.handle.core.context.module_registry.modules["memory"].runtime_state_port.schema_version = "5"
-    begin(source, "preserved interrupted history")
+    source_memory = begin(source, "preserved interrupted history")
+    from pal.memory.contracts import CompactionReceipt
+    source_memory.context_epoch = 17
+    receipt = CompactionReceipt("fixture", "installed", 16, 17, "summary", "stamp", "successor",
+                                3, (), (), "ok", "time")
+    source_memory.compaction_receipts["fixture"] = receipt
     writer = NativeMappedJournalStore(tmp_path, native_module, async_mode=True)
     source.history.store = source.history.native_async_store = writer
 
@@ -847,12 +852,16 @@ def test_real_native_history_startup_never_materializes_l1_module_dto(native_mod
                 patch.setattr("pal.memory.persistence.owner.snapshot_references", forbidden)
                 patch.setattr("pal.memory.runtime_state._turn_from_payload", forbidden)
                 patch.setattr(NativeTurnTable, "prepare_cold_records", forbidden)
+                patch.setattr(port.native_checkpoint_metadata, "decode", forbidden)
+                patch.setattr(NativeMemoryMetadataState, "with_snapshot", forbidden)
+                patch.setattr(NativeMemoryMetadataState, "_replace", forbidden)
                 patch.setattr(NativeTurnTable, "prepare_cold_recovery", prepare)
                 patch.setattr(target.history, "_protect_references", protect)
                 patch.setattr(target._native_manifest, "admit_recovery", forbidden)
                 patch.setattr(native_resident_manifest, "_unpack_native", shell_only)
                 await target._restore_checkpoint_async()
             assert target.last_checkpoint_status == "restored", target.last_checkpoint_error
+            assert memory.context_epoch == 17 and memory.compaction_receipts["fixture"] == receipt
             assert not memory.l1_store.turns._records._views
             restored = memory.l1_store.turns.get("t")
             assert restored.state.value == "interrupted"

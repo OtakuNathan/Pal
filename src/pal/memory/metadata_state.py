@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Iterable, ItemsView, Iterator, Mapping, MutableMapping, MutableSet, ValuesView
 from dataclasses import dataclass, field
 from enum import IntEnum
-from typing import TYPE_CHECKING, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 if TYPE_CHECKING:
     from _typeshed import SupportsKeysAndGetItem
@@ -55,6 +55,8 @@ class MetadataOwnerBinding(Protocol):
     def read(self) -> MetadataReceipt: ...
     def replace(self, value: MemoryMetadataWrite) -> MetadataReceipt: ...
     def apply(self, command: tuple[int, MemoryMetadataWrite, str]) -> MetadataReceipt: ...
+    def restore(self, value: bytes) -> MetadataReceipt: ...
+    def restore_retired(self, value: bytes) -> MetadataReceipt: ...
 
 
 class MetadataOwnerModule(Protocol):
@@ -77,7 +79,7 @@ class NativeMemoryMetadataState:
 
     def __init__(self, module: object) -> None:
         native = cast(MetadataOwnerModule, module)
-        if (getattr(native, "PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED", 0) != 2
+        if (getattr(native, "PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED", 0) != 3
                 or not callable(getattr(native, "MemoryMetadataOwner", None))):
             raise RuntimeError("native memory metadata owner contract unavailable")
         self._module = native
@@ -113,6 +115,12 @@ class NativeMemoryMetadataState:
         if reply[0] == MetadataCode.MISSING_RECEIPT:
             raise KeyError(identity)
         self._check(reply)
+
+    def prepare_checkpoint(self, codec: NativeMemoryCheckpointMetadata, payload: Mapping[str, Any]) -> NativeMemoryMetadataState:
+        candidate = NativeMemoryMetadataState(self._module)
+        command = candidate._owner.restore_retired if codec.retires_legacy_projection else candidate._owner.restore
+        codec.check_receipt(command(codec.encode_header(payload)))
+        return candidate
 
     def with_snapshot(self, value: MemoryCheckpointFacts) -> MemoryMetadataState:
         candidate = NativeMemoryMetadataState(self._module)

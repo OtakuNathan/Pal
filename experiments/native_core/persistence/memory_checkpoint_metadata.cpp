@@ -219,6 +219,14 @@ Receipt Owner::replace(WriteQuery query) noexcept {
   return {};
 }
 
+Receipt Owner::restore(Query query) noexcept {
+  if(thread_ != std::this_thread::get_id()) return refuse(Code::wrong_owner);
+  if(version_ != 1) return refuse(Code::invalid_field, "owner_version");
+  auto decoded = decode(std::move(query));
+  if(decoded.code != Code::ok) return decoded;
+  return replace({decoded.context_epoch, std::move(decoded.background_ids), std::move(decoded.receipts)});
+}
+
 Receipt Owner::apply(Mutation query) noexcept {
   if(thread_ != std::this_thread::get_id()) return refuse(Code::wrong_owner);
   if(version_ != 1) return refuse(Code::invalid_field, "owner_version");

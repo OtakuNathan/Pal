@@ -59,7 +59,7 @@ def test_foreign_thread_refuses_without_mutating(native_module):
     assert native_module.MemoryMetadataOwner(2).read()[0] == 7
 
 
-def test_restore_prepares_native_candidate_without_mutating_live_state(native_module):
+def test_restore_prepares_native_candidate_without_mutating_live_state(native_module, monkeypatch):
     state = NativeMemoryMetadataState(native_module)
     service = MemoryService(metadata_state=state, l2_store=None)
     service.context_epoch = 11
@@ -69,7 +69,22 @@ def test_restore_prepares_native_candidate_without_mutating_live_state(native_mo
     port = MemoryRuntimeStatePort(service, native_checkpoint_metadata=codec)
     previous = port.snapshot_state()
     payload = {**previous, "context_epoch": 12, "background_handoff_ids": ["new"]}
-    prepared = port.prepare_restore_state(payload)
+    def forbidden(*args, **kwargs):
+        pytest.fail("native recovery exported or re-authored metadata DTOs")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(codec, "decode", forbidden)
+        patch.setattr(NativeMemoryMetadataState, "with_snapshot", forbidden)
+        patch.setattr(NativeMemoryMetadataState, "_replace", forbidden)
+        bad = {**payload, "context_epoch": -1}
+        with pytest.raises(ValueError, match="context_epoch is invalid"):
+            port.prepare_restore_state(bad)
+        assert state.snapshot().context_epoch == 11 and service.metadata_state is state
+        bad = {**payload, "l2_entries": [{"entry_id": "", "payload": {}}]}
+        with pytest.raises(ValueError, match="retired projection l2_entries"):
+            port.prepare_restore_state(bad)
+        assert state.snapshot().context_epoch == 11 and service.metadata_state is state
+        prepared = port.prepare_restore_state(payload)
     assert prepared.metadata_state is not state
     assert service.metadata_state is state
     assert state.snapshot().context_epoch == 11
@@ -80,6 +95,31 @@ def test_restore_prepares_native_candidate_without_mutating_live_state(native_mo
     assert service.context_epoch == 12 and service.background_handoff_ids == {"new"}
     assert state.snapshot().background_handoff_ids == {"old"}
     assert port.snapshot_state()["compaction_receipts"] == previous["compaction_receipts"]
+
+    import os
+    if legacy_root := os.environ.get("PAL_NATIVE_COLD_HISTORY_LEGACY_ROOT"):
+        import json
+        import subprocess
+        import sys
+        from pathlib import Path
+        legacy = Path(legacy_root).resolve()
+        program = """
+import json, sys
+from pathlib import Path
+from pal.memory import runtime_state
+from pal.memory.service import MemoryService
+assert Path(runtime_state.__file__).resolve().is_relative_to(Path(sys.argv[1]) / "src")
+port = runtime_state.MemoryRuntimeStatePort(MemoryService())
+port.install_prepared_state(port.prepare_restore_state(json.load(sys.stdin)))
+value = port.snapshot_state()
+print(json.dumps({key: value[key] for key in ("context_epoch", "background_handoff_ids", "compaction_receipts")}))
+"""
+        oracle = subprocess.run([sys.executable, "-c", program, str(legacy)], cwd=legacy,
+            env={**os.environ, "PYTHONPATH": os.pathsep.join((str(legacy / "src"), str(legacy)))},
+            input=json.dumps(payload), text=True, capture_output=True, check=True, timeout=10)
+        current = port.snapshot_state()
+        assert json.loads(oracle.stdout) == {key: current[key] for key in (
+            "context_epoch", "background_handoff_ids", "compaction_receipts")}
 
 
 def test_native_metadata_owner_does_not_fall_back():
@@ -169,3 +209,25 @@ def test_native_mutation_refusal_is_all_or_nothing(native_module):
     query = NativeMemoryCheckpointMetadata.write_query(0, (), (record("duplicate"), record("duplicate")))
     assert owner.apply((3, query, ""))[0] == 8
     assert owner.read() == prior
+
+def test_native_restore_typed_refusals_and_normalization(native_module):
+    from pal.memory.persistence.journal_wire import _pack_native
+
+    owner = native_module.MemoryMetadataOwner(1)
+    codec = NativeMemoryCheckpointMetadata(native_module, retire_legacy_projection=True)
+    payload = codec.encode_payload(codec.write_query(19, ("b", "a", "b"), (record(),)))
+    # Both variants keep the prior schema semantics; the success receipt
+    # carries status only, not the imported ledger.
+    assert owner.restore_retired(_pack_native(payload)) == (0, "", 0, (), ())
+    committed = owner.read()
+    assert committed[2:4] == (19, ("a", "b"))
+    assert owner.restore_retired(b"\xc1")[0] == 1
+    bad = {**payload, "compaction_receipts": {"wrong": payload["compaction_receipts"]["fixture"]}}
+    assert owner.restore_retired(_pack_native(bad))[0] == 8
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        assert executor.submit(owner.restore_retired, _pack_native(payload)).result()[0] == 10
+    assert owner.read() == committed
+    assert native_module.MemoryMetadataOwner(2).restore_retired(_pack_native(payload))[0] == 7
+    assert owner.restore(_pack_native({**payload, "l2_entries": False}))[0] == 0
+    assert owner.restore_retired(_pack_native({**payload, "l2_entries": False}))[0] == 9
+    assert owner.read() == committed

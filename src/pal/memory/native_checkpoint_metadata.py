@@ -83,14 +83,18 @@ class NativeMemoryCheckpointMetadata:
     def retires_legacy_projection(self) -> bool:
         return self._retires_legacy_projection
 
-    def decode(self, payload: Mapping[str, Any]) -> MemoryCheckpointFacts:
+    def encode_header(self, payload: Mapping[str, Any]) -> bytes:
         # Preserve all top-level keys for native schema admission, while
         # leaving other owners' potentially large payloads completely opaque.
         header = {key: value if key in self._fields else None
                   for key, value in payload.items()}
         if self._retires_legacy_projection and "l2_entries" in header:
             header["l2_entries"] = _retired_entry_facts(header["l2_entries"])
-        raw, field, epoch, background, rows = self._decode(_pack_native(header))
+        return _pack_native(header)
+
+    @staticmethod
+    def check_receipt(receipt: MetadataReceipt) -> None:
+        raw, field, _, _, _ = receipt
         code = MetadataCode(raw)
         if code is MetadataCode.UNKNOWN_FIELD:
             raise ValueError("compaction receipt has unknown fields" if field else "memory runtime snapshot has unknown fields")
@@ -110,6 +114,11 @@ class NativeMemoryCheckpointMetadata:
             raise ValueError(f"memory runtime snapshot retired projection {field} is invalid")
         if code is not MetadataCode.OK:
             raise ValueError("memory runtime snapshot metadata is invalid")
+
+    def decode(self, payload: Mapping[str, Any]) -> MemoryCheckpointFacts:
+        receipt = self._decode(self.encode_header(payload))
+        self.check_receipt(receipt)
+        _, _, epoch, background, rows = receipt
         return MemoryCheckpointFacts(epoch, {row[0]: CompactionReceipt(*row) for row in rows},
                                      frozenset(background))
 

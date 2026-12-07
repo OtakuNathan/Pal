@@ -84,6 +84,7 @@ public:
   Owner& operator=(Owner const&) = delete;
   [[nodiscard]] Receipt read() const noexcept;
   [[nodiscard]] Receipt replace(WriteQuery query) noexcept;
+  [[nodiscard]] Receipt restore(Query query) noexcept;
   [[nodiscard]] Receipt apply(Mutation query) noexcept;
 };
 }

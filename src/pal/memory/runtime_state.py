@@ -16,7 +16,7 @@ from pal.memory.contracts import CompactionReceipt, L2Entry
 from pal.memory.history_contracts import CutPosition
 from pal.memory.history_root import HistoryRoot
 from pal.memory.native_checkpoint_metadata import MemoryCheckpointFacts, NativeMemoryCheckpointMetadata
-from pal.memory.metadata_state import MemoryMetadataState
+from pal.memory.metadata_state import MemoryMetadataState, NativeMemoryMetadataState
 from pal.memory.persistence.contracts import NativeRecoveryHistory, HistoryCursor, NativeHistoryCapture, NativeArchiveRows, NativeArchiveCapture, NativeResetArchiveCapture, MemoryMetadataWrite
 from pal.memory.persistence.journal_wire import unpack_complete_history
 from pal.memory.service import MemoryService
@@ -341,13 +341,14 @@ class MemoryRuntimeStatePort:
 
     def _prepare_restore_state(self, payload: Mapping[str, Any], history: NativeRecoveryHistory | None = None) -> _PreparedMemoryState:
         value = dict(payload)
-        if self.native_checkpoint_metadata is not None:
-            facts = self.native_checkpoint_metadata.decode(value)
-            context_epoch = facts.context_epoch
-            receipts = facts.compaction_receipts
-            background_ids = facts.background_handoff_ids
+        owner = self.service.metadata_state
+        if self.native_checkpoint_metadata is not None and isinstance(owner, NativeMemoryMetadataState):
+            metadata_state = owner.prepare_checkpoint(self.native_checkpoint_metadata, value)
+        elif self.native_checkpoint_metadata is not None:
+            metadata_state = owner.with_snapshot(self.native_checkpoint_metadata.decode(value))
         else:
             context_epoch, receipts, background_ids = _portable_checkpoint_metadata(value)
+            metadata_state = owner.with_snapshot(MemoryCheckpointFacts(context_epoch, receipts, background_ids))
         original_turns = value.get("l1_turns", [])
         if not isinstance(original_turns, list):
             raise ValueError("memory runtime snapshot l1_turns must be a list")
@@ -404,8 +405,7 @@ class MemoryRuntimeStatePort:
             entries=entries,
             top_of_mind_refs=top_of_mind_refs,
             heat=heat, role_refs=role_refs,
-            metadata_state=self.service.metadata_state.with_snapshot(
-                MemoryCheckpointFacts(context_epoch, receipts, frozenset(background_ids))),
+            metadata_state=metadata_state,
             history_root=root,
         )
 

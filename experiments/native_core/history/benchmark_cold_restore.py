@@ -60,7 +60,7 @@ def worker(mode: str, source: Path, image: Path, turns: int, messages: int,
 
         assert Path(native.__file__).resolve().is_relative_to(image)
         assert native.HISTORY_COLD_RECORD_ENABLED == 4
-        assert native.PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED == 2
+        assert native.PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED == 3
         provenance["image"] = str(Path(native.__file__).resolve())
         service = MemoryService(
             l1_store=InMemoryL1Store(L1TurnStore(table_factory=native_turn_table_factory(native))),

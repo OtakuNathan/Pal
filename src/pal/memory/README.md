@@ -396,9 +396,14 @@ erase, and identifier-set replace/union/subtract commands to the live
 native owner. The owner validates each complete incoming batch before
 publication, preserves unrelated fields, and returns a typed status.
 Ordinary edits do not export or replace the full ledger in Python.
-A checkpoint restore creates a separate metadata candidate during
-prepare; installation transfers that candidate together with the other
-prepared memory values. The checkpoint schema is unchanged.
+The version 3 owner accepts the packed checkpoint metadata directly
+into a separate native candidate during prepare. The same schema
+decoder and typed owner validation run before publication, including
+validation of retired projection values. No Python receipt DTOs or
+second typed replace command are needed. A failed candidate leaves
+the live ledger unchanged; installation transfers the candidate
+together with the other prepared memory values. The checkpoint schema
+is unchanged.
 
 The portable composition uses the separate portable metadata store.
 Native mode requires the versioned owner contract instead of falling

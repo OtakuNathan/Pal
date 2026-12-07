@@ -793,6 +793,12 @@ BEGIN_CLASS(pal_live, MemoryMetadataOwner)
     BEGIN_MEMBER_CALLABLE_GROUP(replace)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::memory_metadata::Receipt, ::pal::native_v1::persistence::memory_metadata::WriteQuery)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(restore)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::memory_metadata::Receipt, ::pal::native_v1::persistence::memory_metadata::Query)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(restore_retired)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::memory_metadata::Receipt, ::pal::native_v1::persistence::memory_metadata::Query)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(apply)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::memory_metadata::Receipt, ::pal::native_v1::persistence::memory_metadata::Mutation)
     END_MEMBER_CALLABLE_GROUP

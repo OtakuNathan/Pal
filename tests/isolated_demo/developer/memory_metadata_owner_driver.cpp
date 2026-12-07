@@ -36,4 +36,17 @@ int main() {
   check(owner.apply({MutationKind::replace_background, {}, {}}).code == Code::ok);
   value = owner.read();
   check(value.context_epoch == 9 && value.receipts.empty() && value.background_ids.empty());
+  auto packed = encode({12, {"z", "a", "z"}, {record("restore", "pending")}});
+  check(packed.code == EncodeCode::ok);
+  check(owner.restore({packed.bytes, Projection::retired}).code == Code::ok);
+  value = owner.read();
+  check(value.context_epoch == 12 && value.receipts.size() == 1 && value.receipts[0].op_id == "restore");
+  check(value.background_ids == std::vector<std::string>({"a", "z"}));
+  check(owner.restore({{0xc1}, Projection::retired}).code == Code::invalid_wire);
+  auto invalid = encode({13, {"new"}, {record("bad", "invalid")}});
+  check(owner.restore({std::move(invalid.bytes)}).code == Code::invalid_field);
+  std::thread foreign_restore([&] { check(owner.restore({packed.bytes}).code == Code::wrong_owner); });
+  foreign_restore.join();
+  check(owner.read().context_epoch == 12 && owner.read().receipts[0].op_id == "restore");
+  check(Owner(2).restore({std::move(packed.bytes)}).code == Code::invalid_field);
 }
