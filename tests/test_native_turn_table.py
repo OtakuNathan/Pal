@@ -2493,7 +2493,10 @@ def test_native_cold_root_preserves_legacy_identity_coercion(table_factory):
             "abandoned_run": {"run_id": 42},
         }}
         restored = port.prepare_restore_state(snapshot).history_root
-        assert restored == ("123", {"turn_count": 0, "intra_messages": 1, "revision": 8, "cut_id": "cut"}, 7)
+        assert restored.owner_state() == {
+            "incarnation": "123", "left_generation": 7, "abandoned_run": None,
+            "cut": {"turn_count": 0, "intra_messages": 1, "revision": 8, "cut_id": "cut"},
+        }
 
 
 @pytest.mark.parametrize("window", [False, True])

@@ -101,3 +101,62 @@ def test_missing_cold_record_contract_refuses_native_table_factory():
     old = SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1, HISTORY_ROUND_ENABLED=1, HistoryTable=lambda _: None)
     with pytest.raises(RuntimeError, match="cold history record contract unavailable"):
         native_turn_table_factory(old)
+
+
+@pytest.mark.parametrize("saved_cut", [False, True])
+def test_cold_restore_prepares_cut_and_metadata_before_live_publication(
+    native_module, table_factory, monkeypatch, saved_cut,
+):
+    from pal.memory.history_owner import NativeHistoryOwner, HistoryOwnerError, OwnerStatus
+
+    service = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)),
+                            history_owner_factory=native_history_owner_factory(native_module))
+    service.l1_store.turns.restore_cold_records([row("old", message("old", "keep"))])
+    old_root = service.history_root
+    old_root.promote()
+    old_table = service.l1_store.turns
+    old_metadata = service.metadata_state
+    service._conversation_times[("old", "old")] = "timestamp"
+    port = MemoryRuntimeStatePort(service)
+    before = deepcopy(port.snapshot_state())
+    candidate = {
+        "l1_turns": [row("new", message("new", "replace"))],
+        "context_epoch": 19,
+        "history_root": {"incarnation": "restored", "left_generation": 2, "abandoned_run": None,
+                         "cut": {"turn_count": 1, "intra_messages": 0, "revision": 3, "cut_id": "saved"}}
+        if saved_cut else None,
+    }
+
+    def refused(*args, **kwargs):
+        raise HistoryOwnerError("prepare", OwnerStatus.INVALID)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(NativeHistoryOwner, "prepare", refused)
+        with pytest.raises(HistoryOwnerError):
+            port.prepare_restore_state(deepcopy(candidate))
+    assert service.history_root is old_root and service.l1_store.turns is old_table
+    assert service.metadata_state is old_metadata
+    assert service._conversation_times == {("old", "old"): "timestamp"}
+    assert port.snapshot_state() == before
+
+    prepared = port.prepare_restore_state(deepcopy(candidate))
+    assert prepared.history_root.store is prepared.turns
+    assert prepared.history_root.cut.turn_count == 1
+    assert service.history_root is old_root and service.l1_store.turns is old_table
+
+    def no_owner_call(*args, **kwargs):
+        pytest.fail("publication entered a potentially refusing cut owner operation")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(NativeHistoryOwner, "prepare", no_owner_call)
+        patch.setattr(NativeHistoryOwner, "publish", no_owner_call)
+        patch.setattr(NativeHistoryOwner, "read", no_owner_call)
+        patch.setattr(runtime_state, "HistoryRoot", no_owner_call)
+        port.install_prepared_state(prepared)
+    assert service.history_root is prepared.history_root
+    assert service.l1_store.turns is prepared.turns
+    assert service.metadata_state is prepared.metadata_state
+    assert service.context_epoch == 19
+    assert service._conversation_times == {}
+    if saved_cut:
+        assert service.history_root.owner_state() == candidate["history_root"]

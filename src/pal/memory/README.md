@@ -73,7 +73,12 @@ and publishes the winning run and cut together. The facade reads those
 receipts rather than assigning phases. Borrowed contexts receive an
 independent owner. Ownership listeners observe the published run, cut
 and payload together. Table replacements, checkpoint restore and borrowed
-contexts preserve the selected table backend.
+contexts preserve the selected table backend. A cold restore prepares a
+detached table, cut owner and metadata owner before touching the live
+service. A saved cut is restored on that candidate, or an older payload
+without a cut is promoted there. The installation boundary only publishes
+the prepared owners and facade containers; a cut-owner refusal in prepare
+leaves the previous history intact.
 
 
 Interaction rule:

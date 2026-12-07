@@ -3210,3 +3210,27 @@ fixture to the documented eb3418be contract, also asserting the original
 annotation remains on the owner message. No request-admission or
 execution policy changed. No new C++ ABI or state-machine change.
 No live activation, push or full-suite claim.
+
+
+## 2026-12-07 — Detached history restore includes the cut owner
+
+The checkpoint preparation boundary now builds the actual selected cut
+owner against the detached restored table and publishes its restored
+stamp (or explicitly promotes a candidate with no saved cut) before
+any live service mutation. Install no longer constructs a new HistoryRoot
+after replacing the live L1 table. It publishes the prepared cut owner,
+table and metadata owner together, retaining the existing portable and
+native backends, saved cut identity and counter semantics. Facade set/list
+copies are also made before publishing. No new native transition or ABI;
+the existing RESTORE/PROMOTE owner contract is exercised at preparation.
+
+219 focused pytest cases passed (73 cold/restore/metadata, 2 portable
+memory restore and 144 history/authority/archive cases). Injected native
+cut owner refusal for both a saved cut and a missing-cut historical
+payload leaves live L1, root, metadata, timestamps and captured snapshot
+unchanged. Successful publication is fenced against owner construction,
+read, prepare and commit while retaining the exact prepared root. Contract
+mypy 120 source files clean; the additional explicit import dependency
+is acyclic. This closes a post-publication fallibility seam, not the
+entire native Memory domain or standalone bootstrap. No full suite,
+deployment or remote CI.

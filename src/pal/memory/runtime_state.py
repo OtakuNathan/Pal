@@ -13,6 +13,8 @@ from pal.llm.ir import LLMMessageIR, MessageRole, MessageState, ReasoningPartIR
 from pal.llm.serde import message_from_payload, message_to_payload
 from pal.llm.replay_acceptance import is_legacy_uncommitted_reasoning
 from pal.memory.contracts import CompactionReceipt, L2Entry
+from pal.memory.history_contracts import CutPosition
+from pal.memory.history_root import HistoryRoot
 from pal.memory.native_checkpoint_metadata import MemoryCheckpointFacts, NativeMemoryCheckpointMetadata
 from pal.memory.metadata_state import MemoryMetadataState
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture, NativeArchiveRows, NativeArchiveCapture, NativeResetArchiveCapture, MemoryMetadataWrite
@@ -198,9 +200,8 @@ class _PreparedMemoryState:
     heat: dict[str, HeatState]
     role_refs: dict[str, str]
     metadata_state: MemoryMetadataState
-    # H02: (incarnation, cut, left_generation) — None means the payload
-    # predates two-segment authority (explicit migration: fresh root).
-    history_root: tuple[str, Any, int] | None = None
+    # Fully prepared detached cut owner bound to the candidate table.
+    history_root: HistoryRoot
 
     @property
     def context_epoch(self) -> int:
@@ -372,6 +373,16 @@ class MemoryRuntimeStatePort:
         else:
             entries, top_of_mind_refs, heat, role_refs = _portable_checkpoint_projection(
                 value, keep_role_refs=self.service.role_recall_refs is not None)
+        stamp = _prepared_history_root(value.get("history_root"), turns, original_turns=original_turns)
+        root = HistoryRoot(store=turns, owner_factory=self.service.history_owner_factory)
+        if stamp is not None:
+            incarnation, cut, left_generation = stamp
+            root.restore_owner_state(incarnation=incarnation, cut=CutPosition(**cut),
+                                     left_generation=left_generation)
+        else:
+            # Explicit migration of a payload without a saved cut: closed
+            # imported turns form the initial compressible history.
+            root.promote()
         return _PreparedMemoryState(
             turns=turns,
             conversation_turns=frozenset(conversation_turns),
@@ -380,44 +391,27 @@ class MemoryRuntimeStatePort:
             heat=heat, role_refs=role_refs,
             metadata_state=self.service.metadata_state.with_snapshot(
                 MemoryCheckpointFacts(context_epoch, receipts, frozenset(background_ids))),
-            history_root=_prepared_history_root(
-                value.get("history_root"), turns, original_turns=original_turns,
-            ),
+            history_root=root,
         )
 
     def install_prepared_state(self, prepared: _PreparedMemoryState) -> None:
-        # All construction and validation happened in prepare_restore_state.
-        # These assignments are the only visible restore boundary.
-        self.service.l1_store.turns = prepared.turns
-        self.service._conversation_turns = set(prepared.conversation_turns)
-        self.service._conversation_times.clear()
+        # Prepare the facade containers before changing any live reference.
+        # The detached table, metadata and cut owner have already succeeded;
+        # no potentially refusing owner operation belongs in publication.
+        conversation_turns = set(prepared.conversation_turns)
+        top_of_mind_refs = list(prepared.top_of_mind_refs)
         store = self.service.l2_store
+        self.service.l1_store.turns = prepared.turns
+        self.service._history_root = prepared.history_root
+        self.service._conversation_turns = conversation_turns
+        self.service._conversation_times.clear()
         if store is not None:
             store.items = prepared.entries
-            store.top_of_mind_refs = list(prepared.top_of_mind_refs)
+            store.top_of_mind_refs = top_of_mind_refs
             store.heat_registry = prepared.heat
         if self.service.role_recall_refs is not None:
             self.service.role_recall_refs = prepared.role_refs
         self.service.metadata_state = prepared.metadata_state
-        if prepared.history_root is not None:
-            from pal.memory.history_root import CutPosition
-
-            incarnation, cut, left_generation = prepared.history_root
-            # The store object was swapped above, so this access heals a
-            # fresh root over the restored turns first; the persisted owner
-            # state is then reinstated on top of it (H02).
-            root = self.service.history_root
-            root.restore_owner_state(
-                incarnation=incarnation,
-                cut=CutPosition(**cut),
-                left_generation=left_generation,
-            )
-        else:
-            # Explicit migration (v2-era payload / root never attached):
-            # closed imported turns form the initial compressible history;
-            # active work remains R and no transport receipt is invented.
-            self.service._history_root = None
-            self.service.history_root.promote()
 
     def reset_state(self, reason: str) -> None:
         _ = reason
