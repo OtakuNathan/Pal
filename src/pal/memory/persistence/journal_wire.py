@@ -2,7 +2,7 @@
 from __future__ import annotations
 from copy import deepcopy
 from enum import IntEnum
-from typing import Any
+from typing import Any, Callable
 import math
 import msgpack  # type: ignore[import-untyped]  # Bound and checked at the wire boundary.
 from pal.memory.persistence.checkpoint import ResidentCheckpointError
@@ -58,11 +58,11 @@ def _plain(value: Any, depth: int = 0, nodes: list[int] | None = None) -> bool:
     return False
 
 
-def _pack_native(value: Any) -> bytes:
+def _pack_native(value: Any, *, default: Callable[[Any], Any] | None = None) -> bytes:
     # The native SAX reader is the validation authority. No recursive
     # Python reflection pass is needed on the selected native path.
     try:
-        data = msgpack.packb(value, use_bin_type=True)
+        data = msgpack.packb(value, use_bin_type=True, default=default)
     except (ValueError, TypeError, OverflowError) as exc:
         raise MappedJournalError(JournalCode.INVALID) from exc
     if not isinstance(data, bytes) or not data or len(data) > MAX_RECORD:

@@ -16,16 +16,21 @@ from pal.memory.runtime_state import _turn_from_payload
 from pal.shared.json_values import thaw_json
 
 
-@pytest.fixture(scope="module")
-def driver():
+@pytest.fixture(scope="module", params=("text", "packed"))
+def driver(request):
     root = Path(os.environ.get("PAL_NATIVE_MODEL_BUILD", ""))
     path = root / "native_cold_history_record_driver"
     if not path.is_file():
         pytest.skip("build native_cold_history_record_driver in the exception-disabled model build")
     def decode(record):
-        result = subprocess.run([str(path.resolve()), str(root.resolve())],
-                                input=json.dumps(record, ensure_ascii=False), text=True,
-                                capture_output=True, timeout=10, check=True)
+        import msgpack
+        command = [str(path.resolve()), str(root.resolve())]
+        if request.param == "packed":
+            command.append("packed")
+            payload = msgpack.packb(record, use_bin_type=True)
+        else:
+            payload = json.dumps(record, ensure_ascii=False).encode()
+        result = subprocess.run(command, input=payload, capture_output=True, timeout=10, check=True)
         return json.loads(result.stdout)
     return decode
 

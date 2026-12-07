@@ -246,6 +246,8 @@ class NativeTableBinding(Protocol):
     def prepare_cold_records(self, payloads: tuple[str, ...], repair_root: str) -> tuple[int, str, int, tuple[int, ...], tuple[str, ...], str, str, str]: ...
     def prepare_cold_snapshot(self, payloads: tuple[str, ...], repair_root: str, root: str) -> tuple[
         tuple[int, str, int, tuple[int, ...], tuple[str, ...], str, str, str], StampTuple | None]: ...
+    def prepare_cold_snapshot_packed(self, payload: bytes, repair_root: str) -> tuple[
+        tuple[int, str, int, tuple[int, ...], tuple[str, ...], str, str, str], StampTuple | None]: ...
     def publish(self, ticket: int) -> tuple[int, str]: ...
     def abort(self, ticket: int) -> tuple[int, str]: ...
 
@@ -1758,11 +1760,20 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         return next((m for m in turn.messages if m.message_id == message_id), None) if turn else None
 
     def prepare_cold_records(self, original: list[Mapping[str, Any]], raw_root: Any = None) -> NativeColdRestore:
-        root_wire = ("" if raw_root is None else json.dumps(
-            self._cold_root_value(raw_root), ensure_ascii=False, allow_nan=False, separators=(",", ":")))
-        reply, stamp = self._native.prepare_cold_snapshot(tuple(
-            json.dumps(thaw_json(row), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-            for row in original), self._replay_repair_root, root_wire)
+        from pal.memory.persistence.journal_wire import _pack_native
+        # Durable values use the same bounded MessagePack representation as
+        # the journal. This facade no longer emits one JSON string per record.
+        def detached_container(value: Any) -> Any:
+            # Explicit compatibility values from in-memory snapshots may be
+            # frozen. Ordinary decoded checkpoint dictionaries never call
+            # this converter; do not walk or duplicate their contents.
+            if isinstance(value, (Mapping, set, frozenset)):
+                return thaw_json(value)
+            raise TypeError("invalid detached history value")
+
+        reply, stamp = self._native.prepare_cold_snapshot_packed(
+            _pack_native((original, self._cold_root_value(raw_root)), default=detached_container),
+            self._replay_repair_root)
         code, diagnostic, ticket, tokens, conversation, summary_turn, summary_message, summary_metadata = reply
         if code in (TableCode.SCHEMA, TableCode.INVALID, TableCode.SYNTAX, TableCode.DUPLICATE):
             raise ValueError(diagnostic)
@@ -1831,7 +1842,7 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         raise RuntimeError("native L1 pilot requires a payload-enabled native extension with round ownership") from exc
     if enabled != 1 or not callable(constructor):
         raise RuntimeError("native L1 pilot requires a payload-enabled native extension with round ownership")
-    if getattr(binding, "HISTORY_COLD_RECORD_ENABLED", 0) != 2:
+    if getattr(binding, "HISTORY_COLD_RECORD_ENABLED", 0) != 3:
         raise RuntimeError("native cold history record contract unavailable")
     archive_version = getattr(binding, "HISTORY_ARCHIVE_CHECKPOINT_ENABLED", 0)
     if archive_version != 7:

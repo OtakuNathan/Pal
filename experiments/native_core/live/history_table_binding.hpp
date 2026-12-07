@@ -1,5 +1,6 @@
 #pragma once
 #include "frozen_compact_input.hpp"
+#include "../persistence/journal.hpp"
 #include "../history/frozen_archive.hpp"
 #include "../model/replay_guard.hpp"
 #include "../execution/owner_cell.hpp"
@@ -398,6 +399,14 @@ public:
   auto prepare_cold_snapshot(TurnInputs inputs, std::string repair_root, std::string root_payload) {
     return write_owner([inputs = std::move(inputs), repair_root = std::move(repair_root), root_payload = std::move(root_payload)](Table& table) mutable {
       return table.prepare_cold_snapshot(std::move(inputs), std::move(repair_root), std::move(root_payload));
+    });
+  }
+  auto prepare_cold_snapshot_packed(::pal::native_v1::persistence::PackedValue input, std::string repair_root) {
+    using namespace ::pal::native_v1;
+    return write_owner([input = std::move(input), repair_root = std::move(repair_root)](Table& table) mutable -> history::TableColdSnapshotPrepared {
+      auto decoded = persistence::decode_value<ir::Json>(std::move(input.bytes));
+      if(!decoded.failure.ok()) return {{{history::TableCode::syntax, "invalid packed cold history"}}, {}};
+      return table.prepare_cold_snapshot_value(std::move(decoded.value), std::move(repair_root));
     });
   }
   auto publish(TableNumber ticket) noexcept {

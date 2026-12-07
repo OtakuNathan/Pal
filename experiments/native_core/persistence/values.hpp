@@ -41,7 +41,8 @@ inline bool plain_json(Json const& v) {
 // Use the library's MessagePack lexer, but bound the DOM construction
 // before descending into nesting and reject duplicate keys, binary values,
 // invalid UTF-8 and nonfinite numbers without a throwing parser path.
-class ValueReader {
+template <class Value = Json> class ValueReader {
+  using Json = Value;
   struct Frame {
     Json value;
     std::optional<std::string> key;
@@ -81,13 +82,13 @@ class ValueReader {
 public:
   bool null() { return add(nullptr); }
   bool boolean(bool v) { return add(v); }
-  bool number_integer(Json::number_integer_t v) { return add(v); }
-  bool number_unsigned(Json::number_unsigned_t v) { return add(v); }
-  bool number_float(Json::number_float_t v, Json::string_t const&) { return std::isfinite(v) && add(v); }
-  bool string(Json::string_t& v) { return valid_utf8(v) && add(std::move(v)); }
-  bool binary(Json::binary_t&) { return false; }
+  bool number_integer(typename Json::number_integer_t v) { return add(v); }
+  bool number_unsigned(typename Json::number_unsigned_t v) { return add(v); }
+  bool number_float(typename Json::number_float_t v, typename Json::string_t const&) { return std::isfinite(v) && add(v); }
+  bool string(typename Json::string_t& v) { return valid_utf8(v) && add(std::move(v)); }
+  bool binary(typename Json::binary_t&) { return false; }
   bool start_object(std::size_t elements) { return start(Json::object(), elements); }
-  bool key(Json::string_t& v) {
+  bool key(typename Json::string_t& v) {
     if(stack_.empty() || !stack_.back().value.is_object() || stack_.back().key || !valid_utf8(v) || stack_.back().value.contains(v)) return false;
     stack_.back().key = std::move(v);
     return true;
@@ -98,12 +99,12 @@ public:
   bool parse_error(std::size_t, std::string const&, nlohmann::detail::exception const&) { return false; }
   Outcome<Json> finish() { return value_ && stack_.empty() ? Outcome<Json>{{}, std::move(*value_)} : Outcome<Json>{{Code::invalid}}; }
 };
-inline Outcome<Json> decode_value(Bytes input) {
+template <class Value = Json> inline Outcome<Value> decode_value(Bytes input) {
   if(input.empty() || input.size() > max_record) return {{Code::invalid}};
-  ValueReader reader;
-  bool ok = Json::sax_parse(input, &reader, Json::input_format_t::msgpack, true);
+  ValueReader<Value> reader;
+  bool ok = Value::sax_parse(input, &reader, Value::input_format_t::msgpack, true);
   OPENSSL_cleanse(input.data(), input.size());
-  return ok ? reader.finish() : Outcome<Json>{{Code::invalid}};
+  return ok ? reader.finish() : Outcome<Value>{{Code::invalid}};
 }
 inline Outcome<Bytes> encode_value(Json const& value) {
   if(!plain_json(value)) return {{Code::invalid}};

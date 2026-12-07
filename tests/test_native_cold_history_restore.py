@@ -55,6 +55,21 @@ def test_native_cold_history_import_owns_full_candidate_without_constructing_l1(
         patch.setattr(runtime_state, "_prepared_history_root", refuse)
         from pal.memory.native_turn_storage import NativeTurnTable
         patch.setattr(NativeTurnTable, "prepare_restored_root", refuse)
+        # A version-3 normal cold owner consumes a packed value contract.
+        original_call = NativeTurnTable.prepare_cold_records
+        def packed_call(owner, *args, **kwargs):
+            class OnlyPacked:
+                def __getattr__(self, name):
+                    if name in {"prepare_cold_snapshot", "prepare_cold_records"}:
+                        refuse()
+                    return getattr(binding, name)
+            binding = owner._native
+            owner._native = OnlyPacked()
+            try:
+                return original_call(owner, *args, **kwargs)
+            finally:
+                owner._native = binding
+        patch.setattr(NativeTurnTable, "prepare_cold_records", packed_call)
         prepared = port.prepare_restore_state(deepcopy(payload))
         assert not prepared.turns._records._views
         assert service.l1_store.turns is not prepared.turns
@@ -101,7 +116,7 @@ def test_missing_cold_record_contract_refuses_native_table_factory():
     from types import SimpleNamespace
     from pal.memory.native_turn_storage import native_turn_table_factory
 
-    for version in (0, 1):
+    for version in (0, 1, 2):
         old = SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1, HISTORY_ROUND_ENABLED=1,
                               HISTORY_COLD_RECORD_ENABLED=version, HistoryTable=lambda _: None)
         with pytest.raises(RuntimeError, match="cold history record contract unavailable"):
@@ -190,3 +205,100 @@ def test_joined_cold_snapshot_refusal_discards_exact_candidate(table_factory):
     assert not store.turns
     assert native.publish(result[2])[0] == 0
     assert [turn.turn_id for turn in store.turns] == ["left", "right"]
+
+
+def test_packed_cold_record_uses_same_cut_and_preserves_order(table_factory):
+    import json
+    import msgpack
+
+    records = [row("left", message("a", "中文", metadata={"z": 1, "a": [1.25, -7]})),
+               row("right", message("b", "tail"))]
+    root = {"incarnation": "before", "left_generation": 7, "abandoned_run": None,
+            "cut": {"turn_count": 1, "intra_messages": 0, "revision": 2, "cut_id": "saved"}}
+    text_store = L1TurnStore(table_factory=table_factory)
+    packed_store = L1TurnStore(table_factory=table_factory)
+    text_native = text_store._records._native
+    packed_native = packed_store._records._native
+    text, text_stamp = text_native.prepare_cold_snapshot(
+        tuple(json.dumps(item, ensure_ascii=False) for item in records), "", json.dumps(root))
+    packed, packed_stamp = packed_native.prepare_cold_snapshot_packed(
+        msgpack.packb((records, root), use_bin_type=True), "")
+    assert text[0] == packed[0] == 0
+    assert text_stamp == packed_stamp == ("before", "saved", 1, 0, 2, 7)
+    assert text[4:] == packed[4:]
+    assert text_native.publish(text[2])[0] == packed_native.publish(packed[2])[0] == 0
+    # The ordered owner payload, not just sorted object equality, matches.
+    for record in records:
+        a = text_store.get(record["turn_id"])
+        b = packed_store.get(record["turn_id"])
+        assert a is not None and b is not None
+        assert json.dumps(message_to_payload(a.messages[0])) == json.dumps(message_to_payload(b.messages[0]))
+
+
+@pytest.mark.parametrize("bad_wire", [
+    b"", b"\xc1", b"\x92\x90\xc0\xc0",  # empty, invalid tag, trailing root
+    b"\x92\x91\x82\xa1a\x01\xa1a\x02\xc0",  # duplicate map key
+    b"\x92\x91\xa1\xff\xc0",  # invalid UTF-8
+    b"\x92\x91\xc4\x01x\xc0",  # binary value
+])
+def test_packed_cold_refusal_leaves_fresh_candidate_retryable(table_factory, bad_wire):
+    import msgpack
+
+    store = L1TurnStore(table_factory=table_factory)
+    native = store._records._native
+    result, stamp = native.prepare_cold_snapshot_packed(bad_wire, "")
+    assert result[0] != 0 and result[2] == 0 and stamp is None
+    assert not result[3] and not result[4] and not any(result[5:])
+    assert not store.turns
+    valid = [row("left", message("a", "saved"))]
+    result, stamp = native.prepare_cold_snapshot_packed(msgpack.packb((valid, None)), "")
+    assert result[0] == 0 and stamp is None
+    assert native.publish(result[2])[0] == 0
+    assert [turn.turn_id for turn in store.turns] == ["left"]
+
+
+def test_packed_cold_snapshot_refuses_nonfinite_and_bad_cut(table_factory):
+    import msgpack
+
+    store = L1TurnStore(table_factory=table_factory)
+    native = store._records._native
+    valid = [row("left", message("a", "saved"))]
+    root = {"incarnation": "before", "left_generation": 7, "abandoned_run": None,
+            "cut": {"turn_count": 2, "intra_messages": 0, "revision": 2, "cut_id": "saved"}}
+    invalid = deepcopy(valid)
+    invalid[0]["metadata"]["number"] = float("nan")
+    for candidate, stamp_input in ((invalid, None), (valid, root)):
+        result, stamp = native.prepare_cold_snapshot_packed(
+            msgpack.packb((candidate, stamp_input), use_bin_type=True), "")
+        assert result[0] != 0 and result[2] == 0 and stamp is None
+        assert not result[3] and not result[4] and not any(result[5:])
+        assert not store.turns
+    root["cut"]["turn_count"] = 1
+    result, stamp = native.prepare_cold_snapshot_packed(msgpack.packb((valid, root)), "")
+    assert result[0] == 0 and stamp == ("before", "saved", 1, 0, 2, 7)
+    assert native.publish(result[2])[0] == 0
+
+
+def test_packed_cold_input_cannot_enter_foreign_owner(table_factory):
+    from concurrent.futures import ThreadPoolExecutor
+    from pal.memory.native_turn_storage import TableCode
+
+    store = L1TurnStore(table_factory=table_factory)
+    native = store._records._native
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        result, stamp = pool.submit(native.prepare_cold_snapshot_packed, b"\xc1", "").result()
+    assert result[0] == TableCode.WRONG_OWNER and stamp is None
+    assert not store.turns
+
+
+def test_packed_cold_facade_accepts_explicit_frozen_value_containers(table_factory):
+    from types import MappingProxyType
+
+    store = L1TurnStore(table_factory=table_factory)
+    saved = row("frozen", message("a", "saved"))
+    saved["metadata"] = MappingProxyType({"labels": frozenset(("one",)), "nested": MappingProxyType({"x": 7})})
+    assert store.restore_cold_records([MappingProxyType(saved)]) == frozenset()
+    restored = store.get("frozen")
+    assert restored is not None
+    assert restored.metadata["labels"] == ("one",)
+    assert restored.metadata["nested"]["x"] == 7

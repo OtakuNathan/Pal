@@ -1,5 +1,6 @@
 // Detached historical record conversion, no resident, model client or execution.
 #include "cold_record.hpp"
+#include "../../../experiments/native_core/persistence/values.hpp"
 #include <iostream>
 #include <iterator>
 
@@ -10,9 +11,14 @@
 int main(int argc, char** argv) {
   namespace ir = pal::native_v1::ir;
   namespace cold = pal::native_v1::history::cold_record;
-  if(argc != 2) return 2;
+  if(argc != 2 && (argc != 3 || std::string_view(argv[2]) != "packed")) return 2;
   auto payload = std::string(std::istreambuf_iterator<char>(std::cin), {});
-  auto outcome = cold::decode(std::move(payload), argv[1]);
+  auto outcome = [&]() -> cold::Result {
+    if(argc == 2) return cold::decode(std::move(payload), argv[1]);
+    auto value = pal::native_v1::persistence::decode_value<ir::Json>({payload.begin(), payload.end()});
+    if(!value.failure.ok()) return cold::invalid("invalid packed cold record");
+    return cold::decode_value(std::move(value.value), argv[1]);
+  }();
   if(auto* error = std::get_if<pal::native_v1::history::TableOutcome>(&outcome)) {
     std::cout << ir::Json{{"code", static_cast<int>(error->code)}, {"diagnostic", error->diagnostic}}.dump();
     return 0;

@@ -93,10 +93,7 @@ inline bool legacy_unsigned_draft(ir::Message const& msg) {
   return unsigned_thinking;
 }
 
-inline Result decode(std::string_view payload, std::string repair_root) {
-  auto parsed = ir::parse_json(payload);
-  if(auto* error = std::get_if<ir::Error>(&parsed)) return invalid_ir(*error);
-  auto row = std::get<ir::Json>(std::move(parsed));
+inline Result decode_value(ir::Json row, std::string repair_root) {
   if(!insert_defaults(row, {{"state", "active"}, {"revision", 0u}, {"metadata", ir::Json::object()}}) || row.size() != 5 || !row.contains("turn_id") ||
      !row["turn_id"].is_string() || !row["state"].is_string() || !row["revision"].is_number_integer() || !row["metadata"].is_object() ||
      !row.contains("messages") || !row["messages"].is_array())
@@ -189,4 +186,10 @@ inline Result decode(std::string_view payload, std::string repair_root) {
   if(auto* error = std::get_if<ir::Error>(&sealed)) return invalid_ir(*error);
   return Record{std::move(identity), std::move(state), revision, std::move(metadata), std::get<ir::MessageBatch>(std::move(sealed))};
 }
+inline Result decode(std::string_view payload, std::string repair_root) {
+  auto parsed = ir::parse_json(payload);
+  if(auto* error = std::get_if<ir::Error>(&parsed)) return invalid_ir(*error);
+  return decode_value(std::get<ir::Json>(std::move(parsed)), std::move(repair_root));
+}
+
 }

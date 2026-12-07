@@ -967,7 +967,7 @@ if(PAL_NATIVE_BUILD_IR)
             add_executable(native_cold_history_record_driver
                 ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/cold_history_record_driver.cpp)
             target_include_directories(native_cold_history_record_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/history)
-            target_link_libraries(native_cold_history_record_driver PRIVATE pal_native_ir pal_native_model_compile_mode ${CMAKE_DL_LIBS})
+            target_link_libraries(native_cold_history_record_driver PRIVATE pal_native_ir pal_native_model_compile_mode OpenSSL::Crypto ${CMAKE_DL_LIBS})
         endif()
         if(PAL_NATIVE_JACQUARD_INCLUDE_DIR AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
             add_executable(native_turn_table_noexcept_driver ${PAL_NATIVE_IR_SOURCES}

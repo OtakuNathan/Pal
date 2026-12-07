@@ -551,10 +551,17 @@ inspect or change.
 
 ### Detached cold checkpoint record import
 
-`HISTORY_COLD_RECORD_ENABLED=2` binds the native cold-snapshot contract.
-Ordinary checkpoint restoration sends owning serialized turn values to the
-fresh private table; it does not construct Python L1TurnIR objects or
-re-encode them after normalization. The native decoder applies explicit
+`HISTORY_COLD_RECORD_ENABLED=3` binds the native cold-snapshot contract.
+Ordinary checkpoint restoration sends one bounded MessagePack value
+(records and optional saved root) to the fresh private table. The
+persistence reader retains object order for IR and rejects duplicate keys,
+binary/nonfinite values, invalid UTF-8 and malformed or oversized data.
+It shares the original record and cut validators with the explicit text
+adapter. No per-record Python JSON serialization or native JSON text
+parse is needed. The existing coordinator still materializes the recovery
+module DTO and the facade packs this value; this is not yet a direct
+journal-to-table ownership transfer. No Python L1TurnIR objects are
+constructed or re-encoded after normalization. The native decoder applies explicit
 defaults for absent historical fields, preserves accepted records and
 owner annotations, separates unfinished drafts, and refuses contradictory
 record evidence and malformed present containers. The old unsigned

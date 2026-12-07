@@ -124,7 +124,7 @@ def test_malformed_summary_index_does_not_refuse_complete_checkpoint(table_facto
 @pytest.mark.parametrize("version", [0, 1, 2, 3, 4, 5, 6])
 def test_archive_capture_contract_refuses_old_receipt_at_binding(version):
     from pal.memory.native_turn_storage import native_turn_table_factory
-    module = SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1, HISTORY_ROUND_ENABLED=1, HISTORY_COLD_RECORD_ENABLED=2, HistoryTable=lambda *_: None,
+    module = SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1, HISTORY_ROUND_ENABLED=1, HISTORY_COLD_RECORD_ENABLED=3, HistoryTable=lambda *_: None,
                              HISTORY_ARCHIVE_CHECKPOINT_ENABLED=version)
     with pytest.raises(RuntimeError, match="unsupported native archive checkpoint receipt version"):
         native_turn_table_factory(module)
@@ -133,7 +133,7 @@ def test_archive_capture_contract_refuses_old_receipt_at_binding(version):
 @pytest.mark.parametrize("version", [0, 1])
 def test_frozen_archive_contract_refuses_unmasked_receipt_at_binding(version):
     from pal.memory.native_turn_storage import native_turn_table_factory
-    module = SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1, HISTORY_ROUND_ENABLED=1, HISTORY_COLD_RECORD_ENABLED=2, HistoryTable=lambda *_: None,
+    module = SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1, HISTORY_ROUND_ENABLED=1, HISTORY_COLD_RECORD_ENABLED=3, HistoryTable=lambda *_: None,
                              HISTORY_ARCHIVE_CHECKPOINT_ENABLED=7, HISTORY_FROZEN_ARCHIVE_ENABLED=version)
     with pytest.raises(RuntimeError, match="unsupported native frozen archive receipt version"):
         native_turn_table_factory(module)
@@ -141,7 +141,7 @@ def test_frozen_archive_contract_refuses_unmasked_receipt_at_binding(version):
 
 def test_frozen_archive_preparation_contract_refuses_missing_native_stage_input():
     from pal.memory.native_turn_storage import native_turn_table_factory
-    module = SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1, HISTORY_ROUND_ENABLED=1, HISTORY_COLD_RECORD_ENABLED=2, HistoryTable=lambda *_: None,
+    module = SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1, HISTORY_ROUND_ENABLED=1, HISTORY_COLD_RECORD_ENABLED=3, HistoryTable=lambda *_: None,
                              HISTORY_ARCHIVE_CHECKPOINT_ENABLED=7, HISTORY_FROZEN_ARCHIVE_ENABLED=2,
                              HISTORY_ARCHIVE_REFERENCE_ENABLED=0)
     with pytest.raises(RuntimeError, match="native frozen archive preparation unavailable"):
@@ -151,7 +151,7 @@ def test_frozen_archive_preparation_contract_refuses_missing_native_stage_input(
 @pytest.mark.parametrize("version", [0, 1, 2])
 def test_reset_archive_contract_refuses_missing_native_preparation(version):
     from pal.memory.native_turn_storage import native_turn_table_factory
-    module = SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1, HISTORY_ROUND_ENABLED=1, HISTORY_COLD_RECORD_ENABLED=2, HistoryTable=lambda *_: None,
+    module = SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1, HISTORY_ROUND_ENABLED=1, HISTORY_COLD_RECORD_ENABLED=3, HistoryTable=lambda *_: None,
                              HISTORY_ARCHIVE_CHECKPOINT_ENABLED=7, HISTORY_FROZEN_ARCHIVE_ENABLED=2,
                              HISTORY_ARCHIVE_REFERENCE_ENABLED=1, HISTORY_RESET_ARCHIVE_ENABLED=version)
     with pytest.raises(RuntimeError, match="native reset archive preparation unavailable"):
@@ -160,7 +160,7 @@ def test_reset_archive_contract_refuses_missing_native_preparation(version):
 
 def test_checkpoint_contract_refuses_missing_native_payload_pin():
     from pal.memory.native_turn_storage import native_turn_table_factory
-    module = SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1, HISTORY_ROUND_ENABLED=1, HISTORY_COLD_RECORD_ENABLED=2, HistoryTable=lambda *_: None,
+    module = SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1, HISTORY_ROUND_ENABLED=1, HISTORY_COLD_RECORD_ENABLED=3, HistoryTable=lambda *_: None,
                              HISTORY_ARCHIVE_CHECKPOINT_ENABLED=7, HISTORY_FROZEN_ARCHIVE_ENABLED=2,
                              HISTORY_ARCHIVE_REFERENCE_ENABLED=1, HISTORY_RESET_ARCHIVE_ENABLED=3,
                              HISTORY_CHECKPOINT_PIN_ENABLED=0)
