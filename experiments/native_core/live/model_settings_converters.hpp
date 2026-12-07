@@ -358,7 +358,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogUpd
     for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(entries); ++i) {
       auto* row = PyTuple_GET_ITEM(entries, i);
       if(!catalog_py_detail::tuple(row, 8) && !catalog_py_detail::tuple(row, 9) && !catalog_py_detail::tuple(row, 10) && !catalog_py_detail::tuple(row, 11) &&
-         !catalog_py_detail::tuple(row, 12) && !catalog_py_detail::tuple(row, 13))
+         !catalog_py_detail::tuple(row, 12) && !catalog_py_detail::tuple(row, 13) && !catalog_py_detail::tuple(row, 14))
         return {};
       auto endpoint = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(row, 0));
       auto digest = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(row, 1));
@@ -405,10 +405,19 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogUpd
         if(!history || !facts.replay_policy) return {};
         facts.replay_policy->history = std::move(history);
       }
-      if(PyTuple_GET_SIZE(row) == 13) {
+      if(PyTuple_GET_SIZE(row) >= 13) {
         auto* vision = PyTuple_GET_ITEM(row, 12);
         if(!PyBool_Check(vision)) return {};
         facts.supports_vision = vision == Py_True;
+      }
+      if(PyTuple_GET_SIZE(row) == 14) {
+        auto* raw = PyTuple_GET_ITEM(row, 13);
+        if(!catalog_py_detail::tuple(raw, 4) || !PyBool_Check(PyTuple_GET_ITEM(raw, 0))) return {};
+        auto endpoint_default = history_py_detail::integer(PyTuple_GET_ITEM(raw, 1));
+        auto upper = history_py_detail::integer(PyTuple_GET_ITEM(raw, 2));
+        auto continuations = history_py_detail::integer(PyTuple_GET_ITEM(raw, 3));
+        if(!endpoint_default || !upper || !continuations) return {};
+        facts.recovery_rules = HostRecoveryRules{PyTuple_GET_ITEM(raw, 0) == Py_True, *endpoint_default, *upper, *continuations};
       }
       result.endpoints.push_back(std::move(facts));
     }

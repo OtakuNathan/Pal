@@ -10,6 +10,11 @@ struct Input {
   bool enabled, explicit_present, explicit_truthy, explicit_true;
   std::uint64_t requested, endpoint_default, upper, continuations;
 };
+struct Intent {
+  bool explicit_present, explicit_truthy, explicit_true;
+  std::optional<std::uint64_t> authorized_ceiling;
+};
+using Selection = std::variant<Input, Intent>;
 struct Decision {
   bool enabled;
   std::uint64_t upper, continuations;

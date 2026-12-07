@@ -484,3 +484,41 @@ the now-instance replay helper as a static method. Updated that fixture
 to exercise the actual independent portable runtime; its complete budget
 suite then passed 29 tests. Exception-disabled budget driver and mypy
 120 files passed. No new lifecycle machine or deployment.
+
+## Recovery policy belongs to the admitted configuration
+
+The native-settings profile publishes the normalized output-recovery rules
+(enabled, endpoint default, upper limit and continuation count) with the
+endpoint catalogue. The FF model lane captures these rules in the existing
+immutable recovery measurement for the admitted generation. A LENGTH
+terminal transfers that measurement to the generation binding. The native
+transaction uses the retained request's actual output limit and the captured
+rules, not a fresh endpoint configuration lookup.
+
+The Python facade supplies only the existing request's explicit recovery
+intent and optional authorized output ceiling. A catalogue-bound generation
+rejects the old caller-supplied complete policy tuple. Detached legacy
+fixtures and the explicit portable runtime retain their original contract.
+This change does not add a lifecycle state machine; the existing Jacquard
+recovery transaction and budget relations are unchanged. The policy value
+lives in the existing recovery allocation rather than enlarging the inline
+FF invocation slot. The host ABI is 105; no shape image ABI change.
+
+Focused private acceptance: built the resident binding and native model host
+with the exception-disabled model configuration. The output recovery suite
+passed 42 tests, including eight real strict catalogue generation cases
+compared against the independent portable runtime via loopback provider
+fixtures (disabled, escalation, continuation, committed, empty, partial tool,
+default continuation configuration, and explicit request enable). These
+compare terminal status, text, usage, provider response and attempt counts;
+the native path is fenced from the previous Python recovery-policy
+configuration assembly and dynamic default-attempt lookup. The exception-
+disabled budget-book CTest and contract mypy (120 source files) also passed.
+The adjacent catalogue, history admission, initial budget, model switch,
+selection service and strict model suites passed 111 additional tests.
+
+This moves recovery configuration authority but not the entire logical
+generation: the facade still dispatches recovery probe, submit, transform,
+and merge actions and mirrors observer payloads. The next service-level
+step must remove that effect loop from the native profile. Full service
+acceptance and live activation remain pending.

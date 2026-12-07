@@ -146,6 +146,7 @@ struct RecoveryFacts {
   std::size_t start;
   Tokens baseline;
   bool matched, surface_nonempty;
+  std::optional<HostRecoveryRules> rules{};
 };
 inline bool prefix_matches(Sequence const& current, Sequence const& prefix) noexcept {
   if(current.count < prefix.count) return false;
@@ -580,7 +581,8 @@ class Book {
 public:
   explicit Book(std::size_t capacity = 256) : capacity_(std::max<std::size_t>(1, capacity)) {}
   Reply measure(Input input) { return measure_request(std::move(input)).reply; }
-  MeasuredRequest measure_request(Input input, bool retain_usage = false, ir::RequestRef retained = {}, bool retain_recovery = false) {
+  MeasuredRequest measure_request(Input input, bool retain_usage = false, ir::RequestRef retained = {}, bool retain_recovery = false,
+                                  std::optional<HostRecoveryRules> rules = {}) {
     auto active = input.active_input;
     if(ordinal_ >= std::numeric_limits<std::uint64_t>::max() - 2) return {Code::limit, "native budget ordinal exhausted"};
     auto key = input.key;
@@ -643,9 +645,9 @@ public:
     auto result = Reply{Code::ok, {}, estimate, growth, baseline, matched, size.image, native_window(value.sequence), value.stable_prepared};
     RecoveryFactsRef recovery;
     if(retain_recovery)
-      recovery =
-          std::make_shared<RecoveryFacts const>(RecoveryFacts{value.sequence, std::get<Size>(extra), start, baseline, matched,
-                                                              (!matched && !ir::tool_definitions(value.request->tools).empty()) || !instructions.empty()});
+      recovery = std::make_shared<RecoveryFacts const>(RecoveryFacts{value.sequence, std::get<Size>(extra), start, baseline, matched,
+                                                                     (!matched && !ir::tool_definitions(value.request->tools).empty()) || !instructions.empty(),
+                                                                     rules});
     UsagePrefix prefix;
     if(retain_usage && !boundary_empty(bk.identity)) {
       prefix = std::make_shared<const UsageFacts>(UsageFacts{key, std::move(value.sequence), value.request->tools, value.request->policy.reasoning_context,

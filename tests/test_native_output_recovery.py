@@ -149,8 +149,9 @@ def test_native_recovery_transform_preserves_exact_python_replay_and_usage(nativ
         thread.join(2)
 
 
-@pytest.mark.parametrize("mode", ["disabled", "escalate", "continue", "committed", "empty", "partial_tool"])
-def test_strict_runtime_length_recovery_uses_native_transform_and_preserves_oracle_behavior(native_module, monkeypatch, tmp_path, mode):
+@pytest.mark.parametrize("catalogue", [False, True])
+@pytest.mark.parametrize("mode", ["disabled", "escalate", "continue", "committed", "empty", "partial_tool", "default", "explicit"])
+def test_strict_runtime_length_recovery_uses_native_transform_and_preserves_oracle_behavior(native_module, monkeypatch, tmp_path, mode, catalogue):
     import asyncio
     from pal.llm.contracts import collect_generation
     from pal.llm.endpoint import ShapeEndpointInvoker
@@ -192,18 +193,37 @@ def test_strict_runtime_length_recovery_uses_native_transform_and_preserves_orac
     def forbidden(*_,**__):
         pytest.fail("strict native output recovery cannot use a Python replay transform")
     caps={"prompt_cache":{"enabled":False}}
-    if mode!="disabled":
+    if mode=="default":
+        caps["max_output_recovery"]=True
+    elif mode not in ("disabled", "explicit"):
         caps["max_output_recovery"]={"enabled":True,"upper_limit":256 if mode=="escalate" else 128,"max_continuations":1}
     spec=endpoint("recovery","vision",transport="http",base_url=f"http://127.0.0.1:{server.server_port}/v1",
                   credential_ref="PAL_NATIVE_RECOVERY_TEST",supports_streaming=False,max_output_tokens=128,capabilities_blob=caps)
     invoker=ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden),
         native_model_host=host,native_model_auto=True,native_model_required=True,native_projection_bridge=NativeProjectionBridge(host,direct=True))
+    request=LLMRequestIR((LLMMessageIR(MessageRole.USER,(TextPartIR("question"),)),),(),GenerationPolicyIR(128))
+    if mode == "explicit":
+        request = replace(request, metadata={"max_output_recovery_enabled": True})
+    settings = Settings("recovery")
+    expected = None
+    if catalogue:
+        from pal.llm.native_settings import NativeRuntimeSettingsRepository
+        from tests.test_native_model_settings import prepare_database
+        oracle = LLMRuntime(EndpointResolver(endpoints=(spec,)), Settings("recovery"),
+            endpoint_invoker=ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=lambda _: "synthetic")))
+        try:
+            expected = oracle._generate_response(request).response if mode == "escalate" else asyncio.run(collect_generation(oracle.generate(request))).response
+        finally:
+            oracle.close()
+        seen.clear()
+        settings = NativeRuntimeSettingsRepository(host, prepare_database(tmp_path / "settings.sqlite"))
+        settings.set_active_llm_endpoint_id("recovery")
     for name in (
         "pal.llm.model_adapter.counting_shape", "pal.llm.model_adapter.supports_native_compaction",
         "pal.llm.runtime.standard_input_limit", "pal.llm.runtime.provider_input_maximum", "pal.llm.runtime.physical_window",
     ):
         monkeypatch.setattr(name, forbidden)
-    runtime=LLMRuntime(EndpointResolver(endpoints=(spec,)),Settings("recovery"),endpoint_invoker=invoker)
+    runtime=LLMRuntime(EndpointResolver(endpoints=(spec,)),settings,endpoint_invoker=invoker)
     try:
         assert runtime.model_adapters[spec.endpoint_id].native_route is not None
         original_budget = runtime._budget_program
@@ -222,8 +242,15 @@ def test_strict_runtime_length_recovery_uses_native_transform_and_preserves_orac
         monkeypatch.setattr("pal.llm.runtime.merge_responses",forbidden)
         monkeypatch.setattr("pal.llm.output_recovery.safe_truncated_message",forbidden)
         monkeypatch.setattr("pal.llm.replay_acceptance.bind_accepted_replay",forbidden)
-        request=LLMRequestIR((LLMMessageIR(MessageRole.USER,(TextPartIR("question"),)),),(),GenerationPolicyIR(128))
+        if catalogue:
+            monkeypatch.setattr("pal.llm.runtime.recovery_policy_input", forbidden)
+            monkeypatch.setattr(runtime, "_default_recovery_attempts", forbidden)
         result = runtime._generate_response(request).response if mode=="escalate" else asyncio.run(collect_generation(runtime.generate(request))).response
+        if expected is not None:
+            assert (result.finish_reason, result.text, result.usage.input_tokens, result.usage.output_tokens,
+                    result.provider_response_count, len(result.attempt_ids)) == (
+                    expected.finish_reason, expected.text, expected.usage.input_tokens, expected.usage.output_tokens,
+                    expected.provider_response_count, len(expected.attempt_ids))
         assert result.message.native_response_pin is not None
         if mode in ("disabled", "committed"):
             assert result.finish_reason.value=="length" and result.text=="first"

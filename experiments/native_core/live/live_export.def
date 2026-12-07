@@ -1166,7 +1166,7 @@ BEGIN_CALLABLE_GROUP(read_compact_output)
     DECL_CALLABLE(std::string, ::pal::native_v1::model::replay::CompactOutputPin)
 END_CALLABLE_GROUP
 BEGIN_CLASS(pal_live, RecoveryTransaction)
-    DECL_CONSTRUCTOR(std::string, ::pal::native_v1::model::recovery_policy::Input, ::pal::native_v1::model::RecoveryFragment, bool, ::pal::native_v1::model::RecoveryBindingRef)
+    DECL_CONSTRUCTOR(std::string, ::pal::native_v1::model::recovery_policy::Selection, ::pal::native_v1::model::RecoveryFragment, bool, ::pal::native_v1::model::RecoveryBindingRef)
     BEGIN_MEMBER_CALLABLE_GROUP(step)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::recovery::Step)
     END_MEMBER_CALLABLE_GROUP

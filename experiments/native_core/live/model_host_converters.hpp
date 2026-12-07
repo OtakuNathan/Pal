@@ -302,6 +302,30 @@ template <> struct py_backend::converter<::pal::native_v1::model::recovery_polic
     return input;
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::recovery_policy::Selection> {
+  using Selection = ::pal::native_v1::model::recovery_policy::Selection;
+  static optional<Selection> from(context_t& ctx, PyObject* value) {
+    using namespace ::pal::native_v1::model::recovery_policy;
+    if(!PyTuple_CheckExact(value)) return {};
+    if(PyTuple_GET_SIZE(value) == 8) {
+      auto raw = converter<Input>::from(ctx, value);
+      if(!raw) return {};
+      return Selection{*raw};
+    }
+    if(PyTuple_GET_SIZE(value) != 4) return {};
+    for(int i = 0; i < 3; ++i)
+      if(!PyBool_Check(PyTuple_GET_ITEM(value, i))) return {};
+    Intent intent{PyTuple_GET_ITEM(value, 0) == Py_True, PyTuple_GET_ITEM(value, 1) == Py_True, PyTuple_GET_ITEM(value, 2) == Py_True, {}};
+    if((intent.explicit_true && !intent.explicit_truthy) || (intent.explicit_truthy && !intent.explicit_present)) return {};
+    auto* ceiling = PyTuple_GET_ITEM(value, 3);
+    if(ceiling != Py_None) {
+      auto parsed = history_py_detail::integer(ceiling);
+      if(!parsed || !*parsed) return {};
+      intent.authorized_ceiling = *parsed;
+    }
+    return Selection{intent};
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::recovery_policy::Decision> {
   static PyObject* to(context_t&, ::pal::native_v1::model::recovery_policy::Decision value) {
     return history_py_detail::checked(Py_BuildValue("(OKK)", value.enabled ? Py_True : Py_False, static_cast<unsigned long long>(value.upper),

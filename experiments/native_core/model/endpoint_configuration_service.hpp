@@ -74,6 +74,10 @@ public:
     if(!matches(binding)) return {};
     return entries_.find(binding.endpoint)->second.budget_rules;
   }
+  [[nodiscard]] std::optional<HostRecoveryRules> recovery_rules(replay::CatalogBinding binding) const noexcept {
+    if(!matches(binding)) return {};
+    return entries_.find(binding.endpoint)->second.recovery_rules;
+  }
   template <class Resolve> [[nodiscard]] HostGenerationPolicyReceipt compile_policy(HostGenerationPolicyQuery query, Resolve resolve) const {
     if(!matches(query.endpoint, query.digest, query.generation)) return {HostCatalogCode::stale};
     auto const& row = entries_.find(query.endpoint)->second;

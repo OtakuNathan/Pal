@@ -24,7 +24,7 @@ from pal.llm.native_settings import NativeSettingsError, SettingsCode, SettingsE
 from pal.llm.native_endpoint_catalog import EndpointCatalogReceipt, EndpointRevisionQuery, EndpointRevisionReceipt
 from pal.llm.native_usage import UsageCommand, UsageReceipt
 from pal.llm.endpoint_spec import LLMEndpointSpec
-from pal.llm.output_recovery import RecoveryPolicyInput, OutputRecoverySettings
+from pal.llm.output_recovery import RecoveryPolicyInput, RecoveryIntent, RecoveryRules, OutputRecoverySettings
 from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, LLMResponseDeltaKind, NativePresentationUpdate, NativeFrozenPreamble, NativeProjectedMessages, NativeCompactBatch, NativeCompactOutput, NativeCompactPayload, NativeCompactPrefix, NativeSealedCompactMarker, NativeHistoryBatch, NativeHistoryFacts, NativeHistoryProjection, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
 from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix, NativeBudgetAdvice
 from pal.llm.serde import message_from_payload, semantic_message_to_payload, part_from_payload, request_from_payload, semantic_request_envelope, response_from_native_facts, response_from_payload
@@ -378,7 +378,8 @@ class NativeCatalogCode(IntEnum):
 CatalogGenerationRules = tuple[int, int, tuple[str, ...] | None, str]
 CatalogBudgetRules = tuple[int, int, int, int, bool]
 CatalogEndpointFacts = (
-    tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...]]
+    tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules, CatalogBudgetRules, HistoryAdmissionValue, bool, RecoveryRules]
+    | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...]]
     | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue]
     | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules]
     | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules, CatalogBudgetRules]
@@ -1283,7 +1284,7 @@ class NativeModelModule(Protocol):
     MODEL_RECOVERY_BINDING_ENABLED: int
     MODEL_RECOVERY_REQUEST_ENABLED: int
     MODEL_RECOVERY_BUDGET_ENABLED: int
-    def RecoveryTransaction(self, endpoint: str, policy: RecoveryPolicyInput, first: RecoveryFragmentValue, discard: bool, binding: object | None) -> NativeRecoveryTransaction: ...
+    def RecoveryTransaction(self, endpoint: str, policy: RecoveryPolicyInput | RecoveryIntent, first: RecoveryFragmentValue, discard: bool, binding: object | None) -> NativeRecoveryTransaction: ...
     def resolve_effort_setting(self, value: EffortSettingInput) -> EffortSettingDecision: ...
     def compile_request_policy(self, value: RequestPolicyValue) -> RequestPolicyDecision: ...
     def compile_retained_request_policy(self, value: RequestPolicyValue) -> RetainedPolicyDecision: ...
@@ -2296,7 +2297,7 @@ class NativeModelHost:
             raise LLMTransportError("native recovery requires an immutable response pin")
         return pin.handle, response.attempt_ids
 
-    def recovery_transaction(self, endpoint: str, policy: RecoveryPolicyInput, first: LLMResponseIR, *,
+    def recovery_transaction(self, endpoint: str, policy: RecoveryPolicyInput | RecoveryIntent, first: LLMResponseIR, *,
                              allow_discarded_retry: bool) -> NativeRecoveryTransaction:
         if not self.owns_recovery_transaction:
             raise LLMTransportError("native recovery transaction unavailable")

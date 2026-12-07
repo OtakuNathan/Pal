@@ -50,6 +50,7 @@ class RecoveryTransaction {
   using Fragment = ::pal::native_v1::model::RecoveryFragment;
   std::string endpoint_;
   Binding binding_;
+  std::optional<::pal::native_v1::model::recovery_policy::Input> policy_;
   ::pal::native_v1::model::recovery::Transaction value_;
   std::uint64_t issued_ = 0, probe_issued_ = 0;
   Step settle(Step step) noexcept {
@@ -62,8 +63,14 @@ class RecoveryTransaction {
   }
 
 public:
-  RecoveryTransaction(std::string endpoint, ::pal::native_v1::model::recovery_policy::Input policy, Fragment first, bool discard, Binding binding)
-      : endpoint_(std::move(endpoint)), binding_(std::move(binding)), value_(policy, bound_first(binding_, endpoint_, std::move(first)), discard) {
+  RecoveryTransaction(std::string endpoint, ::pal::native_v1::model::recovery_policy::Selection policy, Fragment first, bool discard, Binding binding)
+      : endpoint_(std::move(endpoint)), binding_(std::move(binding)),
+        policy_(binding_ ? binding_->policy(policy)
+                         : (std::holds_alternative<::pal::native_v1::model::recovery_policy::Input>(policy)
+                                ? std::optional(std::get<::pal::native_v1::model::recovery_policy::Input>(policy))
+                                : std::nullopt)),
+        value_(policy_.value_or(::pal::native_v1::model::recovery_policy::Input{}), policy_ ? bound_first(binding_, endpoint_, std::move(first)) : Fragment{},
+               discard) {
     (void)settle(value_.step());
   }
   Step step() const noexcept { return value_.step(); }

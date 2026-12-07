@@ -57,6 +57,10 @@ struct HostBudgetRules {
   std::uint64_t window, max_input, standard, watermark;
   bool counter;
 };
+struct HostRecoveryRules {
+  bool enabled;
+  std::uint64_t endpoint_default, upper, continuations;
+};
 struct HostEndpointFacts {
   std::string endpoint, digest, replay_origin;
   bool stub = false, supports_effort_updates = false, portable_effort_updates = false;
@@ -66,6 +70,7 @@ struct HostEndpointFacts {
   std::optional<HostGenerationRules> generation_rules{};
   std::optional<HostBudgetRules> budget_rules{};
   std::optional<bool> supports_vision{};
+  std::optional<HostRecoveryRules> recovery_rules{};
 };
 struct HostCatalogUpdate {
   std::uint64_t expected_generation = 0;

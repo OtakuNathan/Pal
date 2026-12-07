@@ -2,6 +2,7 @@
 #include "pal_native/model_registry.hpp"
 #include "recovery_request.hpp"
 #include "recovery_budget.hpp"
+#include "recovery_policy.hpp"
 #include <atomic>
 #include <limits>
 
@@ -38,6 +39,7 @@ class RecoveryBinding final {
   mutable ir::RequestRef current_;
   std::optional<LeftAccess> original_left_;
   std::optional<budget::Limits> budget_limits_;
+  std::optional<HostRecoveryRules> policy_rules_;
   mutable budget::RecoveryFactsRef budget_facts_;
   mutable std::unique_ptr<recovery::BudgetAttempt> budget_attempt_;
   mutable std::uint64_t latest_probe_ = 0;
@@ -56,7 +58,7 @@ public:
                   std::optional<budget::RecoverySeed> seed = {}, std::optional<LeftAccess> left = {})
       : owner_(owner), service_(std::move(service)), endpoint_(std::move(endpoint)), origin_(std::move(origin)), root_(std::move(root)),
         current_(origin_.request), original_left_(std::move(left)), budget_limits_(seed ? std::optional<budget::Limits>(seed->limits) : std::nullopt),
-        budget_facts_(seed ? std::move(seed->facts) : budget::RecoveryFactsRef{}) {}
+        policy_rules_(seed && seed->facts ? seed->facts->rules : std::nullopt), budget_facts_(seed ? std::move(seed->facts) : budget::RecoveryFactsRef{}) {}
   bool belongs(RecoveryOwnerId owner, std::string_view endpoint) const noexcept {
     return owner_ == owner && endpoint_ == endpoint && bool(service_) && bool(root_) && physically_joined_;
   }
@@ -73,6 +75,22 @@ public:
     active_ticket_ = latest_ticket_ = ticket;
     current_ = std::move(request);
     return true;
+  }
+  std::optional<recovery_policy::Input> policy(recovery_policy::Selection selection) const noexcept {
+    if(!policy_rules_) {
+      if(auto* legacy = std::get_if<recovery_policy::Input>(&selection)) return *legacy;
+      return {};
+    }
+    auto* intent = std::get_if<recovery_policy::Intent>(&selection);
+    if(!intent || !origin_.request) return {};
+    auto rules = *policy_rules_;
+    auto requested = origin_.request->policy.max_output_tokens;
+    if(intent->authorized_ceiling) {
+      rules.endpoint_default = *intent->authorized_ceiling;
+      rules.upper = std::min(rules.upper ? rules.upper : requested, *intent->authorized_ceiling);
+    }
+    return recovery_policy::Input{rules.enabled, intent->explicit_present, intent->explicit_truthy, intent->explicit_true, requested, rules.endpoint_default,
+                                  rules.upper,   rules.continuations};
   }
   bool has_budget() const noexcept { return bool(budget_facts_) && bool(budget_limits_); }
   bool owns_candidate(std::uint64_t submit, ir::RequestRef request) const noexcept {

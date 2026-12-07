@@ -94,6 +94,8 @@ from pal.llm.output_recovery import (
     merge_responses,
     recovery_settings,
     recovery_policy_input,
+    recovery_intent,
+    recovery_rules,
     safe_truncated_response,
     stream_recovery_updates,
     with_recovery_stage,
@@ -374,7 +376,8 @@ class LLMRuntime:
                             endpoint.context_window or 0, bool(route.counter))
             rows.append((endpoint.endpoint_id,
                 self._endpoint_config_digest(endpoint, adapter_identity=adapters[endpoint.endpoint_id].identity,
-                    replay_bindings=bindings), origin, stub, supports, supports, append, levels, replay_policy, rules, budget_rules, native_history_admission(host, binding, policy).wire(), bool(endpoint.supports_vision)))
+                    replay_bindings=bindings), origin, stub, supports, supports, append, levels, replay_policy, rules, budget_rules, native_history_admission(host, binding, policy).wire(), bool(endpoint.supports_vision),
+                    recovery_rules(endpoint, default_attempts=self._default_recovery_attempts())))
         return tuple(rows)
 
     @staticmethod
@@ -3987,8 +3990,10 @@ class LLMRuntime:
         if self._native_model_required() and not owned_budget:
             raise LLMRequestPreparationError("native output recovery omitted its retained generation binding")
         transaction = host.recovery_transaction(
-            endpoint.endpoint_id, recovery_policy_input(endpoint, request, default_attempts=default_attempts,
-                authorized_output_ceiling=authorized_output_ceiling),
+            endpoint.endpoint_id,
+            recovery_intent(request, authorized_output_ceiling) if self._selection_store() is not None
+            else recovery_policy_input(endpoint, request, default_attempts=default_attempts,
+                                       authorized_output_ceiling=authorized_output_ceiling),
             first, allow_discarded_retry=allow_discarded_retry,
         )
         step = transaction.step()
@@ -4088,6 +4093,9 @@ class LLMRuntime:
             if RecoveryAction(step[0]) not in (RecoveryAction.COMPLETE, RecoveryAction.ORIGINAL, RecoveryAction.ABORTED):
                 transaction.abort(step[1])
 
+    def _default_recovery_attempts(self) -> int:
+        return max(0, int(getattr(self.config, "llm_max_output_recovery_attempts", 3) or 0))
+
     def _recover_length_program(
         self, endpoint: LLMEndpointModel, request: LLMRequestIR, first: LLMResponseIR, *,
         allow_discarded_retry: bool, poll_native: bool,
@@ -4112,17 +4120,7 @@ class LLMRuntime:
             if has_committed_tool_calls(first):
                 return first
         try:
-            default_attempts = max(
-                0,
-                int(
-                    getattr(
-                        self.config,
-                        "llm_max_output_recovery_attempts",
-                        3,
-                    )
-                    or 0
-                ),
-            )
+            default_attempts = 0 if native and self._selection_store() is not None else self._default_recovery_attempts()
         except (TypeError, ValueError, OverflowError):
             if binding is not None:
                 binding.release()

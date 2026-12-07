@@ -1008,8 +1008,9 @@ public:
     if(!catalog_current(catalogue, input.key.endpoint)) return {budget::Code::stale_catalog, "native endpoint catalogue generation changed"};
     auto admission = registry_.bind(input.key.endpoint).status();
     if(!admission && admission.code != RegistryCode::missing) return {budget::Code::closed, "native model registry not accepting budget"};
-    auto result = budgets_.write([input = std::move(input), retain_usage, retained = std::move(retained), retain_recovery](budget::Book& book) mutable {
-      return book.measure_request(std::move(input), retain_usage, std::move(retained), retain_recovery);
+    auto rules = retain_recovery && catalogue ? endpoint_configuration_.recovery_rules(*catalogue) : std::nullopt;
+    auto result = budgets_.write([input = std::move(input), retain_usage, retained = std::move(retained), retain_recovery, rules](budget::Book& book) mutable {
+      return book.measure_request(std::move(input), retain_usage, std::move(retained), retain_recovery, rules);
     });
     if(result.reply) result.catalog = std::move(catalogue);
     return result;
