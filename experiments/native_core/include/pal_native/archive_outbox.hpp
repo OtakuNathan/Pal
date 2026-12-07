@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 #include "pal_native/archive_range.hpp"
+#include "pal_native/archive_plan.hpp"
 
 namespace pal::native_v1::persistence::archive_outbox {
 // The local encrypted archive task ledger is independent of execution and
@@ -58,7 +59,7 @@ struct CalendarPartition {
   std::optional<archive_range::Boundary> fresh_base;
 };
 struct CalendarTask {
-  std::string operation, expected, recorded_at, timezone;
+  std::string operation, expected_digest, recorded_at, timezone;
   std::uint64_t timestamp{};
   std::vector<std::string> row_days;
   std::vector<CalendarPartition> partitions;
@@ -72,6 +73,37 @@ struct TaskReceipt {
 struct DailyReceipt {
   TaskReceipt receipt;
   std::vector<archive_range::Proof> proofs;
+};
+struct Checkpoint {
+  std::string incarnation;
+  std::vector<archive::RecordKey> live;
+  std::vector<std::string> compact_ids;
+};
+enum class Mode { legacy, ranges, calendar };
+struct Pending {
+  std::string name, operation, timezone, digest;
+  archive::State state{};
+  Mode mode{};
+  bool planned{};
+  archive::Disposition disposition{};
+  std::vector<std::optional<std::string>> timestamps;
+  std::optional<std::string> cold_payload;
+};
+struct PlanReceipt {
+  Receipt receipt;
+  std::vector<Pending> entries;
+};
+struct ExpectedRecord {
+  std::string name, digest;
+};
+struct Promotion {
+  ExpectedRecord expected;
+  Checkpoint checkpoint;
+  std::uint64_t timestamp{};
+};
+struct RevisionReceipt {
+  Receipt receipt;
+  std::string digest;
 };
 [[nodiscard]] Inventory inventory(std::string root) noexcept;
 [[nodiscard]] Receipt exists(NameQuery value) noexcept;
@@ -93,6 +125,9 @@ public:
   [[nodiscard]] ReadReceipt read(std::string name) const noexcept;
   [[nodiscard]] ReadReceipt read_all() const noexcept;
   [[nodiscard]] Receipt write(Write value) const noexcept;
+  [[nodiscard]] PlanReceipt classify(Checkpoint value) const noexcept;
+  [[nodiscard]] RevisionReceipt promote(Promotion value) const noexcept;
+  [[nodiscard]] Receipt retire_expected(ExpectedRecord value) const noexcept;
   [[nodiscard]] TaskReceipt complete(Task value) const noexcept;
   [[nodiscard]] DailyReceipt complete_daily(DailyTask value) const noexcept;
   [[nodiscard]] DailyReceipt complete_calendar(CalendarTask value) const noexcept;

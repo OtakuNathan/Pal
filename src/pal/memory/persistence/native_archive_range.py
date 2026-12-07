@@ -189,19 +189,20 @@ class NativeArchiveBatchWriter:
                   "redaction": "recognizable_credentials"}
         return _encode([header, *rows])
 
-    def calendar_values(self, writer: ConversationTextJournal, batch: dict) -> tuple[tuple[str, ...], tuple[CalendarPartition, ...]]:
+    def calendar_values(self, writer: ConversationTextJournal, zone: str,
+                        timestamps: tuple[str | None, ...], planned: bool
+                        ) -> tuple[tuple[str, ...], tuple[CalendarPartition, ...]]:
         """Only date and cold boundary facts; never re-encode the authenticated rows."""
         if not self.layout_ready():
             raise ValueError("archive range publication requires the migrated daily layout")
         if writer.directory != self.root / "data" / "conversation-history":
             raise ValueError("archive range writer directory mismatch")
-        if batch["timezone"] != str(writer.timezone):
+        if zone != str(writer.timezone):
             raise ValueError("archive range writer timezone mismatch")
-        days = [writer.record_path(row).stem for row in batch["records"]]
-        retry = "range_plan" in batch
-        partitions = tuple((day, None if retry else self._prepare_boundary(writer, day))
+        days = tuple(writer.record_path({"timestamp": stamp}).stem for stamp in timestamps)
+        partitions = tuple((day, None if planned else self._prepare_boundary(writer, day))
                            for day in sorted(set(days)))
-        return tuple(days), partitions
+        return days, partitions
 
     def prepare(self, writer: ConversationTextJournal, batch: dict) -> dict:
         if not self.layout_ready():

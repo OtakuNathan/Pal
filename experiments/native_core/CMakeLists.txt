@@ -190,7 +190,7 @@ if(PAL_NATIVE_BUILD_LIVE OR PAL_NATIVE_BUILD_RESIDENT_OWNER)
     add_library(pal_native_manifest STATIC persistence/resident_manifest.cpp persistence/memory_checkpoint_metadata.cpp persistence/archive_plan.cpp persistence/archive_range.cpp persistence/archive_outbox.cpp)
     set_target_properties(pal_native_manifest PROPERTIES POSITION_INDEPENDENT_CODE ON)
     target_include_directories(pal_native_manifest PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
-        PRIVATE ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/persistence ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
     target_link_libraries(pal_native_manifest PRIVATE OpenSSL::Crypto nlohmann_json::nlohmann_json pthread)
     target_compile_definitions(pal_native_manifest PRIVATE JSON_NOEXCEPTION FLUX_FOUNDRY_NO_EXCEPTION_STRICT=1)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

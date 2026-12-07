@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <openssl/sha.h>
 #include <source_location>
 #include <unistd.h>
 #if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
@@ -15,6 +16,16 @@ void check(bool value, std::source_location where = std::source_location::curren
     std::cerr << "archive outbox contract failed at line " << where.line() << '\n';
     std::abort();
   }
+}
+std::string fingerprint(std::string_view value) {
+  unsigned char digest[SHA256_DIGEST_LENGTH];
+  check(SHA256(reinterpret_cast<unsigned char const*>(value.data()), value.size(), digest) != nullptr);
+  std::string result;
+  for(auto byte : digest) {
+    result.push_back("0123456789abcdef"[byte >> 4]);
+    result.push_back("0123456789abcdef"[byte & 15]);
+  }
+  return result;
 }
 struct Fixture {
   std::string root;
@@ -160,7 +171,7 @@ int main() {
   auto cbase1 = range::probe({calendar.root, "2002-01-01"}).boundary;
   auto cbase2 = range::probe({calendar.root, "2002-01-02"}).boundary;
   CalendarTask calendar_task{"calendar",
-                             calendar_raw,
+                             fingerprint(calendar_raw),
                              "2002-01-03T00:00:00+00:00",
                              "UTC",
                              124,
@@ -175,7 +186,7 @@ int main() {
   auto duplicate = prefix + row_a + "," + row_b + "," + row_a + "]}";
   check(calendar_owner.write({"calendar", duplicate, 123}).extent == Extent::committed);
   auto duplicate_task = calendar_task;
-  duplicate_task.expected = duplicate;
+  duplicate_task.expected_digest = fingerprint(duplicate);
   check(calendar_owner.complete_calendar(std::move(duplicate_task)).receipt.stage == TaskStage::admission);
   check(calendar_owner.write({"calendar", calendar_raw, 123}).extent == Extent::committed);
   auto bad_source = calendar_raw;
@@ -184,7 +195,7 @@ int main() {
   bad_source.replace(source_pos, std::string("\"conversation_id\":\"inc\"").size(), "\"conversation_id\":\"other\"");
   check(calendar_owner.write({"calendar", bad_source, 123}).extent == Extent::committed);
   auto bad_source_task = calendar_task;
-  bad_source_task.expected = bad_source;
+  bad_source_task.expected_digest = fingerprint(bad_source);
   check(calendar_owner.complete_calendar(std::move(bad_source_task)).receipt.stage == TaskStage::admission);
   check(calendar_owner.write({"calendar", calendar_raw, 123}).extent == Extent::committed);
   check(calendar_owner.read_all().records.front().plaintext == calendar_raw);
@@ -200,7 +211,45 @@ int main() {
   }
   auto empty_raw = prefix + "]}";
   check(calendar_owner.write({"calendar", empty_raw, 123}).extent == Extent::committed);
-  auto empty_task = calendar_owner.complete_calendar({"calendar", empty_raw, "2002-01-04", "UTC", 124, {}, {}});
+  auto empty_task = calendar_owner.complete_calendar({"calendar", fingerprint(empty_raw), "2002-01-04", "UTC", 124, {}, {}});
   check(empty_task.receipt.stage == TaskStage::complete && empty_task.proofs.empty() && calendar_owner.read_all().records.empty());
+  Fixture authority;
+  Owner authority_owner(authority.root, std::vector<unsigned char>(32, 0));
+  std::string prepared_raw =
+      R"({"kind":"compact","operation_id":"auth","state":"prepared","source_incarnation":"inc","timezone":"UTC","range_version":1,"range_task_version":1,"records":[{"type":"message","conversation_id":"inc","message_id":"row","timestamp":"2003-01-01T00:00:00+00:00","opaque":{"integer":1267650600228229401496703205376,"flag":NaN}}]})";
+  check(authority_owner.write({"auth", prepared_raw, 123}).extent == Extent::committed);
+  auto checkpoint = Checkpoint{"inc", {}, {"auth"}};
+  auto classified = authority_owner.classify(checkpoint);
+  namespace ar = pal::native_v1::persistence::archive;
+  check(classified.receipt.code == Code::ok && classified.entries.size() == 1);
+  auto descriptor = classified.entries.front();
+  check(descriptor.mode == Mode::calendar && descriptor.state == ar::State::prepared && descriptor.disposition == ar::Disposition::publish &&
+        !descriptor.cold_payload && descriptor.timestamps.size() == 1 && descriptor.digest == fingerprint(prepared_raw));
+  ExpectedRecord expected{descriptor.name, descriptor.digest};
+  check(authority_owner.promote({expected, Checkpoint{"inc", {}, {}}, 124}).receipt.code == Code::invalid);
+  check(authority_owner.promote({expected, Checkpoint{"inc", {{"inc", "row"}}, {"auth"}}, 124}).receipt.code == Code::invalid);
+  check(authority_owner.read(descriptor.name).records.front().plaintext == prepared_raw);
+  auto invalid_raw =
+      R"({"kind":"compact","operation_id":"bad","state":"prepared","source_incarnation":"inc","timezone":"UTC","records":[{"type":"message","conversation_id":"inc","message_id":"bad","opaque":[1,,2]}]})";
+  check(authority_owner.write({"bad", invalid_raw, 123}).extent == Extent::committed);
+  auto invalid_plan = authority_owner.classify(checkpoint);
+  check(invalid_plan.receipt.code == Code::invalid && invalid_plan.entries.empty());
+  auto bad_name = inventory(authority.root);
+  for(auto const& n : bad_name.names)
+    if(n != descriptor.name) check(retire({authority.root, n}).extent == Extent::committed);
+  auto promoted = authority_owner.promote({expected, checkpoint, 124});
+  check(promoted.receipt.extent == Extent::committed && promoted.receipt.code == Code::ok);
+  auto committed_raw = prepared_raw;
+  auto state_pos = committed_raw.find("\"state\":\"prepared\"");
+  committed_raw.replace(state_pos, std::string("\"state\":\"prepared\"").size(), "\"state\":\"committed\"");
+  check(promoted.digest == fingerprint(committed_raw) && authority_owner.read(descriptor.name).records.front().plaintext == committed_raw);
+  check(authority_owner.promote({expected, checkpoint, 124}).receipt.code == Code::stale);
+  check(authority_owner.retire_expected(expected).code == Code::stale);
+  auto promoted_plan = authority_owner.classify(Checkpoint{"inc", {}, {}});
+  check(promoted_plan.receipt.code == Code::ok && promoted_plan.entries.front().state == ar::State::committed &&
+        promoted_plan.entries.front().disposition == ar::Disposition::publish);
+  auto auth_base = range::probe({authority.root, "2003-01-01"}).boundary;
+  auto auth_complete = authority_owner.complete_calendar({"auth", promoted.digest, "2003-01-02", "UTC", 124, {"2003-01-01"}, {{"2003-01-01", auth_base}}});
+  check(auth_complete.receipt.stage == TaskStage::complete && authority_owner.read_all().records.empty());
   return 0;
 }

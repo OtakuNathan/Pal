@@ -4,6 +4,8 @@
 #include "pal_native/static_flow.hpp"
 #include <lease/lease.hpp>
 #include <set>
+#define SM_DEF "archive_admission.inc"
+#include "jacquard/machine.hpp"
 #if defined(PAL_NATIVE_REQUIRE_MANIFEST_NOEXCEPT) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
 #error Archive outbox must compile without exceptions
 #endif
@@ -233,9 +235,10 @@ struct RowSpan {
   Span body;
   Span identity;
   Span source;
+  std::optional<Span> timestamp;
 };
 struct TaskFields {
-  std::optional<Span> operation, state, version, range_version, plan, timezone, source;
+  std::optional<Span> operation, state, version, range_version, plan, timezone, source, kind, target;
   std::optional<std::vector<RowSpan>> records;
   std::size_t end{};
 };
@@ -244,44 +247,96 @@ std::optional<TaskFields> task_fields(std::string_view value, bool collect_rows 
   auto space = [&] {
     while(i < value.size() && (value[i] == ' ' || value[i] == '\n' || value[i] == '\r' || value[i] == '\t')) ++i;
   };
+  if(!valid_utf8(value)) return {};
   auto string_end = [&]() -> bool {
     if(i == value.size() || value[i++] != '"') return false;
     while(i < value.size()) {
-      auto ch = value[i++];
+      auto ch = static_cast<unsigned char>(value[i++]);
       if(ch == '"') return true;
-      if(ch == '\\') {
-        if(i == value.size()) return false;
-        ++i;
-      }
+      if(ch < 0x20) return false;
+      if(ch != '\\') continue;
+      if(i == value.size()) return false;
+      auto escaped = value[i++];
+      if(escaped == 'u') {
+        for(unsigned n = 0; n < 4; ++n) {
+          if(i == value.size()) return false;
+          auto hex = value[i++];
+          if(!((hex >= '0' && hex <= '9') || (hex >= 'a' && hex <= 'f') || (hex >= 'A' && hex <= 'F'))) return false;
+        }
+      } else if(std::string_view(R"("\/bfnrt)").find(escaped) == std::string_view::npos) return false;
     }
     return false;
   };
-  auto value_end = [&]() -> bool {
-    if(i == value.size()) return false;
-    if(value[i] == '"') return string_end();
-    if(value[i] == '{' || value[i] == '[') {
-      std::size_t depth = 0;
-      do {
-        if(i == value.size()) return false;
-        if(value[i] == '"') {
-          if(!string_end()) return false;
-          continue;
-        }
-        auto ch = value[i++];
-        if(ch == '{' || ch == '[') ++depth;
-        else if(ch == '}' || ch == ']') --depth;
-      } while(depth);
-      return true;
-    }
-    auto first = i;
-    while(i < value.size() && value[i] != ',' && value[i] != '}') ++i;
-    while(i > first && (value[i - 1] == ' ' || value[i - 1] == '\r' || value[i - 1] == '\n' || value[i - 1] == '\t')) --i;
-    return i > first;
+  auto literal = [&](std::string_view token) {
+    if(!value.substr(i).starts_with(token)) return false;
+    i += token.size();
+    return true;
   };
+  auto digit = [&]() { return i < value.size() && value[i] >= '0' && value[i] <= '9'; };
+  auto number_end = [&]() {
+    if(i < value.size() && value[i] == '-') ++i;
+    if(!digit()) return false;
+    if(value[i] == '0') ++i;
+    else
+      while(digit()) ++i;
+    if(i < value.size() && value[i] == '.') {
+      ++i;
+      if(!digit()) return false;
+      while(digit()) ++i;
+    }
+    if(i < value.size() && (value[i] == 'e' || value[i] == 'E')) {
+      ++i;
+      if(i < value.size() && (value[i] == '+' || value[i] == '-')) ++i;
+      if(!digit()) return false;
+      while(digit()) ++i;
+    }
+    return true;
+  };
+  // Structural grammar only: opaque numbers are never converted to native
+  // numeric values, including Python's historical NaN/Infinity spellings.
+  auto scan_value = [&](auto const& self, unsigned depth) -> bool {
+    if(i == value.size() || depth > 1024) return false;
+    auto ch = value[i];
+    if(ch == '"') return string_end();
+    if(ch == '{' || ch == '[') {
+      ++i;
+      const char close = ch == '{' ? '}' : ']';
+      space();
+      if(i < value.size() && value[i] == close) {
+        ++i;
+        return true;
+      }
+      for(;;) {
+        if(ch == '{') {
+          if(!string_end()) return false;
+          space();
+          if(i == value.size() || value[i++] != ':') return false;
+          space();
+        }
+        if(!self(self, depth + 1)) return false;
+        space();
+        if(i == value.size()) return false;
+        if(value[i] == close) {
+          ++i;
+          return true;
+        }
+        if(value[i++] != ',') return false;
+        space();
+      }
+    }
+    if(ch == 't') return literal("true");
+    if(ch == 'f') return literal("false");
+    if(ch == 'n') return literal("null");
+    if(ch == 'N') return literal("NaN");
+    if(ch == 'I') return literal("Infinity");
+    if(ch == '-' && value.substr(i).starts_with("-Infinity")) return literal("-Infinity");
+    return number_end();
+  };
+  auto value_end = [&] { return scan_value(scan_value, 0); };
   auto scan_row = [&]() -> std::optional<RowSpan> {
     auto begin = i;
     if(i == value.size() || value[i++] != '{') return {};
-    std::optional<Span> identity, source, type;
+    std::optional<Span> identity, source, type, timestamp;
     space();
     for(;;) {
       auto key = i;
@@ -300,6 +355,10 @@ std::optional<TaskFields> task_fields(std::string_view value, bool collect_rows 
       if(name == "\"message_id\"" && !field(identity)) return {};
       if(name == "\"conversation_id\"" && !field(source)) return {};
       if(name == "\"type\"" && !field(type)) return {};
+      if(name == "\"timestamp\"") {
+        if(timestamp) return {};
+        timestamp = Span{first, i};
+      }
       space();
       if(i == value.size()) return {};
       if(value[i] == '}') {
@@ -310,7 +369,7 @@ std::optional<TaskFields> task_fields(std::string_view value, bool collect_rows 
       space();
     }
     if(!identity || !source || !type || value.substr(type->first, type->last - type->first) != "\"message\"") return {};
-    return RowSpan{{begin, i}, *identity, *source};
+    return RowSpan{{begin, i}, *identity, *source, timestamp};
   };
   TaskFields result;
   space();
@@ -359,6 +418,8 @@ std::optional<TaskFields> task_fields(std::string_view value, bool collect_rows 
     if(name == "\"range_plan\"" && !set(result.plan)) return {};
     if(name == "\"timezone\"" && !set(result.timezone)) return {};
     if(name == "\"source_incarnation\"" && !set(result.source)) return {};
+    if(name == "\"kind\"" && !set(result.kind)) return {};
+    if(name == "\"target_incarnation\"" && !set(result.target)) return {};
     space();
     if(i == value.size()) return {};
     if(value[i] == ',') {
@@ -372,6 +433,83 @@ std::optional<TaskFields> task_fields(std::string_view value, bool collect_rows 
     return i == value.size() ? std::optional<TaskFields>(std::move(result)) : std::nullopt;
   }
 }
+std::string_view field_view(std::string_view raw, Span span) noexcept { return raw.substr(span.first, span.last - span.first); }
+std::optional<std::string> text_field(std::string_view raw, std::optional<Span> span) noexcept {
+  if(!span || raw[span->first] != '"') return {};
+  auto value = Json::parse(field_view(raw, *span), nullptr, false);
+  if(!value.is_string()) return {};
+  return std::move(value.get_ref<std::string&>());
+}
+std::optional<std::string> digest_record(std::string_view raw) noexcept {
+  auto hashed = sha256(std::span(reinterpret_cast<unsigned char const*>(raw.data()), raw.size()));
+  if(!hashed.failure.ok()) return {};
+  return hex(hashed.value);
+}
+// Map the persisted owner state onto the generated Jacquard relation.
+using AdmissionPhase = jacquard::ArchiveAdmissionPhase;
+constexpr bool authorizing_edge(archive::State state) noexcept {
+  auto from = state == archive::State::prepared ? AdmissionPhase::State::Prepared : AdmissionPhase::State::Committed;
+  for(auto edge : AdmissionPhase::Tab::kEdges)
+    if(edge.from == from && edge.event == AdmissionPhase::Event::Authorize) return edge.to == AdmissionPhase::State::Committed;
+  return false;
+}
+static_assert(authorizing_edge(archive::State::prepared));
+static_assert(!authorizing_edge(archive::State::committed));
+struct AdmittedRecord {
+  archive::Batch batch;
+  Pending pending;
+  Span state;
+};
+std::variant<AdmittedRecord, Receipt> admit_record(std::string name, std::string_view raw, std::optional<std::string> digest = {}) noexcept {
+  auto fields = task_fields(raw, true);
+  if(!fields || !fields->records || !fields->state) return Receipt{Code::invalid};
+  archive::AdmissionQuery admission;
+  admission.filename = name;
+  admission.kind = text_field(raw, fields->kind);
+  admission.state = text_field(raw, fields->state);
+  admission.operation = text_field(raw, fields->operation);
+  admission.source = text_field(raw, fields->source);
+  admission.target = text_field(raw, fields->target);
+  admission.timezone = text_field(raw, fields->timezone);
+  if(!admission.timezone) return Receipt{Code::invalid};
+  Mode mode = Mode::legacy;
+  if(fields->range_version) {
+    if(field_view(raw, *fields->range_version) != "1") return Receipt{Code::invalid};
+    mode = Mode::ranges;
+  }
+  if(fields->version) {
+    if(mode != Mode::ranges || field_view(raw, *fields->version) != "1") return Receipt{Code::invalid};
+    mode = Mode::calendar;
+  }
+  if(fields->plan && (mode == Mode::legacy || admission.state != std::optional<std::string>("committed"))) return Receipt{Code::invalid};
+  if(!digest) digest = digest_record(raw);
+  if(!digest) return Receipt{Code::unavailable};
+  Pending pending;
+  pending.name = std::move(name);
+  pending.timezone = *admission.timezone;
+  pending.digest = std::move(*digest);
+  pending.mode = mode;
+  pending.planned = fields->plan.has_value();
+  admission.rows.emplace();
+  admission.rows->reserve(fields->records->size());
+  if(mode == Mode::calendar) pending.timestamps.reserve(fields->records->size());
+  for(auto row : *fields->records) {
+    admission.rows->push_back({"message", text_field(raw, row.identity), text_field(raw, row.source)});
+    if(mode == Mode::calendar) pending.timestamps.push_back(text_field(raw, row.timestamp));
+  }
+  auto checked = archive::admit(std::move(admission));
+  if(checked.code == archive::AdmissionCode::hash_unavailable) return Receipt{Code::unavailable};
+  if(checked.code != archive::AdmissionCode::ok || !checked.batch) return Receipt{Code::invalid};
+  pending.operation = checked.batch->operation_id;
+  pending.state = checked.batch->state;
+  return AdmittedRecord{std::move(*checked.batch), std::move(pending), *fields->state};
+}
+struct InventoryGuard {
+  std::vector<Record> records;
+  ~InventoryGuard() {
+    for(auto& record : records) OPENSSL_cleanse(record.plaintext.data(), record.plaintext.size());
+  }
+};
 std::optional<std::string> plan_json(std::string recorded_at, std::vector<archive_range::Proof> const& proofs) noexcept {
   if(recorded_at.empty() || !valid_utf8(recorded_at)) return {};
   auto ranges = Json::array();
@@ -503,6 +641,7 @@ struct TaskInput {
   KeyRead key;
   Task task;
   std::optional<DailySource> daily;
+  std::optional<std::string> expected_digest;
 };
 struct TaskBound {
   Directory dirs;
@@ -535,7 +674,11 @@ std::variant<TaskBound, TaskReceipt> bind_task(TaskInput value) noexcept {
   auto existing = value.key.read([name, dir = dirs.value.outbox.get()](fern::Key const& key) mutable { return read_opened(dir, std::move(name), key); });
   if(existing.receipt.code != Code::ok) return refuse(TaskStage::admission, existing.receipt);
   fern::Cleansed raw(std::move(existing.records.front().plaintext));
-  if(raw.value != expected.value) return refuse(TaskStage::admission, {Code::stale});
+  if(value.expected_digest) {
+    auto actual = digest_record(raw.value);
+    if(!actual) return refuse(TaskStage::admission, {Code::unavailable});
+    if(*actual != *value.expected_digest) return refuse(TaskStage::admission, {Code::stale});
+  } else if(raw.value != expected.value) return refuse(TaskStage::admission, {Code::stale});
   bool calendar = value.daily && value.daily->row_days.has_value();
   auto fields = task_fields(raw.value, calendar);
   if(!fields || !fields->operation || !fields->state || !fields->version || !fields->range_version) return refuse(TaskStage::admission, {Code::invalid});
@@ -628,21 +771,117 @@ DailyReceipt run_task(TaskInput input) noexcept {
 }
 TaskReceipt Owner::complete(Task value) const noexcept {
   if(status_.code != Code::ok) return {TaskStage::admission, status_, {}};
-  return run_task({root_, lease::access::make_ro(std::as_const(key_->value)), std::move(value), {}}).receipt;
+  return run_task({root_, lease::access::make_ro(std::as_const(key_->value)), std::move(value), {}, {}}).receipt;
 }
 DailyReceipt Owner::complete_daily(DailyTask value) const noexcept {
   if(status_.code != Code::ok) return {{TaskStage::admission, status_, {}}, {}};
   Task task{std::move(value.operation), std::move(value.expected), std::move(value.recorded_at), value.timestamp, {}};
-  return run_task(
-      {root_, lease::access::make_ro(std::as_const(key_->value)), std::move(task), DailySource{std::move(value.timezone), std::move(value.partitions), {}}});
+  return run_task({root_,
+                   lease::access::make_ro(std::as_const(key_->value)),
+                   std::move(task),
+                   DailySource{std::move(value.timezone), std::move(value.partitions), {}},
+                   {}});
 }
 DailyReceipt Owner::complete_calendar(CalendarTask value) const noexcept {
   if(status_.code != Code::ok) return {{TaskStage::admission, status_, {}}, {}};
-  Task task{std::move(value.operation), std::move(value.expected), std::move(value.recorded_at), value.timestamp, {}};
+  Task task{std::move(value.operation), {}, std::move(value.recorded_at), value.timestamp, {}};
   DailySource source{std::move(value.timezone), {}, std::move(value.row_days)};
   source.partitions.reserve(value.partitions.size());
   for(auto& part : value.partitions) source.partitions.push_back({std::move(part.day), std::move(part.fresh_base), {}});
-  return run_task({root_, lease::access::make_ro(std::as_const(key_->value)), std::move(task), std::move(source)});
+  return run_task({root_, lease::access::make_ro(std::as_const(key_->value)), std::move(task), std::move(source), std::move(value.expected_digest)});
+}
+
+PlanReceipt Owner::classify(Checkpoint value) const noexcept {
+  auto read = read_all();
+  if(read.receipt.code != Code::ok) return {read.receipt, {}};
+  InventoryGuard inventory{std::move(read.records)};
+  archive::Query query{std::move(value.incarnation), std::move(value.live), std::move(value.compact_ids), {}};
+  std::vector<Pending> entries;
+  query.batches.reserve(inventory.records.size());
+  entries.reserve(inventory.records.size());
+  std::optional<std::size_t> planned;
+  for(auto& record : inventory.records) {
+    auto checked = admit_record(record.name, record.plaintext);
+    if(auto* error = std::get_if<Receipt>(&checked)) return {*error, {}};
+    auto admitted = std::move(std::get<AdmittedRecord>(checked));
+    if(admitted.pending.planned) {
+      if(planned) return {{Code::invalid}, {}};
+      planned = entries.size();
+    }
+    query.batches.push_back(std::move(admitted.batch));
+    entries.push_back(std::move(admitted.pending));
+  }
+  auto decisions = archive::plan(std::move(query));
+  if(decisions.code != archive::Code::ok || decisions.decisions.size() != entries.size()) return {{Code::invalid}, {}};
+  if(planned) {
+    auto it = std::ranges::find(decisions.decisions, *planned, &archive::Decision::index);
+    if(it == decisions.decisions.end()) return {{Code::invalid}, {}};
+    std::rotate(decisions.decisions.begin(), it, it + 1);
+  }
+  PlanReceipt result;
+  result.entries.reserve(entries.size());
+  for(auto decision : decisions.decisions) {
+    auto entry = std::move(entries[decision.index]);
+    entry.disposition = decision.disposition;
+    if((entry.mode != Mode::calendar && decision.disposition == archive::Disposition::publish) ||
+       decision.disposition == archive::Disposition::verify_published)
+      entry.cold_payload = std::move(inventory.records[decision.index].plaintext);
+    if(entry.mode != Mode::calendar || decision.disposition != archive::Disposition::publish) entry.timestamps.clear();
+    result.entries.push_back(std::move(entry));
+  }
+  return result;
+}
+RevisionReceipt Owner::promote(Promotion value) const noexcept {
+  if(status_.code != Code::ok) return {status_, {}};
+  if(!valid_name(value.expected.name)) return {{Code::invalid}, {}};
+  auto opened = directory(root_, true, false);
+  if(!opened.failure.ok()) return {failure(opened.failure), {}};
+  auto current =
+      lease::access::make_ro(std::as_const(key_->value)).read([name = value.expected.name, dir = opened.value.outbox.get()](fern::Key const& key) mutable {
+        return read_opened(dir, std::move(name), key);
+      });
+  if(current.receipt.code != Code::ok) return {current.receipt, {}};
+  fern::Cleansed raw(std::move(current.records.front().plaintext));
+  auto digest = digest_record(raw.value);
+  if(!digest) return {{Code::unavailable}, {}};
+  if(*digest != value.expected.digest) return {{Code::stale}, {}};
+  auto checked = admit_record(value.expected.name, raw.value, std::move(digest));
+  if(auto* error = std::get_if<Receipt>(&checked)) return {*error, {}};
+  auto admitted = std::move(std::get<AdmittedRecord>(checked));
+  if(!authorizing_edge(admitted.batch.state)) return {{Code::invalid}, {}};
+  archive::Query query{std::move(value.checkpoint.incarnation), std::move(value.checkpoint.live), std::move(value.checkpoint.compact_ids), {}};
+  query.batches.push_back(std::move(admitted.batch));
+  auto classified = archive::plan(std::move(query));
+  if(classified.code != archive::Code::ok || classified.decisions.size() != 1 || classified.decisions.front().disposition != archive::Disposition::publish)
+    return {{Code::invalid}, {}};
+  // This durable commit precedes any fallible calendar/partition preparation.
+  // It changes only the owner state field, never the authenticated row bytes.
+  raw.value.replace(admitted.state.first, admitted.state.last - admitted.state.first, "\"committed\"");
+  auto revised = digest_record(raw.value);
+  if(!revised) return {{Code::unavailable}, {}};
+  auto sealed =
+      lease::access::make_ro(std::as_const(key_->value)).read([payload = std::move(raw.value), timestamp = value.timestamp](fern::Key const& key) mutable {
+        return key.seal(std::move(payload), timestamp, fern::max_wire_plaintext);
+      });
+  if(auto* error = std::get_if<fern::Failure>(&sealed)) return {crypto_failure(*error), {}};
+  auto receipt = write_opened(opened.value, std::move(value.expected.name), std::move(std::get<std::string>(sealed)));
+  if(receipt.code != Code::ok || receipt.extent != Extent::committed) return {receipt, {}};
+  return {receipt, std::move(*revised)};
+}
+Receipt Owner::retire_expected(ExpectedRecord value) const noexcept {
+  if(status_.code != Code::ok) return status_;
+  if(!valid_name(value.name)) return {Code::invalid};
+  auto opened = directory(root_, true, false);
+  if(!opened.failure.ok()) return failure(opened.failure);
+  auto current = lease::access::make_ro(std::as_const(key_->value)).read([name = value.name, dir = opened.value.outbox.get()](fern::Key const& key) mutable {
+    return read_opened(dir, std::move(name), key);
+  });
+  if(current.receipt.code != Code::ok) return current.receipt;
+  fern::Cleansed raw(std::move(current.records.front().plaintext));
+  auto digest = digest_record(raw.value);
+  if(!digest) return {Code::unavailable};
+  if(*digest != value.digest) return {Code::stale};
+  return retire_opened(opened.value, std::move(value.name));
 }
 
 }

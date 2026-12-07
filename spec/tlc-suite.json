@@ -754,6 +754,28 @@
       "invariant": "RetryReplacementWitness"
     },
     {
+      "config": "spec/memory/ArchiveAdmissionPhase.cfg",
+      "module": "spec/memory/ArchiveAdmissionPhase.tla",
+      "kind": "positive"
+    },
+    {
+      "config": "spec/memory/ArchiveAdmissionSafety.cfg",
+      "module": "spec/memory/ArchiveAdmissionSafety.tla",
+      "kind": "positive"
+    },
+    {
+      "config": "spec/memory/ArchiveAdmissionSkipCheckpoint.cfg",
+      "module": "spec/memory/ArchiveAdmissionSafety.tla",
+      "kind": "negative",
+      "invariant": "NoUnauthorizedPromotion"
+    },
+    {
+      "config": "spec/memory/ArchiveAdmissionSkipRevision.cfg",
+      "module": "spec/memory/ArchiveAdmissionSafety.tla",
+      "kind": "negative",
+      "invariant": "NoStalePromotion"
+    },
+    {
       "config": "spec/memory/ArchiveRangeReceipt.cfg",
       "module": "spec/memory/ArchiveRangeReceipt.tla",
       "kind": "positive"

@@ -64,20 +64,14 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::archive_
     using ::pal::native_v1::persistence::archive_range::Boundary;
     if(!catalog_py_detail::tuple(raw, 7)) return {};
     auto operation = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 0));
-    auto* predecessor = PyTuple_GET_ITEM(raw, 1);
+    auto predecessor = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 1));
     auto recorded = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 2));
     auto tz = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 3));
     auto timestamp = history_py_detail::integer(PyTuple_GET_ITEM(raw, 4));
     auto* dates = PyTuple_GET_ITEM(raw, 5);
     auto* parts = PyTuple_GET_ITEM(raw, 6);
-    if(!operation || !PyBytes_CheckExact(predecessor) || !recorded || !tz || !timestamp || !PyTuple_CheckExact(dates) || !PyTuple_CheckExact(parts)) return {};
-    Value out{std::move(*operation),
-              std::string(PyBytes_AS_STRING(predecessor), static_cast<std::size_t>(PyBytes_GET_SIZE(predecessor))),
-              std::move(*recorded),
-              std::move(*tz),
-              *timestamp,
-              {},
-              {}};
+    if(!operation || !predecessor || !recorded || !tz || !timestamp || !PyTuple_CheckExact(dates) || !PyTuple_CheckExact(parts)) return {};
+    Value out{std::move(*operation), std::move(*predecessor), std::move(*recorded), std::move(*tz), *timestamp, {}, {}};
     out.row_days.reserve(PyTuple_GET_SIZE(dates));
     for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(dates); ++i) {
       auto day = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(dates, i));
@@ -114,6 +108,86 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::archive_
                            static_cast<unsigned long long>(part.size), converter<std::string>::to(ctx, std::move(part.digest)))));
     }
     return history_py_detail::checked(Py_BuildValue("(NN)", converter<Receipt>::to(ctx, std::move(value.receipt)), proofs.release()));
+  }
+};
+
+template <> struct py_backend::converter<::pal::native_v1::persistence::archive_outbox::Checkpoint> {
+  using Value = ::pal::native_v1::persistence::archive_outbox::Checkpoint;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    using catalog_py_detail::text;
+    using catalog_py_detail::tuple;
+    if(!tuple(raw, 3)) return {};
+    auto incarnation = text(ctx, PyTuple_GET_ITEM(raw, 0));
+    auto* live = PyTuple_GET_ITEM(raw, 1);
+    auto ids = catalog_py_detail::strings(ctx, PyTuple_GET_ITEM(raw, 2));
+    if(!incarnation || !PyTuple_CheckExact(live) || !ids) return {};
+    Value out{std::move(*incarnation), {}, std::move(*ids)};
+    out.live.reserve(PyTuple_GET_SIZE(live));
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(live); ++i) {
+      auto* raw_key = PyTuple_GET_ITEM(live, i);
+      if(!tuple(raw_key, 2)) return {};
+      auto source = text(ctx, PyTuple_GET_ITEM(raw_key, 0));
+      auto key = text(ctx, PyTuple_GET_ITEM(raw_key, 1));
+      if(!source || !key) return {};
+      out.live.emplace_back(std::move(*source), std::move(*key));
+    }
+    return out;
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::persistence::archive_outbox::ExpectedRecord> {
+  using Value = ::pal::native_v1::persistence::archive_outbox::ExpectedRecord;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 2)) return {};
+    auto name = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 0));
+    auto digest = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 1));
+    if(!name || !digest) return {};
+    return Value{std::move(*name), std::move(*digest)};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::persistence::archive_outbox::Promotion> {
+  using Value = ::pal::native_v1::persistence::archive_outbox::Promotion;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    using namespace ::pal::native_v1::persistence::archive_outbox;
+    if(!catalog_py_detail::tuple(raw, 3)) return {};
+    auto expected = converter<ExpectedRecord>::from(ctx, PyTuple_GET_ITEM(raw, 0));
+    auto checkpoint = converter<Checkpoint>::from(ctx, PyTuple_GET_ITEM(raw, 1));
+    auto timestamp = history_py_detail::integer(PyTuple_GET_ITEM(raw, 2));
+    if(!expected || !checkpoint || !timestamp) return {};
+    return Value{std::move(*expected), std::move(*checkpoint), *timestamp};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::persistence::archive_outbox::RevisionReceipt> {
+  using Value = ::pal::native_v1::persistence::archive_outbox::RevisionReceipt;
+  static PyObject* to(context_t& ctx, Value value) {
+    using Receipt = ::pal::native_v1::persistence::archive_outbox::Receipt;
+    return history_py_detail::checked(
+        Py_BuildValue("(NN)", converter<Receipt>::to(ctx, value.receipt), converter<std::string>::to(ctx, std::move(value.digest))));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::persistence::archive_outbox::PlanReceipt> {
+  using Value = ::pal::native_v1::persistence::archive_outbox::PlanReceipt;
+  static PyObject* to(context_t& ctx, Value value) {
+    using Receipt = ::pal::native_v1::persistence::archive_outbox::Receipt;
+    using Text = converter<std::string>;
+    object_ref entries(history_py_detail::checked(PyTuple_New(value.entries.size())), ref_policy::owned);
+    for(std::size_t i = 0; i < value.entries.size(); ++i) {
+      auto& entry = value.entries[i];
+      object_ref stamps(history_py_detail::checked(PyTuple_New(entry.timestamps.size())), ref_policy::owned);
+      for(std::size_t j = 0; j < entry.timestamps.size(); ++j)
+        PyTuple_SET_ITEM(stamps.get(), j, entry.timestamps[j] ? Text::to(ctx, std::move(*entry.timestamps[j])) : Py_NewRef(Py_None));
+      auto* payload = Py_NewRef(Py_None);
+      if(entry.cold_payload) {
+        Py_DECREF(payload);
+        payload = history_py_detail::checked(PyBytes_FromStringAndSize(entry.cold_payload->data(), entry.cold_payload->size()));
+        OPENSSL_cleanse(entry.cold_payload->data(), entry.cold_payload->size());
+      }
+      PyTuple_SET_ITEM(entries.get(), i,
+                       history_py_detail::checked(Py_BuildValue("(NNNNiiOiNN)", Text::to(ctx, std::move(entry.name)), Text::to(ctx, std::move(entry.operation)),
+                                                                Text::to(ctx, std::move(entry.timezone)), Text::to(ctx, std::move(entry.digest)),
+                                                                static_cast<int>(entry.state), static_cast<int>(entry.mode), entry.planned ? Py_True : Py_False,
+                                                                static_cast<int>(entry.disposition), stamps.release(), payload)));
+    }
+    return history_py_detail::checked(Py_BuildValue("(NN)", converter<Receipt>::to(ctx, value.receipt), entries.release()));
   }
 };
 

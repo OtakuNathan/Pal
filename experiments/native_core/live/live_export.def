@@ -785,6 +785,15 @@ BEGIN_CLASS(pal_live, ArchiveOutbox)
     BEGIN_MEMBER_CALLABLE_GROUP(write)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::Receipt, ::pal::native_v1::persistence::archive_outbox::Write)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(classify)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::PlanReceipt, ::pal::native_v1::persistence::archive_outbox::Checkpoint)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(promote)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::RevisionReceipt, ::pal::native_v1::persistence::archive_outbox::Promotion)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(retire_expected)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::Receipt, ::pal::native_v1::persistence::archive_outbox::ExpectedRecord)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(complete_calendar)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::DailyReceipt, ::pal::native_v1::persistence::archive_outbox::CalendarTask)
     END_MEMBER_CALLABLE_GROUP

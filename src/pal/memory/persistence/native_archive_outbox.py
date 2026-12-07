@@ -1,6 +1,7 @@
 """Cold JSON value adapter for the native encrypted archive task ledger."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import IntEnum
 import json
@@ -12,6 +13,7 @@ from pal.foundation.encryption import _load_or_create_runtime_master_key, _read_
 
 
 from pal.memory.persistence.native_archive_range import BatchReceipt, CalendarPartition, Proof
+from pal.memory.persistence.native_archive_plan import ArchiveDisposition, RecordKey
 
 
 class OutboxCode(IntEnum):
@@ -41,6 +43,36 @@ class TaskStage(IntEnum):
     RETIRE = 5
 
 
+class OutboxState(IntEnum):
+    PREPARED = 0
+    COMMITTED = 1
+
+
+class OutboxMode(IntEnum):
+    LEGACY = 0
+    RANGES = 1
+    CALENDAR = 2
+
+
+Checkpoint = tuple[str, tuple[RecordKey, ...], tuple[str, ...]]
+ExpectedRecord = tuple[str, str]
+PendingValue = tuple[str, str, str, str, int, int, bool, int, tuple[str | None, ...], bytes | None]
+
+
+@dataclass(frozen=True)
+class PendingArchive:
+    name: str
+    operation: str
+    timezone: str
+    digest: str
+    state: OutboxState
+    mode: OutboxMode
+    planned: bool
+    disposition: ArchiveDisposition
+    timestamps: tuple[str | None, ...]
+    cold_payload: dict[str, Any] | None
+
+
 Receipt = tuple[int, int, int, int]
 ReadReceipt = tuple[Receipt, tuple[tuple[str, bytes], ...]]
 TaskReceipt = tuple[int, Receipt, BatchReceipt]
@@ -52,7 +84,10 @@ class OutboxBinding(Protocol):
     def read(self, name: str) -> ReadReceipt: ...
     def read_all(self) -> ReadReceipt: ...
     def write(self, value: tuple[str, bytes, int]) -> Receipt: ...
-    def complete_calendar(self, value: tuple[str, bytes, str, str, int, tuple[str, ...], tuple[CalendarPartition, ...]]) -> DailyReceipt: ...
+    def classify(self, value: Checkpoint) -> tuple[Receipt, tuple[PendingValue, ...]]: ...
+    def promote(self, value: tuple[ExpectedRecord, Checkpoint, int]) -> tuple[Receipt, str]: ...
+    def retire_expected(self, value: ExpectedRecord) -> Receipt: ...
+    def complete_calendar(self, value: tuple[str, str, str, str, int, tuple[str, ...], tuple[CalendarPartition, ...]]) -> DailyReceipt: ...
 
 
 class OutboxModule(Protocol):
@@ -78,7 +113,7 @@ class OutboxIOError(OSError):
 
 class NativeArchiveOutbox:
     def __init__(self, root: Path, module: object) -> None:
-        if (getattr(module, "ARCHIVE_OUTBOX_ENABLED", 0) != 4
+        if (getattr(module, "ARCHIVE_OUTBOX_ENABLED", 0) != 5
                 or any(not callable(getattr(module, name, None)) for name in (
                     "ArchiveOutbox", "archive_outbox_inventory", "archive_outbox_exists",
                     "archive_outbox_sync", "archive_outbox_retire"))):
@@ -165,7 +200,45 @@ class NativeArchiveOutbox:
 
         return payload
 
-    def complete_calendar(self, operation: str, expected: bytes, zone: str, days: tuple[str, ...],
+    @staticmethod
+    def checkpoint(incarnation: str, live: set[RecordKey], compact_ids: frozenset[Any]) -> Checkpoint:
+        return incarnation, tuple(live), tuple(item for item in compact_ids if isinstance(item, str))
+
+    @staticmethod
+    def _valid_digest(digest: str) -> bool:
+        return len(digest) == 64 and all(char in "0123456789abcdef" for char in digest)
+
+    def classify(self, checkpoint: Checkpoint) -> tuple[PendingArchive, ...]:
+        if self._binding is None and not self.inventory():
+            return ()
+        receipt, rows = self._bind(write=False).classify(checkpoint)
+        self._check(receipt)
+        entries = []
+        seen: set[str] = set()
+        for name, operation, zone, digest, raw_state, raw_mode, planned, raw_disposition, timestamps, payload in rows:
+            state, mode = OutboxState(raw_state), OutboxMode(raw_mode)
+            disposition = ArchiveDisposition(raw_disposition)
+            needs_payload = disposition is ArchiveDisposition.VERIFY_PUBLISHED or (
+                disposition is ArchiveDisposition.PUBLISH and mode is not OutboxMode.CALENDAR)
+            if (name in seen or not self._valid_digest(digest) or needs_payload != (payload is not None)
+                    or (timestamps and (mode is not OutboxMode.CALENDAR or disposition is not ArchiveDisposition.PUBLISH))):
+                raise ValueError("invalid native outbox reconciliation receipt")
+            seen.add(name)
+            entries.append(PendingArchive(name, operation, zone, digest, state, mode, planned, disposition, timestamps,
+                                          self._decode(payload) if payload is not None else None))
+        return tuple(entries)
+
+    def promote(self, name: str, digest: str, checkpoint: Checkpoint) -> str:
+        receipt, revised = self._bind(write=False).promote(((name, digest), checkpoint, int(time.time())))
+        self._check(receipt, committed=True)
+        if not self._valid_digest(revised):
+            raise ValueError("invalid native outbox promotion receipt")
+        return revised
+
+    def retire_expected(self, name: str, digest: str) -> None:
+        self._check(self._bind(write=False).retire_expected((name, digest)), committed=True)
+
+    def complete_calendar(self, operation: str, expected: str, zone: str, days: tuple[str, ...],
                           commands: tuple[CalendarPartition, ...]) -> DailyReceipt:
         now = datetime.now(timezone.utc)
         return self._bind(write=False).complete_calendar(

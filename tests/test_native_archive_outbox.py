@@ -10,8 +10,8 @@ from pal.foundation.encryption import EncryptedJsonEnvelopeCodec
 from pal.memory.persistence.archive import HistoryArchiveStore
 from pal.memory.persistence.checkpoint import atomic_json
 from pal.memory.persistence.conversation import ConversationTextJournal
-from pal.memory.persistence.native_archive_outbox import NativeArchiveOutbox, OutboxCode, OutboxDataError, OutboxExtent, OutboxIOError
-from pal.memory.persistence.native_archive_plan import NativeArchivePlanner
+from pal.memory.persistence.native_archive_outbox import NativeArchiveOutbox, OutboxCode, OutboxDataError, OutboxExtent, OutboxIOError, OutboxState, OutboxMode
+from pal.memory.persistence.native_archive_plan import ArchiveDisposition, NativeArchivePlanner
 from pal.memory.persistence.native_archive_range import NativeArchiveBatchWriter
 from tests.test_native_archive_plan import batch
 from tests.test_native_live_bridge import native_module  # noqa: F401
@@ -141,16 +141,15 @@ def test_native_outbox_is_the_actual_archive_task_storage_after_cut(tmp_path, na
     cursor = owner._range_writer._cursor("2000-01-01")
     cursor.unlink(missing_ok=True)
     original_complete = owner._outbox.complete_calendar
-    original_write = owner._write
-    def checked_write(value):
-        assert "range_plan" not in value
-        return original_write(value)
     with monkeypatch.context() as patch:
         def fail_cursor(*args):
             cursor.mkdir(parents=True)
             return original_complete(*args)
         patch.setattr(owner._outbox, "complete_calendar", fail_cursor)
-        patch.setattr(owner, "_write", checked_write)
+        patch.setattr(owner, "_write", forbidden)
+        patch.setattr(owner._outbox, "_decode", forbidden)
+        patch.setattr(owner._outbox, "read_inventory", forbidden)
+        patch.setattr(owner._planner, "plan_authenticated", forbidden)
         patch.setattr(owner, "_retire", forbidden)
         with pytest.raises(OSError, match="archive batch cursor"):
             reconcile(owner, "new")
@@ -162,6 +161,9 @@ def test_native_outbox_is_the_actual_archive_task_storage_after_cut(tmp_path, na
     before = path.read_bytes()
     reopened = store(tmp_path, native_module)
     monkeypatch.setattr(reopened, "_write", forbidden)
+    monkeypatch.setattr(reopened._outbox, "_decode", forbidden)
+    monkeypatch.setattr(reopened._outbox, "read_inventory", forbidden)
+    monkeypatch.setattr(reopened._planner, "plan_authenticated", forbidden)
     monkeypatch.setattr(reopened, "_retire", forbidden)
     monkeypatch.setattr(reopened._range_writer, "prepare", forbidden)
     monkeypatch.setattr(reopened._range_writer, "commands", forbidden)
@@ -274,3 +276,69 @@ def test_native_calendar_rejoins_preexisting_versioned_plan(tmp_path, native_mod
     reconcile(owner, "versioned")
     assert owner.pending_count() == 0
     assert owner.writer.contains_rows(prior["records"])
+
+
+
+def test_native_promotion_durably_binds_checkpoint_before_calendar_and_rejoins_without_summary(tmp_path, native_module, monkeypatch):
+    owner = store(tmp_path, native_module)
+    owner.stage(batch("initial", "current", ["first"]))
+    reconcile(owner, "initial")
+    authored = batch("promotion", "current", ["second"])
+    authored["records"][0]["opaque"] = {"huge": 2**10000, "escaped": "a\nb", "float": float("inf")}
+    owner.stage(authored)
+    expected = owner._outbox.read_inventory()[0][2]
+    checkpoint = owner._outbox.checkpoint("current", set(), frozenset({"promotion"}))
+    (entry,) = owner._outbox.classify(checkpoint)
+    assert entry.mode is OutboxMode.CALENDAR and entry.state is OutboxState.PREPARED
+    assert entry.disposition is ArchiveDisposition.PUBLISH and entry.cold_payload is None
+    assert entry.digest == hashlib.sha256(expected).hexdigest()
+    with pytest.raises(OutboxDataError):
+        owner._outbox.promote(entry.name, entry.digest, ("current", (), ()))
+    with pytest.raises(OutboxDataError):
+        owner._outbox.promote(entry.name, entry.digest, ("current", (("current", "second"),), ("promotion",)))
+    assert owner._outbox.read_inventory()[0][2] == expected
+
+    def fail_calendar(*args):
+        raise OSError("calendar boundary unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(owner._range_writer, "calendar_values", fail_calendar)
+        with pytest.raises(OSError, match="calendar boundary unavailable"):
+            reconcile(owner, "promotion")
+    raw = owner._outbox.read_inventory()[0][2]
+    assert raw == expected.replace(b'"state":"prepared"', b'"state":"committed"', 1)
+    with pytest.raises(OutboxIOError) as stale:
+        owner._outbox.retire_expected(entry.name, entry.digest)
+    assert stale.value.code is OutboxCode.STALE
+    reopened = store(tmp_path, native_module)
+    # The original checkpoint may have lost the compact summary in a
+    # subsequent compaction. The durable committed task remains authoritative.
+    reconcile(reopened)
+    assert reopened.pending_count() == 0
+    records = [json.loads(line) for line in (reopened.writer.directory / "2000-01-01.jsonl").read_bytes().splitlines()]
+    assert records[-1]["opaque"] == authored["records"][0]["opaque"]
+
+
+def test_authenticated_native_inventory_returns_only_cold_exception_bodies(tmp_path, native_module):
+    owner = store(tmp_path, native_module)
+    owner.stage(batch("initial", "current", ["first"]))
+    reconcile(owner, "initial")
+    for operation, source, state, ids in (
+        ("active", "current", "prepared", ["live"]),
+        ("archive", "current", "prepared", ["old"]),
+        ("orphan", "previous", "prepared", ["late"]),
+        ("overlap", "current", "committed", ["bad"]),
+    ):
+        value = batch(operation, source, ids, state=state)
+        value["range_version"] = 1
+        value["range_task_version"] = 1
+        owner._outbox.write(value)
+    checkpoint = owner._outbox.checkpoint("current", {("current", "live"), ("current", "bad")}, frozenset({"archive"}))
+    entries = {entry.operation: entry for entry in owner._outbox.classify(checkpoint)}
+    assert entries["active"].disposition is ArchiveDisposition.RETIRE_COVERED
+    assert entries["archive"].disposition is ArchiveDisposition.PUBLISH
+    assert entries["archive"].timestamps == ("2000-01-01T12:00:00+00:00",)
+    assert entries["overlap"].disposition is ArchiveDisposition.OVERLAP
+    assert entries["orphan"].disposition is ArchiveDisposition.VERIFY_PUBLISHED
+    assert entries["orphan"].cold_payload["records"][0]["message_id"] == "late"
+    assert all(entry.cold_payload is None for name, entry in entries.items() if name != "orphan")
