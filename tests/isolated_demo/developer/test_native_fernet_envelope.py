@@ -63,3 +63,10 @@ def test_fernet_native_rejects_wrong_key_and_malformed_values(native_fernet_driv
     for bad_key in (b"", b"no-key", base64.urlsafe_b64encode(b"short")):
         status, output = run(native_fernet_driver, "seal", bad_key, b"fixture")
         assert status.startswith(b"error:") and output == b""
+
+
+def test_native_secret_envelope_keeps_default_size_policy(native_fernet_driver):
+    key = Fernet.generate_key()
+    payload = b"x" * (16 * 1024 * 1024 + 1)
+    assert run(native_fernet_driver, "seal", key, payload) == (b"error:2", b"")
+    assert run(native_fernet_driver, "open", key, Fernet(key).encrypt(payload)) == (b"error:2", b"")

@@ -16,6 +16,13 @@ request, model or endpoint knowledge. No live secret record is accessed by
 its tests. The real file lock/transaction owner and model-specific access
 policy are subsequent integration stages.
 
+The established 16 MiB default limit remains unchanged for the secret
+store. The archive outbox explicitly selects a larger bound derived from
+EVP's integer-sized cipher/Base64 interfaces; this avoids inheriting the
+smaller secret-document policy for a valid archived L. The archive
+master-key purpose and Fernet envelope remain compatible with the
+portable codec. The tests use only private synthetic fixtures.
+
 ## File transactions
 
 The native transaction uses the existing `secrets.json.lock` file fence,

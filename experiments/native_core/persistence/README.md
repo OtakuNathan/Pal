@@ -42,9 +42,19 @@ Each day has a small native file-boundary cursor (not commit authority) so a
 warm append, including after a process restart, does not parse old
 messages. The prior Python cursor schema reads unchanged. Changed/adopted files receive cold format validation. Legacy
 pending batches and the rare late-cancelled-batch ownership check retain
-the prior explicit cold path. The existing archive outbox coordinator
-and its offloaded storage caller are still Python; this is not yet the
-independent FF archive service. Directory fencing coordinates native
+the prior explicit cold path.
+
+The selected native resident now also binds `ArchiveOutbox` for the
+existing encrypted ledger. OpenSSL derives the same purpose-separated
+Fernet key from the deployment master, owned by the native receiver;
+read-only inspection of an empty inventory never provisions a key.
+Native inventory/authentication returns either the entire ordered set
+or a typed refusal, and native writes/retirement provide exact durable
+receipts through the existing directory fence and atomic rename. The
+outer envelope, operation filename and historical JSON byte codec are
+unchanged. Missing-key or malformed-file evidence is not overwritten.
+The existing Python outbox coordinator, cold JSON codec and offloaded
+storage caller remain; this is not yet the independent FF archive service. Directory fencing coordinates native
 writers, not non-cooperating external edits. The bounded anchor is not a
 cryptographic proof of all preceding historical bytes against an
 unrestricted same-user writer.

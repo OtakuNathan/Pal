@@ -110,16 +110,19 @@ class PalRuntimeApp:
         reply_stream = None
         archive_planner = None
         archive_range_writer = None
+        archive_outbox = None
         profile = self.handle.native_profile if isinstance(core, NativeCoreHost) else None
         if isinstance(core, NativeCoreHost):
             from pal.core.native_backend import load_native_extension
             from pal.memory.persistence.native_archive_plan import NativeArchivePlanner
             from pal.memory.persistence.native_archive_range import NativeArchiveBatchWriter
+            from pal.memory.persistence.native_archive_outbox import NativeArchiveOutbox
             module = load_native_extension()
             self._native_manifest = NativeResidentManifest(module, host=RESIDENT_LOGICAL_COROUTINE_ID)
             reply_stream = native_reply_stream(module)
             archive_planner = NativeArchivePlanner(module)
             archive_range_writer = NativeArchiveBatchWriter(self._runtime_root(), module)
+            archive_outbox = NativeArchiveOutbox(self._runtime_root(), module)
         native_persistence = (profile.persistence if profile is not None
                               else os.environ.get("PAL_NATIVE_PERSISTENCE_PILOT") == "1")
         if isinstance(core, NativeCoreHost) and native_persistence:
@@ -142,6 +145,7 @@ class PalRuntimeApp:
             reply_stream=reply_stream,
             archive_planner=archive_planner,
             archive_range_writer=archive_range_writer,
+            archive_outbox=archive_outbox,
         )
         core.context.port_registry.register(RESIDENT_HISTORY, self.history)
         core.context.prompt_fragment_registry.register(ResidentHistoryPromptProvider(self._runtime_root()))

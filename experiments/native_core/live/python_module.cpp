@@ -18,6 +18,7 @@
 #include "pal_native/memory_checkpoint_metadata.hpp"
 #include "pal_native/archive_plan.hpp"
 #include "pal_native/archive_range.hpp"
+#include "pal_native/archive_outbox.hpp"
 #include "pal_native/reply_stream.hpp"
 #include "../prompt/layout.hpp"
 #include "../prompt/render.hpp"
@@ -159,6 +160,48 @@ encode_memory_checkpoint_metadata(::pal::native_v1::persistence::memory_metadata
 inline ::pal::native_v1::persistence::archive::Receipt plan_archive_reconciliation(::pal::native_v1::persistence::archive::Query value) {
   WithoutGil unlock;
   return ::pal::native_v1::persistence::archive::plan(std::move(value));
+}
+class ArchiveOutbox {
+  using Owner = ::pal::native_v1::persistence::archive_outbox::Owner;
+  using Receipt = ::pal::native_v1::persistence::archive_outbox::Receipt;
+  using ReadReceipt = ::pal::native_v1::persistence::archive_outbox::ReadReceipt;
+  using Write = ::pal::native_v1::persistence::archive_outbox::Write;
+  std::unique_ptr<Owner> owner_;
+
+public:
+  ArchiveOutbox(std::string root, ::pal::native_v1::persistence::PackedValue master) {
+    WithoutGil unlock;
+    owner_ = std::make_unique<Owner>(std::move(root), std::move(master.bytes));
+  }
+  Receipt status() const noexcept { return owner_->status(); }
+  ReadReceipt read(std::string name) const noexcept {
+    WithoutGil unlock;
+    return owner_->read(std::move(name));
+  }
+  ReadReceipt read_all() const noexcept {
+    WithoutGil unlock;
+    return owner_->read_all();
+  }
+  Receipt write(Write value) const noexcept {
+    WithoutGil unlock;
+    return owner_->write(std::move(value));
+  }
+};
+inline ::pal::native_v1::persistence::archive_outbox::Inventory archive_outbox_inventory(std::string root) {
+  WithoutGil unlock;
+  return ::pal::native_v1::persistence::archive_outbox::inventory(std::move(root));
+}
+inline ::pal::native_v1::persistence::archive_outbox::Receipt archive_outbox_exists(::pal::native_v1::persistence::archive_outbox::NameQuery value) {
+  WithoutGil unlock;
+  return ::pal::native_v1::persistence::archive_outbox::exists(std::move(value));
+}
+inline ::pal::native_v1::persistence::archive_outbox::Receipt archive_outbox_sync(std::string root) {
+  WithoutGil unlock;
+  return ::pal::native_v1::persistence::archive_outbox::synchronize(std::move(root));
+}
+inline ::pal::native_v1::persistence::archive_outbox::Receipt archive_outbox_retire(::pal::native_v1::persistence::archive_outbox::NameQuery value) {
+  WithoutGil unlock;
+  return ::pal::native_v1::persistence::archive_outbox::retire(std::move(value));
 }
 inline ::pal::native_v1::persistence::archive_range::Receipt probe_archive_range(::pal::native_v1::persistence::archive_range::Probe value) {
   WithoutGil unlock;
@@ -347,6 +390,7 @@ template <> struct py_backend::converter<pal_live::SessionPlacement> {
 #include "memory_checkpoint_metadata_converters.hpp"
 #include "archive_plan_converters.hpp"
 #include "archive_range_converters.hpp"
+#include "archive_outbox_converters.hpp"
 #include "reply_stream_converters.hpp"
 #include "execution_rank_converters.hpp"
 #include "execution_logical_converters.hpp"
@@ -902,6 +946,11 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::export_decode_retired_memory_checkpoint_metadata(*state->context, module, portal::pal_live::decode_retired_memory_checkpoint_metadata);
     portal::export_encode_memory_checkpoint_metadata(*state->context, module, portal::pal_live::encode_memory_checkpoint_metadata);
     portal::export_plan_archive_reconciliation(*state->context, module, portal::pal_live::plan_archive_reconciliation);
+    portal::exports::ArchiveOutbox::register_all(*state->context, module);
+    portal::export_archive_outbox_inventory(*state->context, module, portal::pal_live::archive_outbox_inventory);
+    portal::export_archive_outbox_exists(*state->context, module, portal::pal_live::archive_outbox_exists);
+    portal::export_archive_outbox_sync(*state->context, module, portal::pal_live::archive_outbox_sync);
+    portal::export_archive_outbox_retire(*state->context, module, portal::pal_live::archive_outbox_retire);
     portal::export_probe_archive_range(*state->context, module, portal::pal_live::probe_archive_range);
     portal::export_publish_archive_range(*state->context, module, portal::pal_live::publish_archive_range);
     portal::export_probe_archive_cursor(*state->context, module, portal::pal_live::probe_archive_cursor);
@@ -985,8 +1034,9 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "IDENTITY_PROJECTION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "IDENTITY_REPOSITORY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "RUNTIME_CONFIG_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 2) != 0 ||
-       PyModule_AddIntConstant(object, "ARCHIVE_RANGE_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "RESIDENT_MANIFEST_ENABLED", 2) != 0 ||
-       PyModule_AddIntConstant(object, "REPLY_STREAM_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "FROZEN_MODEL_TOOLS_ENABLED", model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "ARCHIVE_OUTBOX_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "ARCHIVE_RANGE_ENABLED", 2) != 0 ||
+       PyModule_AddIntConstant(object, "RESIDENT_MANIFEST_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "REPLY_STREAM_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "FROZEN_MODEL_TOOLS_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_NOEXCEPT_ENABLED", model_noexcept) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_BATCH_SERIES_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_REPLAY_GUARD_PIN_ENABLED", model_enabled) != 0 ||

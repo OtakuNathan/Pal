@@ -14,6 +14,7 @@ from pal.memory.persistence.conversation import ConversationTextJournal, records
 from pal.memory.persistence.migration import migrate_history
 from pal.memory.persistence.native_archive_plan import ArchiveDecision, ArchiveDisposition, NativeArchivePlanner, RecordKey
 from pal.memory.persistence.native_archive_range import NativeArchiveBatchWriter
+from pal.memory.persistence.native_archive_outbox import NativeArchiveOutbox
 
 
 def _sync_directory(path: Path) -> None:
@@ -60,14 +61,18 @@ def _portable_archive_plan(incarnation: str, live: set[RecordKey], compact_ids: 
 
 class HistoryArchiveStore:
     def __init__(self, root: Path, writer: ConversationTextJournal, *, planner: NativeArchivePlanner | None = None,
-                 range_writer: NativeArchiveBatchWriter | None = None):
+                 range_writer: NativeArchiveBatchWriter | None = None,
+                 outbox: NativeArchiveOutbox | None = None):
         self.root = root
         self.writer = writer
         self.directory = root / "data" / "core" / "history-outbox"
-        self.codec = EncryptedJsonEnvelopeCodec(root, "pal_resident_history_outbox_v1")
+        self.codec = EncryptedJsonEnvelopeCodec(root, "pal_resident_history_outbox_v1") if outbox is None else None
+        self._outbox = outbox
         self._lock = threading.RLock()
         self._planner = planner
         self._range_writer = range_writer
+        if outbox is not None and planner is None:
+            raise ValueError("native archive outbox requires its native admission planner")
 
     def _path(self, operation_id: str) -> Path:
         return self.directory / (hashlib.sha256(operation_id.encode("utf-8")).hexdigest() + ".json")
@@ -75,6 +80,9 @@ class HistoryArchiveStore:
     def _decrypt(self, path: Path) -> dict:
         if path.parent != self.directory:
             raise ValueError("invalid history outbox batch")
+        if self._outbox is not None:
+            return self._outbox.read(path.name)
+        assert self.codec is not None
         envelope = json.loads(path.read_text(encoding="utf-8"))
         if set(envelope) != {"schema_version", "ciphertext"} or envelope["schema_version"] != 1:
             raise ValueError("unsupported history outbox envelope")
@@ -100,9 +108,19 @@ class HistoryArchiveStore:
         return batch
 
     def _write(self, batch: dict) -> None:
+        if self._outbox is not None:
+            self._outbox.write(batch)
+            return
+        assert self.codec is not None
         atomic_json(self._path(batch["operation_id"]),
                     {"schema_version": 1, "ciphertext": self.codec.encrypt(batch)})
         if batch.get("range_version") == 1:
+            self._sync_outbox()
+
+    def _sync_outbox(self) -> None:
+        if self._outbox is not None:
+            self._outbox.synchronize()
+        else:
             _sync_directory(self.directory)
             _sync_directory(self.directory.parent)
 
@@ -112,15 +130,15 @@ class HistoryArchiveStore:
             if "range_version" in batch or "range_plan" in batch:
                 raise ValueError("archive stage cannot supply publication authority")
             prepared = {**batch, "state": "prepared"}
-            if path.exists():
+            present = self._outbox.exists(path.name) if self._outbox is not None else path.exists()
+            if present:
                 previous = self._read(path)
                 # Publication facts are assigned only by the outbox owner.
                 authored = {key: value for key, value in previous.items() if key not in {"range_version", "range_plan"}}
                 if {**authored, "state": "prepared"} != prepared:
                     raise ValueError("history archive operation already has a different batch")
-                if previous.get("range_version") == 1:
-                    _sync_directory(self.directory)
-                    _sync_directory(self.directory.parent)
+                if self._outbox is not None or previous.get("range_version") == 1:
+                    self._sync_outbox()
                 return
             # The first legacy layout migration still incorporates its batch
             # in the staged directory. Only batches staged after that cold
@@ -138,9 +156,14 @@ class HistoryArchiveStore:
             self._write(batch)
 
     def pending_count(self) -> int:
+        if self._outbox is not None:
+            return len(self._outbox.inventory())
         return sum(1 for _ in self.directory.glob("*.json"))
 
     def _retire(self, path: Path) -> None:
+        if self._outbox is not None:
+            self._outbox.retire(path.name)
+            return
         path.unlink()
         _sync_directory(self.directory)
 
@@ -179,7 +202,10 @@ class HistoryArchiveStore:
                 live = ({(incarnation, identity) for identity in live_ids} if live_ids is not None else
                         {(incarnation, row["message_id"]) for row in live_rows or ()})
             if self._planner is not None:
-                batches = [(path, self._decrypt(path)) for path in sorted(self.directory.glob("*.json"))]
+                if self._outbox is not None:
+                    batches = [(self.directory / name, batch) for name, batch in self._outbox.read_all()]
+                else:
+                    batches = [(path, self._decrypt(path)) for path in sorted(self.directory.glob("*.json"))]
                 # Admission and classification share one detached native
                 # inventory. No filesystem publication precedes its receipt.
                 decisions = self._planner.plan_authenticated(
@@ -223,6 +249,10 @@ class HistoryArchiveStore:
                 if batch["state"] != "committed":
                     batch["state"] = "committed"
                     self._write(batch)
+                elif self._outbox is not None and batch.get("range_version") != 1:
+                    # A pre-range task can also survive a failed rename
+                    # receipt. Rejoin it before the explicit legacy import.
+                    self._sync_outbox()
                 # Preserve the date interpretation used in the compact hint,
                 # even if the configured timezone changed before a retry.
                 writer = self.writer if batch["timezone"] == str(self.writer.timezone) else ConversationTextJournal(
@@ -238,8 +268,7 @@ class HistoryArchiveStore:
                         # If the previous rename succeeded but its receipt
                         # failed, synchronize the still-visible immutable plan
                         # before any range I/O.
-                        _sync_directory(self.directory)
-                        _sync_directory(self.directory.parent)
+                        self._sync_outbox()
                     self._range_writer.publish(writer, batch, batch["range_plan"])
                 else:
                     # Explicit pre-range batch / one-time layout migration.

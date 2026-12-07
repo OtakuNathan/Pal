@@ -771,6 +771,35 @@ BEGIN_CALLABLE_GROUP(plan_authenticated_archive_reconciliation)
     DECL_CALLABLE(::pal::native_v1::persistence::archive::Receipt, ::pal::native_v1::persistence::archive::AuthenticatedQuery)
 END_CALLABLE_GROUP
 
+BEGIN_CLASS(pal_live, ArchiveOutbox)
+    DECL_CONSTRUCTOR(std::string, ::pal::native_v1::persistence::PackedValue)
+    BEGIN_MEMBER_CALLABLE_GROUP(status)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::Receipt)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::ReadReceipt, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read_all)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::ReadReceipt)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(write)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::Receipt, ::pal::native_v1::persistence::archive_outbox::Write)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+BEGIN_CALLABLE_GROUP(archive_outbox_inventory)
+    DECL_CALLABLE(::pal::native_v1::persistence::archive_outbox::Inventory, std::string)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(archive_outbox_exists)
+    DECL_CALLABLE(::pal::native_v1::persistence::archive_outbox::Receipt, ::pal::native_v1::persistence::archive_outbox::NameQuery)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(archive_outbox_sync)
+    DECL_CALLABLE(::pal::native_v1::persistence::archive_outbox::Receipt, std::string)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(archive_outbox_retire)
+    DECL_CALLABLE(::pal::native_v1::persistence::archive_outbox::Receipt, ::pal::native_v1::persistence::archive_outbox::NameQuery)
+END_CALLABLE_GROUP
+
 BEGIN_CALLABLE_GROUP(probe_archive_range)
     DECL_CALLABLE(::pal::native_v1::persistence::archive_range::Receipt, ::pal::native_v1::persistence::archive_range::Probe)
 END_CALLABLE_GROUP

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <limits>
 #include <string>
 #include <utility>
 #include <variant>
@@ -20,6 +21,11 @@ enum class Failure { malformed, authentication, limit, unavailable };
 template <class T> using Outcome = std::variant<T, Failure>;
 inline constexpr std::size_t max_plaintext = 16 * 1024 * 1024;
 inline constexpr std::size_t prefix_size = 25, tag_size = 32, block_size = 16;
+// The secret-store default remains 16 MiB. Larger authenticated archive
+// envelopes have a separate explicit bound from EVP's int-sized Base64
+// and cipher interfaces, not a new context-size policy.
+inline constexpr std::size_t max_wire_plaintext =
+    ((static_cast<std::size_t>(std::numeric_limits<int>::max()) - 1) / 4) * 3 - prefix_size - block_size - tag_size;
 using Bytes = std::vector<unsigned char>;
 
 template <class Buffer> struct Cleansed {
@@ -32,9 +38,9 @@ template <class Buffer> struct Cleansed {
   }
 };
 
-inline Outcome<Bytes> decode(std::string input, std::size_t bound) {
+inline Outcome<Bytes> decode(std::string input, std::size_t bound, std::size_t limit = max_plaintext) {
   Cleansed encoded(std::move(input));
-  if(bound > max_plaintext + prefix_size + block_size + tag_size) return Failure::limit;
+  if(limit > max_wire_plaintext || bound > limit + prefix_size + block_size + tag_size) return Failure::limit;
   if(encoded.value.empty() || encoded.value.size() % 4) return Failure::malformed;
   if(encoded.value.size() > ((bound + 2) / 3) * 4) return Failure::limit;
   std::size_t padding = 0;
@@ -57,8 +63,8 @@ inline Outcome<Bytes> decode(std::string input, std::size_t bound) {
   value.value.resize(decoded_size);
   return std::move(value.value);
 }
-inline Outcome<std::string> encode(Bytes value) {
-  if(value.size() > max_plaintext + prefix_size + block_size + tag_size) return Failure::limit;
+inline Outcome<std::string> encode(Bytes value, std::size_t limit = max_plaintext) {
+  if(limit > max_wire_plaintext || value.size() > limit + prefix_size + block_size + tag_size) return Failure::limit;
   std::string text(4 * ((value.size() + 2) / 3) + 1, '\0');
   auto length = EVP_EncodeBlock(reinterpret_cast<unsigned char*>(text.data()), value.data(), static_cast<int>(value.size()));
   if(length < 0 || std::size_t(length) != text.size() - 1) return Failure::unavailable;
@@ -99,9 +105,9 @@ public:
     }
     return Key(std::move(value));
   }
-  Outcome<std::string> seal(std::string plaintext, std::uint64_t timestamp) const {
+  Outcome<std::string> seal(std::string plaintext, std::uint64_t timestamp, std::size_t limit = max_plaintext) const {
     Cleansed input(std::move(plaintext));
-    if(input.value.size() > max_plaintext) return Failure::limit;
+    if(limit > max_wire_plaintext || input.value.size() > limit) return Failure::limit;
     Bytes token(prefix_size + input.value.size() + block_size + tag_size);
     token[0] = 0x80;
     for(unsigned i = 0; i < 8; ++i) token[1 + i] = static_cast<unsigned char>(timestamp >> ((7 - i) * 8));
@@ -118,10 +124,11 @@ public:
     if(!HMAC(EVP_sha256(), value_.data(), 16, token.data(), authenticated, token.data() + authenticated, &size) || size != tag_size)
       return Failure::unavailable;
     token.resize(authenticated + tag_size);
-    return encode(std::move(token));
+    return encode(std::move(token), limit);
   }
-  Outcome<std::string> open(std::string token) const {
-    auto decoded = decode(std::move(token), max_plaintext + prefix_size + block_size + tag_size);
+  Outcome<std::string> open(std::string token, std::size_t limit = max_plaintext) const {
+    if(limit > max_wire_plaintext) return Failure::limit;
+    auto decoded = decode(std::move(token), limit + prefix_size + block_size + tag_size, limit);
     if(auto* error = std::get_if<Failure>(&decoded)) return *error;
     auto raw = std::move(std::get<Bytes>(decoded));
     if(raw.size() < prefix_size + block_size + tag_size || raw[0] != 0x80 || (raw.size() - prefix_size - tag_size) % block_size) return Failure::malformed;
@@ -140,7 +147,7 @@ public:
        EVP_DecryptFinal_ex(ctx.get(), reinterpret_cast<unsigned char*>(plaintext.value.data()) + written, &final) != 1)
       return Failure::authentication;
     auto length = std::size_t(written) + std::size_t(final);
-    if(length > max_plaintext) return Failure::limit;
+    if(length > limit) return Failure::limit;
     return std::string(plaintext.value.data(), length);
   }
 };
