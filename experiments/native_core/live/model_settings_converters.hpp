@@ -148,20 +148,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::settings::Sele
       if(!endpoint || !effort) return {};
       return Value(SelectionPublication{*code == 2, std::move(*endpoint), std::move(*effort)});
     }
-    if((*code == 4 || *code == 5) && catalog_py_detail::tuple(raw, *code == 4 ? 5 : 4)) {
-      if(*code == 4) {
-        std::optional<std::string> expected;
-        if(auto* value = PyTuple_GET_ITEM(raw, 1); value != Py_None) {
-          auto text = catalog_py_detail::text(ctx, value);
-          if(!text) return {};
-          expected = std::move(*text);
-        }
-        auto target = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 2));
-        auto effort = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 3));
-        auto stamp = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 4));
-        if(!target || !effort || !stamp) return {};
-        return Value(Commit{std::move(expected), std::move(*target), std::move(*effort), std::move(*stamp)});
-      }
+    if(*code == 5 && catalog_py_detail::tuple(raw, 4)) {
       auto target = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 1));
       auto effort = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 2));
       auto stamp = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 3));
@@ -191,6 +178,49 @@ template <> struct py_backend::converter<::pal::native_v1::model::settings::Sele
             : Py_NewRef(Py_None);
     return history_py_detail::checked(Py_BuildValue("(NNNN)", converter<Reply>::to(ctx, std::move(value.storage)), view,
                                                     optional_text(std::move(value.rejected_declaration)), rows.release()));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostSelectionPrepare> {
+  using Value = ::pal::native_v1::model::HostSelectionPrepare;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    using namespace ::pal::native_v1::model;
+    if(!catalog_py_detail::tuple(raw, 5)) return {};
+    auto access = converter<HostAccessSelection>::from(ctx, PyTuple_GET_ITEM(raw, 0));
+    std::optional<std::string> observed;
+    if(auto* value = PyTuple_GET_ITEM(raw, 1); value != Py_None) {
+      auto text = catalog_py_detail::text(ctx, value);
+      if(!text) return {};
+      observed = std::move(*text);
+    }
+    auto level = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 2));
+    auto digest = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 3));
+    auto generation = history_py_detail::integer(PyTuple_GET_ITEM(raw, 4));
+    if(!access || !level || !digest || !generation) return {};
+    return Value{std::move(*access), std::move(observed), std::move(*level), std::move(*digest), *generation};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostSelectionFinish> {
+  using Value = ::pal::native_v1::model::HostSelectionFinish;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 5)) return {};
+    auto ticket = history_py_detail::integer(PyTuple_GET_ITEM(raw, 0));
+    auto digest = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 1));
+    auto timestamp = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 2));
+    auto generation = history_py_detail::integer(PyTuple_GET_ITEM(raw, 3));
+    auto* abort = PyTuple_GET_ITEM(raw, 4);
+    if(!ticket || !digest || !timestamp || !generation || !PyBool_Check(abort)) return {};
+    return Value{*ticket, std::move(*digest), std::move(*timestamp), *generation, abort == Py_True};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostSelectionReceipt> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostSelectionReceipt value) {
+    using namespace ::pal::native_v1::model;
+    auto* failure = value.failure ? model_host_py_detail::failure(ctx, *value.failure) : Py_NewRef(Py_None);
+    return history_py_detail::checked(Py_BuildValue("(iKOOOOOONN)", static_cast<int>(value.code), static_cast<unsigned long long>(value.ticket),
+                                                    value.access_settled ? Py_True : Py_False, value.access_rearmed ? Py_True : Py_False,
+                                                    value.keepalive_cleared ? Py_True : Py_False, value.transport_retired ? Py_True : Py_False,
+                                                    value.settings_committed ? Py_True : Py_False, value.published ? Py_True : Py_False,
+                                                    converter<settings::SelectionReceipt>::to(ctx, std::move(value.setting)), failure));
   }
 };
 }

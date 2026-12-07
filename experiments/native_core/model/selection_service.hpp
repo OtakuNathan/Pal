@@ -54,8 +54,12 @@ class SelectionService {
     return {{}, *current_};
   }
 
+public:
+  [[nodiscard]] bool matches_observed(std::optional<std::string> expected) const noexcept { return current_ && current_->observed == expected; }
+  // Only the host's authorized selection transaction calls this operation.
   SelectionReceipt commit(Store& store, Commit value) {
     if(!current_) return {{Code::invalid}};
+    if(!matches_observed(value.expected_active)) return {{Code::stale}, current_};
     // Prepare the next view before the durable CAS; after it commits there
     // is no second lane admission that could leave publication behind.
     SelectionView next{value.target, value.target, value.effort};
@@ -63,6 +67,8 @@ class SelectionService {
     if(storage && storage.extent == Extent::committed) current_ = std::move(next);
     return {std::move(storage), current_};
   }
+
+private:
   SelectionReceipt write_effort(Store& store, Write value) {
     if(!current_ || value.key.kind != Kind::effort) return {{Code::invalid}, current_};
     auto effective = current_->active == value.key.endpoint ? value.value : current_->effort;
@@ -78,7 +84,6 @@ public:
           using T = decltype(value);
           if constexpr(std::is_same_v<T, SelectionCapture>) return capture(store, std::move(value));
           else if constexpr(std::is_same_v<T, SelectionPublication>) return publish(std::move(value));
-          else if constexpr(std::is_same_v<T, Commit>) return commit(store, std::move(value));
           else return write_effort(store, std::move(value));
         },
         std::move(command));

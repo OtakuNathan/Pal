@@ -70,3 +70,55 @@ record is passive data, not a second lifecycle machine.
 - Remaining: complete service transaction ownership, generation/compact,
   full end-to-end differential, Valgrind and resident qualification.
   No live activation, performance claim or full service completion.
+
+## Native selection transaction
+
+The native-model + native-settings profile now uses a typed pair of
+ModelHostPort operations: prepare and finish. Preparation is a single
+FF-lane transaction: compare the observed source and current durable
+source, invoke the existing selected model image's explicit access
+operation, retire the native keepalive account and retained carrier,
+then retire non-selected model transports. The existing generated
+`ModelSelectionCommit` ledger admits each transition. A one-use ticket
+is returned only after the retirement receipt; a second selection cannot
+replace the pending one.
+
+Finish consumes the exact ticket plus the current configuration identity
+and generation from the catalogue facade. It authorizes the existing
+generated relation, performs the SQLite CAS and installs the native
+selection view before returning. Stale identity, stale durable source,
+failed storage, or explicit abort settles the pending transaction without
+publishing an uncommitted view. Partial effects remain in the receipt.
+The previous independent selection-publication CAS command has been
+removed from the public settings query; the host transaction alone calls
+the durable commit-and-publish operation.
+
+Python still supplies the immutable endpoint configuration and the fresh
+configuration identity; it invalidates its compatibility keepalive
+observer and maintains any explicitly injected facade transport lifecycle.
+The existing binding fence prevents the observer from publishing a
+concurrent stale anchor and serializes endpoint refresh with the facade
+selection call. This is temporary Python boundary work, not a second
+native selection authority. The legacy settings fixture retains its
+separate path, rather than silently falling back from the native service.
+
+No native provider request is submitted by the ordinary API-key selection
+fixture. The image-specific access operation and its receipts retain their
+existing contracts; the transaction does not introduce a new authentication
+protocol or provider strategy.
+
+Focused validation on the final private build: **108 pytest passed**,
+no skips, covering model switch, actual native settings/selection,
+independent Python differential and cache/keepalive account tests.
+Added tests refuse stale selection before access, reject an in-flight
+second selection and invalid ticket, reject stale endpoint generation
+and out-of-band SQLite changes, preserve partial retirement receipts,
+abort on observer failure, rollback failed durable writes and accept the
+next selection after abort. They also prove the actual native economic
+account is cleared by successful preparation, not by stale refusal.
+The actual choice path is guarded against invoking Python access,
+retirement, keepalive or the old selection ledger. Mypy: 120 files clean.
+Native model host built with `-fno-exceptions` and checked Lease.
+Jacquard relation conformance plus actual TLC on the selection phase and
+safety model passed again. No full LLM service or resident qualification
+claim yet; next milestone is endpoint lifecycle/configuration generation.

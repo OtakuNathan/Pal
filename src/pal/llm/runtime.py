@@ -32,7 +32,7 @@ from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import _failure as native_failure_exception, NativeDelay, NativePull, NativeProgramItem, materialize_presentation, join_native_recovery_count, native_binding_policy, NativeRouteReason
-from pal.llm.native_model_service import NativeSwitchAdviceError, SwitchAssessmentStage
+from pal.llm.native_model_service import NativeSwitchAdviceError, SwitchAssessmentStage, NativeSelectionTransaction, NativeSelectionCode
 from pal.llm.native_settings import NativeRuntimeSettingsRepository, NativeSettingsError, SettingsCode, SettingsExtent, EffortDeclaration, SelectionReceipt
 from pal.llm.native_endpoint_catalog import NativeLLMEndpointRepository
 from pal.llm.native_model_service import RecoveryAction, NativeRecoveryBudgetReceipt, NativeStreamReceipt, NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeRoutePolicy, NativeModelMountError, NativePollError, SubmissionExtent
@@ -1282,6 +1282,13 @@ class LLMRuntime:
                 activate(endpoint.endpoint_id)
 
     def refresh_llm_endpoints(self) -> dict[str, Any]:
+        invoker = self.endpoint_invoker
+        if self._selection_store() is not None and isinstance(invoker, ShapeEndpointInvoker):
+            with invoker.selection_observer_scope():
+                return self._refresh_llm_endpoints()
+        return self._refresh_llm_endpoints()
+
+    def _refresh_llm_endpoints(self) -> dict[str, Any]:
         runtime_root = Path(getattr(self.config, "runtime_root", None) or ".")
         native_only = self._native_policy_owner()
         model_hooks = ModelHookRegistry.load(runtime_root, native_only=native_only)
@@ -1413,6 +1420,65 @@ class LLMRuntime:
                     activate(previous)
             raise
 
+    def _require_selection_transaction(self, receipt: NativeSelectionTransaction) -> None:
+        if receipt.setting[1] is not None or receipt.code is NativeSelectionCode.STORAGE:
+            self._accept_selection_receipt(receipt.setting, commit=receipt.settings_committed, selection=True)
+        if receipt.code is NativeSelectionCode.OK:
+            return
+        if receipt.failure is not None:
+            raise NativeModelError(receipt.failure)
+        if receipt.code is NativeSelectionCode.CONFLICT:
+            raise ValueError("Active model or endpoint configuration changed during selection.")
+        raise RuntimeError(f"native model selection {receipt.code.name.lower()}")
+
+    def _apply_native_owned_selection(self, endpoint: LLMEndpointModel, think_level: str,
+                                      invoker: ShapeEndpointInvoker, host: NativeModelHost) -> None:
+        from pal.foundation.diagnostics import exception_reason
+        target = endpoint.endpoint_id
+        receipt = invoker.prepare_native_selection(endpoint, self._observed_configured_selection,
+                    think_level, self._endpoint_config_digest(endpoint), self.cache_profile_generation)
+        ticket = receipt.ticket
+        try:
+            invoker.observe_native_selection(keepalive_cleared=receipt.keepalive_cleared,
+                transport_retired=receipt.transport_retired, endpoint_id=target)
+            self._require_selection_transaction(receipt)
+            if not ticket or not receipt.access_settled or not receipt.transport_retired:
+                raise RuntimeError("native model selection preparation receipt incomplete")
+            # The facade contributes only the latest configuration facts.
+            # The owner verifies them and the durable active CAS itself.
+            actual = self._endpoint_by_id(target)
+            terminal = host.finish_selection(ticket, self._endpoint_config_digest(actual) if actual is not None else "",
+                                             self.cache_profile_generation)
+            if terminal.code in (NativeSelectionCode.BUSY, NativeSelectionCode.CLOSED):
+                # Dispatch refusal did not consume the exact transaction.
+                self._require_selection_transaction(terminal)
+            ticket = 0
+            receipt = terminal
+            if receipt.settings_committed:
+                self._usage_boundaries.clear()
+            self._require_selection_transaction(receipt)
+            if not receipt.settings_committed or not receipt.published:
+                raise RuntimeError("native model selection terminal receipt incomplete")
+        except Exception as exc:
+            cleanup = ""
+            if ticket:
+                try:
+                    aborted = host.finish_selection(ticket, "", 0, abort=True)
+                    if aborted.code is not NativeSelectionCode.OK:
+                        cleanup = f"; selection abort {aborted.code.name.lower()}"
+                    else:
+                        receipt = aborted
+                except Exception as abort_error:
+                    cleanup = f"; selection abort failed: {exception_reason(abort_error)}"
+            settings_unknown = isinstance(exc, NativeSettingsError) and exc.extent is SettingsExtent.UNKNOWN
+            extent = "unknown" if settings_unknown else ("committed" if receipt.settings_committed else "not_applied")
+            if receipt.access_rearmed or receipt.transport_retired or receipt.settings_committed or settings_unknown or cleanup:
+                raise RuntimeError(
+                    f"{exception_reason(exc)}; access rearmed={receipt.access_rearmed}; "
+                    f"transport retired={receipt.transport_retired}; settings committed={receipt.settings_committed}; "
+                    f"settings extent={extent}{cleanup}") from exc
+            raise
+
     def _apply_native_model_selection(self, endpoint: LLMEndpointModel, think_level: str) -> None:
         from pal.llm.native_selection_commit import SelectionEffect
         from pal.foundation.diagnostics import exception_reason
@@ -1422,6 +1488,12 @@ class LLMRuntime:
         host = invoker.native_model_host
         if host is None:
             raise RuntimeError("native model selection owner unavailable")
+        native_settings = self._selection_store()
+        if native_settings is not None:
+            native_settings.require_direct_selection()
+            with invoker.selection_observer_scope():
+                self._apply_native_owned_selection(endpoint, think_level, invoker, host)
+            return
         target = endpoint.endpoint_id
         observed = self._observed_configured_selection
         digest = self._endpoint_config_digest(endpoint)
@@ -1450,22 +1522,13 @@ class LLMRuntime:
             ledger.settle(SelectionEffect.RETIRED)
             # Storage is only an effect. No process-visible active setting is
             # changed until the native authorization and durable CAS settle.
-            if isinstance(self.settings_repository, NativeRuntimeSettingsRepository):
+            with self.settings_repository.selection_transaction():
                 actual = self._endpoint_by_id(target)
                 ledger.authorize(self.settings_repository.get_active_llm_endpoint_id(),
                                  self._endpoint_config_digest(actual) if actual is not None else "",
                                  self.cache_profile_generation)
-                receipt = self.settings_repository.commit_admitted_selection(observed, target, think_level)
-                storage_committed = receipt[0][3] == int(SettingsExtent.COMMITTED)
-                self._accept_selection_receipt(receipt, commit=True, selection=True)
-            else:
-                with self.settings_repository.selection_transaction():
-                    actual = self._endpoint_by_id(target)
-                    ledger.authorize(self.settings_repository.get_active_llm_endpoint_id(),
-                                     self._endpoint_config_digest(actual) if actual is not None else "",
-                                     self.cache_profile_generation)
-                    self.settings_repository.set_think_level(target, think_level)
-                    self.settings_repository.set_active_llm_endpoint_id(target)
+                self.settings_repository.set_think_level(target, think_level)
+                self.settings_repository.set_active_llm_endpoint_id(target)
             storage_committed = True
             ledger.settle(SelectionEffect.SETTINGS_COMMITTED)
             publish_local()

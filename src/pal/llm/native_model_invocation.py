@@ -29,7 +29,7 @@ from pal.llm.response_evidence import NativeProviderEvidence
 from pal.llm.native_diagnostic_values import NativeDiagnosticFrames
 from pal.llm.cache_policy import NativeAnthropicPolicy
 from pal.llm.native_anthropic_evidence import NativeAnthropicSettlement, NativeKeepaliveToken
-from pal.llm.native_model_service import NativeCarrierSettlement, NativeCacheLifetime, NativeBindingPolicy
+from pal.llm.native_model_service import NativeCarrierSettlement, NativeCacheLifetime, NativeBindingPolicy, NativeSelectionTransaction
 from pal.llm.native_model_service import (
     AccessPauseReceipt, BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAttemptOpened, NativeAttemptRejected, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeComplete, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeEndpointConfig, EndpointConfiguration, NativeLeftToken,
     NativeFailure, NativeInputLayout, NativeItem, NativeKeepaliveCompleted, NativeModelError, NativeModelHost, NativeStreamReceipt, NativeObservation, NativePollError, NativeDelayTicket, NativeDelayOutcome, PollCode,
@@ -1351,6 +1351,12 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
                                   common_strategy=image.common_strategy if image is not None else "common_strategies")
     return (host.remember_endpoint_plan(config, bound.lineage_generation, key, tuple(exact_bindings), affinity_identity)
             if host.retains_mount_plan else config)
+
+
+def prepare_native_selection(host: NativeModelHost, binding: EndpointCodec, observed: str | None,
+                             level: str, digest: str, generation: int) -> NativeSelectionTransaction:
+    return host.prepare_selection(_native_model_assembly(binding) or "default_assembly", binding.spec,
+                                  observed, level, digest, generation)
 
 
 def apply_native_user_selection(host: NativeModelHost, binding: EndpointCodec) -> str:

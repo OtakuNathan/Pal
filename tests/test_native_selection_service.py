@@ -8,9 +8,10 @@ import pytest
 
 from pal.core.runtime_config import RuntimeConfig
 from pal.llm.endpoint import ShapeEndpointInvoker
+from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.models import PalRuntimeSettingModel
 from pal.llm.native_model_invocation import NativeProjectionBridge
-from pal.llm.native_model_service import NativeModelHost
+from pal.llm.native_model_service import NativeModelHost, NativeSelectionCode
 from pal.llm.native_settings import NativeRuntimeSettingsRepository, SettingsCode, SettingsExtent
 from pal.llm.repository import RuntimeSettingRepository
 from pal.llm.runtime import LLMRuntime, EndpointResolver
@@ -86,40 +87,16 @@ def test_selection_snapshot_matches_portable_runtime(native_module, tmp_path, in
         host.close()
 
 
-def test_native_selection_commit_and_effort_publish_only_after_storage(native_module, tmp_path):
+def test_native_effort_publishes_only_after_storage(native_module, tmp_path):
     path = prepare_database(tmp_path / "native.sqlite")
     host = NativeModelHost(native_module)
     try:
         settings = NativeRuntimeSettingsRepository(host, path)
-        settings.set_active_llm_endpoint_id("a")
+        settings.set_active_llm_endpoint_id("b")
         entries = tuple((key, ("low", "high"), ("low", "high"), "low") for key in ("a", "b"))
+        settings.set_think_level("b", "high")
         _, view, _, _ = settings.capture_selection(entries, inventory=True)
-        assert view == ("a", "a", "low")
-        with sqlite3.connect(path) as db:
-            db.execute("UPDATE pal_runtime_settings SET setting_value='b' WHERE setting_key='active_llm_endpoint_id'")
-        receipt, view, _, _ = settings.commit_admitted_selection("a", "b", "high")
-        assert receipt[0] == int(SettingsCode.STALE)
-        assert receipt[3] == int(SettingsExtent.NOT_APPLIED)
-        assert view == ("a", "a", "low")
-        _, view, _, _ = settings.capture_selection(entries, inventory=True)
-        assert view == ("a", "b", "low")
-
-        with sqlite3.connect(path) as db:
-            db.execute("CREATE TRIGGER refuse_selection BEFORE UPDATE ON pal_runtime_settings "
-                       "WHEN NEW.setting_key='active_llm_endpoint_id' "
-                       "BEGIN SELECT RAISE(ABORT,'fixture refusal'); END")
-        receipt, view, _, _ = settings.commit_admitted_selection("b", "b", "high")
-        assert receipt[0] == int(SettingsCode.STORAGE)
-        assert receipt[3] == int(SettingsExtent.NOT_APPLIED)
-        assert view == ("a", "b", "low")
-        assert rows(path)["think_level:b"] == "low"
-        with sqlite3.connect(path) as db:
-            db.execute("DROP TRIGGER refuse_selection")
-        receipt, view, _, _ = settings.commit_admitted_selection("b", "b", "high")
-        assert receipt[0] == int(SettingsCode.OK)
-        assert receipt[3] == int(SettingsExtent.COMMITTED)
         assert view == ("b", "b", "high")
-
         with sqlite3.connect(path) as db:
             db.execute("CREATE TRIGGER refuse_effort BEFORE UPDATE ON pal_runtime_settings "
                        "WHEN NEW.setting_key='think_level:b' "
@@ -133,5 +110,84 @@ def test_native_selection_commit_and_effort_publish_only_after_storage(native_mo
         assert receipt[0] == int(SettingsCode.OK)
         assert receipt[3] == int(SettingsExtent.COMMITTED)
         assert view == ("b", "b", "high")
+    finally:
+        host.close()
+
+
+def test_native_selection_transaction_pins_effects_until_authorized_commit(native_module, tmp_path):
+    path = prepare_database(tmp_path / "native.sqlite")
+    host = NativeModelHost(native_module)
+    host.configure_secrets(tmp_path)
+    try:
+        settings = NativeRuntimeSettingsRepository(host, path)
+        settings.set_active_llm_endpoint_id("a")
+        entries = tuple((key, ("low", "high"), ("low", "high"), "low") for key in ("a", "b"))
+        settings.capture_selection(entries, inventory=True)
+        spec = LLMEndpointSpec.from_value(endpoint("b"))
+        assert host.owns_selection_transaction
+        # Exercise the real native economic owner without any provider I/O.
+        from time import monotonic
+        from pal.llm.cache_capabilities import KeepaliveProfile
+        from pal.llm.cache_keepalive import NativeCacheKeepalive, NativeAnthropicKeepaliveMaterial
+        from pal.llm.native_anthropic_evidence import NativeKeepaliveToken
+        from tests.test_cache_keepalive import usage
+        account = NativeCacheKeepalive(host)
+        assert account.capture(epoch="epoch", endpoint_id="a", binding="binding", scope_key="scope",
+            turn_id="turn", profile=KeepaliveProfile(.1, 1.25, 5., 1800, 16, 2.),
+            usage=usage(0, 40000), started_at=monotonic(), provider="fixture",
+            native=NativeAnthropicKeepaliveMaterial(NativeKeepaliveToken(1)))
+        assert account.snapshot("binding")["eligible"]
+
+        def prepare(expected="a", generation=1):
+            return host.prepare_selection("default_assembly", spec, expected, "high", "fixture", generation)
+
+        refused = prepare("wrong")
+        assert refused.code is NativeSelectionCode.CONFLICT and not refused.access_settled
+        assert account.snapshot("binding")["eligible"]
+
+        prepared = prepare()
+        assert prepared.code is NativeSelectionCode.OK and prepared.ticket
+        assert prepared.access_settled and not prepared.access_rearmed
+        assert prepared.keepalive_cleared and prepared.transport_retired
+        assert not account.snapshot("binding")["eligible"]
+        assert not prepared.settings_committed and not prepared.published
+        assert rows(path)["active_llm_endpoint_id"] == "a"
+        assert prepare().code is NativeSelectionCode.BUSY
+        assert host.finish_selection(prepared.ticket + 1, "fixture", 1).code is NativeSelectionCode.INVALID
+        wrong_generation = host.finish_selection(prepared.ticket, "fixture", 2)
+        assert wrong_generation.code is NativeSelectionCode.CONFLICT and wrong_generation.transport_retired
+        assert not wrong_generation.published
+        assert rows(path)["think_level:b"] == "low"
+        assert host.finish_selection(prepared.ticket, "fixture", 1).code is NativeSelectionCode.INVALID
+
+        prepared = prepare()
+        with sqlite3.connect(path) as db:
+            db.execute("UPDATE pal_runtime_settings SET setting_value='external' WHERE setting_key='active_llm_endpoint_id'")
+        refused = host.finish_selection(prepared.ticket, "fixture", 1)
+        assert refused.code is NativeSelectionCode.CONFLICT and not refused.settings_committed
+        assert rows(path)["think_level:b"] == "low"
+        settings.capture_selection(entries, inventory=True)
+
+        prepared = prepare("external")
+        aborted = host.finish_selection(prepared.ticket, "", 0, abort=True)
+        assert aborted.code is NativeSelectionCode.OK and not aborted.published and aborted.transport_retired
+        assert rows(path)["active_llm_endpoint_id"] == "external"
+
+        prepared = prepare("external")
+        with sqlite3.connect(path) as db:
+            db.execute("CREATE TRIGGER refuse_model BEFORE UPDATE ON pal_runtime_settings "
+                       "WHEN NEW.setting_key='active_llm_endpoint_id' "
+                       "BEGIN SELECT RAISE(ABORT,'fixture refusal'); END")
+        refused = host.finish_selection(prepared.ticket, "fixture", 1)
+        assert refused.code is NativeSelectionCode.STORAGE and not refused.settings_committed
+        assert refused.setting[1] == ("a", "external", "low")
+        assert rows(path)["think_level:b"] == "low"
+        with sqlite3.connect(path) as db:
+            db.execute("DROP TRIGGER refuse_model")
+        prepared = prepare("external")
+        committed = host.finish_selection(prepared.ticket, "fixture", 1)
+        assert committed.code is NativeSelectionCode.OK and committed.settings_committed and committed.published
+        assert committed.setting[1] == ("b", "b", "high")
+        assert rows(path)["think_level:b"] == "high"
     finally:
         host.close()

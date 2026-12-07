@@ -180,6 +180,14 @@ public:
     Unlock unlock;
     return lane_->resolve_configured_effort(std::move(value));
   }
+  auto prepare_selection(::pal::native_v1::model::HostSelectionPrepare value) noexcept {
+    Unlock unlock;
+    return lane_->prepare_selection(std::move(value));
+  }
+  auto finish_selection(::pal::native_v1::model::HostSelectionFinish value) noexcept {
+    Unlock unlock;
+    return lane_->finish_selection(std::move(value));
+  }
   auto selection_settings(::pal::native_v1::model::settings::SelectionCommand value) noexcept {
     Unlock unlock;
     return lane_->selection_settings(std::move(value));

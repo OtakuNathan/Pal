@@ -45,7 +45,7 @@ EffortBatchReceipt = tuple[SettingsReceipt, tuple[EffortReceipt, ...]]
 EffortSelectionInput = tuple[tuple[str, ...], tuple[str, ...] | None, str, str]
 EffortSelection = tuple[int, str | None, bool]
 SelectionCommand = (tuple[int, tuple[EffortQuery, ...]] | tuple[int, str, str]
-                    | tuple[int, str | None, str, str, str] | tuple[int, str, str, str])
+                    | tuple[int, str, str, str])
 SelectionView = tuple[str | None, str | None, str]
 SelectionReceipt = tuple[SettingsReceipt, SelectionView | None, str | None, tuple[tuple[str, str], ...]]
 
@@ -239,10 +239,9 @@ class NativeRuntimeSettingsRepository:
             raise RuntimeError("selection publication cannot run inside a plugin settings batch")
         return self._host.selection_settings((2 if endpoint_changed else 3, endpoint, effort))
 
-    def commit_admitted_selection(self, expected: str | None, endpoint: str, effort: str) -> SelectionReceipt:
+    def require_direct_selection(self) -> None:
         if self._batches.get():
             raise RuntimeError("model selection cannot commit inside a plugin settings batch")
-        return self._host.selection_settings((4, expected, self._endpoint(endpoint), effort, utc_now()))
 
     def write_admitted_effort(self, endpoint: str, effort: str) -> SelectionReceipt:
         if self._batches.get():

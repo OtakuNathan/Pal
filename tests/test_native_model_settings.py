@@ -119,10 +119,44 @@ def test_native_runtime_selection_uses_actual_sqlite_owner(native_module, tmp_pa
         monkeypatch.setattr(invoker.transport, "frames", forbidden)
         monkeypatch.setattr(settings, "set_active_llm_endpoint_id", forbidden)
         monkeypatch.setattr(settings, "set_think_level", forbidden)
-        runtime.apply_model_selection(target.endpoint_id, "high")
+        with monkeypatch.context() as patch:
+            patch.setattr(host, "selection_commit", forbidden)
+            patch.setattr(host, "user_selected", forbidden)
+            patch.setattr(host, "activate_endpoint", forbidden)
+            patch.setattr(runtime, "clear_keepalive", forbidden)
+            runtime.apply_model_selection(target.endpoint_id, "high")
         assert runtime.active_endpoint_id == settings.get_active_llm_endpoint_id() == "b"
         assert settings.get_think_level("b") == "high"
         assert rows(path)["think_level:b"] == "high"
+        # A facade-side configuration change after native preparation cannot
+        # authorize the retired candidate's stale generation.
+        original_observe = invoker.observe_native_selection
+
+        def change_generation(**kwargs):
+            original_observe(**kwargs)
+            runtime.cache_profile_generation += 1
+
+        with monkeypatch.context() as patch:
+            patch.setattr(invoker, "observe_native_selection", change_generation)
+            with pytest.raises(RuntimeError, match=r"configuration changed.*transport retired=True; settings committed=False"):
+                runtime.apply_model_selection(source.endpoint_id, "low")
+        assert runtime.active_endpoint_id == settings.get_active_llm_endpoint_id() == "b"
+
+        # A caller failure while consuming a successful prepared receipt
+        # aborts the exact native ticket and does not wedge subsequent selection.
+        def fail_observer(**kwargs):
+            original_observe(**kwargs)
+            raise RuntimeError("fixture observer failure")
+        with monkeypatch.context() as patch:
+            patch.setattr(invoker, "observe_native_selection", fail_observer)
+            with pytest.raises(RuntimeError, match=r"fixture observer failure.*settings committed=False"):
+                runtime.apply_model_selection(source.endpoint_id, "low")
+        assert runtime.active_endpoint_id == settings.get_active_llm_endpoint_id() == "b"
+        with settings.selection_transaction():
+            with pytest.raises(RuntimeError, match="cannot commit inside a plugin settings batch"):
+                runtime.apply_model_selection(source.endpoint_id, "low")
+        runtime.apply_model_selection(source.endpoint_id, "low")
+        assert runtime.active_endpoint_id == settings.get_active_llm_endpoint_id() == source.endpoint_id
     finally:
         runtime.close()
 

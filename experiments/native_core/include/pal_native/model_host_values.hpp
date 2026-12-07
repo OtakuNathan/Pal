@@ -23,6 +23,28 @@ struct HostAccessSelection {
   std::string image;
   ColdAccessSelection input;
 };
+// Selection is prepared on the model lane before the facade supplies its
+// latest configuration identity for the final durable CAS.
+struct HostSelectionPrepare {
+  HostAccessSelection access;
+  std::optional<std::string> expected_active;
+  std::string level, digest;
+  std::uint64_t generation = 0;
+};
+struct HostSelectionFinish {
+  std::uint64_t ticket = 0;
+  std::string digest, timestamp;
+  std::uint64_t generation = 0;
+  bool abort = false;
+};
+enum class HostSelectionCode { ok, busy, invalid, conflict, storage, effect, closed };
+struct HostSelectionReceipt {
+  HostSelectionCode code = HostSelectionCode::ok;
+  std::uint64_t ticket = 0;
+  bool access_settled = false, access_rearmed = false, keepalive_cleared = false, transport_retired = false, settings_committed = false, published = false;
+  settings::SelectionReceipt setting;
+  std::optional<Failure> failure;
+};
 struct HostCacheLifetimeQuery {
   std::string image;
   CacheLifetimeQuery query;

@@ -2,6 +2,7 @@
 #include "cache_anchor_book.hpp"
 #include "settings_store.hpp"
 #include "selection_service.hpp"
+#include "../control/model_selection_commit.hpp"
 #include "binding_descriptor.hpp"
 #include "usage_ledger.hpp"
 #include "pal_native/model_host_values.hpp"
@@ -402,6 +403,26 @@ class ModelHostState {
   Executor& ff_;
   settings::Store settings_;
   settings::SelectionService selection_;
+  struct PendingSelection {
+    HostSelectionPrepare request;
+    control::SelectionCommit ledger;
+    HostSelectionReceipt receipt;
+    explicit PendingSelection(HostSelectionPrepare value)
+        : request(std::move(value)),
+          ledger({request.expected_active.value_or(""), request.access.input.endpoint, request.level, request.digest, request.generation}) {}
+  };
+  std::unique_ptr<PendingSelection> pending_selection_;
+  std::uint64_t next_selection_ticket_ = 1;
+  HostSelectionReceipt fail_selection(HostSelectionCode code, std::optional<Failure> failure = {}, settings::SelectionReceipt setting = {}) {
+    auto result = std::move(pending_selection_->receipt);
+    (void)pending_selection_->ledger.settle(control::SelectionEffect::fail);
+    pending_selection_.reset();
+    result.code = code;
+    result.ticket = 0;
+    result.failure = std::move(failure);
+    result.setting = std::move(setting);
+    return result;
+  }
   usage::Ledger usage_ledger_;
   DelayBook delays_;
   keepalive::Book keepalive_account_;
@@ -1927,6 +1948,105 @@ public:
     }
     invoke(slot->service.drop_keepalive({std::move(slot->ticket)}), Extent::not_submitted, std::move(done));
   }
+  template <class Done> void prepare_selection(HostSelectionPrepare input, Done done) {
+    if(pending_selection_ || !next_selection_ticket_) {
+      done(HostSelectionReceipt{HostSelectionCode::busy});
+      return;
+    }
+    if(input.access.input.endpoint.empty() || input.digest.empty() || input.level.empty()) {
+      done(HostSelectionReceipt{HostSelectionCode::invalid});
+      return;
+    }
+    auto configured = settings_.read({{settings::Kind::active, {}}});
+    if(!configured) {
+      HostSelectionReceipt result{HostSelectionCode::storage};
+      result.setting.storage = std::move(configured);
+      done(std::move(result));
+      return;
+    }
+    if(!selection_.matches_observed(input.expected_active) || settings::detail::normalized_active(std::move(configured.value)) != input.expected_active) {
+      done(HostSelectionReceipt{HostSelectionCode::conflict});
+      return;
+    }
+    pending_selection_ = std::make_unique<PendingSelection>(std::move(input));
+    user_selected(pending_selection_->request.access, [this, done = std::move(done)](AccessSelectionResult access) mutable noexcept {
+      if(auto* failure = std::get_if<Failure>(&access)) {
+        done(fail_selection(HostSelectionCode::effect, std::move(*failure)));
+        return;
+      }
+      auto disposition = std::get<AccessSelectionDisposition>(access);
+      auto event = disposition == AccessSelectionDisposition::rearmed     ? control::SelectionEffect::access_rearmed
+                   : disposition == AccessSelectionDisposition::no_change ? control::SelectionEffect::access_no_change
+                                                                          : control::SelectionEffect::access_not_applicable;
+      if(pending_selection_->ledger.settle(event).code != control::SelectionCode::ok) {
+        done(fail_selection(HostSelectionCode::invalid));
+        return;
+      }
+      pending_selection_->receipt.access_settled = true;
+      pending_selection_->receipt.access_rearmed = disposition == AccessSelectionDisposition::rearmed;
+      auto cleared = keepalive_account({keepalive::Action::clear});
+      if(cleared.code != keepalive::Code::ok) {
+        done(fail_selection(HostSelectionCode::effect,
+                            host_failure(FailureKind::unavailable, Extent::not_submitted, "native selection keepalive account retirement refused")));
+        return;
+      }
+      pending_selection_->receipt.keepalive_cleared = true;
+      auto old = keepalive_.write([](KeepaliveState& value) {
+        value.latest_capture = {};
+        auto result = std::move(value.slot);
+        value.slot.reset();
+        return result;
+      });
+      auto retire = [this, done = std::move(done)](CloseResult released) mutable noexcept {
+        if(auto* failure = std::get_if<Failure>(&released)) {
+          done(fail_selection(HostSelectionCode::effect, std::move(*failure)));
+          return;
+        }
+        activate_endpoint(pending_selection_->request.access.input.endpoint, [this, done = std::move(done)](CloseResult retired) mutable noexcept {
+          if(auto* failure = std::get_if<Failure>(&retired)) {
+            done(fail_selection(HostSelectionCode::effect, std::move(*failure)));
+            return;
+          }
+          if(pending_selection_->ledger.settle(control::SelectionEffect::retired).code != control::SelectionCode::ok) {
+            done(fail_selection(HostSelectionCode::invalid));
+            return;
+          }
+          pending_selection_->receipt.transport_retired = true;
+          pending_selection_->receipt.ticket = next_selection_ticket_++;
+          done(pending_selection_->receipt);
+        });
+      };
+      if(old) invoke(old->service.drop_keepalive({std::move(old->ticket)}), Extent::not_submitted, std::move(retire));
+      else retire(CloseResult(Joined{}));
+    });
+  }
+  HostSelectionReceipt finish_selection(HostSelectionFinish input) {
+    if(!pending_selection_ || !input.ticket || input.ticket != pending_selection_->receipt.ticket) return {HostSelectionCode::invalid};
+    if(input.abort) return fail_selection(HostSelectionCode::ok);
+    auto configured = settings_.read({{settings::Kind::active, {}}});
+    if(!configured) {
+      settings::SelectionReceipt storage{std::move(configured)};
+      return fail_selection(HostSelectionCode::storage, {}, std::move(storage));
+    }
+    auto observed = settings::detail::normalized_active(std::move(configured.value));
+    auto authorized = pending_selection_->ledger.authorize({observed.value_or(""), std::move(input.digest), input.generation});
+    if(authorized.code != control::SelectionCode::ok)
+      return fail_selection(authorized.code == control::SelectionCode::conflict ? HostSelectionCode::conflict : HostSelectionCode::invalid);
+    auto const& request = pending_selection_->request;
+    auto storage =
+        selection_.commit(settings_, settings::Commit{request.expected_active, request.access.input.endpoint, request.level, std::move(input.timestamp)});
+    if(!storage.storage || storage.storage.extent != settings::Extent::committed) return fail_selection(HostSelectionCode::storage, {}, std::move(storage));
+    auto result = std::move(pending_selection_->receipt);
+    result.setting = std::move(storage);
+    result.settings_committed = true;
+    result.published = true; // durable selection operation has published the view
+    if(pending_selection_->ledger.settle(control::SelectionEffect::settings_committed).code != control::SelectionCode::ok ||
+       pending_selection_->ledger.settle(control::SelectionEffect::published).code != control::SelectionCode::ok)
+      result.code = HostSelectionCode::invalid;
+    result.ticket = 0;
+    pending_selection_.reset();
+    return result;
+  }
   template <class Done> void user_selected(HostAccessSelection input, Done done) {
     auto selected = registry_.on_user_selected(std::move(input.image), std::move(input.input), {{}, {}, {}, secrets_});
     if(auto* immediate = std::get_if<AccessSelectionResult>(&selected)) {
@@ -2338,6 +2458,15 @@ public:
     return wait<settings::EffortResolution>(
         [value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.resolve_configured_effort(std::move(value))); },
         {{settings::Code::unavailable}}, {{settings::Code::busy}});
+  }
+  HostSelectionReceipt prepare_selection(HostSelectionPrepare value) noexcept {
+    return wait<HostSelectionReceipt>(
+        [value = std::move(value)](ModelHostState& state, auto done) mutable { state.prepare_selection(std::move(value), std::move(done)); },
+        {HostSelectionCode::closed}, {HostSelectionCode::busy});
+  }
+  HostSelectionReceipt finish_selection(HostSelectionFinish value) noexcept {
+    return wait<HostSelectionReceipt>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.finish_selection(std::move(value))); },
+                                      {HostSelectionCode::closed}, {HostSelectionCode::busy});
   }
   settings::SelectionReceipt selection_settings(settings::SelectionCommand value) noexcept {
     return wait<settings::SelectionReceipt>(

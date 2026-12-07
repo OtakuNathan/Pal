@@ -15,6 +15,7 @@ import re
 import weakref
 from typing import Any, Callable, Iterable, Iterator, Mapping, NamedTuple, NewType, Protocol, cast
 
+from pal.foundation import utc_now
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind, NativeRecoveryBindingPin
 from pal.llm.compaction import native_origin
 from pal.llm.native_message_envelope import NativeMessageEnvelopeError, native_message_shell
@@ -329,6 +330,42 @@ class NativeFailure:
     evidence: NativeProviderEvidence | None = None
     diagnostic_frames: NativeDiagnosticFrames | None = field(default=None, repr=False, compare=False)
     access: NativeAccessEvidence | None = None
+
+
+class NativeSelectionCode(IntEnum):
+    OK = 0
+    BUSY = 1
+    INVALID = 2
+    CONFLICT = 3
+    STORAGE = 4
+    EFFECT = 5
+    CLOSED = 6
+
+
+ColdAccessValue = tuple[str, str, str, str, str, str, str, str, str]
+SelectionPrepareValue = tuple[ColdAccessValue, str | None, str, str, int]
+SelectionFinishValue = tuple[int, str, str, int, bool]
+SelectionTransactionValue = tuple[int, int, bool, bool, bool, bool, bool, bool, SelectionReceipt, tuple[Any, ...] | None]
+
+
+@dataclass(frozen=True, slots=True)
+class NativeSelectionTransaction:
+    code: NativeSelectionCode
+    ticket: int
+    access_settled: bool
+    access_rearmed: bool
+    keepalive_cleared: bool
+    transport_retired: bool
+    settings_committed: bool
+    published: bool
+    setting: SelectionReceipt
+    failure: NativeFailure | None
+
+    @classmethod
+    def from_value(cls, value: SelectionTransactionValue) -> NativeSelectionTransaction:
+        code, ticket, accessed, rearmed, cleared, retired, committed, published, setting, failure = value
+        return cls(NativeSelectionCode(code), ticket, accessed, rearmed, cleared, retired, committed, published,
+                   setting, _failure(failure) if failure is not None else None)
 
 
 class NativeModelError(LLMTransportError):
@@ -1009,6 +1046,8 @@ class NativeModelBinding(Protocol):
     def resolve_configured_effort_batch(self, value: tuple[EffortQuery, ...]) -> EffortBatchReceipt: ...
     def apply_settings(self, value: SettingsCommand) -> SettingsReceipt: ...
     def selection_settings(self, value: SelectionCommand) -> SelectionReceipt: ...
+    def prepare_selection(self, value: SelectionPrepareValue) -> SelectionTransactionValue: ...
+    def finish_selection(self, value: SelectionFinishValue) -> SelectionTransactionValue: ...
     def read_endpoint_catalog(self, enabled_only: bool) -> EndpointCatalogReceipt: ...
     def read_endpoint_catalog_revision(self, query: EndpointRevisionQuery) -> EndpointRevisionReceipt: ...
     def apply_usage(self, value: UsageCommand) -> UsageReceipt: ...
@@ -1445,6 +1484,7 @@ class NativeModelHost:
         self.owns_effort_resolution = getattr(binding_module, "MODEL_EFFORT_SETTINGS_OWNER_ENABLED", 0) == 1
         self.owns_effort_batch = getattr(binding_module, "MODEL_EFFORT_SETTINGS_BATCH_ENABLED", 0) == 1
         self.owns_selection_settings = getattr(binding_module, "MODEL_SELECTION_SETTINGS_ENABLED", 0) == 1
+        self.owns_selection_transaction = getattr(binding_module, "MODEL_SELECTION_TRANSACTION_ENABLED", 0) == 1
         self.owns_endpoint_catalog = getattr(binding_module, "MODEL_ENDPOINT_CATALOG_ENABLED", 0) == 1
         self.owns_endpoint_catalog_revision = getattr(binding_module, "MODEL_ENDPOINT_CATALOG_REVISION_ENABLED", 0) == 1
         self.owns_usage_ledger = getattr(binding_module, "MODEL_USAGE_LEDGER_ENABLED", 0) == 1
@@ -2897,15 +2937,31 @@ class NativeModelHost:
                          digest: str, generation: int) -> NativeSelectionCommit:
         return NativeSelectionCommit(self._binding_module, source, target, level, digest, generation)
 
+    def _cold_access_value(self, assembly: str, spec: LLMEndpointSpec) -> ColdAccessValue:
+        profile = spec.capabilities_blob.get("access_profile") or ""
+        if not isinstance(profile, str):
+            raise LLMTransportError("invalid cold endpoint access profile")
+        return (str(self._image(assembly)), spec.endpoint_id, spec.model_id, spec.base_url,
+                spec.wire_shape, spec.auth_kind, spec.transport, spec.credential_ref, profile)
+
+    def prepare_selection(self, assembly: str, spec: LLMEndpointSpec, observed: str | None,
+                          level: str, digest: str, generation: int) -> NativeSelectionTransaction:
+        if not self.owns_selection_transaction:
+            raise LLMTransportError("native model selection transaction unavailable")
+        return NativeSelectionTransaction.from_value(self._require().prepare_selection(
+            (self._cold_access_value(assembly, spec), observed, level, digest, generation)))
+
+    def finish_selection(self, ticket: int, digest: str, generation: int, *, abort: bool = False) -> NativeSelectionTransaction:
+        if not self.owns_selection_transaction:
+            raise LLMTransportError("native model selection transaction unavailable")
+        return NativeSelectionTransaction.from_value(self._require().finish_selection(
+            (ticket, digest, utc_now(), generation, abort)))
+
     def user_selected(self, assembly: str, spec: LLMEndpointSpec) -> str:
         """Explicit user selection through the model image, without generation admission."""
         if not self.supports_user_selection:
             raise LLMTransportError("native model user-selection contract unavailable")
-        profile = spec.capabilities_blob.get("access_profile") or ""
-        if not isinstance(profile, str):
-            raise LLMTransportError("invalid cold endpoint access profile")
-        value = _tagged(self._require().user_selected((str(self._image(assembly)), spec.endpoint_id, spec.model_id,
-            spec.base_url, spec.wire_shape, spec.auth_kind, spec.transport, spec.credential_ref, profile)))
+        value = _tagged(self._require().user_selected(self._cold_access_value(assembly, spec)))
         if type(value) is not int or value not in (0, 1, 2):
             raise LLMTransportError("invalid native access selection receipt")
         return ("not_applicable", "no_change", "rearmed")[value]

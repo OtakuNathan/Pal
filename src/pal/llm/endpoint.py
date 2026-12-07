@@ -33,10 +33,10 @@ from pal.llm.native_diagnostic_values import NativeDiagnosticFrames
 from pal.llm.response_evidence import WireResponseEvidence
 from pal.llm.models import LLMEndpointModel
 from pal.llm.model_hooks import ModelHookRegistry
-from pal.llm.native_model_service import NativeCarrierSettlement, NativeCacheLifetime, NativeBindingPolicy
+from pal.llm.native_model_service import NativeCarrierSettlement, NativeCacheLifetime, NativeBindingPolicy, NativeSelectionTransaction
 from pal.llm.native_model_service import NativeAttemptRejected, NativeAuxKind, NativeBudgetPlan, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeModelHost, NativeModelError, NativeFailure, FailureKind, SubmissionExtent
 from pal.llm.request_contracts import NativeGenerationInput
-from pal.llm.native_model_invocation import marker_keepalive_supported, native_cache_lifetime, native_binding_policy, native_observer_context, apply_native_user_selection
+from pal.llm.native_model_invocation import marker_keepalive_supported, native_cache_lifetime, native_binding_policy, native_observer_context, apply_native_user_selection, prepare_native_selection
 from pal.llm.native_model_invocation import _failure as native_failure_exception, native_subscription_available, NativePreparedEvidence, NativeGenerationSettlement, NativeProjectionBridge, NativePull, NativeRouteAdmission, NativeRouteReason, NativeRetainedPrefix, NativeUpdate, anthropic_keepalive_supported, invoke_native_anthropic_keepalive, iterate_native_auxiliary, iterate_native_model
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint, compile_endpoint_codec
 from pal.llm.endpoint_spec import LLMEndpointSpec, endpoint_spec_fingerprint
@@ -230,6 +230,35 @@ class ShapeEndpointInvoker:
             if isinstance(self.transport, DirectEndpointTransport):
                 self.transport.resume_subscription(endpoint)
             return None
+
+    @contextlib.contextmanager
+    def selection_observer_scope(self) -> Iterator[None]:
+        # Existing Python binding fence, only while the compatibility observer
+        # still holds cache/readback state. The native model lane owns effects.
+        with self._binding_lock:
+            yield
+
+    def prepare_native_selection(self, endpoint: LLMEndpointModel, observed: str | None, level: str,
+                                 digest: str, generation: int) -> NativeSelectionTransaction:
+        with self._binding_lock:
+            host = self.native_model_host
+            if host is None or not self.native_model_required or not self.native_direct_projection:
+                raise self._native_required_error("model selection transaction")
+            return prepare_native_selection(host, self._binding(endpoint), observed, level, digest, generation)
+
+    def observe_native_selection(self, *, keepalive_cleared: bool, transport_retired: bool, endpoint_id: str) -> None:
+        with self._binding_lock:
+            if keepalive_cleared:
+                self._keepalive_generation += 1
+                if not isinstance(self.keepalive, NativeCacheKeepalive):
+                    raise RuntimeError("native selection requires native cache keepalive ownership")
+                self.keepalive.discard_native_observation()
+            if transport_retired:
+                # Observer/legacy injected transport cleanup only. The model
+                # lane has already retired the actual image transports.
+                activate = getattr(self.transport, "activate_endpoint", None)
+                if callable(activate):
+                    activate(endpoint_id)
 
     def resume_subscription(self, endpoint: LLMEndpointModel) -> None:
         """Legacy explicit user-action spelling; not used by the control plane."""

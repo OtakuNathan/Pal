@@ -80,7 +80,7 @@ struct SelectionPublication {
   bool endpoint_changed = false;
   std::string endpoint, effort;
 };
-using SelectionCommand = std::variant<SelectionCapture, SelectionPublication, Commit, Write>;
+using SelectionCommand = std::variant<SelectionCapture, SelectionPublication, Write>;
 struct SelectionView {
   std::optional<std::string> active, observed;
   std::string effort;
