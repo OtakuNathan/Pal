@@ -3547,3 +3547,35 @@ failure. Complete SCC inventory is exactly unchanged (one 13-module
 File subsystem SCC). Native registry acceptance is not a full native
 Resident/architecture acceptance. Detailed evidence is in
 `experiments/native_core/MIGRATION_VERIFICATION.md`.
+
+## 2026-12-07 — Passive File contract boundary cleanup
+
+Commit 62a18b69 moves the existing file wire aliases, logical status
+and receipt handling, signed/unsigned counter bounds, registry
+fingerprint/result presentation, read/write diagnostics and edit
+batch-failure presentation into the existing passive
+`file_tool_contracts.py` and `file_edit_contracts.py` modules.
+Original imports remain compatibility aliases. No change to routing,
+authorization, file mutation, transport or actual asynchronous
+operation behavior. No new exported file-core module is required;
+the unrelated pending export-list edit is preserved.
+
+An AST comparison against the preceding source confirms all 17
+relocated functions/classes are identical after exact symbol renames.
+The original import test's full SCC walk shows **13 nodes / 44 internal
+edges → 9 nodes / 21 edges**. The file registry, native file commit,
+native file I/O and native file read adapters are no longer in the
+cycle. The remaining SCC contains file_edit, file_read, file_write,
+native_file_async, native_file_mutation, native_file_operations,
+native_file_registry, native_file_text and native_logical_state.
+These are genuine remaining implementation dependencies, not hidden
+under TYPE_CHECKING.
+
+141 focused portable file and passive contract tests passed, including
+independent pinned Python 27874658 presentation/fingerprint parity and
+explicit preservation of failure and uncertain submission extent.
+The repository architecture gate remains 13 passed / 1 failed; the
+remaining actual owner cycle is still reported. Authoritative domain
+mypy still reports the same three pre-existing file-service errors
+in native_logical_state.py and native_file_registry.py. No C++ build,
+state topology change, deployment or full gate claim.
