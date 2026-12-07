@@ -3847,3 +3847,28 @@ expected counterexample.
 No full independent resident/TurnProgram integration or final
 cutover claim. The next layer still needs to connect this nonblocking
 native model operation contract to the native consumer/effect loop.
+
+## 2026-12-07 — Native Memory checkpoint writer
+
+Implementation 1fcd80df. Native CutAuthority now owns the complete committed
+checkpoint facts, including the diagnostic identity/phase of an active
+compact run, independently of Python facade state. The existing facade
+consumes that same typed receipt through Portal.
+
+The independent native Memory graph can now capture and persist its own
+cut, metadata ledger and history revision cursor through the actual
+asynchronous FF journal lane. Its exact authenticated read binds the
+restored table identity; stale graph, unobserved write and wrong receipt
+are refused. A clean durable/no-op receipt advances the candidate cursor;
+failed/stale receipts invalidate the observation rather than retrying.
+Fresh private Memory-only fixtures exercise authenticated base, delta,
+no-op, restart, stale writer and abandoned compaction diagnostics. The
+writer refuses reference-bearing points until the existing result
+protection owner joins the full checkpoint transaction.
+
+Focused regressions: 354 pytest, rich CTest 6/6, independent CTest 1/1,
+domain mypy 120 sources, generated journal relation checks, seven TLC
+models and fourteen expected guard mutants. Independent native Memcheck
+has zero loss/access errors; private socket/restart synthetic conversation
+also passed. The independent graph is still not the full resident module
+coordinator. No live activation, dispatch contract or sidecar change.

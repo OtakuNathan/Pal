@@ -8434,3 +8434,27 @@ SONAME 129 (additive native port symbols).
 - Existing private socket host synthetic conversation, think change,
   shutdown/restart and follow-up retained observation (3, gpt-6.2-sol,
   effort=low). No live activation or complete runtime composition.
+
+### 2026-12-07 — Native Memory checkpoint owner (1fcd80df)
+
+- Rich targeted pytest: 354 passed, no skips; HistoryCut/facade,
+  native profile, metadata, cold history, frozen span, history authority,
+  manifest, turn table and resident checkpoint. Rich CTest 6/6,
+  independent APP/LIVE-off CTest 1/1. Scoped overlay mypy 120 sources.
+- The independent driver uses actual encrypted FF storage receipts;
+  verifies base, delta, unchanged checkpoint, stale writer, authenticated
+  restart, direct cut diagnostic, exact ticket and table identity,
+  explicit reference refusal and failure invalidation.
+- Generated journal phase and slot relations conformed; actual pinned
+  TLC seven models and fourteen expected mutants, including new
+  NativeMemoryCheckpointSafety and missing graph/clean receipt guards.
+  These are bounded companion invariants, not arbitrary C++ proof.
+- Independent driver Memcheck: 26,017 allocations, 26,015 frees;
+  zero definite/indirect/possible loss or access errors, 328 bytes
+  still reachable in two Lease caches, unsuppressed.
+  Driver SHA256 ed619c27f7f17d4ca1dd729fb65a26c2d7d9b0e3aeefbdc38a625a566882d3d8;
+  rich extension a17c57baf33fc48023812825e336b7c1743bed36ac1a16ee27992158bfca62af.
+- Private socket/restart fixture retained observation
+  (3, gpt-6.2-sol, effort=low). Scope is Memory-only and no-reference
+  persistence plus existing compatibility facade; full resident graph
+  checkpoint and production activation remain open.
