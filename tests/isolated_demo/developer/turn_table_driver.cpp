@@ -1,6 +1,13 @@
 #include "frozen_compact_input.hpp"
 #include "../../../experiments/native_core/model/replay_guard.hpp"
 #include "compact_checkpoint.hpp"
+#include "checkpoint_recovery.hpp"
+#ifdef PAL_NATIVE_CHECKPOINT_GRAPH_TEST
+#include "../../../experiments/native_core/persistence/journal.hpp"
+#include "pal_native/resident_manifest.hpp"
+#include "pal_native/memory_checkpoint_metadata.hpp"
+#include <filesystem>
+#endif
 #include "../../../experiments/native_core/execution/owner_cell.hpp"
 #include <cstdlib>
 #include <chrono>
@@ -1073,6 +1080,100 @@ void restored_stamp_contract() {
   check(detached.index().keys.empty());
   check(bool(detached.publish(joined.records.ticket)) && detached.index().keys.size() == 2);
 }
+#ifdef PAL_NATIVE_CHECKPOINT_GRAPH_TEST
+void checkpoint_owner_graph() {
+  namespace storage = pal::native_v1::persistence;
+  namespace manifest = storage::manifest;
+  namespace ledger = storage::memory_metadata;
+  // Private fixture only. The real journal, manifest, History and Memory
+  // implementations must compose without Portal or a Python interpreter.
+  std::error_code error;
+  auto path = std::filesystem::temp_directory_path(error) / "pal-cold-graph-XXXXXX";
+  check(!error);
+  auto directory = path.string();
+  check(::mkdtemp(directory.data()) != nullptr);
+  auto descriptors = manifest::Query{"pal:resident", {{"memory", "6", {"6"}, 100}}, manifest::Mode::compile, {}, {}};
+  manifest::Owner manifest_owner(1);
+  auto compiled = manifest_owner.query(descriptors);
+  check(compiled.code == manifest::Code::ok);
+  auto records = storage::Json::array(
+      {storage::Json::parse(turn("left", "settled", 2, "saved"), nullptr, false), storage::Json::parse(turn("right", "settled", 3, "tail"), nullptr, false)});
+  auto root = storage::Json{
+      {"incarnation", "fixture"}, {"left_generation", 7}, {"cut", {{"turn_count", 1}, {"intra_messages", 0}, {"revision", 5}, {"cut_id", "cut"}}}};
+  auto memory =
+      storage::Json{{"l1_turns", records}, {"history_root", root}, {"context_epoch", 8}, {"background_handoff_ids", storage::Json::array({"background"})}};
+  storage::Json snapshot = {{"schema_version", "1"},
+                            {"logical_coroutine_id", "pal:resident"},
+                            {"workflow_id", "resident"},
+                            {"stage_key", "snapshot"},
+                            {"sequence", 1},
+                            {"producer_fencing_token", 1},
+                            {"runtime_spec_hash", compiled.digest},
+                            {"modules", {{"memory", {{"schema_version", "6"}, {"payload", memory}}}}}};
+  // A valid record, a semantically invalid cut, and a malformed owner ledger
+  // all have authenticated journal receipts. Only the first may prepare.
+  storage::Hash key{};
+  key[0] = 123;
+  storage::Journal writer(directory, storage::Key(key), false);
+  for(unsigned sequence = 1; sequence <= 3; ++sequence) {
+    auto candidate = snapshot;
+    candidate["sequence"] = sequence;
+    auto& payload = candidate["modules"]["memory"]["payload"];
+    if(sequence == 2) payload["history_root"]["cut"]["revision"] = true;
+    if(sequence == 3) payload["context_epoch"] = -1;
+    auto encoded = storage::encode_value(std::move(candidate));
+    check(encoded.failure.ok());
+    auto saved = writer.save({std::move(encoded.value)}, false);
+    check(saved.failure.ok() && saved.sequence == sequence);
+    storage::Journal reader(directory, storage::Key(key), true);
+    auto journal = reader.read();
+    reader.close();
+    check(journal.failure.ok() && journal.sequence == sequence);
+    auto admitted = manifest_owner.admit_recovery({descriptors, journal.sequence, journal.runtime_spec_hash, std::move(journal.snapshot), true});
+    check(admitted.code == manifest::RecoveryCode::ok && !admitted.upgraded && admitted.history_count == 2);
+    auto shell = storage::decode_value<ir::Json>(std::move(admitted.snapshot));
+    check(shell.failure.ok());
+    auto& restored = shell.value["modules"]["memory"]["payload"];
+    check(restored.size() == 1 && restored.contains("history_root"));
+    ledger::Owner metadata;
+    auto meta = metadata.restore({std::move(admitted.memory_metadata), ledger::Projection::detached_retired});
+    TurnTable table;
+    if(sequence == 3) {
+      check(meta.code == ledger::Code::invalid_epoch && metadata.read().context_epoch == 0 && table.index().keys.empty());
+      continue;
+    }
+    auto state = metadata.read();
+    check(meta.code == ledger::Code::ok && state.context_epoch == 8 && state.background_ids == std::vector<std::string>{"background"});
+    auto refs = read_packed_recovery_references(admitted.history);
+    check(bool(refs.outcome));
+    auto prepared = prepare_detached_checkpoint(table, admitted.history, "", restored["history_root"]);
+    check(table.index().keys.empty());
+    if(sequence == 2) {
+      check(prepared.records.outcome.code == TableCode::schema && !prepared.records.ticket.value && !prepared.stamp);
+      continue;
+    }
+    check(bool(prepared.records.outcome) && prepared.stamp == OwnerStamp{"fixture", "cut", 1, 0, 5, 7});
+    // The old Portal text adapter produces exactly the same private candidate.
+    TurnTable legacy;
+    auto old = prepare_detached_checkpoint_text(legacy, admitted.history, "", restored["history_root"].dump());
+    check(bool(old.records.outcome) && old.stamp == prepared.stamp && old.records.tokens == prepared.records.tokens);
+    TurnTable packed;
+    auto whole = prepare_packed_checkpoint(
+        packed, ir::Json::to_msgpack(ir::Json::array({ir::Json::from_msgpack(admitted.history, true, false), restored["history_root"]})), "");
+    check(bool(whole.records.outcome) && whole.stamp == prepared.stamp);
+    check(bool(packed.abort(whole.records.ticket)) && packed.index().keys.empty());
+    auto malformed = prepare_detached_checkpoint_text(packed, {0xc1}, "", "{");
+    check(malformed.records.outcome.code == TableCode::syntax);
+    check(bool(table.publish(prepared.records.ticket)) && bool(legacy.publish(old.records.ticket)));
+    check(table.index().keys == legacy.index().keys && table.index().keys.size() == 2);
+    check(table.read_base("left", table.lookup("left").token).payload == legacy.read_base("left", legacy.lookup("left").token).payload);
+    check(prepare_detached_checkpoint(table, admitted.history, "", restored["history_root"]).records.outcome.code == TableCode::invalid);
+  }
+  writer.close();
+  std::filesystem::remove_all(directory, error);
+  check(!error);
+}
+#endif
 void checkpoint_streaming_parity() {
   CheckpointCursor cursor{7, {{"turn", 1}}};
   CheckpointCursor prior{7, {{"previous", 2}}};
@@ -1194,6 +1295,12 @@ void reset_recovery_proof_parity() {
   check(bool(restored.outcome) && restored.payload == expected.payload && restored.references == expected.references);
 }
 int main(int argc, char** argv) {
+#ifdef PAL_NATIVE_CHECKPOINT_GRAPH_TEST
+  if(argc == 2 && std::string_view(argv[1]) == "--checkpoint-graph") {
+    checkpoint_owner_graph();
+    return 0;
+  }
+#endif
   summary_owner_equality();
   checkpoint_streaming_parity();
   reset_recovery_proof_parity();
