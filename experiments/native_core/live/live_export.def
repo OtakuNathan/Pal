@@ -1407,6 +1407,9 @@ BEGIN_CLASS(pal_live, ModelHost)
     BEGIN_MEMBER_CALLABLE_GROUP(recover_transform)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::Observed, ::pal::native_v1::model::HostRecoveryTransform)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(finish_catalogue_generation)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostGenerationSettlement, ::pal::native_v1::model::HostRecoveryProgramStart)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(start_recovery_program)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostRecoveryProgramStarted, ::pal::native_v1::model::HostRecoveryProgramStart)
     END_MEMBER_CALLABLE_GROUP

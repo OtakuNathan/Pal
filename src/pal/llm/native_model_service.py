@@ -1049,6 +1049,11 @@ class NativeRecoveryProposal:
 
 
 @dataclass(frozen=True, slots=True)
+class NativeGenerationSettled:
+    accepted: bool
+
+
+@dataclass(frozen=True, slots=True)
 class NativeRecoveryFinished:
     response: LLMResponseIR | None
     event: int
@@ -1171,6 +1176,7 @@ class NativeModelBinding(Protocol):
     def retire(self, endpoint: str) -> tuple[int, int]: ...
     def retain(self, endpoints: tuple[str, ...]) -> tuple[int, int]: ...
     def recover_transform(self, value: object) -> Tagged: ...
+    def finish_catalogue_generation(self, value: tuple[object, RecoveryIntent, RecoveryFragmentValue, bool]) -> Tagged: ...
     def start_recovery_program(self, value: tuple[object, RecoveryIntent, RecoveryFragmentValue, bool]) -> Tagged: ...
     def advance_recovery_program(self, value: tuple[int, int, bool, bool, RecoveryFragmentValue | None]) -> Tagged: ...
     def abort_recovery_program(self, value: int) -> Tagged: ...
@@ -1707,6 +1713,7 @@ class NativeModelHost:
             self.owns_recovery_program = self.owns_recovery_budget and binding_module.MODEL_RECOVERY_PROGRAM_ENABLED == 1
         except AttributeError:
             self.owns_recovery_program = False
+        self.owns_generation_terminal = self.owns_recovery_program and callable(getattr(self._binding, "finish_catalogue_generation", None))
         self.resolve_effort_setting: Callable[[EffortSettingInput], EffortSettingDecision] | None
         try:
             self.resolve_effort_setting = binding_module.resolve_effort_setting
@@ -2552,6 +2559,19 @@ class NativeModelHost:
             raise RuntimeError(f"native keepalive account refused: {value[0]}")
         return value
 
+    def finish_catalogue_generation(self, first: LLMResponseIR, intent: RecoveryIntent, *,
+                                    allow_discarded_retry: bool) -> NativeGenerationSettled | int:
+        if not self.owns_generation_terminal or first.native_generation_terminal is None:
+            raise LLMTransportError("native joined generation terminal unavailable")
+        tag, value = self._require().finish_catalogue_generation((first.native_generation_terminal.handle, intent,
+            self.recovery_fragment(first), allow_discarded_retry))
+        if tag == 0 and type(value) is bool:
+            return NativeGenerationSettled(value)
+        if tag == 2 and type(value) is int and value > 0:
+            return value
+        _tagged((tag, value))
+        raise LLMTransportError("invalid native generation settlement receipt")
+
     def start_recovery_program(self, first: LLMResponseIR, intent: RecoveryIntent, *, allow_discarded_retry: bool) -> int:
         if not self.owns_recovery_program or first.native_recovery_binding is None:
             raise LLMTransportError("native recovery program unavailable")
@@ -3036,13 +3056,18 @@ class NativeModelHost:
     @staticmethod
     def _observation(value: Tagged) -> NativeObservation:
         kind, payload = value
-        if kind == 25:
+        if kind in (25, 26):
             if type(payload) is not tuple or len(payload) != 2 or payload[1] is None:
                 raise LLMTransportError("invalid native recovery binding receipt")
             result = NativeModelHost._observation(payload[0])
-            if not isinstance(result, NativeComplete) or result.response.finish_reason.value != "length":
+            if not isinstance(result, NativeComplete):
+                raise LLMTransportError("native generation binding does not name a terminal response")
+            pin = NativeRecoveryBindingPin(payload[1])
+            if kind == 26:
+                return replace(result, response=replace(result.response, native_generation_terminal=pin))
+            if result.response.finish_reason.value != "length":
                 raise LLMTransportError("native recovery binding does not name a length response")
-            return replace(result, response=replace(result.response, native_recovery_binding=NativeRecoveryBindingPin(payload[1])))
+            return replace(result, response=replace(result.response, native_recovery_binding=pin))
         if kind == 23:
             if type(payload) is not tuple or len(payload) != 5:
                 raise LLMTransportError("invalid rejected attempt receipt")

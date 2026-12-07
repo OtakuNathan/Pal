@@ -322,7 +322,9 @@ public:
           host_invariant("native recovery response ticket changed");
       }
       if(auto* completed = std::get_if<Completed>(&result.value);
-         completed && completed->response && completed->response->finish_reason == ir::Finish::length && found->second.recovery_origin) {
+         completed && completed->response && found->second.recovery_origin &&
+         (completed->response->finish_reason == ir::Finish::length ||
+          (found->second.recovery_seed && found->second.recovery_seed->facts && found->second.recovery_seed->facts->context))) {
         result.recovery = std::make_shared<RecoveryBinding const>(recovery_owner_, found->second.service, std::move(found->second.recovery_endpoint),
                                                                   std::move(*found->second.recovery_origin), completed->response,
                                                                   std::move(found->second.recovery_seed), std::move(found->second.recovery_left));
@@ -1206,6 +1208,17 @@ public:
     if(!input.binding || !input.binding->belongs(recovery_owner_, input.binding->endpoint()))
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid native recovery budget settlement");
     return input.binding->settle_budget(input.ticket, input.cancelled);
+  }
+  HostGenerationSettlement finish_catalogue_generation(HostRecoveryProgramStart input) {
+    auto binding = input.binding;
+    if(!binding || !binding->catalogue_owned() || !binding->belongs(recovery_owner_, binding->endpoint()) || !binding->root_matches(input.first.response) ||
+       !input.first.response)
+      return host_failure(FailureKind::invalid_request, Extent::unknown, "invalid native joined generation terminal");
+    auto reason = input.first.response->finish_reason;
+    if(reason != ir::Finish::length) return HostGenerationSettled{reason != ir::Finish::error};
+    auto started = start_recovery_program(std::move(input));
+    if(auto* error = std::get_if<Failure>(&started)) return std::move(*error);
+    return std::get<HostNumber>(started);
   }
   HostRecoveryProgramStarted start_recovery_program(HostRecoveryProgramStart input) {
     auto binding = std::move(input.binding);
@@ -3197,6 +3210,11 @@ public:
       }
     }
     return result;
+  }
+  HostGenerationSettlement finish_catalogue_generation(HostRecoveryProgramStart value) noexcept {
+    return wait<HostGenerationSettlement>(
+        [value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.finish_catalogue_generation(std::move(value))); },
+        host_failure(FailureKind::closed), host_failure(FailureKind::unavailable));
   }
   HostRecoveryProgramStarted start_recovery_program(HostRecoveryProgramStart value) noexcept {
     return wait<HostRecoveryProgramStarted>(

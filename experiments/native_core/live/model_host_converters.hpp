@@ -2353,9 +2353,11 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostObservatio
       encoded = tagged(22, history_py_detail::checked(Py_BuildValue("(NN)", payload.release(), diagnostic_frames(*capture))));
     }
     if(value.recovery) {
+      auto terminal_kind = value.recovery->catalogue_owned() ? 26 : 25;
       py_backend::object_ref payload(history_py_detail::checked(encoded), py_backend::ref_policy::owned);
-      encoded = tagged(
-          25, history_py_detail::checked(Py_BuildValue("(NN)", payload.release(), converter<m::RecoveryBindingRef>::to(ctx, std::move(value.recovery)))));
+      encoded =
+          tagged(terminal_kind,
+                 history_py_detail::checked(Py_BuildValue("(NN)", payload.release(), converter<m::RecoveryBindingRef>::to(ctx, std::move(value.recovery)))));
     }
     return encoded;
   }
@@ -2546,6 +2548,14 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryPr
     return m::HostRecoveryProgramStart{std::move(*binding),       std::move(*first),     fields->explicit_present,
                                        fields->explicit_truthy,   fields->explicit_true, PyTuple_GET_ITEM(value, 3) == Py_True,
                                        fields->authorized_ceiling};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostGenerationSettlement> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostGenerationSettlement value) {
+    using namespace model_host_py_detail;
+    if(auto* settled = std::get_if<m::HostGenerationSettled>(&value)) return tagged(0, PyBool_FromLong(settled->accepted));
+    if(auto* id = std::get_if<m::HostNumber>(&value)) return tagged(2, number(id->value));
+    return tagged(1, failure(ctx, std::get<m::Failure>(value)));
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryProgramStarted> {

@@ -735,3 +735,29 @@ counterexample. These are bounded topology and ownership abstractions.
 Remaining for the full LLM Service goal: logical generation owner and its
 observer settlement, plus whole-module acceptance. No live activation
 or performance claim.
+
+## Catalogue Generation terminal admission
+
+The actual native stream now mints an ephemeral terminal owner for every
+catalogue generation completion, not just LENGTH. The Portal converter
+transfers the pin once. The existing HostStream physical join marks the
+owner; settlement on its FF lane requires the exact owner and root
+response, not reconstructed Python response fields. Only the native
+terminal decision can enter the recovery program; non-LENGTH terminals
+return a typed acceptance decision. Sync and async observers deliver the
+same terminal handoff, release the pin, and present the immutable result.
+Host ABI 111; shape ABI unchanged.
+
+The private exception-disabled build and focused recovery, configuration,
+strict-generation and initial-budget regression passed (130 pytest).
+The new catalogue fixtures cover four shapes, sync/async observation,
+reported/omitted usage, attempted pre-join settlement and one-shot receipt
+consumption. Contract mypy passed (120 source files). Generated
+ModelHostStreamPhase conformance passed. TLC passed the bounded
+ModelGenerationTerminalJoinSafety product; removing the physical-join,
+exact-root, exact-owner or single-consumption guard yields the respective
+counterexample. This checks the abstract admission properties, not all
+native implementation effects.
+
+Remaining: logical settlement after optional recovery, exact usage boundary
+and success accounting, and module-level acceptance. No live activation.

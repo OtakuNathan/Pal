@@ -1585,6 +1585,7 @@ class LLMResponseIR:
     # Ephemeral native logical generation authority; never serialized or
     # installed into the durable conversation message.
     native_recovery_binding: NativeRecoveryBindingPin | None = field(default=None, repr=False, compare=False)
+    native_generation_terminal: NativeRecoveryBindingPin | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(

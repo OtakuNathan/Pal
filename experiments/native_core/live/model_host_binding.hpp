@@ -391,6 +391,10 @@ public:
     Unlock unlock;
     return lane_->recover_transform(std::move(value));
   }
+  auto finish_catalogue_generation(::pal::native_v1::model::HostRecoveryProgramStart value) noexcept {
+    Unlock unlock;
+    return lane_->finish_catalogue_generation(std::move(value));
+  }
   auto start_recovery_program(::pal::native_v1::model::HostRecoveryProgramStart value) noexcept {
     Unlock unlock;
     return lane_->start_recovery_program(std::move(value));

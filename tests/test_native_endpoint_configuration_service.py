@@ -584,14 +584,13 @@ def test_catalogue_generation_compact_verdict_is_native(native_module, tmp_path,
         oracle.close()
 
 
-@pytest.mark.parametrize("shape,provider", [
-    ("openai_response", "openai"),
-    ("openai_completion", "openai"),
-    ("anthropic_messages", "anthropic"),
-    ("gemini_interactions", "google"),
-])
-@pytest.mark.parametrize("omit_usage", [False, True])
-def test_catalogue_terminal_usage_matches_portable(native_module, tmp_path, monkeypatch, shape, provider, omit_usage):
+@pytest.mark.parametrize("shape,provider,omit_usage,async_generation,early_reject", [
+    (shape, provider, omit, asynchronous, False)
+    for shape, provider in (("openai_response", "openai"), ("openai_completion", "openai"),
+                            ("anthropic_messages", "anthropic"), ("gemini_interactions", "google"))
+    for omit in (False, True) for asynchronous in (False, True)
+] + [("openai_response", "openai", False, True, True)])
+def test_catalogue_terminal_usage_matches_portable(native_module, tmp_path, monkeypatch, shape, provider, omit_usage, async_generation, early_reject):
     from dataclasses import replace
     from pal.llm.ir import LLMFinishReason, WireShape
     from tests.test_model_switch import Settings
@@ -627,10 +626,50 @@ def test_catalogue_terminal_usage_matches_portable(native_module, tmp_path, monk
         return published
 
     try:
+        import asyncio
+        from pal.llm.contracts import collect_generation
+        from pal.llm.native_model_service import NativeGenerationSettled
         monkeypatch.setattr(host, "remember_budget", forbidden)
         monkeypatch.setattr(host, "remember_catalogue_terminal", observe)
-        left, right = oracle._generate_response(request), native._generate_response(request)
+        monkeypatch.setattr(host, "start_recovery_program", forbidden)
+        monkeypatch.setattr(native, "_recover_length_program", forbidden)
+        settlements = []
+        finish = host.finish_catalogue_generation
+        def settle(first, intent, **kwargs):
+            assert first.native_generation_terminal is not None
+            result = finish(first, intent, **kwargs)
+            assert isinstance(result, NativeGenerationSettled) and result.accepted
+            settlements.append(first.message.message_id)
+            with pytest.raises((TypeError, RuntimeError)):
+                finish(first, intent, **kwargs)
+            return result
+        monkeypatch.setattr(host, "finish_catalogue_generation", settle)
+        left = oracle._generate_response(request)
+        if early_reject:
+            from pal.llm.native_model_service import NativeComplete
+            from pal.llm.output_recovery import recovery_intent
+            take = host.take_poll
+            rejected = []
+            def early(stream, ticket):
+                value, error = take(stream, ticket)
+                if isinstance(value, NativeComplete) and value.response.native_generation_terminal is not None:
+                    first = replace(value.response, attempt_ids=("early",))
+                    with pytest.raises(NativeModelError) as refused:
+                        finish(first, recovery_intent(request, None), allow_discarded_retry=False)
+                    assert "joined generation terminal" in refused.value.failure.diagnostic
+                    rejected.append(stream)
+                return value, error
+            monkeypatch.setattr(host, "take_poll", early)
+            before = len(fixture.requests)
+            failed = asyncio.run(collect_generation(native.generate(request)))
+            assert failed.response.finish_reason is LLMFinishReason.ERROR
+            assert failed.response.native_generation_terminal is None
+            assert len(rejected) == 1 and not publications and not settlements
+            assert len(fixture.requests) == before + 1
+            return
+        right = asyncio.run(collect_generation(native.generate(request))) if async_generation else native._generate_response(request)
         assert left.response.finish_reason is right.response.finish_reason is LLMFinishReason.STOP
+        assert len(settlements) == 1 and right.response.native_generation_terminal is None
         assert len(publications) == 1 and publications[0][-1] is not omit_usage
         expected_tokens = 0 if omit_usage else 13
         assert right.response.usage.input_tokens + right.response.usage.output_tokens == expected_tokens

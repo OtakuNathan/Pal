@@ -245,8 +245,10 @@ def test_strict_runtime_length_recovery_uses_native_transform_and_preserves_orac
         if catalogue:
             monkeypatch.setattr("pal.llm.runtime.recovery_policy_input", forbidden)
             monkeypatch.setattr(runtime, "_default_recovery_attempts", forbidden)
-            for name in ("recovery_transaction", "prepare_recovery_budget", "finish_recovery_budget", "transform_recovery_step"):
+            for name in ("recovery_transaction", "prepare_recovery_budget", "finish_recovery_budget", "transform_recovery_step",
+                         "start_recovery_program"):
                 monkeypatch.setattr(host, name, forbidden)
+            monkeypatch.setattr(runtime, "_recover_length_program", forbidden)
         result = runtime._generate_response(request).response if mode=="escalate" else asyncio.run(collect_generation(runtime.generate(request))).response
         if expected is not None:
             assert (result.finish_reason, result.text, result.usage.input_tokens, result.usage.output_tokens,

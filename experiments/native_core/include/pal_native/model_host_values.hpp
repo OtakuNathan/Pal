@@ -625,6 +625,12 @@ struct HostRecoveryProgramStart {
   std::optional<std::uint64_t> authorized_ceiling;
 };
 using HostRecoveryProgramStarted = std::variant<HostNumber, Failure>;
+// Initial logical generation terminal is admitted only after the exact
+// physical generation has joined. LENGTH hands off to the same recovery owner.
+struct HostGenerationSettled {
+  bool accepted;
+};
+using HostGenerationSettlement = std::variant<HostGenerationSettled, HostNumber, Failure>;
 struct HostRecoveryProgramAdvance {
   HostNumber id;
   std::uint32_t timeout_ms;

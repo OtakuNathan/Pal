@@ -125,6 +125,26 @@ def main() -> int:
             "--check", "--terminals", '{"Closed"}')
         check(host, host.stem)
         check(host_safety, host_safety.stem, extra_support=host)
+        terminal_join = SPEC / "ModelGenerationTerminalJoinSafety.tla"
+        check(terminal_join, terminal_join.stem, extra_support=host)
+        terminal_mutants = (
+            ("generation_terminal_before_join", r"IF joined /\ usedOwner'=1 /\ usedRoot'=1",
+             r"IF usedOwner'=1 /\ usedRoot'=1", "AdmittedAfterJoin"),
+            ("generation_terminal_foreign_root", r" /\ usedRoot'=1", "", "ExactTerminal"),
+            ("generation_terminal_foreign_owner", r" /\ usedOwner'=1", "", "ExactTerminal"),
+            ("generation_terminal_reused_receipt", r" /\ ~consumed", "", "OneSettlement"),
+        )
+        for name, before, after, invariant in terminal_mutants:
+            path = work / name
+            path.mkdir()
+            source = terminal_join.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / terminal_join.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=host)
         heartbeat_host = SPEC / "NativeKeepaliveHostSafety.tla"
         check(heartbeat_host, heartbeat_host.stem, extra_support=(modules[1], host))
         heartbeat_source = heartbeat_host.read_text()
