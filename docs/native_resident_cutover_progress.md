@@ -1840,3 +1840,44 @@ IR 30/model ABI 89 unchanged. Parallel file-helper changes remain excluded.
   new generated state machine or claim of independent resident acceptance.
 
 No whole-stage gate, remote CI, human-format snapshot or activation.
+
+## 2026-12-07 — Native encrypted archive task ledger
+
+Implementation 97f29e50. The selected resident now binds a native
+`ArchiveOutbox` owner and its inventory/sync/retirement contract. The
+existing deployment master is provisioned only at its established cold
+boundary; native derives and retains the purpose-separated Fernet key.
+Empty inspection does not create a key or directory, and an existing
+pending inventory with a missing key refuses rather than replacing it.
+The actual `.json` envelope, hashed operation filename and plaintext
+JSON value format are interoperable with the legacy writer. Under the
+native outbox directory fence, inventory authentication is all-or-none;
+write uses exclusive 0600 temporary storage, file sync, atomic rename
+and directory sync, with explicit failure extent and cleanup. Repeated
+stage and existing committed legacy tasks also rejoin synchronization
+before publication. Native retirement consumes its exact directory
+receipt. The original secret-store 16 MiB default remains unchanged;
+the outbox explicitly selects the EVP representability bound instead of
+inheriting the smaller secret-document policy. No new crypto protocol,
+execution permission, or native lifecycle topology was added.
+
+Exact isolated integration eefaa055 on cee280cb; rebuilt actual native
+extension, dependent model host and assembly images, native outbox,
+Fernet and secret-file drivers in build/native-cutover-channel-record.
+Verified IR SONAME 30/model host 89 dependencies. Parallel file-helper
+changes remain excluded.
+- 127 focused pytest cases passed without skips: native outbox read/write
+  in both directions with the Python envelope, arbitrary historical JSON
+  precision, >16 MiB archive fixture with unchanged default secret limit,
+  corrupt authenticated inventory, absent key refusal, atomic rename
+  refusal, full native-storage/range receipt retry, legacy archive crash
+  transactions, native archive/checkpoint/manifest and synthetic secret
+  storage interoperability.
+- Five selected CTests passed; Valgrind outbox driver zero errors and zero
+  live blocks. Isolated mypy 116 sources clean.
+
+Python no longer owns the selected archive ledger's encryption or file
+operations. It still handles cold JSON values, batch state coordination,
+partition preparation and the existing offloaded archive worker. This is
+not the final independent FF archive owner or completion of stage 4.
+No whole-stage gate, remote CI, human-format snapshot or activation.
