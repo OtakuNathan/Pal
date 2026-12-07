@@ -267,3 +267,34 @@ the configuration generation after a refused refresh. Mypy 120 files
 clean. No new lifecycle machine or live activation. Native replay/query
 binding and the final service-level policy/budget/compact orchestration
 remain open.
+
+### Catalogue-issued request/replay authority
+
+The configuration publication now includes the replay descriptor (target,
+origin, accepted bindings, historical aliases and effort vocabulary).
+The host lane issues the immutable replay guard bound to its own incarnation,
+catalogue generation, endpoint ID and configuration digest. Generation and
+switch advice reuse this guard instead of reassembling it through the
+legacy Python pin factory. The catalogue must agree with the selected image's
+effort-update capability. A pending catalogue publication or a stale/foreign
+guard refuses budget measurement. This is a typed `stale_catalog` receipt,
+not a history incompatibility or a request to compact.
+
+Successful native budget preparation carries the catalogue binding in
+retained generation and count seeds. The FF owner checks it again before
+mount, projection and submission. Retained compact source/count/submit
+openings use the same check, as does creation of a compact attempt. In-flight
+operations are not resubmitted. Explicit standalone fixture APIs without a
+catalogue remain available for the independent oracle and driver tests.
+This is an admission invariant, not a new lifecycle state machine.
+
+Host SONAME 96; actual resident and exception-disabled budget driver rebuilt.
+Focused regression: 93 passed without skips, including real native catalogue
+refresh, foreign and stale guard rejection, stale count and generation
+refusal with `not_submitted`, model switch, and a strict runtime fixture
+that fences the old replay-pin factory. Native budget driver passed and
+mypy checked 120 files. The higher-level request compiler and orchestration
+are still migration targets; this is not a whole-service cutover.
+Additional focused regression: 195 passed, no skips, covering native compact
+checkpoint/install/restriction/policy, output recovery, effort settings,
+Gemini continuation, DeepSeek hook and Anthropic keepalive host.

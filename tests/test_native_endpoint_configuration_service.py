@@ -8,7 +8,11 @@ from pal.core.runtime_config import RuntimeConfig
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.models import PalRuntimeSettingModel
 from pal.llm.native_model_invocation import NativeProjectionBridge
-from pal.llm.native_model_service import NativeCatalogCode, NativeModelHost
+from pal.llm.ir import GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, TextPartIR
+from pal.llm.native_model_service import (
+    BudgetCode, NativeBudgetError, NativeBudgetLimits, NativeCatalogCode, NativeEndpointConfig,
+    NativeModelError, NativeModelHost, SubmissionExtent,
+)
 from pal.llm.native_settings import NativeRuntimeSettingsRepository
 from pal.llm.repository import RuntimeSettingRepository
 from pal.llm.runtime import EndpointResolver, LLMRuntime
@@ -46,6 +50,53 @@ def test_native_catalog_generation_and_replay_guard(native_module):
         assert empty.removed == ("a", "c")
     finally:
         host.close()
+
+
+def test_catalog_issued_guard_and_retained_inputs_are_generation_bound(native_module):
+    host, other = NativeModelHost(native_module), NativeModelHost(native_module)
+    request = LLMRequestIR((LLMMessageIR(MessageRole.USER, (TextPartIR("hello"),), message_id="hello"),),
+                           (), GenerationPolicyIR(128))
+    policy = ("openai_response", "a", "model", "origin", (("openai_response", "a", "model"),),
+              (), ("low", "high"), False)
+    row = (*facts("a"), policy)
+    config = NativeEndpointConfig("a", "model", "http://127.0.0.1:1/v1", "openai_response", "fixture", direct=True)
+    try:
+        for owner in (host, other):
+            assert owner.configure_catalog(0, (row,)).code is NativeCatalogCode.OK
+        guard = host.prepare_catalog_replay_guard("a", "d", 1, check_route=True)
+        assert host.measure_budget("a", "", "", request, replay_policy=guard).estimate > 0
+        with pytest.raises(NativeBudgetError) as cross:
+            other.measure_budget("a", "", "", request, replay_policy=guard)
+        assert cross.value.code is BudgetCode.STALE_CATALOG
+        with pytest.raises(NativeBudgetError) as wrong:
+            host.prepare_catalog_replay_guard("a", "wrong", 1, check_route=True)
+        assert wrong.value.code is BudgetCode.STALE_CATALOG
+        with pytest.raises(NativeBudgetError) as effort:
+            host.prepare_catalog_replay_guard("a", "d", 1, check_route=True, effort_updates=True)
+        assert effort.value.code is BudgetCode.INVALID
+        prepared = host.measure_budget("a", "", "", request, replay_policy=guard,
+            limits=NativeBudgetLimits(4096, 0, 128, 0, 1, 1, True, True, False), retain_generate=True)
+        assert prepared.generation_input is not None
+        assert prepared.plan is not None and prepared.plan.terms is not None
+        assert host.configure_catalog(1, ((*facts("a", digest="d2"), policy),)).code is NativeCatalogCode.OK
+        with pytest.raises(NativeBudgetError) as stale:
+            host.measure_budget("a", "", "", request, replay_policy=guard)
+        assert stale.value.code is BudgetCode.STALE_CATALOG
+        with pytest.raises(NativeModelError) as generation:
+            host.generate("a", request, "fixture", stream=False, timeout_ms=1000,
+                          config=config, generation_input=prepared.generation_input)
+        assert generation.value.failure.extent is SubmissionExtent.NOT_SUBMITTED
+        assert generation.value.failure.diagnostic == "stale retained endpoint catalogue generation"
+        with pytest.raises(NativeModelError) as count:
+            host.open_retained_count(request, prepared.plan, config, timeout_ms=1000, poll=False, left=None,
+                                     skip=0, preamble="", leading=(), active=None)
+        assert count.value.failure.extent is SubmissionExtent.NOT_SUBMITTED
+        assert count.value.failure.diagnostic == "stale retained endpoint catalogue generation"
+        fresh = host.prepare_catalog_replay_guard("a", "d2", 2, check_route=True)
+        assert host.measure_budget("a", "", "", request, replay_policy=fresh).estimate > 0
+    finally:
+        host.close()
+        other.close()
 
 
 class Inventory:

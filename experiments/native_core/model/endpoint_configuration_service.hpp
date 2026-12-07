@@ -7,7 +7,7 @@
 
 namespace pal::native_v1::model {
 class EndpointConfigurationService {
-  std::uint64_t generation_ = 0;
+  std::uint64_t owner_, generation_ = 0;
   std::map<std::string, HostEndpointFacts, std::less<>> entries_;
   static bool compatible(HostEndpointFacts const& before, HostEndpointFacts const& after) {
     if(before.replay_origin != after.replay_origin) return false;
@@ -20,6 +20,13 @@ class EndpointConfigurationService {
     if(row.endpoint.empty() || row.digest.empty() || row.replay_origin.empty()) return false;
     std::sort(row.declared_levels.begin(), row.declared_levels.end());
     row.declared_levels.erase(std::unique(row.declared_levels.begin(), row.declared_levels.end()), row.declared_levels.end());
+    if(row.replay_policy) {
+      auto const& policy = *row.replay_policy;
+      if(policy.target.endpoint != row.endpoint || policy.target.shape.empty() || policy.target.model.empty() || policy.origin != row.replay_origin ||
+         policy.catalog || policy.updates != row.supports_effort_updates ||
+         policy.levels != std::set<std::string, std::less<>>(row.declared_levels.begin(), row.declared_levels.end()))
+        return false;
+    }
     // Relation dictionary key order is not semantically relevant. Per-target
     // source ordering retains the same exact descriptor semantics as Python.
     std::sort(row.effort_append.begin(), row.effort_append.end());
@@ -28,6 +35,7 @@ class EndpointConfigurationService {
   }
 
 public:
+  explicit EndpointConfigurationService(std::uint64_t owner) noexcept : owner_(owner) {}
   struct Plan {
     HostCatalogReceipt receipt;
     std::map<std::string, HostEndpointFacts, std::less<>> entries;
@@ -36,6 +44,17 @@ public:
   [[nodiscard]] bool matches(std::string endpoint, std::string digest, std::uint64_t generation) const noexcept {
     auto it = entries_.find(endpoint);
     return generation_ == generation && it != entries_.end() && it->second.digest == digest;
+  }
+  [[nodiscard]] bool matches(replay::CatalogBinding binding) const noexcept {
+    return binding.owner == owner_ && matches(std::move(binding.endpoint), std::move(binding.digest), binding.generation);
+  }
+  [[nodiscard]] HostCatalogReplayReceipt replay_policy(HostCatalogReplayQuery query) const {
+    if(!matches(query.endpoint, query.digest, query.generation)) return {HostCatalogCode::stale};
+    auto it = entries_.find(query.endpoint);
+    if(!it->second.replay_policy || (query.effort_updates && *query.effort_updates != it->second.replay_policy->updates)) return {HostCatalogCode::invalid};
+    auto policy = *it->second.replay_policy;
+    policy.catalog.emplace(replay::CatalogBinding{owner_, generation_, std::move(query.endpoint), std::move(query.digest)});
+    return {HostCatalogCode::ok, replay::PolicyPin(std::move(policy))};
   }
   [[nodiscard]] Plan prepare(HostCatalogUpdate input) const {
     Plan candidate{{HostCatalogCode::ok, generation_, entries_.size(), entries_.size()}};

@@ -1,5 +1,6 @@
 #pragma once
 #include <memory>
+#include <cstdint>
 #include <optional>
 #include <set>
 #include <string>
@@ -12,12 +13,17 @@ struct Binding {
   std::string shape, endpoint, model;
   auto operator<=>(Binding const&) const = default;
 };
+struct CatalogBinding {
+  std::uint64_t owner, generation;
+  std::string endpoint, digest;
+};
 struct Policy {
   Binding target;
   std::string origin;
   std::set<Binding> accepted;
   std::set<std::string, std::less<>> aliases, levels;
   bool updates = false;
+  std::optional<CatalogBinding> catalog{};
 };
 // Immutable detached route facts; copies retain the same configuration, not history authority.
 class PolicyPin {

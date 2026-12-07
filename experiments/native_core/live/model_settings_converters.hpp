@@ -234,7 +234,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogUpd
     Value result{*generation};
     for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(entries); ++i) {
       auto* row = PyTuple_GET_ITEM(entries, i);
-      if(!catalog_py_detail::tuple(row, 8)) return {};
+      if(!catalog_py_detail::tuple(row, 8) && !catalog_py_detail::tuple(row, 9)) return {};
       auto endpoint = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(row, 0));
       auto digest = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(row, 1));
       auto origin = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(row, 2));
@@ -256,9 +256,33 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogUpd
         if(!target || !sources) return {};
         facts.effort_append.emplace_back(std::move(*target), std::move(*sources));
       }
+      if(PyTuple_GET_SIZE(row) == 9) {
+        auto policy = converter<replay::Policy>::from(ctx, PyTuple_GET_ITEM(row, 8));
+        if(!policy) return {};
+        facts.replay_policy = std::move(*policy);
+      }
       result.endpoints.push_back(std::move(facts));
     }
     return result;
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogReplayQuery> {
+  using Value = ::pal::native_v1::model::HostCatalogReplayQuery;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 4)) return {};
+    auto endpoint = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 0));
+    auto digest = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 1));
+    auto generation = history_py_detail::integer(PyTuple_GET_ITEM(raw, 2));
+    auto* effort = PyTuple_GET_ITEM(raw, 3);
+    if(!endpoint || !digest || !generation || (effort != Py_None && !PyBool_Check(effort))) return {};
+    return Value{std::move(*endpoint), std::move(*digest), *generation, effort == Py_None ? std::nullopt : std::optional<bool>(effort == Py_True)};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogReplayReceipt> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostCatalogReplayReceipt value) {
+    using namespace ::pal::native_v1::model;
+    auto* pin = value.pin ? converter<replay::PolicyPin>::to(ctx, std::move(*value.pin)) : Py_NewRef(Py_None);
+    return history_py_detail::checked(Py_BuildValue("(iN)", static_cast<int>(value.code), pin));
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogReceipt> {

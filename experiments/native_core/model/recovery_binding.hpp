@@ -22,6 +22,7 @@ public:
     }
     return {};
   }
+  [[nodiscard]] std::uint64_t value() const noexcept { return value_; }
   friend bool operator==(RecoveryOwnerId, RecoveryOwnerId) noexcept = default;
 };
 

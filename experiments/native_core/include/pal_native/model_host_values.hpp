@@ -50,6 +50,7 @@ struct HostEndpointFacts {
   bool stub = false, supports_effort_updates = false, portable_effort_updates = false;
   std::vector<std::pair<std::string, std::vector<std::string>>> effort_append;
   std::vector<std::string> declared_levels;
+  std::optional<replay::Policy> replay_policy{};
 };
 struct HostCatalogUpdate {
   std::uint64_t expected_generation = 0;
@@ -63,6 +64,15 @@ struct HostCatalogReceipt {
   std::string refused;
   bool keepalive_cleared = false, transports_retired = false;
   std::optional<Failure> failure;
+};
+struct HostCatalogReplayQuery {
+  std::string endpoint, digest;
+  std::uint64_t generation;
+  std::optional<bool> effort_updates;
+};
+struct HostCatalogReplayReceipt {
+  HostCatalogCode code = HostCatalogCode::ok;
+  std::optional<replay::PolicyPin> pin;
 };
 struct HostCacheLifetimeQuery {
   std::string image;
@@ -172,7 +182,8 @@ enum class Code {
   opaque_binding,
   replay_payload,
   history_feature,
-  request_feature
+  request_feature,
+  stale_catalog
 };
 struct Reply {
   Code code = Code::ok;
@@ -279,6 +290,7 @@ struct MeasuredRequest {
   UsagePrefix usage{};
   ir::ActiveInput active_input{};
   RecoveryFactsRef recovery{};
+  std::optional<replay::CatalogBinding> catalog{};
   MeasuredRequest(Reply result, ir::RequestRef request = {}, std::string binding = {}, UsagePrefix prefix = {}, ir::ActiveInput active = {},
                   RecoveryFactsRef facts = {}) noexcept
       : reply(result), right(std::move(request)), endpoint(std::move(binding)), usage(std::move(prefix)), active_input(std::move(active)),
@@ -292,6 +304,7 @@ struct CountSeed {
   ir::RequestRef right;
   CountTerms terms;
   ir::ActiveInput active_input{};
+  std::optional<replay::CatalogBinding> catalog{};
 };
 struct CountPlan {
   Planned plan;
@@ -310,6 +323,7 @@ struct GenerateSeed {
   compact::Facts compact_facts{};
   ir::ActiveInput active_input{};
   std::optional<RecoverySeed> recovery{};
+  std::optional<replay::CatalogBinding> catalog{};
 };
 struct PrepareGeneration {
   PlanningInput budget;
@@ -516,6 +530,7 @@ struct HostGenerate {
   RetryOptions retry{};
   RecoveryOptions recovery{};
   std::optional<budget::RecoverySeed> recovery_budget{};
+  std::optional<replay::CatalogBinding> catalog{};
 };
 struct HostRecoveryGenerate {
   RecoveryPermit permit;
@@ -546,6 +561,7 @@ struct HostAux {
   std::optional<MountRequest> mount;
   bool poll = false;
   std::optional<LeftAccess> left;
+  std::optional<replay::CatalogBinding> catalog{};
 };
 using HostAuxResult = std::variant<HostOpened, Counted, Failure, MountReply, CompactionEvidence, compact::Step>;
 struct HostBudgetCount {

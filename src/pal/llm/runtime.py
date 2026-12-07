@@ -355,10 +355,16 @@ class LLMRuntime:
                                                threshold=invoker.prompt_cache.rolling_net_threshold_tokens, require_hook=False)
                 supports = policy.supports_effort_updates
                 append = tuple(policy.effort_append_from.items())
+            bindings = compatible_replay_bindings(endpoint, endpoints)
+            origin = native_origin(endpoint)
+            levels = tuple(endpoint.thinking_levels_blob or ())
+            aliases = tuple(alias for alias, fingerprint in endpoint.capabilities_blob.get("replay_endpoint_aliases", {}).items()
+                            if fingerprint == origin)
+            replay_policy = (endpoint.wire_shape, endpoint.endpoint_id, endpoint.model_id, origin,
+                             tuple((shape, ep, model) for shape, ep, model in bindings), aliases, levels, supports)
             rows.append((endpoint.endpoint_id,
                 self._endpoint_config_digest(endpoint, adapter_identity=adapters[endpoint.endpoint_id].identity,
-                    replay_bindings=compatible_replay_bindings(endpoint, endpoints)),
-                native_origin(endpoint), stub, supports, supports, append, tuple(endpoint.thinking_levels_blob or ())))
+                    replay_bindings=bindings), origin, stub, supports, supports, append, levels, replay_policy))
         return tuple(rows)
 
     @staticmethod
@@ -3375,13 +3381,17 @@ class LLMRuntime:
         return bool(endpoints) and all(invoker.native_model_for(endpoint, self._native_route_request(endpoint, request))
                                        for endpoint in endpoints)
 
-    @staticmethod
-    def _native_replay_policy(endpoint, replay_bindings, *, check_replay: bool, host: NativeModelHost | None = None,
+    def _native_replay_policy(self, endpoint, replay_bindings, *, check_replay: bool, host: NativeModelHost | None = None,
                               effort_updates: bool | None = None,
                               history_admission: NativeHistoryAdmission | None = None) -> ReplayGuard:
         if host is not None and host.retains_replay_guard:
-            guard = host.prepare_replay_guard(endpoint, tuple((shape, ep, model) for shape, ep, model in replay_bindings),
-                                             check_route=check_replay, effort_updates=effort_updates)
+            if self._selection_store() is not None:
+                guard = host.prepare_catalog_replay_guard(
+                    endpoint.endpoint_id, self._native_boundary_config_digest(endpoint), self.cache_profile_generation,
+                    check_route=check_replay, effort_updates=effort_updates)
+            else:
+                guard = host.prepare_replay_guard(endpoint, tuple((shape, ep, model) for shape, ep, model in replay_bindings),
+                                                 check_route=check_replay, effort_updates=effort_updates)
             return replace(guard, history=history_admission)
         if history_admission is not None:
             raise LLMRequestPreparationError("native history admission owner unavailable")
@@ -3494,6 +3504,8 @@ class LLMRuntime:
 
     @staticmethod
     def _native_budget_failure(exc: NativeBudgetError) -> Exception:
+        if exc.code is BudgetCode.STALE_CATALOG:
+            return LLMEndpointSpecStaleError(exc.diagnostic)
         if exc.code is BudgetCode.REQUEST_FEATURE:
             if exc.diagnostic == "request-scoped instructions not supported":
                 return LLMRequestPreparationError("Endpoint does not support request-scoped instructions")

@@ -115,6 +115,7 @@ class BudgetCode(IntEnum):
     REPLAY_PAYLOAD = 11
     HISTORY_FEATURE = 12
     REQUEST_FEATURE = 13
+    STALE_CATALOG = 14
 
 
 class NativeCompactAdmissionError(LLMTransportError):
@@ -356,7 +357,12 @@ class NativeCatalogCode(IntEnum):
     CLOSED = 6
 
 
-CatalogEndpointFacts = tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...]]
+CatalogEndpointFacts = (
+    tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...]]
+    | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue]
+)
+CatalogReplayQuery = tuple[str, str, int, bool | None]
+CatalogReplayReceipt = tuple[int, ReplayPinValue | None]
 CatalogUpdateValue = tuple[int, tuple[CatalogEndpointFacts, ...]]
 CatalogReceiptValue = tuple[int, int, int, int, tuple[str, ...], tuple[str, ...], str, bool, bool, tuple[Any, ...] | None]
 
@@ -1097,6 +1103,7 @@ class NativeModelBinding(Protocol):
     def apply_settings(self, value: SettingsCommand) -> SettingsReceipt: ...
     def selection_settings(self, value: SelectionCommand) -> SelectionReceipt: ...
     def configure_catalog(self, value: CatalogUpdateValue) -> CatalogReceiptValue: ...
+    def catalog_replay_policy(self, value: CatalogReplayQuery) -> CatalogReplayReceipt: ...
     def prepare_selection(self, value: SelectionPrepareValue) -> SelectionTransactionValue: ...
     def finish_selection(self, value: SelectionFinishValue) -> SelectionTransactionValue: ...
     def read_endpoint_catalog(self, enabled_only: bool) -> EndpointCatalogReceipt: ...
@@ -1738,6 +1745,15 @@ class NativeModelHost:
             self._endpoint_plans.pop(next(iter(self._endpoint_plans)))
         self._endpoint_plans[config.endpoint_id] = _EndpointPlanCache(generation, credential, bindings, plan, cache_affinity)
         return plan
+
+    def prepare_catalog_replay_guard(self, endpoint: str, digest: str, generation: int, *,
+                                     check_route: bool, effort_updates: bool | None = None) -> NativeReplayGuard:
+        code, pin = self._require().catalog_replay_policy((endpoint, digest, generation, effort_updates))
+        if code == NativeCatalogCode.OK and pin is not None:
+            return NativeReplayGuard(pin, check_route)
+        if code in (NativeCatalogCode.STALE, NativeCatalogCode.BUSY):
+            raise NativeBudgetError(BudgetCode.STALE_CATALOG, "native endpoint catalogue generation changed")
+        raise NativeBudgetError(BudgetCode.INVALID, f"native catalogue replay policy {NativeCatalogCode(code).name.lower()}")
 
     def prepare_replay_guard(self, spec: LLMEndpointSpec, bindings: ReplayBindings, *, check_route: bool,
                              effort_updates: bool | None = None) -> NativeReplayGuard:

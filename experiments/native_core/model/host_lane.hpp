@@ -761,8 +761,15 @@ class ModelHostState {
 
 public:
   ModelHostState(uv_loop_t& loop, Executor& ff, std::size_t capacity, RecoveryOwnerId owner)
-      : loop_(loop), ff_(ff), delays_(&loop, capacity), socket_pool_(std::make_shared<HostSocketPool>(&loop, capacity)), recovery_owner_(owner),
-        streams_(capacity, recovery_owner_), lefts_(capacity * 4), budgets_(256), capacity_(capacity), cache_retirements_(capacity) {}
+      : loop_(loop), ff_(ff), endpoint_configuration_(owner.value()), delays_(&loop, capacity), socket_pool_(std::make_shared<HostSocketPool>(&loop, capacity)),
+        recovery_owner_(owner), streams_(capacity, recovery_owner_), lefts_(capacity * 4), budgets_(256), capacity_(capacity), cache_retirements_(capacity) {}
+  HostCatalogReplayReceipt catalog_replay_policy(HostCatalogReplayQuery value) noexcept {
+    if(pending_catalog_) return {HostCatalogCode::busy};
+    return endpoint_configuration_.replay_policy(std::move(value));
+  }
+  bool catalog_current(std::optional<replay::CatalogBinding> value, std::string_view endpoint) const noexcept {
+    return !value || (!pending_catalog_ && value->endpoint == endpoint && endpoint_configuration_.matches(std::move(*value)));
+  }
   settings::Reply apply_settings(settings::Command value) noexcept { return settings_.apply(std::move(value)); }
   settings::SelectionReceipt selection_settings(settings::SelectionCommand value) noexcept { return selection_.apply(settings_, std::move(value)); }
   endpoints::Inventory read_endpoint_catalog(endpoints::Query value) noexcept { return settings_.catalog(value); }
@@ -987,11 +994,16 @@ public:
     return {Code::ok, {}, SwitchStage::none, switch_advice(std::move(input.facts)), history.prepared_stable, fixed.prepared_stable};
   }
   budget::MeasuredRequest measure_request(budget::Input input, bool retain_usage = false, ir::RequestRef retained = {}, bool retain_recovery = false) {
+    std::optional<replay::CatalogBinding> catalogue;
+    if(auto* guard = std::get_if<replay::GuardUse>(&input.replay_policy); guard && guard->pin.valid()) catalogue = guard->pin.policy().catalog;
+    if(!catalog_current(catalogue, input.key.endpoint)) return {budget::Code::stale_catalog, "native endpoint catalogue generation changed"};
     auto admission = registry_.bind(input.key.endpoint).status();
     if(!admission && admission.code != RegistryCode::missing) return {budget::Code::closed, "native model registry not accepting budget"};
-    return budgets_.write([input = std::move(input), retain_usage, retained = std::move(retained), retain_recovery](budget::Book& book) mutable {
+    auto result = budgets_.write([input = std::move(input), retain_usage, retained = std::move(retained), retain_recovery](budget::Book& book) mutable {
       return book.measure_request(std::move(input), retain_usage, std::move(retained), retain_recovery);
     });
+    if(result.reply) result.catalog = std::move(catalogue);
+    return result;
   }
   budget::Reply remember_budget(budget::Remember input) {
     auto admission = registry_.bind(input.input.key.endpoint).status();
@@ -1388,6 +1400,8 @@ public:
            });
   }
   CompactStarted begin_compact(CompactStart input) {
+    if(!catalog_current(input.seed.catalog, input.seed.endpoint))
+      return host_failure(FailureKind::invalid_request, Extent::not_submitted, "stale compact catalogue generation");
     return streams_.write([input = std::move(input)](HostStreams& streams) mutable { return streams.compacts.begin(std::move(input)); });
   }
   compact::Step control_compact(compact::Control input) {
@@ -2445,9 +2459,12 @@ private:
                                  {limits.standard},
                                  {limits.window, limits.max_input, limits.standard, plan.measured.estimate, plan.policy.target},
                                  measured.active_input,
-                                 measured.recovery ? std::optional<budget::RecoverySeed>(budget::RecoverySeed{measured.recovery, limits}) : std::nullopt});
+                                 measured.recovery ? std::optional<budget::RecoverySeed>(budget::RecoverySeed{measured.recovery, limits}) : std::nullopt,
+                                 measured.catalog});
       std::optional<budget::CountSeed> seed;
-      if(plan.policy.terms) seed.emplace(budget::CountSeed{std::move(measured.endpoint), std::move(measured.right), *plan.policy.terms, measured.active_input});
+      if(plan.policy.terms)
+        seed.emplace(
+            budget::CountSeed{std::move(measured.endpoint), std::move(measured.right), *plan.policy.terms, measured.active_input, std::move(measured.catalog)});
       done(budget::PreparedGeneration{{{std::move(plan), std::move(seed)}, std::move(measured.usage)}, std::move(generation)});
     });
   }
@@ -2530,6 +2547,11 @@ public:
         [value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.resolve_configured_effort(std::move(value))); },
         {{settings::Code::unavailable}}, {{settings::Code::busy}});
   }
+  HostCatalogReplayReceipt catalog_replay_policy(HostCatalogReplayQuery value) noexcept {
+    return wait<HostCatalogReplayReceipt>(
+        [value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.catalog_replay_policy(std::move(value))); },
+        {HostCatalogCode::closed}, {HostCatalogCode::busy});
+  }
   HostCatalogReceipt configure_catalog(HostCatalogUpdate value) noexcept {
     return wait<HostCatalogReceipt>(
         [value = std::move(value)](ModelHostState& state, auto done) mutable { state.configure_catalog(std::move(value), std::move(done)); },
@@ -2604,9 +2626,20 @@ public:
       poll_fd = poll_opened.fd;
       staged.emplace(0, std::move(channel));
     }
-    auto result = wait<Result>([value = std::move(value), function = std::move(function)](
-                                   ModelHostState& state, auto done) mutable { function(state, std::move(value), std::move(done)); },
-                               Result(host_failure(FailureKind::closed)), Result(host_failure(FailureKind::unavailable)));
+    auto result = wait<Result>(
+        [value = std::move(value), function = std::move(function)](ModelHostState& state, auto done) mutable {
+          if constexpr(requires {
+                         value.catalog;
+                         value.input.endpoint;
+                       }) {
+            if(!state.catalog_current(value.catalog, value.input.endpoint)) {
+              done(Result(host_failure(FailureKind::invalid_request, Extent::not_submitted, "stale retained endpoint catalogue generation")));
+              return;
+            }
+          }
+          function(state, std::move(value), std::move(done));
+        },
+        Result(host_failure(FailureKind::closed)), Result(host_failure(FailureKind::unavailable)));
     if(!staged.empty()) {
       if(auto* opened = std::get_if<HostOpened>(&result)) {
         opened->poll_fd = poll_fd;
@@ -2653,6 +2686,7 @@ private:
     input.mount.emplace(std::move(opening.mount));
     input.poll = opening.poll;
     input.left = std::move(opening.left);
+    input.catalog = std::move(opening.seed.catalog);
     return open_stream<Result>(std::move(input), [right = std::move(opening.seed.right), projection = std::move(opening.projection),
                                                   start](ModelHostState& state, Input args, auto done) mutable {
       auto wire = project_measured_input(std::move(right), std::move(projection));
@@ -2744,7 +2778,14 @@ public:
     auto mode = stage == compact::CountStage::source ? CountMode::compact_source : CountMode::generation;
     auto facts = opening.seed.compact_facts;
     bool poll = opening.poll && (stage != compact::CountStage::pending || compact::needs_pending_count(facts.estimate, facts.target));
-    HostAux args{{opening.seed.endpoint, {}, opening.timeout_ms}, AuxKind::count, mode, 0, std::move(opening.mount), poll, std::move(opening.left)};
+    HostAux args{{opening.seed.endpoint, {}, opening.timeout_ms},
+                 AuxKind::count,
+                 mode,
+                 0,
+                 std::move(opening.mount),
+                 poll,
+                 std::move(opening.left),
+                 opening.seed.catalog};
     return open_stream<HostBudgetOpening>(std::move(args), [seed = std::move(opening.seed), projection = std::move(opening.projection), attempt = input.attempt,
                                                             stage](ModelHostState& state, HostAux args, auto done) mutable {
       state.prepare_compact_count(std::move(args), attempt, stage, std::move(seed), std::move(projection), std::move(done));
@@ -2768,7 +2809,14 @@ private:
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "retained count binding mismatch");
     if(!valid_measured_prefix(input.projection, input.left, input.seed.active_input))
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid retained count prefix binding");
-    HostAux args{{std::move(input.seed.endpoint), {}, input.timeout_ms}, AuxKind::count, mode, 0, std::move(input.mount), input.poll, std::move(input.left)};
+    HostAux args{{std::move(input.seed.endpoint), {}, input.timeout_ms},
+                 AuxKind::count,
+                 mode,
+                 0,
+                 std::move(input.mount),
+                 input.poll,
+                 std::move(input.left),
+                 std::move(input.seed.catalog)};
     return open_count(std::move(args), terms, std::move(input.seed.right), std::move(input.projection));
   }
 
