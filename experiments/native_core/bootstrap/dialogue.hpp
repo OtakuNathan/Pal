@@ -71,11 +71,10 @@ struct DialogueTurn {
   std::optional<model::Joined> joined;
   std::optional<model::HostNumber> outstanding_stream;
 };
-// The user explicitly proposes the target's trusted cold access/binding
-// descriptor. Advice has no provider submission or setting-write authority.
+// The user names a committed target. Advice carries no access descriptor,
+// provider submission or setting-write authority.
 struct DialogueSwitchRequest {
-  model::HostAccessSelection access;
-  std::string level, digest;
+  std::string endpoint, level, digest;
   std::uint64_t generation;
   model::policy::Request policy;
   model::budget::Surface surface;

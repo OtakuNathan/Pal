@@ -92,10 +92,15 @@ class DialogueOwner::Impl {
   std::optional<Current> turn_;
   bool settings_bound_ = false, settings_observed_ = false;
   std::optional<std::string> observed_active_;
-  std::optional<m::HostSelectionPrepare> pending_proposal_;
+  struct SwitchIntent {
+    std::string endpoint, level, digest;
+    std::uint64_t generation;
+    std::optional<std::string> expected_active;
+  };
+  std::optional<SwitchIntent> pending_proposal_;
   struct AdvicePermit {
     DialogueTicket ticket;
-    m::HostSelectionPrepare proposal;
+    m::HostBoundSelectionPrepare proposal;
   };
   std::optional<AdvicePermit> advice_;
 
@@ -403,7 +408,7 @@ public:
     if(phase_.state() != S::Ready || pending_) return fault(DialogueCode::busy);
     // The independent owner only accepts fully bound catalogue entries.
     // A turn cannot supply or replace its endpoint configuration.
-    input.require_bound_mounts = true;
+    input.require_bound_sources = true;
     advice_.reset();
     auto receipt = model_->configure_catalog(std::move(input));
     if(settings_bound_) settings_observed_ = false;
@@ -430,6 +435,7 @@ public:
     if(!input.epoch.same(std::get<pr::EpochObservation>(actual))) return fault(DialogueCode::stale);
     if(!phase_.dispatch<E::Begin>()) return fault(DialogueCode::invariant);
     advice_.reset();
+    input.surface.model_hint.reset();
     if(settings_bound_) {
       // Effective effort is resolved by the actual selected endpoint's
       // native settings/strategy owner, not by a caller's stale snapshot.
@@ -524,7 +530,7 @@ public:
   DialogueStep control(DialogueControlInput input) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(phase_.state() != S::Ready || pending_ || turn_) return fault(DialogueCode::busy);
-    std::optional<m::HostSelectionPrepare> proposal;
+    std::optional<SwitchIntent> proposal;
     auto translated = std::visit(
         [&](auto value) -> std::variant<m::ModelControlInput, DialogueFault> {
           using T = decltype(value);
@@ -542,26 +548,25 @@ public:
               if constexpr(std::is_same_v<T, DialogueConfirmSelection>) {
                 if(!advice_ || value.advice != advice_->ticket) return fault(DialogueCode::advice_required);
                 if(!valid_identity(value.timestamp)) return fault(DialogueCode::invalid);
-                return m::ModelControlInput(m::HostSelectionCommit{advice_->proposal, std::move(value.timestamp)});
+                return m::ModelControlInput(m::HostBoundSelectionCommit{advice_->proposal, std::move(value.timestamp)});
               } else if constexpr(std::is_same_v<T, DialogueSwitchRequest>) {
                 auto level = m::policy::level_index(value.level);
-                if(!level || !value.generation || !valid_identity(value.digest) || !valid_identity(value.access.input.endpoint) ||
-                   !valid_identity(value.access.input.model) || !valid_identity(value.access.input.shape) || value.surface.policy.tool_choice != "none" ||
-                   !value.surface.logical_scope_id.empty() || !value.surface.request_instructions.empty() || !value.surface.suffix.empty() ||
-                   value.limits.verify || !value.limits.catalogue_owned)
+                if(!level || !value.generation || !valid_identity(value.digest) || !valid_identity(value.endpoint) ||
+                   value.surface.policy.tool_choice != "none" || !value.surface.logical_scope_id.empty() || !value.surface.request_instructions.empty() ||
+                   !value.surface.suffix.empty() || value.limits.verify || !value.limits.catalogue_owned)
                   return fault(DialogueCode::invalid);
+                value.surface.model_hint.reset();
                 value.policy.level = level;
                 value.policy.selection = ir::ThinkingSelection::configured;
                 value.policy.configured = {m::policy::Configured::unresolved, {}};
-                m::HostGenerationPolicyQuery query{value.access.input.endpoint, value.digest, value.generation, std::move(value.policy), {}, false, ""};
+                m::HostGenerationPolicyQuery query{value.endpoint, value.digest, value.generation, std::move(value.policy), {}, false, ""};
                 auto captured = memory_->write([&](ColdMemory& state) {
                   return pr::capture_switch(*state.records, *state.cut,
                                             {std::move(query), std::move(value.surface), value.limits, std::move(value.fixed_if_cold)});
                 });
                 if(auto* error = std::get_if<h::TableOutcome>(&captured)) return history_fault(*error);
                 if(auto* error = std::get_if<pr::EpochFailure>(&captured)) return fault(DialogueCode::prompt, *error);
-                proposal =
-                    m::HostSelectionPrepare{std::move(value.access), observed_active_, std::move(value.level), std::move(value.digest), value.generation};
+                proposal = SwitchIntent{std::move(value.endpoint), std::move(value.level), std::move(value.digest), value.generation, observed_active_};
                 return m::ModelControlInput(std::get<m::HostCatalogueSwitchQuery>(std::move(captured)));
               } else return m::ModelControlInput(std::move(value));
             }
@@ -612,14 +617,16 @@ public:
          assessed->admission.replay_pin && assessed->assessment && assessed->assessment->code == m::budget::Code::ok &&
          assessed->assessment->advice.fixed_fits && !assessed->assessment->advice.compact_required) {
         auto const& proposal = *pending_proposal_;
-        auto const& target = assessed->admission.replay_pin->policy().target;
+        auto const& policy = assessed->admission.replay_pin->policy();
+        auto const& target = policy.target;
         auto level = m::policy::level_index(proposal.level);
-        if(target.endpoint != proposal.access.input.endpoint || target.model != proposal.access.input.model || target.shape != proposal.access.input.shape ||
-           !level || assessed->admission.result.decision.level != level)
+        if(target.endpoint != proposal.endpoint || !policy.catalog || policy.catalog->endpoint != proposal.endpoint ||
+           policy.catalog->generation != proposal.generation || policy.catalog->digest != proposal.digest || !level ||
+           assessed->admission.result.decision.level != level)
           refusal = fault(DialogueCode::invalid);
         else {
           confirmable = true;
-          advice_.emplace(AdvicePermit{ticket, std::move(*pending_proposal_)});
+          advice_.emplace(AdvicePermit{ticket, {*policy.catalog, proposal.expected_active, proposal.level}});
         }
       }
     }

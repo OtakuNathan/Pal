@@ -83,6 +83,36 @@ ir::Json finish(m::ModelHostPort& host, m::HostNumber id) {
   std::abort();
 }
 int main(int argc, char** argv) {
+  if(argc == 2 && std::string_view(argv[1]) == "--bound-access-refusal") {
+    m::ModelHostPort host(2);
+    check(bool(host.status()));
+    NativeConsumer consumer(host);
+    m::HostEndpointFacts endpoint{"endpoint", "fixture-digest", "fixture-origin"};
+    endpoint.replay_policy = m::replay::Policy{{"openai_completion", "endpoint", "offline"}, endpoint.replay_origin, {}, {}, {"off"}, false};
+    endpoint.replay_policy->accepted.insert(endpoint.replay_policy->target);
+    endpoint.declared_levels = {"off"};
+    endpoint.generation_rules = m::HostGenerationRules{64, {}, std::vector<std::string>{"off"}, "off"};
+    m::MountInput source{"shape.so", "endpoint",    "offline",    "https://fixture.invalid", "openai_completion", "scope", "{}", "", {},
+                         true,       "assembly.so", "strategy.so"};
+    m::HostAccessSelection access{source.assembly_image,
+                                  {source.endpoint_id, source.model_id, source.base_url, source.shape, "local_provider_auth", "http", "", ""}};
+    endpoint.mount.emplace(std::move(source));
+    endpoint.access = access;
+    auto catalogue = host.configure_catalog({0, {std::move(endpoint)}, true});
+    check(catalogue.code == m::HostCatalogCode::ok && catalogue.generation == 1);
+    auto wrong = access;
+    wrong.input.credential_ref = "different-reference";
+    auto refused = host.prepare_selection({std::move(wrong), {}, "off", "fixture-digest", 1});
+    check(refused.code == m::HostSelectionCode::invalid && !refused.access_settled && !refused.settings_committed && !refused.ticket);
+    auto foreign = consumer.call<m::ModelControlResult>(
+        m::ModelControlInput(m::HostBoundSelectionCommit{{{0, 1, "endpoint", "fixture-digest"}, {}, "off"}, "fixture-time"}));
+    auto selection = std::get<m::HostSelectionReceipt>(std::move(foreign));
+    check(selection.code == m::HostSelectionCode::conflict && !selection.access_settled && !selection.settings_committed && !selection.ticket);
+    // Exact descriptor reaches the real settings guard, not a fake success.
+    auto exact = host.prepare_selection({std::move(access), {}, "off", "fixture-digest", 1});
+    check(exact.code == m::HostSelectionCode::storage && !exact.access_settled && !exact.settings_committed && !exact.ticket);
+    return 0;
+  }
   if(argc == 2 && std::string_view(argv[1]) == "--async-abandon") {
     m::ModelHostPort host(2);
     check(bool(host.status()));

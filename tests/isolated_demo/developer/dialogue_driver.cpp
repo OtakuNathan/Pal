@@ -41,6 +41,9 @@ m::MountInput mount(std::string image, std::string url) {
           (root / "pal_model_default_assembly.so").string(),
           (root / "pal_model_common_strategies.so").string()};
 }
+m::HostAccessSelection access(m::MountInput const& mount) {
+  return {mount.assembly_image, {mount.endpoint_id, mount.model_id, mount.base_url, mount.shape, "local_provider_auth", "http", "", ""}};
+}
 const std::string digest(64, 'a');
 std::uint64_t configure(b::DialogueOwner& owner, m::MountInput config) {
   m::HostEndpointFacts endpoint{"endpoint", digest, "fixture-origin"};
@@ -61,6 +64,7 @@ std::uint64_t configure(b::DialogueOwner& owner, m::MountInput config) {
   endpoint.recovery_rules = m::HostRecoveryRules{false, 0, 0, 0};
   auto missing = take<m::HostCatalogReceipt>(owner.configure({0, {endpoint}}));
   check(missing.code == m::HostCatalogCode::invalid && missing.generation == 0 && missing.refused == "endpoint");
+  endpoint.access = access(config);
   endpoint.mount.emplace(std::move(config));
   auto configured = take<m::HostCatalogReceipt>(owner.configure({0, {std::move(endpoint)}}));
   check(configured.code == m::HostCatalogCode::ok);
@@ -85,7 +89,7 @@ b::DialogueInput input(b::DialogueOwner& owner, std::uint64_t generation, std::s
           std::move(contributions),
           pr::RuntimePlacement::history,
           std::move(policy),
-          {std::move(surface), "offline", "pal:resident", "", ""},
+          {std::move(surface), "", "pal:resident", "", ""},
           {0, 0, 0, 16, 0, 0, false, false, false, true},
           3000,
           stream};
@@ -251,6 +255,7 @@ m::HostCatalogUpdate control_catalog(m::MountInput config, std::uint64_t generat
     source.model_id = target.model;
     source.shape = target.shape;
     if(target.shape == "anthropic_messages") source.image = (std::filesystem::path(config.image).parent_path() / "pal_model_anthropic_messages.so").string();
+    row.access = access(source);
     row.mount.emplace(std::move(source));
   }
   return {generation, std::move(rows)};
@@ -268,14 +273,11 @@ b::DialogueInput bound_input(b::DialogueOwner& owner, std::uint64_t generation, 
   auto result = input(owner, generation, std::move(id), std::move(text), false);
   result.policy.endpoint = std::string("endpoint-") + endpoint;
   result.policy.digest = std::string(64, endpoint);
-  result.surface.model_hint = endpoint == 'a' ? "offline-a" : "offline-b";
   return result;
 }
-b::DialogueSwitchRequest switch_request(b::DialogueOwner& owner, m::MountInput config, std::uint64_t generation, char endpoint, std::string level) {
+b::DialogueSwitchRequest switch_request(b::DialogueOwner& owner, std::uint64_t generation, char endpoint, std::string level) {
   auto epoch = take<pr::EpochObservation>(owner.epoch());
   auto ep = std::string("endpoint-") + endpoint;
-  auto model = endpoint == 'a' ? "offline-a" : "offline-b";
-  auto shape = endpoint == 'a' ? "anthropic_messages" : "openai_completion";
   std::optional<ir::MessageBatch> fixed;
   if(epoch.cold()) {
     ir::Message message{ir::Role::system, {ir::Text{"<identity>\nnative fixed prompt\n</identity>"}}, "control-fixed"};
@@ -284,19 +286,17 @@ b::DialogueSwitchRequest switch_request(b::DialogueOwner& owner, m::MountInput c
   }
   ir::Policy policy;
   policy.tool_choice = "none";
-  return {{config.assembly_image, {std::move(ep), model, config.base_url, shape, "local_provider_auth", "http", "", ""}},
+  return {std::move(ep),
           std::move(level),
           std::string(64, endpoint),
           generation,
           {64, {}, {}, {}, ir::ThinkingSelection::configured, {m::policy::Configured::unresolved, {}}},
-          {std::move(policy), model, "", "", ""},
+          {std::move(policy), "", "", "", ""},
           {0, 0, 0, 16, 0, 0, false, false, false, true},
           std::move(fixed)};
 }
-b::DialogueControlReceipt advice(Consumer& consumer, b::DialogueOwner& owner, m::MountInput config, std::uint64_t generation, char target, std::string level,
-                                 bool expected) {
-  auto result =
-      take<b::DialogueControlReceipt>(consumer.finish(owner, owner.control(switch_request(owner, std::move(config), generation, target, std::move(level)))));
+b::DialogueControlReceipt advice(Consumer& consumer, b::DialogueOwner& owner, std::uint64_t generation, char target, std::string level, bool expected) {
+  auto result = take<b::DialogueControlReceipt>(consumer.finish(owner, owner.control(switch_request(owner, generation, target, std::move(level)))));
   auto const& assessed = std::get<m::HostCatalogueSwitchReceipt>(result.value);
   if(assessed.admission.code != m::HostCatalogCode::ok || !assessed.assessment || assessed.assessment->code != m::budget::Code::ok) {
     std::cerr << "switch advice " << static_cast<int>(assessed.admission.code) << " "
@@ -337,7 +337,7 @@ void controls(std::string directory, m::MountInput config) {
     auto captured = control<m::HostCatalogueSettingsReceipt>(consumer, owner, m::HostCatalogueSettingsQuery{generation, false, std::string(when)});
     check(captured.code == m::HostCatalogCode::ok && captured.setting.storage && captured.setting.view && captured.setting.view->active == "endpoint-a" &&
           captured.setting.view->observed == "endpoint-a");
-    auto cold = advice(consumer, owner, config, generation, 'b', "low", true);
+    auto cold = advice(consumer, owner, generation, 'b', "low", true);
     check(setting(db, "active_llm_endpoint_id") == "endpoint-a");
     auto wrong = cold.ticket;
     ++wrong.sequence;
@@ -349,14 +349,14 @@ void controls(std::string directory, m::MountInput config) {
           effort.setting.storage.extent == m::settings::Extent::committed && setting(db, "think_level:endpoint-b") == "high");
     successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(bound_input(owner, generation, 'b', "first", "first question")))), 1,
                "private first answer");
-    auto incompatible = advice(consumer, owner, config, generation, 'a', "off", false);
+    auto incompatible = advice(consumer, owner, generation, 'a', "off", false);
     check(take<b::DialogueFault>(owner.control(b::DialogueConfirmSelection{incompatible.ticket, std::string(when)})).code == b::DialogueCode::advice_required);
     check(setting(db, "active_llm_endpoint_id") == "endpoint-b");
-    auto stale = advice(consumer, owner, config, generation, 'c', "low", true);
+    auto stale = advice(consumer, owner, generation, 'c', "low", true);
     auto read = control<m::HostCatalogueEffortReadReceipt>(consumer, owner, m::HostCatalogueEffortRead{generation, {}, false, ""});
     check(read.code == m::HostCatalogCode::ok && read.storage && read.entries.size() == 1 && read.entries.front().effective == "high");
     check(take<b::DialogueFault>(owner.control(b::DialogueConfirmSelection{stale.ticket, std::string(when)})).code == b::DialogueCode::advice_required);
-    auto compatible = advice(consumer, owner, config, generation, 'c', "low", true);
+    auto compatible = advice(consumer, owner, generation, 'c', "low", true);
     selected(consumer, owner, compatible.ticket, "endpoint-c", "low");
     auto wrong_route = take<b::DialogueTurn>(consumer.finish(owner, owner.begin(bound_input(owner, generation, 'b', "wrong-route", "wrong route"))));
     rejected(std::move(wrong_route), 2, false, m::Extent::not_submitted);
@@ -366,6 +366,10 @@ void controls(std::string directory, m::MountInput config) {
     candidate.endpoints.back().mount.emplace(std::move(wrong_mount));
     auto wrong_options = take<m::HostCatalogReceipt>(owner.configure(std::move(candidate)));
     check(wrong_options.code == m::HostCatalogCode::invalid && wrong_options.generation == generation && wrong_options.refused == "endpoint-c");
+    auto wrong_access = control_catalog(config, generation);
+    wrong_access.endpoints.back().access->input.url = "https://invalid.example";
+    auto access_refused = take<m::HostCatalogReceipt>(owner.configure(std::move(wrong_access)));
+    check(access_refused.code == m::HostCatalogCode::invalid && access_refused.generation == generation && access_refused.refused == "endpoint-c");
     config.headers.back().value = "second";
     auto refreshed_catalogue = take<m::HostCatalogReceipt>(owner.configure(control_catalog(config, generation)));
     check(refreshed_catalogue.code == m::HostCatalogCode::ok && refreshed_catalogue.generation == generation + 1 && refreshed_catalogue.before == 3 &&
@@ -377,7 +381,7 @@ void controls(std::string directory, m::MountInput config) {
                "private second answer");
     // An independent settings writer wins after advice. Actual selection
     // CAS must refuse the stale observation without an orphan effort write.
-    auto conflict = advice(consumer, owner, config, generation, 'b', "off", true);
+    auto conflict = advice(consumer, owner, generation, 'b', "off", true);
     database_statement(db, "UPDATE pal_runtime_settings SET setting_value='endpoint-a' WHERE setting_key='active_llm_endpoint_id'");
     auto refused = control<m::HostSelectionReceipt>(consumer, owner, b::DialogueConfirmSelection{conflict.ticket, std::string(when)});
     check(refused.code == m::HostSelectionCode::conflict && !refused.settings_committed && setting(db, "active_llm_endpoint_id") == "endpoint-a" &&
@@ -387,7 +391,7 @@ void controls(std::string directory, m::MountInput config) {
     auto refreshed = control<m::HostCatalogueSettingsReceipt>(consumer, owner, m::HostCatalogueSettingsQuery{generation, false, std::string(when)});
     check(refreshed.code == m::HostCatalogCode::ok && refreshed.setting.view && refreshed.setting.view->active == "endpoint-c" &&
           refreshed.setting.view->observed == "endpoint-a");
-    auto repair = advice(consumer, owner, config, generation, 'c', "low", true);
+    auto repair = advice(consumer, owner, generation, 'c', "low", true);
     selected(consumer, owner, repair.ticket, "endpoint-c", "low");
     check(owner.close().closed);
   }

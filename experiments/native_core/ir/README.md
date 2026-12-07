@@ -285,4 +285,5 @@ Existing authored-context identity and protocol checks are unchanged.
 The Message layout introduced image ABI 92 / IR SONAME 32 / host SONAME 129.
 The subsequent native model control/retained preparation port requires
 host SONAME 130; the subsequent bound catalogue opening requires host
-SONAME 131. The Message and image layouts are unchanged.
+SONAME 131 and bound selection control requires SONAME 132. The Message
+and image layouts are unchanged.

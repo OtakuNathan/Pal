@@ -64,7 +64,8 @@ same implementation and physical receipt contract as the existing
 compatibility entry points. A retained catalogue preparation may require
 the admitted active route. The host SONAME 130 introduced control and retained preparation layout
 changes. SONAME 131 adds the cold catalogue source and bound retained
-opening; image/IR ABI is unchanged.
+opening. SONAME 132 binds the selection access source and adds the
+exact bound selection command; image/IR ABI is unchanged.
 
 For a catalogue-bound mount, the exact catalogue owner/generation/digest
 and immutable mount source identify an idempotent binding. The host
@@ -85,6 +86,16 @@ must match that source. This shares the ordinary retained generation
 path and existing lazy SO publication rather than creating a second
 transport/shape entry. Actual image admission is still the registry's
 responsibility. The old explicit unbound fixture/edge contracts remain.
+
+A fully bound candidate also carries the existing cold access source.
+It must refer to the same assembly, endpoint, model, URL and shape as
+the mount. The bound selection command carries a catalogue binding,
+expected active route, desired level and timestamp only; the Model
+lane looks up the actual source and invokes the same SO access and
+SQLite selection transaction as the compatibility path. An explicit
+access descriptor on an already bound row must match exactly. The host
+does not resolve credentials in the catalogue or interpret access
+profiles. Actual access behavior remains the image's contract.
 
 The remaining outer model and resident startup/turn composition is
 still separate migration work. A successful native port fixture is

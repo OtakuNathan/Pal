@@ -49,6 +49,13 @@ inline bool bind_catalogue_replay(ir::Json& options, replay::Policy const& polic
   return true;
 }
 
+// Structural equality only: the selected image owns access semantics.
+inline bool same_access_source(HostAccessSelection const& a, HostAccessSelection const& b) noexcept {
+  auto const& x = a.input;
+  auto const& y = b.input;
+  return a.image == b.image && x.endpoint == y.endpoint && x.model == y.model && x.shape == y.shape && x.url == y.url && x.auth == y.auth &&
+         x.transport == y.transport && x.credential_ref == y.credential_ref && x.profile == y.profile;
+}
 class EndpointConfigurationService {
   std::uint64_t owner_, generation_ = 0;
   std::map<std::string, HostEndpointFacts, std::less<>> entries_;
@@ -205,6 +212,15 @@ class EndpointConfigurationService {
       auto* options = std::get_if<ir::Json>(&parsed);
       if(!options || !bind_catalogue_replay(*options, *row.replay_policy)) return false;
     }
+    if(row.access) {
+      if(!row.mount || !row.mount->valid()) return false;
+      auto const& mount = row.mount->spec();
+      auto const& access = *row.access;
+      auto const& input = access.input;
+      if(access.image != mount.assembly_image || input.endpoint != mount.endpoint_id || input.model != mount.model_id || input.url != mount.base_url ||
+         input.shape != mount.shape || input.auth.empty() || input.transport.empty())
+        return false;
+    }
     return freeze_public_metadata(row);
   }
 
@@ -279,6 +295,14 @@ public:
   [[nodiscard]] std::optional<MountPin> bound_mount(replay::CatalogBinding binding) const noexcept {
     if(!matches(binding)) return {};
     return entries_.find(binding.endpoint)->second.mount;
+  }
+  [[nodiscard]] std::optional<HostAccessSelection> bound_access(std::string endpoint, std::string digest, std::uint64_t generation) const {
+    if(!matches(endpoint, std::move(digest), generation)) return {};
+    return entries_.find(endpoint)->second.access;
+  }
+  [[nodiscard]] std::optional<HostAccessSelection> bound_access(replay::CatalogBinding binding) const {
+    if(binding.owner != owner_) return {};
+    return bound_access(std::move(binding.endpoint), std::move(binding.digest), binding.generation);
   }
   [[nodiscard]] HostCatalogueRouteReceipt select_route(HostCatalogueRouteQuery query, std::optional<std::string> active) const {
     if(generation_ != query.generation) return {HostCatalogCode::stale};
@@ -401,7 +425,7 @@ public:
       return candidate;
     }
     for(auto& row : input.endpoints) {
-      if((input.require_bound_mounts && !row.mount) || !normalize(row) || candidate.entries.contains(row.endpoint)) {
+      if((input.require_bound_sources && (!row.mount || !row.access)) || !normalize(row) || candidate.entries.contains(row.endpoint)) {
         receipt.code = HostCatalogCode::invalid;
         receipt.refused = std::move(row.endpoint);
         return candidate;

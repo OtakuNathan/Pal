@@ -206,8 +206,8 @@ integration. Existing provider access rules remain unchanged.
 
 ### Cold catalogue binding ownership
 
-Independent Dialogue configuration requires a complete mount source for
-each catalogue entry. The source is an immutable configuration pin,
+Independent Dialogue configuration requires a complete mount and access
+source for each catalogue entry. The source is an immutable configuration pin,
 not a service or send permit. Candidate preparation checks the exact
 endpoint/model/shape, required cold descriptor fields and replay
 options against the committed catalogue contract before publication.
@@ -225,7 +225,18 @@ with a catalogue-bound source must match that immutable configuration.
 Hot catalogue replacement retires old generation lookups; an exact
 immutable detached source remains only a value, not current authority.
 
-The source is still supplied as a trusted cold declaration by the
-embedding configuration composition. Native decoding of all persisted
-endpoint policy declarations and access/selection binding is further
-work, as is full production startup.
+The same cold catalogue entry binds its access descriptor to the exact
+mount assembly, endpoint, model, URL and shape. The independent switch
+request names only the endpoint, catalogue identity and desired effort;
+no access configuration or model-specific hint travels in the command.
+The actual switch-advice replay pin supplies the exact owner/generation/
+endpoint/digest to the one-use confirmation permit. On confirmation the
+Model lane retrieves the committed access source and uses its existing
+selection transaction and SO access policy. Explicit incompatible access
+descriptors and foreign/stale catalogue identities refuse before the
+access or settings effects. The bound model identity supplies the
+semantic request hint for advice and ordinary retained preparation.
+
+Sources are still supplied as trusted cold declarations by the embedding
+configuration composition. Native decoding of all persisted endpoint
+policy declarations and full production startup remain further work.

@@ -38,6 +38,17 @@ struct HostSelectionCommit {
   HostSelectionPrepare input;
   std::string timestamp;
 };
+// Explicit selection refers to the exact already admitted configuration.
+// The Model lane supplies the existing cold access strategy descriptor.
+struct HostBoundSelectionPrepare {
+  replay::CatalogBinding target;
+  std::optional<std::string> expected_active;
+  std::string level;
+};
+struct HostBoundSelectionCommit {
+  HostBoundSelectionPrepare input;
+  std::string timestamp;
+};
 struct HostSelectionFinish {
   std::uint64_t ticket = 0;
   std::string digest, timestamp;
@@ -144,11 +155,12 @@ struct HostEndpointFacts {
   std::optional<std::string> public_summary{};
   // Cold binding is published atomically with this catalogue row.
   std::optional<MountPin> mount{};
+  std::optional<HostAccessSelection> access{};
 };
 struct HostCatalogUpdate {
   std::uint64_t expected_generation = 0;
   std::vector<HostEndpointFacts> endpoints;
-  bool require_bound_mounts = false;
+  bool require_bound_sources = false;
 };
 enum class HostCatalogCode { ok, invalid, stale, replay_conflict, busy, effect, closed };
 struct HostCatalogReceipt {
@@ -1015,7 +1027,7 @@ struct AsyncAccept {
 // Explicit human control operations share the existing model-lane owners.
 // No arbitrary repository write or model-generated control invocation.
 using ModelControlInput = std::variant<settings::Configure, HostCatalogueSettingsQuery, HostCatalogueViewQuery, HostCatalogueEffortRead,
-                                       HostCatalogueEffortCommit, HostCatalogueSwitchQuery, HostSelectionCommit>;
+                                       HostCatalogueEffortCommit, HostCatalogueSwitchQuery, HostSelectionCommit, HostBoundSelectionCommit>;
 using ModelControlResult = std::variant<settings::Reply, HostCatalogueSettingsReceipt, HostCatalogueViewReceipt, HostCatalogueEffortReadReceipt,
                                         HostCatalogueEffortReceipt, HostCatalogueSwitchReceipt, HostSelectionReceipt>;
 using ModelAsyncInput =

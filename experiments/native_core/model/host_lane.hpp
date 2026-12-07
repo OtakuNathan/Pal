@@ -2927,6 +2927,11 @@ public:
       done(HostSelectionReceipt{HostSelectionCode::conflict});
       return;
     }
+    auto committed = endpoint_configuration_.bound_access(input.access.input.endpoint, input.digest, input.generation);
+    if(committed && !same_access_source(input.access, *committed)) {
+      done(HostSelectionReceipt{HostSelectionCode::invalid});
+      return;
+    }
     if(commit_timestamp && !endpoint_configuration_.selection_level(input.access.input.endpoint, input.level)) {
       done(HostSelectionReceipt{HostSelectionCode::invalid});
       return;
@@ -3006,6 +3011,21 @@ public:
       return;
     }
     prepare_selection(std::move(input.input), std::move(done), std::move(input.timestamp));
+  }
+  template <class Done> void commit_bound_selection(HostBoundSelectionCommit value, Done done) {
+    if(pending_selection_ || pending_catalog_) {
+      done(HostSelectionReceipt{HostSelectionCode::busy});
+      return;
+    }
+    auto access = endpoint_configuration_.bound_access(value.input.target);
+    if(!access) {
+      done(HostSelectionReceipt{HostSelectionCode::conflict});
+      return;
+    }
+    commit_selection({{std::move(*access), std::move(value.input.expected_active), std::move(value.input.level), std::move(value.input.target.digest),
+                       value.input.target.generation},
+                      std::move(value.timestamp)},
+                     std::move(done));
   }
   HostSelectionReceipt finish_selection(HostSelectionFinish input) {
     if(!pending_selection_ || !input.ticket || input.ticket != pending_selection_->receipt.ticket) return {HostSelectionCode::invalid};
@@ -3451,11 +3471,14 @@ private:
       return;
     }
     auto resolved = *admission.result.resolved;
-    auto bind = [resolved](budget::Input& request) {
+    auto const& declared = admission.replay_pin->policy();
+    auto bound_model = declared.catalog && state.bound_mount(*declared.catalog) ? std::optional<std::string>(declared.target.model) : std::nullopt;
+    auto bind = [resolved, bound_model = std::move(bound_model)](budget::Input& request) {
       if(!request.surface) {
         request.resolved_policy = resolved;
         return;
       }
+      if(bound_model) request.surface->model_hint = *bound_model;
       auto& target = request.surface->policy;
       target.max_output_tokens = resolved.max_output_tokens;
       target.thinking_level = resolved.thinking_level;
@@ -3515,6 +3538,9 @@ private:
           else if constexpr(std::is_same_v<Input, HostSelectionCommit>)
             state.commit_selection(std::move(value),
                                    [done = std::move(done)](HostSelectionReceipt result) mutable { done(ModelControlResult(std::move(result))); });
+          else if constexpr(std::is_same_v<Input, HostBoundSelectionCommit>)
+            state.commit_bound_selection(std::move(value),
+                                         [done = std::move(done)](HostSelectionReceipt result) mutable { done(ModelControlResult(std::move(result))); });
         },
         std::move(input));
   }
@@ -3552,6 +3578,8 @@ private:
     request.replay_policy =
         replay::GuardUse{*admission.replay_pin, input.check_route, true, input.check_history ? admission.replay_pin->policy().history : std::nullopt};
     if(request.surface) {
+      auto const& declared = admission.replay_pin->policy();
+      if(declared.catalog && state.bound_mount(*declared.catalog)) request.surface->model_hint = declared.target.model;
       auto& target = request.surface->policy;
       target.max_output_tokens = resolved.max_output_tokens;
       target.thinking_level = resolved.thinking_level;
