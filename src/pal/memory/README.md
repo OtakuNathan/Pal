@@ -405,12 +405,21 @@ the live ledger unchanged; installation transfers the candidate
 together with the other prepared memory values. The checkpoint schema
 is unchanged.
 
+The version 4 owner also captures committed ledger facts directly
+as an immutable native write value, joined to the existing typed
+history cut facts. The Portal adapter holds a detached owning
+capsule; the journal receives its own value, never a reference into
+the live ledger. A new ledger mutation cannot affect an earlier
+capture or a retry of that captured value. The explicit portable
+snapshot reader still uses the same schema writer. Normal native
+checkpoint and archive writes never export the metadata ledger and
+rebuild a Python record DTO.
+
 The portable composition uses the separate portable metadata store.
 Native mode requires the versioned owner contract instead of falling
 back. No new lifecycle state machine, thread sharing or background I/O
 is required for this synchronous resident-affine value owner.
 
-TODO (after module migration): if real workload measurement warrants
-it, replace the detached whole-ledger mutation DTOs with narrower
-native value commands and a direct native checkpoint capture. Do not
+TODO (after module migration): measure the cost of the remaining
+detached scalar/status reads and native owning-value copies. Do not
 maintain a second mutable facade cache for this.

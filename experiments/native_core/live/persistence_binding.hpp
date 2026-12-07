@@ -60,10 +60,10 @@ public:
     Unlock unlock;
     return lane_ ? lane_->save_history(std::move(shell), std::move(history.packed), rebase) : Reply{initial_failure_};
   }
-  Reply save_history_metadata(HistoryShell shell, HistoryPacked history, ::pal::native_v1::persistence::memory_metadata::WriteQuery metadata,
+  Reply save_history_metadata(HistoryShell shell, HistoryPacked history, ::pal::native_v1::persistence::memory_metadata::StorageValue metadata,
                               bool rebase) noexcept {
     Unlock unlock;
-    return lane_ ? lane_->save_history_metadata(std::move(shell), std::move(history.packed), std::move(metadata), rebase) : Reply{initial_failure_};
+    return lane_ ? lane_->save_history_metadata(std::move(shell), std::move(history.packed), std::move(metadata.value), rebase) : Reply{initial_failure_};
   }
   int wake_fd() const noexcept { return lane_ ? lane_->wake_fd() : -1; }
   Admission submit_read() noexcept { return lane_ ? lane_->submit_read() : Admission{initial_failure_}; }
@@ -74,9 +74,9 @@ public:
   Admission submit_history(HistoryShell shell, HistoryPacked history, bool rebase) noexcept {
     return lane_ ? lane_->submit_history(std::move(shell), std::move(history.packed), rebase) : Admission{initial_failure_};
   }
-  Admission submit_history_metadata(HistoryShell shell, HistoryPacked history, ::pal::native_v1::persistence::memory_metadata::WriteQuery metadata,
+  Admission submit_history_metadata(HistoryShell shell, HistoryPacked history, ::pal::native_v1::persistence::memory_metadata::StorageValue metadata,
                                     bool rebase) noexcept {
-    return lane_ ? lane_->submit_history_metadata(std::move(shell), std::move(history.packed), std::move(metadata), rebase) : Admission{initial_failure_};
+    return lane_ ? lane_->submit_history_metadata(std::move(shell), std::move(history.packed), std::move(metadata.value), rebase) : Admission{initial_failure_};
   }
   Admission submit_reset(Packed value) noexcept { return lane_ ? lane_->submit_reset(std::move(value)) : Admission{initial_failure_}; }
   Taken take(Number ticket) noexcept {

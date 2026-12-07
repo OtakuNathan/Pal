@@ -56,6 +56,18 @@ struct WriteQuery {
   std::vector<CompactionRecord> receipts;
   std::optional<HistoryRootRecord> history_root{};
 };
+// Detached immutable write value; the journal receives an owning copy.
+struct CaptureQuery {
+  std::optional<HistoryRootRecord> history_root;
+};
+struct StorageValue {
+  WriteQuery value;
+};
+struct CaptureReceipt {
+  Code code = Code::ok;
+  std::string field;
+  std::optional<WriteQuery> value;
+};
 enum class EncodeCode { ok, invalid, overflow };
 struct Encoded {
   EncodeCode code = EncodeCode::ok;
@@ -85,6 +97,7 @@ public:
   [[nodiscard]] Receipt read() const noexcept;
   [[nodiscard]] Receipt replace(WriteQuery query) noexcept;
   [[nodiscard]] Receipt restore(Query query) noexcept;
+  [[nodiscard]] CaptureReceipt capture(CaptureQuery query) const noexcept;
   [[nodiscard]] Receipt apply(Mutation query) noexcept;
 };
 }

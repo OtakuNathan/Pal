@@ -7,7 +7,7 @@ from typing import Any, Iterable, Mapping, Protocol, cast
 
 from pal.memory.contracts import CompactionReceipt
 from pal.memory.history_contracts import HistoryCheckpointFacts
-from pal.memory.persistence.contracts import MemoryMetadataRecord, MemoryMetadataWrite
+from pal.memory.persistence.contracts import MemoryMetadataRecord, MemoryMetadataWrite, MemoryMetadataInput, NativeMemoryMetadataCapture
 from pal.memory.persistence.journal_wire import _pack_native, _unpack_native
 
 
@@ -32,7 +32,7 @@ MetadataReceipt = tuple[int, str, int, tuple[str, ...], tuple[MemoryMetadataReco
 class MetadataModule(Protocol):
     def decode_memory_checkpoint_metadata(self, value: bytes) -> MetadataReceipt: ...
     def decode_retired_memory_checkpoint_metadata(self, value: bytes) -> MetadataReceipt: ...
-    def encode_memory_checkpoint_metadata(self, query: MemoryMetadataWrite) -> tuple[int, bytes]: ...
+    def encode_memory_checkpoint_metadata(self, query: object) -> tuple[int, bytes]: ...
 
 
 @dataclass(frozen=True)
@@ -132,8 +132,8 @@ class NativeMemoryCheckpointMetadata:
              row.source_stamp, row.successor_turn_id, row.successor_revision, row.removed_turn_ids,
              row.removed_result_refs, row.cleanup_status, row.created_at) for row in receipts), history_root)
 
-    def encode_payload(self, query: MemoryMetadataWrite) -> dict[str, Any]:
-        code, packed = self._encode(query)
+    def encode_payload(self, query: MemoryMetadataInput) -> dict[str, Any]:
+        code, packed = self._encode(query.pin if isinstance(query, NativeMemoryMetadataCapture) else query)
         if code != 0:
             raise ValueError(f"native memory checkpoint metadata encoding refused ({code})")
         value = _unpack_native(packed)

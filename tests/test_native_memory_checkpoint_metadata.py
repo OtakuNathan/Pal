@@ -202,7 +202,7 @@ def test_typed_memory_metadata_written_directly_on_journal_lane(native_module, t
     from pal.memory.contracts import CompactionReceipt
     from pal.memory.turn_ir import L1TurnIR, L1TurnState
     from pal.memory.persistence.native_journal import NativeMappedJournalStore
-    from pal.memory.persistence.contracts import NativeHistoryCapture, NativeCheckpointShell
+    from pal.memory.persistence.contracts import NativeHistoryCapture, NativeCheckpointShell, NativeMemoryMetadataCapture
     from pal.memory.persistence.mapped_journal import MappedJournalStore
     from pal.memory.persistence.journal_wire import MappedJournalError
 
@@ -247,10 +247,13 @@ def test_typed_memory_metadata_written_directly_on_journal_lane(native_module, t
 
     monkeypatch.setattr(native_journal, "_pack_native", scoped_only)
     async def capture_once():
-        if archive:
-            shell, capture = await coordinator.snapshot_native_archive(identity, store.history_cursor)
-            return shell, capture.history
-        return await coordinator.snapshot_native_history(identity, store.history_cursor)
+        with monkeypatch.context() as patch:
+            patch.setattr(service.metadata_state, "snapshot", forbidden)
+            patch.setattr(codec, "write_query", forbidden)
+            if archive:
+                shell, capture = await coordinator.snapshot_native_archive(identity, store.history_cursor)
+                return shell, capture.history
+            return await coordinator.snapshot_native_history(identity, store.history_cursor)
     async def save(shell, capture, *, rebase=False):
         assert isinstance(shell, NativeCheckpointShell)
         assert not isinstance(capture.storage_payload(), bytes)
@@ -263,13 +266,15 @@ def test_typed_memory_metadata_written_directly_on_journal_lane(native_module, t
         shell, capture = await capture_once()
         memory = shell.require_payload("memory")
         assert not set(memory).intersection({"context_epoch", "background_handoff_ids", "compaction_receipts", "history_root"})
-        assert capture.memory_metadata is not None
+        assert isinstance(capture.memory_metadata, NativeMemoryMetadataCapture)
         assert capture.history_incarnation == expected["history_root"]["incarnation"]
+        # The previously captured pin stays immutable when the live owner
+        # advances before its first physical journal write.
+        service.context_epoch = 8
+        service.background_handoff_ids.add("new")
         assert await save(shell, capture)
         assert MappedJournalStore(tmp_path, read_only=True).read()["modules"]["memory"]["payload"] == expected
         # A metadata-only change is persisted without materializing history.
-        service.context_epoch = 8
-        service.background_handoff_ids.add("new")
         shell, capture = await capture_once()
         assert msgpack.unpackb(capture.read_payload(), raw=False)["changed"] == []
         assert await save(shell, capture)
@@ -317,8 +322,11 @@ def test_native_memory_metadata_writer_preserves_payload_values(native_module):
                                      "abandoned_run": {"run_id": "diagnostic", "phase": "running"}}
 
 
-def test_typed_root_checkpoint_keeps_lazy_root_unattached(native_module, table_factory):
-    service = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)))
+@pytest.mark.parametrize("native_owner", [False, True])
+def test_typed_root_checkpoint_keeps_lazy_root_unattached(native_module, table_factory, native_owner):
+    from pal.memory.metadata_state import NativeMemoryMetadataState, PortableMemoryMetadataState
+    service = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)),
+                            metadata_state=NativeMemoryMetadataState(native_module) if native_owner else PortableMemoryMetadataState())
     codec = NativeMemoryCheckpointMetadata(native_module)
     port = MemoryRuntimeStatePort(service, native_checkpoint_metadata=codec)
     shell, capture = port.snapshot_native_history((0, ()))

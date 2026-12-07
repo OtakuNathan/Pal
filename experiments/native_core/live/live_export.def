@@ -793,6 +793,9 @@ BEGIN_CLASS(pal_live, MemoryMetadataOwner)
     BEGIN_MEMBER_CALLABLE_GROUP(replace)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::memory_metadata::Receipt, ::pal::native_v1::persistence::memory_metadata::WriteQuery)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(capture)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::memory_metadata::CaptureReceipt, ::pal::native_v1::persistence::memory_metadata::CaptureQuery)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(restore)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::memory_metadata::Receipt, ::pal::native_v1::persistence::memory_metadata::Query)
     END_MEMBER_CALLABLE_GROUP
@@ -813,7 +816,7 @@ BEGIN_CALLABLE_GROUP(decode_retired_memory_checkpoint_metadata)
 END_CALLABLE_GROUP
 
 BEGIN_CALLABLE_GROUP(encode_memory_checkpoint_metadata)
-    DECL_CALLABLE(::pal::native_v1::persistence::memory_metadata::Encoded, ::pal::native_v1::persistence::memory_metadata::WriteQuery)
+    DECL_CALLABLE(::pal::native_v1::persistence::memory_metadata::Encoded, ::pal::native_v1::persistence::memory_metadata::StorageValue)
 END_CALLABLE_GROUP
 
 BEGIN_CALLABLE_GROUP(plan_archive_reconciliation)
@@ -1111,7 +1114,7 @@ BEGIN_CLASS(pal_live, ResidentJournal)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply, ::pal::native_v1::persistence::HistoryShellValue, ::pal::native_v1::persistence::HistoryPackedValue, bool)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(save_history_metadata)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply, ::pal::native_v1::persistence::HistoryShellValue, ::pal::native_v1::persistence::HistoryPackedValue, ::pal::native_v1::persistence::memory_metadata::WriteQuery, bool)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply, ::pal::native_v1::persistence::HistoryShellValue, ::pal::native_v1::persistence::HistoryPackedValue, ::pal::native_v1::persistence::memory_metadata::StorageValue, bool)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(save)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply, ::pal::native_v1::persistence::PackedValue, bool)
@@ -1139,7 +1142,7 @@ BEGIN_CLASS(pal_live, AsyncResidentJournal)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission, ::pal::native_v1::persistence::HistoryShellValue, ::pal::native_v1::persistence::HistoryPackedValue, bool)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(submit_history_metadata)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission, ::pal::native_v1::persistence::HistoryShellValue, ::pal::native_v1::persistence::HistoryPackedValue, ::pal::native_v1::persistence::memory_metadata::WriteQuery, bool)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission, ::pal::native_v1::persistence::HistoryShellValue, ::pal::native_v1::persistence::HistoryPackedValue, ::pal::native_v1::persistence::memory_metadata::StorageValue, bool)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(submit_reset)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission, ::pal::native_v1::persistence::PackedValue)

@@ -219,6 +219,12 @@ Receipt Owner::replace(WriteQuery query) noexcept {
   return {};
 }
 
+CaptureReceipt Owner::capture(CaptureQuery query) const noexcept {
+  if(thread_ != std::this_thread::get_id()) return {Code::wrong_owner};
+  if(version_ != 1) return {Code::invalid_field, "owner_version"};
+  return {Code::ok, {}, WriteQuery{state_.context_epoch, state_.background_ids, state_.receipts, std::move(query.history_root)}};
+}
+
 Receipt Owner::restore(Query query) noexcept {
   if(thread_ != std::this_thread::get_id()) return refuse(Code::wrong_owner);
   if(version_ != 1) return refuse(Code::invalid_field, "owner_version");

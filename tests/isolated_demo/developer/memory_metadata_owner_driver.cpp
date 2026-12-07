@@ -49,4 +49,13 @@ int main() {
   foreign_restore.join();
   check(owner.read().context_epoch == 12 && owner.read().receipts[0].op_id == "restore");
   check(Owner(2).restore({std::move(packed.bytes)}).code == Code::invalid_field);
+  auto captured = owner.capture({HistoryRootRecord{"incarnation", "cut", 1, 2, 3, 4, {}}});
+  check(captured.code == Code::ok && captured.value && captured.value->context_epoch == 12);
+  check(captured.value->history_root && captured.value->history_root->incarnation == "incarnation");
+  check(owner.apply({MutationKind::epoch, {19}, {}}).code == Code::ok);
+  check(captured.value->context_epoch == 12 && captured.value->receipts[0].op_id == "restore");
+  std::thread foreign_capture([&] { check(owner.capture({}).code == Code::wrong_owner); });
+  foreign_capture.join();
+  check(Owner(2).capture({}).code == Code::invalid_field);
+  check(encode(std::move(*captured.value)).code == EncodeCode::ok);
 }

@@ -157,6 +157,9 @@ public:
   ::pal::native_v1::persistence::memory_metadata::Receipt replace(::pal::native_v1::persistence::memory_metadata::WriteQuery value) noexcept {
     return owner_.replace(std::move(value));
   }
+  ::pal::native_v1::persistence::memory_metadata::CaptureReceipt capture(::pal::native_v1::persistence::memory_metadata::CaptureQuery value) const noexcept {
+    return owner_.capture(std::move(value));
+  }
   ::pal::native_v1::persistence::memory_metadata::Receipt restore(::pal::native_v1::persistence::memory_metadata::Query value) noexcept {
     WithoutGil unlock;
     return owner_.restore(std::move(value));
@@ -181,9 +184,9 @@ decode_retired_memory_checkpoint_metadata(::pal::native_v1::persistence::memory_
   return ::pal::native_v1::persistence::memory_metadata::decode(std::move(value));
 }
 inline ::pal::native_v1::persistence::memory_metadata::Encoded
-encode_memory_checkpoint_metadata(::pal::native_v1::persistence::memory_metadata::WriteQuery value) {
+encode_memory_checkpoint_metadata(::pal::native_v1::persistence::memory_metadata::StorageValue value) {
   WithoutGil unlock;
-  return ::pal::native_v1::persistence::memory_metadata::encode(std::move(value));
+  return ::pal::native_v1::persistence::memory_metadata::encode(std::move(value.value));
 }
 inline ::pal::native_v1::persistence::archive::Receipt plan_archive_reconciliation(::pal::native_v1::persistence::archive::Query value) {
   WithoutGil unlock;
@@ -1138,7 +1141,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_RECOVERY_VIEW_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_SHELL_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED", 3) != 0 ||
+       PyModule_AddIntConstant(object, "PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED", 4) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 2) != 0 ||
        PyModule_AddIntConstant(object, "ARCHIVE_MEMBERSHIP_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "ARCHIVE_OUTBOX_ENABLED", 11) != 0 ||
        PyModule_AddIntConstant(object, "ARCHIVE_RANGE_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "RESIDENT_MANIFEST_ENABLED", 4) != 0 ||

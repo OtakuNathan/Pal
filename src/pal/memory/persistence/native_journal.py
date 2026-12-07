@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Callable, Protocol, TypeVar, TYPE_CHECKING, Literal, cast
 
 from pal.memory.persistence.contracts import NativeRecoveryWire
-from pal.memory.persistence.contracts import EMPTY_HISTORY_CURSOR, HistoryCursor, NativeHistoryCapture, MemoryMetadataWrite, NativeCheckpointShell, ArchiveLaneJoin, ArchiveWriteJoin, ArchiveInventoryJoin
+from pal.memory.persistence.contracts import EMPTY_HISTORY_CURSOR, HistoryCursor, NativeHistoryCapture, NativeCheckpointShell, ArchiveLaneJoin, ArchiveWriteJoin, ArchiveInventoryJoin
 from pal.memory.persistence.journal_fence import HEAD_NAME
 from pal.memory.persistence.journal_wire import JournalCode, MappedJournalError, WriteExtent, _pack_native, _unpack_native
 
@@ -42,7 +42,7 @@ class BlockingBinding(Protocol):
     def save(self, snapshot: bytes, rebase: bool) -> Receipt: ...
     def reset(self, snapshot: bytes) -> Receipt: ...
     def save_history(self, shell: HistoryShellWire | bytes, capture: object, rebase: bool) -> Receipt: ...
-    def save_history_metadata(self, shell: HistoryShellWire | bytes, capture: object, metadata: MemoryMetadataWrite, rebase: bool) -> Receipt: ...
+    def save_history_metadata(self, shell: HistoryShellWire | bytes, capture: object, metadata: object, rebase: bool) -> Receipt: ...
 
 
 class AsyncBinding(Protocol):
@@ -52,7 +52,7 @@ class AsyncBinding(Protocol):
     def submit_read_recovery(self) -> AdmissionReceipt: ...
     def submit_save(self, snapshot: bytes, rebase: bool) -> AdmissionReceipt: ...
     def submit_history(self, shell: HistoryShellWire | bytes, capture: object, rebase: bool) -> AdmissionReceipt: ...
-    def submit_history_metadata(self, shell: HistoryShellWire | bytes, capture: object, metadata: MemoryMetadataWrite, rebase: bool) -> AdmissionReceipt: ...
+    def submit_history_metadata(self, shell: HistoryShellWire | bytes, capture: object, metadata: object, rebase: bool) -> AdmissionReceipt: ...
     def submit_reset(self, snapshot: bytes) -> AdmissionReceipt: ...
     def take(self, ticket: int) -> CompletionReceipt: ...
     def archive_wake_fd(self) -> int: ...
@@ -294,7 +294,7 @@ class NativeMappedJournalStore:
         binding = self._require_blocking()
         self._history_cursor = EMPTY_HISTORY_CURSOR
         packed = _history_shell_wire(shell)
-        metadata = capture.memory_metadata
+        metadata = capture.storage_metadata()
         receipt = (binding.save_history(packed, capture.storage_payload(), rebase) if metadata is None
                    else binding.save_history_metadata(packed, capture.storage_payload(), metadata, rebase))
         changed, _ = self._receipt(receipt)
@@ -345,7 +345,7 @@ class NativeMappedJournalStore:
     async def save_history_async(self, shell: NativeCheckpointShell | dict[str, Any], capture: NativeHistoryCapture, *, rebase: bool = False) -> bool:
         self._history_cursor = EMPTY_HISTORY_CURSOR
         packed = _history_shell_wire(shell)
-        metadata = capture.memory_metadata
+        metadata = capture.storage_metadata()
         if metadata is None:
             changed, _ = await self._submit(lambda binding: binding.submit_history(packed, capture.storage_payload(), rebase))
         else:

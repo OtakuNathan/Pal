@@ -125,6 +125,15 @@ MemoryMetadataWrite: TypeAlias = tuple[int, tuple[str, ...], tuple[MemoryMetadat
 
 
 @dataclass(frozen=True, eq=False)
+class NativeMemoryMetadataCapture:
+    pin: object = field(repr=False)
+    history_incarnation: str | None
+
+
+MemoryMetadataInput: TypeAlias = MemoryMetadataWrite | NativeMemoryMetadataCapture
+
+
+@dataclass(frozen=True, eq=False)
 class NativeCheckpointPayload:
     pin: object = field(repr=False)
     read: Callable[[object], bytes] = field(repr=False)
@@ -139,7 +148,7 @@ class NativeHistoryCapture:
     references: tuple[ResultSnapshotRef, ...]
     # Detached, typed facts for the journal to encode at its owner lane.
     # No duplicate Python checkpoint metadata dictionary is needed.
-    memory_metadata: MemoryMetadataWrite | None = None
+    memory_metadata: MemoryMetadataInput | None = None
 
     def storage_payload(self) -> object:
         return self.payload.pin if isinstance(self.payload, NativeCheckpointPayload) else self.payload
@@ -151,8 +160,14 @@ class NativeHistoryCapture:
             raise ValueError("invalid native checkpoint payload receipt")
         return value
 
+    def storage_metadata(self) -> object | None:
+        value = self.memory_metadata
+        return value.pin if isinstance(value, NativeMemoryMetadataCapture) else value
+
     @property
     def history_incarnation(self) -> str | None:
+        if isinstance(self.memory_metadata, NativeMemoryMetadataCapture):
+            return self.memory_metadata.history_incarnation
         root = self.memory_metadata[3] if self.memory_metadata is not None else None
         return root[0][0] if root is not None else None
 

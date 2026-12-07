@@ -13,7 +13,8 @@ from pal.memory.contracts import CompactionReceipt, HandoffIds
 from pal.memory.native_checkpoint_metadata import (
     MemoryCheckpointFacts, MetadataCode, MetadataReceipt, NativeMemoryCheckpointMetadata,
 )
-from pal.memory.persistence.contracts import MemoryMetadataWrite
+from pal.memory.history_contracts import HistoryCheckpointFacts
+from pal.memory.persistence.contracts import MemoryMetadataWrite, NativeMemoryMetadataCapture
 
 
 class MemoryMetadataState(Protocol):
@@ -55,6 +56,7 @@ class MetadataOwnerBinding(Protocol):
     def read(self) -> MetadataReceipt: ...
     def replace(self, value: MemoryMetadataWrite) -> MetadataReceipt: ...
     def apply(self, command: tuple[int, MemoryMetadataWrite, str]) -> MetadataReceipt: ...
+    def capture(self, root: HistoryCheckpointFacts | None) -> tuple[int, str, object | None, str | None]: ...
     def restore(self, value: bytes) -> MetadataReceipt: ...
     def restore_retired(self, value: bytes) -> MetadataReceipt: ...
 
@@ -79,7 +81,7 @@ class NativeMemoryMetadataState:
 
     def __init__(self, module: object) -> None:
         native = cast(MetadataOwnerModule, module)
-        if (getattr(native, "PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED", 0) != 3
+        if (getattr(native, "PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED", 0) != 4
                 or not callable(getattr(native, "MemoryMetadataOwner", None))):
             raise RuntimeError("native memory metadata owner contract unavailable")
         self._module = native
@@ -115,6 +117,14 @@ class NativeMemoryMetadataState:
         if reply[0] == MetadataCode.MISSING_RECEIPT:
             raise KeyError(identity)
         self._check(reply)
+
+    def capture_checkpoint(self, root: HistoryCheckpointFacts | None) -> NativeMemoryMetadataCapture:
+        code, field, pin, incarnation = self._owner.capture(root)
+        if code != 0 or pin is None:
+            raise ValueError(f"native memory metadata capture refused ({code}, {field})")
+        if incarnation != (root[0][0] if root is not None else None):
+            raise ValueError("native memory metadata capture changed history incarnation")
+        return NativeMemoryMetadataCapture(pin, incarnation)
 
     def prepare_checkpoint(self, codec: NativeMemoryCheckpointMetadata, payload: Mapping[str, Any]) -> NativeMemoryMetadataState:
         candidate = NativeMemoryMetadataState(self._module)

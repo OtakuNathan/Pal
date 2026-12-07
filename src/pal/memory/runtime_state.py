@@ -17,7 +17,7 @@ from pal.memory.history_contracts import CutPosition
 from pal.memory.history_root import HistoryRoot
 from pal.memory.native_checkpoint_metadata import MemoryCheckpointFacts, NativeMemoryCheckpointMetadata
 from pal.memory.metadata_state import MemoryMetadataState, NativeMemoryMetadataState
-from pal.memory.persistence.contracts import NativeRecoveryHistory, HistoryCursor, NativeHistoryCapture, NativeArchiveRows, NativeArchiveCapture, NativeResetArchiveCapture, MemoryMetadataWrite
+from pal.memory.persistence.contracts import NativeRecoveryHistory, HistoryCursor, NativeHistoryCapture, NativeArchiveRows, NativeArchiveCapture, NativeResetArchiveCapture, MemoryMetadataInput
 from pal.memory.persistence.journal_wire import unpack_complete_history
 from pal.memory.service import MemoryService
 from pal.memory.turn_ir import L1TurnIR, L1TurnState, L1TurnStore, _repair_replay, retain_assistant_drafts
@@ -284,13 +284,17 @@ class MemoryRuntimeStatePort:
             capture = replace(capture, history=replace(capture.history, memory_metadata=metadata))
         return self._snapshot_shell([], detached_metadata=metadata is not None), capture
 
-    def _native_metadata_query(self) -> MemoryMetadataWrite | None:
+    def _native_metadata_query(self) -> MemoryMetadataInput | None:
         if self.native_checkpoint_metadata is None:
             return None
-        facts = self.service.metadata_state.snapshot()
+        owner = self.service.metadata_state
+        root = self.service.history_checkpoint_facts_if_attached()
+        if isinstance(owner, NativeMemoryMetadataState):
+            return owner.capture_checkpoint(root)
+        facts = owner.snapshot()
         return self.native_checkpoint_metadata.write_query(
             facts.context_epoch, facts.background_handoff_ids,
-            facts.compaction_receipts.values(), self.service.history_checkpoint_facts_if_attached())
+            facts.compaction_receipts.values(), root)
 
     def _snapshot_shell(self, turns: list[dict[str, Any]], *, detached_metadata: bool = False) -> Mapping[str, Any]:
         store = self.service.l2_store

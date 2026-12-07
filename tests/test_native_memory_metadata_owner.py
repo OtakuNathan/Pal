@@ -231,3 +231,27 @@ def test_native_restore_typed_refusals_and_normalization(native_module):
     assert owner.restore(_pack_native({**payload, "l2_entries": False}))[0] == 0
     assert owner.restore_retired(_pack_native({**payload, "l2_entries": False}))[0] == 9
     assert owner.read() == committed
+
+
+def test_native_checkpoint_capture_owns_detached_values(native_module):
+    state = NativeMemoryMetadataState(native_module)
+    state.epoch = 19
+    state.receipts["fixture"] = record()
+    state.handoffs.update(("b", "a"))
+    codec = NativeMemoryCheckpointMetadata(native_module)
+    root = (("incarnation", "cut", 1, 2, 3, 4), ("run", "running"))
+    captured = state.capture_checkpoint(root)
+    original = codec.encode_payload(captured)
+    assert captured.history_incarnation == "incarnation"
+    assert original["context_epoch"] == 19 and original["history_root"]["incarnation"] == "incarnation"
+    assert original["background_handoff_ids"] == ["a", "b"]
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        assert executor.submit(state._owner.capture, None).result() == (10, "", None, None)
+    assert native_module.MemoryMetadataOwner(2).capture(None) == (7, "owner_version", None, None)
+    state.epoch = 20
+    state.receipts.clear()
+    state.handoffs.clear()
+    assert codec.encode_payload(captured) == original
+    assert state.capture_checkpoint(None).history_incarnation is None
+    del state
+    assert codec.encode_payload(captured) == original

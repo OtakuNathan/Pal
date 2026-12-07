@@ -34,6 +34,33 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::memory_m
                                                     static_cast<unsigned long long>(value.context_epoch), strings_to(ctx, value.background_ids), records));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::persistence::memory_metadata::CaptureQuery> {
+  using Value = ::pal::native_v1::persistence::memory_metadata::CaptureQuery;
+  static optional<Value> from(context_t& ctx, PyObject* root) {
+    using namespace ::pal::native_v1::persistence::memory_metadata;
+    using namespace catalog_py_detail;
+    Value query;
+    if(root != Py_None) {
+      if(!tuple(root, 2)) return {};
+      auto* stamp = PyTuple_GET_ITEM(root, 0);
+      auto* abandoned = PyTuple_GET_ITEM(root, 1);
+      if(!tuple(stamp, 6)) return {};
+      auto incarnation = text(ctx, PyTuple_GET_ITEM(stamp, 0)), cut_id = text(ctx, PyTuple_GET_ITEM(stamp, 1));
+      auto whole = history_py_detail::integer(PyTuple_GET_ITEM(stamp, 2)), intra = history_py_detail::integer(PyTuple_GET_ITEM(stamp, 3));
+      auto revision = history_py_detail::integer(PyTuple_GET_ITEM(stamp, 4)), generation = history_py_detail::integer(PyTuple_GET_ITEM(stamp, 5));
+      if(!incarnation || !cut_id || !whole || !intra || !revision || !generation) return {};
+      HistoryRootRecord facts{std::move(*incarnation), std::move(*cut_id), *whole, *intra, *revision, *generation, {}};
+      if(abandoned != Py_None) {
+        if(!tuple(abandoned, 2)) return {};
+        auto id = text(ctx, PyTuple_GET_ITEM(abandoned, 0)), phase = text(ctx, PyTuple_GET_ITEM(abandoned, 1));
+        if(!id || !phase) return {};
+        facts.abandoned.emplace(AbandonedRun{std::move(*id), std::move(*phase)});
+      }
+      query.history_root.emplace(std::move(facts));
+    }
+    return optional<Value>(std::move(query));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::persistence::memory_metadata::WriteQuery> {
   static optional<::pal::native_v1::persistence::memory_metadata::WriteQuery> from(context_t& ctx, PyObject* value) {
     using namespace ::pal::native_v1::persistence::memory_metadata;
@@ -58,26 +85,53 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::memory_m
       query.receipts.push_back({std::move(*op), std::move(*status), *before, *after, std::move(*summary), std::move(*stamp), std::move(*successor), *revision,
                                 std::move(*turns), std::move(*refs), std::move(*cleanup), std::move(*created)});
     }
-    auto* root = PyTuple_GET_ITEM(value, 3);
-    if(root != Py_None) {
-      if(!tuple(root, 2)) return {};
-      auto* stamp = PyTuple_GET_ITEM(root, 0);
-      auto* abandoned = PyTuple_GET_ITEM(root, 1);
-      if(!tuple(stamp, 6)) return {};
-      auto incarnation = text(ctx, PyTuple_GET_ITEM(stamp, 0)), cut_id = text(ctx, PyTuple_GET_ITEM(stamp, 1));
-      auto whole = history_py_detail::integer(PyTuple_GET_ITEM(stamp, 2)), intra = history_py_detail::integer(PyTuple_GET_ITEM(stamp, 3));
-      auto revision = history_py_detail::integer(PyTuple_GET_ITEM(stamp, 4)), generation = history_py_detail::integer(PyTuple_GET_ITEM(stamp, 5));
-      if(!incarnation || !cut_id || !whole || !intra || !revision || !generation) return {};
-      HistoryRootRecord facts{std::move(*incarnation), std::move(*cut_id), *whole, *intra, *revision, *generation, {}};
-      if(abandoned != Py_None) {
-        if(!tuple(abandoned, 2)) return {};
-        auto id = text(ctx, PyTuple_GET_ITEM(abandoned, 0)), phase = text(ctx, PyTuple_GET_ITEM(abandoned, 1));
-        if(!id || !phase) return {};
-        facts.abandoned.emplace(AbandonedRun{std::move(*id), std::move(*phase)});
-      }
-      query.history_root.emplace(std::move(facts));
-    }
+    auto root = converter<CaptureQuery>::from(ctx, PyTuple_GET_ITEM(value, 3));
+    if(!root) return {};
+    query.history_root = std::move(root->history_root);
     return optional<WriteQuery>(std::move(query));
+  }
+};
+namespace metadata_capture_py_detail {
+using Packed = ::pal::native_v1::persistence::memory_metadata::WriteQuery;
+inline constexpr char name[] = "pal.native.memory_metadata_capture.v1";
+inline void destroy(PyObject* capsule) noexcept {
+  auto* value = static_cast<Packed*>(PyCapsule_GetPointer(capsule, name));
+  if(value) delete value;
+  else PyErr_Clear();
+}
+inline PyObject* hold(Packed value) {
+  auto owned = std::make_unique<Packed>(std::move(value));
+  auto* capsule = PyCapsule_New(owned.get(), name, destroy);
+  if(capsule) (void)owned.release();
+  return capsule;
+}
+}
+template <> struct py_backend::converter<::pal::native_v1::persistence::memory_metadata::StorageValue> {
+  using Value = ::pal::native_v1::persistence::memory_metadata::StorageValue;
+  static optional<Value> from(context_t& ctx, PyObject* value) {
+    if(PyCapsule_IsValid(value, metadata_capture_py_detail::name)) {
+      auto* captured = static_cast<metadata_capture_py_detail::Packed const*>(PyCapsule_GetPointer(value, metadata_capture_py_detail::name));
+      if(!captured) return {};
+      return Value{*captured};
+    }
+    auto fixture = converter<::pal::native_v1::persistence::memory_metadata::WriteQuery>::from(ctx, value);
+    if(!fixture) return {};
+    return Value{std::move(*fixture)};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::persistence::memory_metadata::CaptureReceipt> {
+  using Value = ::pal::native_v1::persistence::memory_metadata::CaptureReceipt;
+  static PyObject* to(context_t& ctx, Value value) {
+    auto* incarnation = value.value && value.value->history_root
+        ? converter<std::string>::to(ctx, value.value->history_root->incarnation) : Py_NewRef(Py_None);
+    if(!incarnation) return nullptr;
+    auto* pin = value.value ? metadata_capture_py_detail::hold(std::move(*value.value)) : Py_NewRef(Py_None);
+    if(!pin) {
+      Py_DECREF(incarnation);
+      return nullptr;
+    }
+    return history_py_detail::checked(Py_BuildValue("(iNNN)", static_cast<int>(value.code),
+        converter<std::string>::to(ctx, std::move(value.field)), pin, incarnation));
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::persistence::memory_metadata::Mutation> {
