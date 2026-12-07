@@ -49,6 +49,7 @@ class RecoveryBinding final {
   mutable bool physically_joined_ = false, transforming_ = false;
   mutable std::uint64_t active_ticket_ = 0, latest_ticket_ = 0;
   mutable std::vector<ir::ResponseRef> recognized_;
+  mutable ir::ResponseRef settled_response_;
 
   bool recognizes(ir::ResponseRef value) const noexcept {
     return value && (value == root_ || std::find(recognized_.begin(), recognized_.end(), value) != recognized_.end());
@@ -75,6 +76,7 @@ public:
     if(!request || !can_start(ticket, std::move(previous)) || !owns_candidate(ticket, request)) return false;
     if(budget_facts_ && budget_attempt_) budget_facts_ = budget_attempt_->facts();
     active_ticket_ = latest_ticket_ = ticket;
+    settled_response_ = {};
     current_ = std::move(request);
     return true;
   }
@@ -138,7 +140,8 @@ public:
     return recovery::compile_candidate(current_, std::move(previous), attempt != 0, upper, attempt);
   }
   bool accept(std::uint64_t ticket, ir::ResponseRef value) const {
-    if(!value || !active_ticket_ || ticket != active_ticket_) return false;
+    if(!value || !active_ticket_ || ticket != active_ticket_ || settled_response_) return false;
+    settled_response_ = value;
     if(!recognizes(value)) recognized_.push_back(std::move(value));
     return true;
   }
@@ -171,9 +174,12 @@ public:
            (budget_attempt_->state() == recovery::BudgetAttempt::State::Counting || budget_attempt_->state() == recovery::BudgetAttempt::State::Joined);
   }
   bool settled_generation(std::uint64_t ticket, ir::ResponseRef response) const noexcept {
-    return physically_joined_ && !active_ticket_ && latest_ticket_ == ticket && recognizes(std::move(response));
+    return physically_joined_ && !active_ticket_ && latest_ticket_ == ticket && settled_response_ && settled_response_ == response;
   }
   bool catalogue_owned() const noexcept { return catalogue_owned_; }
+  std::string catalogue_model() const {
+    return budget_facts_ && budget_facts_->context ? budget_facts_->context->guard.pin.policy().target.model : std::string{};
+  }
   budget::UsagePrefix usage_prefix() const noexcept { return budget_facts_ ? budget_facts_->usage : budget::UsagePrefix{}; }
   bool root_matches(ir::ResponseRef value) const noexcept { return bool(root_) && root_ == value; }
   BoundService service() const noexcept { return service_; }

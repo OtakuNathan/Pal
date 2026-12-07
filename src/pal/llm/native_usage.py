@@ -60,6 +60,9 @@ class NativeUsageLedger:
         self.started_at = datetime.now(timezone.utc).isoformat()
         self._call((0, self.scope, self.started_at), required=True)
 
+    def belongs_to(self, host: NativeUsageHost) -> bool:
+        return self._host is host
+
     def _call(self, value: UsageCommand, *, required: bool = False) -> tuple[bool, dict[str, Any] | None]:
         code, accepted, snapshot = self._host.apply_usage(value)
         status = UsageCode(code)

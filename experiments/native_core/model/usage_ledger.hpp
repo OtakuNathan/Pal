@@ -143,7 +143,7 @@ class Ledger {
   detail::Bucket total_, keepalive_;
   double estimated_{};
   std::map<std::string, detail::Bucket, std::less<>> endpoints_;
-  std::set<std::pair<std::string, std::string>> attempts_;
+  std::map<std::pair<std::string, std::string>, bool> attempts_;
 
   template <class F> Reply endpoint_update(Identity identity, F apply) {
     auto key = text::strip(std::move(identity.endpoint));
@@ -178,7 +178,7 @@ class Ledger {
       });
       if(result.code != Code::ok) return result;
     }
-    attempts_.insert(std::move(identity));
+    attempts_.emplace(std::move(identity), value.success && !value.keepalive);
     return {Code::ok, true};
   }
   Reply snapshot() const {
@@ -192,6 +192,23 @@ class Ledger {
   }
 
 public:
+  // A logical result may aggregate multiple physically accounted responses.
+  // Validate the entire exact receipt set before updating either bucket.
+  [[nodiscard]] Reply finish_joined(std::string endpoint, std::string model, Facts value, std::uint64_t count, std::vector<std::string> ids) {
+    if(!config_) return {Code::unavailable};
+    auto found = endpoints_.find(endpoint);
+    if(found == endpoints_.end() || found->second.identity.model != model || count == 0 || count != ids.size()) return {Code::invalid};
+    std::set<std::string_view> unique;
+    for(auto const& id : ids) {
+      auto attempt = attempts_.find({endpoint, id});
+      if(id.empty() || !unique.insert(id).second || attempt == attempts_.end() || !attempt->second) return {Code::invalid};
+    }
+    auto result =
+        endpoint_update(found->second.identity, [facts = std::move(value), count](detail::Bucket& bucket) { return bucket.success(facts, count, true); });
+    if(result.code == Code::ok && result.accepted)
+      for(auto const& id : ids) attempts_.find({endpoint, id})->second = false;
+    return result;
+  }
   [[nodiscard]] Reply apply(Command command) {
     return std::visit(
         [this](auto value) -> Reply {

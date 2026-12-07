@@ -44,4 +44,26 @@ int main() {
   if(preserved.snapshot->by_endpoint.size() != 1 || preserved.snapshot->total.request_count != 1 ||
      preserved.snapshot->total.input_tokens != static_cast<std::uint64_t>(large.input))
     return 12;
+
+  Ledger joined;
+  Identity exact{"endpoint", "model", "provider"};
+  if(!joined.apply(Configure{"fixture", "stamp"}).accepted) return 13;
+  if(!joined.apply(Attempt{exact, "first", true, false, facts, 0}).accepted || !joined.apply(Attempt{exact, "second", true, false, facts, 0}).accepted ||
+     !joined.apply(Attempt{exact, "failed", false, false, facts, 0}).accepted || !joined.apply(Attempt{exact, "keepalive", true, true, facts, 0}).accepted)
+    return 14;
+  for(auto invalid : {std::vector<std::string>{"missing"}, {"failed"}, {"keepalive"}, {"first", "first"}})
+    if(joined.finish_joined("endpoint", "model", facts, invalid.size(), invalid).code != Code::invalid) return 15;
+  if(joined.finish_joined("endpoint", "another-model", facts, 1, {"first"}).code != Code::invalid ||
+     joined.finish_joined("endpoint", "model", facts, 2, {"first"}).code != Code::invalid ||
+     joined.apply(ReadSnapshot{}).snapshot->total.successful_request_count != 0)
+    return 16;
+  auto logical = facts;
+  logical.input = 2 * facts.input;
+  logical.output = 2 * facts.output;
+  if(!joined.finish_joined("endpoint", "model", logical, 2, {"first", "second"}).accepted) return 17;
+  if(joined.finish_joined("endpoint", "model", facts, 1, {"first"}).code != Code::invalid) return 18;
+  auto after = joined.apply(ReadSnapshot{}).snapshot;
+  if(!after || after->total.successful_request_count != 1 || after->total.provider_response_count != 2 || after->total.latest_provider_response_count != 2 ||
+     after->total.latest_input_tokens != 200 || after->total.input_tokens != 300)
+    return 19;
 }

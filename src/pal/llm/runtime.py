@@ -321,6 +321,15 @@ class LLMRuntime:
         if isinstance(self.endpoint_invoker, ModelAdapterInvokerPort):
             self.endpoint_invoker.configure_model_hooks(self.model_hooks)
         managed = self._managed_invoker()
+        if self._selection_store() is not None:
+            assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
+            host = self.endpoint_invoker.native_model_host
+            if host is None:
+                raise RuntimeError("native endpoint configuration service unavailable")
+            if type(self.usage_ledger) is LLMUsageLedger:
+                self.usage_ledger = NativeUsageLedger(host, scope=self.usage_ledger.scope)
+            if not isinstance(self.usage_ledger, NativeUsageLedger) or not self.usage_ledger.belongs_to(host):
+                raise RuntimeError("native catalogue generation requires its model usage owner")
         if managed is not None:
             managed.configure_response_hooks(self.provider_response_hooks)
             managed.configure_attempt_sink(self.usage_ledger.record_attempt)
@@ -2238,7 +2247,8 @@ class LLMRuntime:
                             facts["projection_receipt"] = receipt
                     if self._selection_store() is None and not self._semantic_generation_owner():
                         self._remember_usage(endpoint, effective, response, prepared.usage_prefix)
-                    return self._success(endpoint, response, projection_receipt=receipt)
+                    return self._success(endpoint, response, projection_receipt=receipt,
+                                         owner_settled=self._selection_store() is not None)
                 except LLMEndpointSpecStaleError as exc:
                     if allow_stale_refresh and not effective.metadata.get("single_compaction_attempt"):
                         self._emit(
@@ -2580,7 +2590,8 @@ class LLMRuntime:
                             facts["projection_receipt"] = receipt
                     if self._selection_store() is None and not self._semantic_generation_owner():
                         self._remember_usage(endpoint, effective, completed, prepared.usage_prefix)
-                    self._record_success(endpoint, completed)
+                    if self._selection_store() is None:
+                        self._record_success(endpoint, completed)
                     self.last_endpoint_id = endpoint.endpoint_id
                     if (facts := _CALL_FACTS.get()) is not None:
                         facts["preferred_endpoint_id"] = endpoint.endpoint_id
@@ -4253,10 +4264,22 @@ class LLMRuntime:
         authorized_output_ceiling: int | None = None,
     ) -> Generator[NativePull, None, LLMResponseIR]:
         if self._selection_store() is not None and first.native_generation_terminal is not None:
-            settled, _ = yield from self._catalogue_terminal_program(endpoint, request, first,
-                allow_discarded_retry=allow_discarded_retry, poll_native=poll_native, stream_control=stream_control,
-                authorized_output_ceiling=authorized_output_ceiling)
-            return settled
+            # Recovery-only clients retain their own logical accounting boundary.
+            # Ordinary Generation enters finish_catalogue_generation instead.
+            invoker = self.endpoint_invoker
+            host = invoker.native_model_host if isinstance(invoker, ShapeEndpointInvoker) else None
+            pin = first.native_generation_terminal
+            try:
+                if host is None:
+                    raise LLMRequestPreparationError("native catalogue generation lost its terminal owner")
+                if stream_control is not None:
+                    stream_control.raise_if_cancelled()
+                identity = host.start_recovery_program(first, recovery_intent(request, authorized_output_ceiling),
+                                                       allow_discarded_retry=allow_discarded_retry)
+                return (yield from self._catalogue_recovery_program(host, endpoint, request, first, identity=identity,
+                    poll_native=poll_native, stream_control=stream_control))
+            finally:
+                pin.release()
         if first.finish_reason != LLMFinishReason.LENGTH:
             return first
         invoker = self.endpoint_invoker
@@ -4415,6 +4438,7 @@ class LLMRuntime:
         response: LLMResponseIR,
         *,
         projection_receipt: ProjectionSendReceipt | None = None,
+        owner_settled: bool = False,
     ) -> LLMGenerationResult:
         self.last_endpoint_id = endpoint.endpoint_id
         if (facts := _CALL_FACTS.get()) is not None:
@@ -4422,7 +4446,8 @@ class LLMRuntime:
         self.last_model_id = endpoint.model_id
         if (facts := _CALL_FACTS.get()) is not None:
             facts["preferred_model_id"] = endpoint.model_id
-        self._record_success(endpoint, response)
+        if not owner_settled:
+            self._record_success(endpoint, response)
         return LLMGenerationResult(
             response=response,
             preferred_endpoint_id=endpoint.endpoint_id,

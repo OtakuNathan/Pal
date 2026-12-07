@@ -584,14 +584,15 @@ def test_catalogue_generation_compact_verdict_is_native(native_module, tmp_path,
         oracle.close()
 
 
-@pytest.mark.parametrize("shape,provider,omit_usage,async_generation,early_reject,stale_catalog", [
-    (shape, provider, omit, asynchronous, False, False)
+@pytest.mark.parametrize("shape,provider,omit_usage,async_generation,early_reject,stale_catalog,missing_attempt", [
+    (shape, provider, omit, asynchronous, False, False, False)
     for shape, provider in (("openai_response", "openai"), ("openai_completion", "openai"),
                             ("anthropic_messages", "anthropic"), ("gemini_interactions", "google"))
     for omit in (False, True) for asynchronous in (False, True)
-] + [("openai_response", "openai", False, True, True, False),
-     ("openai_response", "openai", False, True, False, True)])
-def test_catalogue_terminal_usage_matches_portable(native_module, tmp_path, monkeypatch, shape, provider, omit_usage, async_generation, early_reject, stale_catalog):
+] + [("openai_response", "openai", False, True, True, False, False),
+     ("openai_response", "openai", False, True, False, True, False),
+     ("openai_response", "openai", False, True, False, False, True)])
+def test_catalogue_terminal_usage_matches_portable(native_module, tmp_path, monkeypatch, shape, provider, omit_usage, async_generation, early_reject, stale_catalog, missing_attempt):
     from dataclasses import replace
     from pal.llm.ir import LLMFinishReason, WireShape
     from tests.test_model_switch import Settings
@@ -624,7 +625,11 @@ def test_catalogue_terminal_usage_matches_portable(native_module, tmp_path, monk
         from pal.llm.native_model_service import NativeGenerationSettled
         monkeypatch.setattr(host, "remember_budget", forbidden)
         assert not hasattr(host._require(), "remember_terminal_usage")
+        from pal.llm.native_usage import NativeUsageLedger
+        assert isinstance(native.usage_ledger, NativeUsageLedger)
         monkeypatch.setattr(native, "_remember_usage", forbidden)
+        monkeypatch.setattr(native, "_record_success", forbidden)
+        monkeypatch.setattr(native.usage_ledger, "record_success", forbidden)
         budget = host.catalogue_budget_receipt
         def observe_budget(*args, **kwargs):
             receipt = budget(*args, **kwargs)
@@ -639,7 +644,10 @@ def test_catalogue_terminal_usage_matches_portable(native_module, tmp_path, monk
             assert first.native_generation_terminal is not None
             if stale_catalog:
                 native.refresh_llm_endpoints()
-            result = finish(first, intent, **kwargs)
+            # The observer cannot substitute quantities or an attempt identity
+            # for the joined native terminal's actual semantic facts.
+            altered = replace(first, usage=replace(first.usage, input_tokens=99999), attempt_ids=("not-the-joined-id",))
+            result = finish(altered, intent, **kwargs)
             assert isinstance(result, NativeGenerationSettled) and result.accepted
             settlements.append(result.usage)
             with pytest.raises((TypeError, RuntimeError)):
@@ -669,6 +677,15 @@ def test_catalogue_terminal_usage_matches_portable(native_module, tmp_path, monk
             assert len(rejected) == 1 and not settlements
             assert len(fixture.requests) == before + 1
             return
+        if missing_attempt:
+            invoker.configure_attempt_sink(lambda _attempt: True)
+            before = len(fixture.requests)
+            failed = asyncio.run(collect_generation(native.generate(request)))
+            assert failed.response.finish_reason is LLMFinishReason.ERROR
+            assert len(fixture.requests) == before + 1
+            assert native.usage_ledger.snapshot()["successful_request_count"] == 0
+            assert not settlements
+            return
         right = asyncio.run(collect_generation(native.generate(request))) if async_generation else native._generate_response(request)
         assert left.response.finish_reason is right.response.finish_reason is LLMFinishReason.STOP
         assert len(settlements) == 1 and right.response.native_generation_terminal is None
@@ -676,6 +693,10 @@ def test_catalogue_terminal_usage_matches_portable(native_module, tmp_path, monk
         assert settlements[0].code is (BudgetCode.STALE_CATALOG if stale_catalog else BudgetCode.OK)
         expected_tokens = 0 if omit_usage else 13
         assert right.response.usage.input_tokens + right.response.usage.output_tokens == expected_tokens
+        for key in ("request_count", "successful_request_count", "failed_request_count", "provider_request_count",
+                    "provider_response_count", "failed_attempt_count", "usage_reported_request_count", "latest_provider_response_count",
+                    "input_tokens", "output_tokens", "latest_input_tokens", "latest_output_tokens"):
+            assert native.usage_ledger.snapshot()[key] == oracle.usage_ledger.snapshot()[key], key
         next_user = LLMMessageIR(MessageRole.USER, (TextPartIR("next"),), message_id="next")
         for runtime, first in ((oracle, left), (native, right)):
             follow = replace(request, messages=(*request.messages, first.response.message, next_user))

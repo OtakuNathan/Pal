@@ -498,6 +498,26 @@ def main() -> int:
         check(recovery_safety, recovery_safety.stem, extra_support=recovery_phase)
         catalogue_usage = SPEC / "CatalogueTerminalUsageSafety.tla"
         check(catalogue_usage, catalogue_usage.stem, extra_support=(host, recovery_phase))
+        logical_usage = SPEC / "ModelLogicalUsageReceiptSafety.tla"
+        check(logical_usage, logical_usage.stem)
+        logical_usage_mutants = (
+            ("logical_usage_foreign_owner", r"owner'=1 /\ receipt'=expected", r"receipt'=expected", "ExactReceipt"),
+            ("logical_usage_wrong_receipt", r" /\ receipt'=expected /\ receipt' ", r" /\ receipt' ", "ExactReceipt"),
+            ("logical_usage_missing_physical", r"receipt' \subseteq (successful \ used)",
+             r"receipt' \subseteq (Ids \ used)", "PhysicalAlreadyAccounted"),
+            ("logical_usage_reused_receipt", r"(successful \ used)", "successful", "OneLogicalSuccess"),
+        )
+        for name, before, after, invariant in logical_usage_mutants:
+            path = work / name
+            path.mkdir()
+            source = logical_usage.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / logical_usage.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION Spec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant)
         catalogue_usage_mutants = (
             ("catalogue_usage_before_join", r"/\ rootJoined /\ kind", r"/\ kind", "JoinedBeforePublication"),
             ("catalogue_usage_before_final", r'  /\ (kind#"length" \/ recoveryState="Completed")', "", "FinalBeforePublication"),

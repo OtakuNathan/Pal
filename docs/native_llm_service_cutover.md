@@ -791,3 +791,46 @@ publication.
 
 Remaining: native logical success accounting and residual generation
 facade decisions, and whole-module acceptance. No live activation.
+
+## Logical success accounting is native terminal settlement
+
+The ordinary strict catalogue Generation now accounts its logical
+success on the native lane, before delivering the terminal. It uses the
+immutable response's usage, exact endpoint/model binding and the
+physically accounted response identities, not Python's usage fields or
+its asserted attempt list. The ledger validates the complete successful
+physical receipt set and consumes those credits once, atomically with the
+logical-success update. Physical totals are not added a second time.
+A missing, failed, unrelated, mismatched or reused physical receipt
+refuses logical success; an already submitted request is never reported
+as an unsubmitted accounting failure.
+
+The recovery program tracks the exact latest physically completed
+response rather than allowing any previously recognized response to
+satisfy its joined receipt. Its final logical accounting uses the
+transaction's native response and exact physical identities, including
+discarded responses when escalation occurred. The separate recovery-only
+interface retains its caller's logical accounting contract; the ordinary
+catalogue facade does not invoke it. Catalogue runtime construction binds
+the usage adapter to the same native host. Stubs and the independent
+portable runtime keep their existing explicit behavior. Host ABI 113.
+
+The private exception-disabled host and binding rebuilt; 164 focused
+and adjacent pytest passed, including four-shape synchronous and
+asynchronous accounting parity, mismatched observer usage/attempt facts,
+missing physical receipt refusal without resubmission, recovery parity
+and a stale-root substitution at the recovery join. The expanded native
+usage-ledger driver passed, checking duplicate, missing, failed,
+keepalive, incorrect-model and reused receipt refusal. Standalone
+Valgrind Memcheck on that driver found zero errors, zero bytes in use
+at exit (258 allocations and 258 frees). Contract mypy passed 120
+source files. RecoveryTransaction relation conformance and
+ModelRecoveryBindingSafety TLC passed. The new bounded
+ModelLogicalUsageReceiptSafety model passed, and its four deliberate
+guard-removal mutants violate the respective exact-owner, exact-receipt,
+physical-accounting or one-success properties.
+
+The logical terminal/usage path is now native owned. Residual generation
+facade failure/refresh policy and physical observer plumbing remain; the
+module-level independent private-resident gate is not yet met. No live
+activation or whole-process leak-freedom claim.

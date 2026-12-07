@@ -1722,6 +1722,7 @@ class NativeModelHost:
             self.owns_recovery_program = False
         self.owns_generation_terminal = (self.owns_recovery_program
             and getattr(binding_module, "MODEL_GENERATION_USAGE_OWNER_ENABLED", 0) == 1
+            and getattr(binding_module, "MODEL_GENERATION_LOGICAL_LEDGER_ENABLED", 0) == 1
             and callable(getattr(self._binding, "finish_catalogue_generation", None)))
         self.resolve_effort_setting: Callable[[EffortSettingInput], EffortSettingDecision] | None
         try:
@@ -2578,9 +2579,10 @@ class NativeModelHost:
         raise LLMTransportError("invalid native generation settlement receipt")
 
     def start_recovery_program(self, first: LLMResponseIR, intent: RecoveryIntent, *, allow_discarded_retry: bool) -> int:
-        if not self.owns_recovery_program or first.native_recovery_binding is None:
+        pin = first.native_recovery_binding or first.native_generation_terminal
+        if not self.owns_recovery_program or pin is None:
             raise LLMTransportError("native recovery program unavailable")
-        result = _tagged(self._require().start_recovery_program((first.native_recovery_binding.handle, intent,
+        result = _tagged(self._require().start_recovery_program((pin.handle, intent,
             self.recovery_fragment(first), allow_discarded_retry)))
         if type(result) is not int or result <= 0:
             raise LLMTransportError("invalid native recovery program identity")

@@ -1163,6 +1163,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MODEL_RECOVERY_BUDGET_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_RECOVERY_PROGRAM_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_GENERATION_USAGE_OWNER_ENABLED", model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_GENERATION_LOGICAL_LEDGER_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_SHAPE_POLICY_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_ANTHROPIC_SCOPE_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_AUTOMATIC_CACHE_ENABLED", model_enabled) != 0 ||

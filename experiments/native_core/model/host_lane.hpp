@@ -492,8 +492,9 @@ class ModelHostState {
     recovery::Transaction transaction;
     std::optional<Completed> transformed;
     bool busy = false; // one outstanding FF effect credit, not a lifecycle phase
-    RecoveryProgram(RecoveryBindingRef pin, recovery_policy::Input policy, RecoveryFragment first, bool discard)
-        : binding(std::move(pin)), transaction(policy, std::move(first), discard) {}
+    bool logical_accounting;
+    RecoveryProgram(RecoveryBindingRef pin, recovery_policy::Input policy, RecoveryFragment first, bool discard, bool accounting)
+        : binding(std::move(pin)), transaction(policy, std::move(first), discard), logical_accounting(accounting) {}
   };
   std::map<std::uint64_t, std::unique_ptr<RecoveryProgram>> recovery_programs_;
   std::uint64_t next_recovery_program_ = 1;
@@ -1214,19 +1215,61 @@ public:
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid native recovery budget settlement");
     return input.binding->settle_budget(input.ticket, input.cancelled);
   }
+
+private:
+  std::optional<Failure> account_joined_generation(RecoveryBindingRef binding, ir::ResponseRef response, std::vector<std::string> attempts) {
+    if(!response || response->finish_reason == ir::Finish::error)
+      return host_failure(FailureKind::protocol, Extent::submitted, "native logical generation is not successful");
+    auto const& v = response->usage;
+    usage::Facts facts{v.input_tokens,
+                       v.uncached_input_tokens,
+                       v.cached_input_tokens,
+                       v.cache_write_input_tokens,
+                       v.output_tokens,
+                       v.reasoning_tokens,
+                       v.reasoning_tokens_reported,
+                       v.cost,
+                       v.reported,
+                       v.input_accounting == "unknown",
+                       v.usage_anomaly,
+                       v.reported_fields};
+    auto result = usage_ledger_.finish_joined(std::string(binding->endpoint()), binding->catalogue_model(), std::move(facts), response->provider_response_count,
+                                              std::move(attempts));
+    if(result.code != usage::Code::ok || !result.accepted) {
+      auto diagnostic = result.code == usage::Code::unavailable ? "native logical usage ledger unavailable"
+                        : result.code == usage::Code::overflow  ? "native logical usage overflow"
+                                                                : "native logical usage receipts refused";
+      return host_failure(FailureKind::unavailable, Extent::submitted, diagnostic);
+    }
+    return {};
+  }
+  std::optional<Failure> account_recovery_terminal(HostNumber id) {
+    auto* program = recovery_program(id);
+    if(!program->logical_accounting) return {};
+    return account_joined_generation(program->binding, program->transaction.current_response(), program->transaction.current_attempt_ids());
+  }
+
+public:
   HostGenerationSettlement finish_catalogue_generation(HostRecoveryProgramStart input) {
     auto binding = input.binding;
     if(!binding || !binding->catalogue_owned() || !binding->belongs(recovery_owner_, binding->endpoint()) || !binding->root_matches(input.first.response) ||
        !input.first.response)
       return host_failure(FailureKind::invalid_request, Extent::unknown, "invalid native joined generation terminal");
     auto reason = input.first.response->finish_reason;
-    if(reason != ir::Finish::length)
+    if(reason != ir::Finish::length) {
+      if(reason != ir::Finish::error) {
+        if(auto failure = account_joined_generation(binding, input.first.response, {input.first.response->message.message_id})) return *failure;
+      }
       return HostGenerationSettled{reason != ir::Finish::error, remember_terminal_usage(binding->usage_prefix(), input.first.response)};
-    auto started = start_recovery_program(std::move(input));
+    }
+    auto started = start_recovery_program_impl(std::move(input), true);
     if(auto* error = std::get_if<Failure>(&started)) return std::move(*error);
     return std::get<HostNumber>(started);
   }
-  HostRecoveryProgramStarted start_recovery_program(HostRecoveryProgramStart input) {
+  HostRecoveryProgramStarted start_recovery_program(HostRecoveryProgramStart input) { return start_recovery_program_impl(std::move(input), false); }
+
+private:
+  HostRecoveryProgramStarted start_recovery_program_impl(HostRecoveryProgramStart input, bool accounting) {
     auto binding = std::move(input.binding);
     if(!binding || !binding->belongs(recovery_owner_, binding->endpoint()) || !binding->root_matches(input.first.response) || !binding->has_budget())
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid native recovery program binding");
@@ -1235,12 +1278,15 @@ public:
     if(recovery_programs_.size() >= capacity_ || next_recovery_program_ == std::numeric_limits<std::uint64_t>::max())
       return host_failure(FailureKind::unavailable, Extent::not_submitted, "native recovery program capacity");
     auto id = next_recovery_program_++;
-    auto value = std::make_unique<RecoveryProgram>(std::move(binding), *policy, std::move(input.first), input.discard);
+    if(accounting) input.first.attempt_ids = {input.first.response->message.message_id};
+    auto value = std::make_unique<RecoveryProgram>(std::move(binding), *policy, std::move(input.first), input.discard, accounting);
     if(value->transaction.step().action == recovery::Action::aborted)
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid native recovery program policy");
     recovery_programs_.emplace(id, std::move(value));
     return HostNumber{id};
   }
+
+public:
   HostRecoveryProgramStarted abort_recovery_program(HostNumber id) noexcept {
     auto* program = recovery_program(id);
     if(program && (program->busy || program->binding->physical_effect_open()))
@@ -1285,6 +1331,10 @@ public:
     auto* program = recovery_program(id);
     auto step = program->transaction.step();
     if(step.action == Action::original || step.action == Action::complete) {
+      if(auto failure = account_recovery_terminal(id)) {
+        fail_recovery_program(id, std::move(*failure), std::move(done));
+        return;
+      }
       auto result = HostRecoveryFinished{std::move(program->transformed)};
       result.usage = remember_terminal_usage(program->binding->usage_prefix(), program->transaction.current_response());
       recovery_programs_.erase(id.value);
@@ -1337,6 +1387,10 @@ public:
         return;
       }
       if(!sanitize) {
+        if(auto failure = account_recovery_terminal(id)) {
+          fail_recovery_program(id, std::move(*failure), std::move(done));
+          return;
+        }
         auto event = step.action == Action::merge_success ? 1 : step.action == Action::merge_exhausted ? 2 : 0;
         auto finished = HostRecoveryFinished{std::move(*completed), static_cast<std::uint8_t>(event), program->transaction.escalated() && step.attempt == 0,
                                              step.attempt, step.upper};
@@ -1380,6 +1434,8 @@ public:
       return;
     }
     if(step.action == recovery::Action::submit_escalation || step.action == recovery::Action::submit_continuation) {
+      if(input.submitted && input.submitted->response && program->logical_accounting)
+        input.submitted->attempt_ids = {input.submitted->response->message.message_id};
       if(!input.submitted || !program->binding->settled_generation(step.ticket, input.submitted->response) ||
          program->transaction.accepted(step.ticket, std::move(*input.submitted)).action == recovery::Action::invalid) {
         fail_recovery_program(id, host_failure(FailureKind::invalid_request, Extent::not_submitted, "native recovery submission receipt refused"),

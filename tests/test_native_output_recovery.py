@@ -566,7 +566,7 @@ def test_native_owned_recovery_request_exact_wire(native_module, shape, scoped, 
 
 @pytest.mark.parametrize("count_mode,catalogue", [
     (mode, catalogue) for mode in ("allowed", "over_budget", "optional_failure") for catalogue in (False, True)
-] + [("cancelled", True)])
+] + [("cancelled", True), ("wrong_receipt", True)])
 def test_native_recovery_budget_count_is_pinned_and_physically_joined(native_module, monkeypatch, tmp_path, count_mode, catalogue):
     import asyncio
     from pal.llm.contracts import collect_generation
@@ -596,7 +596,7 @@ def test_native_recovery_budget_count_is_pinned_and_physically_joined(native_mod
                 elif count_mode == "optional_failure":
                     code, result = 500, {"type":"error", "error":{"type":"overloaded_error","message":"fixture"}}
                 else:
-                    result = {"input_tokens": 10 if count_mode == "allowed" else 5000}
+                    result = {"input_tokens": 10 if count_mode in ("allowed", "wrong_receipt") else 5000}
             else:
                 generations.append(value)
                 result = response_for(WireShape.ANTHROPIC_MESSAGES, "first" if len(generations)==1 else " second",
@@ -684,10 +684,25 @@ def test_native_recovery_budget_count_is_pinned_and_physically_joined(native_mod
         if catalogue:
             real_advance = host.advance_recovery_program
             identities = []
+            roots = []
+            if count_mode == "wrong_receipt":
+                original_terminal = host.finish_catalogue_generation
+                def capture_terminal(first, *args, **kwargs):
+                    roots.append(first)
+                    return original_terminal(first, *args, **kwargs)
+                monkeypatch.setattr(host, "finish_catalogue_generation", capture_terminal)
             def observe_advance(identity, **kwargs):
                 identities.append(identity)
                 if not decisions:
                     host.mount(replace(config_log[-1], base_url=f"http://127.0.0.1:{server.server_port}/replacement/v1"))
+                if count_mode == "wrong_receipt" and kwargs.get("submitted") is not None:
+                    assert len(roots) == 1
+                    # A recognized earlier response is not the exact receipt
+                    # of the just-joined recovery generation.
+                    with pytest.raises(NativeModelError) as refusal:
+                        real_advance(identity, **{**kwargs, "submitted": roots[0]})
+                    assert "submission receipt refused" in refusal.value.failure.diagnostic
+                    raise refusal.value
                 result = real_advance(identity, **kwargs)
                 if isinstance(result, NativeStreamReceipt):
                     with pytest.raises(NativeModelError) as early:
@@ -700,6 +715,8 @@ def test_native_recovery_budget_count_is_pinned_and_physically_joined(native_mod
                 return result
             monkeypatch.setattr(host,"advance_recovery_program",observe_advance)
             monkeypatch.setattr(runtime, "_remember_usage", forbidden)
+            monkeypatch.setattr(runtime, "_record_success", forbidden)
+            monkeypatch.setattr(runtime.usage_ledger, "record_success", forbidden)
             for name in ("recovery_transaction", "prepare_recovery_budget", "finish_recovery_budget", "transform_recovery_step"):
                 monkeypatch.setattr(host,name,forbidden)
         if count_mode == "cancelled":
@@ -717,6 +734,11 @@ def test_native_recovery_budget_count_is_pinned_and_physically_joined(native_mod
             assert len(set(identities)) == 1
             with pytest.raises(NativeModelError):
                 real_advance(identities[0], timeout_ms=3000, poll=False)
+        if count_mode == "wrong_receipt":
+            assert result.finish_reason.value == "error"
+            assert len(generations) == 2
+            assert runtime.usage_ledger.snapshot()["successful_request_count"] == 0
+            return
         if count_mode == "cancelled":
             assert result.finish_reason.value == "error"
             assert len(generations) == 1
@@ -732,6 +754,11 @@ def test_native_recovery_budget_count_is_pinned_and_physically_joined(native_mod
             assert settled.usage.code is BudgetCode.OK
             # Exactly one physical response can contribute a cache delta.
             assert settled.usage.published is (count_mode != "allowed")
+            snapshot = runtime.usage_ledger.snapshot()
+            assert snapshot["successful_request_count"] == 1
+            assert snapshot["latest_provider_response_count"] == len(generations)
+            assert snapshot["latest_input_tokens"] == result.usage.input_tokens
+            assert snapshot["latest_output_tokens"] == result.usage.output_tokens
         else:
             assert len(decisions)==1
             decision = decisions[0]
