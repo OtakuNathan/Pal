@@ -140,3 +140,79 @@ def test_native_identity_initial_defaults_match_independent_legacy_database(nati
     finally:
         service.close()
         native_db.close()
+
+
+def test_complete_native_identity_owner_value_and_prompt_parity(native_module, tmp_path, monkeypatch):
+    import json
+    import random
+    import struct
+    import math
+    from pal.identity.native_service import NativeIdentityService
+
+    path = tmp_path / "identity.sqlite"
+    database = PalV2Database(path)
+    database.initialize((PalPersonaModel, UserPreferencesModel))
+    service = NativeIdentityService(native_module, path)
+    legacy = IdentityService(IdentityRepository())
+    try:
+        assert service.refresh_projection() == (None, None)
+        service.ensure_defaults()
+        assert service.refresh_projection() == legacy.refresh_projection()
+        rng = random.Random(515)
+        floats = [struct.unpack("d", rng.randbytes(8))[0] for _ in range(200)]
+        data = {"wide": 2**1000, "unicode": "\u3000中文🙂\u3000", "nested": {
+            "quote": "'both\"quotes", "space": ["\u00a0", "\u200b", "\u2028", "\x00", "\n", "\t", "\x7f"],
+            "unicode": ["中文", "\U0001f600", "\U000e0001"], "none": None, "truth": True, "false": False,
+            "numbers": [-0.0, 1e-5, 1e-4, 1e15, 1e16, 1e99, 2**90, *[x for x in floats if math.isfinite(x)]],
+        }, "empty": "  ", "null": None}
+        prefs = IdentityRepository().get_user_preferences()
+        prefs.preferences_blob = data
+        prefs.save()
+        expected = legacy.refresh_projection()
+        assert service.refresh_projection() == expected
+        portable = IdentityPromptFragmentProvider(legacy)
+        actual = IdentityPromptFragmentProvider(service)
+        context = PromptAssemblyContext()
+        assert actual.build_prompt_fragments(context) == portable.build_prompt_fragments(context)
+        pinned = service.native_prompt_projection("", refresh=True)[0]
+        with sqlite3.connect(path) as connection:
+            connection.execute("UPDATE pal_personas SET display_name=?", ("New identity",))
+        assert service.native_prompt_projection(pinned, refresh=True)[0] == pinned
+        service.refresh_projection()
+        assert service.native_prompt_projection(pinned, refresh=False)[0] == pinned
+        assert "New identity" in service.native_prompt_projection(pinned, refresh=True)[0]
+
+        def forbidden(*args, **kwargs):
+            pytest.fail("selected native identity used a Python business owner")
+
+        with monkeypatch.context() as patch:
+            for method in ("get_persona", "get_user_preferences", "ensure_defaults", "update_user_preferences"):
+                patch.setattr(IdentityRepository, method, forbidden)
+            patch.setattr(NativeIdentityRepository, "read_profiles", forbidden)
+            patch.setattr(NativeIdentityProjection, "publish", forbidden)
+            service.ensure_defaults()
+            assert service.update_preferences(timezone="Europe/London").preferences_blob == data
+            patch.setattr("pal.identity.native_service.decode_snapshot", forbidden)
+            assert "Timezone: Europe/London" in actual.build_prompt_fragments(context)[1].content
+
+        with sqlite3.connect(path) as connection:
+            connection.execute("UPDATE user_preferences SET preferences_blob=?", ("invalid",))
+        with pytest.raises(NativeIdentityStorageError) as invalid:
+            service.refresh_projection()
+        assert invalid.value.status is StorageCode.INVALID
+        assert invalid.value.extent is StorageExtent.NOT_APPLIED
+        assert service.get_preferences().preferences_blob == data
+        with pytest.raises(NativeIdentityStorageError) as committed:
+            service.update_preferences(timezone="UTC")
+        assert committed.value.status is StorageCode.INVALID
+        assert committed.value.extent is StorageExtent.COMMITTED
+        assert service.get_preferences().timezone == "Europe/London"
+        with sqlite3.connect(path) as connection:
+            connection.execute("UPDATE user_preferences SET preferences_blob=?", (json.dumps(data),))
+        assert service.refresh_projection()[1].timezone == "UTC"
+    finally:
+        service.close()
+        database.close()
+    with pytest.raises(NativeIdentityStorageError) as closed:
+        service.get_persona()
+    assert closed.value.status is StorageCode.UNAVAILABLE

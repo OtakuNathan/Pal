@@ -974,6 +974,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::IdentityProjection::register_all(*state->context, module);
     portal::exports::ReplyStream::register_all(*state->context, module);
     portal::exports::IdentityRepository::register_all(*state->context, module);
+    portal::exports::ResidentIdentity::register_all(*state->context, module);
     portal::export_load_runtime_config(*state->context, module, portal::pal_live::load_runtime_config);
     portal::exports::ResidentManifest::register_all(*state->context, module);
     portal::export_plan_resident_manifest(*state->context, module, portal::pal_live::plan_resident_manifest);
@@ -1071,8 +1072,8 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "USER_ASYNC_ADMISSION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "CHANNEL_PREVIEW_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_V2_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_NATIVE_MASTER_KEY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_ASYNC_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "IDENTITY_PROJECTION_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "IDENTITY_REPOSITORY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "RUNTIME_CONFIG_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "IDENTITY_REPOSITORY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "RESIDENT_IDENTITY_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "RUNTIME_CONFIG_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_RECOVERY_VIEW_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_SHELL_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 2) != 0 ||

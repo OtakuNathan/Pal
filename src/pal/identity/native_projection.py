@@ -59,12 +59,16 @@ class NativeIdentityProjection:
         return self._owner.ready()
 
     def read(self) -> tuple[PalPersonaProfile | None, PalPreferencesProfile | None]:
-        person, prefs = self._owner.read()
-        persona = None if person is None else PalPersonaProfile(
-            person[0], person[1], person[2], person[3], person[4], list(person[5]))
-        preferences = None if prefs is None else PalPreferencesProfile(
-            prefs[0], prefs[1], prefs[2], {key: json.loads(value) for key, value, _ in prefs[3]})
-        return persona, preferences
+        return decode_snapshot(self._owner.read())
 
     def prompt(self, pinned: str, *, refresh: bool) -> tuple[str, str]:
         return self._owner.prompt((pinned, refresh))
+
+
+def decode_snapshot(value: SnapshotValue) -> tuple[PalPersonaProfile | None, PalPreferencesProfile | None]:
+    person, prefs = value
+    persona = None if person is None else PalPersonaProfile(
+        person[0], person[1], person[2], person[3], person[4], list(person[5]))
+    preferences = None if prefs is None else PalPreferencesProfile(
+        prefs[0], prefs[1], prefs[2], {key: json.loads(value) for key, value, _ in prefs[3]})
+    return persona, preferences

@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 from pal.core.module_registry import MODULE_TIER_CORE_FOUNDATION, ModuleHandle
 from pal.execution.tool_facade import ToolGuidance
-from pal.identity.service import IdentityService
+from pal.identity.contracts import IdentityServicePort
 from pal.shared import (
     INTROSPECTION_NAMESPACE,
     IntrospectionCall,
@@ -39,7 +39,7 @@ class IdentitySnapshot:
 )
 @dataclass
 class IdentityIntrospectionProvider:
-    service: IdentityService
+    service: IdentityServicePort
     module_id: str = "identity"
 
     def show(self, call: IntrospectionCall) -> IntrospectionResult:
@@ -66,7 +66,7 @@ def inspect_identity(provider: IdentityIntrospectionProvider) -> IdentitySnapsho
     )
 
 
-def register_with_core(context: MainContext, service: IdentityService) -> ModuleHandle:
+def register_with_core(context: MainContext, service: IdentityServicePort) -> ModuleHandle:
     from pal.identity.prompt import IdentityPromptFragmentProvider
 
     service.refresh_projection()
@@ -97,7 +97,7 @@ def register_with_core(context: MainContext, service: IdentityService) -> Module
     return handle
 
 
-def configuration_snapshot(service: IdentityService, params: dict) -> dict:
+def configuration_snapshot(service: IdentityServicePort, params: dict) -> dict:
     if params:
         raise ValueError("inspect takes no arguments")
     persona, preferences = service.get_persona(), service.get_preferences()

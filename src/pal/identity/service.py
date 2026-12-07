@@ -20,6 +20,10 @@ class IdentityService(IdentityServicePort):
     _preferences_projection: PalPreferencesProfile | None = field(default=None, init=False, repr=False)
     _projection_loaded: bool = field(default=False, init=False, repr=False)
 
+    @property
+    def native_prompt_supported(self) -> bool:
+        return self.native_projection is not None
+
     def ensure_defaults(self) -> None:
         self.repository.ensure_defaults()
         self.refresh_projection()

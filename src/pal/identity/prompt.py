@@ -2,20 +2,20 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from pal.identity.service import IdentityService
+from pal.identity.contracts import IdentityServicePort
 from pal.shared import PromptAssemblyContext, PromptFragment, PromptFragmentProvider
 
 
 @dataclass
 class IdentityPromptFragmentProvider(PromptFragmentProvider):
-    service: IdentityService
+    service: IdentityServicePort
     provider_id: str = "identity.prompt.default"
     module_id: str = "identity"
     _system_identity_content: str = field(init=False, repr=False)
     _native: bool = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        self._native = getattr(self.service, "native_projection", None) is not None
+        self._native = bool(getattr(self.service, "native_prompt_supported", False))
         if self._native:
             self._system_identity_content, _ = self.service.native_prompt_projection("", refresh=True)
             return

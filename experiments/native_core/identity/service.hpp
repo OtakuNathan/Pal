@@ -1,0 +1,24 @@
+#pragma once
+#include "profile_codec.hpp"
+#include "repository.hpp"
+#include <type_traits>
+
+namespace pal::native_v1::identity {
+struct RefreshIdentity {};
+struct ReadProjection {};
+using ServiceCommand = std::variant<RefreshIdentity, ReadProjection, EnsureDefaults, UpdateTimezone, PromptSelection>;
+struct ServiceReply {
+  StorageReply storage;
+  Snapshot snapshot{};
+  PromptText prompt{};
+};
+class ResidentIdentityOwner {
+  Repository repository_;
+  ProjectionOwner projection_;
+  ServiceReply refresh(StorageReply prior = {});
+
+public:
+  StorageReply configure(std::string path);
+  ServiceReply apply(ServiceCommand command);
+};
+}

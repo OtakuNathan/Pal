@@ -1,4 +1,5 @@
 #include "repository_lane.hpp"
+#include "service.hpp"
 #include <unistd.h>
 #if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
 #error Identity repository must compile without exceptions
@@ -48,5 +49,33 @@ int main() {
     if(refused.code != StorageCode::storage || refused.extent != StorageExtent::not_applied) return 12;
     empty = lane.apply(ReadIdentity{});
     if(!empty || empty.rows.persona || empty.rows.preferences) return 13;
+  }
+  if(sqlite3_exec(db.get(), "DROP TRIGGER refuse_identity", nullptr, nullptr, nullptr) != SQLITE_OK) return 14;
+  {
+    IdentityLane<ResidentIdentityOwner> lane(path);
+    if(!lane.status()) return 15;
+    auto empty = lane.apply(ServiceCommand(ReadProjection{}));
+    if(!empty.storage || empty.snapshot.persona || empty.snapshot.preferences) return 16;
+    auto seeded = lane.apply(ServiceCommand(EnsureDefaults{"seed"}));
+    if(!seeded.storage || seeded.storage.extent != StorageExtent::committed || !seeded.snapshot.persona || !seeded.snapshot.preferences) return 17;
+    if(sqlite3_exec(db.get(), "UPDATE user_preferences SET preferences_blob='{\"large\":123456789012345678901,\"nested\":[true,null,\"中\"]}'", nullptr,
+                    nullptr, nullptr) != SQLITE_OK)
+      return 18;
+    auto updated = lane.apply(ServiceCommand(UpdateTimezone{std::string("UTC"), "updated"}));
+    if(!updated.storage || updated.storage.extent != StorageExtent::committed || updated.snapshot.preferences->timezone != "UTC") return 19;
+    auto prompt = lane.apply(ServiceCommand(PromptSelection{"pinned", false}));
+    if(!prompt.storage || prompt.prompt.system != "pinned" || prompt.prompt.developer.find("large: 123456789012345678901") == std::string::npos ||
+       prompt.prompt.developer.find("nested: [True, None, '中']") == std::string::npos)
+      return 20;
+    if(sqlite3_exec(db.get(), "UPDATE user_preferences SET preferences_blob='invalid'", nullptr, nullptr, nullptr) != SQLITE_OK) return 21;
+    auto invalid = lane.apply(ServiceCommand(RefreshIdentity{}));
+    if(invalid.storage.code != StorageCode::invalid || invalid.storage.extent != StorageExtent::not_applied) return 22;
+    auto stable = lane.apply(ServiceCommand(PromptSelection{"pinned", false}));
+    if(!stable.storage || stable.prompt.developer != prompt.prompt.developer) return 23;
+    auto committed = lane.apply(ServiceCommand(UpdateTimezone{std::string("Europe/London"), "committed"}));
+    if(committed.storage.code != StorageCode::invalid || committed.storage.extent != StorageExtent::committed) return 24;
+    if(sqlite3_exec(db.get(), "UPDATE user_preferences SET preferences_blob='{}'", nullptr, nullptr, nullptr) != SQLITE_OK) return 25;
+    auto repaired = lane.apply(ServiceCommand(RefreshIdentity{}));
+    if(!repaired.storage || repaired.snapshot.preferences->timezone != "Europe/London") return 26;
   }
 }

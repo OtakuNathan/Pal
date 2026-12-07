@@ -12,8 +12,8 @@
 #include <semaphore>
 
 namespace pal::native_v1::identity {
-class RepositoryLane {
-  using Cell = execution::OwnerCell<Repository>;
+template <class Owner> class IdentityLane {
+  using Cell = execution::OwnerCell<Owner>;
   using Executor = flux_foundry::uv_executor;
   using Task = flux_foundry::task_wrapper_sbo;
   std::optional<std::string> path_;
@@ -25,10 +25,10 @@ class RepositoryLane {
   std::unique_ptr<Cell> owner_;
   StorageReply init_{StorageCode::unavailable};
   bool started_ = false;
-  static void entry(void* raw) noexcept { static_cast<RepositoryLane*>(raw)->run(); }
+  static void entry(void* raw) noexcept { static_cast<IdentityLane*>(raw)->run(); }
   void run() noexcept {
     owner_ = std::make_unique<Cell>();
-    init_ = owner_->write([path = std::move(*path_)](Repository& owner) mutable { return owner.configure(std::move(path)); });
+    init_ = owner_->write([path = std::move(*path_)](Owner& owner) mutable { return owner.configure(std::move(path)); });
     path_.reset();
     if(!init_) {
       owner_.reset();
@@ -57,7 +57,7 @@ class RepositoryLane {
   }
 
 public:
-  explicit RepositoryLane(std::string path) : path_(std::move(path)) {
+  explicit IdentityLane(std::string path) : path_(std::move(path)) {
     if(!replies_) {
       init_ = {StorageCode::unavailable, UV_ENOMEM};
       return;
@@ -69,27 +69,29 @@ public:
     started_ = true;
     ready_.acquire();
   }
-  RepositoryLane(RepositoryLane const&) = delete;
-  RepositoryLane& operator=(RepositoryLane const&) = delete;
-  ~RepositoryLane() {
+  IdentityLane(IdentityLane const&) = delete;
+  IdentityLane& operator=(IdentityLane const&) = delete;
+  ~IdentityLane() {
     if(started_) {
       if(executor_) executor_->close();
       if(uv_thread_join(&thread_) != 0) std::terminate();
     }
   }
   [[nodiscard]] StorageReply status() const { return init_; }
-  [[nodiscard]] StorageReply apply(StorageCommand value) noexcept {
-    if(!init_) return init_;
+  template <class Command> [[nodiscard]] auto apply(Command value) noexcept {
+    using Reply = decltype(std::declval<Owner&>().apply(std::move(value)));
+    if(!init_) return Reply{init_};
     auto ticket = replies_.try_reserve();
-    if(!ticket) return {StorageCode::busy};
+    if(!ticket) return Reply{StorageReply{StorageCode::busy}};
     Task task{[this, ticket = *ticket, value = std::move(value)]() mutable noexcept {
-      replies_.complete(ticket, owner_->write([value = std::move(value)](Repository& owner) mutable { return owner.apply(std::move(value)); }));
+      replies_.complete(ticket, owner_->write([value = std::move(value)](Owner& owner) mutable { return owner.apply(std::move(value)); }));
     }};
     if(executor_->try_dispatch_batch(&task, 1) != 1) {
       replies_.refuse(*ticket);
-      return {StorageCode::busy};
+      return Reply{StorageReply{StorageCode::busy}};
     }
-    return replies_.take<StorageReply>(*ticket);
+    return replies_.take<Reply>(*ticket);
   }
 };
+using RepositoryLane = IdentityLane<Repository>;
 }

@@ -23,6 +23,7 @@ from pal.execution import register_with_core as register_execution_with_core
 from pal.failure import FailureRuntime, register_with_core as register_failure_with_core
 from pal.foundation import PalV2Database
 from pal.identity import IdentityRepository, IdentityService, register_with_core as register_identity_with_core
+from pal.identity.contracts import IdentityServicePort
 from pal.llm.native_settings import NativeRuntimeSettingsRepository
 from pal.llm.native_endpoint_catalog import NativeLLMEndpointRepository
 from pal.llm.native_usage import NativeUsageLedger
@@ -51,7 +52,7 @@ class StubRuntimeHandle:
     core: PalCore | NativeCoreHost
     channel_runtime: ChannelRuntime
     channel_provider_manager: ChannelEndpointProviderManager
-    identity_service: IdentityService
+    identity_service: IdentityServicePort
     llm_runtime: LLMRuntime
     memory_service: MemoryService
     plugin_host: PluginHost
@@ -146,12 +147,10 @@ def compose_runtime(
     from pal.core.main_context import MainContext
     from pal.execution.backend import build_execution_runtime
     native_profile = select_native_profile(native_module, registration.runtime.runtime_root, os.environ)
-    from pal.identity.native_projection import NativeIdentityProjection
-    from pal.identity.native_repository import NativeIdentityRepository
-    identity_service = IdentityService(
-        repository=(NativeIdentityRepository(native_module, registration.runtime.db_path)
-                    if native_module is not None else IdentityRepository()),
-        native_projection=NativeIdentityProjection(native_module) if native_module is not None else None,
+    from pal.identity.native_service import NativeIdentityService
+    identity_service: IdentityServicePort = (
+        NativeIdentityService(native_module, registration.runtime.db_path)
+        if native_module is not None else IdentityService(IdentityRepository())
     )
     if native_core:
         logging.getLogger(__name__).info("native resident composition %s", asdict(native_profile))

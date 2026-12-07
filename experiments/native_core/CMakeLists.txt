@@ -226,6 +226,27 @@ if(PAL_NATIVE_BUILD_LIVE OR PAL_NATIVE_BUILD_RESIDENT_OWNER)
         target_compile_definitions(pal_native_config PRIVATE PAL_NATIVE_REQUIRE_CONFIG_NOEXCEPT=1)
     endif()
     target_link_libraries(pal_native_resident_owner PUBLIC pal_native_config)
+    # The complete identity owner uses a build-time Unicode table, not a Python
+    # runtime converter, for the legacy display spelling of persisted values.
+    find_package(nlohmann_json 3.11 REQUIRED)
+    find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+    find_package(Python3 3.11 COMPONENTS Interpreter REQUIRED)
+    set(PAL_NATIVE_IDENTITY_PRINTABLE "${CMAKE_CURRENT_BINARY_DIR}/generated/identity_printable.inc")
+    add_custom_command(OUTPUT "${PAL_NATIVE_IDENTITY_PRINTABLE}"
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/identity/generate_printable.py" "${PAL_NATIVE_IDENTITY_PRINTABLE}"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/identity/generate_printable.py" "${Python3_EXECUTABLE}" VERBATIM)
+    find_package(SQLite3 3.24 REQUIRED)
+    add_library(pal_native_identity_owner STATIC identity/profile_codec.cpp identity/service.cpp "${PAL_NATIVE_IDENTITY_PRINTABLE}")
+    set_target_properties(pal_native_identity_owner PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_include_directories(pal_native_identity_owner PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/identity
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    target_link_libraries(pal_native_identity_owner PRIVATE nlohmann_json::nlohmann_json OpenSSL::Crypto SQLite::SQLite3)
+    target_compile_definitions(pal_native_identity_owner PRIVATE JSON_NOEXCEPTION)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(pal_native_identity_owner PRIVATE -fno-exceptions)
+        target_compile_definitions(pal_native_identity_owner PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+    endif()
+    target_link_libraries(pal_native_resident_owner PUBLIC pal_native_identity_owner)
     find_package(nlohmann_json 3.11 REQUIRED)
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)
     pal_native_require(PAL_NATIVE_CCTZ_SOURCE_DIR "${PAL_NATIVE_CCTZ_PIN}" "CCTZ")
@@ -278,6 +299,7 @@ if(PAL_NATIVE_BUILD_APP)
 
     list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/kernel/resident[.]cpp$")
     list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/config/runtime_config[.]cpp$")
+    list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/identity/(profile_codec|service)[.]cpp$")
     list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/persistence/resident_manifest[.]cpp$")
     list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/persistence/memory_checkpoint_metadata[.]cpp$")
     list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/persistence/archive_plan[.]cpp$")
@@ -461,7 +483,7 @@ if(PAL_NATIVE_BUILD_TESTS)
             ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/identity_repository_driver.cpp)
         target_include_directories(native_identity_repository_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/identity
             ${CMAKE_CURRENT_SOURCE_DIR}/include ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
-        target_link_libraries(native_identity_repository_driver PRIVATE SQLite::SQLite3 nlohmann_json::nlohmann_json
+        target_link_libraries(native_identity_repository_driver PRIVATE pal_native_identity_owner SQLite::SQLite3 nlohmann_json::nlohmann_json
             ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
             target_compile_options(native_identity_repository_driver PRIVATE -fno-exceptions)
