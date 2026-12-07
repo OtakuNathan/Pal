@@ -983,6 +983,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MODEL_EFFORT_SETTINGS_OWNER_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_EFFORT_SETTINGS_BATCH_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_ENDPOINT_CATALOG_ENABLED", model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_ENDPOINT_CATALOG_REVISION_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_USAGE_LEDGER_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_INITIAL_COUNT_SETTLEMENT_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_ANCHOR_SOURCE_ENABLED", model_enabled) != 0 ||

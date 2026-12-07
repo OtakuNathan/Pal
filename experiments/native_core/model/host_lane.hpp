@@ -733,6 +733,8 @@ public:
         streams_(capacity, recovery_owner_), lefts_(capacity * 4), budgets_(256), capacity_(capacity), cache_retirements_(capacity) {}
   settings::Reply apply_settings(settings::Command value) noexcept { return settings_.apply(std::move(value)); }
   endpoints::Inventory read_endpoint_catalog(endpoints::Query value) noexcept { return settings_.catalog(value); }
+  endpoints::RevisionInventory read_endpoint_catalog_revision(endpoints::RevisionQuery value) noexcept { return settings_.catalog_revision(std::move(value)); }
+
   settings::EffortResolution resolve_configured_effort(settings::EffortQuery value) noexcept { return settings::resolve_effort(settings_, std::move(value)); }
   settings::EffortBatchResolution resolve_configured_effort_batch(settings::EffortBatchQuery value) noexcept {
     return settings::resolve_effort_batch(settings_, std::move(value));
@@ -2319,6 +2321,11 @@ public:
     return wait<endpoints::Inventory>([value](ModelHostState& state, auto done) mutable { done(state.read_endpoint_catalog(value)); },
                                       {settings::Code::unavailable, 0, "native model owner closed"},
                                       {settings::Code::busy, 0, "native model owner queue full"});
+  }
+  endpoints::RevisionInventory read_endpoint_catalog_revision(endpoints::RevisionQuery value) noexcept {
+    return wait<endpoints::RevisionInventory>(
+        [value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.read_endpoint_catalog_revision(std::move(value))); },
+        {settings::Code::unavailable, 0, "native model owner closed"}, {settings::Code::busy, 0, "native model owner queue full"});
   }
   settings::EffortBatchResolution resolve_configured_effort_batch(settings::EffortBatchQuery value) noexcept {
     return wait<settings::EffortBatchResolution>(

@@ -20,6 +20,7 @@ struct Row {
 #undef PAL_ENDPOINT_INT
 #undef PAL_ENDPOINT_BOOL
 #undef PAL_ENDPOINT_JSON
+  bool operator==(Row const&) const = default;
 };
 struct Query {
   bool enabled_only = true;
@@ -31,4 +32,23 @@ struct Inventory {
   std::vector<Row> rows;
   explicit operator bool() const noexcept { return code == settings::Code::ok; }
 };
+struct RevisionKey {
+  std::string endpoint_id;
+  std::uint64_t token{};
+};
+struct RevisionQuery {
+  bool enabled_only = true;
+  std::vector<RevisionKey> known;
+};
+struct RevisionRow {
+  RevisionKey key;
+  std::optional<Row> changed;
+};
+struct RevisionInventory {
+  settings::Code code = settings::Code::ok;
+  int sqlite_code = 0;
+  std::string diagnostic;
+  std::vector<RevisionRow> rows;
+};
+
 }

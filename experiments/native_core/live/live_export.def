@@ -1102,6 +1102,9 @@ BEGIN_CLASS(pal_live, ModelHost)
     BEGIN_MEMBER_CALLABLE_GROUP(read_endpoint_catalog)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::endpoints::Inventory, ::pal::native_v1::model::endpoints::Query)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read_endpoint_catalog_revision)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::endpoints::RevisionInventory, ::pal::native_v1::model::endpoints::RevisionQuery)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(resolve_configured_effort_batch)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::settings::EffortBatchResolution, ::pal::native_v1::model::settings::EffortBatchQuery)
     END_MEMBER_CALLABLE_GROUP

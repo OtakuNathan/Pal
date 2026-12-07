@@ -71,5 +71,6 @@ PAL_HOST_CALL(resolve_configured_effort, settings::EffortResolution, settings::E
 PAL_HOST_CALL(resolve_configured_effort_batch, settings::EffortBatchResolution, settings::EffortBatchQuery)
 
 PAL_HOST_CALL(read_endpoint_catalog, endpoints::Inventory, endpoints::Query)
+PAL_HOST_CALL(read_endpoint_catalog_revision, endpoints::RevisionInventory, endpoints::RevisionQuery)
 
 PAL_HOST_CALL(apply_usage, usage::Reply, usage::Command)

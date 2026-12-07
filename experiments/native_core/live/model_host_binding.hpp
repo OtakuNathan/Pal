@@ -168,6 +168,10 @@ public:
     Unlock unlock;
     return lane_->read_endpoint_catalog(value);
   }
+  auto read_endpoint_catalog_revision(::pal::native_v1::model::endpoints::RevisionQuery value) noexcept {
+    Unlock unlock;
+    return lane_->read_endpoint_catalog_revision(std::move(value));
+  }
   auto resolve_configured_effort_batch(::pal::native_v1::model::settings::EffortBatchQuery value) noexcept {
     Unlock unlock;
     return lane_->resolve_configured_effort_batch(std::move(value));

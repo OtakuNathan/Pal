@@ -20,7 +20,7 @@ from pal.llm.compaction import native_origin
 from pal.llm.native_message_envelope import NativeMessageEnvelopeError, native_message_shell
 from pal.llm.native_selection_commit import NativeSelectionCommit, compile_switch_advice
 from pal.llm.native_settings import SettingsCommand, SettingsReceipt, EffortQuery, EffortReceipt, EffortBatchReceipt
-from pal.llm.native_endpoint_catalog import EndpointCatalogReceipt
+from pal.llm.native_endpoint_catalog import EndpointCatalogReceipt, EndpointRevisionQuery, EndpointRevisionReceipt
 from pal.llm.native_usage import UsageCommand, UsageReceipt
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.output_recovery import RecoveryPolicyInput, OutputRecoverySettings
@@ -1009,6 +1009,7 @@ class NativeModelBinding(Protocol):
     def resolve_configured_effort_batch(self, value: tuple[EffortQuery, ...]) -> EffortBatchReceipt: ...
     def apply_settings(self, value: SettingsCommand) -> SettingsReceipt: ...
     def read_endpoint_catalog(self, enabled_only: bool) -> EndpointCatalogReceipt: ...
+    def read_endpoint_catalog_revision(self, query: EndpointRevisionQuery) -> EndpointRevisionReceipt: ...
     def apply_usage(self, value: UsageCommand) -> UsageReceipt: ...
     def status(self) -> tuple[int, int]: ...
     def keepalive_account(self, command: KeepaliveAccountCommand) -> KeepaliveAccountValue: ...
@@ -1128,6 +1129,7 @@ class NativeCompactAdmission(Protocol):
 class NativeModelModule(Protocol):
     MODEL_SETTINGS_STORE_ENABLED: int
     MODEL_ENDPOINT_CATALOG_ENABLED: int
+    MODEL_ENDPOINT_CATALOG_REVISION_ENABLED: int
     MODEL_USAGE_LEDGER_ENABLED: int
     MODEL_SWITCH_ASSESSMENT_ENABLED: int
     def compile_model_retry_policy(self, value: tuple[int, int, int, int, int, bool, bool, bool, int, int, int]) -> tuple[int, bool, bool, int]: ...
@@ -1442,6 +1444,7 @@ class NativeModelHost:
         self.owns_effort_resolution = getattr(binding_module, "MODEL_EFFORT_SETTINGS_OWNER_ENABLED", 0) == 1
         self.owns_effort_batch = getattr(binding_module, "MODEL_EFFORT_SETTINGS_BATCH_ENABLED", 0) == 1
         self.owns_endpoint_catalog = getattr(binding_module, "MODEL_ENDPOINT_CATALOG_ENABLED", 0) == 1
+        self.owns_endpoint_catalog_revision = getattr(binding_module, "MODEL_ENDPOINT_CATALOG_REVISION_ENABLED", 0) == 1
         self.owns_usage_ledger = getattr(binding_module, "MODEL_USAGE_LEDGER_ENABLED", 0) == 1
         try:
             self.owns_switch_assessment = binding_module.MODEL_SWITCH_ASSESSMENT_ENABLED == 1
@@ -2839,6 +2842,11 @@ class NativeModelHost:
         if not self.owns_endpoint_catalog:
             raise LLMTransportError("native endpoint catalogue unavailable")
         return self._require().read_endpoint_catalog(enabled_only)
+
+    def read_endpoint_catalog_revision(self, query: EndpointRevisionQuery) -> EndpointRevisionReceipt:
+        if not self.owns_endpoint_catalog_revision:
+            raise LLMTransportError("native endpoint catalogue revision unavailable")
+        return self._require().read_endpoint_catalog_revision(query)
 
     def resolve_configured_effort_batch(self, value: tuple[EffortQuery, ...]) -> EffortBatchReceipt:
         if not self.owns_effort_batch:

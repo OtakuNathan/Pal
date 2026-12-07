@@ -39,4 +39,41 @@ template <> struct py_backend::converter<::pal::native_v1::model::endpoints::Inv
                                                     py_backend::converter<std::string>::to(ctx, std::move(value.diagnostic)), rows.release()));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::endpoints::RevisionQuery> {
+  static optional<::pal::native_v1::model::endpoints::RevisionQuery> from(context_t& ctx, PyObject* value) {
+    using namespace ::pal::native_v1::model::endpoints;
+    using namespace catalog_py_detail;
+    if(!tuple(value, 2)) return {};
+    auto* enabled = PyTuple_GET_ITEM(value, 0);
+    auto* known = PyTuple_GET_ITEM(value, 1);
+    if(!PyBool_Check(enabled) || !PyTuple_CheckExact(known)) return {};
+    RevisionQuery input{enabled == Py_True, {}};
+    input.known.reserve(PyTuple_GET_SIZE(known));
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(known); ++i) {
+      auto* row = PyTuple_GET_ITEM(known, i);
+      if(!tuple(row, 2)) return {};
+      auto id = text(ctx, PyTuple_GET_ITEM(row, 0));
+      auto token = history_py_detail::integer(PyTuple_GET_ITEM(row, 1));
+      if(!id || !token) return {};
+      input.known.push_back({std::move(*id), *token});
+    }
+    return optional<RevisionQuery>(std::move(input));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::endpoints::RevisionInventory> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::endpoints::RevisionInventory value) {
+    using history_py_detail::checked;
+    py_backend::object_ref rows(checked(PyTuple_New(value.rows.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < value.rows.size(); ++i) {
+      auto& row = value.rows[i];
+      auto* changed = row.changed ? endpoint_py_detail::row_to(ctx, std::move(*row.changed)) : Py_NewRef(Py_None);
+      PyTuple_SET_ITEM(rows.get(), i,
+                       checked(Py_BuildValue("(NKN)", converter<std::string>::to(ctx, std::move(row.key.endpoint_id)),
+                                             static_cast<unsigned long long>(row.key.token), changed)));
+    }
+    return checked(
+        Py_BuildValue("(iiNN)", static_cast<int>(value.code), value.sqlite_code, converter<std::string>::to(ctx, std::move(value.diagnostic)), rows.release()));
+  }
+};
+
 }

@@ -64,6 +64,14 @@ int main() {
     return 15;
   auto all = store.catalog({false});
   if(!all || all.rows.size() != 2 || all.rows.front().endpoint_id != "openai-b" || all.rows.front().enabled) return 16;
+  auto first = store.catalog_revision({true, {}});
+  if(first.code != Code::ok || first.rows.size() != 1 || !first.rows[0].changed) return 30;
+  auto key = first.rows[0].key;
+  auto warm = store.catalog_revision({true, {key}});
+  if(warm.code != Code::ok || warm.rows.size() != 1 || warm.rows[0].changed || warm.rows[0].key.token != key.token) return 31;
+  if(sqlite3_exec(db.get(), "UPDATE llm_endpoints SET notes='new' WHERE endpoint_id='openai-a'", nullptr, nullptr, nullptr) != SQLITE_OK) return 32;
+  auto changed = store.catalog_revision({true, {key}});
+  if(changed.code != Code::ok || changed.rows.size() != 1 || !changed.rows[0].changed || changed.rows[0].key.token == key.token) return 33;
   if(sqlite3_exec(db.get(), "UPDATE llm_endpoints SET priority='bad' WHERE endpoint_id='openai-a'", nullptr, nullptr, nullptr) != SQLITE_OK) return 17;
   auto invalid = store.catalog({true});
   if(invalid.code != Code::invalid || !invalid.rows.empty()) return 18;

@@ -2,6 +2,8 @@
 #include "pal_native/endpoint_catalog_values.hpp"
 #include "pal_native/sqlite_helpers.hpp"
 #include <utility>
+#include <map>
+#include <limits>
 
 namespace pal::native_v1::model::endpoints {
 namespace catalog_detail {
@@ -94,4 +96,83 @@ inline Inventory read_catalog(sqlite3* database, Query query) {
   if(code != SQLITE_DONE) return catalog_detail::failure(sqlite3_extended_errcode(database));
   return result;
 }
+// The owner retains one bounded raw catalogue inventory. Only exact
+// row equality can authorize reuse; a revision is not a content hash.
+class RevisionCatalog {
+  struct Cached {
+    std::uint64_t token{};
+    Row row;
+  };
+  std::map<std::string, Cached, std::less<>> cached_;
+  std::uint64_t next_token_ = 1;
+  static constexpr std::size_t cache_budget = 4ull * 1024 * 1024;
+  static std::optional<std::size_t> row_cost(Row const& row, std::size_t available) {
+    auto remaining = available;
+    auto charge = [&](std::size_t n) {
+      if(n > remaining) return false;
+      remaining -= n;
+      return true;
+    };
+    if(!charge(sizeof(Cached) + sizeof(std::string)) || !charge(row.endpoint_id.size())) return {};
+#define PAL_ENDPOINT_TEXT(field)                                                                                                                               \
+  if(!charge(row.field.size())) return {};
+#define PAL_ENDPOINT_OPTIONAL_TEXT(field)                                                                                                                      \
+  if(row.field && !charge(row.field->size())) return {};
+#define PAL_ENDPOINT_OPTIONAL_INT(field)
+#define PAL_ENDPOINT_INT(field)
+#define PAL_ENDPOINT_BOOL(field)
+#define PAL_ENDPOINT_JSON(field) PAL_ENDPOINT_TEXT(field)
+#include "pal_native/endpoint_catalog_fields.def"
+#undef PAL_ENDPOINT_TEXT
+#undef PAL_ENDPOINT_OPTIONAL_TEXT
+#undef PAL_ENDPOINT_OPTIONAL_INT
+#undef PAL_ENDPOINT_INT
+#undef PAL_ENDPOINT_BOOL
+#undef PAL_ENDPOINT_JSON
+    return available - remaining;
+  }
+
+public:
+  RevisionInventory read(sqlite3* database, RevisionQuery query) {
+    std::map<std::string, std::uint64_t, std::less<>> known;
+    for(auto& key : query.known)
+      if(!key.token || !known.emplace(std::move(key.endpoint_id), key.token).second)
+        return {settings::Code::invalid, 0, "invalid native endpoint catalogue cursor"};
+    auto read = read_catalog(database, {query.enabled_only});
+    if(!read) return {read.code, read.sqlite_code, std::move(read.diagnostic)};
+    RevisionInventory result;
+    result.rows.reserve(read.rows.size());
+    std::map<std::string, Cached, std::less<>> next;
+    auto token = next_token_;
+    auto remaining = cache_budget;
+    for(auto& row : read.rows) {
+      auto identity = row.endpoint_id;
+      auto old = cached_.find(identity);
+      auto prior = known.find(identity);
+      bool same = old != cached_.end() && old->second.row == row;
+      std::uint64_t revision{};
+      if(same) revision = old->second.token;
+      else {
+        if(!token || token == std::numeric_limits<std::uint64_t>::max()) return {settings::Code::invalid, 0, "native endpoint catalogue revision exhausted"};
+        revision = token++;
+      }
+      bool reuse = same && prior != known.end() && prior->second == revision;
+      // The complete detached inventory is returned in SQLite order. Raw
+      // JSON columns cross Portal only for an unacknowledged exact revision.
+      auto cost = row_cost(row, remaining);
+      if(cost) {
+        remaining -= *cost;
+        result.rows.push_back({{identity, revision}, reuse ? std::nullopt : std::optional<Row>(row)});
+        if(!next.emplace(std::move(identity), Cached{revision, std::move(row)}).second)
+          return {settings::Code::invalid, 0, "duplicate native endpoint catalogue identity"};
+      } else {
+        result.rows.push_back({{std::move(identity), revision}, reuse ? std::nullopt : std::optional<Row>(std::move(row))});
+      }
+    }
+    cached_ = std::move(next);
+    next_token_ = token;
+    return result;
+  }
+};
+
 }

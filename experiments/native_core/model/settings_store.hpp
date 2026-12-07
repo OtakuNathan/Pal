@@ -36,6 +36,7 @@ class Store {
   // Single model FF owner lane. SQLite handles are not shared with the
   // Python provisioning connection or another owner thread.
   detail::Database database_;
+  endpoints::RevisionCatalog catalog_revisions_;
   Reply read_key(std::string key) {
     sqlite3_stmt* raw = nullptr;
     auto code = sqlite3_prepare_v2(database_.get(), detail::select_sql, -1, &raw, nullptr);
@@ -97,6 +98,10 @@ public:
     return {};
   }
   [[nodiscard]] endpoints::Inventory catalog(endpoints::Query query) { return endpoints::read_catalog(database_.get(), query); }
+  [[nodiscard]] endpoints::RevisionInventory catalog_revision(endpoints::RevisionQuery query) {
+    return catalog_revisions_.read(database_.get(), std::move(query));
+  }
+
   [[nodiscard]] Reply read(Read value) {
     if(!database_) return {Code::unavailable};
     auto key = detail::setting_key(std::move(value.key));
