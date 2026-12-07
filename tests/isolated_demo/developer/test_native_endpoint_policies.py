@@ -156,6 +156,7 @@ from pal.llm.repository import LLMEndpointRepository
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.compaction import native_origin
 from pal.llm.replay_compatibility import compatible_replay_bindings
+from pal.llm.model_adapter import bind_model_adapter
 database = PalV2Database(Path(sys.argv[1]))
 database.initialize((LLMEndpointModel, PalRuntimeSettingModel))
 repo = LLMEndpointRepository()
@@ -174,7 +175,8 @@ for index, suffix in enumerate(("sol","terra","luna"),2):
 add("foreign","gpt-5.6-sol",6,key="OTHER_SYNTHETIC_REF")
 rows = [LLMEndpointSpec.from_value(row) for row in repo.list_enabled()]
 print(json.dumps([{"endpoint":row.endpoint_id,"origin":native_origin(row),"bindings":compatible_replay_bindings(row,rows),
-                   "capabilities":row.to_payload()["capabilities_blob"]} for row in rows],ensure_ascii=False))
+                   "capabilities":row.to_payload()["capabilities_blob"],
+                   "compact_mode":bind_model_adapter(row).compaction_strategy} for row in rows],ensure_ascii=False))
 database.close()
 """
     expected = subprocess.run([sys.executable, "-c", program, str(db)], cwd=legacy_root,
@@ -192,6 +194,8 @@ database.close()
         assert native["metadata"]["route_origin"] == old["origin"]
         assert native["metadata"]["replay_compatible_bindings"] == old["bindings"]
         assert native["accepted"] == len(old["bindings"])
+        assert native["compact_mode"] == ("opaque_window" if old["compact_mode"] == "openai_responses" else "semantic_checkpoint")
+        assert 0 < native["compact_visible_tokens"] <= 20000
         assert json.loads(native["metadata"]["capabilities_wire"]) == old["capabilities"]
     with sqlite3.connect(db) as connection:
         assert connection.execute("SELECT COUNT(*) FROM pal_runtime_settings").fetchone()[0] == 0

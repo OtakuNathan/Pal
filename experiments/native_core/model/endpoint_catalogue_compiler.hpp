@@ -90,6 +90,13 @@ inline std::variant<HostCatalogUpdate, HostEndpointPolicyInventory> compile_boun
     facts.generation_rules = HostGenerationRules{output, cold.reasoning_context, record.policy.effort_allowed, declaration.default_level};
     facts.budget_rules = HostBudgetRules{route.physical_window, route.max_input, route.standard_input,
                                          static_cast<std::uint64_t>(row.context_window.value_or(0)), !route.counter.empty()};
+    if(route.compact != "semantic_checkpoint" && route.compact != "openai_responses")
+      return endpoint_policy::refuse(HostEndpointPolicyCode::policy, row.endpoint_id, "unsupported selected compact route");
+    auto target = route.physical_window;
+    for(auto bound : {route.max_input, route.standard_input, static_cast<std::uint64_t>(row.context_window.value_or(0))})
+      if(bound) target = target ? std::min(target, bound) : bound;
+    facts.compact_route = HostCompactRoute{route.compact == "semantic_checkpoint" ? HostCompactMode::semantic_checkpoint : HostCompactMode::opaque_window,
+                                           target ? std::max<std::uint64_t>(1, std::min<std::uint64_t>(20000, target / 2)) : 20000};
     facts.supports_vision = row.supports_vision;
     facts.recovery_rules = HostRecoveryRules{cold.recovery_enabled, std::min(output, ::pal::native_v1::model::policy::maximum_output_tokens),
                                              std::min(cold.recovery_upper, ::pal::native_v1::model::policy::maximum_output_tokens), cold.recovery_attempts};

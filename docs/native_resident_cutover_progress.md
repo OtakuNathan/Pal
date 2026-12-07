@@ -4305,3 +4305,39 @@ The Memory archive lifecycle is composed; actual model-generated compact
 candidate/opaque install and DialogueOwner orchestration including
 startup/archive recovery and failure boundaries are still open. No
 production activation.
+
+### Native semantic checkpoint generation (ordinary dialogue subset)
+
+The persisted endpoint catalogue now retains the compact mode declared by
+the selected assembly SO, together with a cold upper bound for the visible
+checkpoint estimate. The same generation/digest/owner binding exposes the
+mode to the compact caller. It does not infer a strategy from the shape
+or model name in the resident. A semantic request uses the actual detached
+frozen L seal and one newly encoded instruction message, with an empty
+tool surface and a separate compact scope. Native host preparation retains
+the exact detached seal and checks the selected route again at opening;
+a mismatched seal refuses before provider submission. The summary is
+admitted only after a completed ordinary assistant text response and
+physical close, and is validated against the existing portable checkpoint
+schema and the estimated visible bound before it can become a candidate.
+
+The private integration fixture now obtains its candidate through the
+actual selected semantic-compact SO and FF model host, rather than
+supplying a candidate document in the test driver. The actual fixture
+checks the exact preceding L on the wire, one appended compact instruction,
+no tools, current effort/credential, archive/install/reconciliation and
+another native dialogue after restart. Opaque strategy selection is
+independently compared against the pinned Python model adapter across the
+persisted catalogue. This is an explicit human-requested ordinary-text
+composition, not live slash-command wiring or general task compaction.
+No reference-bearing history, opaque compaction execution, or automatic
+compact/retry policy is admitted by this entrypoint. The visible bound
+is an estimate, not a provider-token guarantee.
+
+Independent 11 focused pytest and 5 selected CTest; matching rich host
+and extension 402 focused model-contract pytest. Actual standalone and
+rich artifacts link model host SONAME 136. Memcheck of the actual private
+generation/compact/archive/restart lifecycle: 0 definite, indirect or
+possible loss; 0 access errors, 3,788 reachable bytes. No new transition
+topology; the existing generated compact and archive relations are
+unchanged. No production activation.

@@ -122,7 +122,7 @@ int main(int argc, char** argv) {
       std::vector<m::replay::CatalogBinding> bindings;
       for(auto& entry : view.entries) {
         auto actual = host.read_catalogue_binding({1, entry.endpoint, false});
-        check(actual.code == m::HostCatalogCode::ok && actual.binding);
+        check(actual.code == m::HostCatalogCode::ok && actual.binding && actual.compact_route && actual.compact_route->visible_tokens);
         auto meta = host.read_catalogue_metadata({1, entry.endpoint, false});
         check(meta.code == m::HostCatalogCode::ok && meta.snapshot);
         auto parsed = ir::parse_json(*meta.snapshot);
@@ -132,6 +132,8 @@ int main(int argc, char** argv) {
         rows.push_back({{"endpoint", entry.endpoint},
                         {"digest", actual.binding->digest},
                         {"metadata", std::get<ir::Json>(std::move(parsed))},
+                        {"compact_mode", actual.compact_route->mode == m::HostCompactMode::opaque_window ? "opaque_window" : "semantic_checkpoint"},
+                        {"compact_visible_tokens", actual.compact_route->visible_tokens},
                         {"accepted", replay.pin->policy().accepted.size()}});
         bindings.push_back(*actual.binding);
       }

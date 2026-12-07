@@ -1,4 +1,6 @@
 #include "../../../experiments/native_core/bootstrap/dialogue.hpp"
+#include "../../../experiments/native_core/bootstrap/semantic_compact.hpp"
+#include "pal_native/model_host_port.hpp"
 #include "../../../experiments/native_core/persistence/runtime_key.hpp"
 #include <cstdlib>
 #include <filesystem>
@@ -22,8 +24,8 @@ void check(bool ok, std::source_location where = std::source_location::current()
     std::abort();
   }
 }
-template <class T, class V> T take(V value) {
-  check(std::holds_alternative<T>(value));
+template <class T, class V> T take(V value, std::source_location where = std::source_location::current()) {
+  check(std::holds_alternative<T>(value), where);
   return std::get<T>(std::move(value));
 }
 b::ColdRestoreInput descriptors() { return {{"pal:resident", {{"memory", "6", {"6"}, 100}}, p::manifest::Mode::compile, {}, {}}, {"openai_completion"}, ""}; }
@@ -415,7 +417,90 @@ void controls(std::string directory, m::MountInput config) {
   auto final = b::read_cold_restore(directory, descriptors());
   check(final.code == b::ColdRestoreCode::prepared && final.sequence == 4 && final.memory && final.memory->records->index().keys.size() == 4);
 }
-void compact_archive_stage(std::string directory) {
+// Actual model lane consumer for one explicit human-requested compact
+// candidate. All model-side IO and retained request authority are the
+// production native host; this fixture only joins its exact receipts.
+b::SemanticCompactCandidate compact_model_candidate(std::string directory, std::string db, m::HostEndpointPolicyQuery query,
+                                                    pr::CompactProjection const& source, std::string run) {
+  m::ModelHostPort host(4);
+  check(std::holds_alternative<m::Joined>(host.configure_secrets({directory, "fixture", "fixture-host"})));
+  check(bool(host.apply_settings(m::settings::Configure{db})));
+  auto catalogue = take<m::HostCatalogReceipt>(host.configure_persisted_catalogue({0, std::move(query)}));
+  check(catalogue.code == m::HostCatalogCode::ok && catalogue.generation == 1);
+  auto settings = host.capture_catalogue_settings({1, false, std::string(when)});
+  check(settings.code == m::HostCatalogCode::ok && settings.setting.view && settings.setting.view->active == "mirror-offline");
+  auto binding = host.read_catalogue_binding({1, {}, false});
+  check(binding.code == m::HostCatalogCode::ok && binding.binding && binding.compact_route &&
+        binding.compact_route->mode == m::HostCompactMode::semantic_checkpoint && binding.compact_route->visible_tokens == 2048);
+  m::HostGenerationPolicyQuery policy{binding.binding->endpoint,
+                                      binding.binding->digest,
+                                      1,
+                                      {64, {}, {}, {}, ir::ThinkingSelection::configured, {m::policy::Configured::unresolved, {}}},
+                                      {},
+                                      false,
+                                      std::string(when)};
+  m::budget::Limits limits{0, 0, 0, 16, 0, 0, false, false, true, true};
+  auto wrong_mode = binding;
+  wrong_mode.compact_route->mode = m::HostCompactMode::opaque_window;
+  check(std::holds_alternative<h::TableOutcome>(b::SemanticCompactProjection::prepare(source, wrong_mode, policy, limits, run)));
+  auto projection = take<b::SemanticCompactProjection>(b::SemanticCompactProjection::prepare(source, binding, policy, limits, run));
+  auto call = [&](m::ModelAsyncInput input) -> m::ModelAsyncResult {
+    auto opened = host.begin_native_async(std::move(input));
+    check(bool(opened.status) && opened.fd >= 0);
+    pollfd poller{opened.fd, POLLIN, 0};
+    for(;;) {
+      check(::poll(&poller, 1, 3000) == 1 && (poller.revents & POLLIN));
+      auto got = host.take_native_async(opened.ticket);
+      check(bool(got.status));
+      if(!got.value) continue;
+      check(host.take_native_async(opened.ticket).status.code == m::PollCode::stale);
+      return std::move(*got.value);
+    }
+  };
+  auto bad = projection.preparation();
+  bad.budget.request.surface->policy.tool_choice = "auto";
+  auto refused = take<m::HostCataloguePrepared>(call(std::move(bad)));
+  check(refused.admission.code == m::HostCatalogCode::invalid && !refused.prepared);
+  auto prepared = take<m::HostCataloguePrepared>(call(projection.preparation()));
+  if(prepared.admission.code != m::HostCatalogCode::ok || !prepared.prepared || !prepared.prepared->input) {
+    std::cerr << "semantic compact prepare " << static_cast<int>(prepared.admission.code) << " policy "
+              << static_cast<int>(prepared.admission.result.decision.code) << '\n';
+    if(prepared.prepared) std::cerr << prepared.prepared->budget.count.plan.measured.diagnostic << '\n';
+  }
+  auto bound = projection.bind(std::move(prepared), 3000);
+  if(auto* failure = std::get_if<m::Failure>(&bound)) std::cerr << "semantic compact bind: " << failure->diagnostic << '\n';
+  if(auto* plan = std::get_if<m::HostCataloguePrepared>(&bound)) {
+    if(plan->prepared) std::cerr << "semantic compact count action: " << static_cast<int>(plan->prepared->budget.count.plan.policy.count) << '\n';
+  }
+  auto opening = take<m::BoundGenerateOpening>(std::move(bound));
+  auto wrong_prefix = opening;
+  wrong_prefix.projection.detached = {};
+  auto blocked = take<m::Failure>(take<m::HostGenerateResult>(call(m::BoundRetainedGenerate{std::move(wrong_prefix), "bad-compact", false})));
+  check(blocked.extent == m::Extent::not_submitted);
+  auto generated = take<m::HostGenerateResult>(call(m::BoundRetainedGenerate{std::move(opening), "compact-response", false}));
+  if(auto* failure = std::get_if<m::Failure>(&generated)) std::cerr << "semantic compact generate: " << failure->diagnostic << '\n';
+  auto stream = take<m::HostOpened>(std::move(generated));
+  ir::ResponseRef response;
+  for(unsigned i = 0; i < 1000; ++i) {
+    auto observed = take<m::Observed>(call(m::AsyncObserve{stream.id}));
+    auto observation = take<m::HostObservation>(std::move(observed));
+    if(auto* completed = std::get_if<m::Completed>(&observation.value)) {
+      response = std::move(completed->response);
+      break;
+    }
+    if(auto* failure = std::get_if<m::Failure>(&observation.value)) std::cerr << "semantic compact response: " << failure->diagnostic << '\n';
+    check(std::holds_alternative<m::Activity>(observation.value));
+  }
+  check(bool(response));
+  check(std::holds_alternative<m::Joined>(take<m::CloseResult>(call(m::AsyncClose{stream.id}))));
+  auto validated = projection.candidate(std::move(response));
+  if(auto* failure = std::get_if<b::CompactTextFailure>(&validated)) std::cerr << "semantic compact candidate: " << failure->diagnostic << '\n';
+  if(auto* failure = std::get_if<m::Failure>(&validated)) std::cerr << "semantic compact candidate: " << failure->diagnostic << '\n';
+  auto candidate = take<b::SemanticCompactCandidate>(std::move(validated));
+  check(bool(host.shutdown()));
+  return candidate;
+}
+void compact_archive_stage(std::string directory, std::string db, m::HostEndpointPolicyQuery query) {
   namespace archive = p::archive_outbox;
   auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::require_existing);
   check(key.failure.ok() && key.key);
@@ -434,13 +519,14 @@ void compact_archive_stage(std::string directory) {
   auto projection = take<pr::CompactProjection>(pr::capture_compact_projection(*memory->records, *memory->cut));
   auto source = b::MemoryArchiveSource{projection.stamp, projection.source_pin};
   auto const run = std::string("private-compact-archive");
-  const auto document = std::string(
-      R"({"schema":"pal.compaction.continuity.v1","kind":"pal","summary":{"summary":"Private fixture dialogue was summarized."},"continuity":{"constraints":[],"state":["Two ordinary questions answered"],"decisions":[],"references":[]}})");
-  auto const candidate = take<b::CompactTextCandidate>(b::prepare_compact_text(document)).identity;
-  check(storage.begin_install_compact_text(*memory, source, run, candidate, document, std::string(when)).admission.code == b::MemoryCheckpointCode::archive);
-  check(storage.begin_compact_archive(*memory, source, run, candidate, "UTC").code == b::MemoryCheckpointCode::cut);
+  check(storage.begin_install_compact_text(*memory, source, run, "absent-candidate", "{}", std::string(when)).admission.code ==
+        b::MemoryCheckpointCode::archive);
+  check(storage.begin_compact_archive(*memory, source, run, "absent-candidate", "UTC").code == b::MemoryCheckpointCode::cut);
   check(memory->cut->open_run(run, source.stamp) == h::Status::ok);
-  check(storage.begin_compact_archive(*memory, source, run, candidate, "UTC").code == b::MemoryCheckpointCode::cut);
+  check(storage.begin_compact_archive(*memory, source, run, "absent-candidate", "UTC").code == b::MemoryCheckpointCode::cut);
+  auto generated = compact_model_candidate(directory, db, std::move(query), projection, run);
+  auto document = std::move(generated.document);
+  auto candidate = std::move(generated.value.identity);
   check(memory->cut->ready_run(run, candidate) == h::Status::ok);
   auto active_archive = storage.begin_archive_reconcile(*memory);
   check(active_archive.code == b::MemoryCheckpointCode::cut && active_archive.cut == h::Status::busy);
@@ -794,7 +880,7 @@ void persisted_dialogue(std::string directory, std::string db, std::string image
   check(bool(replacement.outcome) && replacement.retired == std::vector<std::string>{"first"} && bool(saved.memory->records->publish(replacement.ticket)));
   check(saved.memory->records->lookup("second").token.value == right.token.value &&
         saved.memory->records->read("second", right.token).payload == retained.payload && saved.memory->records->index().keys.size() == 2);
-  compact_archive_stage(directory);
+  compact_archive_stage(directory, db, query);
   // Actual independent Model/Prompt/History owner resumes the compacted
   // encrypted history, retaining the selected endpoint and effort.
   auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::require_existing);

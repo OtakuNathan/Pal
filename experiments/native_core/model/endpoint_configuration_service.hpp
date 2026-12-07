@@ -292,6 +292,10 @@ public:
   [[nodiscard]] bool matches(replay::CatalogBinding binding) const noexcept {
     return binding.owner == owner_ && matches(std::move(binding.endpoint), std::move(binding.digest), binding.generation);
   }
+  [[nodiscard]] std::optional<HostCompactRoute> compact_route(replay::CatalogBinding binding) const noexcept {
+    if(!matches(binding)) return {};
+    return entries_.find(binding.endpoint)->second.compact_route;
+  }
   [[nodiscard]] std::optional<MountPin> bound_mount(replay::CatalogBinding binding) const noexcept {
     if(!matches(binding)) return {};
     return entries_.find(binding.endpoint)->second.mount;
@@ -321,7 +325,7 @@ public:
     if(route.code != HostCatalogCode::ok || !route.endpoint) return {route.code};
     auto const& row = entries_.find(*route.endpoint)->second;
     if(!row.mount || !row.access) return {HostCatalogCode::invalid};
-    return {HostCatalogCode::ok, replay::CatalogBinding{owner_, generation_, row.endpoint, row.digest}};
+    return {HostCatalogCode::ok, replay::CatalogBinding{owner_, generation_, row.endpoint, row.digest}, row.compact_route};
   }
   [[nodiscard]] HostCatalogueMetadataReceipt metadata_snapshot(HostCatalogueRouteQuery query, std::optional<std::string> active) const {
     if(query.requires_vision) return {HostCatalogCode::invalid};

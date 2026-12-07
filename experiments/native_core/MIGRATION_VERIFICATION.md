@@ -8888,3 +8888,30 @@ SONAME 129 (additive native port symbols).
   rich extension
   99c7954c914181b2c0a25b59a65f2f3a8c93693450f8b2ccbc6fc76ba1309674.
   No live activation, model provider compaction and full graph still open.
+
+### Semantic compact candidate generation
+
+- Actual selected assembly catalogue publishes semantic/opaque strategy
+  plus the visible-size estimate ceiling, under the committed binding.
+  An independent pinned legacy model-adapter comparison verifies the
+  selected mode (including nonnative Responses models).
+- Native semantic projection uses frozen L and a one-message suffix;
+  actual bound preparation/opening refuses wrong mode, a nonempty tool
+  choice, and a substituted detached seal before submission. Actual
+  completed text is physically closed before checkpoint validation.
+- Private integration: two ordinary turns, an actual model-generated
+  semantic candidate, durable compact installation, authenticated archive
+  reconciliation, restart and a third ordinary turn. The fixture asserts
+  wire prefix, one compact instruction, empty tool surface, selected
+  credential and effort. This does not yet wire compact into the live
+  DialogueOwner command lifecycle or implement opaque compact execution.
+- Independent 11 pytest, 5 selected CTest; matching rich extension 402
+  focused model-contract pytest, no skips. Host SONAME 136, IR 32,
+  unchanged image ABI. Unsuppressed Memcheck: 74,571 allocs, 74,555 frees,
+  10,314,940 allocated bytes; zero definite/indirect/possible losses
+  and memory-access errors, 3,788 reachable bytes.
+- Independent driver SHA256
+  b0a0bf54739e4666bbd31c16a5d2fb95a3bc0fb00f96f9a73ff77542b5c5880e;
+  rich extension SHA256
+  944de703d7721c285feb1af46e9f558bb8838d28428f46cc68bb9795ab8441f7.
+  No new generated topology or production activation.

@@ -140,6 +140,14 @@ public:
     return MountPin(std::move(std::get<MountInput>(value_)));
   }
 };
+// The selected SO owns this cold route declaration. No provider name
+// or shape heuristic participates in resident compact selection.
+enum class HostCompactMode { semantic_checkpoint, opaque_window };
+struct HostCompactRoute {
+  HostCompactMode mode;
+  std::uint64_t visible_tokens;
+  bool operator==(HostCompactRoute const&) const = default;
+};
 struct HostEndpointFacts {
   std::string endpoint, digest, replay_origin;
   bool stub = false, supports_effort_updates = false, portable_effort_updates = false;
@@ -157,6 +165,7 @@ struct HostEndpointFacts {
   // Cold binding is published atomically with this catalogue row.
   std::optional<MountPin> mount{};
   std::optional<HostAccessSelection> access{};
+  std::optional<HostCompactRoute> compact_route{};
 };
 struct HostCatalogUpdate {
   std::uint64_t expected_generation = 0;
@@ -184,6 +193,7 @@ struct HostCatalogueRouteReceipt {
 struct HostCatalogueBindingReceipt {
   HostCatalogCode code = HostCatalogCode::ok;
   std::optional<replay::CatalogBinding> binding{};
+  std::optional<HostCompactRoute> compact_route{};
 };
 // Passive committed catalogue view. No settings refresh, endpoint activation
 // or provider operation is performed by this query.
@@ -591,6 +601,9 @@ struct GenerateSeed {
   ir::ActiveInput active_input{};
   std::optional<RecoverySeed> recovery{};
   std::optional<replay::CatalogBinding> catalog{};
+  // Exact detached semantic compact prefix measured by the actual
+  // catalogue lane. Ordinary/opaque legacy openings leave it empty.
+  ir::FrozenInput semantic_prefix{};
 };
 struct PrepareGeneration {
   PlanningInput budget;
@@ -978,6 +991,7 @@ struct HostCataloguePreparation {
   // Ordinary resident input must use the actual committed user selection.
   // Explicit task/side-turn endpoint requests leave this false.
   bool require_active_route = false;
+  bool semantic_checkpoint = false;
 };
 struct HostCataloguePrepared {
   HostGenerationPolicyReceipt admission;

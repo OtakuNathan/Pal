@@ -1004,6 +1004,10 @@ public:
   bool catalog_current(std::optional<replay::CatalogBinding> value, std::string_view endpoint) const noexcept {
     return !value || (!pending_catalog_ && value->endpoint == endpoint && endpoint_configuration_.matches(std::move(*value)));
   }
+  [[nodiscard]] std::optional<HostCompactRoute> compact_route(replay::CatalogBinding binding) const noexcept {
+    if(pending_catalog_) return {};
+    return endpoint_configuration_.compact_route(std::move(binding));
+  }
   settings::Reply apply_settings(settings::Command value) noexcept { return settings_.apply(std::move(value)); }
   settings::SelectionReceipt selection_settings(settings::SelectionCommand value) noexcept { return selection_.apply(settings_, std::move(value)); }
   [[nodiscard]] std::optional<MountPin> bound_mount(replay::CatalogBinding binding) const noexcept {
@@ -3588,8 +3592,8 @@ private:
     auto& request = input.budget.request;
     auto* empty_guard = std::get_if<std::string>(&request.replay_policy);
     auto* profile = std::get_if<budget::BoundaryProfile>(&request.boundary);
-    if(request.key.endpoint != input.policy.endpoint || !input.budget.limits.catalogue_owned || !empty_guard || !empty_guard->empty() ||
-       request.resolved_policy || (request.surface && request.surface->policy.max_output_tokens) ||
+    if((input.semantic_checkpoint && input.policy.persist) || request.key.endpoint != input.policy.endpoint || !input.budget.limits.catalogue_owned ||
+       !empty_guard || !empty_guard->empty() || request.resolved_policy || (request.surface && request.surface->policy.max_output_tokens) ||
        (profile && (profile->generation != input.policy.generation || profile->configuration != input.policy.digest)) ||
        (input.compact && (!input.retain_input || input.retain_usage || input.budget.limits.verify)) ||
        (input.generation_call.value &&
@@ -3614,6 +3618,20 @@ private:
       done(HostCataloguePrepared{{HostCatalogCode::invalid}});
       return;
     }
+    ir::FrozenInput semantic_prefix;
+    if(input.semantic_checkpoint) {
+      auto const& policy = admission.replay_pin->policy();
+      auto route = policy.catalog ? state.compact_route(*policy.catalog) : std::nullopt;
+      if(!route || route->mode != HostCompactMode::semantic_checkpoint || !input.require_active_route || !input.retain_input || input.retain_usage ||
+         !input.check_route || !input.check_history || input.compact || input.generation_call.value || !request.frozen_input || request.active_input ||
+         request.right_batch || request.frozen_tools || !request.stable.empty() || !request.right.empty() || request.preamble != "[]" || !request.surface ||
+         request.surface->policy.tool_choice != "none" || !request.key.scope.starts_with("compact:") ||
+         request.surface->logical_scope_id != request.key.scope || !request.surface->request_instructions.empty()) {
+        done(HostCataloguePrepared{{HostCatalogCode::invalid}});
+        return;
+      }
+      semantic_prefix = request.frozen_input;
+    }
     auto resolved = *admission.result.resolved;
     request.replay_policy =
         replay::GuardUse{*admission.replay_pin, input.check_route, true, input.check_history ? admission.replay_pin->policy().history : std::nullopt};
@@ -3630,7 +3648,11 @@ private:
     measure_planned(
         state, std::move(input.budget), input.retain_usage, input.retain_input,
         [&state, call = input.generation_call, admission = std::move(admission), compact = std::move(input.compact),
-         done = std::move(done)](budget::PreparedGeneration prepared) mutable {
+         semantic_prefix = std::move(semantic_prefix), done = std::move(done)](budget::PreparedGeneration prepared) mutable {
+          if(semantic_prefix && prepared.input) {
+            prepared.input->semantic_prefix = std::move(semantic_prefix);
+            prepared.input->recovery.reset();
+          }
           if(call.value && !state.seal_generation_budget(call, prepared)) {
             done(HostCataloguePrepared{std::move(admission),
                                        {},
@@ -4142,6 +4164,16 @@ private:
     if(!opening.seed.catalog || opening.seed.catalog->endpoint != opening.seed.endpoint) {
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "missing committed endpoint binding")));
       return;
+    }
+    if(opening.seed.semantic_prefix) {
+      auto route = state.compact_route(*opening.seed.catalog);
+      auto selected = state.select_catalogue_route({opening.seed.catalog->generation, {}, false});
+      if(!route || route->mode != HostCompactMode::semantic_checkpoint || selected.code != HostCatalogCode::ok ||
+         selected.endpoint != std::optional<std::string>(opening.seed.endpoint) || opening.projection.detached != opening.seed.semantic_prefix ||
+         !opening.seed.right || !ir::tool_definitions(opening.seed.right->tools).empty() || opening.seed.right->policy.tool_choice != "none") {
+        done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "semantic compact binding changed")));
+        return;
+      }
     }
     auto mount = state.bound_mount(*opening.seed.catalog);
     if(!mount) {
