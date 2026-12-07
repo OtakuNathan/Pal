@@ -282,4 +282,6 @@ no provenance vector storage. Exact durable export restores the old
 fields; model projection does not consume them. Changing only these
 values is an owner-record change, not a change in model equality.
 Existing authored-context identity and protocol checks are unchanged.
-The Message layout requires image ABI 92 / IR SONAME 32 / host SONAME 129.
+The Message layout introduced image ABI 92 / IR SONAME 32 / host SONAME 129.
+The subsequent native model control/retained preparation port requires
+host SONAME 130; the Message and image layouts are unchanged.

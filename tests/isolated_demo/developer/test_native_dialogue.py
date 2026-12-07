@@ -9,7 +9,7 @@ import threading
 import pytest
 
 
-@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict"])
+@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "controls"])
 def test_native_dialogue_owner(mode):
     root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
     if not root:
@@ -29,6 +29,8 @@ def test_native_dialogue_owner(mode):
             answer = ("private first answer" if number == 1 else "private second answer")
             if mode == "failures":
                 answer = {3: "cancelled answer", 4: "private first answer", 5: "private second answer"}.get(number, "")
+            if mode == "controls":
+                answer = {1: "private first answer", 2: "private second answer", 3: "private third answer"}[number]
             if mode == "failures" and number == 1:
                 status = 429
                 data = json.dumps({"error": {"code": "fixture_limit", "message": "fixture refusal"}}).encode()
@@ -49,7 +51,7 @@ def test_native_dialogue_owner(mode):
                 ]
                 data = b"".join(f"data: {json.dumps(frame)}\n\n".encode() for frame in frames) + b"data: [DONE]\n\n"
             else:
-                data = json.dumps({"id": f"provider-{number}", "model": "offline", "choices": [
+                data = json.dumps({"id": f"provider-{number}", "model": body["model"], "choices": [
                     {"index": 0, "message": {"role": "assistant", "content": answer}, "finish_reason": "stop"}],
                     "usage": {"prompt_tokens": 20, "completion_tokens": 4}}).encode()
             self.send_response(status)
@@ -73,8 +75,8 @@ def test_native_dialogue_owner(mode):
                                 env={**os.environ, "PYTHONHOME": "/pal-fixture-no-python", "PYTHONPATH": "/pal-fixture-no-python"})
         assert result.returncode == 0, (result.stdout, result.stderr)
         assert "native dialogue lifecycle passed" in result.stdout
-        assert len(seen) == (5 if mode == "failures" else 1 if mode == "storage-conflict" else 2)
-        assert all(path == "/v1/chat/completions" and body["model"] == "offline" and not body.get("tools")
+        assert len(seen) == (5 if mode == "failures" else 1 if mode == "storage-conflict" else 3 if mode == "controls" else 2)
+        assert all(path == "/v1/chat/completions" and body["model"] == ("offline-b" if mode == "controls" else "offline") and not body.get("tools")
                    for path, body in seen)
 
         def rows(body):
@@ -83,6 +85,18 @@ def test_native_dialogue_owner(mode):
                 return raw if isinstance(raw, str) else "".join(part["text"] for part in raw if part["type"] == "text")
             return [(message["role"], text(message)) for message in body["messages"]]
 
+        if mode == "controls":
+            assert [body.get("reasoning_effort") for _, body in seen] == ["high", "low", "low"]
+            first, second, third = [rows(body) for _, body in seen]
+            assert first == [("system", "<identity>\nnative fixed prompt\n</identity>"), ("user", "first question")]
+            assert second[:len(first)] == first
+            assert second[len(first)] == ("assistant", "private first answer")
+            assert all(text in second[-1][1] for text in ("wrong route", "wrong options", "second question"))
+            assert third[:len(second)] == second
+            assert third[len(second):] == [("assistant", "private second answer"), ("user", "third question")]
+            if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                print(result.stderr)
+            return
         if mode == "storage-conflict":
             assert rows(seen[0][1]) == [("system", "<identity>\nnative fixed prompt\n</identity>"), ("user", "first question")]
             if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":

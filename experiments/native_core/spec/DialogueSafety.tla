@@ -30,6 +30,12 @@ Complete ==
 TakeRestore ==
   /\ state="Restoring" /\ Claim /\ Next /\ event'="Restored" /\ last'="take"
   /\ UNCHANGED <<revision,observedRevision,measured,stopped,stream,terminal,joined,closed,accepted,durable>>
+Control ==
+  /\ Next /\ event'="Control" /\ Arm /\ last'="control"
+  /\ UNCHANGED <<claimed,revision,observedRevision,measured,stopped,stream,terminal,joined,closed,accepted,durable>>
+TakeControl ==
+  /\ state="Controlling" /\ Claim /\ Next /\ event'="Finish" /\ last'="take"
+  /\ UNCHANGED <<revision,observedRevision,measured,stopped,stream,terminal,joined,closed,accepted,durable>>
 Begin ==
   /\ Next /\ event'="Begin" /\ pending=0
   /\ revision'=0 /\ observedRevision'=0 /\ measured'=FALSE /\ stopped'=FALSE
@@ -91,7 +97,7 @@ Close ==
   /\ pending=0 /\ ~stream /\ Next /\ event'="Close" /\ last'="close"
   /\ UNCHANGED <<next,pending,ready,claimed,revision,observedRevision,measured,stopped,stream,terminal,joined,closed,accepted,durable>>
 SafetyNext ==
-  /\ (Restore \/ Complete \/ TakeRestore \/ Begin \/ Measure \/ TakeMeasure \/ Clarify \/ Stop \/ Open \/ TakeOpen
+  /\ (Restore \/ Complete \/ TakeRestore \/ Control \/ TakeControl \/ Begin \/ Measure \/ TakeMeasure \/ Clarify \/ Stop \/ Open \/ TakeOpen
        \/ Observe \/ TakeObserve \/ Join \/ TakeJoin \/ CloseRecord \/ Save \/ TakeSave \/ Close)
   /\ priorPending'=pending
 SafetySpec == SafetyInit /\ [][SafetyNext]_vars

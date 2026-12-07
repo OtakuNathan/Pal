@@ -6,6 +6,7 @@
 #include <source_location>
 #include <thread>
 #include <poll.h>
+#include <sqlite3.h>
 #include <uv.h>
 
 namespace b = pal::native_v1::bootstrap;
@@ -146,9 +147,22 @@ public:
 };
 void successful(b::DialogueTurn value, std::uint64_t sequence, std::string expected) {
   if(value.failure || value.cleanup || value.persistence) {
-    std::cerr << "dialogue failure " << (value.failure ? static_cast<int>(value.failure->code) : -1) << " "
+    std::cerr << "dialogue failure " << value.turn << " " << (value.failure ? static_cast<int>(value.failure->code) : -1) << " "
               << (value.cleanup ? static_cast<int>(value.cleanup->code) : -1) << " " << (value.persistence ? static_cast<int>(value.persistence->code) : -1)
               << '\n';
+    if(value.failure) {
+      if(auto* primary = std::get_if<m::Failure>(&value.failure->evidence))
+        std::cerr << "model " << static_cast<int>(primary->kind) << " " << primary->diagnostic << '\n';
+      if(auto* prepared = std::get_if<m::HostCataloguePrepared>(&value.failure->evidence)) {
+        std::cerr << "prepare " << static_cast<int>(prepared->admission.code) << " policy " << static_cast<int>(prepared->admission.result.decision.code)
+                  << " storage " << static_cast<int>(prepared->admission.storage.code) << '\n';
+        if(prepared->prepared) {
+          auto const& plan = prepared->prepared->budget.count.plan;
+          std::cerr << "budget " << static_cast<int>(plan.measured.code) << " " << plan.measured.diagnostic << '\n';
+        }
+        if(prepared->failure) std::cerr << prepared->failure->diagnostic << '\n';
+      }
+    }
   }
   check(!value.failure && !value.cleanup && !value.persistence && !value.cancelled && value.memory_closed && value.joined && !value.outstanding_stream &&
         value.extent == m::Extent::submitted && value.checkpoint && value.checkpoint->sequence == sequence && value.response);
@@ -185,6 +199,197 @@ void private_head(std::string directory, bool active) {
   auto joined = writer.take_save(saved.ticket);
   check(joined.ready && joined.transport.ok() && joined.reply.failure.ok() && joined.reply.sequence == 1 && writer.close().ok());
 }
+// The SQLite database is a private fixture using the original schema.
+// All production reads/writes are performed by the native model owner.
+void database_statement(std::string path, char const* sql, bool create = false) {
+  sqlite3* db = nullptr;
+  check(sqlite3_open_v2(path.c_str(), &db, SQLITE_OPEN_READWRITE | (create ? SQLITE_OPEN_CREATE : 0), nullptr) == SQLITE_OK);
+  check(sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK);
+  check(sqlite3_close(db) == SQLITE_OK);
+}
+std::string setting(std::string path, std::string key) {
+  sqlite3* db = nullptr;
+  check(sqlite3_open_v2(path.c_str(), &db, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  sqlite3_stmt* statement = nullptr;
+  check(sqlite3_prepare_v2(db, "SELECT setting_value FROM pal_runtime_settings WHERE setting_key=?1", -1, &statement, nullptr) == SQLITE_OK);
+  check(sqlite3_bind_text(statement, 1, key.c_str(), static_cast<int>(key.size()), SQLITE_TRANSIENT) == SQLITE_OK);
+  check(sqlite3_step(statement) == SQLITE_ROW);
+  auto* text = reinterpret_cast<char const*>(sqlite3_column_text(statement, 0));
+  check(text);
+  std::string value(text);
+  check(sqlite3_finalize(statement) == SQLITE_OK && sqlite3_close(db) == SQLITE_OK);
+  return value;
+}
+constexpr std::string_view when = "2026-12-07T00:00:00+00:00";
+m::HostEndpointFacts facts(std::string id, std::string model, std::string shape, char digest_byte, std::string origin) {
+  m::HostEndpointFacts endpoint{id, std::string(64, digest_byte), std::move(origin)};
+  endpoint.replay_policy = m::replay::Policy{
+      {shape, id, model}, endpoint.replay_origin, {}, {}, {}, false, {}, m::replay::HistoryAdmission{false, false, false, false, false, false, false, false}};
+  endpoint.replay_policy->accepted.insert(endpoint.replay_policy->target);
+  if(model == "offline-b") {
+    endpoint.replay_policy->accepted.insert({"openai_completion", "endpoint-b", "offline-b"});
+    endpoint.replay_policy->accepted.insert({"openai_completion", "endpoint-c", "offline-b"});
+  }
+  endpoint.declared_levels = {"off", "low", "high"};
+  endpoint.replay_policy->levels = {"off", "low", "high"};
+  endpoint.generation_rules = m::HostGenerationRules{64, {}, std::vector<std::string>{"off", "low", "high"}, "off"};
+  endpoint.budget_rules = m::HostBudgetRules{4096, 4096, 4096, 4096, false};
+  endpoint.supports_vision = false;
+  endpoint.recovery_rules = m::HostRecoveryRules{false, 0, 0, 0};
+  return endpoint;
+}
+std::uint64_t configure_controls(b::DialogueOwner& owner) {
+  auto result = take<m::HostCatalogReceipt>(owner.configure(
+      {0,
+       {facts("endpoint-a", "offline-a", "anthropic_messages", 'a', "fixture-a"), facts("endpoint-b", "offline-b", "openai_completion", 'b', "fixture-bc"),
+        facts("endpoint-c", "offline-b", "openai_completion", 'c', "fixture-bc")}}));
+  check(result.code == m::HostCatalogCode::ok);
+  return result.generation;
+}
+template <class R, class Input> R control(Consumer& consumer, b::DialogueOwner& owner, Input input) {
+  auto result = take<b::DialogueControlReceipt>(consumer.finish(owner, owner.control(b::DialogueControlInput(std::move(input)))));
+  return take<R>(std::move(result.value));
+}
+b::DialogueInput bound_input(b::DialogueOwner& owner, m::MountInput config, std::uint64_t generation, char endpoint, std::string id, std::string text) {
+  config.endpoint_id = std::string("endpoint-") + endpoint;
+  config.model_id = endpoint == 'a' ? "offline-a" : "offline-b";
+  auto result = input(owner, std::move(config), generation, std::move(id), std::move(text), false);
+  result.policy.endpoint = std::string("endpoint-") + endpoint;
+  result.policy.digest = std::string(64, endpoint);
+  result.surface.model_hint = endpoint == 'a' ? "offline-a" : "offline-b";
+  return result;
+}
+b::DialogueSwitchRequest switch_request(b::DialogueOwner& owner, m::MountInput config, std::uint64_t generation, char endpoint, std::string level) {
+  auto epoch = take<pr::EpochObservation>(owner.epoch());
+  auto ep = std::string("endpoint-") + endpoint;
+  auto model = endpoint == 'a' ? "offline-a" : "offline-b";
+  auto shape = endpoint == 'a' ? "anthropic_messages" : "openai_completion";
+  std::optional<ir::MessageBatch> fixed;
+  if(epoch.cold()) {
+    ir::Message message{ir::Role::system, {ir::Text{"<identity>\nnative fixed prompt\n</identity>"}}, "control-fixed"};
+    message.prompt_region = ir::Region::stable_system;
+    fixed = take<ir::MessageBatch>(ir::NativeValues::seal_messages({std::move(message)}));
+  }
+  ir::Policy policy;
+  policy.tool_choice = "none";
+  return {{config.assembly_image, {std::move(ep), model, config.base_url, shape, "local_provider_auth", "http", "", ""}},
+          std::move(level),
+          std::string(64, endpoint),
+          generation,
+          {64, {}, {}, {}, ir::ThinkingSelection::configured, {m::policy::Configured::unresolved, {}}},
+          {std::move(policy), model, "", "", ""},
+          {0, 0, 0, 16, 0, 0, false, false, false, true},
+          std::move(fixed)};
+}
+b::DialogueControlReceipt advice(Consumer& consumer, b::DialogueOwner& owner, m::MountInput config, std::uint64_t generation, char target, std::string level,
+                                 bool expected) {
+  auto result =
+      take<b::DialogueControlReceipt>(consumer.finish(owner, owner.control(switch_request(owner, std::move(config), generation, target, std::move(level)))));
+  auto const& assessed = std::get<m::HostCatalogueSwitchReceipt>(result.value);
+  if(assessed.admission.code != m::HostCatalogCode::ok || !assessed.assessment || assessed.assessment->code != m::budget::Code::ok) {
+    std::cerr << "switch advice " << static_cast<int>(assessed.admission.code) << " "
+              << (assessed.assessment ? static_cast<int>(assessed.assessment->code) : -1) << " " << (assessed.assessment ? assessed.assessment->diagnostic : "")
+              << '\n';
+  }
+  check(assessed.admission.code == m::HostCatalogCode::ok && assessed.assessment && assessed.assessment->code == m::budget::Code::ok &&
+        assessed.assessment->advice.fixed_fits && assessed.assessment->advice.compact_required == !expected && result.confirmable == expected &&
+        !result.confirmation_refusal);
+  return result;
+}
+void selected(Consumer& consumer, b::DialogueOwner& owner, b::DialogueTicket ticket, std::string endpoint, std::string level) {
+  auto result = control<m::HostSelectionReceipt>(consumer, owner, b::DialogueConfirmSelection{ticket, std::string(when)});
+  check(result.code == m::HostSelectionCode::ok && result.access_settled && !result.access_rearmed && result.keepalive_cleared && result.transport_retired &&
+        result.settings_committed && result.published && result.setting.view && result.setting.view->active == endpoint &&
+        result.setting.view->effort == level);
+}
+void controls(std::string directory, m::MountInput config) {
+  Consumer consumer;
+  auto db = directory + "/settings.sqlite";
+  database_statement(db,
+                     "CREATE TABLE pal_runtime_settings(setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL, updated_at TEXT NOT NULL);"
+                     "INSERT INTO pal_runtime_settings VALUES('active_llm_endpoint_id','endpoint-a','initial');"
+                     "INSERT INTO pal_runtime_settings VALUES('think_level:endpoint-a','off','initial');",
+                     true);
+  {
+    auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
+    check(key.failure.ok() && key.key);
+    b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
+    check(!take<b::DialogueStarted>(consumer.finish(owner, owner.start())).restored);
+    auto generation = configure_controls(owner);
+    auto missing = control<m::settings::Reply>(consumer, owner, m::settings::Configure{directory + "/absent.sqlite"});
+    check(!missing && !std::filesystem::exists(directory + "/absent.sqlite"));
+    check(bool(control<m::settings::Reply>(consumer, owner, m::settings::Configure{db})));
+    auto unobserved = owner.begin(bound_input(owner, config, generation, 'a', "unobserved", "not a request"));
+    check(take<b::DialogueFault>(std::move(unobserved)).code == b::DialogueCode::settings_unobserved);
+    auto captured = control<m::HostCatalogueSettingsReceipt>(consumer, owner, m::HostCatalogueSettingsQuery{generation, false, std::string(when)});
+    check(captured.code == m::HostCatalogCode::ok && captured.setting.storage && captured.setting.view && captured.setting.view->active == "endpoint-a" &&
+          captured.setting.view->observed == "endpoint-a");
+    auto cold = advice(consumer, owner, config, generation, 'b', "low", true);
+    check(setting(db, "active_llm_endpoint_id") == "endpoint-a");
+    auto wrong = cold.ticket;
+    ++wrong.sequence;
+    check(take<b::DialogueFault>(owner.control(b::DialogueConfirmSelection{wrong, std::string(when)})).code == b::DialogueCode::advice_required);
+    selected(consumer, owner, cold.ticket, "endpoint-b", "low");
+    check(setting(db, "active_llm_endpoint_id") == "endpoint-b" && setting(db, "think_level:endpoint-b") == "low");
+    auto effort = control<m::HostCatalogueEffortReceipt>(consumer, owner, m::HostCatalogueEffortCommit{generation, {}, "high", std::string(when)});
+    check(effort.code == m::HostCatalogCode::ok && effort.endpoint == "endpoint-b" && effort.setting.storage &&
+          effort.setting.storage.extent == m::settings::Extent::committed && setting(db, "think_level:endpoint-b") == "high");
+    successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(bound_input(owner, config, generation, 'b', "first", "first question")))), 1,
+               "private first answer");
+    auto incompatible = advice(consumer, owner, config, generation, 'a', "off", false);
+    check(take<b::DialogueFault>(owner.control(b::DialogueConfirmSelection{incompatible.ticket, std::string(when)})).code == b::DialogueCode::advice_required);
+    check(setting(db, "active_llm_endpoint_id") == "endpoint-b");
+    auto stale = advice(consumer, owner, config, generation, 'c', "low", true);
+    auto read = control<m::HostCatalogueEffortReadReceipt>(consumer, owner, m::HostCatalogueEffortRead{generation, {}, false, ""});
+    check(read.code == m::HostCatalogCode::ok && read.storage && read.entries.size() == 1 && read.entries.front().effective == "high");
+    check(take<b::DialogueFault>(owner.control(b::DialogueConfirmSelection{stale.ticket, std::string(when)})).code == b::DialogueCode::advice_required);
+    auto compatible = advice(consumer, owner, config, generation, 'c', "low", true);
+    selected(consumer, owner, compatible.ticket, "endpoint-c", "low");
+    auto wrong_route = take<b::DialogueTurn>(consumer.finish(owner, owner.begin(bound_input(owner, config, generation, 'b', "wrong-route", "wrong route"))));
+    rejected(std::move(wrong_route), 2, false, m::Extent::not_submitted);
+    auto conflicting = config;
+    conflicting.options = R"({"replay_bindings":[]})";
+    auto wrong_options =
+        take<b::DialogueTurn>(consumer.finish(owner, owner.begin(bound_input(owner, conflicting, generation, 'c', "wrong-options", "wrong options"))));
+    check(wrong_options.failure && std::get<m::MountReply>(wrong_options.failure->evidence).status.code == m::RegistryCode::bind_refused);
+    rejected(std::move(wrong_options), 3, false, m::Extent::not_submitted);
+    successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(bound_input(owner, config, generation, 'c', "second", "second question")))), 4,
+               "private second answer");
+    // An independent settings writer wins after advice. Actual selection
+    // CAS must refuse the stale observation without an orphan effort write.
+    auto conflict = advice(consumer, owner, config, generation, 'b', "off", true);
+    database_statement(db, "UPDATE pal_runtime_settings SET setting_value='endpoint-a' WHERE setting_key='active_llm_endpoint_id'");
+    auto refused = control<m::HostSelectionReceipt>(consumer, owner, b::DialogueConfirmSelection{conflict.ticket, std::string(when)});
+    check(refused.code == m::HostSelectionCode::conflict && !refused.settings_committed && setting(db, "active_llm_endpoint_id") == "endpoint-a" &&
+          setting(db, "think_level:endpoint-b") == "high");
+    check(take<b::DialogueFault>(owner.begin(bound_input(owner, config, generation, 'c', "refresh-required", "not a request"))).code ==
+          b::DialogueCode::settings_unobserved);
+    auto refreshed = control<m::HostCatalogueSettingsReceipt>(consumer, owner, m::HostCatalogueSettingsQuery{generation, false, std::string(when)});
+    check(refreshed.code == m::HostCatalogCode::ok && refreshed.setting.view && refreshed.setting.view->active == "endpoint-c" &&
+          refreshed.setting.view->observed == "endpoint-a");
+    auto repair = advice(consumer, owner, config, generation, 'c', "low", true);
+    selected(consumer, owner, repair.ticket, "endpoint-c", "low");
+    check(owner.close().closed);
+  }
+  {
+    auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::require_existing);
+    check(key.failure.ok() && key.key);
+    b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
+    auto startup = take<b::DialogueStarted>(consumer.finish(owner, owner.start()));
+    check(startup.restored && startup.sequence == 4);
+    auto generation = configure_controls(owner);
+    check(bool(control<m::settings::Reply>(consumer, owner, m::settings::Configure{db})));
+    auto captured = control<m::HostCatalogueSettingsReceipt>(consumer, owner, m::HostCatalogueSettingsQuery{generation, false, std::string(when)});
+    check(captured.code == m::HostCatalogCode::ok && captured.setting.view && captured.setting.view->active == "endpoint-c" &&
+          captured.setting.view->effort == "low");
+    successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(bound_input(owner, config, generation, 'c', "third", "third question")))), 5,
+               "private third answer");
+    check(owner.close().closed);
+  }
+  check(setting(db, "active_llm_endpoint_id") == "endpoint-c" && setting(db, "think_level:endpoint-c") == "low");
+  auto final = b::read_cold_restore(directory, descriptors());
+  check(final.code == b::ColdRestoreCode::prepared && final.sequence == 5 && final.memory && final.memory->records->index().keys.size() == 5);
+}
 int main(int argc, char** argv) {
   bool active_fixture = argc == 2 && std::string_view(argv[1]) == "--active-restore";
   check(active_fixture || argc == 4);
@@ -195,6 +400,13 @@ int main(int argc, char** argv) {
   auto directory = (std::filesystem::temp_directory_path(ec) / "pal-native-dialogue-XXXXXX").string();
   check(!ec && ::mkdtemp(directory.data()));
   Consumer consumer;
+  if(mode == "controls") {
+    controls(directory, mount(argv[1], argv[2]));
+    std::filesystem::remove_all(directory, ec);
+    check(!ec);
+    std::cout << "native dialogue lifecycle passed\n";
+    return 0;
+  }
   if(active_fixture) {
     auto created = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
     check(created.failure.ok() && created.key);

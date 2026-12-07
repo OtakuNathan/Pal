@@ -21,10 +21,23 @@ class EndpointConfigurationService {
     return std::includes(after.declared_levels.begin(), after.declared_levels.end(), before.declared_levels.begin(), before.declared_levels.end());
   }
   static bool append_public_presentation(HostEndpointFacts& row, ir::Json presentation, ir::Json& facts) {
-    constexpr std::array<std::string_view, 17> fields{
-        "context_window", "max_output_tokens", "max_output_tokens_upper_limit", "supports_streaming", "supports_tools", "supports_vision",
-        "input_modalities", "output_modalities", "capabilities_wire", "thinking_levels", "default_thinking_level", "direct_projection",
-        "display_name", "provider", "priority", "enabled", "transport"};
+    constexpr std::array<std::string_view, 17> fields{"context_window",
+                                                      "max_output_tokens",
+                                                      "max_output_tokens_upper_limit",
+                                                      "supports_streaming",
+                                                      "supports_tools",
+                                                      "supports_vision",
+                                                      "input_modalities",
+                                                      "output_modalities",
+                                                      "capabilities_wire",
+                                                      "thinking_levels",
+                                                      "default_thinking_level",
+                                                      "direct_projection",
+                                                      "display_name",
+                                                      "provider",
+                                                      "priority",
+                                                      "enabled",
+                                                      "transport"};
     if(!presentation.is_object() || presentation.size() != fields.size()) return false;
     for(auto field : fields)
       if(!presentation.contains(field)) return false;
@@ -61,15 +74,18 @@ class EndpointConfigurationService {
     // intentionally contains no URL, authentication or opaque capabilities.
     if(!presentation["display_name"].is_null() && !presentation["display_name"].is_string()) return false;
     if(!presentation["provider"].is_string() || presentation["provider"].get_ref<std::string const&>().empty() ||
-       (row.cache_declaration && presentation["provider"] != row.cache_declaration->provider)) return false;
+       (row.cache_declaration && presentation["provider"] != row.cache_declaration->provider))
+      return false;
     if(!presentation["enabled"].is_boolean() || !presentation["priority"].is_string() ||
-       (presentation["transport"] != "http" && presentation["transport"] != "websocket")) return false;
+       (presentation["transport"] != "http" && presentation["transport"] != "websocket"))
+      return false;
     auto priority = std::string_view(presentation["priority"].get_ref<std::string const&>());
     if(priority.starts_with('-')) priority.remove_prefix(1);
     if(priority.empty() || !std::ranges::all_of(priority, [](char ch) { return ch >= '0' && ch <= '9'; })) return false;
     auto summary = ir::Json{{"endpoint_id", facts["endpoint_id"]}, {"model_id", facts["model_id"]}, {"wire_shape", facts["wire_shape"]}};
-    for(auto field : {"context_window", "max_output_tokens", "supports_streaming", "supports_tools", "supports_vision",
-                     "thinking_levels", "default_thinking_level"}) summary[field] = presentation[field];
+    for(auto field :
+        {"context_window", "max_output_tokens", "supports_streaming", "supports_tools", "supports_vision", "thinking_levels", "default_thinking_level"})
+      summary[field] = presentation[field];
     for(auto field : {"display_name", "provider", "priority", "enabled", "transport"}) {
       summary[field] = std::move(presentation[field]);
       presentation.erase(field);
@@ -91,15 +107,19 @@ class EndpointConfigurationService {
     std::set<replay::Binding> displayed(declaration.ordered_bindings.begin(), declaration.ordered_bindings.end());
     if(displayed != policy.accepted || displayed.size() != declaration.ordered_bindings.size()) return false;
     auto bindings = ir::Json::array();
-    for(auto const& binding : declaration.ordered_bindings)
-      bindings.push_back(ir::Json::array({binding.shape, binding.endpoint, binding.model}));
+    for(auto const& binding : declaration.ordered_bindings) bindings.push_back(ir::Json::array({binding.shape, binding.endpoint, binding.model}));
     auto const& flags = declaration.instructions;
-    auto facts = ir::Json{{"endpoint_id", row.endpoint}, {"model_id", policy.target.model}, {"wire_shape", policy.target.shape},
-                         {"route_origin", row.replay_origin}, {"replay_compatible_bindings", std::move(bindings)},
-                         {"supports_effort_updates", row.supports_effort_updates},
-                         {"supports_request_instructions", flags[0]}, {"supports_response_instructions", flags[1]},
-                         {"supports_suffix_instructions", flags[2]}, {"supports_turn_scoped_instructions", flags[3]},
-                         {"supports_interaction_instructions", flags[4]}};
+    auto facts = ir::Json{{"endpoint_id", row.endpoint},
+                          {"model_id", policy.target.model},
+                          {"wire_shape", policy.target.shape},
+                          {"route_origin", row.replay_origin},
+                          {"replay_compatible_bindings", std::move(bindings)},
+                          {"supports_effort_updates", row.supports_effort_updates},
+                          {"supports_request_instructions", flags[0]},
+                          {"supports_response_instructions", flags[1]},
+                          {"supports_suffix_instructions", flags[2]},
+                          {"supports_turn_scoped_instructions", flags[3]},
+                          {"supports_interaction_instructions", flags[4]}};
     if(declaration.effort_relation) {
       auto relation = ir::Json::object();
       for(auto const& [target, sources] : row.effort_append) relation[target] = sources;
@@ -131,7 +151,8 @@ class EndpointConfigurationService {
     // source ordering retains the same exact descriptor semantics as Python.
     std::sort(row.effort_append.begin(), row.effort_append.end());
     if(std::adjacent_find(row.effort_append.begin(), row.effort_append.end(), [](auto const& a, auto const& b) { return a.first == b.first; }) !=
-       row.effort_append.end()) return false;
+       row.effort_append.end())
+      return false;
     return freeze_public_metadata(row);
   }
 
@@ -164,8 +185,8 @@ public:
     auto found = entries_.find(endpoint);
     if(found == entries_.end() || !found->second.replay_policy || !found->second.generation_rules) return {};
     auto const& row = found->second;
-    return HostCatalogueEffortEntry{std::move(endpoint), row.replay_policy->target.model, row.generation_rules->declared,
-                                    std::move(effective), row.supports_effort_updates};
+    return HostCatalogueEffortEntry{std::move(endpoint), row.replay_policy->target.model, row.generation_rules->declared, std::move(effective),
+                                    row.supports_effort_updates};
   }
   [[nodiscard]] std::optional<settings::SelectionCapture> settings_capture(bool inventory, std::string timestamp) const {
     if(timestamp.empty()) return {};
@@ -283,15 +304,9 @@ public:
     if(guard.code != HostCatalogCode::ok || !guard.pin) return {guard.code == HostCatalogCode::ok ? HostCatalogCode::invalid : guard.code};
     auto facts = *row.generation_rules;
     auto const& shape = row.replay_policy->target.shape;
-    constexpr std::string_view vocabulary[] = {"off", "minimal", "low", "medium", "high", "xhigh", "max"};
-    auto level_index = [&vocabulary](std::string_view level) -> std::optional<ir::Thinking> {
-      auto it = std::ranges::find(vocabulary, level);
-      if(it == std::end(vocabulary)) return {};
-      return static_cast<ir::Thinking>(it - std::begin(vocabulary));
-    };
     std::uint8_t mask = 0;
     for(auto const& level : facts.declared) {
-      auto index = level_index(level);
+      auto index = policy::level_index(level);
       if(!index || (facts.allowed && std::ranges::find(*facts.allowed, level) == facts.allowed->end())) return {HostCatalogCode::invalid};
       mask |= static_cast<std::uint8_t>(1u << static_cast<unsigned>(*index));
     }
@@ -312,7 +327,7 @@ public:
       if(!setting.storage) return {HostCatalogCode::ok, std::move(setting.storage)};
       if(!setting.declaration_valid) return {HostCatalogCode::invalid};
       storage = std::move(setting.storage);
-      input.configured = {policy::Configured::selected, setting.effective ? level_index(*setting.effective) : std::nullopt};
+      input.configured = {policy::Configured::selected, setting.effective ? policy::level_index(*setting.effective) : std::nullopt};
       result = policy::compile_retained(std::move(input));
     }
     if(result.decision.code != policy::Code::ok) guard.pin.reset();

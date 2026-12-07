@@ -66,6 +66,24 @@ def main() -> int:
             (mutant / safety.with_suffix(".cfg").name).write_text(
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, True, invariant)
+        control = SPEC / "DialogueControlSafety.tla"
+        check(control, "control", True)
+        source = control.read_text()
+        for name, before, after, invariant in (
+            ("wrong_confirmation", r"/\ token=permit /\ claimed'=token", r"/\ claimed'=token", "ExactConfirmation"),
+            ("incompatible_confirmation", "permit'=(IF eligible THEN pending ELSE 0)", "permit'=pending", "EligiblePermit"),
+            ("stale_turn_advice", r"/\ permit'=0 /\ revision'=revision+1", r"/\ UNCHANGED permit /\ revision'=revision+1", "CurrentPermit"),
+            ("advice_writes_setting", r"UNCHANGED <<eligible,target,active,observed,revision,authorization,claimed>>",
+             r"active'=1-active /\ UNCHANGED <<eligible,target,observed,revision,authorization,claimed>>", "NoAdviceWrite"),
+        ):
+            assert source.count(before) == 1
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / control.name
+            module.write_text(source.replace(before, after, 1))
+            (mutant / control.with_suffix(".cfg").name).write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, True, invariant)
     return 0
 
 

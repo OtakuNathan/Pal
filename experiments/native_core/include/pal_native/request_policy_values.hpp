@@ -2,9 +2,16 @@
 #include "pal_native/prompt_ir.hpp"
 #include <cstdint>
 #include <optional>
+#include <string_view>
 
 namespace pal::native_v1::model::policy {
 inline constexpr std::uint64_t maximum_output_tokens = 65535;
+inline constexpr std::string_view level_vocabulary[] = {"off", "minimal", "low", "medium", "high", "xhigh", "max"};
+inline constexpr std::optional<ir::Thinking> level_index(std::string_view text) noexcept {
+  for(std::size_t i = 0; i < std::size(level_vocabulary); ++i)
+    if(level_vocabulary[i] == text) return static_cast<ir::Thinking>(i);
+  return {};
+}
 enum class Code { ok, configured_level_required, invalid_snapshot, invalid_level, unsupported_context, unsupported_budget, invalid_budget, invalid_limits };
 enum class Configured { unresolved, invalid, selected };
 struct Rules {

@@ -435,7 +435,55 @@ class ModelHostState {
     std::weak_ptr<HostHttp> value;
   };
   using PoolIndex = std::map<std::string, PoolBinding, std::less<>>;
-  using MountIndex = std::map<std::string, MountPin, std::less<>>;
+  struct Mounted {
+    MountPin source;
+    std::optional<replay::CatalogBinding> catalog;
+  };
+  using MountIndex = std::map<std::string, Mounted, std::less<>>;
+  static bool same_mount_catalog(std::optional<replay::CatalogBinding> const& a, std::optional<replay::CatalogBinding> const& b) noexcept {
+    if(!a || !b) return !a && !b;
+    return a->owner == b->owner && a->generation == b->generation && a->endpoint == b->endpoint && a->digest == b->digest;
+  }
+  // The same cold replay policy used by advice and measurement is the
+  // authority for the converter binding. No provider-specific strategy is
+  // inferred here. A conflicting authored policy is an explicit refusal.
+  static bool bind_catalogue_replay(ir::Json& options, replay::Policy const& policy) {
+    if(!options.is_object()) return false;
+    std::set<replay::Binding> expected;
+    std::set<std::string, std::less<>> aliases;
+    for(auto const& binding : policy.accepted) {
+      if(binding.shape != policy.target.shape || binding == policy.target) continue;
+      expected.insert(binding);
+      if(binding.model == policy.target.model && policy.aliases.contains(binding.endpoint)) aliases.insert(binding.endpoint);
+    }
+    if(auto existing = options.find("replay_bindings"); existing != options.end()) {
+      if(!existing->is_array()) return false;
+      std::set<replay::Binding> authored;
+      for(auto const& row : *existing) {
+        if(!row.is_array() || row.size() != 3 || !row[0].is_string() || !row[1].is_string() || !row[2].is_string()) return false;
+        authored.insert({row[0].get<std::string>(), row[1].get<std::string>(), row[2].get<std::string>()});
+      }
+      if(authored != expected) return false;
+    }
+    if(auto existing = options.find("replay_aliases"); existing != options.end()) {
+      if(!existing->is_array()) return false;
+      std::set<std::string, std::less<>> authored;
+      for(auto const& item : *existing) {
+        if(!item.is_string()) return false;
+        authored.insert(item.get<std::string>());
+      }
+      if(authored != aliases) return false;
+    }
+    if(expected.empty()) options.erase("replay_bindings");
+    else {
+      auto rows = ir::Json::array();
+      for(auto const& binding : expected) rows.push_back(ir::Json::array({binding.shape, binding.endpoint, binding.model}));
+      options["replay_bindings"] = std::move(rows);
+    }
+    if(aliases.empty()) options.erase("replay_aliases");
+    else options["replay_aliases"] = std::move(aliases);
+    return true;
+  }
   uv_loop_t& loop_; // owner-local libuv lifetime, no caller borrow
   Executor& ff_;
   settings::Store settings_;
@@ -885,7 +933,7 @@ public:
       : loop_(loop), ff_(ff), endpoint_configuration_(owner.value()), delays_(&loop, capacity), socket_pool_(std::make_shared<HostSocketPool>(&loop, capacity)),
         recovery_owner_(owner), streams_(capacity, recovery_owner_), lefts_(capacity * 4), budgets_(256), capacity_(capacity), cache_retirements_(capacity) {}
   HostCatalogueRouteReceipt select_catalogue_route(HostCatalogueRouteQuery value) noexcept {
-    if(pending_catalog_) return {HostCatalogCode::busy};
+    if(pending_catalog_ || pending_selection_) return {HostCatalogCode::busy};
     return endpoint_configuration_.select_route(std::move(value), selection_.active());
   }
   HostCatalogueViewReceipt read_catalogue_view(HostCatalogueViewQuery value) noexcept {
@@ -1154,16 +1202,18 @@ public:
     secret_setup_ = std::move(input);
     return Joined{};
   }
-  MountReply mount(MountRequest request) {
+  MountReply mount(MountRequest request, std::optional<replay::CatalogBinding> catalog = {}) {
     if(!request.valid()) return {{RegistryCode::invalid_identity}};
     auto const& spec = request.spec();
     if(spec.scope.empty() || spec.endpoint_id.empty() || spec.model_id.empty() || spec.shape.empty()) return {{RegistryCode::invalid_identity}};
+    if(catalog && (!catalog_current(catalog, spec.endpoint_id))) return {{RegistryCode::bind_refused}};
     struct Known {
       bool same, full;
     };
-    auto known = mounts_.read([&request, this](MountIndex const& index) -> Known {
+    auto known = mounts_.read([&request, &catalog, this](MountIndex const& index) -> Known {
       auto found = index.find(request.endpoint());
-      return {found != index.end() && request.matches(found->second), found == index.end() && index.size() >= capacity_};
+      return {found != index.end() && request.matches(found->second.source) && same_mount_catalog(catalog, found->second.catalog),
+              found == index.end() && index.size() >= capacity_};
     });
     if(known.same) return {registry_.bind(spec.endpoint_id).status(), {}};
     if(known.full) return {{RegistryCode::capacity}};
@@ -1175,6 +1225,14 @@ public:
       return {{RegistryCode::bind_refused}};
     }
     auto options = std::move(std::get<ir::Json>(parsed));
+    if(catalog) {
+      auto admitted = endpoint_configuration_.replay_policy({catalog->endpoint, catalog->digest, catalog->generation, {}});
+      if(admitted.code != HostCatalogCode::ok || !admitted.pin) return {{RegistryCode::bind_refused}};
+      auto const& policy = admitted.pin->policy();
+      if(policy.target.endpoint != input.endpoint_id || policy.target.model != input.model_id || policy.target.shape != input.shape ||
+         !bind_catalogue_replay(options, policy))
+        return {{RegistryCode::bind_refused}};
+    }
     struct PoolLookup {
       bool conflict;
       std::shared_ptr<HostHttp> value;
@@ -1198,7 +1256,7 @@ public:
     // The immutable configuration pin is also the exact idempotency stamp.
     // Only a changed binding copies provider configuration into a generation.
     MountIndex prepared;
-    prepared.emplace(input.endpoint_id, stamp);
+    prepared.emplace(input.endpoint_id, Mounted{stamp, std::move(catalog)});
     EndpointConfig config{input.endpoint_id, input.model_id, input.base_url, {input.shape}, input.headers, std::move(options)};
     auto socket = std::make_shared<HostWebSocket>(socket_pool_, input.direct ? http::ProxyPolicy::direct : http::ProxyPolicy::environment,
                                                   input.ca.empty() ? std::nullopt : std::optional<std::string>(input.ca));
@@ -1820,7 +1878,7 @@ public:
         done(HostGenerateResult(host_failure(FailureKind::invalid_request)));
         return;
       }
-      auto mounted = mount(std::move(*input.mount));
+      auto mounted = mount(std::move(*input.mount), input.catalog);
       if(!mounted.status || !mounted.pool) {
         done(HostGenerateResult(std::move(mounted)));
         return;
@@ -2397,7 +2455,7 @@ public:
         done(HostAuxResult(host_failure(FailureKind::invalid_request)));
         return;
       }
-      auto mounted = mount(std::move(*input.mount));
+      auto mounted = mount(std::move(*input.mount), input.catalog);
       if(!mounted.status || !mounted.pool) {
         done(HostAuxResult(std::move(mounted)));
         return;
@@ -3283,6 +3341,10 @@ public:
                 state_->accept_stream(value.stream, [producer](CloseResult result) noexcept {
                   producer.complete(ModelAsyncResult(std::in_place_type<CloseResult>, std::move(result)));
                 });
+              else if constexpr(std::is_same_v<Input, ModelControlInput>)
+                control_on_lane(*state_, std::move(value), [producer](ModelControlResult result) noexcept {
+                  producer.complete(ModelAsyncResult(std::in_place_type<ModelControlResult>, std::move(result)));
+                });
             },
             std::move(input));
       }};
@@ -3387,85 +3449,103 @@ public:
 
   HostCatalogueSwitchReceipt assess_catalogue_switch(HostCatalogueSwitchQuery input) noexcept {
     return wait<HostCatalogueSwitchReceipt>(
-        [input = std::move(input)](ModelHostState& state, auto done) mutable {
-          auto unbound = [](budget::Input const& value) {
-            auto* guard = std::get_if<std::string>(&value.replay_policy);
-            auto* scope = std::get_if<std::string>(&value.boundary);
-            return value.key.scope.empty() && scope && scope->empty() && guard && guard->empty() && !value.resolved_policy &&
-                   (!value.surface || !value.surface->policy.max_output_tokens) && !value.generation_call;
-          };
-          if(input.policy.persist || input.policy.authorized_output_ceiling || !input.history.limits.catalogue_owned || input.history.limits.verify ||
-             input.history.request.key.endpoint != input.policy.endpoint || !unbound(input.history.request) ||
-             (input.fixed && (input.fixed->key.endpoint != input.policy.endpoint || !unbound(*input.fixed))) ||
-             (!input.fixed && (input.handoff || input.incompatible || input.history.request.preamble != "[]" || !input.history.request.stable.empty() ||
-                               input.history.request.right_batch || input.history.request.frozen_input || input.history.request.active_input))) {
-            done(HostCatalogueSwitchReceipt{{HostCatalogCode::invalid}});
-            return;
-          }
-          auto admission = state.compile_catalog_policy(std::move(input.policy));
-          if(admission.code != HostCatalogCode::ok || !admission.storage || admission.result.decision.code != policy::Code::ok) {
-            done(HostCatalogueSwitchReceipt{std::move(admission)});
-            return;
-          }
-          if(!admission.result.resolved || !admission.replay_pin || !admission.replay_pin->policy().history) {
-            done(HostCatalogueSwitchReceipt{{HostCatalogCode::invalid}});
-            return;
-          }
-          auto resolved = *admission.result.resolved;
-          auto bind = [resolved](budget::Input& request) {
-            if(!request.surface) {
-              request.resolved_policy = resolved;
-              return;
-            }
-            auto& target = request.surface->policy;
-            target.max_output_tokens = resolved.max_output_tokens;
-            target.thinking_level = resolved.thinking_level;
-            target.thinking_budget_tokens = resolved.thinking_budget_tokens;
-            target.thinking_selection = resolved.thinking_selection;
-            target.reasoning_context = resolved.reasoning_context;
-          };
-          bind(input.history.request);
-          auto pin = *admission.replay_pin;
-          auto source = state.active_catalogue_model();
-          auto target = pin.policy().target.model;
-          if(!input.fixed) {
-            auto result = assess_materialized_switch(state, std::move(input.history), std::move(pin), std::move(source), std::move(target));
-            done(HostCatalogueSwitchReceipt{std::move(admission), std::move(result)});
-            return;
-          }
-          bind(*input.fixed);
-          auto checked = input.history.request; // immutable pins; detached switch view, never a generation permit
-          input.history.request.key.scope = "pal:control:model-switch:history";
-          input.history.request.replay_policy = replay::GuardUse{pin, false, true, std::nullopt};
-          checked.replay_policy = replay::GuardUse{pin, true, false, pin.policy().history};
-          input.fixed->replay_policy = replay::GuardUse{pin, false, false, pin.policy().history};
-          measure_planned(
-              state, std::move(input.history), false, false,
-              [&state, admission = std::move(admission), checked = std::move(checked), fixed = std::move(*input.fixed), source = std::move(source),
-               target = std::move(target), handoff = input.handoff, incompatible = input.incompatible,
-               done = std::move(done)](budget::PreparedGeneration prepared) mutable {
-                auto const& plan = prepared.budget.count.plan;
-                if(!plan.measured) {
-                  done(HostCatalogueSwitchReceipt{std::move(admission), budget::SwitchAssessmentReply{plan.measured.code, plan.measured.diagnostic}});
-                  return;
-                }
-                if(!plan.policy.admission || plan.policy.terms) {
-                  done(HostCatalogueSwitchReceipt{std::move(admission),
-                                                  budget::SwitchAssessmentReply{budget::Code::invalid, "native switch budget omitted local verdict"}});
-                  return;
-                }
-                auto advice = *plan.policy.admission;
-                auto result = state.measure_switch_advice({std::move(checked),
-                                                           std::move(fixed),
-                                                           {source.value_or(""), std::move(target), bool(source), handoff, incompatible,
-                                                            advice.compact_required, plan.policy.target, 0, advice.basis.reserved_output}});
-                done(HostCatalogueSwitchReceipt{std::move(admission), std::move(result)});
-              });
-        },
+        [input = std::move(input)](ModelHostState& state, auto done) mutable { assess_catalogue_switch_on_lane(state, std::move(input), std::move(done)); },
         {{HostCatalogCode::closed}}, {{HostCatalogCode::busy}});
   }
 
 private:
+  template <class Done> static void assess_catalogue_switch_on_lane(ModelHostState& state, HostCatalogueSwitchQuery input, Done done) {
+    auto unbound = [](budget::Input const& value) {
+      auto* guard = std::get_if<std::string>(&value.replay_policy);
+      auto* scope = std::get_if<std::string>(&value.boundary);
+      return value.key.scope.empty() && scope && scope->empty() && guard && guard->empty() && !value.resolved_policy &&
+             (!value.surface || !value.surface->policy.max_output_tokens) && !value.generation_call;
+    };
+    if(input.policy.persist || input.policy.authorized_output_ceiling || !input.history.limits.catalogue_owned || input.history.limits.verify ||
+       input.history.request.key.endpoint != input.policy.endpoint || !unbound(input.history.request) ||
+       (input.fixed && (input.fixed->key.endpoint != input.policy.endpoint || !unbound(*input.fixed))) ||
+       (!input.fixed && (input.handoff || input.incompatible || input.history.request.preamble != "[]" || !input.history.request.stable.empty() ||
+                         input.history.request.right_batch || input.history.request.frozen_input || input.history.request.active_input))) {
+      done(HostCatalogueSwitchReceipt{{HostCatalogCode::invalid}});
+      return;
+    }
+    auto admission = state.compile_catalog_policy(std::move(input.policy));
+    if(admission.code != HostCatalogCode::ok || !admission.storage || admission.result.decision.code != policy::Code::ok) {
+      done(HostCatalogueSwitchReceipt{std::move(admission)});
+      return;
+    }
+    if(!admission.result.resolved || !admission.replay_pin || !admission.replay_pin->policy().history) {
+      done(HostCatalogueSwitchReceipt{{HostCatalogCode::invalid}});
+      return;
+    }
+    auto resolved = *admission.result.resolved;
+    auto bind = [resolved](budget::Input& request) {
+      if(!request.surface) {
+        request.resolved_policy = resolved;
+        return;
+      }
+      auto& target = request.surface->policy;
+      target.max_output_tokens = resolved.max_output_tokens;
+      target.thinking_level = resolved.thinking_level;
+      target.thinking_budget_tokens = resolved.thinking_budget_tokens;
+      target.thinking_selection = resolved.thinking_selection;
+      target.reasoning_context = resolved.reasoning_context;
+    };
+    bind(input.history.request);
+    auto pin = *admission.replay_pin;
+    auto source = state.active_catalogue_model();
+    auto target = pin.policy().target.model;
+    if(!input.fixed) {
+      auto result = assess_materialized_switch(state, std::move(input.history), std::move(pin), std::move(source), std::move(target));
+      done(HostCatalogueSwitchReceipt{std::move(admission), std::move(result)});
+      return;
+    }
+    bind(*input.fixed);
+    auto checked = input.history.request; // immutable pins; detached switch view, never a generation permit
+    input.history.request.key.scope = "pal:control:model-switch:history";
+    input.history.request.replay_policy = replay::GuardUse{pin, false, true, std::nullopt};
+    checked.replay_policy = replay::GuardUse{pin, true, false, pin.policy().history};
+    input.fixed->replay_policy = replay::GuardUse{pin, false, false, pin.policy().history};
+    measure_planned(state, std::move(input.history), false, false,
+                    [&state, admission = std::move(admission), checked = std::move(checked), fixed = std::move(*input.fixed), source = std::move(source),
+                     target = std::move(target), handoff = input.handoff, incompatible = input.incompatible,
+                     done = std::move(done)](budget::PreparedGeneration prepared) mutable {
+                      auto const& plan = prepared.budget.count.plan;
+                      if(!plan.measured) {
+                        done(HostCatalogueSwitchReceipt{std::move(admission), budget::SwitchAssessmentReply{plan.measured.code, plan.measured.diagnostic}});
+                        return;
+                      }
+                      if(!plan.policy.admission || plan.policy.terms) {
+                        done(HostCatalogueSwitchReceipt{std::move(admission),
+                                                        budget::SwitchAssessmentReply{budget::Code::invalid, "native switch budget omitted local verdict"}});
+                        return;
+                      }
+                      auto advice = *plan.policy.admission;
+                      auto result = state.measure_switch_advice({std::move(checked),
+                                                                 std::move(fixed),
+                                                                 {source.value_or(""), std::move(target), bool(source), handoff, incompatible,
+                                                                  advice.compact_required, plan.policy.target, 0, advice.basis.reserved_output}});
+                      done(HostCatalogueSwitchReceipt{std::move(admission), std::move(result)});
+                    });
+  }
+  template <class Done> static void control_on_lane(ModelHostState& state, ModelControlInput input, Done done) {
+    std::visit(
+        [&state, done = std::move(done)](auto value) mutable {
+          using Input = decltype(value);
+          if constexpr(std::is_same_v<Input, settings::Configure>) done(ModelControlResult(state.apply_settings(settings::Command(std::move(value)))));
+          else if constexpr(std::is_same_v<Input, HostCatalogueSettingsQuery>) done(ModelControlResult(state.capture_catalogue_settings(std::move(value))));
+          else if constexpr(std::is_same_v<Input, HostCatalogueViewQuery>) done(ModelControlResult(state.read_catalogue_view(std::move(value))));
+          else if constexpr(std::is_same_v<Input, HostCatalogueEffortRead>) done(ModelControlResult(state.read_catalogue_effort(std::move(value))));
+          else if constexpr(std::is_same_v<Input, HostCatalogueEffortCommit>) done(ModelControlResult(state.write_catalogue_effort(std::move(value))));
+          else if constexpr(std::is_same_v<Input, HostCatalogueSwitchQuery>)
+            assess_catalogue_switch_on_lane(
+                state, std::move(value), [done = std::move(done)](HostCatalogueSwitchReceipt result) mutable { done(ModelControlResult(std::move(result))); });
+          else if constexpr(std::is_same_v<Input, HostSelectionCommit>)
+            state.commit_selection(std::move(value),
+                                   [done = std::move(done)](HostSelectionReceipt result) mutable { done(ModelControlResult(std::move(result))); });
+        },
+        std::move(input));
+  }
   template <class Done> static void prepare_catalogue_on_lane(ModelHostState& state, HostCataloguePreparation input, Done done) {
     auto& request = input.budget.request;
     auto* empty_guard = std::get_if<std::string>(&request.replay_policy);
@@ -3478,6 +3558,13 @@ private:
         (!input.retain_input || input.compact || !state.can_prepare_generation_call(input.generation_call, input.policy.endpoint, input.policy.generation)))) {
       done(HostCataloguePrepared{{HostCatalogCode::invalid}});
       return;
+    }
+    if(input.require_active_route) {
+      auto route = state.select_catalogue_route({input.policy.generation, {}, false});
+      if(route.code != HostCatalogCode::ok || route.endpoint != std::optional<std::string>(input.policy.endpoint)) {
+        done(HostCataloguePrepared{{route.code == HostCatalogCode::ok ? HostCatalogCode::stale : route.code}});
+        return;
+      }
     }
     request.generation_call = input.generation_call.value;
     auto admission = state.compile_catalog_policy(std::move(input.policy));

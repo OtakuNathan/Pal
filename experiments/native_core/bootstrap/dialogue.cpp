@@ -1,6 +1,7 @@
 #include "dialogue.hpp"
 #include "../execution/owner_cell.hpp"
 #include "../prompt/model_projection.hpp"
+#include "../prompt/switch_projection.hpp"
 #include "pal_native/model_host_port.hpp"
 #include <atomic>
 #include <limits>
@@ -89,6 +90,15 @@ class DialogueOwner::Impl {
     ir::ResponseRef staged;
   };
   std::optional<Current> turn_;
+  bool settings_bound_ = false, settings_observed_ = false;
+  std::optional<std::string> observed_active_;
+  std::optional<m::HostSelectionPrepare> pending_proposal_;
+  struct AdvicePermit {
+    DialogueTicket ticket;
+    m::HostSelectionPrepare proposal;
+  };
+  std::optional<AdvicePermit> advice_;
+
   bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
   bool available_ticket() const noexcept { return session_ && next_ && next_ < std::numeric_limits<std::uint64_t>::max(); }
   bool exact(DialogueTicket value) const noexcept { return pending_ && pending_->wait.ticket == value; }
@@ -191,7 +201,9 @@ class DialogueOwner::Impl {
     if(auto* error = std::get_if<h::TableOutcome>(&projection)) return fail_before_stream(history_fault(*error));
     turn.projection = std::get<pr::ModelProjection>(std::move(projection));
     turn.clarified = false;
-    auto operation = model_operation<E::Measure>(DialogueOperation::prepare, turn.projection->preparation());
+    auto preparation = turn.projection->preparation();
+    preparation.require_active_route = settings_bound_;
+    auto operation = model_operation<E::Measure>(DialogueOperation::prepare, std::move(preparation));
     if(auto* error = std::get_if<DialogueFault>(&operation)) {
       if(pending_) return fault(DialogueCode::invariant);
       return fail_before_stream(std::move(*error));
@@ -390,7 +402,10 @@ public:
   std::variant<m::HostCatalogReceipt, DialogueFault> configure(m::HostCatalogUpdate input) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(phase_.state() != S::Ready || pending_) return fault(DialogueCode::busy);
-    return model_->configure_catalog(std::move(input));
+    advice_.reset();
+    auto receipt = model_->configure_catalog(std::move(input));
+    if(settings_bound_) settings_observed_ = false;
+    return receipt;
   }
   std::variant<pr::EpochObservation, DialogueFault> epoch() {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
@@ -403,6 +418,7 @@ public:
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(phase_.state() != S::Ready || pending_ || turn_) return fault(DialogueCode::busy);
     if(!available_ticket()) return fault(DialogueCode::exhausted);
+    if(settings_bound_ && !settings_observed_) return fault(DialogueCode::settings_unobserved);
     if(!valid_identity(input.turn) || !valid_identity(input.message) || !valid_identity(input.response_id) || !ir::valid_utf8(input.text) ||
        !ir::valid_utf8(input.timestamp) || !input.timeout_ms || input.surface.policy.tool_choice != "none" || !input.surface.suffix.empty() ||
        !input.surface.request_instructions.empty() || input.policy.persist || !text_contributions(input.contributions))
@@ -411,6 +427,14 @@ public:
     if(auto* error = std::get_if<DialogueFault>(&actual)) return *error;
     if(!input.epoch.same(std::get<pr::EpochObservation>(actual))) return fault(DialogueCode::stale);
     if(!phase_.dispatch<E::Begin>()) return fault(DialogueCode::invariant);
+    advice_.reset();
+    if(settings_bound_) {
+      // Effective effort is resolved by the actual selected endpoint's
+      // native settings/strategy owner, not by a caller's stale snapshot.
+      input.policy.request.level.reset();
+      input.policy.request.selection = ir::ThinkingSelection::configured;
+      input.policy.request.configured = {m::policy::Configured::unresolved, {}};
+    }
     auto id = input.turn;
     turn_.emplace(Current{std::move(input), {std::move(id)}});
     auto& turn = *turn_;
@@ -495,6 +519,112 @@ public:
     turn_->stop = true;
     return {};
   }
+  DialogueStep control(DialogueControlInput input) {
+    if(!on_owner()) return fault(DialogueCode::wrong_owner);
+    if(phase_.state() != S::Ready || pending_ || turn_) return fault(DialogueCode::busy);
+    std::optional<m::HostSelectionPrepare> proposal;
+    auto translated = std::visit(
+        [&](auto value) -> std::variant<m::ModelControlInput, DialogueFault> {
+          using T = decltype(value);
+          if constexpr(std::is_same_v<T, m::settings::Configure>) {
+            if(settings_bound_ || value.path.empty()) return fault(DialogueCode::invalid);
+            return m::ModelControlInput(std::move(value));
+          } else if constexpr(std::is_same_v<T, m::HostCatalogueViewQuery>) {
+            return m::ModelControlInput(std::move(value));
+          } else {
+            if(!settings_bound_) return fault(DialogueCode::settings_unobserved);
+            if constexpr(std::is_same_v<T, m::HostCatalogueSettingsQuery>) {
+              return m::ModelControlInput(std::move(value));
+            } else {
+              if(!settings_observed_) return fault(DialogueCode::settings_unobserved);
+              if constexpr(std::is_same_v<T, DialogueConfirmSelection>) {
+                if(!advice_ || value.advice != advice_->ticket) return fault(DialogueCode::advice_required);
+                if(!valid_identity(value.timestamp)) return fault(DialogueCode::invalid);
+                return m::ModelControlInput(m::HostSelectionCommit{advice_->proposal, std::move(value.timestamp)});
+              } else if constexpr(std::is_same_v<T, DialogueSwitchRequest>) {
+                auto level = m::policy::level_index(value.level);
+                if(!level || !value.generation || !valid_identity(value.digest) || !valid_identity(value.access.input.endpoint) ||
+                   !valid_identity(value.access.input.model) || !valid_identity(value.access.input.shape) || value.surface.policy.tool_choice != "none" ||
+                   !value.surface.logical_scope_id.empty() || !value.surface.request_instructions.empty() || !value.surface.suffix.empty() ||
+                   value.limits.verify || !value.limits.catalogue_owned)
+                  return fault(DialogueCode::invalid);
+                value.policy.level = level;
+                value.policy.selection = ir::ThinkingSelection::configured;
+                value.policy.configured = {m::policy::Configured::unresolved, {}};
+                m::HostGenerationPolicyQuery query{value.access.input.endpoint, value.digest, value.generation, std::move(value.policy), {}, false, ""};
+                auto captured = memory_->write([&](ColdMemory& state) {
+                  return pr::capture_switch(*state.records, *state.cut,
+                                            {std::move(query), std::move(value.surface), value.limits, std::move(value.fixed_if_cold)});
+                });
+                if(auto* error = std::get_if<h::TableOutcome>(&captured)) return history_fault(*error);
+                if(auto* error = std::get_if<pr::EpochFailure>(&captured)) return fault(DialogueCode::prompt, *error);
+                proposal =
+                    m::HostSelectionPrepare{std::move(value.access), observed_active_, std::move(value.level), std::move(value.digest), value.generation};
+                return m::ModelControlInput(std::get<m::HostCatalogueSwitchQuery>(std::move(captured)));
+              } else return m::ModelControlInput(std::move(value));
+            }
+          }
+        },
+        std::move(input));
+    if(auto* error = std::get_if<DialogueFault>(&translated)) return std::move(*error);
+    auto operation = model_operation<E::Control>(DialogueOperation::control, std::get<m::ModelControlInput>(std::move(translated)));
+    if(auto* error = std::get_if<DialogueFault>(&operation)) return std::move(*error);
+    // Any admitted control supersedes earlier advice. A refused queue
+    // admission does not consume the prior human confirmation token.
+    advice_.reset();
+    pending_proposal_ = std::move(proposal);
+    return std::get<DialogueWait>(std::move(operation));
+  }
+  DialogueStep controlled(DialogueTicket ticket, m::ModelControlResult result) {
+    bool confirmable = false;
+    std::optional<DialogueFault> refusal;
+    if(auto* bound = std::get_if<m::settings::Reply>(&result)) {
+      settings_bound_ = bool(*bound);
+      settings_observed_ = false;
+      observed_active_.reset();
+    } else if(auto* captured = std::get_if<m::HostCatalogueSettingsReceipt>(&result)) {
+      settings_observed_ =
+          captured->code == m::HostCatalogCode::ok && captured->setting.storage && captured->setting.view && !captured->setting.rejected_declaration;
+      observed_active_ = settings_observed_ ? captured->setting.view->observed : std::nullopt;
+    } else if(auto* effort = std::get_if<m::HostCatalogueEffortReceipt>(&result)) {
+      if((effort->code == m::HostCatalogCode::ok && (!effort->setting.storage || effort->setting.storage.extent != m::settings::Extent::committed)) ||
+         effort->setting.storage.extent == m::settings::Extent::unknown)
+        settings_observed_ = false;
+    } else if(auto* effort = std::get_if<m::HostCatalogueEffortReadReceipt>(&result)) {
+      if(!effort->storage) settings_observed_ = false;
+    } else if(auto* selected = std::get_if<m::HostSelectionReceipt>(&result)) {
+      // The actual host owns access settlement, retirement AND durable CAS.
+      // Keep partial/unknown evidence in its receipt and require refresh.
+      settings_observed_ = selected->code == m::HostSelectionCode::ok && !selected->ticket && selected->access_settled && selected->keepalive_cleared &&
+                           selected->transport_retired && selected->settings_committed && selected->published && selected->setting.storage &&
+                           selected->setting.storage.extent == m::settings::Extent::committed && selected->setting.view;
+      observed_active_ = settings_observed_ ? selected->setting.view->observed : std::nullopt;
+    } else if(auto* assessed = std::get_if<m::HostCatalogueSwitchReceipt>(&result)) {
+      if(!pending_proposal_) {
+        settings_observed_ = false;
+        advice_.reset();
+        if(!phase_.dispatch<E::Fault>()) return fault(DialogueCode::invariant);
+        return fault(DialogueCode::invariant);
+      }
+      if(assessed->admission.code == m::HostCatalogCode::ok && assessed->admission.storage && assessed->admission.result.decision.code == m::policy::Code::ok &&
+         assessed->admission.replay_pin && assessed->assessment && assessed->assessment->code == m::budget::Code::ok &&
+         assessed->assessment->advice.fixed_fits && !assessed->assessment->advice.compact_required) {
+        auto const& proposal = *pending_proposal_;
+        auto const& target = assessed->admission.replay_pin->policy().target;
+        auto level = m::policy::level_index(proposal.level);
+        if(target.endpoint != proposal.access.input.endpoint || target.model != proposal.access.input.model || target.shape != proposal.access.input.shape ||
+           !level || assessed->admission.result.decision.level != level)
+          refusal = fault(DialogueCode::invalid);
+        else {
+          confirmable = true;
+          advice_.emplace(AdvicePermit{ticket, std::move(*pending_proposal_)});
+        }
+      }
+    }
+    pending_proposal_.reset();
+    if(!phase_.dispatch<E::Finish>()) return fault(DialogueCode::invariant);
+    return DialogueControlReceipt{ticket, std::move(result), confirmable, std::move(refusal)};
+  }
   DialogueStep advance(DialogueTicket ticket) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(!exact(ticket)) return fault(DialogueCode::stale);
@@ -531,6 +661,9 @@ public:
     case DialogueOperation::join:
       if(auto* item = std::get_if<m::CloseResult>(&result)) return joined(std::move(*item));
       break;
+    case DialogueOperation::control:
+      if(auto* item = std::get_if<m::ModelControlResult>(&result)) return controlled(ticket, std::move(*item));
+      break;
     default:
       break;
     }
@@ -539,6 +672,12 @@ public:
     if(turn_) {
       turn_->report.cleanup = fault(DialogueCode::invariant);
       return report_terminal(false);
+    }
+    if(phase_.state() == S::Controlling) {
+      pending_proposal_.reset();
+      advice_.reset();
+      settings_observed_ = false;
+      if(!phase_.dispatch<E::Fault>()) return fault(DialogueCode::invariant);
     }
     return fault(DialogueCode::invariant);
   }
@@ -575,6 +714,7 @@ DialogueStep DialogueOwner::start() { return impl_->start(); }
 std::variant<m::HostCatalogReceipt, DialogueFault> DialogueOwner::configure(m::HostCatalogUpdate input) { return impl_->configure(std::move(input)); }
 std::variant<pr::EpochObservation, DialogueFault> DialogueOwner::epoch() { return impl_->epoch(); }
 DialogueStep DialogueOwner::begin(DialogueInput input) { return impl_->begin(std::move(input)); }
+DialogueStep DialogueOwner::control(DialogueControlInput input) { return impl_->control(std::move(input)); }
 DialogueStep DialogueOwner::advance(DialogueTicket ticket) { return impl_->advance(ticket); }
 std::variant<DialogueClarified, DialogueFault> DialogueOwner::clarify(DialogueTicket ticket, std::vector<DialogueClarification> values, std::string timestamp) {
   return impl_->clarify(ticket, std::move(values), std::move(timestamp));

@@ -57,6 +57,23 @@ NativeOperationReceiptSafety model checks bounded reissue and the
 shutdown guard using the generated slot relation, including a mutant
 that admits a new ticket before producer release.
 
+The asynchronous port also carries a typed ModelControlInput/Result
+variant for actual settings/configuration, effort, read-only catalogue
+switch assessment and confirmed selection. These operations share the
+same implementation and physical receipt contract as the existing
+compatibility entry points. A retained catalogue preparation may require
+the admitted active route. The host SONAME is 130 (control and retained
+preparation layout change); image/IR ABI is unchanged.
+
+For a catalogue-bound mount, the exact catalogue owner/generation/digest
+and immutable mount source identify an idempotent binding. The host
+derives the converter's accepted same-shape replay identities and eligible
+aliases from the committed catalogue policy, the same source used by
+switch advice. Conflicting authored replay options refuse before mount
+publication or submission. Identical warm mounts reuse the existing
+generation, rather than decoding the cold configuration again. Legacy
+explicit mounts without a catalogue retain their existing contract.
+
 The remaining outer model and resident startup/turn composition is
 still separate migration work. A successful native port fixture is
 not evidence of the full independent resident graph.

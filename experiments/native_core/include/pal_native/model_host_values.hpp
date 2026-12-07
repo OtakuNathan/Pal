@@ -901,6 +901,9 @@ struct HostCataloguePreparation {
   bool retain_usage, retain_input, check_route, check_history;
   std::optional<CatalogueCompactIntent> compact{};
   HostNumber generation_call{};
+  // Ordinary resident input must use the actual committed user selection.
+  // Explicit task/side-turn endpoint requests leave this false.
+  bool require_active_route = false;
 };
 struct HostCataloguePrepared {
   HostGenerationPolicyReceipt admission;
@@ -993,8 +996,14 @@ struct AsyncCancel {
 struct AsyncAccept {
   HostNumber stream;
 };
-using ModelAsyncInput = std::variant<HostCataloguePreparation, RetainedGenerate, AsyncObserve, AsyncClose, AsyncCancel, AsyncAccept>;
-using ModelAsyncResult = std::variant<HostCataloguePrepared, HostGenerateResult, Observed, CloseResult, CancelResult>;
+// Explicit human control operations share the existing model-lane owners.
+// No arbitrary repository write or model-generated control invocation.
+using ModelControlInput = std::variant<settings::Configure, HostCatalogueSettingsQuery, HostCatalogueViewQuery, HostCatalogueEffortRead,
+                                       HostCatalogueEffortCommit, HostCatalogueSwitchQuery, HostSelectionCommit>;
+using ModelControlResult = std::variant<settings::Reply, HostCatalogueSettingsReceipt, HostCatalogueViewReceipt, HostCatalogueEffortReadReceipt,
+                                        HostCatalogueEffortReceipt, HostCatalogueSwitchReceipt, HostSelectionReceipt>;
+using ModelAsyncInput = std::variant<HostCataloguePreparation, RetainedGenerate, AsyncObserve, AsyncClose, AsyncCancel, AsyncAccept, ModelControlInput>;
+using ModelAsyncResult = std::variant<HostCataloguePrepared, HostGenerateResult, Observed, CloseResult, CancelResult, ModelControlResult>;
 struct ModelAsyncTicket {
   std::uint64_t owner{};
   std::size_t slot{};

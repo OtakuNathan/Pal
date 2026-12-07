@@ -176,3 +176,29 @@ python experiments/native_core/spec/check_dialogue.py \
 This is an independent ordinary-dialogue composition, not the complete
 production Resident/TurnProgram, tool/control/plugin lifecycle,
 compact/count continuation, or Bunshin integration.
+
+### Explicit human model/effort control
+
+The same owner also admits explicit human control commands while Ready.
+`DialogueControlInput` carries catalogue reads, settings configuration
+and capture, read/write effort, switch advice and explicit confirmation.
+`Controlling` is a generated DialoguePhase state. The owner consumes
+the actual asynchronous ModelHost receipt; it never synchronously waits
+on the Model lane or writes SQLite independently.
+
+Once settings are configured, generation requires an observed settings
+receipt and the admitted active catalogue route. The Model owner resolves
+effective effort from its settings and strategy declaration, not a stale
+caller override. A switch advice operation uses the retained closed
+semantic history and the actual committed fixed preamble (or an explicit
+cold fixed contribution); it does not mount, generate or write selection.
+A compact-required or fixed-budget refusal cannot authorize selection.
+Compatible advice returns a one-use confirmation ticket bound to the exact
+proposal. An admitted intervening control or turn invalidates that permit.
+Confirmation commits through the existing Model/SQLite selection
+transaction; a failed or uncertain commit fences generation pending
+a fresh settings capture. No automatic compact or resend occurs.
+
+This is the typed domain owner, not a production slash-command parser or
+channel registration. Those consumers still need the production graph
+integration. Existing provider access rules remain unchanged.

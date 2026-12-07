@@ -4,8 +4,8 @@
 
 VARIABLES state, event
 
-States == {"Boot", "Restoring", "Ready", "Preparing", "Opening", "Observing", "Joining", "Saving", "Faulted", "Closed"}
-Events == {"Restore", "Restored", "Begin", "Measure", "Open", "Observe", "Join", "Save", "Finish", "Fault", "Close"}
+States == {"Boot", "Restoring", "Ready", "Controlling", "Preparing", "Opening", "Observing", "Joining", "Saving", "Faulted", "Closed"}
+Events == {"Restore", "Restored", "Control", "Begin", "Measure", "Open", "Observe", "Join", "Save", "Finish", "Fault", "Close"}
 AllowedTerminals == {"Closed"}
 
 Init == state = "Boot" /\ event = "NONE"
@@ -13,6 +13,9 @@ Init == state = "Boot" /\ event = "NONE"
 Next ==
   \/ /\ state = "Boot" /\ state' = "Restoring" /\ event' = "Restore"
   \/ /\ state = "Restoring" /\ state' = "Ready" /\ event' = "Restored"
+  \/ /\ state = "Ready" /\ state' = "Controlling" /\ event' = "Control"
+  \/ /\ state = "Controlling" /\ state' = "Ready" /\ event' = "Finish"
+  \/ /\ state = "Controlling" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "Ready" /\ state' = "Preparing" /\ event' = "Begin"
   \/ /\ state = "Preparing" /\ state' = "Preparing" /\ event' = "Measure"
   \/ /\ state = "Preparing" /\ state' = "Opening" /\ event' = "Open"

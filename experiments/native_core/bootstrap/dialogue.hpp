@@ -21,7 +21,9 @@ enum class DialogueCode {
   recovery,
   reference_owner,
   active_history,
-  unsupported_response
+  unsupported_response,
+  settings_unobserved,
+  advice_required
 };
 struct RecoveryEvidence {
   ColdRestoreCode code;
@@ -39,7 +41,7 @@ struct DialogueFault {
   DialogueCode code;
   DialogueEvidence evidence{};
 };
-enum class DialogueOperation { restore, prepare, open, observe, join, save };
+enum class DialogueOperation { restore, prepare, open, observe, join, save, control };
 struct DialogueTicket {
   std::uint64_t session{}, sequence{};
   DialogueOperation operation{};
@@ -69,7 +71,30 @@ struct DialogueTurn {
   std::optional<model::Joined> joined;
   std::optional<model::HostNumber> outstanding_stream;
 };
-using DialogueStep = std::variant<DialogueWait, DialogueStarted, DialogueTurn, DialogueFault>;
+// The user explicitly proposes the target's trusted cold access/binding
+// descriptor. Advice has no provider submission or setting-write authority.
+struct DialogueSwitchRequest {
+  model::HostAccessSelection access;
+  std::string level, digest;
+  std::uint64_t generation;
+  model::policy::Request policy;
+  model::budget::Surface surface;
+  model::budget::Limits limits;
+  std::optional<ir::MessageBatch> fixed_if_cold;
+};
+struct DialogueConfirmSelection {
+  DialogueTicket advice;
+  std::string timestamp;
+};
+using DialogueControlInput = std::variant<model::settings::Configure, model::HostCatalogueSettingsQuery, model::HostCatalogueViewQuery,
+                                          model::HostCatalogueEffortRead, model::HostCatalogueEffortCommit, DialogueSwitchRequest, DialogueConfirmSelection>;
+struct DialogueControlReceipt {
+  DialogueTicket ticket;
+  model::ModelControlResult value;
+  bool confirmable = false;
+  std::optional<DialogueFault> confirmation_refusal;
+};
+using DialogueStep = std::variant<DialogueWait, DialogueStarted, DialogueTurn, DialogueFault, DialogueControlReceipt>;
 struct DialogueInput {
   std::string turn, message, text, timestamp, response_id, boundary;
   prompt::EpochObservation epoch;
@@ -111,6 +136,9 @@ public:
   [[nodiscard]] std::variant<model::HostCatalogReceipt, DialogueFault> configure(model::HostCatalogUpdate);
   [[nodiscard]] std::variant<prompt::EpochObservation, DialogueFault> epoch();
   [[nodiscard]] DialogueStep begin(DialogueInput);
+  // This separate explicit user entry cannot be reached through model
+  // output. The existing native host executes the actual settings CAS.
+  [[nodiscard]] DialogueStep control(DialogueControlInput);
   [[nodiscard]] DialogueStep advance(DialogueTicket);
   // Explicit user clarification while preparation is outstanding. The
   // current measurement is joined before a new read-only measurement.

@@ -508,6 +508,12 @@ struct TableModelProjection {
   ir::StableBatchList stable{};
   ir::ActiveInput right{};
 };
+struct TableIdleProjection {
+  TableOutcome outcome;
+  TableNumber selection;
+  ir::BatchSeries series;
+  bool handoff = false, incompatible = false;
+};
 struct TableControlSelection {
   TableOutcome outcome{};
   bool handoff = false, unbound_opaque = false;
@@ -2249,6 +2255,21 @@ public:
     if(!selection.value || cache.token != selection.value || cache.epoch != settled_epoch_ || cache.input != input || !cache.series)
       return {TableCode::stale, "settled prompt selection changed"};
     return {};
+  }
+  // Human model-switch advice is an idle read of the complete semantic
+  // history. Keep scoped instructions rather than mistaking their ordinary
+  // projection omission for provider incompatibility. No generation pin
+  // or active record is created by this capture.
+  [[nodiscard]] TableIdleProjection idle_model_projection() {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    auto const& cache = selections_[projection_index(ProjectionScope::preserve)];
+    if(!cache.token || cache.epoch != settled_epoch_ || !cache.input.empty() || !cache.series) {
+      auto selected = select_history("", ProjectionScope::preserve);
+      if(!selected.outcome) return {selected.outcome};
+    }
+    if(cache.record_count != current_.records.size()) return {{TableCode::stale, "idle model advice requires closed history"}};
+    if(!cache.series) return {{TableCode::schema, "missing idle history projection"}};
+    return {{}, {cache.token}, cache.series, cache.control_handoff, cache.control_unbound};
   }
   [[nodiscard]] TableControlSelection control_selection(TableNumber token) const noexcept {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
