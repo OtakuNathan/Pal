@@ -1722,3 +1722,44 @@ Parallel file-helper changes are not included in that acceptance image.
 The Python coordinator still collects snapshot payloads from module ports;
 this cut does not complete native runtime-state composition or stage 4.
 No whole-stage gate, remote CI, human-format release snapshot or activation.
+
+## 2026-12-07 — Text summary document as a physical owner record
+
+Implementation 39de655b. The existing recognized text-summary schema now
+imports into a `TextSummaryRecord` with a closed native kind and an opaque
+compatibility document containing the four already-local optional fields:
+summary, continuity, memory candidates and compaction diagnostics. These
+fields and the schema/kind are physically absent from message metadata.
+Only the durable compatibility export reconstructs them, preserving values,
+absent/null distinctions and nested order/precision. Actual semantic parts,
+replay, native-window classification, unknown metadata and unrecognized
+summary admission remain unchanged. Native sealing rejects duplicate
+summary authority, wrong role/type and unknown owner document fields.
+The record/frozen-record comparison now includes both summary documents and
+the earlier detached archive reference; model equality excludes both.
+No new runtime state transition or execution policy is introduced.
+
+IR SONAME 30 / model ABI 89. Exact isolated integration 99669f8b on
+be54b679; rebuilt native extension, model host, IR, four shape images,
+standard and fixture assembly images, and focused exception-disabled drivers
+in build/native-cutover-channel-record. Verified live extension dependencies
+resolve the new SONAMEs. Parallel file-helper changes remain excluded.
+- 121 focused pytest cases passed without skips (73 native IR, four actual
+  shape detached wire cache, 40 archive/frozen archive/manifest/ABI,
+  four restored prefix comparisons). Tests inspect physical owner storage,
+  reject conflicting native record construction, verify unknown fields do
+  not acquire local classification, compare exact wire bytes across all
+  four shapes and read the packed checkpoint with the portable reader.
+  The incompatible-image test initially selected a shape-only build without
+  the required assembly images; rerun with the complete older
+  native-cutover-interjection control root passed both ABI cases.
+- Separate pinned SDK and independent offline shape corpus: 291 passed.
+- Five shape CTests and one native turn-table CTest passed. Memcheck on
+  four actually loaded shape DSOs and the table driver reported zero
+  errors and zero definite/indirect leaks (reachable allocations at exit:
+  5,582 bytes per shape driver and 200 bytes for the table driver).
+- Isolated mypy 116 sources clean.
+
+The recorded text-summary owner separation is not a claim of fully
+retired message metadata or Python owners. No whole-stage gate, remote CI,
+human-format release snapshot or activation.
