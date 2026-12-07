@@ -725,7 +725,7 @@ class PromptCompiler:
                 if content:
                     sections.append((entry.reminder_tag, content))
         guidance = self._layout.render_sections(tuple(sections))
-        return candidates, render_runtime_reminder(self._project_llm_text(guidance)) if guidance else ""
+        return candidates, self._layout.render_reminder(self._project_llm_text(guidance)) if guidance else ""
 
     def _context_candidates(self, prompt_ir, *, freeze_persona: bool = False):
         candidates = []
@@ -757,7 +757,8 @@ class PromptCompiler:
         guidance_sections = self._render_runtime_reminder_guidance(blocks)
         if not guidance_sections:
             return ""
-        return render_runtime_reminder(self._project_llm_text(guidance_sections))
+        text = self._project_llm_text(guidance_sections)
+        return self._layout.render_reminder(text) if self._layout is not None else render_runtime_reminder(text)
 
     def _render_runtime_reminder_guidance(self, blocks: tuple[PromptIRBlock, ...]) -> str:
         if self._layout is not None:
@@ -800,6 +801,15 @@ class PromptCompiler:
         content_parts = list(block.metadata.get("content_parts") or [])
         parts: list[dict[str, Any]] = []
         runtime_context_kind = str(block.metadata.get("runtime_context_kind") or "").strip()
+        if self._layout is not None:
+            raw = bool(block.metadata.get("raw_user_context"))
+            update = self._runtime_context_update_text(runtime_context_kind) if runtime_context_kind and (rendered or content_parts) else ""
+            text = self._project_llm_text(rendered) if rendered and not raw else rendered
+            authored = self._layout.render_context_text(
+                str(block.title), text, runtime_context_kind, update,
+                has_body=bool(rendered), raw=raw, has_parts=bool(content_parts))
+            return [{"type": "text", "text": body} for body in authored] + [
+                dict(part) for part in content_parts if isinstance(part, dict)]
         if runtime_context_kind and (rendered or content_parts):
             update = render_runtime_context_update(
                 runtime_context_kind,

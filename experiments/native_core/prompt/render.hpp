@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/utf8_whitespace.hpp"
 #include <string>
 #include <string_view>
 #include <vector>
@@ -69,4 +70,63 @@ inline Rendered render_groups(RenderGroups groups) {
   }
   return result;
 }
+// All inputs are UTF-8 author values. This stateless renderer owns only
+// text placement and markup, never the meaning or source of a contribution.
+struct ContextText {
+  std::string title, body, update_kind, update_body;
+  bool has_body{}, raw{}, has_parts{};
+};
+struct ContextTextResult {
+  std::vector<std::string> parts;
+};
+inline std::string trim_render_text(std::string value) {
+  auto [start, size] = utf8::trim_extent(value);
+  value.resize(start + size);
+  value.erase(0, start);
+  return value;
+}
+inline std::string attribute_label(std::string value, std::string fallback) {
+  std::string result;
+  result.reserve(value.size());
+  bool separator = false;
+  for(char ch : value) {
+    bool allowed = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '.' || ch == '-';
+    if(allowed) {
+      if(separator) result += '_';
+      result += ch;
+      separator = false;
+    } else separator = true;
+  }
+  auto first = result.find_first_not_of('_');
+  if(first == result.npos) return fallback;
+  result.resize(result.find_last_not_of('_') + 1);
+  result.erase(0, first);
+  return result;
+}
+inline std::string render_runtime_reminder(std::string body, std::string priority) {
+  body = trim_render_text(std::move(body));
+  if(body.empty()) return {};
+  return "<runtime_reminder priority=\"" + attribute_label(std::move(priority), "high") + "\">\n" + body + "\n</runtime_reminder>";
+}
+inline ContextTextResult render_context_text(ContextText input) {
+  ContextTextResult result;
+  auto kind = trim_render_text(std::move(input.update_kind));
+  if(!kind.empty() && (input.has_body || input.has_parts)) {
+    auto update = trim_render_text(std::move(input.update_body));
+    if(!update.empty())
+      result.parts.push_back("<runtime_context_update kind=\"" + attribute_label(std::move(kind), "runtime_context") + "\">\n" + update +
+                             "\n</runtime_context_update>");
+  }
+  if(input.has_body && input.raw) {
+    result.parts.push_back(std::move(input.body));
+  } else if(input.has_body || input.has_parts) {
+    auto content = std::move(input.title);
+    content += input.has_body ? ":\n" : ": attached artifact content is included.";
+    if(input.has_body) content += input.body;
+    auto body = trim_render_text(std::move(content));
+    if(!body.empty()) result.parts.push_back("<system-reminder>\n" + body + "\n</system-reminder>");
+  }
+  return result;
+}
+
 }

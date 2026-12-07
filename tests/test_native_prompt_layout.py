@@ -105,6 +105,7 @@ def test_native_surface_candidates_and_reminder_match_portable(layout, freeze, m
             pytest.fail("native surface used portable classification")
         monkeypatch.setattr(compiler, "_context_candidates", forbidden)
         monkeypatch.setattr(compiler, "_render_runtime_reminder_guidance", forbidden)
+        monkeypatch.setattr("pal.core.prompt_compiler.render_runtime_reminder", forbidden)
         monkeypatch.setattr(layout, "plan_surface", forbidden)  # no resend of native-owned placement
         actual = compiler.build_canonical_prompt(assembly)
         assert actual.metadata == portable.metadata
@@ -144,3 +145,41 @@ def test_admitted_native_l1_does_not_render_discarded_user_projection(layout, mo
             compiler.build_canonical_prompt(PromptAssemblyContext(native_l1_surface=True))
     finally:
         context.execution_runtime.shutdown()
+
+
+@pytest.mark.parametrize("priority", ["high", "", "__", "a💡/b", "__a---b__", "　odd　label__", "a\0b"])
+@pytest.mark.parametrize("body", ["", "　\t", "  中文🙂\n ", "line\0with null"])
+def test_native_attributed_reminder_matches_portable_text(layout, priority, body):
+    from pal.shared.prompt_rendering import render_runtime_reminder
+
+    assert layout.render_reminder(body, priority) == render_runtime_reminder(body, priority=priority)
+
+
+@pytest.mark.parametrize("body,metadata", [
+    ("　body\n ", {}),
+    ("　body\n ", {"raw_user_context": True, "runtime_context_kind": "memory"}),
+    ("body", {"runtime_context_kind": "odd💡/kind", "content_parts": [{"type": "text", "text": "literal"}]}),
+    ("   ", {"runtime_context_kind": "artifact", "content_parts": [{"type": "text", "text": "literal"}, "ignored"]}),
+    ("   ", {"runtime_context_kind": "skill", "content_parts": ["ignored"]}),
+    ("　", {"runtime_context_kind": "memory"}),
+    ("->empty", {"runtime_context_kind": "search"}),
+    ("raw\0text", {"raw_user_context": True, "runtime_context_kind": "__"}),
+])
+def test_native_context_text_matches_portable_and_does_not_call_python_renderer(layout, body, metadata, monkeypatch):
+    from pal.shared.prompting import PromptIRBlock
+
+    portable = PromptCompiler(SimpleNamespace())
+    native = PromptCompiler(SimpleNamespace(), layout)
+    for compiler in (portable, native):
+        monkeypatch.setattr(compiler, "_project_llm_text", lambda value: "" if value == "->empty" else "  " + str(value) + "　")
+    block = PromptIRBlock(block_id="test", title="　标题 ", content=body, metadata=metadata)
+    expected = portable._render_user_context_parts(block)
+    for name in ("render_runtime_context_update", "render_system_reminder"):
+        monkeypatch.setattr("pal.core.prompt_compiler." + name, lambda *args: pytest.fail("native text render used portable formatter"))
+    assert native._render_user_context_parts(block) == expected
+
+
+def test_native_layout_refuses_old_text_renderer_contract():
+    module = SimpleNamespace(PROMPT_LAYOUT_ENABLED=1)
+    with pytest.raises(RuntimeError, match="native prompt text render contract unavailable"):
+        NativePromptLayout(module)

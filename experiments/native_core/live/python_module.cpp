@@ -97,6 +97,12 @@ public:
   ::pal::native_v1::prompt::Rendered render(::pal::native_v1::prompt::RenderGroups groups) const {
     return ::pal::native_v1::prompt::render_groups(std::move(groups));
   }
+  std::string render_reminder(std::string body, std::string priority) const {
+    return ::pal::native_v1::prompt::render_runtime_reminder(std::move(body), std::move(priority));
+  }
+  ::pal::native_v1::prompt::ContextTextResult render_context_text(::pal::native_v1::prompt::ContextText input) const {
+    return ::pal::native_v1::prompt::render_context_text(std::move(input));
+  }
 };
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
 class CompactCheckpoint {
@@ -1090,8 +1096,9 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "TURN_STAGNATION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "TURN_STAGNATION_AUTHORED_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "TURN_STAGNATION_ACCEPTED_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "FROZEN_TOOL_SURFACE_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PROMPT_LAYOUT_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "PROMPT_SURFACE_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_RANK_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "EXECUTION_LOGICAL_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_FILE_REGISTRY_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "PROMPT_SURFACE_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PROMPT_TEXT_RENDER_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "EXECUTION_RANK_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_LOGICAL_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "EXECUTION_FILE_REGISTRY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_FILE_REGISTRY_SCOPE_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_FILE_COMMIT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_FILE_IO_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_FILE_READ_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_FILE_TEXT_ENABLED", 1) != 0 ||

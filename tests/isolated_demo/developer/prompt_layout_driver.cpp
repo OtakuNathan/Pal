@@ -45,4 +45,14 @@ int main() {
      combined.surface.entries[1].ordinal != 2 || combined.surface.entries[1].reminder_tag != "task_flow")
     return 8;
   if(compile_surface(layout, {{{{"persona", "developer", "", "", 1, 1000, true, false, false}}}, {}, false}).layout.code != Code::invalid_manifest) return 9;
+  if(render_runtime_reminder("\t中文\n", "__a💡/b__") != "<runtime_reminder priority=\"a_b\">\n中文\n</runtime_reminder>") return 10;
+  if(!render_runtime_reminder("　\t", "high").empty()) return 11;
+  auto context = render_context_text({"  Title", "body　", "custom💡kind", " update ", true, false, true});
+  if(context.parts.size() != 2 || context.parts[0] != "<runtime_context_update kind=\"custom_kind\">\nupdate\n</runtime_context_update>" ||
+     context.parts[1] != "<system-reminder>\nTitle:\nbody\n</system-reminder>")
+    return 12;
+  auto raw = render_context_text({"", "body", "", "", true, true, false});
+  if(raw.parts.size() != 1 || raw.parts[0] != "body") return 13;
+  auto attachment = render_context_text({"Title", "", "", "", false, false, true});
+  if(attachment.parts.size() != 1 || attachment.parts[0] != "<system-reminder>\nTitle: attached artifact content is included.\n</system-reminder>") return 14;
 }

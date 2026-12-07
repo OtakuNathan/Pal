@@ -168,4 +168,28 @@ template <> struct py_backend::converter<::pal::native_v1::prompt::Rendered> {
   }
 };
 
+template <> struct py_backend::converter<::pal::native_v1::prompt::ContextText> {
+  static optional<::pal::native_v1::prompt::ContextText> from(context_t& ctx, PyObject* value) {
+    using namespace catalog_py_detail;
+    if(!tuple(value, 7)) return {};
+    std::array<std::string, 4> fields;
+    for(unsigned i = 0; i < fields.size(); ++i) {
+      auto field = text(ctx, PyTuple_GET_ITEM(value, i));
+      if(!field) return {};
+      fields[i] = std::move(*field);
+    }
+    std::array<bool, 3> flags{};
+    for(unsigned i = 0; i < flags.size(); ++i) {
+      auto* field = PyTuple_GET_ITEM(value, i + fields.size());
+      if(!PyBool_Check(field)) return {};
+      flags[i] = field == Py_True;
+    }
+    return optional<::pal::native_v1::prompt::ContextText>(
+        {std::move(fields[0]), std::move(fields[1]), std::move(fields[2]), std::move(fields[3]), flags[0], flags[1], flags[2]});
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::prompt::ContextTextResult> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::prompt::ContextTextResult value) { return catalog_py_detail::strings_to(ctx, value.parts); }
+};
+
 }

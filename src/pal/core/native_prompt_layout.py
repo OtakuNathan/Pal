@@ -55,6 +55,9 @@ class PromptLayoutPort(Protocol):
     def compile(self, fragments: list[PromptFragment], overlays: list[PromptIRBlock]) -> Groups: ...
     def render_system(self, blocks: tuple[PromptIRBlock, ...], project: Callable[[str], str]) -> str: ...
     def render_sections(self, sections: tuple[tuple[str, str], ...]) -> str: ...
+    def render_reminder(self, body: str, priority: str = "high") -> str: ...
+    def render_context_text(self, title: str, body: str, update_kind: str, update_body: str,
+                            *, has_body: bool, raw: bool, has_parts: bool) -> tuple[str, ...]: ...
 
 
 class NativeLayoutBinding(Protocol):
@@ -63,11 +66,14 @@ class NativeLayoutBinding(Protocol):
     def compile(self, rows: tuple[FragmentRow, ...]) -> LayoutReceipt: ...
     def group(self, rows: tuple[tuple[str, str, str], ...]) -> tuple[tuple[str, str], ...]: ...
     def render(self, groups: tuple[tuple[str, str], ...]) -> tuple[int, int, str]: ...
+    def render_reminder(self, body: str, priority: str) -> str: ...
+    def render_context_text(self, value: tuple[str, str, str, str, bool, bool, bool]) -> tuple[str, ...]: ...
 
 
 class NativeLayoutModule(Protocol):
     PROMPT_LAYOUT_ENABLED: int
     PROMPT_SURFACE_ENABLED: int
+    PROMPT_TEXT_RENDER_ENABLED: int
     PromptLayout: Callable[[int], NativeLayoutBinding]
 
 
@@ -76,6 +82,8 @@ class NativePromptLayout:
         binding = cast(NativeLayoutModule, module)
         if binding.PROMPT_LAYOUT_ENABLED != 1:
             raise RuntimeError("native prompt layout capability unavailable")
+        if getattr(binding, "PROMPT_TEXT_RENDER_ENABLED", 0) != 1:
+            raise RuntimeError("native prompt text render contract unavailable")
         self._native = binding.PromptLayout(1)
         try:
             self.supports_surface = binding.PROMPT_SURFACE_ENABLED == 1
@@ -199,3 +207,10 @@ class NativePromptLayout:
         groups = self._native.group(tuple((block.block_id, str(block.block_id or "").strip() or "system_context", block.content.strip())
                                           for block in blocks))
         return self.render_sections(tuple((tag, project(body)) for tag, body in groups))
+
+    def render_reminder(self, body: str, priority: str = "high") -> str:
+        return self._native.render_reminder(body, priority)
+
+    def render_context_text(self, title: str, body: str, update_kind: str, update_body: str,
+                            *, has_body: bool, raw: bool, has_parts: bool) -> tuple[str, ...]:
+        return self._native.render_context_text((title, body, update_kind, update_body, has_body, raw, has_parts))
