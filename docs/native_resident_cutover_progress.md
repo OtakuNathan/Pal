@@ -2765,3 +2765,34 @@ blocks. Tests demonstrate detached-copy isolation, stable startup
 revision after disk modification, new-owner reload, and strict native
 owner selection. No local performance tuning, deployment, or full
 resident acceptance.
+
+## 2026-12-07 — Cross-module acceptance and remaining ownership gates
+
+Audit of development commit `801b53a7`; actual isolated implementation
+`deb7a99b`, clean detached worktree. Combined storage/configuration
+acceptance after the configuration-owner change: **191 pytest passed,
+6 native CTests passed**, no skips. The pytest selection covers startup
+configuration, identity projection/repository, manifest, checkpoint
+metadata, archive calendar/checkpoint/range/plan/outbox/frozen archive,
+and resident checkpoint. The native selection covers archive redaction,
+identity projection/repository, configuration, manifest and snapshot
+transaction. These are module-level results, not an independent legacy
+comparison or a whole-resident gate.
+
+The following required gates remain open in current source:
+
+| Plan gate | Current evidence |
+| --- | --- |
+| 0 / 6: independent resident bootstrap | CMake declares the static `pal_native_resident_owner`, demo executable, and CPython extension. `src/pal/main.py` still selects the resident through `asyncio.run`; `runtime_app.py` calls Python composition. The built extension has unresolved CPython ABI symbols (e.g. `PyModule_Create2`). A shared object without a libpython DT_NEEDED entry is not proof of independence. The native configuration driver does link without libpython. |
+| 1 / 4: native history restore | `src/pal/memory/runtime_state.py:337–365` still constructs Python L1TurnIR records from checkpoint payload before preparing the native table. The metadata, root, durable storage and coordinator acceptance do not prove elimination of this conversion. |
+| 2: sole model service | `src/pal/bootstrap/service.py:280` creates LLMRuntime; `NativeRouteAdmission` and its selection call sites still exist in the model adapter. |
+| 3: sole turn/prompt owner | `src/pal/core/native_host.py:98–112` builds AgentTurnRuntime and NativeRoundEffects; Python AgentTurnRuntime imports TurnExecutor. |
+| 4: complete native memory composition | `src/pal/bootstrap/service.py:297` creates MemoryService. Identity, startup configuration and checkpoint coordination are separately accepted modules only. |
+| 5: architecture boundary | Actual `tests/test_import_boundaries.py` remains 1 failed, 3 passed. The cycle includes `pal.execution.file_edit → pal.execution.native_file_text → pal.execution.file_edit`, independently reproduced before the recent storage/config changes. |
+| 6: shared resident composition | `src/pal/bunshin/runner_components/agent_runtime.py` imports AgentTurnRuntime; `runtime_build.py` still creates LLMRuntime. |
+
+No new optimization or performance claim. No tests in the preceding
+selection establish full four-shape, independently running legacy,
+real socket dogfood, whole-resident exception-disabled or leak-free
+acceptance. No release or activation. The original exit criteria remain
+unchanged.
