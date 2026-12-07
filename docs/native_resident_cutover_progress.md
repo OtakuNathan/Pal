@@ -2311,3 +2311,55 @@ staging bridge/DTO and checkpoint/offload orchestration, historical
 non-string timestamp comparison and explicitly marked legacy paths.
 Independent resident composition is still outstanding. No full stage
 acceptance, remote CI, production activation or review snapshot.
+
+## 2026-12-07 — Native compact archive reference and opaque staged batch
+
+Implementation `5087d2a3`, isolated build source `1f55c4c9`.
+The selected compact archive path consumes the exact frozen L pin once.
+Native History projects/masks the rows; the exception-disabled archive
+reference compiler binds the source stamp, incarnation, operation and
+timezone, assigns each row to one day, folds per-day/global min/max
+instant and first/last ID in one pass, and authors the existing
+canonical sorted batch. Only the small lookup header and an opaque
+native preparation capsule cross Portal. The portable reference
+and native reference are distinct value types: the native type has no
+Python body list or portable stage callback. The native capsule owns
+the detached immutable authored bytes. The existing stage boundary
+copies those bytes into an owning native command before releasing the
+GIL; failed/uncertain stage does not consume the capsule. The native
+outbox still owns encryption, Prepared, layout version and durable
+synchronization/receipt, and obtains the envelope timestamp natively.
+
+New strict capability `HISTORY_ARCHIVE_REFERENCE_ENABLED=1`;
+`ARCHIVE_OUTBOX_ENABLED=10`. No disk schema or new lifecycle machine.
+Canonical authored bytes rejoin the portable codec, including
+finite-number spelling in legacy annotations. A specifically
+classified historical non-string timestamp comparison still uses the
+explicit portable comparison path; normal preparation errors surface
+instead of entering it. Actual publish still derives dates from the
+authenticated ledger rather than trusting the preview header. The
+read-only reference preparation neither writes files nor provisions a
+key, and does not acquire or change the frozen proof.
+
+- Actual extension, archive-outbox and calendar drivers rebuilt.
+  128 focused pytest passed without skips; one additional strict
+  binding regression passed (129 distinct cases). The native reference
+  test goes through the actual resident façade, forbids Python row/date
+  processing and portable staging, checks exact header/encoded batch
+  parity, survives history reset, injects a not-applied stage failure,
+  retries the same capsule and rejoins without rewriting ciphertext.
+  Both unmarked and calendar layouts tested; calendar publication
+  restores exact per-day rows and retires the complete task.
+- Existing 6,424 ISO/ZoneInfo differential examples now compare UTC
+  microseconds as well as date, in eight zones and malformed/legacy
+  grammar cases; all passed. Isolated mypy: 116 sources clean.
+- Six selected CTests passed; native outbox driver includes preparation,
+  exact stage rejoin and typed refusals. Valgrind zero errors and zero
+  definite/indirect/possible loss; 52,056 reachable bytes (20 blocks,
+  process-lifetime library caches). No full-resident claim.
+
+Remaining archive work: reset capture-to-stage still materializes a
+Python body; historical timestamp comparison and small reference
+rendering/DTO remain. The checkpoint coordinator/offload and independent
+resident composition are still outstanding. No deployment, remote CI,
+stage-wide acceptance or review-branch snapshot.

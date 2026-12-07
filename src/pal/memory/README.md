@@ -298,3 +298,15 @@ edge. Old unmasked receipt versions refuse at binding rather than
 shipping raw text to a new fallback redactor. The encrypted checkpoint
 and its reference facts remain unchanged even if the searchable
 projection refuses.
+
+The compact reference on the selected native archive path is prepared
+from the exact immutable native L pin. Native code folds the day ranges
+and UTC extrema and authors the canonical prepared batch. Portal
+returns only the public range header and an opaque owned preparation;
+the Python façade has no row list on this path. The native outbox joins
+the existing durable stage receipt with the same authored bytes,
+including after a not-applied stage failure. An explicit historical
+non-string timestamp comparison remains in the portable path; other
+preparation errors are not routed there. Native publication still
+derives its calendar from authenticated ledger rows. The native
+archive reference capability is version 1 and the outbox ABI is 10.
