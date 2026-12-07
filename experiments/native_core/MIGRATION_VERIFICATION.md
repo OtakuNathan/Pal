@@ -8181,3 +8181,31 @@ build/native-cutover-source-f101cfff).
   cache), zero invalid-access errors. ldd contains no libpython.
 - No formal topology change. No live activation or full resident
   acceptance; the Python outer restore coordinator is still present.
+
+### Skill/prompt provenance owner track
+
+Implementation 15dee4c6. Rebuilt the exception-disabled checked IR,
+extension, host, all four shapes, model assemblies and test fixtures
+in build/native-cutover-channel-record (scoped source overlay
+build/native-cutover-source-f101cfff).
+
+- Focused pytest **378 passed**, no skips: canonical IR including 12
+  new round-trip/type cases, real native strict model fixtures, History,
+  previous ABI refusal, independent legacy wire/cold-record differential,
+  L/R projections. Existing forged authored-context guard still refuses.
+- CTest **10/10**, including actual four shape images, SDK and image
+  corpus, shape validation, cold owner graph and history repair.
+- All four shape lifecycle Memchecks zero definite/indirect/possible
+  loss and access errors, 5,582 still reachable bytes per image.
+  Standalone table Memcheck 811,509 allocs / 811,507 frees, zero
+  definite/indirect/possible loss and access errors, 4,424 reachable.
+  No whole-process leak-freedom claim.
+- Actual extension and all rebuilt shape images link IR SONAME 32.
+  Prior ABI 91 shape fixture was retained with IR SONAME 31; the new
+  host rejects the old shape before mount. New compatible assembly
+  and common strategy are provided in this fixture to isolate the
+  shape ABI refusal from missing image paths.
+- Extension SHA256 24f2803550f294bb84f2fdd50e4a72c347d73ce128c50bc181abf2dd8e4fa8b3;
+  host SHA256 7625ebef38637cf70187f09bf85ee691a8e5045b37066f0b67fe37cc172a52b3;
+  IR SHA256 5c7c5f3d8ef051d7f00626dcd47f65165581b8a77843d688f5a08a7c4c00cd8d.
+  No formal topology change; no live activation.

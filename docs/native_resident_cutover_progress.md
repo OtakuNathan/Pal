@@ -3644,3 +3644,21 @@ resident startup. The actual Python checkpoint coordinator still owns
 the surrounding reference protection, module preparation/installation
 and service startup. Their migration and the full phase 4 acceptance
 remain open.
+
+## 2026-12-07 — Detached prompt provenance
+
+Implementation 15dee4c6. Skill ID/title and prompt contribution display
+provenance are physically owned by the typed History-side conversation
+record instead of the general message metadata. A bounded field enum and
+sparse owning values preserve the old record, including noncanonical
+legacy JSON spelling; ordinary messages allocate no provenance vector.
+Model equality ignores these owner annotations. No change to source
+tool-call identity validation, authored-context predicates, user content,
+model policy, or tool execution.
+
+Same-layout and previous-layout image verification, all four real shape
+images/corpora and L/R cache/wire checks passed. A different provenance
+record produces byte-identical wire; repeated identical selections reuse
+the frozen L. New ABI 92 / shared IR SONAME 32 / host SONAME 129.
+Remaining typed owner controls and independent service composition still
+open; no production activation.
