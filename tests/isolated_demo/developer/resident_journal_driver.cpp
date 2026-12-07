@@ -43,7 +43,23 @@ struct FailOnceSync {
     return ::fsync(dir);
   }
 };
+void recovery_view_contract() {
+  auto value = snapshot("preserved message");
+  auto& turn = value["modules"]["memory"]["payload"]["l1_turns"][0];
+  turn["state"] = "active";
+  turn["metadata"] = {{"nested", {{"text", "opaque"}}}};
+  auto indexed = index_snapshot(value);
+  check(indexed.failure.ok());
+  auto before = indexed.value;
+  auto recovery = restore_snapshot(indexed.value, 1, SnapshotReadView::resident_recovery);
+  auto normal = restore_snapshot(indexed.value, 1);
+  check(recovery.failure.ok() && normal.failure.ok() && indexed.value == before && normal.value == value);
+  turn["state"] = "interrupted";
+  turn["metadata"]["interrupt_reason"] = "resident process restart";
+  check(recovery.value == value);
+}
 int main() {
+  recovery_view_contract();
   std::array<char, 48> scratch{};
   std::snprintf(scratch.data(), scratch.size(), "/tmp/pal-mapped-journal-XXXXXX");
   auto root = ::mkdtemp(scratch.data());
@@ -53,10 +69,15 @@ int main() {
   JournalOwner<FailOnceSync> a(root, Key(key), false);
   check(a.read().failure.ok());
   auto value = snapshot(std::string(20000, 'q') + "secret-plaintext-marker");
+  value["modules"]["memory"]["payload"]["l1_turns"][0]["state"] = "active";
   auto base = a.save(packed(value), false);
   check(base.failure.ok() && base.failure.extent == Extent::committed && base.sequence == 1 && base.changed);
   Journal b(root, Key(key), false);
-  check(b.read().sequence == 1);
+  auto recovery = b.read(SnapshotReadView::resident_recovery);
+  auto recovery_value = decode_value(std::move(recovery.snapshot));
+  check(recovery.failure.ok() && recovery.sequence == 1 && recovery_value.failure.ok() &&
+        recovery_value.value["modules"]["memory"]["payload"]["l1_turns"][0]["state"] == "interrupted");
+  check(decode_value(b.read().snapshot).value == value);
   auto changed = value;
   changed["stage_key"] = "changed";
   auto delta = a.save(packed(changed), false);
@@ -162,6 +183,10 @@ int main() {
     };
     check(join(submitted.ticket).sequence == 9);
     check(lane.take(submitted.ticket).transport.code == Code::stale);
+    auto recovery = lane.submit_read(SnapshotReadView::resident_recovery);
+    check(recovery.failure.ok());
+    auto view = decode_value(join(recovery.ticket).snapshot);
+    check(view.failure.ok() && view.value["modules"]["memory"]["payload"]["l1_turns"][0]["state"] == "interrupted");
     auto write = lane.submit_save(packed(value), false);
     check(write.failure.ok() && write.ticket.value != submitted.ticket.value);
     check(join(write.ticket).sequence == 10);

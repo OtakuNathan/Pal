@@ -1,5 +1,6 @@
 """Typed journal receipt and MessagePack value boundary."""
 from __future__ import annotations
+from copy import deepcopy
 from enum import IntEnum
 from typing import Any
 import math
@@ -143,3 +144,30 @@ def _unpack(data: bytes) -> Any:
     if not _plain(value):
         raise MappedJournalError(JournalCode.INVALID)
     return value
+
+
+def interrupt_active_resident_turns(snapshot: dict[str, object]) -> dict[str, object]:
+    """Resident checkpoints restore context, never an in-flight continuation."""
+
+    prepared = deepcopy(snapshot)
+    modules = prepared.get("modules")
+    if not isinstance(modules, dict):
+        return prepared
+    memory = modules.get("memory")
+    if not isinstance(memory, dict):
+        return prepared
+    payload = memory.get("payload")
+    if not isinstance(payload, dict):
+        return prepared
+    turns = payload.get("l1_turns")
+    if not isinstance(turns, list):
+        return prepared
+    for raw_turn in turns:
+        if not isinstance(raw_turn, dict) or raw_turn.get("state") != "active":
+            continue
+        raw_turn["state"] = "interrupted"
+        metadata = raw_turn.get("metadata")
+        normalized_metadata = dict(metadata) if isinstance(metadata, dict) else {}
+        normalized_metadata["interrupt_reason"] = "resident process restart"
+        raw_turn["metadata"] = normalized_metadata
+    return prepared

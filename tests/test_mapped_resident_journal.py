@@ -595,3 +595,91 @@ def test_authored_semantic_kind_is_canonical_at_portable_write_boundary(backend,
         assert store.read()["modules"]["memory"]["payload"]["l1_turns"][0]["messages"][-1] == payload
     finally:
         store.close()
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+def test_native_recovery_view_matches_portable_without_modifying_durable_snapshot(native_module, tmp_path, async_mode):
+    import asyncio
+    from pal.memory.persistence.journal_wire import interrupt_active_resident_turns
+
+    value = snapshot("opaque history 中文")
+    rows = value["modules"]["memory"]["payload"]["l1_turns"]
+    rows[0].update(state="active", metadata={"nested": {"text": "opaque"}, "interrupt_reason": "old"})
+    for i, metadata in enumerate((None, [], "historical", {"x": 1}), 1):
+        rows.append({"turn_id": f"t{i}", "state": "active", "metadata": metadata, "messages": []})
+    rows.extend([{"turn_id": "without-meta", "state": "active", "messages": []},
+                 {"turn_id": "settled", "state": "settled", "metadata": {"state": "original"}, "messages": []},
+                 {"turn_id": "interrupted", "state": "interrupted", "metadata": {"interrupt_reason": "old"}, "messages": []},
+                 {"turn_id": "other", "state": None, "messages": []}])
+    value["modules"]["custom"] = {"payload": {"l1_turns": [{"state": "active"}]}}
+    expected = interrupt_active_resident_turns(value)
+    store = NativeMappedJournalStore(tmp_path, native_module, async_mode=async_mode)
+
+    async def invoke(name, *args):
+        method = getattr(store, name + ("_async" if async_mode else ""))
+        return await method(*args) if async_mode else method(*args)
+
+    async def run():
+        assert await invoke("read_recovery") is None
+        assert await invoke("save", value)
+        before = disk_head(tmp_path)
+        assert await invoke("read_recovery") == expected
+        assert await invoke("read_recovery") == expected
+        assert await invoke("read") == value
+        assert MappedJournalStore(tmp_path, read_only=True).read() == value
+        assert disk_head(tmp_path) == before
+        assert store.sequence == 1
+        assert not await invoke("save", value)
+
+    try:
+        asyncio.run(run())
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("upgrade", [False, True])
+def test_resident_startup_consumes_native_recovery_view(native_module, tmp_path, monkeypatch, upgrade):
+    import asyncio
+    from pal.core.native_resident_manifest import NativeResidentManifest
+    from pal.memory.persistence.checkpoint import RESIDENT_LOGICAL_COROUTINE_ID
+    from tests.test_resident_history import app, begin
+
+    source = app(tmp_path)
+    if upgrade:
+        source.handle.core.context.module_registry.modules["memory"].runtime_state_port.schema_version = "5"
+    memory = begin(source, "preserved unfinished user message")
+    assert memory.l1_store.turns.get("t").state.value == "active"
+    store = NativeMappedJournalStore(tmp_path, native_module, async_mode=True)
+    source.history.store = source.history.native_async_store = store
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("native resident recovery called the portable snapshot transformation")
+
+    monkeypatch.setattr("pal.memory.persistence.owner.interrupt_active_resident_turns", forbidden)
+    monkeypatch.setattr("pal.runtime_app.deepcopy", forbidden)
+
+    async def run():
+        assert await source.history.checkpoint_async("submission")
+        original = await store.read_async()
+        assert original["modules"]["memory"]["payload"]["l1_turns"][0]["state"] == "active"
+        store.close()
+        target = app(tmp_path)
+        selected = NativeMappedJournalStore(tmp_path, native_module, async_mode=True)
+        target.history.store = target.history.native_async_store = selected
+        target._native_manifest = NativeResidentManifest(native_module, host=RESIDENT_LOGICAL_COROUTINE_ID)
+        try:
+            await target._restore_checkpoint_async()
+            assert target.last_checkpoint_status == "restored", target.last_checkpoint_error
+            turn = target.handle.memory_service.l1_store.turns.get("t")
+            assert turn.state.value == "interrupted"
+            assert turn.metadata["interrupt_reason"] == "resident process restart"
+            assert turn.messages[0].text == "preserved unfinished user message"
+            durable = await selected.read_async()
+            assert durable["modules"]["memory"]["payload"]["l1_turns"][0]["state"] == "interrupted"
+        finally:
+            selected.close()
+
+    try:
+        asyncio.run(run())
+    finally:
+        store.close()

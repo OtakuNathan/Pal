@@ -1025,6 +1025,9 @@ BEGIN_CLASS(pal_live, ResidentJournal)
     BEGIN_MEMBER_CALLABLE_GROUP(read)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read_recovery)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(reset)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply, ::pal::native_v1::persistence::PackedValue)
     END_MEMBER_CALLABLE_GROUP
@@ -1048,6 +1051,9 @@ BEGIN_CLASS(pal_live, AsyncResidentJournal)
         DECL_MEMBER_FUNCTION(int)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(submit_read)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(submit_read_recovery)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(submit_save)

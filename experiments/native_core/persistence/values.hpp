@@ -247,7 +247,8 @@ inline bool validate_indexed(Json const& value) {
   }
   return true;
 }
-inline Outcome<Json> restore_snapshot(Json value, std::uint64_t sequence) {
+enum class SnapshotReadView { durable, resident_recovery };
+inline Outcome<Json> restore_snapshot(Json value, std::uint64_t sequence, SnapshotReadView view = SnapshotReadView::durable) {
   if(!sequence || !identity(value, true)) return {{Code::invalid}};
   value["sequence"] = sequence;
   auto* payload = memory_payload(value);
@@ -264,6 +265,17 @@ inline Outcome<Json> restore_snapshot(Json value, std::uint64_t sequence) {
     turn.erase("message_order");
     turn.erase("message_records");
     turn["messages"] = std::move(messages.value);
+    // Resident recovery never reinstates an in-flight continuation. Only
+    // the detached recovery view is amended; the durable index stays exact.
+    if(view == SnapshotReadView::resident_recovery) {
+      auto state = turn.find("state");
+      if(state != turn.end() && *state == "active") {
+        *state = "interrupted";
+        auto metadata = turn.find("metadata");
+        if(metadata == turn.end() || !metadata->is_object()) turn["metadata"] = Json::object();
+        turn["metadata"]["interrupt_reason"] = "resident process restart";
+      }
+    }
   }
   payload->erase("turn_order");
   payload->erase("turn_records");

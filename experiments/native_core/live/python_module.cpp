@@ -1073,6 +1073,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "PERSISTENCE_ASYNC_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "IDENTITY_PROJECTION_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "IDENTITY_REPOSITORY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "RUNTIME_CONFIG_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "PERSISTENCE_RECOVERY_VIEW_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 2) != 0 ||
        PyModule_AddIntConstant(object, "ARCHIVE_OUTBOX_ENABLED", 10) != 0 || PyModule_AddIntConstant(object, "ARCHIVE_RANGE_ENABLED", 2) != 0 ||
        PyModule_AddIntConstant(object, "RESIDENT_MANIFEST_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "REPLY_STREAM_ENABLED", 1) != 0 ||

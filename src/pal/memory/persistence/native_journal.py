@@ -17,6 +17,7 @@ CompletionReceipt = tuple[int, int, bool, Receipt]
 class BlockingBinding(Protocol):
     def status(self) -> Receipt: ...
     def read(self) -> Receipt: ...
+    def read_recovery(self) -> Receipt: ...
     def save(self, snapshot: bytes, rebase: bool) -> Receipt: ...
     def reset(self, snapshot: bytes) -> Receipt: ...
     def save_history(self, shell: bytes, capture: object, rebase: bool) -> Receipt: ...
@@ -27,6 +28,7 @@ class AsyncBinding(Protocol):
     def status(self) -> Receipt: ...
     def wake_fd(self) -> int: ...
     def submit_read(self) -> AdmissionReceipt: ...
+    def submit_read_recovery(self) -> AdmissionReceipt: ...
     def submit_save(self, snapshot: bytes, rebase: bool) -> AdmissionReceipt: ...
     def submit_history(self, shell: bytes, capture: object, rebase: bool) -> AdmissionReceipt: ...
     def submit_history_metadata(self, shell: bytes, capture: object, metadata: MemoryMetadataWrite, rebase: bool) -> AdmissionReceipt: ...
@@ -39,6 +41,7 @@ class NativeJournalModule(Protocol):
     PERSISTENCE_V2_ENABLED: int
     PERSISTENCE_NATIVE_MASTER_KEY_ENABLED: int
     PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED: int
+    PERSISTENCE_RECOVERY_VIEW_ENABLED: int
     HISTORY_CHECKPOINT_DELTA_ENABLED: int
     HISTORY_CHECKPOINT_PIN_ENABLED: int
     PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED: int
@@ -62,6 +65,8 @@ class NativeMappedJournalStore:
             raise RuntimeError("native persistence requires the native master-key owner")
         if getattr(module, "PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED", 0) != 1:
             raise RuntimeError("native persistence requires the snapshot authority contract")
+        if getattr(module, "PERSISTENCE_RECOVERY_VIEW_ENABLED", 0) != 1:
+            raise RuntimeError("native persistence requires the resident recovery view contract")
         if history_delta:
             try:
                 history_enabled = module.HISTORY_CHECKPOINT_DELTA_ENABLED
@@ -201,6 +206,12 @@ class NativeMappedJournalStore:
         _, payload = self._receipt(binding.read())
         return self._restore_payload(payload)
 
+    def read_recovery(self) -> dict[str, Any] | None:
+        binding = self._require_blocking()
+        self._history_cursor = EMPTY_HISTORY_CURSOR
+        _, payload = self._receipt(binding.read_recovery())
+        return self._restore_payload(payload)
+
     def save(self, snapshot: dict[str, Any], *, rebase: bool = False) -> bool:
         binding = self._require_blocking()
         self._history_cursor = EMPTY_HISTORY_CURSOR
@@ -238,6 +249,11 @@ class NativeMappedJournalStore:
     async def read_async(self) -> dict[str, Any] | None:
         self._history_cursor = EMPTY_HISTORY_CURSOR
         _, payload = await self._submit(lambda binding: binding.submit_read())
+        return self._restore_payload(payload)
+
+    async def read_recovery_async(self) -> dict[str, Any] | None:
+        self._history_cursor = EMPTY_HISTORY_CURSOR
+        _, payload = await self._submit(lambda binding: binding.submit_read_recovery())
         return self._restore_payload(payload)
 
     async def save_async(self, snapshot: dict[str, Any], *, rebase: bool = False) -> bool:

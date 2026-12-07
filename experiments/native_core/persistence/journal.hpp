@@ -132,7 +132,7 @@ template <class Sync = HeadSync> class JournalOwner {
 
 public:
   JournalOwner(std::string root, Key key, bool read_only) : root_(std::move(root)), key_(std::move(key)), read_only_(read_only) {}
-  [[nodiscard]] Reply read() {
+  [[nodiscard]] Reply read(SnapshotReadView view = SnapshotReadView::durable) {
     auto dir = directory(root_, false);
     if(!dir.failure.ok()) return failed_read(dir.failure);
     auto head = read_head(dir.value.get(), key_);
@@ -140,7 +140,7 @@ public:
     auto loaded = load(dir.value.get(), head.value);
     if(!loaded.ok()) return failed_read(loaded);
     if(!cursor_) return reply();
-    auto snapshot = restore_snapshot(indexed_, cursor_->sequence);
+    auto snapshot = restore_snapshot(indexed_, cursor_->sequence, view);
     if(!snapshot.failure.ok()) return reply(snapshot.failure);
     auto packed = encode_value(snapshot.value);
     if(!packed.failure.ok()) return reply(packed.failure);

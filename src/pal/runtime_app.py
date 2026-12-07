@@ -27,7 +27,6 @@ from pal.memory.persistence.owner import ResidentHistory, ResidentHistoryPromptP
 from pal.memory.persistence.reply_stream import native_reply_stream
 from pal.core.runtime_state import (
     RuntimeSnapshotCoordinator,
-    interrupt_active_resident_turns as _interrupt_active_resident_turns,
     runtime_spec_hash,
 )
 from pal.foundation.log_paths import pal_debug_log_path
@@ -246,7 +245,7 @@ class PalRuntimeApp:
 
     async def _restore_checkpoint_async(self) -> None:
         try:
-            snapshot = await self.history.read_async()
+            snapshot = await self.history.read_recovery_async()
             if snapshot is None:
                 self.last_checkpoint_status = "none"
                 return
@@ -254,11 +253,10 @@ class PalRuntimeApp:
             if str(snapshot.get("runtime_spec_hash") or "") != expected_spec:
                 snapshot = self._upgrade_compatible_snapshot(snapshot, expected_spec)
             self.history.protect(snapshot, restoring=True)
-            prepared = _interrupt_active_resident_turns(snapshot)
             await RuntimeSnapshotCoordinator(
                 self.handle.core.context.module_registry, native_manifest=self._native_manifest
-            ).restore(prepared)
-            self._checkpoint_sequence = int(prepared.get("sequence") or 0)
+            ).restore(snapshot)
+            self._checkpoint_sequence = int(snapshot.get("sequence") or 0)
             # Retain a valid recovery point during this process's lifetime.
             # Persist the normalized interruption state before releasing old
             # output leases or retiring the journal used to reconstruct it.
@@ -373,10 +371,11 @@ class PalRuntimeApp:
             plan = self._native_manifest.upgrade(registry, modules, str(snapshot.get("runtime_spec_hash") or ""))
             if plan.digest != expected_spec:
                 raise ResidentCheckpointError("resident checkpoint runtime spec does not match this runtime")
-            upgraded = deepcopy(snapshot)
+            # The native recovery view is already detached. Only the
+            # admitted module envelope and digest change, never a payload.
+            upgraded = {**snapshot, "modules": dict(modules), "runtime_spec_hash": expected_spec}
             if plan.add_checklist:
                 upgraded["modules"]["checklist"] = {"schema_version": "1", "payload": {"plan": None}}
-            upgraded["runtime_spec_hash"] = expected_spec
             return upgraded
         ports = {handle.runtime_state_port.module_id: handle.runtime_state_port
                  for handle in registry.modules.values() if handle.runtime_state_port is not None}

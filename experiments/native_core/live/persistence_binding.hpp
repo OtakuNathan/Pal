@@ -47,6 +47,10 @@ public:
     Unlock unlock;
     return lane_ ? lane_->read() : Reply{initial_failure_};
   }
+  Reply read_recovery() noexcept {
+    Unlock unlock;
+    return lane_ ? lane_->read(::pal::native_v1::persistence::SnapshotReadView::resident_recovery) : Reply{initial_failure_};
+  }
   Reply reset(Packed value) noexcept {
     Unlock unlock;
     return lane_ ? lane_->reset(std::move(value)) : Reply{initial_failure_};
@@ -61,6 +65,9 @@ public:
   }
   int wake_fd() const noexcept { return lane_ ? lane_->wake_fd() : -1; }
   Admission submit_read() noexcept { return lane_ ? lane_->submit_read() : Admission{initial_failure_}; }
+  Admission submit_read_recovery() noexcept {
+    return lane_ ? lane_->submit_read(::pal::native_v1::persistence::SnapshotReadView::resident_recovery) : Admission{initial_failure_};
+  }
   Admission submit_save(Packed value, bool rebase) noexcept { return lane_ ? lane_->submit_save(std::move(value), rebase) : Admission{initial_failure_}; }
   Admission submit_history(Packed shell, HistoryPacked history, bool rebase) noexcept {
     return lane_ ? lane_->submit_history(std::move(shell), std::move(history.packed), rebase) : Admission{initial_failure_};

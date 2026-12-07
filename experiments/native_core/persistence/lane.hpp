@@ -118,8 +118,8 @@ public:
     }
     if(async_) async_->after_producer_join();
   }
-  [[nodiscard]] Reply read() noexcept {
-    return dispatch([](Journal& journal) { return journal.read(); });
+  [[nodiscard]] Reply read(SnapshotReadView view = SnapshotReadView::durable) noexcept {
+    return dispatch([view](Journal& journal) { return journal.read(view); });
   }
   [[nodiscard]] Reply save(PackedValue value, bool rebase) noexcept {
     return dispatch([value = std::move(value), rebase](Journal& journal) mutable { return journal.save(std::move(value), rebase); });
@@ -137,8 +137,8 @@ public:
   [[nodiscard]] Reply reset(PackedValue value) noexcept {
     return dispatch([value = std::move(value)](Journal& journal) mutable { return journal.reset(std::move(value)); });
   }
-  [[nodiscard]] Admission submit_read() noexcept {
-    return submit([](Journal& journal) { return journal.read(); });
+  [[nodiscard]] Admission submit_read(SnapshotReadView view = SnapshotReadView::durable) noexcept {
+    return submit([view](Journal& journal) { return journal.read(view); });
   }
   [[nodiscard]] Admission submit_save(PackedValue value, bool rebase) noexcept {
     return submit([value = std::move(value), rebase](Journal& journal) mutable { return journal.save(std::move(value), rebase); });
