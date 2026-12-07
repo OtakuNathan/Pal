@@ -1805,3 +1805,38 @@ Parallel file-helper changes remain excluded.
   durable receipt model, not proof of arbitrary external filesystem edits.
 
 No whole-stage gate, remote CI, human-format branch or activation.
+
+## 2026-12-07 — One native receipt for the entire archive task
+
+Implementation e4150fe7. The selected native range writer (capability 2)
+now submits the ordered per-date partitions of one immutable outbox task
+through one Portal value. C++ validates every digest and the partition
+order before file effects, holds one native archive directory fence,
+performs the range writes and atomically synchronizes the existing day
+cursor schema. The returned batch receipt contains the joined ordinal
+prefix and an explicit failing stage/index/extent/cleanup. An already
+complete range with a failed cursor receipt remains the same pending
+batch; retry joins it with zero append bytes. Old reappearing ranges do
+not adopt later cursor state. Native probe reads and compares the small
+cursor directly; Python performs cold old-day format validation only
+when the native receipt requires it. No new durable body copy, per-day
+Python append/digest/JSON cursor I/O, or native lifecycle topology.
+The Python encrypted outbox and its existing offloaded reconciliation
+caller remain; no extra blocking FF worker was introduced merely to
+move a synchronous file operation onto another thread.
+
+Exact isolated integration cee280cb on 46e87461; extension and archive
+range exception-disabled driver rebuilt in build/native-cutover-channel-record.
+IR 30/model ABI 89 unchanged. Parallel file-helper changes remain excluded.
+- 96 focused pytest cases passed without skips, including one native
+  Portal publication for an entire multiday task, all-partition validation
+  before writes, real native cursor failure after a committed range,
+  preserved partial/retry/retirement semantics, previous Python cursor
+  schema compatibility and warm no-rescan checks.
+- Archive range/manifest CTests 2/2; Valgrind range driver zero errors
+  and zero live blocks. Isolated Mypy 116 sources clean.
+- The previously verified ArchiveRangeReceipt two-task/two-day model
+  and its two negative counterexamples remain the same; there is no
+  new generated state machine or claim of independent resident acceptance.
+
+No whole-stage gate, remote CI, human-format snapshot or activation.
