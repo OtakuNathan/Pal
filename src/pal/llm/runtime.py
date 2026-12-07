@@ -3661,6 +3661,23 @@ class LLMRuntime:
         return exc
 
     def _remember_usage(self, endpoint, request, response, prefix: NativeUsagePrefix | None = None):
+        if self._selection_store() is not None:
+            # The preparation owner retains a prefix only for a scoped,
+            # eligible generation. The exact terminal determines publication.
+            if prefix is None:
+                return
+            invoker = self.endpoint_invoker
+            assert isinstance(invoker, ShapeEndpointInvoker)
+            host = invoker.native_model_host
+            if host is None:
+                self._emit("llm_native_budget_boundary_refused", endpoint=endpoint, reason="missing_owner")
+                return
+            try:
+                host.remember_catalogue_terminal(endpoint.endpoint_id, request, response, prefix)
+            except (NativeBudgetError, NativeModelMountError) as exc:
+                # A joined response is not failed by an advisory cache refusal.
+                self._emit("llm_native_budget_boundary_refused", endpoint=endpoint, reason=exc.code.name.lower())
+            return
         usage = response.usage
         if (response.provider_response_count != 1 or request.metadata.get("compaction_policy")
                 or usage.usage_anomaly or response.finish_reason not in {LLMFinishReason.STOP, LLMFinishReason.TOOL_CALLS, LLMFinishReason.LENGTH}

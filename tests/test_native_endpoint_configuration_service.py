@@ -444,3 +444,73 @@ def test_catalogue_generation_compact_verdict_is_native(native_module, tmp_path,
     finally:
         native.close()
         oracle.close()
+
+
+@pytest.mark.parametrize("shape,provider", [
+    ("openai_response", "openai"),
+    ("openai_completion", "openai"),
+    ("anthropic_messages", "anthropic"),
+    ("gemini_interactions", "google"),
+])
+@pytest.mark.parametrize("omit_usage", [False, True])
+def test_catalogue_terminal_usage_matches_portable(native_module, tmp_path, monkeypatch, shape, provider, omit_usage):
+    from dataclasses import replace
+    from pal.llm.ir import LLMFinishReason, WireShape
+    from tests.test_model_switch import Settings
+    from tests.test_native_vision_projection import LocalImageProvider
+
+    fixture = LocalImageProvider(WireShape(shape), omit_usage=omit_usage)
+    host = NativeModelHost(native_module)
+    host.configure_secrets(tmp_path)
+    monkeypatch.setenv("SHARED_TEST_KEY", "synthetic-fixture")
+    settings = NativeRuntimeSettingsRepository(host, prepare_database(tmp_path / "settings.sqlite"))
+    settings.set_active_llm_endpoint_id("a")
+    source = endpoint("a", model="vision", wire_shape=shape, provider=provider, transport="http",
+                      base_url=fixture.url, supports_streaming=False)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("native catalogue entered the former Python usage publication path")
+
+    invoker = ShapeEndpointInvoker(
+        transport=DirectEndpointTransport(credential_resolver=forbidden), native_model_host=host,
+        native_model_auto=True, native_model_required=True, native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    native = LLMRuntime(EndpointResolver(endpoints=(source,)), settings, endpoint_invoker=invoker,
+                        config=RuntimeConfig(runtime_root=tmp_path))
+    oracle = LLMRuntime(EndpointResolver(endpoints=(source,)), Settings("a"),
+                        endpoint_invoker=ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=lambda _: "fixture")))
+    request = LLMRequestIR((LLMMessageIR(MessageRole.USER, (TextPartIR("hello"),), message_id="u"),),
+                           (), GenerationPolicyIR(128), logical_scope_id="usage")
+    publications = []
+    remember = host.remember_catalogue_terminal
+
+    def observe(endpoint, effective, response, prefix):
+        published = remember(endpoint, effective, response, prefix)
+        publications.append((endpoint, effective, response, prefix, published))
+        return published
+
+    try:
+        monkeypatch.setattr(host, "remember_budget", forbidden)
+        monkeypatch.setattr(host, "remember_catalogue_terminal", observe)
+        left, right = oracle._generate_response(request), native._generate_response(request)
+        assert left.response.finish_reason is right.response.finish_reason is LLMFinishReason.STOP
+        assert len(publications) == 1 and publications[0][-1] is not omit_usage
+        expected_tokens = 0 if omit_usage else 13
+        assert right.response.usage.input_tokens + right.response.usage.output_tokens == expected_tokens
+        next_user = LLMMessageIR(MessageRole.USER, (TextPartIR("next"),), message_id="next")
+        for runtime, first in ((oracle, left), (native, right)):
+            follow = replace(request, messages=(*request.messages, first.response.message, next_user))
+            prepared = runtime._compile_request(source, follow, count_native=False)
+            assert prepared.budget_details["budget_source"] == ("local" if omit_usage else "usage_delta")
+            assert prepared.budget_details["baseline_tokens"] == expected_tokens
+        endpoint_id, effective, response, prefix, _ = publications[0]
+        native.refresh_llm_endpoints()
+        if omit_usage:
+            assert remember(endpoint_id, effective, response, prefix) is False
+        else:
+            with pytest.raises(NativeBudgetError) as stale:
+                remember(endpoint_id, effective, response, prefix)
+            assert stale.value.code is BudgetCode.STALE_CATALOG
+    finally:
+        native.close()
+        oracle.close()
+        fixture.close()

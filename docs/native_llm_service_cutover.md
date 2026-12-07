@@ -463,3 +463,24 @@ generation fixture checks synchronous and streamed compact-required
 results, preflight and reserved output against portable behavior while
 fencing Python target recomputation and provider I/O. Exception-disabled
 budget driver and mypy 120 files passed. No new state machine or deployment.
+
+### Native terminal usage-boundary publication
+
+Catalogue-prepared usage prefixes retain the host incarnation and exact
+catalogue generation/digest. The production facade contributes the
+retained prefix and sealed native terminal response, not a reconstructed
+boundary identity or Python-computed token total. On the owner lane,
+native publication checks exact normalized usage fields, response count,
+finish reason, anomaly and counter range, then publishes the boundary
+using the original catalogue identity. Ineligible terminal evidence is
+a successful no-publication receipt; a stale catalogue binding is a typed
+advisory refusal, never a fabricated boundary or a second provider failure.
+
+Host SONAME 104. Eight new actual four-shape native/portable generation
+fixtures verify reported and absent usage, the next request's usage-delta
+baseline and old-generation publication refusal. The broader focused
+suite produced 183 passes and one old standalone fixture still invoking
+the now-instance replay helper as a static method. Updated that fixture
+to exercise the actual independent portable runtime; its complete budget
+suite then passed 29 tests. Exception-disabled budget driver and mypy
+120 files passed. No new lifecycle machine or deployment.

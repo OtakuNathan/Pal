@@ -1024,6 +1024,16 @@ inline PyObject* usage_value(m::budget::UsagePrefix prefix) {
   return item;
 }
 }
+template <> struct py_backend::converter<::pal::native_v1::model::budget::RememberTerminalUsage> {
+  static optional<::pal::native_v1::model::budget::RememberTerminalUsage> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 2)) return {};
+    auto* prefix = read_usage(PyTuple_GET_ITEM(value, 0));
+    auto response = converter<ir::ResponseRef>::from(ctx, PyTuple_GET_ITEM(value, 1));
+    if(!prefix || !response) return {};
+    return m::budget::RememberTerminalUsage{*prefix, std::move(*response)};
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::budget::RememberUsage> {
   static optional<::pal::native_v1::model::budget::RememberUsage> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
@@ -1087,6 +1097,13 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Reply>
                                                     PyBool_FromLong(value.uncertain), PyBool_FromLong(value.native_window), number(value.prepared_stable)));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::budget::TerminalUsageReceipt> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::budget::TerminalUsageReceipt value) {
+    using namespace model_host_py_detail;
+    return history_py_detail::checked(Py_BuildValue("(NO)", converter<m::budget::Reply>::to(ctx, value.reply), value.published ? Py_True : Py_False));
+  }
+};
+
 namespace model_host_py_detail {
 inline constexpr char count_terms_name[] = "pal.native.budget.count_terms.v1";
 inline constexpr char count_seed_name[] = "pal.native.budget.count_seed.v1";

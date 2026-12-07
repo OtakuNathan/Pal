@@ -337,8 +337,10 @@ def test_native_replay_policy_pin_cache_and_modes(native_module, monkeypatch):
     from pal.llm.compaction import native_origin
     from pal.llm.endpoint_spec import LLMEndpointSpec
     from pal.llm.native_model_service import BudgetCode, NativeBudgetError, NativeModelHost, without_replay_payload
-    from pal.llm.runtime import LLMRuntime
-    from tests.test_model_switch import endpoint
+    from pal.llm.runtime import EndpointResolver, LLMRuntime
+    from pal.llm.endpoint import ShapeEndpointInvoker
+    from pal.llm.transport import DirectEndpointTransport
+    from tests.test_model_switch import endpoint, Settings
 
     if not getattr(native_module, "MODEL_REPLAY_GUARD_PIN_ENABLED", False):
         pytest.skip("native replay policy pin required")
@@ -346,6 +348,9 @@ def test_native_replay_policy_pin_cache_and_modes(native_module, monkeypatch):
     ep.capabilities_blob = {"replay_endpoint_aliases": {"old": native_origin(ep)}}
     spec = LLMEndpointSpec.from_value(ep)
     host = NativeModelHost(native_module)
+    portable = LLMRuntime(EndpointResolver(endpoints=(ep,)), Settings("endpoint"),
+                          endpoint_invoker=ShapeEndpointInvoker(transport=DirectEndpointTransport(
+                              credential_resolver=lambda _: pytest.fail("unexpected provider I/O"))))
     calls = []
     factory = host._prepare_replay_policy
 
@@ -356,8 +361,8 @@ def test_native_replay_policy_pin_cache_and_modes(native_module, monkeypatch):
     monkeypatch.setattr(host, "_prepare_replay_policy", compile_policy)
     try:
         bindings = [["openai_response", "old", ep.model_id]]
-        guard = LLMRuntime._native_replay_policy(spec, bindings, check_replay=True, host=host)
-        payload_only = LLMRuntime._native_replay_policy(LLMEndpointSpec.from_value(ep), bindings, check_replay=False, host=host)
+        guard = portable._native_replay_policy(spec, bindings, check_replay=True, host=host)
+        payload_only = portable._native_replay_policy(LLMEndpointSpec.from_value(ep), bindings, check_replay=False, host=host)
         assert guard.pin is payload_only.pin and len(calls) == 1
         assert host._guard_value(without_replay_payload(guard)) == (guard.pin, True, False)
         valid = LLMMessageIR(MessageRole.ASSISTANT, (ReasoningPartIR("thought"),),
@@ -369,7 +374,7 @@ def test_native_replay_policy_pin_cache_and_modes(native_module, monkeypatch):
             return host.measure_budget(endpoint_id, "scope", "", LLMRequestIR((message,), (), GenerationPolicyIR(100)),
                 replay_policy=policy)
 
-        legacy = LLMRuntime._native_replay_policy(spec, bindings, check_replay=True)
+        legacy = portable._native_replay_policy(spec, bindings, check_replay=True)
         assert measure(valid, guard) == measure(valid, legacy)
         with pytest.raises(NativeBudgetError) as rejected:
             measure(invalid, guard)
@@ -384,22 +389,23 @@ def test_native_replay_policy_pin_cache_and_modes(native_module, monkeypatch):
 
         # Registry changes replace the authority; an already issued pin is
         # immutable and cannot silently inherit a later endpoint's policy.
-        revised = LLMRuntime._native_replay_policy(spec, [], check_replay=True, host=host)
+        revised = portable._native_replay_policy(spec, [], check_replay=True, host=host)
         assert revised.pin is not guard.pin and len(calls) == 2
         with pytest.raises(NativeBudgetError) as rejected:
             measure(valid, revised)
         assert rejected.value.code is BudgetCode.OPAQUE_BINDING
         assert measure(valid, guard).estimate > 0
-        unchecked = LLMRuntime._native_replay_policy(spec, [], check_replay=False, host=host)
+        unchecked = portable._native_replay_policy(spec, [], check_replay=False, host=host)
         assert unchecked.pin is revised.pin and measure(valid, unchecked).estimate > 0
         ep.credential_ref = "CHANGED_TEST_KEY"
-        changed = LLMRuntime._native_replay_policy(LLMEndpointSpec.from_value(ep), [], check_replay=True, host=host)
+        changed = portable._native_replay_policy(LLMEndpointSpec.from_value(ep), [], check_replay=True, host=host)
         assert changed.pin is not revised.pin and len(calls) == 3
         assert calls[-1][3] != calls[0][3] and calls[-1][5] == ()
         host.clear_endpoint_plans()
-        assert LLMRuntime._native_replay_policy(LLMEndpointSpec.from_value(ep), [], check_replay=True, host=host).pin is not changed.pin
+        assert portable._native_replay_policy(LLMEndpointSpec.from_value(ep), [], check_replay=True, host=host).pin is not changed.pin
         assert len(calls) == 4
     finally:
+        portable.close()
         host.close()
 
 

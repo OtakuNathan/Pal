@@ -23,6 +23,7 @@ template <class T> T no_lane() noexcept {
   else if constexpr(std::is_same_v<T, LeftReceipt>) return {LeftCode::stale, "native model host unavailable"};
   else if constexpr(std::is_same_v<T, budget::GenerationBudget> || std::is_same_v<T, budget::PreparedGeneration>)
     return {budget::Code::closed, "native model host unavailable"};
+  else if constexpr(std::is_same_v<T, budget::TerminalUsageReceipt>) return {{budget::Code::closed, "native model host unavailable"}};
   else if constexpr(std::is_same_v<T, budget::CountPlan>) return {{{budget::Code::closed, "native model host unavailable"}, {}}, {}};
   else if constexpr(std::is_same_v<T, budget::Planned>) return {{budget::Code::closed, "native model host unavailable"}, {}};
   else if constexpr(std::is_same_v<T, settings::Reply>) return {settings::Code::unavailable};

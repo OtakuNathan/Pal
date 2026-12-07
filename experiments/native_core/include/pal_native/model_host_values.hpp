@@ -392,6 +392,14 @@ struct RememberUsage {
   Tokens tokens;
   ir::ResponseRef response_pin{};
 };
+struct RememberTerminalUsage {
+  UsagePrefix prefix;
+  ir::ResponseRef response;
+};
+struct TerminalUsageReceipt {
+  Reply reply;
+  bool published = false;
+};
 struct CountResult {
   CountTerms terms;
   std::optional<Tokens> provider;

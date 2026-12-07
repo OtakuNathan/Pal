@@ -1031,6 +1031,26 @@ public:
     if(!admission && admission.code != RegistryCode::missing) return {budget::Code::closed, "native model registry not accepting budget"};
     return budgets_.write([input = std::move(input)](budget::Book& book) mutable { return book.remember(std::move(input)); });
   }
+  budget::TerminalUsageReceipt remember_terminal_usage(budget::RememberTerminalUsage input) {
+    if(!input.prefix || !input.response || !input.prefix->catalogue) return {{budget::Code::invalid, "missing native terminal usage authority"}};
+    auto const& response = *input.response;
+    auto const& usage = response.usage;
+    auto reported = [&](std::string_view field, std::int64_t tokens) {
+      return std::ranges::find(usage.reported_fields, field) != usage.reported_fields.end() ||
+             (usage.reported && usage.input_accounting == "unknown" && usage.reported_fields.empty() && tokens != 0);
+    };
+    if(response.provider_response_count != 1 || !usage.usage_anomaly.empty() ||
+       (response.finish_reason != ir::Finish::stop && response.finish_reason != ir::Finish::tool_calls && response.finish_reason != ir::Finish::length) ||
+       !reported("input_tokens", usage.input_tokens) || !reported("output_tokens", usage.output_tokens))
+      return {};
+    if(usage.input_tokens < 0 || usage.output_tokens < 0) return {{budget::Code::limit, "native terminal usage outside token range"}};
+    auto catalogue = *input.prefix->catalogue;
+    if(!catalog_current(catalogue, input.prefix->key.endpoint)) return {{budget::Code::stale_catalog, "native endpoint catalogue generation changed"}};
+    auto tokens = static_cast<std::uint64_t>(usage.input_tokens) + static_cast<std::uint64_t>(usage.output_tokens);
+    auto result = remember_usage(
+        {std::move(input.prefix), budget::BoundaryProfile{catalogue.generation, std::move(catalogue.digest)}, {}, tokens, std::move(input.response)});
+    return {result, bool(result)};
+  }
   budget::Reply remember_usage(budget::RememberUsage input) {
     if(!input.prefix) return {budget::Code::invalid, "missing measured usage prefix"};
     auto admission = registry_.bind(input.prefix->key.endpoint).status();
@@ -2573,6 +2593,11 @@ public:
   budget::Reply remember_budget(budget::Remember value) noexcept {
     return wait<budget::Reply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.remember_budget(std::move(value))); },
                                {budget::Code::closed, "native model host closed"}, {budget::Code::capacity, "native model host queue full"});
+  }
+  budget::TerminalUsageReceipt remember_terminal_usage(budget::RememberTerminalUsage value) noexcept {
+    return wait<budget::TerminalUsageReceipt>(
+        [value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.remember_terminal_usage(std::move(value))); },
+        {{budget::Code::closed, "native model host closed"}}, {{budget::Code::capacity, "native model host queue full"}});
   }
   budget::Reply remember_usage(budget::RememberUsage value) noexcept {
     return wait<budget::Reply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.remember_usage(std::move(value))); },

@@ -1181,6 +1181,7 @@ class NativeModelBinding(Protocol):
     def plan_count_request(self, value: tuple[BudgetValue, BudgetLimits]) -> BudgetPlanValue: ...
     def plan_generation_budget(self, value: tuple[BudgetValue, BudgetLimits]) -> tuple[BudgetPlanValue, object | None]: ...
     def remember_usage(self, value: tuple[object, object, int, NativeBoundaryValue]) -> BudgetReceiptValue: ...
+    def remember_terminal_usage(self, value: tuple[object, object]) -> tuple[BudgetReceiptValue, bool]: ...
     def remember_budget(self, value: tuple[BudgetValue, object, int]) -> BudgetReceiptValue: ...
     def synchronize_left(self, value: tuple[tuple[str, str, int], str, tuple[object, ...]]) -> tuple[int, str, int, int]: ...
     def next(self, number: int) -> Tagged: ...
@@ -2228,6 +2229,19 @@ class NativeModelHost:
         if code != BudgetCode.OK:
             raise NativeBudgetError(BudgetCode(code), "required count unavailable" if code == BudgetCode.INVALID else "native count settlement unavailable")
         return NativeBudgetDecision((high << 64) | low, target, premium)
+
+    def remember_catalogue_terminal(self, endpoint: str, request: LLMRequestIR, response: LLMResponseIR,
+                                    prefix: NativeUsagePrefix) -> bool:
+        if prefix.source() is not request or prefix.binding[0] != endpoint:
+            raise NativeBudgetError(BudgetCode.INVALID, "measured usage binding changed")
+        pin = response.message.native_response_pin
+        if pin is None or pin.kind is not NativeIRPinKind.RESPONSE:
+            raise NativeBudgetError(BudgetCode.INVALID, "native terminal usage omitted its exact response pin")
+        reply, published = self._require().remember_terminal_usage((prefix.handle, pin.handle))
+        self._budget_receipt(reply)
+        if type(published) is not bool:
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native terminal usage receipt")
+        return published
 
     def remember_budget(self, endpoint: str, scope: str, boundary: NativeBoundaryValue, request: LLMRequestIR,
                         response: LLMMessageIR, tokens: int, *, usage_prefix: NativeUsagePrefix | None = None) -> None:

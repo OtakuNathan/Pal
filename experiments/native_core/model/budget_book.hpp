@@ -328,6 +328,7 @@ struct UsageFacts {
   std::optional<ir::ReasoningContext> reasoning;
   std::string instructions;
   PolicyPartition policy;
+  std::optional<replay::CatalogBinding> catalogue{};
 };
 class Book {
   struct Stable {
@@ -648,7 +649,8 @@ public:
     UsagePrefix prefix;
     if(retain_usage && !boundary_empty(bk.identity)) {
       prefix = std::make_shared<const UsageFacts>(UsageFacts{key, std::move(value.sequence), value.request->tools, value.request->policy.reasoning_context,
-                                                             value.request->request_instructions, partition(value.request->policy)});
+                                                             value.request->request_instructions, partition(value.request->policy),
+                                                             policy ? policy->catalog : std::nullopt});
     }
     commit_recipe(std::move(key), std::move(value.recipe));
     return {result, std::move(value.request), std::move(bk.key.endpoint), std::move(prefix), std::move(active), std::move(recovery)};

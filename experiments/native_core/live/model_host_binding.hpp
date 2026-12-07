@@ -336,6 +336,10 @@ public:
     Unlock unlock;
     return lane_->plan_generation_budget(std::move(value));
   }
+  auto remember_terminal_usage(::pal::native_v1::model::budget::RememberTerminalUsage value) noexcept {
+    Unlock unlock;
+    return lane_->remember_terminal_usage(std::move(value));
+  }
   auto remember_usage(::pal::native_v1::model::budget::RememberUsage value) noexcept {
     Unlock unlock;
     return lane_->remember_usage(std::move(value));
