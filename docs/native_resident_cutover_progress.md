@@ -4139,3 +4139,33 @@ errors. Host SONAME 135, image ABI 93 (all relevant SOs rebuilt), IR
 SONAME 32. Full native production executable startup composition,
 compact and remaining production stages are still open. No live
 activation.
+
+## 2026-12-07 — Standalone native ordinary dialogue executable
+
+Implementation e302f9df. Optional `pal-native dialogue` now links the
+actual native Dialogue/Memory/Prompt/Model owners in the independent
+APP/LIVE-off exception-disabled build. A trusted explicit deployment
+manifest registers actual shape/assembly/strategy identities; stored
+endpoint rows, credentials, selected model and effort are owned by the
+existing native catalogue and settings transactions. Startup refuses
+malformed deployment/configuration and non-Memory-only recovery.
+The explicit human stdin consumer waits for exact native fd/ticket
+completion via libuv; no business transition or provider response
+interpretation is duplicated there. Model/think controls use the existing
+native advice, one-use confirmation and storage CAS, and ordinary replies
+are emitted after physical join and durable closure. No tool surface,
+implicit compact or retry. The private-root directory lock is only for
+this executable, not a cross-Python runtime arbitration claim.
+
+A real private executable subprocess (not a driver) exercises cold and
+warm read-only switch advice, discarded/consumed confirmation,
+high/low effort, explicit compatible selection, two successful requests
+against a synthetic localhost provider, exact stable earlier prefix,
+authenticated checkpoint/restart, oversized stdin rejection and a 429
+terminal failure without resend. Minimal diagnostic-only build retained.
+Independent 7 focused pytest, 6 CTest, minimal 2 CTest, six invocations
+under unsuppressed Memcheck: zero definite/indirect/possible loss and
+zero errors. No new Jacquard topology; prior actual TLC evidence remains
+applicable to the unchanged owner. No CPython dynamic link. This is
+ordinary text startup, not the full production resident, compact,
+extension/tool or channel lifecycle acceptance. No live activation.

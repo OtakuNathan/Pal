@@ -8743,3 +8743,33 @@ SONAME 129 (additive native port symbols).
   rich extension
   000f207034f94390adae5670167e485c585c6b34828a3befedd25e216b002273.
   No production whole-resident activation or performance claim.
+
+### 2026-12-07 — Actual independent dialogue executable (e302f9df)
+
+- Independent APP=OFF, LIVE=OFF, BOOTSTRAP=ON, MODEL_NOEXCEPT=ON.
+  `pal-native` links actual host SONAME 135 and IR 32; `ldd` shows no
+  CPython or missing libraries. Isolated subprocess uses an invalid
+  PYTHONHOME/PYTHONPATH and only the localhost synthetic provider with
+  a synthetic credential; no actual provider or live runtime touched.
+- 7 focused dialogue pytest, 6 CTest (configuration/checkpoint/restore,
+  registry noexcept, prompt epoch, active restore), diagnostic-only
+  minimal CLI 2 CTest. The initial CTest attempt lacked the independently
+  configured checkpoint fixture executable; built that target and all
+  six passed on the final binary. Prior generated Jacquard and actual TLC
+  3 model/9 mutant verification unchanged (no transition edits).
+- Actual CLI tests show fixed cold/warm advice, no generation on unknown
+  commands or stale confirmation, explicit high effort, compatible
+  switch confirmation, authenticated restart with low effort, exact
+  earlier wire message prefix, and terminal HTTP 429 without resend.
+  Malformed deployment/configuration and oversized stdin refused.
+- Unsuppressed Memcheck on six separate CLI invocations: zero definite,
+  indirect or possible loss, zero access errors. Successful first
+  dialogue process 15,369 allocs/15,361 frees, 1,603,148 bytes allocated,
+  2,548 bytes reachable; restart 18,161/18,153, 1,694,708 bytes allocated,
+  2,548 reachable. Malformed startup 200 bytes reachable each; oversized
+  stdin 528; terminal provider refusal 2,548. No suppressions.
+  Final executable SHA256
+  ca76892a96a1d8994a966bda04248f9e032937adde005c061d503cb04ee87bf6.
+- No new state machine. Full production resident, compact, channel and
+  extension acceptance, cross-version full workload performance and
+  activation remain distinct gates.
