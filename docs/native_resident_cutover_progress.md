@@ -2892,3 +2892,37 @@ on Python or curl. The shape-only build's SO SHA-256 values:
 This closes the separately built checked-shape acceptance gap, not the
 independent whole-resident or full migration gate. No performance tuning,
 provider connection, production activation, or change to execution behavior.
+
+## 2026-12-07 — Native passive memory metadata ledger
+
+Implementation `bde69f68`, isolated source `16a93eb7`.
+Native bootstrap now binds a versioned `MemoryMetadataOwner` in the
+exception-disabled manifest/persistence library
+(`PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED=1`). Its sole resident-affine
+value contains the context epoch, compaction receipt records and recorded
+handoff identifier set. No Python dict/set remains the authority for these
+values in native mode; existing attribute reads/edits cross Portal as
+detached value candidates. The owner rejects foreign threads, wrong
+version, mismatched/duplicate receipt identities, malformed receipt fields,
+and empty identifiers without modifying current state. Multi-entry receipt
+updates prepare the whole map before publishing. The legacy composition
+binds its own explicit portable metadata store.
+
+Checkpoint capture obtains one coherent detached value. Restore binds a
+new private metadata owner during prepare, and install transfers the
+prepared owner alongside the existing memory candidate. The durable
+schema, history-root authority, authorization and execution logic are
+unchanged. The C++ owner is synchronous and contains no cross-thread
+borrows or shared mutable state; no new state machine or I/O lane.
+The actual private bootstrap test checks the bound native owner and
+checkpoint view without starting a turn or executing tools.
+
+96 focused pytest passed without skips; after adding batch-update
+refusal, the affected 42 tests were rerun and passed. Three relevant
+native CTests and mypy 118 sources pass. Standalone manifest/metadata
+driver Memcheck zero errors and zero live blocks. The static import
+SCC inventory is exactly unchanged (pre-existing 13-node execution
+cycle remains). No performance benchmark; optional narrower metadata
+commands are deferred in the memory README. L1 cold record
+normalization, independent complete Memory/Resident composition and
+the other remaining cutover gates are still open. No activation.

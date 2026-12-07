@@ -372,3 +372,27 @@ packing a complete Python snapshot dictionary. The FF journal owner
 authors the established envelope, checks aggregate bounds, and joins
 the native history capture and typed memory metadata in the existing
 durable transaction. Portable snapshot/reset DTOs remain explicit.
+
+### Resident metadata ledger
+
+Native bootstrap binds a single resident-thread-affine
+`MemoryMetadataOwner` for the context epoch, detached compaction
+receipts and recorded handoff identifiers. These are passive metadata
+values; this owner neither dispatches work nor grants execution rights.
+The Python memory service retains its attribute-based value facade,
+but native mode no longer retains a parallel mutable dictionary or set.
+Each mutation prepares a detached candidate and the native Owner checks
+its identities and typed fields before replacing the complete value.
+A checkpoint restore creates a separate metadata candidate during
+prepare; installation transfers that candidate together with the other
+prepared memory values. The checkpoint schema is unchanged.
+
+The portable composition uses the separate portable metadata store.
+Native mode requires the versioned owner contract instead of falling
+back. No new lifecycle state machine, thread sharing or background I/O
+is required for this synchronous resident-affine value owner.
+
+TODO (after module migration): if real workload measurement warrants
+it, replace the detached whole-ledger mutation DTOs with narrower
+native value commands and a direct native checkpoint capture. Do not
+maintain a second mutable facade cache for this.
