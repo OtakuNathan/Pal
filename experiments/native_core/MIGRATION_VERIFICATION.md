@@ -7977,3 +7977,54 @@ Actual extension SHA-256:
 This closes both normal capture and restore DTO round-trips for the
 metadata ledger, not the entire native checkpoint coordinator.
 No live activation, full resident completion or performance claim.
+
+### Native prompt contribution identity registry (98196f0c)
+
+Native bootstrap now requires `PROMPT_FRAGMENT_REGISTRY_ENABLED=1`.
+The passive native owner owns contribution provider/module identities,
+insertion order, duplicate refusal and exact withdrawal. The Python
+adapter retains the actual callback objects and joins them by identity;
+the native committed inventory, not callback-map iteration order,
+determines prompt fragment collection order. Explicit portable profiles
+retain their original registry. Contribution content and the existing
+plugin lifecycle/action boundaries are unchanged.
+
+An initial resident-thread-only Portal binding correctly refused
+existing plugin teardown, which uses a Python worker after quiescence.
+Two bootstrap shutdown regressions failed. The corrected binding
+explicitly separates the resident-affine standalone value owner
+from its existing-language adapter. The adapter uses the owning
+interpreter's GIL and a shared-mode Lease for serialized synchronous
+value access, without any new lock or thread. It does not release the
+GIL during access and refuses an incompatible interpreter/free-threaded
+adapter contract. No asynchronous callback or native thread borrows
+the adapter value. Existing plugin lifecycle serialization is
+unchanged; final native composition must bind the resident-affine
+value owner directly.
+
+Acceptance on the rebuilt extension:
+
+- **89 focused tests passed**: native registry, portable prompt
+  infrastructure, native layout, frozen preamble, native metadata
+  owner and profile. The passive fixture compares five inventories
+  against the independent pinned Python legacy 27874658 process;
+  verifies duplicate refusal, exact withdrawal, empty buckets, native
+  order despite callback-map reorder, and callback identity refusal.
+- Corrected actual private bootstrap and shutdown pass, including
+  the prior two failed tests. The worker withdrawal fixture tests
+  the same interpreter serialized boundary. No live Pal activation.
+- Exception-disabled standalone layout/registry driver passed CTest,
+  including direct wrong-thread and version refusals. Unsuppressed
+  Memcheck: 88 allocations, 88 frees, zero live blocks or errors.
+- Projected contract mypy: 120 files passed. No generated state
+  machine changed.
+- Actual architecture gate: 13 passed, 1 failed. A full SCC comparison
+  using the unchanged test's AST import rules found the same 13-node
+  File subsystem SCC before and after this change, not a new cycle.
+  This does not certify the repository-wide no-cross-module-dependency
+  completion gate.
+
+Actual extension SHA-256
+`b5f4d22bbdd5edd6ce4e27935040c73551a0c31892978092a54e3376a6e82c90`.
+Neither the independent full native prompt/turn owner nor the complete
+plugin lifecycle owner is claimed. No full-resident performance result.

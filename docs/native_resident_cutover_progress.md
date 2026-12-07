@@ -3529,3 +3529,21 @@ tests, exception-disabled CTest, zero-loss standalone Memcheck, and
 projected contract mypy. See the detailed evidence for ddbb2102.
 This is the completed ledger boundary, not the independent Resident
 graph or the remaining Stage 4 outer coordinator.
+
+## 2026-12-07 — Prompt contribution registry ownership
+
+Native bootstrap now binds the C++ contribution registry, with exact
+native identity/order/withdrawal and Python callback binding only
+(98196f0c). A real existing shutdown worker initially exposed an
+incorrect adapter thread-affinity assumption; the corrected Portal
+adapter uses its owning interpreter's serialized GIL and an explicitly
+shared Lease, while the standalone native owner retains strict thread
+affinity. No new synchronization or plugin behavior. 89 focused tests,
+independent legacy registry comparison, actual private bootstrap and
+shutdown, CTest and zero-loss standalone Memcheck pass.
+
+Architecture gate rechecked: 13 passed and one original File cycle
+failure. Complete SCC inventory is exactly unchanged (one 13-module
+File subsystem SCC). Native registry acceptance is not a full native
+Resident/architecture acceptance. Detailed evidence is in
+`experiments/native_core/MIGRATION_VERIFICATION.md`.
