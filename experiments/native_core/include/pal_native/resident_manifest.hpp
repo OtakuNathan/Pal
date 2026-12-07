@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -10,6 +11,7 @@ struct Module {
   std::string id, schema;
   std::vector<std::string> readable;
   std::int64_t order{};
+  bool operator==(Module const&) const = default;
 };
 struct StoredModule {
   std::string id, schema;
@@ -33,6 +35,23 @@ struct Receipt {
   std::vector<std::string> missing, extra, duplicates;
 };
 [[nodiscard]] Receipt plan(Query query) noexcept;
+
+// Owner-local memoization of a pure manifest compile; no module handles,
+// callback references or stored snapshot facts are retained. The resident
+// owns the instance on its main lane; callers must not share it across lanes.
+class Owner {
+  struct Entry {
+    std::string host;
+    std::vector<Module> current;
+    Receipt compiled;
+  };
+  const unsigned version_;
+  std::optional<Entry> entry_;
+
+public:
+  explicit Owner(unsigned version) noexcept : version_(version) {}
+  [[nodiscard]] Receipt query(Query value) noexcept;
+};
 
 // Full snapshot header values only. Module payloads are deliberately absent:
 // the modules field carries an empty object or an invalid shape marker.

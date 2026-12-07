@@ -145,4 +145,38 @@ Receipt plan(Query query) noexcept {
   }
   return out;
 }
+namespace {
+// Bound retained data, not the valid input domain. Count element overhead
+// as well as UTF-8 storage, including the duplicate sorted order in the receipt.
+bool retainable(Query const& query) noexcept {
+  std::size_t remaining = 64 * 1024;
+  auto charge = [&remaining](std::size_t size) {
+    if(size > remaining) return false;
+    remaining -= size;
+    return true;
+  };
+  if(!charge(query.host.size())) return false;
+  for(auto const& m : query.current) {
+    if(!charge(sizeof(Module) + sizeof(std::string)) || !charge(m.id.size()) || !charge(m.id.size()) || !charge(m.schema.size())) return false;
+    for(auto const& version : m.readable)
+      if(!charge(sizeof(std::string)) || !charge(version.size())) return false;
+  }
+  return true;
+}
+}
+
+Receipt Owner::query(Query value) noexcept {
+  if(version_ != 1) {
+    Receipt out;
+    out.code = Code::invalid_descriptor;
+    return out;
+  }
+  if(value.mode != Mode::compile || !value.stored.empty() || !value.stored_digest.empty()) return plan(std::move(value));
+  if(entry_ && entry_->host == value.host && entry_->current == value.current) return entry_->compiled;
+  if(!retainable(value)) return plan(std::move(value));
+  auto compiled = plan(value);
+  if(compiled.code == Code::ok) entry_.emplace(Entry{std::move(value.host), std::move(value.current), compiled});
+  return compiled;
+}
+
 }

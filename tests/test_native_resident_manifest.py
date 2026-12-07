@@ -68,6 +68,68 @@ def test_fingerprint_matches_legacy_bytes(native):
         native.digest(registry(ports[0], ports[0]))
 
 
+def test_native_manifest_requires_owner_contract():
+    previous_image = SimpleNamespace(RESIDENT_MANIFEST_ENABLED=1,
+                                     validate_resident_header=lambda _: 0,
+                                     plan_resident_manifest=lambda _: pytest.fail("old manifest route"))
+    with pytest.raises(RuntimeError, match="native resident manifest contract unavailable"):
+        NativeResidentManifest(previous_image, host=HOST)
+
+
+def test_native_manifest_owner_uses_exact_descriptor_values(native_module):
+    owner = native_module.ResidentManifest(1)
+    pure = native_module.plan_resident_manifest
+    rows = (("memory", "6", ("5", "6"), 20), ("checklist", "1", ("1",), 10))
+    warm = (HOST, rows, 0, "", ())
+    expected = pure(warm)
+    assert owner.query(warm) == expected
+    assert owner.query(warm) == expected
+    # Every descriptor field matters, including fields not in the digest.
+    candidates = [
+        ("other-host", rows, 0, "", ()),
+        (HOST, tuple(reversed(rows)), 0, "", ()),
+        (HOST, (("memory", "6", ("5", "6"), 0), rows[1]), 0, "", ()),
+        (HOST, (("memory", "7", ("5", "7"), 20), rows[1]), 0, "", ()),
+        (HOST, (("renamed", "6", ("5", "6"), 20), rows[1]), 0, "", ()),
+        (HOST, (rows[0], rows[0]), 0, "", ()),
+        (HOST, (("", "6", ("5", "6"), 20),), 0, "", ()),
+        (HOST, rows, 0, "not a compile query", ()),
+        (HOST, rows, 0, "", (("memory", "5", True, True),)),
+        (HOST, (("large", "v" * 70000, ("1",), 0),), 0, "", ()),
+        (HOST, (), 0, "", ()),
+    ]
+    for query in candidates:
+        assert owner.query(query) == pure(query)
+        assert owner.query(warm) == expected
+    records = (("memory", "5", True, True), ("checklist", "1", True, True))
+    exact = (HOST, rows, 1, "", records)
+    assert owner.query(exact) == pure(exact)
+    restricted = (("memory", "6", ("6",), 20), rows[1])
+    refused = (HOST, restricted, 1, "", records)
+    assert owner.query(refused) == pure(refused)
+    assert owner.query(refused)[0] == 5  # unsupported_schema
+    assert owner.query(warm) == expected
+    assert native_module.ResidentManifest(999).query(warm)[0] == 1
+
+
+def test_native_manifest_owner_does_not_retain_port_callbacks(native):
+    a = Port("alpha", "1", ("1",), 10)
+    b = Port("beta", "1", ("1",), 20)
+    reg = registry(a, b)
+    digest = native.digest(reg)
+    assert native.ordered_ports(reg) == [a, b]
+    replacement = Port("alpha", "1", ("1",), 10)
+    reg.modules[0].runtime_state_port = replacement
+    assert native.digest(reg) == digest
+    assert native.ordered_ports(reg)[0] is replacement
+    replacement.state_order = 30
+    assert native.digest(reg) == digest
+    assert native.ordered_ports(reg) == [b, replacement]
+    replacement.schema_version = "2"
+    assert native.digest(reg) == runtime_spec_hash(reg, identity_parts={"host": HOST})
+    assert native.digest(reg) != digest
+
+
 def test_legacy_checksum_proof_and_module_set(native):
     reg = registry(Port("memory", "6", ("5", "6"), 20),
                    Port("checklist", "1", ("1",), 10))

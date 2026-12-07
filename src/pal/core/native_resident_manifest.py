@@ -43,9 +43,13 @@ ManifestQuery = tuple[str, tuple[ModuleValue, ...], int, str, tuple[StoredValue,
 ManifestReceipt = tuple[int, str, str, bool, tuple[str, ...], str, tuple[str, ...], tuple[str, ...], tuple[str, ...]]
 
 
+class ManifestBinding(Protocol):
+    def query(self, value: ManifestQuery) -> ManifestReceipt: ...
+
+
 class ManifestModule(Protocol):
     RESIDENT_MANIFEST_ENABLED: int
-    def plan_resident_manifest(self, value: ManifestQuery) -> ManifestReceipt: ...
+    def ResidentManifest(self, version: int) -> ManifestBinding: ...
     def validate_resident_header(self, value: tuple[bytes, bytes]) -> int: ...
 
 
@@ -61,10 +65,12 @@ class NativeResidentManifest:
 
     def __init__(self, module: object, *, host: str) -> None:
         native = cast(ManifestModule, module)
-        if (getattr(native, "RESIDENT_MANIFEST_ENABLED", 0) != 1
+        if (getattr(native, "RESIDENT_MANIFEST_ENABLED", 0) != 2
+                or not callable(getattr(native, "ResidentManifest", None))
                 or not callable(getattr(native, "validate_resident_header", None))):
             raise RuntimeError("native resident manifest contract unavailable")
         self._module = native
+        self._owner = native.ResidentManifest(1)
         self._host = host
 
     def validate_header(self, snapshot: Mapping[str, Any], *,
@@ -104,7 +110,7 @@ class NativeResidentManifest:
                 version = str(record.get("schema_version") or "") if valid else ""
                 payload = valid and isinstance(record.get("payload"), Mapping)
                 stored.append((key, version, valid, payload))
-        code, expected, _, add_checklist, order, module, missing, extra, duplicates = self._module.plan_resident_manifest(
+        code, expected, _, add_checklist, order, module, missing, extra, duplicates = self._owner.query(
             (self._host, descriptors, int(mode), digest, tuple(stored)))
         status = ManifestCode(code)
         if status is not ManifestCode.OK:

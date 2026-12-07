@@ -9,6 +9,18 @@ not a fallback. With the independently selected native L1 owner
 supported. The current portable Python runtime reads/writes the same format;
 an unselected empty/legacy root retains v1.
 
+## Static checkpoint manifest
+
+`ResidentManifest` is a main-lane, value-only Portal owner. It retains at most
+one successful compile receipt for the exact host and ordered immutable module
+schema descriptors, with a 64 KiB accounting budget. Larger valid inventories
+still compile but are not cached. Invalid queries never receive a previous
+success. Exact/upgrade checks validate each stored record independently;
+no callback or payload is retained. The adapter resolves current port objects
+from the receipt on each use, so replacing a port with identical schema facts
+does not retain stale callbacks. There is no change to the manifest digest or
+on-disk identity.
+
 ## Ownership and commit protocol
 
 The native journal lives in a stable Lease owner cell on a dedicated bounded

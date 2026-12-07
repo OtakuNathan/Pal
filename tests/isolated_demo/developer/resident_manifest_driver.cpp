@@ -11,6 +11,21 @@ int main() {
   if(compiled.code != Code::ok || compiled.digest != "de13964e79ed51f9692714e0208ce5a542b5f91d777328c885af0a38133a03b0" ||
      compiled.order != std::vector<std::string>{"checklist", "中文", "memory"})
     return 1;
+  Owner owner(1);
+  for(unsigned i = 0; i < 2; ++i) {
+    auto receipt = owner.query(query);
+    if(receipt.code != Code::ok || receipt.digest != compiled.digest || receipt.order != compiled.order) return 40;
+  }
+  auto reordered = query;
+  reordered.current.front().order = 0;
+  auto changed_order = owner.query(std::move(reordered));
+  if(changed_order.code != Code::ok || changed_order.digest != compiled.digest || changed_order.order.front() != "memory") return 41;
+  auto invalid_compile = query;
+  invalid_compile.stored_digest = "not empty";
+  if(owner.query(std::move(invalid_compile)).code != Code::invalid_descriptor || Owner(0).query(query).code != Code::invalid_descriptor) return 42;
+  auto large = query;
+  large.current.front().schema.assign(70000, 'x');
+  if(owner.query(large).digest != plan(large).digest || owner.query(query).digest != compiled.digest) return 43;
   auto duplicate = query;
   duplicate.current.push_back(duplicate.current.front());
   if(plan(std::move(duplicate)).code != Code::duplicate_module) return 2;
