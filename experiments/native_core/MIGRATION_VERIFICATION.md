@@ -7805,3 +7805,56 @@ Actual passive-owner overlay evidence:
 This removes the duplicate passive catalogue decision, not the entire
 Python LLMRuntime owner. Channel/presentation conversion is retained.
 The independent resident graph and remaining phase gates are still open.
+
+### Generation-owned native cache declarations (efe3a9f9, model host ABI 125)
+
+The strict catalogue now prepares and commits its immutable declared
+cache-policy snapshot with the same generation as endpoint identities.
+The cold converter contributes the existing open prompt-cache options,
+provider and base URL, never credential values or a second provider
+policy. The native owner supplies the legacy-compatible origin and
+generation fields and preserves open JSON values; model-specific
+interpretation remains in the assembly/shape images. Missing cache
+declarations in explicit legacy low-level fixtures cannot author a
+native cache receipt. The strict production configuration always
+contributes the declaration and requires the new contract.
+
+`snapshot_turn_settings()` consumes the same native catalogue settings
+receipt for both effort and cache policy, with no second cache snapshot
+read or Python reconstruction. Standalone cache-policy reads use
+`MODEL_CATALOGUE_CACHE_SNAPSHOT_ENABLED=1` and the exact committed
+generation. A pending selection cannot change that declaration; direct
+cache reads are still valid while settings capture correctly refuses
+its pending transaction. Candidate catalogue refusal cannot publish a
+new snapshot. No new routing, generation, permission, or state-machine
+transition is introduced.
+
+Evidence from the rebuilt passive-owner overlay:
+- 239 focused endpoint-configuration, selection, effort, cache-policy,
+  native model and inspection regression cases passed before the final
+  pending-selection clarification.
+- **337 tests passed on the final rebuilt image**, covering selection,
+  effort and all four strict-native/independent shape SDK corpora.
+  The native cache case additionally checks failed candidate retention,
+  detached DTO mutation, generation replacement, independence from
+  mutable facade config and no second policy read in turn-settings
+  capture. It compares the refreshed public cache values against the
+  independent `27874658` legacy process.
+- The final pending-selection regression verifies the prior cache facts
+  remain identical while a local settings capture returns busy.
+- C++ exception-disabled catalogue CTest passed, with arbitrary
+  nested/large-integer JSON values, old and new generations, invalid
+  declarations and missing legacy declarations. Unsuppressed Memcheck
+  reported 0 errors, 0 definite/indirect/possible loss; 200 bytes retained
+  by the Lease-backed JSON reader.
+- Projected overlay mypy: 120 selected source files passed. Existing
+  formal transitions were not altered; no new TLC model is claimed.
+
+The actual final extension depends on `libpal_native_model_host.so.125`.
+Extension SHA-256
+`88ae06d85a0ccb0c83161436fcd89b750e6b89bd702620654efdcae0569e6deb`;
+host SHA-256
+`b6fb190fc6fd0fa588181f698e2babe6b5433ba9aa3f797a9238b6e9aab10b69`.
+This is another real native model-owner configuration boundary, not
+completion of the remaining high-level turn/model/Resident Owner gates.
+No live runtime activation or remote CI was performed.
