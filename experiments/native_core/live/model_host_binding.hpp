@@ -211,6 +211,10 @@ public:
     Unlock unlock;
     return lane_->prepare_selection(std::move(value));
   }
+  auto commit_selection(::pal::native_v1::model::HostSelectionCommit value) noexcept {
+    Unlock unlock;
+    return lane_->commit_selection(std::move(value));
+  }
   auto finish_selection(::pal::native_v1::model::HostSelectionFinish value) noexcept {
     Unlock unlock;
     return lane_->finish_selection(std::move(value));

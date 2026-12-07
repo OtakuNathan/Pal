@@ -121,41 +121,42 @@ def test_native_runtime_selection_uses_actual_sqlite_owner(native_module, tmp_pa
         monkeypatch.setattr(settings, "set_think_level", forbidden)
         with monkeypatch.context() as patch:
             patch.setattr(host, "selection_commit", forbidden)
+            patch.setattr(host, "prepare_selection", forbidden)
+            patch.setattr(host, "finish_selection", forbidden)
             patch.setattr(host, "user_selected", forbidden)
             patch.setattr(host, "activate_endpoint", forbidden)
             patch.setattr(runtime, "clear_keepalive", forbidden)
+            patch.setattr(runtime, "_thinking_levels", forbidden)
+            with pytest.raises(ValueError, match="thinking level is no longer available"):
+                runtime.apply_model_selection(target.endpoint_id, "invalid")
             runtime.apply_model_selection(target.endpoint_id, "high")
         assert runtime.active_endpoint_id == settings.get_active_llm_endpoint_id() == "b"
         assert settings.get_think_level("b") == "high"
         assert rows(path)["think_level:b"] == "high"
-        # A facade-side configuration change after native preparation cannot
-        # authorize the retired candidate's stale generation.
+        # A stale detached generation must be refused before effects by
+        # the native catalogue; the observer cannot grant authority.
         original_observe = invoker.observe_native_selection
         admitted_generation = runtime.cache_profile_generation
-
-        def change_generation(**kwargs):
-            original_observe(**kwargs)
-            runtime.cache_profile_generation += 1
-
-        with monkeypatch.context() as patch:
-            patch.setattr(invoker, "observe_native_selection", change_generation)
-            with pytest.raises(RuntimeError, match=r"configuration changed.*transport retired=True; settings committed=False"):
+        runtime.cache_profile_generation += 1
+        try:
+            with pytest.raises(ValueError, match="configuration changed"):
                 runtime.apply_model_selection(source.endpoint_id, "low")
+        finally:
+            runtime.cache_profile_generation = admitted_generation
         assert runtime.active_endpoint_id == settings.get_active_llm_endpoint_id() == "b"
-        # This fixture corrupted only the detached facade generation, not
-        # the authoritative native catalogue. Restore the actual readback.
-        runtime.cache_profile_generation = admitted_generation
 
-        # A caller failure while consuming a successful prepared receipt
-        # aborts the exact native ticket and does not wedge subsequent selection.
+        # Once the native terminal is committed, injected presentation
+        # failure is reported as committed rather than lying about rollback.
         def fail_observer(**kwargs):
             original_observe(**kwargs)
             raise RuntimeError("fixture observer failure")
         with monkeypatch.context() as patch:
             patch.setattr(invoker, "observe_native_selection", fail_observer)
-            with pytest.raises(RuntimeError, match=r"fixture observer failure.*settings committed=False"):
+            with pytest.raises(RuntimeError, match=r"fixture observer failure.*settings committed=True"):
                 runtime.apply_model_selection(source.endpoint_id, "low")
-        assert runtime.active_endpoint_id == settings.get_active_llm_endpoint_id() == "b"
+        assert runtime.active_endpoint_id == settings.get_active_llm_endpoint_id() == source.endpoint_id
+        assert rows(path)["active_llm_endpoint_id"] == source.endpoint_id
+        runtime.apply_model_selection(target.endpoint_id, "high")
         with settings.selection_transaction():
             with pytest.raises(RuntimeError, match="cannot commit inside a plugin settings batch"):
                 runtime.apply_model_selection(source.endpoint_id, "low")

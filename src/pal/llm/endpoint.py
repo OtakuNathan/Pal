@@ -36,7 +36,7 @@ from pal.llm.model_hooks import ModelHookRegistry
 from pal.llm.native_model_service import NativeCarrierSettlement, NativeCacheLifetime, NativeBindingPolicy, NativeSelectionTransaction, NativeHistoryAdmission, NativeGenerationContext
 from pal.llm.native_model_service import NativeAttemptRejected, NativeAuxKind, NativeBudgetPlan, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCompactCount, NativeCompactProgramResult, NativeStreamReceipt, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeModelHost, NativeModelError, NativeFailure, FailureKind, SubmissionExtent
 from pal.llm.request_contracts import NativeGenerationInput
-from pal.llm.native_model_invocation import marker_keepalive_supported, native_cache_lifetime, native_binding_policy, native_observer_context, apply_native_user_selection, prepare_native_selection, native_history_admission
+from pal.llm.native_model_invocation import marker_keepalive_supported, native_cache_lifetime, native_binding_policy, native_observer_context, apply_native_user_selection, commit_native_selection, native_history_admission
 from pal.llm.native_model_invocation import _failure as native_failure_exception, native_subscription_available, NativePreparedEvidence, NativeGenerationSettlement, NativeProjectionBridge, NativePull, NativeRouteAdmission, NativeRouteReason, NativeRetainedPrefix, NativeUpdate, anthropic_keepalive_supported, invoke_native_anthropic_keepalive, describe_native_compact_pair, advance_native_compact_program, iterate_native_auxiliary, iterate_native_model
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint, compile_endpoint_codec
 from pal.llm.endpoint_spec import LLMEndpointSpec, endpoint_spec_fingerprint
@@ -257,13 +257,13 @@ class ShapeEndpointInvoker:
         with self._binding_lock:
             yield
 
-    def prepare_native_selection(self, endpoint: LLMEndpointModel, observed: str | None, level: str,
+    def commit_native_selection(self, endpoint: LLMEndpointModel, observed: str | None, level: str,
                                  digest: str, generation: int) -> NativeSelectionTransaction:
         with self._binding_lock:
             host = self.native_model_host
             if host is None or not self.native_model_required or not self.native_direct_projection:
                 raise self._native_required_error("model selection transaction")
-            return prepare_native_selection(host, self._binding(endpoint), observed, level, digest, generation)
+            return commit_native_selection(host, self._binding(endpoint), observed, level, digest, generation)
 
     def discard_native_keepalive_observation(self) -> None:
         with self._binding_lock:

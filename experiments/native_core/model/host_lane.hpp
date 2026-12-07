@@ -2798,7 +2798,7 @@ public:
     if(old) invoke(old->service.drop_keepalive({std::move(old->ticket)}), Extent::not_submitted, std::move(retire));
     else retire(CloseResult(Joined{}));
   }
-  template <class Done> void prepare_selection(HostSelectionPrepare input, Done done) {
+  template <class Done> void prepare_selection(HostSelectionPrepare input, Done done, std::optional<std::string> commit_timestamp = {}) {
     if(pending_selection_ || pending_catalog_ || !next_selection_ticket_) {
       done(HostSelectionReceipt{HostSelectionCode::busy});
       return;
@@ -2809,6 +2809,10 @@ public:
     }
     if(!endpoint_configuration_.matches(input.access.input.endpoint, input.digest, input.generation)) {
       done(HostSelectionReceipt{HostSelectionCode::conflict});
+      return;
+    }
+    if(commit_timestamp && !endpoint_configuration_.selection_level(input.access.input.endpoint, input.level)) {
+      done(HostSelectionReceipt{HostSelectionCode::invalid});
       return;
     }
     auto configured = settings_.read({{settings::Kind::active, {}}});
@@ -2823,7 +2827,7 @@ public:
       return;
     }
     pending_selection_ = std::make_unique<PendingSelection>(std::move(input));
-    user_selected(pending_selection_->request.access, [this, done = std::move(done)](AccessSelectionResult access) mutable noexcept {
+    user_selected(pending_selection_->request.access, [this, done = std::move(done), commit_timestamp = std::move(commit_timestamp)](AccessSelectionResult access) mutable noexcept {
       if(auto* failure = std::get_if<Failure>(&access)) {
         done(fail_selection(HostSelectionCode::effect, std::move(*failure)));
         return;
@@ -2851,12 +2855,12 @@ public:
         value.slot.reset();
         return result;
       });
-      auto retire = [this, done = std::move(done)](CloseResult released) mutable noexcept {
+      auto retire = [this, done = std::move(done), commit_timestamp = std::move(commit_timestamp)](CloseResult released) mutable noexcept {
         if(auto* failure = std::get_if<Failure>(&released)) {
           done(fail_selection(HostSelectionCode::effect, std::move(*failure)));
           return;
         }
-        activate_endpoint(pending_selection_->request.access.input.endpoint, [this, done = std::move(done)](CloseResult retired) mutable noexcept {
+        activate_endpoint(pending_selection_->request.access.input.endpoint, [this, done = std::move(done), commit_timestamp = std::move(commit_timestamp)](CloseResult retired) mutable noexcept {
           if(auto* failure = std::get_if<Failure>(&retired)) {
             done(fail_selection(HostSelectionCode::effect, std::move(*failure)));
             return;
@@ -2867,12 +2871,23 @@ public:
           }
           pending_selection_->receipt.transport_retired = true;
           pending_selection_->receipt.ticket = next_selection_ticket_++;
-          done(pending_selection_->receipt);
+          if(commit_timestamp) {
+            auto command = HostSelectionFinish{pending_selection_->receipt.ticket, pending_selection_->request.digest, std::move(*commit_timestamp),
+                                               pending_selection_->request.generation, false};
+            done(finish_selection(std::move(command)));
+          } else done(pending_selection_->receipt);
         });
       };
       if(old) invoke(old->service.drop_keepalive({std::move(old->ticket)}), Extent::not_submitted, std::move(retire));
       else retire(CloseResult(Joined{}));
     });
+  }
+  template <class Done> void commit_selection(HostSelectionCommit input, Done done) {
+    if(input.timestamp.empty()) {
+      done(HostSelectionReceipt{HostSelectionCode::invalid});
+      return;
+    }
+    prepare_selection(std::move(input.input), std::move(done), std::move(input.timestamp));
   }
   HostSelectionReceipt finish_selection(HostSelectionFinish input) {
     if(!pending_selection_ || !input.ticket || input.ticket != pending_selection_->receipt.ticket) return {HostSelectionCode::invalid};
@@ -3416,6 +3431,11 @@ public:
   HostSelectionReceipt prepare_selection(HostSelectionPrepare value) noexcept {
     return wait<HostSelectionReceipt>(
         [value = std::move(value)](ModelHostState& state, auto done) mutable { state.prepare_selection(std::move(value), std::move(done)); },
+        {HostSelectionCode::closed}, {HostSelectionCode::busy});
+  }
+  HostSelectionReceipt commit_selection(HostSelectionCommit value) noexcept {
+    return wait<HostSelectionReceipt>(
+        [value = std::move(value)](ModelHostState& state, auto done) mutable { state.commit_selection(std::move(value), std::move(done)); },
         {HostSelectionCode::closed}, {HostSelectionCode::busy});
   }
   HostSelectionReceipt finish_selection(HostSelectionFinish value) noexcept {

@@ -199,6 +199,17 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostSelectionP
     return Value{std::move(*access), std::move(observed), std::move(*level), std::move(*digest), *generation};
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::HostSelectionCommit> {
+  using Value = ::pal::native_v1::model::HostSelectionCommit;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    using namespace ::pal::native_v1::model;
+    if(!catalog_py_detail::tuple(raw, 2)) return {};
+    auto input = converter<HostSelectionPrepare>::from(ctx, PyTuple_GET_ITEM(raw, 0));
+    auto timestamp = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 1));
+    if(!input || !timestamp) return {};
+    return Value{std::move(*input), std::move(*timestamp)};
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::HostSelectionFinish> {
   using Value = ::pal::native_v1::model::HostSelectionFinish;
   static optional<Value> from(context_t& ctx, PyObject* raw) {

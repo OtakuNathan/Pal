@@ -462,6 +462,7 @@ class NativeSelectionCode(IntEnum):
 
 ColdAccessValue = tuple[str, str, str, str, str, str, str, str, str]
 SelectionPrepareValue = tuple[ColdAccessValue, str | None, str, str, int]
+SelectionCommitValue = tuple[SelectionPrepareValue, str]
 SelectionFinishValue = tuple[int, str, str, int, bool]
 SelectionTransactionValue = tuple[int, int, bool, bool, bool, bool, bool, bool, SelectionReceipt, tuple[Any, ...] | None]
 
@@ -1205,6 +1206,7 @@ class NativeModelBinding(Protocol):
     def compile_catalog_policy(self, value: CatalogPolicyQuery) -> CatalogPolicyReceipt: ...
     def prepare_catalogue_request(self, value: CataloguePreparationValue) -> CataloguePreparedValue: ...
     def prepare_selection(self, value: SelectionPrepareValue) -> SelectionTransactionValue: ...
+    def commit_selection(self, value: SelectionCommitValue) -> SelectionTransactionValue: ...
     def finish_selection(self, value: SelectionFinishValue) -> SelectionTransactionValue: ...
     def read_endpoint_catalog(self, enabled_only: bool) -> EndpointCatalogReceipt: ...
     def read_endpoint_catalog_revision(self, query: EndpointRevisionQuery) -> EndpointRevisionReceipt: ...
@@ -1689,6 +1691,8 @@ class NativeModelHost:
             self.owns_selection_transaction = binding_module.MODEL_SELECTION_TRANSACTION_ENABLED == 1
         except AttributeError:
             self.owns_selection_transaction = False
+        self.owns_terminal_selection = (self.owns_selection_transaction
+            and callable(getattr(self._binding, "commit_selection", None)))
         try:
             self.owns_endpoint_configuration = binding_module.MODEL_ENDPOINT_CONFIGURATION_ENABLED == 1
         except AttributeError:
@@ -3462,6 +3466,14 @@ class NativeModelHost:
             raise LLMTransportError("native model selection transaction unavailable")
         return NativeSelectionTransaction.from_value(self._require().prepare_selection(
             (self._cold_access_value(assembly, spec), observed, level, digest, generation)))
+
+    def commit_selection(self, assembly: str, spec: LLMEndpointSpec, observed: str | None,
+                         level: str, digest: str, generation: int) -> NativeSelectionTransaction:
+        binding = self._require()
+        if not self.owns_terminal_selection:
+            raise LLMTransportError("native terminal model selection unavailable")
+        return NativeSelectionTransaction.from_value(binding.commit_selection(
+            ((self._cold_access_value(assembly, spec), observed, level, digest, generation), utc_now())))
 
     def finish_selection(self, ticket: int, digest: str, generation: int, *, abort: bool = False) -> NativeSelectionTransaction:
         if not self.owns_selection_transaction:

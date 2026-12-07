@@ -1266,6 +1266,9 @@ BEGIN_CLASS(pal_live, ModelHost)
     BEGIN_MEMBER_CALLABLE_GROUP(prepare_selection)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostSelectionReceipt, ::pal::native_v1::model::HostSelectionPrepare)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(commit_selection)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostSelectionReceipt, ::pal::native_v1::model::HostSelectionCommit)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(finish_selection)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostSelectionReceipt, ::pal::native_v1::model::HostSelectionFinish)
     END_MEMBER_CALLABLE_GROUP

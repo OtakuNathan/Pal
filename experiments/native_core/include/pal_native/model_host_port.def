@@ -85,6 +85,7 @@ PAL_HOST_CALL(select_catalogue_route, HostCatalogueRouteReceipt, HostCatalogueRo
 PAL_HOST_CALL(generation_call, GenerationCallReceipt, GenerationCallCommand)
 PAL_HOST_CALL(compile_catalog_policy, HostGenerationPolicyReceipt, HostGenerationPolicyQuery)
 PAL_HOST_CALL(prepare_selection, HostSelectionReceipt, HostSelectionPrepare)
+PAL_HOST_CALL(commit_selection, HostSelectionReceipt, HostSelectionCommit)
 PAL_HOST_CALL(finish_selection, HostSelectionReceipt, HostSelectionFinish)
 
 PAL_HOST_CALL(read_endpoint_catalog, endpoints::Inventory, endpoints::Query)

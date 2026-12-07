@@ -33,6 +33,10 @@ struct HostSelectionPrepare {
   std::string level, digest;
   std::uint64_t generation = 0;
 };
+struct HostSelectionCommit {
+  HostSelectionPrepare input;
+  std::string timestamp;
+};
 struct HostSelectionFinish {
   std::uint64_t ticket = 0;
   std::string digest, timestamp;

@@ -324,8 +324,8 @@ class LLMRuntime:
         if self._selection_store() is not None:
             assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
             host = self.endpoint_invoker.native_model_host
-            if host is None:
-                raise RuntimeError("native endpoint configuration service unavailable")
+            if host is None or not host.owns_terminal_selection:
+                raise RuntimeError("native terminal model selection owner unavailable")
             if type(self.usage_ledger) is LLMUsageLedger:
                 self.usage_ledger = NativeUsageLedger(host, scope=self.usage_ledger.scope)
             if not isinstance(self.usage_ledger, NativeUsageLedger) or not self.usage_ledger.belongs_to(host):
@@ -1571,7 +1571,14 @@ class LLMRuntime:
     def apply_model_selection(self, endpoint_id: str, think_level: str) -> None:
         """Commit the control plane's validated selection as one settings write."""
         endpoint = self._endpoint_by_id(endpoint_id)
-        if endpoint is None or think_level not in self._thinking_levels(endpoint):
+        if endpoint is None:
+            raise ValueError("Model endpoint or thinking level is no longer available.")
+        if self._selection_store() is not None:
+            # The native terminal command checks the exact catalogue level
+            # before any access/retirement effect.
+            self._apply_native_model_selection(endpoint, think_level)
+            return
+        if think_level not in self._thinking_levels(endpoint):
             raise ValueError("Model endpoint or thinking level is no longer available.")
         if self._native_model_required() and (
             not _is_stub_endpoint(endpoint) or isinstance(self.settings_repository, NativeRuntimeSettingsRepository)
@@ -1605,55 +1612,44 @@ class LLMRuntime:
             raise NativeModelError(receipt.failure)
         if receipt.code is NativeSelectionCode.CONFLICT:
             raise ValueError("Active model or endpoint configuration changed during selection.")
+        if receipt.code is NativeSelectionCode.INVALID and not (receipt.access_settled or receipt.transport_retired or receipt.settings_committed):
+            raise ValueError("Model endpoint or thinking level is no longer available.")
         raise RuntimeError(f"native model selection {receipt.code.name.lower()}")
 
     def _apply_native_owned_selection(self, endpoint: LLMEndpointModel, think_level: str,
-                                      invoker: ShapeEndpointInvoker, host: NativeModelHost) -> None:
+                                      invoker: ShapeEndpointInvoker) -> None:
         from pal.foundation.diagnostics import exception_reason
         target = endpoint.endpoint_id
-        receipt = invoker.prepare_native_selection(endpoint, self._observed_configured_selection,
+        receipt = invoker.commit_native_selection(endpoint, self._observed_configured_selection,
                     think_level, self._endpoint_config_digest(endpoint), self.cache_profile_generation)
-        ticket = receipt.ticket
-        try:
+        # Native owns the complete transaction. The observer may discard local
+        # presentation/cache state, but cannot authorize or undo a commit.
+        def observe() -> None:
             if receipt.keepalive_cleared or receipt.transport_retired:
                 invoker.observe_native_selection(keepalive_cleared=receipt.keepalive_cleared,
                     transport_retired=receipt.transport_retired, endpoint_id=target)
-            self._require_selection_transaction(receipt)
-            if not ticket or not receipt.access_settled or not receipt.transport_retired:
-                raise RuntimeError("native model selection preparation receipt incomplete")
-            # The facade contributes only the latest configuration facts.
-            # The owner verifies them and the durable active CAS itself.
-            actual = self._endpoint_by_id(target)
-            terminal = host.finish_selection(ticket, self._endpoint_config_digest(actual) if actual is not None else "",
-                                             self.cache_profile_generation)
-            if terminal.code in (NativeSelectionCode.BUSY, NativeSelectionCode.CLOSED):
-                # Dispatch refusal did not consume the exact transaction.
-                self._require_selection_transaction(terminal)
-            ticket = 0
-            receipt = terminal
+        try:
             if receipt.settings_committed:
                 self._usage_boundaries.clear()
-            self._require_selection_transaction(receipt)
-            if not receipt.settings_committed or not receipt.published:
+            try:
+                self._require_selection_transaction(receipt)
+            except Exception as primary:
+                try:
+                    observe()
+                except Exception as observer_error:
+                    primary.add_note(f"selection observer failed: {exception_reason(observer_error)}")
+                raise
+            observe()
+            if receipt.ticket or not receipt.access_settled or not receipt.transport_retired or not receipt.settings_committed or not receipt.published:
                 raise RuntimeError("native model selection terminal receipt incomplete")
         except Exception as exc:
-            cleanup = ""
-            if ticket:
-                try:
-                    aborted = host.finish_selection(ticket, "", 0, abort=True)
-                    if aborted.code is not NativeSelectionCode.OK:
-                        cleanup = f"; selection abort {aborted.code.name.lower()}"
-                    else:
-                        receipt = aborted
-                except Exception as abort_error:
-                    cleanup = f"; selection abort failed: {exception_reason(abort_error)}"
             settings_unknown = isinstance(exc, NativeSettingsError) and exc.extent is SettingsExtent.UNKNOWN
             extent = "unknown" if settings_unknown else ("committed" if receipt.settings_committed else "not_applied")
-            if receipt.access_rearmed or receipt.transport_retired or receipt.settings_committed or settings_unknown or cleanup:
+            if receipt.access_rearmed or receipt.transport_retired or receipt.settings_committed or settings_unknown:
                 raise RuntimeError(
                     f"{exception_reason(exc)}; access rearmed={receipt.access_rearmed}; "
                     f"transport retired={receipt.transport_retired}; settings committed={receipt.settings_committed}; "
-                    f"settings extent={extent}{cleanup}") from exc
+                    f"settings extent={extent}") from exc
             raise
 
     def _apply_native_model_selection(self, endpoint: LLMEndpointModel, think_level: str) -> None:
@@ -1669,7 +1665,7 @@ class LLMRuntime:
         if native_settings is not None:
             native_settings.require_direct_selection()
             with invoker.selection_observer_scope():
-                self._apply_native_owned_selection(endpoint, think_level, invoker, host)
+                self._apply_native_owned_selection(endpoint, think_level, invoker)
             return
         target = endpoint.endpoint_id
         observed = self._observed_configured_selection

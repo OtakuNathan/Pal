@@ -1368,9 +1368,9 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
             if host.retains_mount_plan else config)
 
 
-def prepare_native_selection(host: NativeModelHost, binding: EndpointCodec, observed: str | None,
+def commit_native_selection(host: NativeModelHost, binding: EndpointCodec, observed: str | None,
                              level: str, digest: str, generation: int) -> NativeSelectionTransaction:
-    return host.prepare_selection(_native_model_assembly(binding) or "default_assembly", binding.spec,
+    return host.commit_selection(_native_model_assembly(binding) or "default_assembly", binding.spec,
                                   observed, level, digest, generation)
 
 

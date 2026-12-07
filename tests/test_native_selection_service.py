@@ -210,3 +210,54 @@ def test_native_selection_transaction_pins_effects_until_authorized_commit(nativ
         assert rows(path)["think_level:b"] == "high"
     finally:
         host.close()
+
+
+def test_native_selection_commit_is_one_terminal_operation(native_module, tmp_path):
+    """The caller cannot forget to finish/abort the model settings transaction."""
+    path = prepare_database(tmp_path / "native.sqlite")
+    host = NativeModelHost(native_module)
+    host.configure_secrets(tmp_path)
+    try:
+        settings = NativeRuntimeSettingsRepository(host, path)
+        settings.set_active_llm_endpoint_id("a")
+        entries = tuple((key, ("low", "high"), ("low", "high"), "low") for key in ("a", "b"))
+        settings.capture_selection(entries, inventory=True)
+        spec = LLMEndpointSpec.from_value(endpoint("b"))
+        catalogue = tuple((key, "fixture", "origin", False, False, False, (), ("low", "high")) for key in ("a", "b"))
+        assert host.configure_catalog(0, catalogue).code is NativeCatalogCode.OK
+
+        def select(observed="a", generation=1):
+            return host.commit_selection("default_assembly", spec, observed, "high", "fixture", generation)
+
+        stale = select(generation=2)
+        assert stale.code is NativeSelectionCode.CONFLICT and not stale.access_settled
+        wrong = select("wrong")
+        assert wrong.code is NativeSelectionCode.CONFLICT and not wrong.access_settled
+        invalid = host.commit_selection("default_assembly", spec, "a", "invalid", "fixture", 1)
+        assert invalid.code is NativeSelectionCode.INVALID and not invalid.access_settled
+        assert rows(path)["active_llm_endpoint_id"] == "a"
+
+        with sqlite3.connect(path) as db:
+            db.execute("CREATE TRIGGER refuse_model BEFORE UPDATE ON pal_runtime_settings "
+                       "WHEN NEW.setting_key='active_llm_endpoint_id' "
+                       "BEGIN SELECT RAISE(ABORT,'fixture refusal'); END")
+        refused = select()
+        assert refused.code is NativeSelectionCode.STORAGE and not refused.settings_committed
+        assert refused.ticket == 0 and refused.access_settled and refused.transport_retired
+        assert not refused.published
+        assert rows(path)["active_llm_endpoint_id"] == "a"
+        assert rows(path)["think_level:b"] == "low"
+        with sqlite3.connect(path) as db:
+            db.execute("DROP TRIGGER refuse_model")
+        committed = select()
+        assert committed.code is NativeSelectionCode.OK and committed.ticket == 0
+        assert committed.settings_committed and committed.published and committed.transport_retired
+        assert committed.setting[1] == ("b", "b", "high")
+        assert rows(path)["active_llm_endpoint_id"] == "b"
+        assert rows(path)["think_level:b"] == "high"
+        assert select().code is NativeSelectionCode.CONFLICT
+        # The successful command retired all transaction state rather than
+        # handing an unfinished operation back to the application.
+        assert host.configure_catalog(1, catalogue).code is NativeCatalogCode.OK
+    finally:
+        host.close()

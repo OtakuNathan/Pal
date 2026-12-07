@@ -1073,3 +1073,47 @@ belongs to the broader resident owner handoff, not this module's
 acceptance. No production package, live service, main branch or remote
 repository was changed. No speedup estimate is claimed without a
 separate benchmark and release build.
+
+## Original plan Stage 2 remains open — terminal model selection (host ABI 117)
+
+The previous bounded acceptance is not the full
+[native resident cutover plan](native_resident_cutover_plan.md#2-原生-llm-service同时收归-modelthink-的领域事务)
+gate: the Native composition still instantiates the Python `LLMRuntime`
+and the logical Generation/Compact facade still drives typed effects.
+Keep the original no-Python-LLMRuntime and no caller RPC composition
+completion gates unchanged.
+
+The strict catalogue model selection now invokes a single typed
+`commit_selection(HostSelectionCommit)` operation. The existing model
+FF lane owns effect order and completes the existing Jacquard selection
+transaction inside the same pending owner. Before effects it checks
+the exact catalogue revision, declared/allowed effort level and the
+observed configured endpoint; before durable CAS it rechecks the
+native catalogue and stored active setting. The terminal reply contains
+partial-effect receipts, including on storage failure, and never
+leaves a selection ticket outstanding. The original two-step contract
+remains for explicit standalone transaction tests; the strict
+catalogue facade no longer invokes it. Missing terminal command is
+refused on strict catalogue composition.
+
+The Python compatibility observer consumes the native terminal, rather
+than authorizing its storage transaction. A synthetic change to a
+detached facade generation is no longer a post-effect commit guard;
+a stale revision is refused through the authoritative native
+catalogue at admission. If the detached observer fails after a
+successful native commit, the surfaced failure accurately says
+`settings committed=True`; it cannot undo or misreport that commit.
+Native failure receipts are still applied and partial effects remain
+visible. These are intentional changes to the former synthetic
+observer-fault contract, not changes to healthy model selection.
+
+Focused verification on the private isolated build: 113 tests passed,
+including native settings, selection, switch and endpoint configuration
+fixtures; direct single-call tests cover stale generation/observed
+configuration, invalid effort before effects, forced SQLite rollback,
+no outstanding terminal ticket and subsequent successful selection.
+Existing Jacquard `ModelSelectionCommitPhase` relation conformed to
+its pinned DSL; actual TLC passed the phase and the existing
+`ModelSelectionCommitSafety` model. Contract mypy passed 120 files. Both private native/portable
+operator model-and-think switch variants passed (2 tests).
+No live activation, performance claim or full resident acceptance.
