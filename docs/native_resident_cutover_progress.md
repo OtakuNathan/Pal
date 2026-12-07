@@ -2634,3 +2634,42 @@ failure was independently reproduced from pre-change isolated HEAD
 `e50dcdd4` using the committed test and source archive; this change
 does not modify those modules. The all-repository architecture gate
 is not green. No full cutover acceptance, push or activation.
+
+## 2026-12-07 — Native checkpoint shell composition
+
+Implementation `94b7c19b`, isolated build source `76315761`.
+The selected native history checkpoint coordinator now contributes
+one typed identity and a list of detached module-owned payload DTOs.
+It does not author a complete Python snapshot map or pack it as one
+MessagePack value. The FF journal lane consumes that typed shell along
+with the native L1 capture and typed memory metadata. C++ authors the
+established snapshot schema, rejects duplicate/invalid module records
+and invalid identity, enforces the aggregate size/node/depth contract,
+and joins the same delta/commit procedure. Per-module Python payloads
+remain explicit extension contributions; opaque values and exact
+durable schema are unchanged. Native archive reconciliation can read
+the selected memory contribution without building the outer dictionary.
+
+`PERSISTENCE_TYPED_SHELL_ENABLED=1` is required for the native
+history-delta binding. The selected coordinator rejects a non-typed
+shell, rather than falling back. The explicit low-level packed-shell
+fixture interface and the portable snapshot/reset DTO adapter remain;
+no new lifecycle machine or disk format.
+
+Actual Portal extension and exception-disabled journal driver rebuilt.
+328 focused pytest passed without skips, including blocking/async
+typed shell persistence, opaque nested data and 64-bit values,
+duplicate module/invalid schema/invalid payload/foreign identity
+refusals with unchanged authenticated head, recovery and archive
+reconciliation. Native checkpoint/metadata tests forbid full Python
+snapshot assembly, identity-dictionary export and full-shell packing.
+The standalone driver verifies old-value parity and rejects a scoped
+payload whose depth would exceed the aggregate envelope bound. Eight
+selected CTests passed; mypy checked 116 sources. Journal Memcheck:
+zero errors and zero definite/indirect/possible loss, 200 reachable
+bytes. Existing all-repository import-cycle gate remains unresolved.
+No full cutover acceptance, push or production activation.
+
+The remaining restore normalization, complete resident checkpoint
+lifecycle orchestration and native executable composition are not
+claimed complete.

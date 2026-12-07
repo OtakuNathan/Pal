@@ -364,3 +364,11 @@ saved active turns interrupted in the detached view on the storage
 owner, preserving original indexed records and every message value.
 Only the explicit recovery/rebase transaction may persist that view.
 Python startup does not deep-copy the history to mark interruption.
+
+Selected native history checkpoint admission uses
+`PERSISTENCE_TYPED_SHELL_ENABLED=1`: the coordinator hands off a typed
+identity and scoped module payload values instead of assembling and
+packing a complete Python snapshot dictionary. The FF journal owner
+authors the established envelope, checks aggregate bounds, and joins
+the native history capture and typed memory metadata in the existing
+durable transaction. Portable snapshot/reset DTOs remain explicit.
