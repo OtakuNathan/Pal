@@ -1184,11 +1184,12 @@ class NativeModelBinding(Protocol):
                                    tuple[tuple[BudgetValue, BudgetLimits], bool, bool, tuple[str, str, str]]) -> Tagged: ...
     def describe_retained_input(self, value: OpeningValue) -> Tagged: ...
     def begin_compact(self, value: tuple[object, bool, bool]) -> Tagged: ...
+    def describe_owned_compact_pair(self, value: tuple[OpeningValue, OpeningValue | None, int]) -> Tagged: ...
     def open_owned_compact(self, value: tuple[OpeningValue, int, int]) -> Tagged: ...
     def open_compact_count(self, value: tuple[OpeningValue, int, int]) -> Tagged: ...
     def open_owned_successor(self, value: tuple[int, MountWireValue, tuple[str, NativeBoundaryValue, ReplayGuardWire, BudgetLimits], int, bool]) -> Tagged: ...
     def control_compact(self, value: tuple[int, int, bool]) -> CompactStep: ...
-    def complete_compact_replay(self, value: tuple[int, bool]) -> Tagged: ...
+    def complete_compact_replay(self, value: tuple[int, bool | None]) -> Tagged: ...
     def finish_compact(self, value: tuple[int, bool]) -> bool: ...
     def open_source_price(self, value: OpeningValue) -> Tagged: ...
     def prepare_retained_aux(self, value: tuple[OpeningValue, int, int, int]) -> Tagged: ...
@@ -1397,6 +1398,9 @@ def _tagged(value: Tagged) -> Any:
     if kind == 1:
         raise NativeModelError(_failure(payload))
     raise LLMTransportError("invalid native model receipt tag")
+
+
+CompactDescriptionInput = tuple[LLMRequestIR, NativeGenerationInput, EndpointConfiguration, NativeLeftToken | None, NativeInputLayout]
 
 
 class NativeModelHost:
@@ -2781,13 +2785,29 @@ class NativeModelHost:
             raise LLMTransportError("invalid native successor mount refusal")
         return self._stream_receipt(_tagged(tagged), poll)
 
-    def complete_compact_replay(self, attempt: int, *, same_adapter: bool) -> object:
+    def complete_compact_replay(self, attempt: int, *, same_adapter: bool | None = None) -> object:
         tagged = self._require().complete_compact_replay((attempt, same_adapter))
         if tagged[0] == 2:
             if tagged[1][0] != CompactAction.REFUSED:
                 raise LLMTransportError("invalid native compact completion refusal")
             raise NativeCompactAdmissionError(tagged[1][2])
         return _tagged(tagged)
+
+    def describe_compact_pair(self, attempt: int, source: CompactDescriptionInput, pending: CompactDescriptionInput | None) -> None:
+        def opening(input: CompactDescriptionInput) -> OpeningValue:
+            request, seed, config, left, layout = input
+            return self._measured_opening(seed.endpoint, request, seed, config, 180000, False, left, layout)
+        tag, value = self._require().describe_owned_compact_pair((opening(source), opening(pending) if pending is not None else None, attempt))
+        if tag == 9:
+            if value[0] == CompactAction.REFUSED:
+                raise NativeCompactAdmissionError(value[2])
+            if value[0] == CompactAction.SUBMIT:
+                return
+        elif tag == 2:
+            self._mount_receipt(value)
+        elif tag == 1:
+            _tagged((tag, value))
+        raise LLMTransportError("invalid native compact description receipt")
 
     def seal_compact_marker(self, source: NativeCompactionEvidence, successor: NativeCompactionEvidence | None,
                             *, endpoint: str, model: str, origin: str, adapter: str, base: str | None) -> NativeSealedCompactMarker:

@@ -1631,6 +1631,8 @@ public:
     return streams_.write([input](HostStreams& streams) { return streams.compacts.control(input); });
   }
   compact::ReplayCompleted complete_compact_replay(compact::CompleteReplay input) {
+    auto catalogue = streams_.read([id = input.attempt](HostStreams const& streams) { return streams.compacts.catalogue(id); });
+    if(catalogue) input.same_adapter = catalog_current(catalogue, catalogue->endpoint);
     return streams_.write([input](HostStreams& streams) { return streams.compacts.complete_replay(input); });
   }
   compact::FailureDisposition finish_compact(compact::Finish input) {
@@ -1685,6 +1687,11 @@ public:
     auto measured = measure_request(std::move(context), false, request);
     if(!measured.reply) {
       done(OwnedSuccessorResult(measured.reply));
+      return;
+    }
+    if(!streams_.read(
+           [id = input.attempt, catalogue = measured.catalog](HostStreams const& streams) { return streams.compacts.catalogue_matches(id, catalogue); })) {
+      done(OwnedSuccessorResult(budget::Reply{budget::Code::stale_catalog, "native compact successor catalogue changed"}));
       return;
     }
     if(measured.right != request) {
@@ -1742,6 +1749,49 @@ public:
     }
     input.target = step.target;
     prepare_aux(std::move(input), std::move(done), {}, std::move(retained), attempt);
+  }
+  using CompactDescriptionDone = std::function<void(HostAuxResult)>;
+  template <class Done> void describe_compact_input(GenerateOpening opening, compact::AttemptId attempt, compact::OwnedOp operation, Done done) {
+    if(!opening.seed.right || opening.seed.endpoint != opening.mount.endpoint() || !opening.timeout_ms ||
+       !catalog_current(opening.seed.catalog, opening.seed.endpoint) || !valid_measured_prefix(opening.projection, opening.left, opening.seed.active_input)) {
+      done(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid retained compact description binding"));
+      return;
+    }
+    auto projected = project_measured_input(opening.seed.right, std::move(opening.projection));
+    if(auto* failure = std::get_if<Failure>(&projected)) {
+      done(std::move(*failure));
+      return;
+    }
+    HostAux args{{opening.seed.endpoint, {}, opening.timeout_ms},
+                 AuxKind::describe_compact,
+                 CountMode::generation,
+                 0,
+                 std::move(opening.mount),
+                 false,
+                 std::move(opening.left),
+                 opening.seed.catalog};
+    prepare_owned_compact(std::move(args), attempt, operation, std::move(opening.seed), std::move(std::get<ir::RequestRef>(projected)), std::move(done));
+  }
+  void describe_owned_compact_pair(OwnedCompactPair input, CompactDescriptionDone done) {
+    auto id = input.attempt;
+    auto pending = input.pending ? std::make_unique<GenerateOpening>(std::move(*input.pending)) : nullptr;
+    // Each underlying callback uses the existing admission state machine;
+    // the interpreter never receives an intermediate description decision.
+    describe_compact_input(std::move(input.source), id, compact::OwnedOp::describe_source,
+                           [this, id, pending = std::move(pending), done = std::move(done)](HostAuxResult result) mutable noexcept {
+                             auto* step = std::get_if<compact::Step>(&result);
+                             if(!step || step->action != (pending ? compact::Action::describe : compact::Action::submit)) {
+                               if(step && step->action != compact::Action::refused)
+                                 done(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native compact description sequence changed"));
+                               else done(std::move(result));
+                               return;
+                             }
+                             if(!pending) {
+                               done(std::move(result));
+                               return;
+                             }
+                             describe_compact_input(std::move(*pending), id, compact::OwnedOp::describe_pending, std::move(done));
+                           });
   }
   template <class Done> void prepare_scored_count(HostAux input, HostCountPolicy terms, ir::RequestRef retained, Done done) {
     prepare_aux(
@@ -3073,6 +3123,11 @@ public:
   compact::FailureDisposition finish_compact(compact::Finish input) noexcept {
     return wait<compact::FailureDisposition>([input](ModelHostState& state, auto done) { done(state.finish_compact(input)); },
                                              compact::FailureDisposition::invalid, compact::FailureDisposition::invalid);
+  }
+  HostAuxResult describe_owned_compact_pair(OwnedCompactPair input) noexcept {
+    return wait<HostAuxResult>(
+        [input = std::move(input)](ModelHostState& state, auto done) mutable { state.describe_owned_compact_pair(std::move(input), std::move(done)); },
+        host_failure(FailureKind::closed), host_failure(FailureKind::unavailable));
   }
   HostAuxResult open_owned_compact(OwnedCompactOpening input) noexcept {
     auto operation = input.operation;

@@ -587,6 +587,7 @@ class LLMRuntime:
         attempt: int | None = None
         owns_submission = owner is not None and owner.owns_compact_submit
         owns_replay = owner is not None and owner.owns_compact_replay
+        catalogue_compact = self._selection_store() is not None and owns_replay
 
         def started(number: int) -> None:
             nonlocal attempt
@@ -688,29 +689,37 @@ class LLMRuntime:
                 # Two read-only projection receipts come from the same shape
                 # converter as Count/Compact, never a Python wire re-encode.
                 assert isinstance(invoker, ShapeEndpointInvoker)
-                evidence = yield from invoker.native_auxiliary_program(endpoint, prepared.request,
-                    kind=NativeAuxKind.DESCRIBE_COMPACT, stream_control=control, poll_native=poll_native, measured_input=prepared.generation_input,
-                    owned_compact=(attempt, OwnedCompactOp.DESCRIBE_SOURCE) if owns_submission and attempt is not None else None)
-                if owns_replay:
-                    if not isinstance(evidence, NativeCompactDescription):
-                        raise LLMRequestPreparationError("Native compact description receipt is invalid")
-                    _compact_step(evidence.step, CompactAction.DESCRIBE if pending is not None else CompactAction.SUBMIT)
+                if catalogue_compact:
+                    if attempt is None or prepared.generation_input is None or (pending is not None and pending.generation_input is None):
+                        raise LLMRequestPreparationError("Native compact descriptions lost their measured inputs")
+                    pending_input = (pending.request, pending.generation_input) if pending is not None and pending.generation_input is not None else None
+                    invoker.native_compact_descriptions(endpoint, attempt, (prepared.request, prepared.generation_input),
+                                                       pending_input, control=control)
                     effective_effort = None
                 else:
-                    if not isinstance(evidence, NativeCompactionEvidence):
-                        raise LLMRequestPreparationError("Native compact evidence receipt is invalid")
-                    effective_effort = evidence.effective_effort
-                pending_evidence = None
-                if pending is not None:
-                    pending_evidence = yield from invoker.native_auxiliary_program(endpoint, pending.request,
-                        kind=NativeAuxKind.DESCRIBE_COMPACT, stream_control=control, poll_native=poll_native, measured_input=pending.generation_input,
-                        owned_compact=(attempt, OwnedCompactOp.DESCRIBE_PENDING) if owns_submission and attempt is not None else None)
+                    evidence = yield from invoker.native_auxiliary_program(endpoint, prepared.request,
+                        kind=NativeAuxKind.DESCRIBE_COMPACT, stream_control=control, poll_native=poll_native, measured_input=prepared.generation_input,
+                        owned_compact=(attempt, OwnedCompactOp.DESCRIBE_SOURCE) if owns_submission and attempt is not None else None)
                     if owns_replay:
-                        if not isinstance(pending_evidence, NativeCompactDescription):
-                            raise LLMRequestPreparationError("Native compact successor description receipt is invalid")
-                        _compact_step(pending_evidence.step, CompactAction.SUBMIT)
-                    elif not isinstance(pending_evidence, NativeCompactionEvidence):
-                        raise LLMRequestPreparationError("Native compact successor evidence receipt is invalid")
+                        if not isinstance(evidence, NativeCompactDescription):
+                            raise LLMRequestPreparationError("Native compact description receipt is invalid")
+                        _compact_step(evidence.step, CompactAction.DESCRIBE if pending is not None else CompactAction.SUBMIT)
+                        effective_effort = None
+                    else:
+                        if not isinstance(evidence, NativeCompactionEvidence):
+                            raise LLMRequestPreparationError("Native compact evidence receipt is invalid")
+                        effective_effort = evidence.effective_effort
+                    pending_evidence = None
+                    if pending is not None:
+                        pending_evidence = yield from invoker.native_auxiliary_program(endpoint, pending.request,
+                            kind=NativeAuxKind.DESCRIBE_COMPACT, stream_control=control, poll_native=poll_native, measured_input=pending.generation_input,
+                            owned_compact=(attempt, OwnedCompactOp.DESCRIBE_PENDING) if owns_submission and attempt is not None else None)
+                        if owns_replay:
+                            if not isinstance(pending_evidence, NativeCompactDescription):
+                                raise LLMRequestPreparationError("Native compact successor description receipt is invalid")
+                            _compact_step(pending_evidence.step, CompactAction.SUBMIT)
+                        elif not isinstance(pending_evidence, NativeCompactionEvidence):
+                            raise LLMRequestPreparationError("Native compact successor evidence receipt is invalid")
                 if owns_submission:
                     target = 0
                 elif owner is not None:
@@ -767,7 +776,7 @@ class LLMRuntime:
                             raise LLMRequestPreparationError("Native compact successor omitted its count receipt")
                         _compact_step(successor_receipt.step, CompactAction.CHECK_BINDING)
                         tokens = successor_receipt.input_tokens
-                        bound = host.complete_compact_replay(attempt, same_adapter=self.model_adapters.get(endpoint.endpoint_id) is adapter)
+                        bound = host.complete_compact_replay(attempt, same_adapter=None if catalogue_compact else self.model_adapters.get(endpoint.endpoint_id) is adapter)
                         attempt = None
                         marker = host.compact_marker_from_pin(bound, endpoint.endpoint_id, endpoint.model_id)
                         return ReplayEnvelope(WireShape.OPENAI_RESPONSE, endpoint.endpoint_id, endpoint.model_id,
@@ -872,7 +881,7 @@ class LLMRuntime:
                 assert host is not None and isinstance(output, NativeCompactOutput)
                 if owns_replay:
                     assert attempt is not None
-                    bound = host.complete_compact_replay(attempt, same_adapter=self.model_adapters.get(endpoint.endpoint_id) is adapter)
+                    bound = host.complete_compact_replay(attempt, same_adapter=None if catalogue_compact else self.model_adapters.get(endpoint.endpoint_id) is adapter)
                     attempt = None
                     marker = host.compact_marker_from_pin(bound, endpoint.endpoint_id, endpoint.model_id)
                 else:

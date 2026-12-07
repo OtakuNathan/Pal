@@ -573,3 +573,46 @@ physical generation observer functions and invokes the physical generation
 adapter; the initial logical generation and compact observer/settlement
 ownership also remain open. Neither full LLM Service completion nor live
 activation is claimed.
+
+## Compact description and catalogue-bound completion
+
+The strict catalogue profile now submits source and optional pending
+description inputs to one FF model-owner operation. It drives both
+shape descriptions in the existing CompactAdmission sequence and
+returns only submission readiness or typed refusal. Python no longer
+issues the individual description operations. The two projections use
+detached retained prefix pins, not two mutable L publications under one
+scope: publishing pending before consuming source would stale the source's
+left token. The provider compact/count observer and attempt accounting
+remain at their existing boundary; no additional provider submission is
+introduced.
+
+The compact attempt retains its original native catalogue owner,
+generation, endpoint and digest. Source/pending count, description,
+submission and successor measurement must agree with that identity.
+At final replay publication the model lane validates the original native
+catalogue, rather than trusting the facade's adapter-object identity
+comparison. The portable adapter comparison remains for non-catalogue
+fixtures. Stale configuration before description refuses without compact
+submission; stale configuration after the joined successor count refuses
+publication without retrying the already submitted compact operation.
+The host ABI is 107, unchanged shape ABI. No new state machine was added.
+
+Verification: actual exception-disabled native model host and resident
+binding built. 138 tests passed across catalogue service, native response
+route, strict model and portable model-compaction strategy suites. The
+expanded final catalogue fixture passed eight cases (source only and
+pending; plain and native frozen history against independent portable
+wire/replay behavior; refresh before description and immediately before
+publication). Frozen histories fail the test if materialized in Python.
+Contract mypy passed 120 source files. Re-emitted the CompactAdmission
+Jacquard phase, verified generated relation conformance and ran TLC:
+CompactAdmissionPhase, CompactAdmissionSafety, CompactCountOwnership
+and CompactEvidenceSafety all passed. That is bounded formal evidence
+for the existing topology, not a proof of the native catalogue payload
+guards.
+
+Remaining: native compact still exposes physical count and compact
+carrier observer operations to the application, and retains facade
+preparation/settlement plumbing. This is not the complete LLM service
+cutover and was not activated live.

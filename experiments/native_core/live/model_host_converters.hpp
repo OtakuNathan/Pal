@@ -1966,10 +1966,11 @@ template <> struct py_backend::converter<::pal::native_v1::model::GenerateOpenin
 template <> struct py_backend::converter<::pal::native_v1::model::compact::CompleteReplay> {
   static optional<::pal::native_v1::model::compact::CompleteReplay> from(context_t&, PyObject* value) {
     using namespace model_host_py_detail;
-    if(!tuple(value, 2) || !PyBool_Check(PyTuple_GET_ITEM(value, 1))) return {};
+    if(!tuple(value, 2) || (PyTuple_GET_ITEM(value, 1) != Py_None && !PyBool_Check(PyTuple_GET_ITEM(value, 1)))) return {};
     auto attempt = history_py_detail::integer(PyTuple_GET_ITEM(value, 0));
     if(!attempt || !*attempt) return {};
-    return m::compact::CompleteReplay{{*attempt}, PyTuple_GET_ITEM(value, 1) == Py_True};
+    auto* raw = PyTuple_GET_ITEM(value, 1);
+    return m::compact::CompleteReplay{{*attempt}, raw == Py_None ? std::nullopt : std::optional<bool>(raw == Py_True)};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::compact::ReplayCompleted> {
@@ -1996,6 +1997,22 @@ template <> struct py_backend::converter<::pal::native_v1::model::CompactStarted
     using namespace model_host_py_detail;
     if(auto* id = std::get_if<m::compact::AttemptId>(&value)) return tagged(0, number(id->value));
     return tagged(1, failure(ctx, std::get<m::Failure>(value)));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::OwnedCompactPair> {
+  static optional<::pal::native_v1::model::OwnedCompactPair> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 3)) return {};
+    auto source = converter<m::GenerateOpening>::from(ctx, PyTuple_GET_ITEM(value, 0));
+    auto id = history_py_detail::integer(PyTuple_GET_ITEM(value, 2));
+    if(!source || !id || !*id) return {};
+    std::optional<m::GenerateOpening> pending;
+    if(auto* raw = PyTuple_GET_ITEM(value, 1); raw != Py_None) {
+      auto opened = converter<m::GenerateOpening>::from(ctx, raw);
+      if(!opened) return {};
+      pending.emplace(std::move(*opened));
+    }
+    return m::OwnedCompactPair{std::move(*source), std::move(pending), {*id}};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::OwnedCompactOpening> {

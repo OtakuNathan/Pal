@@ -697,6 +697,11 @@ struct RetainedAux {
   CountMode mode;
   std::uint64_t target;
 };
+struct OwnedCompactPair {
+  GenerateOpening source;
+  std::optional<GenerateOpening> pending;
+  compact::AttemptId attempt;
+};
 struct OwnedCompactOpening {
   GenerateOpening opening;
   compact::AttemptId attempt;
@@ -715,7 +720,7 @@ struct MarkerFacts {
 using MarkerResult = std::variant<replay::CompactMarkerPin, Failure>;
 struct CompleteReplay {
   AttemptId attempt;
-  bool same_adapter;
+  std::optional<bool> same_adapter;
 };
 using ReplayCompleted = std::variant<replay::CompactMarkerPin, Step, Failure>;
 }

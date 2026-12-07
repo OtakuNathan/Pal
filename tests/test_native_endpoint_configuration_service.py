@@ -322,7 +322,8 @@ def test_catalog_policy_matches_portable_runtime(native_module, tmp_path, monkey
 
 
 @pytest.mark.parametrize("with_pending", [False, True])
-def test_catalogue_compact_preparation_matches_portable(native_module, tmp_path, monkeypatch, with_pending):
+@pytest.mark.parametrize("refresh_at,projected", [(None, False), (None, True), ("description", False), ("final", False)])
+def test_catalogue_compact_preparation_matches_portable(native_module, tmp_path, monkeypatch, with_pending, refresh_at, projected):
     import asyncio
     import json
     import threading
@@ -380,11 +381,57 @@ def test_catalogue_compact_preparation_matches_portable(native_module, tmp_path,
     pending = replace(request, messages=(prompt, LLMMessageIR(MessageRole.USER, (TextPartIR("next"),), message_id="next"))) if with_pending else None
     try:
         expected = asyncio.run(oracle.acompact_native(request, next_request=pending))
+        if projected:
+            from pal.llm.ir import NativeHistoryProjection, NativeProjectedMessages
+            from pal.memory.native_turn_storage import native_turn_table_factory
+            from pal.memory.turn_ir import L1TurnIR, L1TurnState, L1TurnStore
+            store = L1TurnStore((L1TurnIR("compact-turn", (user, answer), L1TurnState.SETTLED),),
+                               table_factory=native_turn_table_factory(native_module))
+            selected = store.select_native_history("")
+            assert selected is not None
+            view = NativeProjectedMessages((prompt,), selected.batches, (), forbidden)
+            request = replace(request, messages=view,
+                              native_history_projection=NativeHistoryProjection(1, selected.batches, view))
         monkeypatch.setattr(host, "compile_catalog_admission", forbidden)
         monkeypatch.setattr(host, "measure_budget", forbidden)
         monkeypatch.setattr(invoker, "encode_request", forbidden)
         monkeypatch.setattr(invoker, "invoke_operation", forbidden)
+        from pal.llm.native_model_service import NativeAuxKind
+        auxiliary = invoker.native_auxiliary_program
+        def observed_auxiliary(*args, **kwargs):
+            assert kwargs["kind"] is not NativeAuxKind.DESCRIBE_COMPACT, "strict catalogue describes on native owner"
+            return auxiliary(*args, **kwargs)
+        monkeypatch.setattr(invoker, "native_auxiliary_program", observed_auxiliary)
+        complete = host.complete_compact_replay
+        completions = []
+        def finalize(attempt, *, same_adapter=None):
+            assert same_adapter is None, "native catalogue decides current binding"
+            completions.append(attempt)
+            if refresh_at == "final":
+                native.refresh_llm_endpoints()
+            return complete(attempt, same_adapter=same_adapter)
+        monkeypatch.setattr(host, "complete_compact_replay", finalize)
+        if refresh_at == "description":
+            from pal.llm.native_model_service import SubmissionExtent
+            describe = invoker.native_compact_descriptions
+            def refresh_before_describe(*args, **kwargs):
+                native.refresh_llm_endpoints()
+                return describe(*args, **kwargs)
+            monkeypatch.setattr(invoker, "native_compact_descriptions", refresh_before_describe)
+            with pytest.raises(NativeModelError) as refused:
+                asyncio.run(native.acompact_native(request, next_request=pending))
+            assert refused.value.failure.extent is SubmissionExtent.NOT_SUBMITTED
+            assert not completions
+            assert not any(path.endswith("/compact") for path, _ in seen)
+            return
+        if refresh_at == "final":
+            with pytest.raises(LLMRequestPreparationError, match="adapter changed"):
+                asyncio.run(native.acompact_native(request, next_request=pending))
+            assert len(completions) == 1
+            assert sum(path.endswith("/compact") for path, _ in seen) == 1
+            return
         actual = asyncio.run(native.acompact_native(request, next_request=pending))
+        assert len(completions) == 1
         assert actual[1] == expected[1]
         actual_payload, expected_payload = thaw_json(actual[0].payload), thaw_json(expected[0].payload)
         # Adapter identity binds each independent implementation to its own
@@ -393,6 +440,8 @@ def test_catalogue_compact_preparation_matches_portable(native_module, tmp_path,
         assert expected_payload["_pal_compaction"].pop("adapter") == oracle.model_adapters["a"].identity
         assert actual_payload == expected_payload
         assert seen == [(f"/v1/responses/{r.operation}", thaw_json(r.payload)) for r in portable.requests]
+        if projected:
+            assert not view.materialized and not selected.records[0].materialized
     finally:
         native.close()
         oracle.close()

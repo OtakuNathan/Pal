@@ -32,7 +32,7 @@ from pal.llm.native_anthropic_evidence import NativeAnthropicSettlement, NativeK
 from pal.llm.native_model_service import NativeCarrierSettlement, NativeCacheLifetime, NativeBindingPolicy, NativeSelectionTransaction, NativeHistoryAdmission
 from pal.llm.native_model_service import (
     AccessPauseReceipt, BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAttemptOpened, NativeAttemptRejected, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeComplete, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeEndpointConfig, EndpointConfiguration, NativeLeftToken,
-    NativeFailure, NativeInputLayout, NativeItem, NativeKeepaliveCompleted, NativeModelError, NativeModelHost, NativeStreamReceipt, NativeObservation, NativePollError, NativeDelayTicket, NativeDelayOutcome, PollCode,
+    CompactDescriptionInput, NativeFailure, NativeInputLayout, NativeItem, NativeKeepaliveCompleted, NativeModelError, NativeModelHost, NativeStreamReceipt, NativeObservation, NativePollError, NativeDelayTicket, NativeDelayOutcome, PollCode,
     NativeReasoning, NativeText, NativeTool, SubmissionExtent, read_native_preview, read_native_preview_commits, NativeCacheMarkerEvidence, NativeWireDescription, NativeAnthropicEvidence, NativeGenerationCacheScope, NativeGenerationContext,
 )
 from pal.llm.request_contracts import NativeGenerationInput
@@ -1384,8 +1384,9 @@ def resume_native_subscription(host: NativeModelHost, binding: LLMEndpoint) -> N
     apply_native_user_selection(host, binding)
 
 
-def _measured_layout(endpoint: str, request: LLMRequestIR, bridge: NativeProjectionBridge | None) -> tuple[NativeLeftToken | None, NativeInputLayout]:
-    left, skip = bridge.measured_left(endpoint, request) if bridge is not None and bridge.direct else (None, 0)
+def _measured_layout(endpoint: str, request: LLMRequestIR, bridge: NativeProjectionBridge | None, *,
+                     publish_left: bool = True) -> tuple[NativeLeftToken | None, NativeInputLayout]:
+    left, skip = bridge.measured_left(endpoint, request) if publish_left and bridge is not None and bridge.direct else (None, 0)
     recipe = request.native_history_projection
     right = request.messages.right if isinstance(request.messages, NativeProjectedMessages) else request.messages
     active = right.batch.handle if isinstance(right, NativeRightMessages) else None
@@ -1412,6 +1413,32 @@ def _open_retained_count(host: NativeModelHost, binding: LLMEndpoint, request: L
     left, layout = _measured_layout(binding.spec.endpoint_id, request, bridge)
     return host.open_retained_count(request, plan, _native_config(host, binding, request, auxiliary=True, anthropic_policy=anthropic_policy), timeout_ms=timeout_ms, poll=poll,
                                     left=left, skip=layout.skip, preamble=layout.preamble, leading=layout.leading, active=layout.active)
+
+
+def describe_native_compact_pair(
+    host: NativeModelHost, binding: EndpointCodec, attempt: int,
+    source: tuple[LLMRequestIR, NativeGenerationInput],
+    pending: tuple[LLMRequestIR, NativeGenerationInput] | None,
+    *, control: LLMStreamControl, admission: Callable[[LLMEndpoint], ContextManager[None]],
+    projection_bridge: NativeProjectionBridge,
+) -> None:
+    if not isinstance(binding, LLMEndpoint) or not projection_bridge.direct:
+        raise _unsupported("native compact descriptions require admitted retained input")
+    bound = binding
+    def input(value: tuple[LLMRequestIR, NativeGenerationInput]) -> CompactDescriptionInput:
+        request, seed = value
+        if seed.source() is not request or seed.endpoint != bound.spec.endpoint_id:
+            raise NativeBudgetError(BudgetCode.INVALID, "native compact description input changed")
+        # The two descriptions coexist. Publishing a second L token on the
+        # same scope would retire the first. Carry detached prefix pins from
+        # the admitted measurements instead of changing the resident L.
+        left, layout = _measured_layout(bound.spec.endpoint_id, request, projection_bridge, publish_left=False)
+        config = _native_config(host, bound, request, auxiliary=True)
+        return request, seed, config, left, layout
+    control.raise_if_cancelled()
+    with admission(bound):
+        host.describe_compact_pair(attempt, input(source), input(pending) if pending is not None else None)
+    control.raise_if_cancelled()
 
 
 def iterate_native_auxiliary(
