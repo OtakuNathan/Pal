@@ -119,6 +119,35 @@ def main() -> int:
             (mutant / restore_archive.with_suffix(".cfg").name).write_text(
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, True, invariant)
+        opaque = SPEC / "DialogueOpaqueSafety.tla"
+        check(opaque, "opaque", True)
+        source = opaque.read_text()
+        for name, before, after, invariant in (
+            ("opaque_wrong_ticket", r"/\ ticket=pending /\ claimed'=ticket", r"/\ claimed'=ticket", "ExactJoin"),
+            ("opaque_live_carrier_advance", r"/\ attempt /\ ~failed /\ ~carrier /\ ~credit",
+             r"/\ attempt /\ ~failed /\ ~credit", "NoAdvanceWithCarrier"),
+            ("opaque_archive_without_final", r"/\ candidate /\ ~attempt /\ ~carrier", r"/\ ~carrier", "ArchiveAfterFinal"),
+            ("opaque_ready_with_attempt", r"/\ pending=0 /\ ~attempt /\ ~carrier /\ Next",
+             r"/\ pending=0 /\ ~carrier /\ Next", "ReadyAfterSettlement"),
+        ):
+            assert source.count(before) == 1
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / opaque.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, True, invariant)
+        mutant = work / "opaque_duplicate_submit"
+        mutant.mkdir()
+        module = mutant / opaque.name
+        before = r"/\ progress=1 /\ submitted=0 /\ ~carrier"
+        guard = r"/\ attempt /\ credit /\ submitted=0 /\ ~carrier /\ ~failed"
+        assert source.count(before) == source.count(guard) == 1
+        module.write_text(source.replace(before, r"/\ progress=1 /\ ~carrier", 1).replace(
+            guard, r"/\ attempt /\ credit /\ ~carrier /\ ~failed", 1))
+        module.with_suffix(".cfg").write_text("SPECIFICATION SafetySpec\nINVARIANT SingleSubmission\nCHECK_DEADLOCK FALSE\n")
+        check(module, mutant.name, True, "SingleSubmission")
     return 0
 
 

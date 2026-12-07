@@ -246,6 +246,14 @@ MemoryArchiveJoin MemoryCheckpoint::take_compact_archive(std::uint64_t ticket) n
 }
 MemoryCompactInstall MemoryCheckpoint::begin_install_compact_text(ColdMemory& memory, MemoryArchiveSource source, std::string run, std::string candidate,
                                                                   std::string document, std::string timestamp) noexcept {
+  return begin_install_compact(memory, std::move(source), std::move(run), std::move(candidate), std::move(document), std::move(timestamp));
+}
+MemoryCompactInstall MemoryCheckpoint::begin_install_compact_opaque(ColdMemory& memory, MemoryArchiveSource source, std::string run, std::string candidate,
+                                                                    CompactOpaqueCandidate document, std::string timestamp) noexcept {
+  return begin_install_compact(memory, std::move(source), std::move(run), std::move(candidate), std::move(document), std::move(timestamp));
+}
+MemoryCompactInstall MemoryCheckpoint::begin_install_compact(ColdMemory& memory, MemoryArchiveSource source, std::string run, std::string candidate,
+                                                             CompactDocument document, std::string timestamp) noexcept {
   auto admitted = status();
   if(admitted.code != MemoryCheckpointCode::ok) return {admitted};
   if(pending_) return {{MemoryCheckpointCode::busy}};
@@ -294,18 +302,28 @@ MemoryCompactInstall MemoryCheckpoint::begin_install_compact_text(ColdMemory& me
     return {{MemoryCheckpointCode::history, {}, {TableCode::invalid, "invalid compact publication identity"}}};
   if(std::any_of(meta.receipts.begin(), meta.receipts.end(), [&](auto const& receipt) { return receipt.op_id == run; }))
     return {{MemoryCheckpointCode::metadata, {}, {}, {}, memory_metadata::Code::identity_mismatch}};
-  auto validated = prepare_compact_text(std::move(document));
-  if(auto* error = std::get_if<CompactTextFailure>(&validated))
-    return {{MemoryCheckpointCode::history, {}, {TableCode::schema, "compact candidate refused"}}, false, std::move(*error)};
-  auto seed = std::get<CompactTextCandidate>(std::move(validated));
-  if(seed.identity != candidate) return {{MemoryCheckpointCode::cut, {}, {}, Status::candidate_conflict}};
+  auto summary_id = "compact-summary:" + run;
+  ir::Message message{ir::Role::assistant, {}, summary_id};
+  message.semantic_kind = "runtime_context_summary";
+  if(auto* text = std::get_if<std::string>(&document)) {
+    auto validated = prepare_compact_text(std::move(*text));
+    if(auto* error = std::get_if<CompactCandidateFailure>(&validated))
+      return {{MemoryCheckpointCode::history, {}, {TableCode::schema, "compact candidate refused"}}, false, std::move(*error)};
+    auto seed = std::get<CompactTextCandidate>(std::move(validated));
+    if(seed.identity != candidate) return {{MemoryCheckpointCode::cut, {}, {}, Status::candidate_conflict}};
+    message.parts.emplace_back(ir::Text{std::move(seed.rendered)});
+    message.owner.conversation.text_summary = std::move(seed.summary);
+  } else {
+    auto seed = std::get<CompactOpaqueCandidate>(std::move(document));
+    auto exact = opaque_identity(seed.replay);
+    if(auto* error = std::get_if<CompactCandidateFailure>(&exact))
+      return {{MemoryCheckpointCode::history, {}, {TableCode::schema, "opaque compact candidate refused"}}, false, std::move(*error)};
+    if(seed.identity != candidate || std::get<std::string>(exact) != candidate) return {{MemoryCheckpointCode::cut, {}, {}, Status::candidate_conflict}};
+    message.replay.emplace(std::move(seed.replay));
+  }
   auto archive = ir::parse_json(staged_->header);
   auto* header = std::get_if<ir::Json>(&archive);
   if(!header || !header->is_object()) return {{MemoryCheckpointCode::archive}};
-  auto summary_id = "compact-summary:" + run;
-  ir::Message message{ir::Role::assistant, {ir::Text{std::move(seed.rendered)}}, summary_id};
-  message.semantic_kind = "runtime_context_summary";
-  message.owner.conversation.text_summary = std::move(seed.summary);
   message.owner.conversation.archive_reference = ir::import_summary_archive_reference(std::move(*header));
   auto sealed = ir::NativeValues::seal_messages({std::move(message)});
   if(auto* error = std::get_if<ir::Error>(&sealed)) return {{MemoryCheckpointCode::history, {}, table_error(*error)}};

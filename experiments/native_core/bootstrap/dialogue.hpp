@@ -56,6 +56,10 @@ enum class DialogueOperation {
   compact_open,
   compact_observe,
   compact_join,
+  opaque_drive,
+  opaque_observe,
+  opaque_join,
+  opaque_finish,
   compact_archive,
   compact_save,
   compact_reconcile
@@ -129,7 +133,12 @@ struct DialogueCompactReport {
   std::optional<history::Status> run_closure;
   std::optional<model::Joined> joined;
   std::optional<model::HostNumber> outstanding_stream;
-  std::optional<CompactTextFailure> candidate_failure;
+  std::optional<CompactCandidateFailure> candidate_failure;
+  std::optional<model::compact::Step> opaque_refusal;
+  std::optional<model::budget::Reply> opaque_budget;
+  std::optional<model::compact::FailureDisposition> opaque_settlement;
+  std::optional<model::compact::AttemptId> outstanding_attempt;
+  unsigned opaque_joins = 0;
   std::optional<MemoryArchiveJoin> stage;
   std::optional<MemoryCompactInstall> install;
   std::optional<MemorySaveJoin> checkpoint;

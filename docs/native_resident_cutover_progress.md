@@ -4405,3 +4405,35 @@ opaque replay semantics are not replaced by the ordinary-text admission.
 The next outstanding composition is opaque candidate installation into
 the native Memory/Dialogue owner, including real compact/restart replay.
 No production activation.
+
+### Standalone opaque compact installation, replay and control
+
+The independent Native Dialogue owner now selects the opaque branch from
+the committed model strategy receipt. The actual native model program
+retains the provider attempt, exact carriers and explicit single
+submission credit. The generated DialoguePhase consumer composes these
+receipts, then installs only the finalized, detached validated replay
+candidate. The common Memory owner independently recomputes its canonical
+opaque candidate identity against the current READY run and exact staged
+archive. Text and opaque publication share a single table/cut/metadata/
+checkpoint/reconciliation implementation; the opaque seed stores the
+bound replay rather than a fabricated textual summary. Native restore
+and Prompt continuity reuse the existing sealed summary projection.
+
+Actual `pal-native dialogue` fixture, with a test-only loopback assembly
+and the actual Responses shape/access/strategy, now performs repeated
+opaque compact across three process starts. Provider 429 and successor
+count failure both return a joined/settled failed result and leave the
+existing checkpoint intact; only the next explicit human compact
+requests another attempt. The 429 path reuses exact source count evidence.
+The fixture verifies exact old/new window replay, four unique original
+daily message IDs, incompatible cross-shape switch advice without
+target submission, then a real think change and its preservation after
+the next compact/restart. Existing semantic installation and archive
+recovery tests are retained. Opaque/semantic candidate substitution on
+the same staged archive is refused before table or cut mutation.
+
+The ordinary-text independent path now composes both compact strategies.
+Explicit portable handoff to an incompatible endpoint, production
+resident graph and remaining release gates are still unclosed. No live
+activation, no model host/image ABI change.

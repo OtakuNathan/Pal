@@ -449,3 +449,11 @@ Jacquard CompactAdmission program：
   tool exchange；现有 Legacy compaction adapter 的原有 replay 语义独立保留。
   `CatalogueResult` 是已验证的 opaque output/marker/count 值，不等于
   Memory 安装许可。下一层仍需独立 archive/checkpoint 安装和恢复事务。
+
+Opaque `CatalogueResult` 现在也接入独立 Native Dialogue：Model 模块的
+`compact::materialize_result` 提供 detached Replay IR；Memory 不重组
+provider request。Semantic text 与 opaque 候选为独立 typed value，但归档、
+READY cut、原子表发布、checkpoint 与恢复事务为同一个 Memory 实现。
+实际私有 CLI 测试验证连续两次 opaque compact、失败后显式重试和旧 count
+复用、重启后 replay 一次、跨 shape 不兼容 advice 及切换 effort 的行为。
+生产策略仍由原 SO 决定，测试用 loopback assembly 仅在测试目标中构建。

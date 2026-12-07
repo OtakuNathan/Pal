@@ -8,7 +8,7 @@ struct SemanticCompactCandidate {
   std::string document;
   CompactTextCandidate value;
 };
-using SemanticCompactResult = std::variant<SemanticCompactCandidate, CompactTextFailure, model::Failure>;
+using SemanticCompactResult = std::variant<SemanticCompactCandidate, CompactCandidateFailure, model::Failure>;
 
 // One explicitly requested ordinary-text summary. The actual selected
 // assembly declares the compact route. The request retains its detached L
@@ -108,12 +108,12 @@ public:
         return m::host_failure(m::FailureKind::protocol, m::Extent::submitted, "semantic compact response contains non-text output");
     }
     if(!measured_visible_ || !ir::valid_utf8(document) || visible_estimate(document) > *measured_visible_)
-      return CompactTextFailure{history::checkpoint::Code::validation, "semantic compact visible output exceeds bound"};
+      return CompactCandidateFailure{history::checkpoint::Code::validation, "semantic compact visible output exceeds bound"};
     auto validated = prepare_compact_text(document);
-    if(auto* failure = std::get_if<CompactTextFailure>(&validated)) return std::move(*failure);
+    if(auto* failure = std::get_if<CompactCandidateFailure>(&validated)) return std::move(*failure);
     auto value = std::get<CompactTextCandidate>(std::move(validated));
     if(visible_estimate(value.rendered) > *measured_visible_)
-      return CompactTextFailure{history::checkpoint::Code::validation, "rendered compact checkpoint exceeds bound"};
+      return CompactCandidateFailure{history::checkpoint::Code::validation, "rendered compact checkpoint exceeds bound"};
     return SemanticCompactCandidate{std::move(document), std::move(value)};
   }
 };

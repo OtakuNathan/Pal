@@ -4,8 +4,8 @@
 
 VARIABLES state, event
 
-States == {"Boot", "Restoring", "RestoreReconciling", "Ready", "Controlling", "Preparing", "Opening", "Observing", "Joining", "Saving", "CompactBinding", "CompactPreparing", "CompactOpening", "CompactObserving", "CompactJoining", "CompactArchiving", "CompactSaving", "CompactReconciling", "Faulted", "Closed"}
-Events == {"Restore", "Restored", "ReconcileRestored", "Control", "Begin", "Measure", "Open", "Observe", "Join", "Save", "BindCompact", "MeasureCompact", "OpenCompact", "ObserveCompact", "JoinCompact", "ArchiveCompact", "SaveCompact", "ReconcileCompact", "Finish", "Fault", "Close"}
+States == {"Boot", "Restoring", "RestoreReconciling", "Ready", "Controlling", "Preparing", "Opening", "Observing", "Joining", "Saving", "CompactBinding", "CompactPreparing", "CompactOpening", "CompactObserving", "CompactJoining", "OpaqueDriving", "OpaqueObserving", "OpaqueJoining", "OpaqueFinishing", "CompactArchiving", "CompactSaving", "CompactReconciling", "Faulted", "Closed"}
+Events == {"Restore", "Restored", "ReconcileRestored", "Control", "Begin", "Measure", "Open", "Observe", "Join", "Save", "BindCompact", "MeasureCompact", "OpenCompact", "ObserveCompact", "JoinCompact", "DriveOpaque", "ObserveOpaque", "JoinOpaque", "FinishOpaque", "ArchiveCompact", "SaveCompact", "ReconcileCompact", "Finish", "Fault", "Close"}
 AllowedTerminals == {"Closed"}
 
 Init == state = "Boot" /\ event = "NONE"
@@ -44,6 +44,23 @@ Next ==
   \/ /\ state = "CompactPreparing" /\ state' = "CompactOpening" /\ event' = "OpenCompact"
   \/ /\ state = "CompactOpening" /\ state' = "CompactObserving" /\ event' = "ObserveCompact"
   \/ /\ state = "CompactObserving" /\ state' = "CompactJoining" /\ event' = "JoinCompact"
+  \/ /\ state = "CompactPreparing" /\ state' = "OpaqueDriving" /\ event' = "DriveOpaque"
+  \/ /\ state = "OpaqueDriving" /\ state' = "OpaqueDriving" /\ event' = "DriveOpaque"
+  \/ /\ state = "OpaqueDriving" /\ state' = "OpaqueObserving" /\ event' = "ObserveOpaque"
+  \/ /\ state = "OpaqueObserving" /\ state' = "OpaqueObserving" /\ event' = "ObserveOpaque"
+  \/ /\ state = "OpaqueDriving" /\ state' = "OpaqueJoining" /\ event' = "JoinOpaque"
+  \/ /\ state = "OpaqueObserving" /\ state' = "OpaqueJoining" /\ event' = "JoinOpaque"
+  \/ /\ state = "OpaqueJoining" /\ state' = "OpaqueDriving" /\ event' = "DriveOpaque"
+  \/ /\ state = "OpaqueDriving" /\ state' = "CompactArchiving" /\ event' = "ArchiveCompact"
+  \/ /\ state = "CompactPreparing" /\ state' = "OpaqueFinishing" /\ event' = "FinishOpaque"
+  \/ /\ state = "OpaqueDriving" /\ state' = "OpaqueFinishing" /\ event' = "FinishOpaque"
+  \/ /\ state = "OpaqueJoining" /\ state' = "OpaqueFinishing" /\ event' = "FinishOpaque"
+  \/ /\ state = "OpaqueFinishing" /\ state' = "Ready" /\ event' = "Finish"
+  \/ /\ state = "OpaqueDriving" /\ state' = "Ready" /\ event' = "Finish"
+  \/ /\ state = "OpaqueDriving" /\ state' = "Faulted" /\ event' = "Fault"
+  \/ /\ state = "OpaqueObserving" /\ state' = "Faulted" /\ event' = "Fault"
+  \/ /\ state = "OpaqueJoining" /\ state' = "Faulted" /\ event' = "Fault"
+  \/ /\ state = "OpaqueFinishing" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "CompactJoining" /\ state' = "CompactArchiving" /\ event' = "ArchiveCompact"
   \/ /\ state = "CompactArchiving" /\ state' = "CompactSaving" /\ event' = "SaveCompact"
   \/ /\ state = "CompactSaving" /\ state' = "CompactReconciling" /\ event' = "ReconcileCompact"

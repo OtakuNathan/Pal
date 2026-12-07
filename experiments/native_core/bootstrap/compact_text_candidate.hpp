@@ -10,23 +10,23 @@ struct CompactTextCandidate {
   std::string identity, rendered;
   ir::TextSummaryRecord summary;
 };
-struct CompactTextFailure {
+struct CompactCandidateFailure {
   history::checkpoint::Code code;
   std::string diagnostic;
 };
-using CompactTextResult = std::variant<CompactTextCandidate, CompactTextFailure>;
+using CompactTextResult = std::variant<CompactTextCandidate, CompactCandidateFailure>;
 
 [[nodiscard]] inline CompactTextResult prepare_compact_text(std::string raw) {
   namespace checkpoint = history::checkpoint;
-  if(raw.size() > 1024 * 1024) return CompactTextFailure{checkpoint::Code::validation, "compact checkpoint exceeds text bound"};
+  if(raw.size() > 1024 * 1024) return CompactCandidateFailure{checkpoint::Code::validation, "compact checkpoint exceeds text bound"};
   auto candidate = checkpoint::validate(std::move(raw), std::string(checkpoint::schema), "pal", false, "[]");
-  if(candidate.code != checkpoint::Code::ok) return CompactTextFailure{candidate.code, std::move(candidate.diagnostic)};
+  if(candidate.code != checkpoint::Code::ok) return CompactCandidateFailure{candidate.code, std::move(candidate.diagnostic)};
   auto digest = history::prompt_context::digest("pal.native.compact.text.v1:" + candidate.payload);
   auto* identity = std::get_if<std::string>(&digest);
-  if(!identity) return CompactTextFailure{checkpoint::Code::capture, "compact candidate digest unavailable"};
+  if(!identity) return CompactCandidateFailure{checkpoint::Code::capture, "compact candidate digest unavailable"};
   auto parsed = ir::parse_json(candidate.payload);
   auto* document = std::get_if<ir::Json>(&parsed);
-  if(!document || !document->is_object()) return CompactTextFailure{checkpoint::Code::capture, "invalid validated compact document"};
+  if(!document || !document->is_object()) return CompactCandidateFailure{checkpoint::Code::capture, "invalid validated compact document"};
   document->erase("schema");
   document->erase("kind");
   return CompactTextCandidate{std::move(*identity), std::move(candidate.rendered), {ir::TextSummaryKind::pal, std::move(*document)}};

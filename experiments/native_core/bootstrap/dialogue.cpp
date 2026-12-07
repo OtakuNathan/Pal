@@ -1,5 +1,6 @@
 #include "dialogue.hpp"
 #include "semantic_compact.hpp"
+#include "opaque_compact.hpp"
 #include "../execution/owner_cell.hpp"
 #include "../prompt/model_projection.hpp"
 #include "../prompt/switch_projection.hpp"
@@ -101,11 +102,12 @@ class DialogueOwner::Impl {
     DialogueCompactInput input;
     DialogueCompactReport report;
     pr::CompactProjection source;
-    std::optional<SemanticCompactProjection> model_projection;
+    std::variant<std::monostate, SemanticCompactProjection, OpaqueCompactProjection> model_projection;
     std::optional<m::HostNumber> stream;
     ir::ResponseRef response;
-    std::optional<SemanticCompactCandidate> candidate;
-    bool run_open = false;
+    std::variant<std::monostate, SemanticCompactCandidate, CompactOpaqueCandidate> candidate;
+    std::optional<m::compact::AttemptId> opaque_attempt;
+    bool run_open = false, opaque_submission_credit = false, opaque_carrier_submit = false;
   };
   std::optional<CompactCurrent> compact_;
 
@@ -365,8 +367,9 @@ class DialogueOwner::Impl {
     auto& report = current.report;
     if(pending_) return fault(DialogueCode::invariant);
     if(error) report.failure = std::move(error);
-    if(current.stream) healthy = false;
+    if(current.stream || current.opaque_attempt) healthy = false;
     report.outstanding_stream = current.stream;
+    report.outstanding_attempt = current.opaque_attempt;
     if(current.run_open) {
       // A partially published table must be fenced, not converted into
       // an ordinary failed run. The persisted checkpoint stays authoritative.
@@ -389,19 +392,37 @@ class DialogueOwner::Impl {
     auto& input = current.input;
     if(selected.code != m::HostCatalogCode::ok || !selected.binding) return finish_compact(true, fault(DialogueCode::model, std::move(selected)));
     m::HostGenerationPolicyQuery policy{selected.binding->endpoint, selected.binding->digest, input.generation, input.policy, {}, false, input.timestamp};
-    auto projection = SemanticCompactProjection::prepare(current.source, std::move(selected), std::move(policy), input.limits, input.run);
-    if(auto* error = std::get_if<h::TableOutcome>(&projection)) return finish_compact(true, history_fault(*error));
-    current.model_projection.emplace(std::get<SemanticCompactProjection>(std::move(projection)));
+    m::HostCataloguePreparation preparation;
+    if(selected.compact_route && selected.compact_route->mode == m::HostCompactMode::opaque_window) {
+      auto projection = OpaqueCompactProjection::prepare(current.source, std::move(selected), std::move(policy), input.limits, input.run);
+      if(auto* error = std::get_if<h::TableOutcome>(&projection)) return finish_compact(true, history_fault(*error));
+      auto& owned = current.model_projection.emplace<OpaqueCompactProjection>(std::get<OpaqueCompactProjection>(std::move(projection)));
+      preparation = owned.preparation();
+    } else {
+      auto projection = SemanticCompactProjection::prepare(current.source, std::move(selected), std::move(policy), input.limits, input.run);
+      if(auto* error = std::get_if<h::TableOutcome>(&projection)) return finish_compact(true, history_fault(*error));
+      auto& owned = current.model_projection.emplace<SemanticCompactProjection>(std::get<SemanticCompactProjection>(std::move(projection)));
+      preparation = owned.preparation();
+    }
     auto status = memory_->write([&](ColdMemory& state) { return state.cut->open_run(input.run, current.source.stamp); });
     if(status != h::Status::ok) return finish_compact(true, fault(DialogueCode::history, MemoryCheckpointAdmission{MemoryCheckpointCode::cut, {}, {}, status}));
     current.run_open = true;
-    auto operation = model_operation<E::MeasureCompact>(DialogueOperation::compact_prepare, current.model_projection->preparation());
+    auto operation = model_operation<E::MeasureCompact>(DialogueOperation::compact_prepare, std::move(preparation));
     if(auto* error = std::get_if<DialogueFault>(&operation)) return finish_compact(true, std::move(*error));
     return std::get<DialogueWait>(std::move(operation));
   }
   DialogueStep compact_prepared(m::HostCataloguePrepared value) {
     auto& current = *compact_;
-    auto bound = current.model_projection->bind(std::move(value), current.input.timeout_ms);
+    if(auto* opaque = std::get_if<OpaqueCompactProjection>(&current.model_projection)) {
+      if(value.attempt.value) current.opaque_attempt = value.attempt;
+      auto bound = opaque->bind(std::move(value), current.input.timeout_ms);
+      if(auto* error = std::get_if<m::Failure>(&bound)) return opaque_abort(model_fault(std::move(*error)));
+      if(auto* rejected = std::get_if<m::HostCataloguePrepared>(&bound)) return opaque_abort(fault(DialogueCode::model, std::move(*rejected)));
+      auto operation = model_operation<E::DriveOpaque>(DialogueOperation::opaque_drive, std::get<m::BoundOpaqueAdvance>(std::move(bound)));
+      if(auto* error = std::get_if<DialogueFault>(&operation)) return opaque_abort(std::move(*error));
+      return std::get<DialogueWait>(std::move(operation));
+    }
+    auto bound = std::get<SemanticCompactProjection>(current.model_projection).bind(std::move(value), current.input.timeout_ms);
     if(auto* error = std::get_if<m::Failure>(&bound)) return finish_compact(true, model_fault(std::move(*error)));
     if(auto* rejected = std::get_if<m::HostCataloguePrepared>(&bound)) return finish_compact(true, fault(DialogueCode::model, std::move(*rejected)));
     auto operation = model_operation<E::OpenCompact>(
@@ -480,19 +501,171 @@ class DialogueOwner::Impl {
     report.joined = std::get<m::Joined>(std::move(value));
     current.stream.reset();
     if(report.failure || report.cancelled) return finish_compact(true);
-    auto validated = current.model_projection->candidate(std::move(current.response));
+    auto validated = std::get<SemanticCompactProjection>(current.model_projection).candidate(std::move(current.response));
     if(auto* error = std::get_if<m::Failure>(&validated)) return finish_compact(true, model_fault(std::move(*error)));
-    if(auto* error = std::get_if<CompactTextFailure>(&validated)) {
+    if(auto* error = std::get_if<CompactCandidateFailure>(&validated)) {
       report.candidate_failure = std::move(*error);
       return finish_compact(true);
     }
-    current.candidate.emplace(std::get<SemanticCompactCandidate>(std::move(validated)));
-    auto status = memory_->write([&](ColdMemory& state) { return state.cut->ready_run(current.input.run, current.candidate->value.identity); });
+    current.candidate.emplace<SemanticCompactCandidate>(std::get<SemanticCompactCandidate>(std::move(validated)));
+    return stage_compact_candidate();
+  }
+  // Model admission owns count/describe/submit/successor order. This
+  // resident consumer only joins each exact physical carrier, and grants
+  // a single explicit compact submission when the model program permits.
+  DialogueStep opaque_abort(std::optional<DialogueFault> failure = {}) {
+    auto& current = *compact_;
+    if(failure) current.report.failure = std::move(failure);
+    if(!current.opaque_attempt) return finish_compact(true);
+    if(current.stream) return finish_compact(false);
+    auto operation = model_operation<E::FinishOpaque>(DialogueOperation::opaque_finish,
+                                                      m::compact::Finish{*current.opaque_attempt, current.report.extent != m::Extent::not_submitted});
+    if(auto* error = std::get_if<DialogueFault>(&operation)) {
+      current.report.cleanup = std::move(*error);
+      return finish_compact(false);
+    }
+    return std::get<DialogueWait>(std::move(operation));
+  }
+  DialogueStep opaque_finished(m::compact::FailureDisposition value) {
+    auto& current = *compact_;
+    current.report.opaque_settlement = value;
+    if(value == m::compact::FailureDisposition::invalid) {
+      current.report.cleanup = fault(DialogueCode::invariant);
+      return finish_compact(false);
+    }
+    current.opaque_attempt.reset();
+    return finish_compact(true);
+  }
+  DialogueStep opaque_advance(bool submit) {
+    auto& current = *compact_;
+    if(!current.opaque_attempt || current.stream) return finish_compact(false, fault(DialogueCode::invariant));
+    if(submit && current.opaque_submission_credit) return opaque_abort(fault(DialogueCode::invariant));
+    auto operation = model_operation<E::DriveOpaque>(DialogueOperation::opaque_drive, m::BoundOpaqueAdvance{*current.opaque_attempt, {}, submit});
+    if(auto* error = std::get_if<DialogueFault>(&operation)) return opaque_abort(std::move(*error));
+    current.opaque_carrier_submit = submit;
+    if(submit) {
+      current.opaque_submission_credit = true;
+      current.report.extent = m::Extent::unknown;
+    }
+    return std::get<DialogueWait>(std::move(operation));
+  }
+  DialogueStep opaque_join_stream() {
+    auto& current = *compact_;
+    auto operation = model_operation<E::JoinOpaque>(DialogueOperation::opaque_join, m::AsyncClose{*current.stream});
+    if(auto* error = std::get_if<DialogueFault>(&operation)) {
+      current.report.cleanup = std::move(*error);
+      return finish_compact(false);
+    }
+    return std::get<DialogueWait>(std::move(operation));
+  }
+  DialogueStep opaque_observe() {
+    auto& current = *compact_;
+    auto operation = model_operation<E::ObserveOpaque>(DialogueOperation::opaque_observe, m::AsyncObserve{*current.stream});
+    if(auto* error = std::get_if<DialogueFault>(&operation)) {
+      current.report.failure = std::move(*error);
+      return opaque_join_stream();
+    }
+    return std::get<DialogueWait>(std::move(operation));
+  }
+  DialogueStep opaque_driven(m::CompactProgramResult value) {
+    auto& current = *compact_;
+    auto& report = current.report;
+    if(auto* carrier = std::get_if<m::HostOpened>(&value)) {
+      if(current.stream || !current.opaque_attempt) return finish_compact(false, fault(DialogueCode::invariant));
+      current.stream = carrier->id;
+      return opaque_observe();
+    }
+    if(std::holds_alternative<m::CompactSubmitReady>(value)) return opaque_advance(true);
+    if(auto* result = std::get_if<m::compact::CatalogueResult>(&value)) {
+      // A finalized model result has already retired its native attempt.
+      current.opaque_attempt.reset();
+      if(!current.opaque_submission_credit || report.extent != m::Extent::submitted || !report.joined)
+        return finish_compact(false, fault(DialogueCode::invariant));
+      auto candidate = std::get<OpaqueCompactProjection>(current.model_projection).candidate(std::move(*result));
+      if(auto* error = std::get_if<m::Failure>(&candidate)) return finish_compact(true, model_fault(std::move(*error)));
+      if(auto* error = std::get_if<CompactCandidateFailure>(&candidate)) {
+        report.candidate_failure = std::move(*error);
+        return finish_compact(true);
+      }
+      current.candidate.emplace<CompactOpaqueCandidate>(std::get<CompactOpaqueCandidate>(std::move(candidate)));
+      return stage_compact_candidate();
+    }
+    if(auto* failure = std::get_if<m::Failure>(&value)) {
+      if(current.opaque_carrier_submit && report.extent != m::Extent::submitted) report.extent = failure->extent;
+      return opaque_abort(model_fault(std::move(*failure)));
+    }
+    if(auto* failure = std::get_if<m::MountReply>(&value)) {
+      if(current.opaque_carrier_submit) report.extent = m::Extent::not_submitted;
+      return opaque_abort(fault(DialogueCode::model, std::move(*failure)));
+    }
+    if(auto* refusal = std::get_if<m::compact::Step>(&value)) report.opaque_refusal = *refusal;
+    else if(auto* budget = std::get_if<m::budget::Reply>(&value)) report.opaque_budget = *budget;
+    else if(!std::holds_alternative<m::CompactNeedPending>(value)) return opaque_abort(fault(DialogueCode::invariant));
+    return opaque_abort(fault(DialogueCode::model));
+  }
+  DialogueStep opaque_observed(m::Observed value) {
+    auto& current = *compact_;
+    auto& report = current.report;
+    if(auto* count = std::get_if<m::compact::CountReceipt>(&value)) {
+      if(current.opaque_carrier_submit) report.failure = fault(DialogueCode::invariant);
+      else if(count->step.action == m::compact::Action::refused) {
+        report.opaque_refusal = count->step;
+        report.failure = fault(DialogueCode::model);
+      }
+      return opaque_join_stream();
+    }
+    if(auto* proposal = std::get_if<m::OwnedCompactProposal>(&value)) {
+      if(!current.opaque_carrier_submit || !proposal->output.value || !proposal->marker.value) report.failure = fault(DialogueCode::invariant);
+      else report.extent = m::Extent::submitted;
+      return opaque_join_stream();
+    }
+    auto* observed = std::get_if<m::HostObservation>(&value);
+    if(observed) {
+      if(auto* activity = std::get_if<m::Activity>(&observed->value)) {
+        if(current.opaque_carrier_submit && (activity->wire_send || activity->http_status || activity->first_socket_frame))
+          report.extent = m::Extent::submitted;
+        return opaque_observe();
+      }
+      if(auto* error = std::get_if<m::Failure>(&observed->value)) {
+        if(current.opaque_carrier_submit) report.extent = error->extent;
+        report.failure = model_fault(std::move(*error));
+        return opaque_join_stream();
+      }
+      if(std::holds_alternative<m::Cancelled>(observed->value)) {
+        report.cancelled = true;
+        return opaque_join_stream();
+      }
+    }
+    report.failure = fault(DialogueCode::unsupported_response);
+    return opaque_join_stream();
+  }
+  DialogueStep opaque_joined(m::CloseResult value) {
+    auto& current = *compact_;
+    auto& report = current.report;
+    if(auto* error = std::get_if<m::Failure>(&value)) {
+      report.cleanup = model_fault(std::move(*error));
+      return finish_compact(false);
+    }
+    report.joined = std::get<m::Joined>(std::move(value));
+    ++report.opaque_joins;
+    current.stream.reset();
+    if(report.failure || report.cancelled) return opaque_abort();
+    return opaque_advance(false);
+  }
+  DialogueStep stage_compact_candidate() {
+    auto& current = *compact_;
+    if(current.stream || current.opaque_attempt || !current.report.joined || current.report.extent != m::Extent::submitted)
+      return finish_compact(false, fault(DialogueCode::invariant));
+    std::string identity;
+    if(auto* text = std::get_if<SemanticCompactCandidate>(&current.candidate)) identity = text->value.identity;
+    else if(auto* opaque = std::get_if<CompactOpaqueCandidate>(&current.candidate)) identity = opaque->identity;
+    else return finish_compact(false, fault(DialogueCode::invariant));
+    auto status = memory_->write([&](ColdMemory& state) { return state.cut->ready_run(current.input.run, identity); });
     if(status != h::Status::ok)
       return finish_compact(false, fault(DialogueCode::history, MemoryCheckpointAdmission{MemoryCheckpointCode::cut, {}, {}, status}));
     if(!available_ticket()) return finish_compact(true, fault(DialogueCode::exhausted));
     auto receipt = memory_->read([&](ColdMemory const& state) {
-      return journal_->begin_compact_archive(state, {current.source.stamp, current.source.source_pin}, current.input.run, current.candidate->value.identity,
+      return journal_->begin_compact_archive(state, {current.source.stamp, current.source.source_pin}, current.input.run, std::move(identity),
                                              current.input.timezone);
     });
     auto operation = storage_operation<E::ArchiveCompact>(DialogueOperation::compact_archive, receipt);
@@ -505,9 +678,16 @@ class DialogueOwner::Impl {
     auto& stage = *current.report.stage;
     if(!stage.transport.ok() || !stage.staged) return finish_compact(false, fault(DialogueCode::storage));
     if(!available_ticket()) return finish_compact(false, fault(DialogueCode::exhausted));
-    auto install = memory_->write([&](ColdMemory& state) {
-      return journal_->begin_install_compact_text(state, {current.source.stamp, current.source.source_pin}, current.input.run,
-                                                  current.candidate->value.identity, std::move(current.candidate->document), current.input.timestamp);
+    auto install = memory_->write([&](ColdMemory& state) -> MemoryCompactInstall {
+      if(auto* text = std::get_if<SemanticCompactCandidate>(&current.candidate))
+        return journal_->begin_install_compact_text(state, {current.source.stamp, current.source.source_pin}, current.input.run, text->value.identity,
+                                                    std::move(text->document), current.input.timestamp);
+      if(auto* opaque = std::get_if<CompactOpaqueCandidate>(&current.candidate)) {
+        auto identity = opaque->identity;
+        return journal_->begin_install_compact_opaque(state, {current.source.stamp, current.source.source_pin}, current.input.run, std::move(identity),
+                                                      std::move(*opaque), current.input.timestamp);
+      }
+      return {{MemoryCheckpointCode::unavailable}};
     });
     auto receipt = install.admission;
     current.report.installed = install.installed;
@@ -961,6 +1141,18 @@ public:
       break;
     case DialogueOperation::compact_join:
       if(auto* item = std::get_if<m::CloseResult>(&result)) return compact_joined(std::move(*item));
+      break;
+    case DialogueOperation::opaque_drive:
+      if(auto* item = std::get_if<m::CompactProgramResult>(&result)) return opaque_driven(std::move(*item));
+      break;
+    case DialogueOperation::opaque_observe:
+      if(auto* item = std::get_if<m::Observed>(&result)) return opaque_observed(std::move(*item));
+      break;
+    case DialogueOperation::opaque_join:
+      if(auto* item = std::get_if<m::CloseResult>(&result)) return opaque_joined(std::move(*item));
+      break;
+    case DialogueOperation::opaque_finish:
+      if(auto* item = std::get_if<m::compact::FailureDisposition>(&result)) return opaque_finished(*item);
       break;
     case DialogueOperation::prepare:
       if(auto* item = std::get_if<m::HostCataloguePrepared>(&result)) return prepared(std::move(*item));

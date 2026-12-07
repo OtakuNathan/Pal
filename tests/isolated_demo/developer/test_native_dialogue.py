@@ -307,3 +307,150 @@ def test_native_dialogue_owner(mode, tmp_path):
         server.shutdown()
         server.server_close()
         thread.join(2)
+
+
+@pytest.mark.parametrize("refuse", ["submit", "successor"])
+def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
+    build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    if not build:
+        pytest.skip("native model build not supplied")
+    root = Path(build).resolve()
+    cli = root / "pal-native"
+    fixture = root / "pal_model_fixture_opaque_assembly.so"
+    if not cli.exists() or not fixture.exists():
+        pytest.skip("independent dialogue executable or opaque fixture assembly not built")
+    seen = []
+    authorizations = []
+    compacts = 0
+    ordinary = 0
+
+    def output(number):
+        texts = ["first question"] if number == 1 else ["first question", "second question"]
+        return [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]} for text in texts] + [
+            {"type": "compaction", "id": f"cmp_{number}", "encrypted_content": f"SYNTHETIC_WINDOW_{number}_" * 10}]
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            nonlocal compacts, ordinary
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append((self.path, body))
+            authorizations.append(self.headers.get("Authorization"))
+            status = 200
+            if self.path.endswith("/input_tokens"):
+                # Refuse precisely the first attempt's successor, not the
+                # source count (nor the later explicit user request).
+                failed = refuse == "successor" and compacts == 1 and seen[-2][0].endswith("/compact")
+                result = {"object": "response.input_tokens", "input_tokens": 10**9 if failed else 41}
+            elif self.path.endswith("/compact"):
+                compacts += 1
+                if compacts == 1 and refuse == "submit":
+                    status = 429
+                    result = {"error": {"code": "fixture_limit", "message": "fixture refusal"}}
+                else:
+                    result = {"output": output(1 if compacts < 3 else 2), "usage": {"input_tokens": 80, "output_tokens": 41}}
+            else:
+                ordinary += 1
+                text = {1: "private first answer", 2: "private second answer", 3: "private third answer"}[ordinary]
+                result = {"id": f"resp_{ordinary}", "object": "response", "model": body["model"], "status": "completed",
+                          "output": [{"type": "message", "id": f"msg_{ordinary}", "role": "assistant", "status": "completed",
+                                      "content": [{"type": "output_text", "text": text, "annotations": []}]}],
+                          "usage": {"input_tokens": 20, "output_tokens": 4}}
+            data = json.dumps(result).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *_):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        db = tmp_path / "pal.sqlite3"
+        with sqlite3.connect(db) as connection:
+            connection.executescript("""
+                CREATE TABLE pal_runtime_settings(setting_key TEXT PRIMARY KEY,setting_value TEXT NOT NULL,updated_at TEXT NOT NULL);
+                INSERT INTO pal_runtime_settings VALUES('active_llm_endpoint_id','fixture-gpt-6.2-sol','initial');
+                INSERT INTO pal_runtime_settings VALUES('think_level:fixture-gpt-6.2-sol','low','initial');
+                CREATE TABLE llm_endpoints(endpoint_id TEXT PRIMARY KEY,provider TEXT,model_id TEXT,display_name TEXT,wire_shape TEXT,transport TEXT,
+                    base_url TEXT,auth_kind TEXT,credential_ref TEXT,context_window INTEGER,max_output_tokens INTEGER,
+                    thinking_levels_blob TEXT,default_thinking_level TEXT,supports_tools INTEGER,supports_streaming INTEGER,
+                    supports_vision INTEGER,input_modalities_blob TEXT,output_modalities_blob TEXT,priority INTEGER,enabled INTEGER,
+                    capabilities_blob TEXT,notes TEXT);
+            """)
+            connection.execute("INSERT INTO llm_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("fixture-gpt-6.2-sol", "fixture", "gpt-6.2-sol", None, "openai_response", "http",
+                 f"http://127.0.0.1:{server.server_port}/v1", "api_key_ref", "PAL_SYNTHETIC_HOST_KEY", 4096, 64,
+                 '["low","high"]', "low", 0, 1, 0, '["text"]', '["text"]', 0, 1, '{"prompt_cache":{"enabled":false}}', None))
+            connection.execute("INSERT INTO llm_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("fixture-offline", "fixture", "offline", None, "openai_completion", "http",
+                 f"http://127.0.0.1:{server.server_port}/v1", "api_key_ref", "PAL_SYNTHETIC_HOST_KEY", 4096, 64,
+                 '["off"]', "off", 0, 1, 0, '["text"]', '["text"]', 1, 1, '{}', None))
+        def artifact(name):
+            return {"identity": name, "path": str(root / f"pal_model_{name}.so"), "revision": "fixture-v1"}
+        manifest = tmp_path / "deployment.json"
+        manifest.write_text(json.dumps({"schema": "pal.native.dialogue.v1", "system": "native fixed prompt",
+            "shapes": [artifact("openai_response"), artifact("openai_completion")],
+            "assemblies": [artifact("fixture_opaque_assembly"), artifact("default_assembly")],
+            "strategies": [artifact("common_strategies")],
+            "selections": [{"endpoint": "fixture-gpt-6.2-sol", "assembly": "fixture_opaque_assembly",
+                            "strategy": "common_strategies", "ca": "", "direct": True},
+                           {"endpoint": "fixture-offline", "assembly": "default_assembly",
+                            "strategy": "common_strategies", "ca": "", "direct": True}]}))
+        (tmp_path / "config.toml").write_text("[budget]\ncontext_margin_min=16\nfallback_max_output_tokens=64\n[llm]\nrequest_timeout_seconds=3\ncompaction_timeout_seconds=3\n")
+        def invoke(text):
+            command = [str(cli), "dialogue", "--runtime-root", str(tmp_path), "--deployment", str(manifest)]
+            if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                command = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--show-leak-kinds=all", *command]
+            result = subprocess.run(command, input=text, capture_output=True, text=True, timeout=60,
+                                    env={**os.environ, "PYTHONHOME": "/pal-fixture-no-python", "PYTHONPATH": "/pal-fixture-no-python",
+                                         "PAL_SYNTHETIC_HOST_KEY": "private-fixture-key"})
+            assert result.returncode == 0, (result.stdout, result.stderr, seen)
+            if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                print(result.stderr)
+            return [json.loads(line) for line in result.stdout.splitlines()]
+        first = invoke("/compact\nfirst question\n/compact\n/compact\n/quit\n")
+        assert [event["event"] for event in first] == ["ready", "compact_refused", "reply", "compact_failed", "compacted", "closed"], first
+        assert first[2]["checkpoint"] == 1
+        failed = first[3]
+        assert failed["ready"] and not failed["installed"] and failed["checkpoint"] is None and failed["extent"] != 0
+        assert failed["opaque_joins"] == (2 if refuse == "submit" else 3)
+        assert "opaque_settlement" in failed and not failed.get("opaque_unsettled")
+        assert first[4]["installed"] and first[4]["checkpoint"] == 2
+        # Same exact measured source may reuse its joined count after a
+        # submitted provider refusal; the physical receipts stay explicit.
+        assert first[4]["opaque_joins"] == (2 if refuse == "submit" else 3), (first, [path for path, _ in seen])
+        second = invoke("/compact\n/model fixture-offline off\n/think high\nsecond question\n/compact\n/quit\n")
+        assert [event["event"] for event in second] == ["ready", "compact_refused", "advice", "effort", "reply", "compacted", "closed"], second
+        assert second[0]["restored"] and second[0]["checkpoint"] == 2
+        assert second[2]["compact_required"] and not second[2]["confirmable"]
+        assert second[3]["level"] == "high"
+        assert second[4]["checkpoint"] == 3 and second[5]["checkpoint"] == 4 and second[5]["opaque_joins"] == 3
+        third = invoke("third question\n/quit\n")
+        assert third[0]["restored"] and third[0]["checkpoint"] == 4
+        assert third[1] == {"event": "reply", "text": "private third answer", "checkpoint": 5}
+        assert compacts == 3 and ordinary == 3
+        assert all(not body.get("tools") for _, body in seen)
+        assert authorizations == ["Bearer private-fixture-key"] * len(seen)
+        operations = [path.removeprefix("/v1/responses") for path, _ in seen]
+        assert operations == ["", "/input_tokens", "/compact"] + (["/input_tokens", "/input_tokens"] if refuse == "successor" else []) + [
+            "/compact", "/input_tokens", "", "/input_tokens", "/compact", "/input_tokens", ""]
+        compact_wire = [body for path, body in seen if path.endswith("/compact")]
+        assert compact_wire[0] == compact_wire[1]
+        ordinary_wire = [body for path, body in seen if path.endswith("/responses")]
+        assert [body["reasoning"]["effort"] for body in ordinary_wire] == ["low", "high", "high"]
+        assert sum(item.get("type") == "compaction" and item.get("id") == "cmp_1" for item in ordinary_wire[1]["input"]) == 1
+        assert sum(item.get("type") == "compaction" and item.get("id") == "cmp_2" for item in ordinary_wire[2]["input"]) == 1
+        assert "private first answer" not in json.dumps(ordinary_wire[1]) and "second question" in json.dumps(ordinary_wire[1])
+        assert "SYNTHETIC_WINDOW_1_" not in json.dumps(ordinary_wire[2]) and "third question" in json.dumps(ordinary_wire[2])
+        assert not list((tmp_path / "data/core/history-outbox").glob("*.json"))
+        archived = [json.loads(line) for file in (tmp_path / "data/conversation-history").glob("*.jsonl") for line in file.read_text().splitlines()]
+        messages = [row for row in archived if row["type"] == "message"]
+        assert len(messages) == len({row["message_id"] for row in messages}) == 4
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(2)

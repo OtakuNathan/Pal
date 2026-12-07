@@ -494,7 +494,7 @@ b::SemanticCompactCandidate compact_model_candidate(std::string directory, std::
   check(bool(response));
   check(std::holds_alternative<m::Joined>(take<m::CloseResult>(call(m::AsyncClose{stream.id}))));
   auto validated = projection.candidate(std::move(response));
-  if(auto* failure = std::get_if<b::CompactTextFailure>(&validated)) std::cerr << "semantic compact candidate: " << failure->diagnostic << '\n';
+  if(auto* failure = std::get_if<b::CompactCandidateFailure>(&validated)) std::cerr << "semantic compact candidate: " << failure->diagnostic << '\n';
   if(auto* failure = std::get_if<m::Failure>(&validated)) std::cerr << "semantic compact candidate: " << failure->diagnostic << '\n';
   auto candidate = take<b::SemanticCompactCandidate>(std::move(validated));
   check(bool(host.shutdown()));
@@ -620,6 +620,27 @@ void compact_archive_stage(std::string directory, std::string db, m::HostEndpoin
   modified.replace(modified.find("was summarized"), std::string_view("was summarized").size(), "is a different summary");
   auto conflict = storage.begin_install_compact_text(*memory, source, run, candidate, modified, std::string(when));
   check(!conflict.installed && conflict.admission.cut == h::Status::candidate_conflict);
+  // A different candidate cannot consume the already staged semantic
+  // archive, even if its caller copies the current READY identity.
+  ir::Replay synthetic{{"openai_response"},
+                       "fixture",
+                       "fixture-model",
+                       ir::Json{{"_pal_compaction",
+                                 {{"version", 1},
+                                  {"origin", std::string(64, 'a')},
+                                  {"adapter", "native-assembly.v1:" + std::string(64, 'b')},
+                                  {"covered_prefix", ir::Json::array()},
+                                  {"input_token_upper_bound", std::uint64_t(41)}}},
+                                {"output", ir::Json::array({{{"type", "compaction"}, {"id", "fixture"}, {"encrypted_content", "SYNTHETIC"}}})}},
+                       {}};
+  auto opaque = take<b::CompactOpaqueCandidate>(b::prepare_compact_opaque(synthetic));
+  check(opaque.identity != candidate);
+  opaque.identity = candidate;
+  auto wrong_kind = storage.begin_install_compact_opaque(*memory, source, run, candidate, std::move(opaque), std::string(when));
+  check(!wrong_kind.installed && wrong_kind.admission.cut == h::Status::candidate_conflict);
+  synthetic.payload["_pal_compaction"].erase("input_token_upper_bound");
+  auto missing = storage.begin_install_compact_opaque(*memory, source, run, candidate, {candidate, std::move(synthetic)}, std::string(when));
+  check(!missing.installed && missing.candidate_failure && missing.admission.code == b::MemoryCheckpointCode::history);
   check(memory->records->index().keys == original && memory->cut->read().stamp == source.stamp);
   auto installed = storage.begin_install_compact_text(*memory, source, run, candidate, document, std::string(when));
   check(installed.installed && installed.admission.code == b::MemoryCheckpointCode::ok && installed.cut &&

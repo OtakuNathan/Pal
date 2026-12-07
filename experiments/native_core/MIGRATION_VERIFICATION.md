@@ -8993,3 +8993,48 @@ SONAME 129 (additive native port symbols).
   a4fea7c270d9489df0d1d73af8bf786635c240b8438df24c257e97e4c62d321a.
   Native opaque Memory installation and full resident external admission
   remain outstanding. No production activation.
+
+### Actual standalone opaque Compact, installation and restart
+
+- Native Dialogue now consumes both committed compact modes. The
+  opaque branch uses the actual async model attempt/physical receipts,
+  retires the attempt before candidate publication, and records explicit
+  finish disposition on failure. Exact cached source count can settle
+  without a new carrier. The generated consumer relation separates
+  driving/observing/joining/failure settlement from archive publication.
+- Common Memory installation handles distinct semantic text and opaque
+  candidate values under one READY cut/staged archive/checkpoint protocol.
+  Model-owned materialization transfers detached Replay IR; Memory
+  recomputes its full route/marker/output digest, checks native marker
+  identity and bound count, and rejects tampered or cross-kind candidate
+  substitution before table/cut mutation. No new host/image ABI.
+- Actual private `pal-native dialogue` with test-only loopback assembly
+  and real Responses shape/access/common strategy: two opaque compacts,
+  three separate processes, HTTP 429 and successor-count refusal paths,
+  exact source-count reuse following explicit retry after 429, joined
+  failure with unchanged checkpoint, no automatic resubmission. Both
+  old and replacement opaque replay occur once at the correct boundary;
+  exactly four distinct original daily message IDs archived. Cross-shape
+  read-only advice correctly requires handoff/compact without target
+  submission; actual think high persists through further compaction and
+  restart. Existing semantic archive obstruction and startup recovery
+  fixture still passes.
+- Independent 15 focused pytest, 6 selected CTest, no skips. Actual
+  generated DialoguePhase relation conformance and pinned TLC 6 safe
+  models, 23 expected mutants (new exact ticket, live carrier advance,
+  archive before final, early Ready, repeated submission). Abstract
+  count effects may settle by exact cached evidence; provider admission
+  has its separately verified generated machine.
+- Final independent exception-disabled binaries, APP/LIVE off, model
+  host 137 and IR 32, no linked libpython. Unsuppressed Memcheck of
+  final opaque/control fixtures (six processes) and actual semantic
+  owner archive failure/recovery: zero definite, indirect or possible
+  lost bytes and zero access errors, approximately 2.7–3.6 KiB
+  reachable per process. Hashes: CLI
+  5f059aa6d82f5a5db04f3ed5631d8be85aacbd5af8983ef7ef227deaa0e96416;
+  dialogue driver
+  ac2a9024ec4066dac8d5f6315e3d53fbd27e05a0f33569142e60a41001afaae4;
+  private test-only assembly
+  650b770e33b0ff8d13c7be148e1498ae66f2f8e948bf2c643dba81a857fc9675.
+  Portable cross-shape handoff and full production native owner graph
+  remain separate unclosed gates. No production activation.

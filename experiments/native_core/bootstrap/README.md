@@ -443,3 +443,35 @@ is removed. Neither fixture uses Python business orchestration.
 This is still ordinary human dialogue/semantic checkpoint acceptance,
 not opaque-window execution, autonomous compaction, or full production
 resident cutover.
+
+The same standalone `/compact` command now also consumes an opaque-window
+strategy selected by the committed SO. It retains a separate model
+attempt identity and submission credit, joins each actual physical
+carrier, and never publishes a candidate before the model program has
+validated the successor count and retired its attempt. An exact cached
+count can settle without an extra physical stream. A failure joins the
+carrier and explicitly settles the model attempt before returning to
+Ready; an uncertain or unjoined attempt fences the owner. Semantic and
+opaque candidates are distinct typed values. Both use the same archive
+stage, run/cut transaction, metadata ledger, encrypted checkpoint and
+recovery pipeline. Opaque candidate digest binds the exact detached
+Replay IR (including bound marker, opaque output and route), and the
+Memory install recomputes it against the same READY/staged archive
+identity. The model result materialization is model-owned; Memory does
+not construct a provider request or acquire model credentials.
+
+The actual standalone opaque fixture loads a test-only loopback assembly
+that explicitly declares opaque compact, normal shape SO, normal access
+mechanism and common strategy. It completes two compacts over three
+processes and handles both a submitted HTTP 429 and a successor-count
+refusal without implicit resubmission or history mutation. An explicit
+retry after 429 reuses the exact joined source count. The subsequent
+wire retains the installed opaque window exactly once, suppresses
+retired assistant history, and preserves the currently selected effort.
+An incompatible cross-shape switch returns nonconfirmable compact advice
+without contacting the target. Actual `/think high` after the first
+opaque compact survives subsequent compaction and restart. Four original
+daily message IDs are archived exactly once. This is a private fixture
+of the native owner lifecycle, not an official provider network test or
+production resident admission; portable cross-shape handoff is still
+a separate outstanding composition.

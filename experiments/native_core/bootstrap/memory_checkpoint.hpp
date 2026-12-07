@@ -1,6 +1,6 @@
 #pragma once
 #include "cold_restore.hpp"
-#include "compact_text_candidate.hpp"
+#include "compact_opaque_candidate.hpp"
 #include "pal_native/archive_outbox.hpp"
 
 namespace pal::native_v1::persistence {
@@ -69,7 +69,7 @@ struct MemoryArchiveJoin {
 struct MemoryCompactInstall {
   MemoryCheckpointAdmission admission{};
   bool installed = false;
-  std::optional<CompactTextFailure> candidate_failure{};
+  std::optional<CompactCandidateFailure> candidate_failure{};
   std::optional<history::OwnerStamp> cut{};
   std::optional<history::TableOutcome> abort_table{};
   std::optional<history::Status> abort_cut{};
@@ -115,6 +115,9 @@ class MemoryCheckpoint final {
 
   [[nodiscard]] bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
   void invalidate() noexcept;
+  using CompactDocument = std::variant<std::string, CompactOpaqueCandidate>;
+  [[nodiscard]] MemoryCompactInstall begin_install_compact(ColdMemory&, MemoryArchiveSource, std::string run, std::string candidate, CompactDocument,
+                                                           std::string timestamp) noexcept;
 
 public:
   // The key has already been resolved by the existing deployment-key owner.
@@ -141,6 +144,8 @@ public:
   // checked, not accepted as an arbitrary caller-authored history seed.
   [[nodiscard]] MemoryCompactInstall begin_install_compact_text(ColdMemory&, MemoryArchiveSource, std::string run, std::string candidate, std::string document,
                                                                 std::string timestamp) noexcept;
+  [[nodiscard]] MemoryCompactInstall begin_install_compact_opaque(ColdMemory&, MemoryArchiveSource, std::string run, std::string candidate,
+                                                                  CompactOpaqueCandidate, std::string timestamp) noexcept;
   // Reconciliation accepts only the current joined checkpoint's exact
   // table/cut and closed identity membership. The storage lane retains
   // the authenticated journal head guard through the archive effect.

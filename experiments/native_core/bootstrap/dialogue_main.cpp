@@ -242,7 +242,16 @@ bool compact_result(DialogueCompactReport value) {
              {"installed", value.installed},
              {"extent", static_cast<int>(value.extent)},
              {"ready", value.ready}};
+  if(value.opaque_joins) event["opaque_joins"] = value.opaque_joins;
   if(!complete) {
+    if(value.opaque_refusal) {
+      event["opaque_refusal"] = {{"action", static_cast<int>(value.opaque_refusal->action)},
+                                 {"target", value.opaque_refusal->target},
+                                 {"diagnostic", value.opaque_refusal->diagnostic}};
+    }
+    if(value.opaque_budget) event["opaque_budget_code"] = static_cast<int>(value.opaque_budget->code);
+    if(value.opaque_settlement) event["opaque_settlement"] = static_cast<int>(*value.opaque_settlement);
+    if(value.outstanding_attempt) event["opaque_unsettled"] = true;
     event["failure"] = fault_json(value.failure);
     event["cleanup"] = fault_json(value.cleanup);
     if(value.candidate_failure) event["candidate_code"] = static_cast<int>(value.candidate_failure->code);
@@ -320,7 +329,22 @@ int run_dialogue(std::string root, std::string manifest) {
     auto committed = owner.configure_persisted({0, std::move(spec->query)});
     auto* catalogue = std::get_if<m::HostPersistedCatalogueReceipt>(&committed);
     auto* published = catalogue ? std::get_if<m::HostCatalogReceipt>(catalogue) : nullptr;
-    if(!published || published->code != m::HostCatalogCode::ok) return error("catalogue");
+    if(!published || published->code != m::HostCatalogCode::ok) {
+      Json diagnostic{{"event", "error"}, {"stage", "catalogue"}};
+      if(catalogue) {
+        if(auto* refused = std::get_if<m::HostEndpointPolicyInventory>(catalogue)) {
+          diagnostic["policy_code"] = static_cast<int>(refused->code);
+          diagnostic["diagnostic"] = refused->diagnostic;
+          diagnostic["refused"] = refused->refused;
+          diagnostic["field"] = static_cast<int>(refused->field);
+        } else if(published) {
+          diagnostic["catalogue_code"] = static_cast<int>(published->code);
+          diagnostic["refused"] = published->refused;
+        }
+      }
+      emit(std::move(diagnostic));
+      return 1;
+    }
     auto generation = published->generation;
     auto now = timestamp();
     if(!now) return error("timestamp");
