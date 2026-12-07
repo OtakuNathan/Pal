@@ -8397,3 +8397,40 @@ build/native-cutover-channel-record (same IR SONAME 32, host SONAME 129).
   tuple (3, gpt-6.2-sol, effort=low). No new state topology, ABI change,
   real provider operation or production activation. Whole resident
   compatibility and independent graph are still incomplete.
+
+### Native nonblocking model operation receipts
+
+Implementation 0c0942e9, scoped checked source overlay
+build/native-cutover-source-f101cfff, rich build
+build/native-cutover-channel-record and independent build
+build/native-cutover-bootstrap-recovery, IR SONAME 32 / model host
+SONAME 129 (additive native port symbols).
+
+- Focused pytest **54 passed**, no skips: actual model host, typed
+  synchronous and two asynchronous model-only synthetic provider
+  paths (ordinary JSON and SSE), existing poll/transport/generation
+  lifecycles and native API-key fixtures. The new native consumer
+  awaits libuv readiness and takes exact operation tickets; checks
+  capacity, wrong owner, cross-host/stale tickets, stale catalogue,
+  absent measured active pin, cancellation/physical join, unread
+  shutdown receipt, exact text/delta and one actual provider request.
+- Rich CTest 5/5, independent CTest 2/2 (including deliberately
+  abandoned exact operation receipt after producer join); independent
+  selected typed/replacement/retry 7/7 and synthetic API-key fixture
+  1/1. Independent APP/LIVE disabled and HTTP enabled.
+- Pinned Jacquard generated ModelObservationSlot relation conformance
+  and actual TLC 4/4: ModelObservationSlot, ModelObservationSafety,
+  ObservationReclaimSafety and NativeOperationReceiptSafety.
+  Removing the consumed=joined guard produces the expected bounded
+  NoOverlappingOperation counterexample. These are declared topology
+  and receipt safety properties, not verification of arbitrary C++
+  payload guards.
+- Independent async SSE driver Memcheck: 7,222 allocations, 7,218
+  frees, zero definite/indirect/possible loss or access errors; 768
+  bytes still reachable in four Lease caches. Binary SHA256:
+  driver c3c6a8b98b801aa54cfe729d3b36c1d6f140ab4b51af371429f9bf73ecf374bf;
+  shared host d5c071b7d9e89191a7127866269c777931e2b637fb5c4ccde420bf39fab136fe;
+  rich extension 6b01bd9f5bda3b0ef29f76bc4dd7852c8fb649a0abedd5f0f36c2eb075877ad5.
+- Existing private socket host synthetic conversation, think change,
+  shutdown/restart and follow-up retained observation (3, gpt-6.2-sol,
+  effort=low). No live activation or complete runtime composition.

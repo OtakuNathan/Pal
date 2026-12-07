@@ -3813,3 +3813,37 @@ Independent native build with APP/LIVE disabled, real synthetic provider
 tests, prior native socket/restart dogfood and focused regressions passed.
 The full native runtime graph, Python LLMRuntime outer orchestration
 and final phase-2 generation/compact/switch acceptance remain open.
+
+## 2026-12-07 — Native nonblocking model operation receipts
+
+Implementation 0c0942e9. The actual ModelHostPort now exposes a native
+typed begin/take operation contract for catalogue preparation, retained
+generation, observation, cancellation, close and qualified acceptance.
+The operation crosses the existing bounded FF lane and returns the
+same typed value as the synchronous compatibility method. The shared
+catalogue preparation and retained projection/admission functions
+remain the only operation implementation.
+
+A native consumer owns lazily provisioned persistent SPSC receipt
+channels (bounded by host capacity), each with a wake descriptor and
+host-incarnation/slot/operation ticket. Existing generated
+ModelObservationSlot transitions and the exact producer-join rule
+remain authoritative. Reuse waits for both take and final producer
+access; refusal creates no work or receipt. Foreign thread, cross-host,
+stale ticket, saturated credits and unread shutdown receipt are
+explicitly observed; destruction reports an abandoned receipt only
+after the producer joins.
+
+The real independent C++ libuv consumer now exercises ordinary and
+SSE text generation, typed stale catalogue/input refusal, cancellation
+before provider submission, terminal join and lost-consumer evidence.
+The existing Python bridge still consumes the synchronous/poll
+compatibility surface; no policy, tool, credential or external
+authority change. Generated relation conformance and four bounded TLC
+models (including the new reusable slot/shutdown guard companion)
+passed; the missing producer-release admission mutant produces the
+expected counterexample.
+
+No full independent resident/TurnProgram integration or final
+cutover claim. The next layer still needs to connect this nonblocking
+native model operation contract to the native consumer/effect loop.
