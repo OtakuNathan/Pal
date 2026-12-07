@@ -99,6 +99,17 @@ struct HostCatalogueRouteReceipt {
   HostCatalogCode code = HostCatalogCode::ok;
   std::optional<std::string> endpoint{};
 };
+struct HostCatalogueEffortCommit {
+  std::uint64_t generation;
+  std::optional<std::string> endpoint;
+  std::string level, timestamp;
+};
+struct HostCatalogueEffortReceipt {
+  HostCatalogCode code = HostCatalogCode::ok;
+  std::optional<std::string> endpoint{};
+  std::vector<std::string> levels{};
+  settings::SelectionReceipt setting{};
+};
 struct HostCatalogReplayQuery {
   std::string endpoint, digest;
   std::uint64_t generation;

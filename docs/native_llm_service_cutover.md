@@ -1117,3 +1117,41 @@ its pinned DSL; actual TLC passed the phase and the existing
 `ModelSelectionCommitSafety` model. Contract mypy passed 120 files. Both private native/portable
 operator model-and-think switch variants passed (2 tests).
 No live activation, performance claim or full resident acceptance.
+
+## Catalogue-bound native effort write (host ABI 118)
+
+In the strict settings/catalogue composition, `/think` no longer
+performs a Python-side model effort lookup followed by an independent
+durable settings write. The value-only `HostCatalogueEffortCommit`
+command carries the admitted catalogue generation, optional endpoint,
+normalized requested level and timestamp. One model-lane operation
+selects the active/explicit endpoint, checks the exact catalogue and
+its bound strategy's declared/allowed levels, rejects a stale or
+in-flight configuration/selection transaction, and writes and
+publishes the effort setting with the existing native settings owner.
+An inactive model's setting does not replace the active model's view.
+The typed reply includes endpoint/choice facts on invalid input and
+the storage extent separately on a database refusal. This is a single
+synchronous owner operation dispatched through FF/Portal; it adds no
+new lifecycle state machine.
+
+The facade only normalizes the public text and renders the terminal
+receipt. The old unconstrained setting command is retained for explicit
+low-level settings tests, not the strict catalogue `/think` route.
+Strict catalogue composition rejects a host lacking the new contract.
+
+Focused native/portable selection, effort, model switch and endpoint
+configuration regressions: 120 passed, no skips; contract mypy: 120
+files passed. The new direct and facade fixtures check stale and
+missing endpoints, invalid levels, a pending selection, plugin batch
+refusal, active and inactive setting publication and injected SQLite
+rollback. They also fence the former Python level/policy lookup and
+split write. No provider request is performed by this setting operation.
+The actual exception-disabled model host and Portal binding rebuilt
+on the private isolated source overlay. Both private operator variants
+passed (2 tests), and the independently frozen legacy CLI/think/restart
+comparison passed against the private candidate.
+
+This closes another settings operation, not the original Stage 2
+completion gate; the `LLMRuntime` composition and remaining
+high-level request lifecycle handoff are still open.

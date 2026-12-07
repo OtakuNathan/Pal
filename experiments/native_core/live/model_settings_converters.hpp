@@ -460,6 +460,50 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueR
     return history_py_detail::checked(Py_BuildValue("(iN)", static_cast<int>(value.code), endpoint));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueEffortCommit> {
+  using Value = ::pal::native_v1::model::HostCatalogueEffortCommit;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 4)) return {};
+    auto generation = history_py_detail::integer(PyTuple_GET_ITEM(raw, 0));
+    std::optional<std::string> endpoint;
+    if(auto* value = PyTuple_GET_ITEM(raw, 1); value != Py_None) {
+      auto parsed = catalog_py_detail::text(ctx, value);
+      if(!parsed || parsed->empty()) return {};
+      endpoint = std::move(*parsed);
+    }
+    auto level = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 2));
+    auto timestamp = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 3));
+    if(!generation || !level || !timestamp) return {};
+    return Value{*generation, std::move(endpoint), std::move(*level), std::move(*timestamp)};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueEffortReceipt> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostCatalogueEffortReceipt value) {
+    auto* endpoint = value.endpoint ? converter<std::string>::to(ctx, std::move(*value.endpoint)) : Py_NewRef(Py_None);
+    auto* levels = PyTuple_New(static_cast<Py_ssize_t>(value.levels.size()));
+    if(!levels) {
+      Py_XDECREF(endpoint);
+      return nullptr;
+    }
+    for(std::size_t i = 0; i < value.levels.size(); ++i) {
+      auto* level = converter<std::string>::to(ctx, std::move(value.levels[i]));
+      if(!level) {
+        Py_XDECREF(endpoint);
+        Py_DECREF(levels);
+        return nullptr;
+      }
+      PyTuple_SET_ITEM(levels, static_cast<Py_ssize_t>(i), level);
+    }
+    auto* setting = converter<::pal::native_v1::model::settings::SelectionReceipt>::to(ctx, std::move(value.setting));
+    if(!endpoint || !setting) {
+      Py_XDECREF(endpoint);
+      Py_XDECREF(setting);
+      Py_DECREF(levels);
+      return nullptr;
+    }
+    return history_py_detail::checked(Py_BuildValue("(iNNN)", static_cast<int>(value.code), endpoint, levels, setting));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogReplayQuery> {
   using Value = ::pal::native_v1::model::HostCatalogReplayQuery;
   static optional<Value> from(context_t& ctx, PyObject* raw) {

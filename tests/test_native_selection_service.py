@@ -12,7 +12,7 @@ from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.models import PalRuntimeSettingModel
 from pal.llm.native_model_invocation import NativeProjectionBridge
 from pal.llm.native_model_service import NativeModelHost, NativeSelectionCode, NativeCatalogCode
-from pal.llm.native_settings import NativeRuntimeSettingsRepository, SettingsCode, SettingsExtent
+from pal.llm.native_settings import NativeRuntimeSettingsRepository, NativeSettingsError, SettingsCode, SettingsExtent
 from pal.llm.repository import RuntimeSettingRepository
 from pal.llm.runtime import LLMRuntime, EndpointResolver
 from pal.llm.transport import DirectEndpointTransport
@@ -261,3 +261,65 @@ def test_native_selection_commit_is_one_terminal_operation(native_module, tmp_pa
         assert host.configure_catalog(1, catalogue).code is NativeCatalogCode.OK
     finally:
         host.close()
+
+
+def test_catalogue_effort_commit_refuses_stale_and_unregistered_levels(native_module, tmp_path, monkeypatch):
+    path = prepare_database(tmp_path / "native.sqlite")
+    host = NativeModelHost(native_module)
+    host.configure_secrets(tmp_path)
+    settings = NativeRuntimeSettingsRepository(host, path)
+    settings.set_active_llm_endpoint_id("a")
+    invoker = ShapeEndpointInvoker(
+        transport=DirectEndpointTransport(credential_resolver=lambda *_: pytest.fail("effort is local configuration")),
+        native_model_host=host, native_model_auto=True, native_model_required=True,
+        native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    runtime = LLMRuntime(EndpointResolver(endpoints=(endpoint("a"), endpoint("b"))), settings,
+                         config=RuntimeConfig(runtime_root=tmp_path), endpoint_invoker=invoker)
+    try:
+        generation = runtime.cache_profile_generation
+        assert host.owns_catalogue_effort
+        choices = runtime._thinking_levels(runtime.active_endpoint())
+        before = rows(path)
+        stale, _, _, _ = settings.write_catalogue_effort(generation + 1, "a", "high")
+        assert stale == NativeCatalogCode.STALE
+        missing, _, _, _ = settings.write_catalogue_effort(generation, "missing", "high")
+        assert missing == NativeCatalogCode.INVALID
+        invalid, selected, declared, _ = settings.write_catalogue_effort(generation, "a", "invalid")
+        assert invalid == NativeCatalogCode.INVALID and selected == "a" and declared == choices
+        assert rows(path) == before
+        candidate = runtime._endpoint_by_id("b")
+        preparation = host.prepare_selection("default_assembly", LLMEndpointSpec.from_value(candidate), "a",
+            "high", runtime._endpoint_config_digest(candidate), generation)
+        assert preparation.code is NativeSelectionCode.OK and preparation.ticket
+        busy, _, _, _ = settings.write_catalogue_effort(generation, "a", "high")
+        assert busy == NativeCatalogCode.BUSY and rows(path) == before
+        assert host.finish_selection(preparation.ticket, "", 0, abort=True).code is NativeSelectionCode.OK
+
+        def forbidden(*args, **kwargs):
+            pytest.fail("strict effort write entered former Python admission or split setting path")
+
+        monkeypatch.setattr(runtime, "_thinking_levels", forbidden)
+        monkeypatch.setattr(runtime, "_effort_policy_facts", forbidden)
+        monkeypatch.setattr(settings, "write_admitted_effort", forbidden)
+        monkeypatch.setattr(settings, "set_think_level", forbidden)
+        with pytest.raises(ValueError, match="invalid think level"):
+            runtime.set_think_level("unknown")
+        with pytest.raises(RuntimeError, match="cannot commit inside a plugin settings batch"):
+            with settings.selection_transaction():
+                runtime.set_think_level("high")
+        assert runtime.set_think_level(" HIGH ") == "high"
+        assert runtime.think_level == rows(path)["think_level:a"] == "high"
+        assert runtime.set_think_level("low", endpoint_id="b") == "low"
+        assert rows(path)["think_level:b"] == "low"
+        assert runtime.think_level == "high"
+
+        with sqlite3.connect(path) as db:
+            db.execute("CREATE TRIGGER refuse_effort BEFORE UPDATE ON pal_runtime_settings "
+                       "WHEN NEW.setting_key='think_level:a' "
+                       "BEGIN SELECT RAISE(ABORT,'fixture refusal'); END")
+        with pytest.raises(NativeSettingsError) as failure:
+            runtime.set_think_level("low")
+        assert failure.value.extent is SettingsExtent.NOT_APPLIED
+        assert runtime.think_level == rows(path)["think_level:a"] == "high"
+    finally:
+        runtime.close()

@@ -324,8 +324,8 @@ class LLMRuntime:
         if self._selection_store() is not None:
             assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
             host = self.endpoint_invoker.native_model_host
-            if host is None or not host.owns_terminal_selection:
-                raise RuntimeError("native terminal model selection owner unavailable")
+            if host is None or not host.owns_terminal_selection or not host.owns_catalogue_effort:
+                raise RuntimeError("native terminal model settings owner unavailable")
             if type(self.usage_ledger) is LLMUsageLedger:
                 self.usage_ledger = NativeUsageLedger(host, scope=self.usage_ledger.scope)
             if not isinstance(self.usage_ledger, NativeUsageLedger) or not self.usage_ledger.belongs_to(host):
@@ -1913,23 +1913,36 @@ class LLMRuntime:
         }
 
     def set_think_level(self, value: str, *, endpoint_id: str | None = None) -> str:
+        normalized = str(value or "").strip().lower()
+        settings = self._selection_store()
+        if settings is not None:
+            preferred = str(endpoint_id).strip() if endpoint_id else None
+            if preferred == "":
+                raise ValueError("no enabled LLM endpoint is available")
+            code, endpoint, choices, receipt = settings.write_catalogue_effort(self.cache_profile_generation, preferred, normalized)
+            status = NativeCatalogCode(code)
+            if status is NativeCatalogCode.INVALID:
+                if endpoint is None:
+                    raise ValueError("no enabled LLM endpoint is available")
+                raise ValueError(f"invalid think level for {endpoint}; available: {', '.join(choices)}")
+            if status is NativeCatalogCode.STALE:
+                raise LLMEndpointSpecStaleError("native effort catalogue generation is stale")
+            if status is not NativeCatalogCode.OK:
+                raise RuntimeError(f"native catalogue effort {status.name.lower()}")
+            self._accept_selection_receipt(receipt, commit=True)
+            return normalized
         endpoint = self._endpoint_by_id(endpoint_id) if endpoint_id else self.active_endpoint()
         if endpoint is None:
             raise ValueError("no enabled LLM endpoint is available")
-        normalized = str(value or "").strip().lower()
         levels = self._thinking_levels(endpoint)
         if normalized not in levels:
             raise ValueError(f"invalid think level for {endpoint.endpoint_id}; available: {', '.join(levels)}")
         # Consult the selected model image before publishing the setting.
         # This is a cold policy lookup; it performs no generation/auth I/O.
         self._effort_policy_facts(endpoint)
-        settings = self._selection_store()
-        if settings is not None:
-            self._accept_selection_receipt(settings.write_admitted_effort(endpoint.endpoint_id, normalized), commit=True)
-        else:
-            self.settings_repository.set_think_level(endpoint.endpoint_id, normalized)
-            if endpoint.endpoint_id == self.active_endpoint_id:
-                self.think_level = normalized
+        self.settings_repository.set_think_level(endpoint.endpoint_id, normalized)
+        if endpoint.endpoint_id == self.active_endpoint_id:
+            self.think_level = normalized
         return normalized
 
     def _preflight_endpoint(self, request: LLMPreflightRequest) -> LLMEndpointModel:

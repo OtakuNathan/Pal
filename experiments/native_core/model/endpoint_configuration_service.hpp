@@ -47,14 +47,20 @@ public:
     auto it = entries_.find(endpoint);
     return generation_ == generation && it != entries_.end() && it->second.digest == digest;
   }
+  [[nodiscard]] std::vector<std::string> selection_levels(std::string endpoint) const {
+    auto found = entries_.find(endpoint);
+    if(found == entries_.end()) return {};
+    auto const& row = found->second;
+    return row.generation_rules ? row.generation_rules->declared : row.declared_levels;
+  }
   [[nodiscard]] bool selection_level(std::string endpoint, std::string level) const noexcept {
     auto found = entries_.find(endpoint);
     if(found == entries_.end()) return false;
     auto const& row = found->second;
     if(std::ranges::find(row.declared_levels, level) == row.declared_levels.end()) return false;
     if(row.stub) return true;
-    auto resolved = policy::resolve_effort_setting({row.declared_levels, row.generation_rules ? row.generation_rules->allowed : std::nullopt,
-                                                   level, row.generation_rules ? row.generation_rules->default_level : std::string{}});
+    auto resolved = policy::resolve_effort_setting({row.declared_levels, row.generation_rules ? row.generation_rules->allowed : std::nullopt, level,
+                                                    row.generation_rules ? row.generation_rules->default_level : std::string{}});
     return resolved.code == policy::EffortSettingCode::ok && resolved.effective && *resolved.effective == level;
   }
   [[nodiscard]] bool matches(replay::CatalogBinding binding) const noexcept {

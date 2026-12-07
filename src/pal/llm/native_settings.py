@@ -48,6 +48,8 @@ SelectionCommand = (tuple[int, tuple[EffortQuery, ...]] | tuple[int, str, str]
                     | tuple[int, str, str, str])
 SelectionView = tuple[str | None, str | None, str]
 SelectionReceipt = tuple[SettingsReceipt, SelectionView | None, str | None, tuple[tuple[str, str], ...]]
+CatalogueEffortCommit = tuple[int, str | None, str, str]
+CatalogueEffortReceipt = tuple[int, str | None, tuple[str, ...], SelectionReceipt]
 
 
 class ModelSettingsHost(Protocol):
@@ -60,6 +62,7 @@ class ModelSettingsHost(Protocol):
     def resolve_configured_effort_batch(self, value: tuple[EffortQuery, ...]) -> EffortBatchReceipt: ...
     def apply_settings(self, value: SettingsCommand) -> SettingsReceipt: ...
     def selection_settings(self, value: SelectionCommand) -> SelectionReceipt: ...
+    def write_catalogue_effort(self, value: CatalogueEffortCommit) -> CatalogueEffortReceipt: ...
 
 
 class NativeSettingsError(RuntimeError):
@@ -249,6 +252,11 @@ class NativeRuntimeSettingsRepository:
     def require_direct_selection(self) -> None:
         if self._batches.get():
             raise RuntimeError("model selection cannot commit inside a plugin settings batch")
+
+    def write_catalogue_effort(self, generation: int, endpoint: str | None, effort: str) -> CatalogueEffortReceipt:
+        if self._batches.get():
+            raise RuntimeError("selection effort cannot commit inside a plugin settings batch")
+        return self._host.write_catalogue_effort((generation, endpoint, effort, utc_now()))
 
     def write_admitted_effort(self, endpoint: str, effort: str) -> SelectionReceipt:
         if self._batches.get():

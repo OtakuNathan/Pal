@@ -888,6 +888,17 @@ public:
     if(pending_catalog_) return {HostCatalogCode::busy};
     return endpoint_configuration_.select_route(std::move(value), selection_.active());
   }
+  HostCatalogueEffortReceipt write_catalogue_effort(HostCatalogueEffortCommit value) noexcept {
+    if(pending_catalog_ || pending_selection_) return {HostCatalogCode::busy};
+    auto route = endpoint_configuration_.select_route({value.generation, std::move(value.endpoint), false}, selection_.active());
+    if(route.code != HostCatalogCode::ok) return {route.code};
+    if(!route.endpoint) return {HostCatalogCode::invalid};
+    auto levels = endpoint_configuration_.selection_levels(*route.endpoint);
+    if(value.timestamp.empty() || !endpoint_configuration_.selection_level(*route.endpoint, value.level))
+      return {HostCatalogCode::invalid, std::move(route.endpoint), std::move(levels)};
+    auto setting = selection_.apply(settings_, settings::Write{{settings::Kind::effort, *route.endpoint}, std::move(value.level), std::move(value.timestamp)});
+    return {HostCatalogCode::ok, std::move(route.endpoint), std::move(levels), std::move(setting)};
+  }
   HostCatalogReplayReceipt catalog_replay_policy(HostCatalogReplayQuery value) noexcept {
     if(pending_catalog_) return {HostCatalogCode::busy};
     return endpoint_configuration_.replay_policy(std::move(value));
@@ -2827,60 +2838,62 @@ public:
       return;
     }
     pending_selection_ = std::make_unique<PendingSelection>(std::move(input));
-    user_selected(pending_selection_->request.access, [this, done = std::move(done), commit_timestamp = std::move(commit_timestamp)](AccessSelectionResult access) mutable noexcept {
-      if(auto* failure = std::get_if<Failure>(&access)) {
-        done(fail_selection(HostSelectionCode::effect, std::move(*failure)));
-        return;
-      }
-      auto disposition = std::get<AccessSelectionDisposition>(access);
-      auto event = disposition == AccessSelectionDisposition::rearmed     ? control::SelectionEffect::access_rearmed
-                   : disposition == AccessSelectionDisposition::no_change ? control::SelectionEffect::access_no_change
-                                                                          : control::SelectionEffect::access_not_applicable;
-      if(pending_selection_->ledger.settle(event).code != control::SelectionCode::ok) {
-        done(fail_selection(HostSelectionCode::invalid));
-        return;
-      }
-      pending_selection_->receipt.access_settled = true;
-      pending_selection_->receipt.access_rearmed = disposition == AccessSelectionDisposition::rearmed;
-      auto cleared = keepalive_account({keepalive::Action::clear});
-      if(cleared.code != keepalive::Code::ok) {
-        done(fail_selection(HostSelectionCode::effect,
-                            host_failure(FailureKind::unavailable, Extent::not_submitted, "native selection keepalive account retirement refused")));
-        return;
-      }
-      pending_selection_->receipt.keepalive_cleared = true;
-      auto old = keepalive_.write([](KeepaliveState& value) {
-        value.latest_capture = {};
-        auto result = std::move(value.slot);
-        value.slot.reset();
-        return result;
-      });
-      auto retire = [this, done = std::move(done), commit_timestamp = std::move(commit_timestamp)](CloseResult released) mutable noexcept {
-        if(auto* failure = std::get_if<Failure>(&released)) {
-          done(fail_selection(HostSelectionCode::effect, std::move(*failure)));
-          return;
-        }
-        activate_endpoint(pending_selection_->request.access.input.endpoint, [this, done = std::move(done), commit_timestamp = std::move(commit_timestamp)](CloseResult retired) mutable noexcept {
-          if(auto* failure = std::get_if<Failure>(&retired)) {
-            done(fail_selection(HostSelectionCode::effect, std::move(*failure)));
-            return;
-          }
-          if(pending_selection_->ledger.settle(control::SelectionEffect::retired).code != control::SelectionCode::ok) {
-            done(fail_selection(HostSelectionCode::invalid));
-            return;
-          }
-          pending_selection_->receipt.transport_retired = true;
-          pending_selection_->receipt.ticket = next_selection_ticket_++;
-          if(commit_timestamp) {
-            auto command = HostSelectionFinish{pending_selection_->receipt.ticket, pending_selection_->request.digest, std::move(*commit_timestamp),
-                                               pending_selection_->request.generation, false};
-            done(finish_selection(std::move(command)));
-          } else done(pending_selection_->receipt);
-        });
-      };
-      if(old) invoke(old->service.drop_keepalive({std::move(old->ticket)}), Extent::not_submitted, std::move(retire));
-      else retire(CloseResult(Joined{}));
-    });
+    user_selected(pending_selection_->request.access,
+                  [this, done = std::move(done), commit_timestamp = std::move(commit_timestamp)](AccessSelectionResult access) mutable noexcept {
+                    if(auto* failure = std::get_if<Failure>(&access)) {
+                      done(fail_selection(HostSelectionCode::effect, std::move(*failure)));
+                      return;
+                    }
+                    auto disposition = std::get<AccessSelectionDisposition>(access);
+                    auto event = disposition == AccessSelectionDisposition::rearmed     ? control::SelectionEffect::access_rearmed
+                                 : disposition == AccessSelectionDisposition::no_change ? control::SelectionEffect::access_no_change
+                                                                                        : control::SelectionEffect::access_not_applicable;
+                    if(pending_selection_->ledger.settle(event).code != control::SelectionCode::ok) {
+                      done(fail_selection(HostSelectionCode::invalid));
+                      return;
+                    }
+                    pending_selection_->receipt.access_settled = true;
+                    pending_selection_->receipt.access_rearmed = disposition == AccessSelectionDisposition::rearmed;
+                    auto cleared = keepalive_account({keepalive::Action::clear});
+                    if(cleared.code != keepalive::Code::ok) {
+                      done(fail_selection(HostSelectionCode::effect, host_failure(FailureKind::unavailable, Extent::not_submitted,
+                                                                                  "native selection keepalive account retirement refused")));
+                      return;
+                    }
+                    pending_selection_->receipt.keepalive_cleared = true;
+                    auto old = keepalive_.write([](KeepaliveState& value) {
+                      value.latest_capture = {};
+                      auto result = std::move(value.slot);
+                      value.slot.reset();
+                      return result;
+                    });
+                    auto retire = [this, done = std::move(done), commit_timestamp = std::move(commit_timestamp)](CloseResult released) mutable noexcept {
+                      if(auto* failure = std::get_if<Failure>(&released)) {
+                        done(fail_selection(HostSelectionCode::effect, std::move(*failure)));
+                        return;
+                      }
+                      activate_endpoint(pending_selection_->request.access.input.endpoint,
+                                        [this, done = std::move(done), commit_timestamp = std::move(commit_timestamp)](CloseResult retired) mutable noexcept {
+                                          if(auto* failure = std::get_if<Failure>(&retired)) {
+                                            done(fail_selection(HostSelectionCode::effect, std::move(*failure)));
+                                            return;
+                                          }
+                                          if(pending_selection_->ledger.settle(control::SelectionEffect::retired).code != control::SelectionCode::ok) {
+                                            done(fail_selection(HostSelectionCode::invalid));
+                                            return;
+                                          }
+                                          pending_selection_->receipt.transport_retired = true;
+                                          pending_selection_->receipt.ticket = next_selection_ticket_++;
+                                          if(commit_timestamp) {
+                                            auto command = HostSelectionFinish{pending_selection_->receipt.ticket, pending_selection_->request.digest,
+                                                                               std::move(*commit_timestamp), pending_selection_->request.generation, false};
+                                            done(finish_selection(std::move(command)));
+                                          } else done(pending_selection_->receipt);
+                                        });
+                    };
+                    if(old) invoke(old->service.drop_keepalive({std::move(old->ticket)}), Extent::not_submitted, std::move(retire));
+                    else retire(CloseResult(Joined{}));
+                  });
   }
   template <class Done> void commit_selection(HostSelectionCommit input, Done done) {
     if(input.timestamp.empty()) {
@@ -3412,6 +3425,11 @@ public:
   GenerationCallReceipt generation_call(GenerationCallCommand value) noexcept {
     return wait<GenerationCallReceipt>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.generation_call(std::move(value))); },
                                        {GenerationCallCode::closed}, {GenerationCallCode::capacity});
+  }
+  HostCatalogueEffortReceipt write_catalogue_effort(HostCatalogueEffortCommit value) noexcept {
+    return wait<HostCatalogueEffortReceipt>(
+        [value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.write_catalogue_effort(std::move(value))); },
+        {HostCatalogCode::closed}, {HostCatalogCode::busy});
   }
   HostCatalogReplayReceipt catalog_replay_policy(HostCatalogReplayQuery value) noexcept {
     return wait<HostCatalogReplayReceipt>(

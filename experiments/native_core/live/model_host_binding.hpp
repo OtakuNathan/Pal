@@ -195,6 +195,10 @@ public:
     Unlock unlock;
     return lane_->generation_call(std::move(value));
   }
+  auto write_catalogue_effort(::pal::native_v1::model::HostCatalogueEffortCommit value) noexcept {
+    Unlock unlock;
+    return lane_->write_catalogue_effort(std::move(value));
+  }
   auto select_catalogue_route(::pal::native_v1::model::HostCatalogueRouteQuery value) noexcept {
     Unlock unlock;
     return lane_->select_catalogue_route(std::move(value));
