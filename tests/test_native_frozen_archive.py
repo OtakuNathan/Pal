@@ -40,6 +40,7 @@ def test_frozen_archive_projects_only_visible_records_and_keeps_masking(
     ref = ResultSnapshotRef("snapshot", "/private/synthetic/output", "d" * 64,
                             12, "c", "preview")
     hint = snapshot_hint_variants(ref)[0 if legacy_hint else 1]
+    preview = "preview\n" + hint + "\ninterleaved text\n" + hint
     tracked = L1TurnIR(
         "tracked",
         (
@@ -50,7 +51,7 @@ def test_frozen_archive_projects_only_visible_records_and_keeps_masking(
                          (ReasoningPartIR("PRIVATE REASONING"), ToolCallIR("c", "fixture", {"raw": "PRIVATE ARGUMENT"})),
                          message_id="call"),
             LLMMessageIR(MessageRole.TOOL,
-                         (ToolResultIR("c", "fixture", "preview\n" + hint, snapshot_refs=(ref,),
+                         (ToolResultIR("c", "fixture", preview, snapshot_refs=(ref,),
                                        replay_result_ref="PRIVATE HANDLE", structured={"raw": "PRIVATE STRUCTURED"}),),
                          message_id="result", metadata={"conversation_timestamp": STAMP}),
             msg(MessageRole.USER, "context", "PRIVATE CONTEXT", semantic_kind="pal_prompt_context"),
@@ -80,6 +81,14 @@ def test_frozen_archive_projects_only_visible_records_and_keeps_masking(
     root.begin_right_turn("right", user_message=msg(MessageRole.USER, "r", "PRIVATE RIGHT", semantic_kind="user_request"))
     full = root.store.capture_native_archive()
     assert full is not None
+    raw_rows = full.archive.require_rows()
+    raw_preview = next(row for row in raw_rows if row["role"] == "tool")
+    assert "_preview_refs" not in raw_preview
+    assert raw_preview["preview_only"] is True
+    assert raw_preview["text"] == (
+        "preview\n[External snapshot omitted; archived preview only.]"
+        "\ninterleaved text\n[External snapshot omitted; archived preview only.]"
+    )
     index = root.store.capture_native_archive(full.history.cursor, identities_only=True)
     assert index is not None and index.archive.rows is None
     assert index.archive.require_live_ids() == frozenset(
@@ -88,8 +97,12 @@ def test_frozen_archive_projects_only_visible_records_and_keeps_masking(
     snapshot = root.begin_compact("archive", reason="test")
     assert snapshot.native_source is not None and snapshot.native_source.read_archive_rows is not None
     expected = conversation_records((tracked, old))
+    frozen_rows = snapshot.native_source.read_archive_rows()
+    assert next(row for row in frozen_rows if row["role"] == "tool") == raw_preview
     assert snapshot.native_source._turns is None
     monkeypatch.setattr(NativeFrozenSource, "materialize", lambda *_: pytest.fail("archive re-materialized native L"))
+    monkeypatch.setattr("pal.memory.persistence.conversation._archive_preview",
+                        lambda *_: pytest.fail("native archive re-materialized preview references"))
     root.reset()
     del root
     # This pin remains an immutable archive input after the resident table

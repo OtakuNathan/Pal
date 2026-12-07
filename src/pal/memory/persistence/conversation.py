@@ -35,8 +35,9 @@ def _archive_preview(text: str, refs: Iterable[ResultSnapshotRef]) -> str:
 
 
 def finalize_native_archive_rows(rows: list[dict]) -> list[dict]:
-    # The native facts are unredacted and never written directly. The same
-    # archival boundary masks snapshot hints and credentials in both paths.
+    # Native facts still need credential redaction before persistence.
+    # Current native captures already omit snapshot hints; older detached
+    # capture receipts can carry preview references for this boundary to mask.
     for row in rows:
         refs = row.pop("_preview_refs", ())
         if refs:

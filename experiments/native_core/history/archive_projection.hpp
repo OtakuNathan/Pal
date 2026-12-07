@@ -61,6 +61,28 @@ inline ir::Json user_row(ir::Json row, ir::Json origin, std::string text) {
   row["text"] = std::move(text);
   return row;
 }
+// Match both historical delivery formats, longest first. This is a
+// synchronous projection of the existing result, not a new snapshot owner.
+inline void omit_snapshot_hint(std::string& text, std::string_view hint) {
+  constexpr std::string_view replacement = "[External snapshot omitted; archived preview only.]";
+  for(std::size_t at = 0; (at = text.find(hint, at)) != std::string::npos; at += replacement.size()) text.replace(at, hint.size(), replacement);
+}
+inline std::string archive_preview(ir::ToolResult const& result) {
+  constexpr std::string_view legacy_suffix = "\nImmutable captured output, not current source state. "
+                                             "Locate relevant lines with rg -n; if file size is unknown, inspect it with wc -lc. "
+                                             "Read bounded ranges with read_file. For oversized lines, use run_shell to extract "
+                                             "bounded character/byte fragments from this file rather than copying it again. "
+                                             "Query again if current state is needed; do not replay side-effecting operations merely to refresh output.";
+  auto text = result.content;
+  for(auto const& ref : result.snapshot_refs) {
+    auto hint = "Output snapshot: " + ref.path + "\nCoverage: " + ref.coverage + ".";
+    auto legacy = hint;
+    legacy.append(legacy_suffix);
+    omit_snapshot_hint(text, legacy);
+    omit_snapshot_hint(text, hint);
+  }
+  return text;
+}
 enum class Sources { combined, expanded, invalid };
 inline Sources interjections(ArchiveProjection& projection, std::string const& turn_id, ir::Message const& message) {
   auto const& stored = message.owner.conversation.sources;
@@ -92,9 +114,9 @@ inline Sources interjections(ArchiveProjection& projection, std::string const& t
 }
 }
 
-// Detached passive archive projection. The final redaction/preview masker
-// consumes these minimal rows at the existing archive boundary. Do not export
-// reasoning, tool arguments, structured output, replay, or unrelated metadata.
+// Detached passive archive projection. Snapshot hints are masked locally;
+// the archive boundary still owns credential redaction. Do not export
+// reasoning, tool arguments, structured output, replay, or snapshot metadata.
 inline TableOutcome project_archive_turn(ArchiveProjection& projection, std::string const& turn_id, ir::Json const& metadata, SubmissionSpan const& messages) {
   using namespace archive_detail;
   if(!metadata.is_object()) return {TableCode::invalid, "archive source header unavailable"};
@@ -163,18 +185,7 @@ inline TableOutcome project_archive_turn(ArchiveProjection& projection, std::str
           row["ok"] = result->ok;
           row["status"] = result->status;
           row["preview_only"] = !result->snapshot_refs.empty();
-          row["text"] = result->content;
-          if(!result->snapshot_refs.empty()) {
-            auto refs = ir::Json::array();
-            for(auto const& ref : result->snapshot_refs)
-              refs.push_back({{"snapshot_id", ref.snapshot_id},
-                              {"path", ref.path},
-                              {"digest", ref.digest},
-                              {"size_bytes", ref.size_bytes},
-                              {"origin_call_id", ref.origin_call_id},
-                              {"coverage", ref.coverage}});
-            row["_preview_refs"] = std::move(refs);
-          }
+          row["text"] = archive_preview(*result);
           return row;
         });
       }
