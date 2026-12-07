@@ -20,6 +20,17 @@ struct Boundary {
   bool complete{};
   bool operator==(Boundary const&) const = default;
 };
+// Exceptional late-archive proof: read only the requested day identities.
+// It never authors a range or interprets archive bodies.
+using RecordKey = std::pair<std::string, std::string>;
+struct DayMembership {
+  std::string day;
+  std::vector<RecordKey> keys;
+};
+struct MembershipQuery {
+  std::string root;
+  std::vector<DayMembership> days;
+};
 struct Probe {
   std::string root, day;
 };
@@ -54,6 +65,11 @@ struct PublishBatch {
   std::string root;
   std::vector<Partition> partitions;
 };
+struct MembershipReceipt {
+  Receipt receipt;
+  bool covered{};
+};
+[[nodiscard]] MembershipReceipt verify_membership(MembershipQuery value) noexcept;
 struct CursorProbe {
   Receipt receipt;
   bool known{};

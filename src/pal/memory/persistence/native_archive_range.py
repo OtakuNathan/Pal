@@ -6,7 +6,7 @@ from enum import IntEnum
 import hashlib
 import json
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import Any, Iterable, Mapping, Protocol, cast
 
 from pal.memory.persistence.conversation import ConversationTextJournal
 
@@ -43,6 +43,37 @@ Receipt = tuple[int, int, int, int, Boundary]
 Partition = tuple[str, Boundary, str, bytes]
 Proof = tuple[str, Boundary, int, str]
 BatchReceipt = tuple[int, int, Receipt, int, tuple[Receipt, ...]]
+
+
+MembershipQuery = tuple[str, tuple[tuple[str, tuple[tuple[str, str], ...]], ...]]
+
+
+class MembershipModule(Protocol):
+    ARCHIVE_MEMBERSHIP_ENABLED: int
+    def verify_archive_membership(self, query: MembershipQuery) -> tuple[Receipt, bool]: ...
+
+
+def contains_published_rows(module: MembershipModule, root: Path, writer: ConversationTextJournal,
+                            rows: Iterable[Mapping[str, Any]]) -> bool:
+    """Late-case proof; the date adapter contributes only selected keys."""
+    if writer.directory.resolve() != (root / "data" / "conversation-history").resolve():
+        raise ValueError("archive membership requires the resident daily directory")
+    days: dict[str, list[tuple[str, str]]] = {}
+    for row in rows:
+        key = row["conversation_id"], row["message_id"]
+        if any(type(value) is not str for value in key):
+            raise ValueError("invalid archive membership identity")
+        days.setdefault(writer.record_path(dict(row)).stem, []).append(key)
+    receipt, covered = module.verify_archive_membership((str(root), tuple((day, tuple(keys)) for day, keys in days.items())))
+    raw_code, raw_extent, system, written, _ = receipt
+    code, extent = RangeCode(raw_code), RangeExtent(raw_extent)
+    if code is RangeCode.INVALID:
+        raise ValueError("invalid daily conversation record or header")
+    if code is not RangeCode.OK:
+        raise ArchiveRangeError(code, extent, system, written)
+    if extent is not RangeExtent.NOT_APPLIED or system or written or type(covered) is not bool:
+        raise ValueError("invalid archive membership receipt")
+    return covered
 
 
 class RangeModule(Protocol):
@@ -84,7 +115,7 @@ def _boundary(value: Any) -> Boundary:
     return cast(Stamp, tuple(raw)), anchor, complete
 
 
-def _encode(rows: list[dict]) -> bytes:
+def _encode(rows: list[dict[str, Any]]) -> bytes:
     # The encrypted outbox sorts object keys. Reconstruct exactly the same
     # bytes before and after a restart without persisting a second body copy.
     return "".join(json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
@@ -164,12 +195,12 @@ class NativeArchiveBatchWriter:
             raise ValueError("daily conversation changed during cold validation")
         return current
 
-    def _partitions(self, writer: ConversationTextJournal, batch: dict) -> dict[str, list[dict]]:
+    def _partitions(self, writer: ConversationTextJournal, batch: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
         if writer.directory != self.root / "data" / "conversation-history":
             raise ValueError("archive range writer directory mismatch")
         if batch["timezone"] != str(writer.timezone):
             raise ValueError("archive range writer timezone mismatch")
-        partitions: dict[str, list[dict]] = {}
+        partitions: dict[str, list[dict[str, Any]]] = {}
         identities: set[tuple[str, str]] = set()
         for row in batch["records"]:
             key = (row["conversation_id"], row["message_id"])
@@ -181,7 +212,7 @@ class NativeArchiveBatchWriter:
         return dict(sorted(partitions.items()))
 
     @staticmethod
-    def _content(writer: ConversationTextJournal, day: str, rows: list[dict], base: Boundary,
+    def _content(writer: ConversationTextJournal, day: str, rows: list[dict[str, Any]], base: Boundary,
                  recorded_at: str) -> bytes:
         if base[0] is not None and base[0][2]:
             return _encode(rows)
@@ -190,7 +221,7 @@ class NativeArchiveBatchWriter:
                   "redaction": "recognizable_credentials"}
         return _encode([header, *rows])
 
-    def prepare(self, writer: ConversationTextJournal, batch: dict) -> dict:
+    def prepare(self, writer: ConversationTextJournal, batch: dict[str, Any]) -> dict[str, Any]:
         if not self.layout_ready():
             raise ValueError("archive range publication requires the migrated daily layout")
         recorded_at = datetime.now(timezone.utc).isoformat()
@@ -201,7 +232,7 @@ class NativeArchiveBatchWriter:
             ranges.append({"day": day, "base": base, "size": len(content), "digest": _digest(content)})
         return {"recorded_at": recorded_at, "ranges": ranges}
 
-    def commands(self, writer: ConversationTextJournal, batch: dict, plan: dict) -> tuple[Partition, ...]:
+    def commands(self, writer: ConversationTextJournal, batch: dict[str, Any], plan: dict[str, Any]) -> tuple[Partition, ...]:
         if not self.layout_ready():
             raise ValueError("archive range publication requires the migrated daily layout")
         if (not isinstance(plan, dict) or set(plan) != {"recorded_at", "ranges"}
@@ -226,7 +257,7 @@ class NativeArchiveBatchWriter:
             commands.append((day, base, digest, content))
         return tuple(commands)
 
-    def publish(self, writer: ConversationTextJournal, batch: dict, plan: dict) -> None:
+    def publish(self, writer: ConversationTextJournal, batch: dict[str, Any], plan: dict[str, Any]) -> None:
         commands = self.commands(writer, batch, plan)
         self.accept_receipt(writer, commands, self._native.publish_archive_batch((str(self.root), commands)))
 

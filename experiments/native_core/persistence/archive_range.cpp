@@ -3,6 +3,7 @@
 #include "archive_json.hpp"
 #include <array>
 #include <cstring>
+#include <set>
 #if defined(PAL_NATIVE_REQUIRE_MANIFEST_NOEXCEPT) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
 #error Archive range must compile without exceptions
 #endif
@@ -211,7 +212,13 @@ Outcome<std::optional<Boundary>> read_cursor(std::string root, std::string day) 
   if(!parsed) return {{::pal::native_v1::persistence::Code::invalid}};
   return {{}, std::move(parsed)};
 }
-bool daily_line(std::string_view line, std::string_view day, bool header) noexcept {
+struct DailyLine {
+  bool valid;
+  std::optional<RecordKey> key{};
+  DailyLine(bool value) : valid(value) {}
+  explicit operator bool() const noexcept { return valid; }
+};
+DailyLine daily_line(std::string_view line, std::string_view day, bool header, bool extract_key) noexcept {
   // Python's historical binary reader accepted a UTF-8 BOM. The normal
   // journal writer omits it, but retain that cold-adoption compatibility.
   if(line.starts_with("\xef\xbb\xbf")) line.remove_prefix(3);
@@ -255,16 +262,28 @@ bool daily_line(std::string_view line, std::string_view day, bool header) noexce
   // The old reader only needed hashable identity values. All JSON scalars
   // satisfy that contract; arrays/objects do not. No identity table is built.
   auto scalar = [](std::optional<std::string_view> field) { return field && !field->empty() && field->front() != '[' && field->front() != '{'; };
-  return equals(type, "message") && scalar(source) && scalar(identity);
+  DailyLine result = equals(type, "message") && scalar(source) && scalar(identity);
+  if(result && extract_key) {
+    auto first = Json::parse(*source, nullptr, false), second = Json::parse(*identity, nullptr, false);
+    if(first.is_string() && second.is_string()) result.key.emplace(first.get<std::string>(), second.get<std::string>());
+  }
+  return result;
 }
-Receipt validate_daily_file(int fd, std::uint64_t size, std::string_view day) noexcept {
+MembershipReceipt scan_daily_file(int fd, std::uint64_t size, std::string day, bool membership, std::set<RecordKey> pending = {}) noexcept {
   std::array<unsigned char, chunk_size> buffer;
   std::string partial;
   bool header = true;
+  auto consume = [&](std::string_view row) {
+    auto line = daily_line(row, day, header, membership);
+    if(!line) return false;
+    if(line.key) pending.erase(*line.key);
+    header = false;
+    return true;
+  };
   for(std::uint64_t offset = 0; offset < size;) {
     auto count = static_cast<std::size_t>(std::min<std::uint64_t>(buffer.size(), size - offset));
     auto bytes = std::span(buffer).first(count);
-    if(!read_at(fd, bytes, offset)) return refused(Code::io, errno);
+    if(!read_at(fd, bytes, offset)) return {refused(Code::io, errno), false};
     offset += count;
     std::string_view chunk(reinterpret_cast<char const*>(bytes.data()), bytes.size());
     while(!chunk.empty()) {
@@ -276,17 +295,19 @@ Receipt validate_daily_file(int fd, std::uint64_t size, std::string_view day) no
       auto row = chunk.substr(0, newline);
       if(!partial.empty()) {
         partial.append(row);
-        if(!daily_line(partial, day, header)) return refused(Code::invalid);
+        if(!consume(partial)) return {refused(Code::invalid), false};
         partial.clear();
-      } else if(!daily_line(row, day, header)) return refused(Code::invalid);
-      header = false;
+      } else if(!consume(row)) return {refused(Code::invalid), false};
       chunk.remove_prefix(newline + 1);
     }
   }
-  if(!partial.empty()) return refused(Code::incomplete);
-  if(header) return refused(Code::invalid);
-  return {};
+  // Membership uses the historical reader's complete-line authority.
+  // A torn trailing line is never treated as coverage, but earlier rows remain valid.
+  if(!membership && !partial.empty()) return {refused(Code::incomplete), false};
+  if(!membership && header) return {refused(Code::invalid), false};
+  return {{}, !header && pending.empty()};
 }
+Receipt validate_daily_file(int fd, std::uint64_t size, std::string_view day) noexcept { return scan_daily_file(fd, size, std::string(day), false).receipt; }
 Failure write_cursor(int dir, std::string day, Boundary value) noexcept {
   using StorageCode = ::pal::native_v1::persistence::Code;
   if(!value.stamp || !value.complete) return {StorageCode::invalid};
@@ -314,6 +335,40 @@ Failure write_cursor(int dir, std::string day, Boundary value) noexcept {
   return {};
 }
 }
+MembershipReceipt verify_membership(MembershipQuery value) noexcept {
+  std::set<std::string> days;
+  for(auto const& day : value.days) {
+    if(!valid_day(day.day) || day.keys.empty() || !days.insert(day.day).second) return {refused(Code::invalid), false};
+    for(auto const& key : day.keys)
+      if(!valid_utf8(key.first) || !valid_utf8(key.second)) return {refused(Code::invalid), false};
+  }
+  if(value.days.empty()) return {{}, true};
+  auto opened = archive_directory(std::move(value.root), false);
+  if(!opened.failure.ok()) return {failure(opened.failure), false};
+  if(!opened.value.valid()) return {{}, false};
+  for(auto& day : value.days) {
+    auto name = day.day + ".jsonl";
+    Descriptor file(::openat(opened.value.get(), name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+    if(!file.valid()) return {errno == ENOENT ? Receipt{} : refused(Code::io, errno), false};
+    auto first = fingerprint(file.get(), 0);
+    if(!first.failure.ok()) return {failure(first.failure), false};
+    auto checked = scan_daily_file(file.get(), first.value.size, std::move(day.day), true, {day.keys.begin(), day.keys.end()});
+    if(checked.receipt.code != Code::ok) return checked;
+    auto last = fingerprint(file.get(), 0);
+    if(!last.failure.ok()) return {failure(last.failure), false};
+    if(stamp(first.value) != stamp(last.value)) return {refused(Code::conflict), false};
+    // Rejoin the named file, not merely a descriptor that may have become
+    // detached by a non-cooperating rename during this read.
+    Descriptor named(::openat(opened.value.get(), name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+    if(!named.valid()) return {refused(errno == ENOENT ? Code::conflict : Code::io, errno), false};
+    auto current = fingerprint(named.get(), 0);
+    if(!current.failure.ok()) return {failure(current.failure), false};
+    if(stamp(first.value) != stamp(current.value)) return {refused(Code::conflict), false};
+    if(!checked.covered) return checked;
+  }
+  return {{}, true};
+}
+
 Receipt probe(Probe value) noexcept {
   if(!valid_day(value.day)) return refused(Code::invalid);
   auto opened = archive_directory(std::move(value.root), false);

@@ -6,11 +6,12 @@ from enum import IntEnum
 import json
 from pathlib import Path
 import time
-from typing import Any, Protocol, cast
+from typing import Any, Iterable, Mapping, Protocol, cast
 
 
 
-from pal.memory.persistence.native_archive_range import BatchReceipt, Proof
+from pal.memory.persistence.native_archive_range import BatchReceipt, Proof, MembershipModule, contains_published_rows
+from pal.memory.persistence.conversation import ConversationTextJournal
 from pal.memory.persistence.native_archive_plan import ArchiveDisposition, RecordKey
 
 
@@ -96,7 +97,7 @@ class OutboxBinding(Protocol):
     def complete_calendar(self, value: tuple[str, str]) -> DailyReceipt: ...
 
 
-class OutboxModule(Protocol):
+class OutboxModule(MembershipModule, Protocol):
     ARCHIVE_OUTBOX_ENABLED: int
     def ArchiveOutbox(self, root: str, write: bool) -> OutboxBinding: ...
     def archive_outbox_inventory(self, root: str) -> tuple[Receipt, tuple[str, ...]]: ...
@@ -121,9 +122,10 @@ class OutboxIOError(OSError):
 class NativeArchiveOutbox:
     def __init__(self, root: Path, module: object) -> None:
         if (getattr(module, "ARCHIVE_OUTBOX_ENABLED", 0) != 10
+                or getattr(module, "ARCHIVE_MEMBERSHIP_ENABLED", 0) != 1
                 or any(not callable(getattr(module, name, None)) for name in (
                     "ArchiveOutbox", "archive_outbox_inventory", "archive_outbox_exists",
-                    "archive_outbox_sync", "archive_outbox_retire"))):
+                    "archive_outbox_sync", "archive_outbox_retire", "verify_archive_membership"))):
             raise RuntimeError("native archive outbox contract unavailable")
         self.root = root.resolve()
         self._module = cast(OutboxModule, module)
@@ -240,6 +242,9 @@ class NativeArchiveOutbox:
             entries.append(PendingArchive(name, operation, zone, digest, state, mode, planned, disposition,
                                           self._decode(payload) if payload is not None else None))
         return tuple(entries)
+
+    def contains_published(self, writer: ConversationTextJournal, rows: Iterable[Mapping[str, Any]]) -> bool:
+        return contains_published_rows(self._module, self.root, writer, rows)
 
     def promote(self, name: str, digest: str, checkpoint: Checkpoint) -> str:
         receipt, revised = self._bind(write=False).promote(((name, digest), checkpoint, int(time.time())))

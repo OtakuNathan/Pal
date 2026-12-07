@@ -851,6 +851,10 @@ BEGIN_CALLABLE_GROUP(archive_outbox_retire)
     DECL_CALLABLE(::pal::native_v1::persistence::archive_outbox::Receipt, ::pal::native_v1::persistence::archive_outbox::NameQuery)
 END_CALLABLE_GROUP
 
+BEGIN_CALLABLE_GROUP(verify_archive_membership)
+    DECL_CALLABLE(::pal::native_v1::persistence::archive_range::MembershipReceipt, ::pal::native_v1::persistence::archive_range::MembershipQuery)
+END_CALLABLE_GROUP
+
 BEGIN_CALLABLE_GROUP(probe_archive_range)
     DECL_CALLABLE(::pal::native_v1::persistence::archive_range::Receipt, ::pal::native_v1::persistence::archive_range::Probe)
 END_CALLABLE_GROUP

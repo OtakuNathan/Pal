@@ -310,7 +310,7 @@ class HistoryArchiveStore:
                 writer = ConversationTextJournal(self.root, entry.timezone)
             if entry.disposition is ArchiveDisposition.VERIFY_PUBLISHED:
                 assert batch is not None
-                if not writer.contains_rows(batch["records"]):
+                if not self._outbox.contains_published(writer, batch["records"]):
                     raise ValueError("history archive ownership cannot be established")
                 self._outbox.retire_expected(entry.name, digest)
                 continue

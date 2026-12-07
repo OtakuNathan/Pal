@@ -459,3 +459,73 @@ def test_native_archive_uses_authenticated_timezone_and_exact_day_without_python
     assert error.value.code is OutboxCode.INVALID_TIMEZONE
     pending = owner._read(owner._path("bad-zone"))
     assert pending["state"] == "committed" and "range_plan" not in pending
+
+
+def test_native_late_archive_proof_does_not_materialize_daily_history(tmp_path, native_module, monkeypatch):
+    owner = store(tmp_path, native_module)
+    owner.stage(batch("initial", "current", ["old", "中文"]))
+    reconcile(owner, "initial")
+    path = owner.writer.directory / "2000-01-01.jsonl"
+    original = path.read_bytes()
+    owner.stage(batch("late", "current", ["old", "中文"]))
+    next_snapshot = {"modules": {"memory": {"payload": {"history_root": {"incarnation": "next"}}}}}
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("native delayed archive proof reentered Python daily row reader")
+
+    monkeypatch.setattr(ConversationTextJournal, "_load", forbidden)
+    monkeypatch.setattr(ConversationTextJournal, "contains_rows", forbidden)
+    owner.reconcile(next_snapshot, live_rows=[], compact_ids=frozenset())
+    assert owner.pending_count() == 0
+    assert path.read_bytes() == original
+
+    owner.stage(batch("unknown", "current", ["not-published"]))
+    with pytest.raises(ValueError, match="ownership cannot be established"):
+        owner.reconcile(next_snapshot, live_rows=[], compact_ids=frozenset())
+    assert owner.pending_count() == 1
+    assert path.read_bytes() == original
+
+
+def test_native_membership_refuses_corruption_and_never_counts_torn_tail(tmp_path, native_module):
+    owner = store(tmp_path, native_module)
+    assert owner._outbox.contains_published(owner.writer, ())
+    assert not owner._outbox.contains_published(owner.writer, batch("a", "current", ["missing"])["records"])
+    assert not owner.writer.directory.exists()
+    owner.stage(batch("initial", "current", ["中文"]))
+    reconcile(owner, "initial")
+    path = owner.writer.directory / "2000-01-01.jsonl"
+    original = path.read_bytes()
+    extra = json.dumps({"type": "message", "conversation_id": "current", "message_id": "tail"}).encode()
+    path.write_bytes(original + extra)
+    known = batch("later", "current", ["中文"])["records"]
+    torn = batch("later", "current", ["tail"])["records"]
+    assert owner._outbox.contains_published(owner.writer, known)
+    assert not owner._outbox.contains_published(owner.writer, torn)
+    path.write_bytes(original + extra + b"\nnot-json\n")
+    with pytest.raises(ValueError, match="daily conversation"):
+        owner._outbox.contains_published(owner.writer, known)
+    assert path.read_bytes() == original + extra + b"\nnot-json\n"
+
+
+def test_native_membership_matches_portable_selected_days_and_respects_writer_fence(tmp_path, native_module):
+    import fcntl
+    import os
+
+    owner = store(tmp_path, native_module)
+    authored = batch("initial", "current", ['中文"quote', "two", "undated"])
+    for row, stamp in zip(authored["records"], ("2024-01-01T00:00:00Z", "2024-01-02T00:00:00Z", ""), strict=True):
+        row["timestamp"] = stamp
+    authored["records"][0]["text"] = "x" * 70_000  # exercise complete lines crossing read chunks
+    owner.stage(authored)
+    reconcile(owner, "initial")
+    rows = authored["records"]
+    for values in (rows, rows[::-1], [rows[0], rows[0]], [*rows, {**rows[0], "message_id": "absent"}]):
+        assert owner._outbox.contains_published(owner.writer, values) == owner.writer.contains_rows(values)
+    fd = os.open(owner.writer.directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        with pytest.raises(ArchiveRangeError) as error:
+            owner._outbox.contains_published(owner.writer, rows)
+        assert error.value.code is RangeCode.BUSY
+    finally:
+        os.close(fd)

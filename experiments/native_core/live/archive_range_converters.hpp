@@ -123,4 +123,40 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::archive_
                                                     converter<Receipt>::to(ctx, std::move(value.refusal)), value.cleanup, joined.release()));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::persistence::archive_range::MembershipQuery> {
+  using Value = ::pal::native_v1::persistence::archive_range::MembershipQuery;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    using namespace archive_range_py_detail;
+    if(!tuple(raw, 2)) return {};
+    auto root = text(ctx, PyTuple_GET_ITEM(raw, 0));
+    auto* days = PyTuple_GET_ITEM(raw, 1);
+    if(!root || !PyTuple_CheckExact(days)) return {};
+    Value out{std::move(*root), {}};
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(days); ++i) {
+      auto* group = PyTuple_GET_ITEM(days, i);
+      if(!tuple(group, 2)) return {};
+      auto day = text(ctx, PyTuple_GET_ITEM(group, 0));
+      auto* keys = PyTuple_GET_ITEM(group, 1);
+      if(!day || !PyTuple_CheckExact(keys)) return {};
+      DayMembership part{std::move(*day), {}};
+      for(Py_ssize_t j = 0; j < PyTuple_GET_SIZE(keys); ++j) {
+        auto* pair = PyTuple_GET_ITEM(keys, j);
+        if(!tuple(pair, 2)) return {};
+        auto source = text(ctx, PyTuple_GET_ITEM(pair, 0)), identity = text(ctx, PyTuple_GET_ITEM(pair, 1));
+        if(!source || !identity) return {};
+        part.keys.emplace_back(std::move(*source), std::move(*identity));
+      }
+      out.days.push_back(std::move(part));
+    }
+    return out;
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::persistence::archive_range::MembershipReceipt> {
+  using Value = ::pal::native_v1::persistence::archive_range::MembershipReceipt;
+  static PyObject* to(context_t& ctx, Value value) {
+    using Receipt = ::pal::native_v1::persistence::archive_range::Receipt;
+    return history_py_detail::checked(Py_BuildValue("(NO)", converter<Receipt>::to(ctx, std::move(value.receipt)), value.covered ? Py_True : Py_False));
+  }
+};
+
 }

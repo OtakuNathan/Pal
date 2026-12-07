@@ -35,6 +35,30 @@ std::string bytes(fs::path path) {
   return {std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
 }
 int main() {
+  {
+    Fixture proof;
+    auto query = MembershipQuery{proof.root, {{"2000-01-01", {{"source", "id"}}}}};
+    check(verify_membership(query).receipt.code == Code::ok && !verify_membership(query).covered);
+    check(!fs::exists(fs::path(proof.root) / "data"));
+    std::error_code error;
+    fs::create_directories(proof.file("2000-01-01").parent_path(), error);
+    check(!error);
+    {
+      std::ofstream stream(proof.file("2000-01-01"), std::ios::binary);
+      stream << R"({"type":"header","kind":"daily_dialogue","schema_version":2,"date":"2000-01-01"})" << '\n'
+             << R"({"type":"message","conversation_id":"source","message_id":"id"})" << '\n'
+             << R"({"type":"message","conversation_id":"source","message_id":"tail"})";
+    }
+    auto found = verify_membership(query);
+    check(found.receipt.code == Code::ok && found.covered && found.receipt.extent == Extent::not_applied);
+    check(!verify_membership({proof.root, {{"2000-01-01", {{"source", "tail"}}}}}).covered);
+    check(verify_membership({proof.root, {{"../bad", {{"source", "id"}}}}}).receipt.code == Code::invalid);
+    {
+      std::ofstream stream(proof.file("2000-01-01"), std::ios::app | std::ios::binary);
+      stream << "\ninvalid\n";
+    }
+    check(verify_membership(query).receipt.code == Code::invalid);
+  }
   Fixture fixture;
   constexpr auto day = "2000-01-01";
   std::string a = "first\n", b = "second\n";

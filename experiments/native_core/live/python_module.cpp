@@ -255,6 +255,11 @@ inline ::pal::native_v1::persistence::archive_outbox::Receipt archive_outbox_ret
   WithoutGil unlock;
   return ::pal::native_v1::persistence::archive_outbox::retire(std::move(value));
 }
+inline ::pal::native_v1::persistence::archive_range::MembershipReceipt
+verify_archive_membership(::pal::native_v1::persistence::archive_range::MembershipQuery value) {
+  WithoutGil unlock;
+  return ::pal::native_v1::persistence::archive_range::verify_membership(std::move(value));
+}
 inline ::pal::native_v1::persistence::archive_range::Receipt probe_archive_range(::pal::native_v1::persistence::archive_range::Probe value) {
   WithoutGil unlock;
   return ::pal::native_v1::persistence::archive_range::probe(std::move(value));
@@ -1023,6 +1028,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::export_archive_outbox_exists(*state->context, module, portal::pal_live::archive_outbox_exists);
     portal::export_archive_outbox_sync(*state->context, module, portal::pal_live::archive_outbox_sync);
     portal::export_archive_outbox_retire(*state->context, module, portal::pal_live::archive_outbox_retire);
+    portal::export_verify_archive_membership(*state->context, module, portal::pal_live::verify_archive_membership);
     portal::export_probe_archive_range(*state->context, module, portal::pal_live::probe_archive_range);
     portal::export_publish_archive_range(*state->context, module, portal::pal_live::publish_archive_range);
     portal::export_probe_archive_cursor(*state->context, module, portal::pal_live::probe_archive_cursor);
@@ -1115,8 +1121,8 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_SHELL_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 2) != 0 ||
-       PyModule_AddIntConstant(object, "ARCHIVE_OUTBOX_ENABLED", 10) != 0 || PyModule_AddIntConstant(object, "ARCHIVE_RANGE_ENABLED", 2) != 0 ||
-       PyModule_AddIntConstant(object, "RESIDENT_MANIFEST_ENABLED", 2) != 0 ||
+       PyModule_AddIntConstant(object, "ARCHIVE_MEMBERSHIP_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "ARCHIVE_OUTBOX_ENABLED", 10) != 0 ||
+       PyModule_AddIntConstant(object, "ARCHIVE_RANGE_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "RESIDENT_MANIFEST_ENABLED", 2) != 0 ||
        PyModule_AddIntConstant(object, "RESIDENT_SNAPSHOT_TRANSACTION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "REPLY_STREAM_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "FROZEN_MODEL_TOOLS_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_NOEXCEPT_ENABLED", model_noexcept) != 0 ||
