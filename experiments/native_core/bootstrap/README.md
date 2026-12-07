@@ -254,3 +254,55 @@ a human effort change and compatible explicit model selection, then
 authenticated restart against the same stored settings and history.
 The trusted deployment image inventory remains a startup input; the
 full production Resident and extensions are not yet switched.
+
+### Independent ordinary dialogue executable
+
+When the exception-disabled Model, Prompt Owner, cold restore and bootstrap
+targets are all built, `pal-native dialogue --runtime-root <directory>
+--deployment <manifest.json>` links the actual DialogueOwner rather than a
+driver or CPython. The root must be an existing **private/offline** runtime
+directory with `pal.sqlite3` and optionally `config.toml`. It is not the
+production Pal entrypoint: only the Memory-only manifest is supported.
+The native directory lock excludes other instances of this executable,
+not older Python processes; never run it against a live runtime root.
+Authenticated presence/absence and the existing durable checkpoint
+CAS remain authoritative.
+
+The operator-provided, trusted deployment manifest is a strict JSON
+object (up to 1 MiB):
+
+- `schema`: `pal.native.dialogue.v1`
+- `system`: nonempty fixed system text. An existing retained epoch keeps
+  its frozen preamble; changing this value does not rewrite retained L.
+- `shapes`, `assemblies`, `strategies`: arrays of
+  `{identity,path,revision}` records. Paths are absolute and the actual
+  Model registry validates descriptor identities and ABI. Never derive
+  executable paths from stored endpoint data or untrusted manifests.
+- `selections`: array of `{endpoint,assembly,strategy,ca,direct}` records
+  binding each stored endpoint to those deployment identities. The actual
+  selected assembly owns model-specific policy and credential references.
+
+The executable reads typed configuration, existing runtime key/secret
+owners and stored endpoints, publishes a complete catalogue, captures
+settings and restores native history. One human-authored stdin line is
+one ordinary dialogue turn. The main thread waits for actual ticket/fd
+readiness with libuv while the existing FF owners perform the model and
+checkpoint operations. The line reader is bounded and deliberately
+synchronous when idle; this is not a channel mailbox or concurrent
+production ingress. Standard output is NDJSON with ready, reply, advice,
+settings, refusal/failure and explicit close events. Successful replies
+are published only after join and durable checkpoint. No response is
+used as a command or subsequent input.
+
+Explicit user controls: `/think` reads effort and `/think <level>`
+commits effort, `/model` lists committed endpoints and
+`/model <endpoint> <level>` requests switch advice, `/confirm` consumes
+the current one-use advice ticket, `/quit` closes. Compact-required
+advice remains nonconfirmable; no implicit compact, retry or selection.
+Unknown slash commands are refused, and no model tool surface exists.
+All business lifecycle mutations remain within the existing generated
+DialoguePhase and Model/History owners. No new state machine is introduced.
+
+This entrypoint provides a real ordinary-text process integration gate,
+not production replacement, auto-compact, execution, extension
+registration or full channel lifecycle acceptance.

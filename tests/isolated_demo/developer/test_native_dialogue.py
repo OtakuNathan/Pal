@@ -10,14 +10,14 @@ import threading
 import pytest
 
 
-@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "controls", "persisted"])
+@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "controls", "persisted", "cli"])
 def test_native_dialogue_owner(mode, tmp_path):
     root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
     if not root:
         pytest.skip("native model build not supplied")
     root = Path(root).resolve()
     driver = root / "native_dialogue_driver"
-    if not driver.exists():
+    if mode != "cli" and not driver.exists():
         pytest.skip("independent dialogue owner not built")
     seen = []
     bindings = []
@@ -36,7 +36,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                 answer = {3: "cancelled answer", 4: "private first answer", 5: "private second answer"}.get(number, "")
             if mode == "controls":
                 answer = {1: "private first answer", 2: "private second answer", 3: "private third answer"}[number]
-            if mode == "failures" and number == 1:
+            if (mode == "failures" and number == 1) or (mode == "cli" and number == 3):
                 status = 429
                 data = json.dumps({"error": {"code": "fixture_limit", "message": "fixture refusal"}}).encode()
             elif mode == "failures" and number == 2:
@@ -74,8 +74,8 @@ def test_native_dialogue_owner(mode, tmp_path):
     try:
         command = [str(driver), str(root / "pal_model_openai_completion.so"),
                    f"http://127.0.0.1:{server.server_port}/v1", mode]
-        if mode == "persisted":
-            db = tmp_path / "fixture.sqlite"
+        if mode in ("persisted", "cli"):
+            db = tmp_path / ("pal.sqlite3" if mode == "cli" else "fixture.sqlite")
             # Private schema identical to the typed endpoint row and settings
             # storage contracts. No credential material is persisted.
             with sqlite3.connect(db) as connection:
@@ -99,6 +99,69 @@ def test_native_dialogue_owner(mode, tmp_path):
                      f"http://127.0.0.1:{server.server_port}/v1","api_key_ref","PAL_SYNTHETIC_HOST_KEY",4096,64,
                      '["off","low","high"]',"off",0,1,0,'["text"]','["text"]',1,1,'{}',None))
             command.append(str(db))
+        if mode == "cli":
+            cli = root / "pal-native"
+            if not cli.exists() or "--deployment" not in subprocess.check_output([cli, "--help"], text=True):
+                pytest.skip("independent dialogue executable not built")
+            def artifact(name):
+                return {"identity": name, "path": str(root / f"pal_model_{name}.so"), "revision": "fixture-v1"}
+            manifest = tmp_path / "deployment.json"
+            spec = {"schema": "pal.native.dialogue.v1", "system": "native fixed prompt",
+                    "shapes": [artifact("openai_completion")], "assemblies": [artifact("default_assembly")],
+                    "strategies": [artifact("common_strategies")],
+                    "selections": [{"endpoint": endpoint, "assembly": "default_assembly",
+                                    "strategy": "common_strategies", "ca": "", "direct": True}
+                                   for endpoint in ("fixture-offline", "mirror-offline")]}
+            manifest.write_text(json.dumps(spec))
+            configuration = tmp_path / "config.toml"
+            configuration.write_text("[budget]\ncontext_margin_min=16\nfallback_max_output_tokens=64\n[llm]\nrequest_timeout_seconds=3\n")
+            command = [str(cli), "dialogue", "--runtime-root", str(tmp_path), "--deployment", str(manifest)]
+            def invoke(text, expected=0):
+                invocation = command
+                if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                    invocation = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--show-leak-kinds=all", *command]
+                result = subprocess.run(invocation, input=text, capture_output=True, text=True, timeout=60,
+                                        env={**os.environ, "PYTHONHOME": "/pal-fixture-no-python",
+                                             "PYTHONPATH": "/pal-fixture-no-python",
+                                             "PAL_SYNTHETIC_HOST_KEY": "private-fixture-key"})
+                assert result.returncode == expected, (result.stdout, result.stderr)
+                if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                    print(result.stderr)
+                return [json.loads(line) for line in result.stdout.splitlines()]
+            manifest.write_text("{}")
+            assert invoke("", 1)[-1] == {"event": "error", "stage": "deployment"}
+            manifest.write_text(json.dumps(spec))
+            valid_config = configuration.read_text()
+            configuration.write_text("[llm\n")
+            assert invoke("", 1)[-1] == {"event": "error", "stage": "configuration"}
+            configuration.write_text(valid_config)
+            first = invoke("/model mirror-offline low\n/unknown\n/confirm\n/think high\nfirst question\n/model mirror-offline low\n/confirm\n/confirm\n/quit\n")
+            assert [event["event"] for event in first] == ["ready", "advice", "refused", "refused", "effort", "reply", "advice", "selected", "refused", "closed"], first
+            assert first[1]["confirmable"] and not first[1]["compact_required"]
+            assert first[5] == {"event": "reply", "text": "private first answer", "checkpoint": 1}
+            assert first[6]["confirmable"] and not first[6]["compact_required"]
+            assert first[7]["endpoint"] == "mirror-offline" and first[7]["effort"] == "low"
+            second = invoke("second question\n/quit\n")
+            assert second[0] == {"event": "ready", "restored": True, "checkpoint": 1, "endpoint": "mirror-offline", "effort": "low"}
+            assert second[1] == {"event": "reply", "text": "private second answer", "checkpoint": 2}
+            assert second[2] == {"event": "closed"}
+            assert invoke("x" * (1024 * 1024 + 1), 1)[-1] == {"event": "error", "stage": "stdin"}
+            assert authorizations == ["Bearer private-fixture-key"] * 2
+            assert [body.get("reasoning_effort") for _, body in seen] == ["high", "low"]
+            assert all(path == "/v1/chat/completions" and not body.get("tools") for path, body in seen)
+            def rows(body):
+                return [(row["role"], row["content"] if isinstance(row["content"], str) else
+                         "".join(part["text"] for part in row["content"] if part["type"] == "text")) for row in body["messages"]]
+            first_request, second_request = [rows(body) for _, body in seen]
+            assert first_request == [("system", "<identity>\nnative fixed prompt\n</identity>"), ("user", "first question")]
+            assert second_request == first_request + [("assistant", "private first answer"), ("user", "second question")]
+            failure = invoke("third question\n/quit\n")
+            assert failure[1]["event"] == "turn_failed" and failure[1]["failure"]["http_status"] == 429, failure
+            assert failure[1]["extent"] == 2 and len(seen) == 3
+            assert failure[1]["cleanup"] is None and failure[1]["persistence"] is None
+            assert failure[-1]["event"] == "closed"
+            return
+
         if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
             command = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--show-leak-kinds=all", *command]
         result = subprocess.run(command, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,

@@ -10,6 +10,12 @@ int check_restore(std::string root, std::string descriptor_path);
 }
 #endif
 
+#ifdef PAL_NATIVE_DIALOGUE
+namespace pal::native_v1::bootstrap {
+int run_dialogue(std::string root, std::string deployment);
+}
+#endif
+
 #if defined(__EXCEPTIONS) || defined(_CPPUNWIND)
 #error Native bootstrap must compile without exceptions
 #endif
@@ -20,6 +26,9 @@ constexpr char usage[] = "Usage: pal-native check-config --runtime-root <directo
                          "       pal-native check-checkpoint --runtime-root <directory>\n"
 #ifdef PAL_NATIVE_COLD_RESTORE
                          "       pal-native check-restore --runtime-root <directory> --manifest <descriptor.json>\n"
+#endif
+#ifdef PAL_NATIVE_DIALOGUE
+                         "       pal-native dialogue --runtime-root <directory> --deployment <manifest.json>\n"
 #endif
                          "       pal-native --help\n";
 // The public inspection command reports evidence, never values from the
@@ -77,6 +86,11 @@ int main(int argc, char** argv) {
   if(argc == 6 && std::string_view(argv[1]) == "check-restore" && std::string_view(argv[2]) == "--runtime-root" && argv[3][0] &&
      std::string_view(argv[4]) == "--manifest" && argv[5][0])
     return pal::native_v1::bootstrap::check_restore(argv[3], argv[5]);
+#endif
+#ifdef PAL_NATIVE_DIALOGUE
+  if(argc == 6 && std::string_view(argv[1]) == "dialogue" && std::string_view(argv[2]) == "--runtime-root" && argv[3][0] &&
+     std::string_view(argv[4]) == "--deployment" && argv[5][0])
+    return pal::native_v1::bootstrap::run_dialogue(argv[3], argv[5]);
 #endif
   std::fputs(usage, stderr);
   return 2;
