@@ -1,0 +1,584 @@
+#include "dialogue.hpp"
+#include "../execution/owner_cell.hpp"
+#include "../prompt/model_projection.hpp"
+#include "pal_native/model_host_port.hpp"
+#include <atomic>
+#include <limits>
+#define SM_DEF "dialogue_phase.inc"
+#include "jacquard/machine.hpp"
+
+#if defined(__EXCEPTIONS) || defined(_CPPUNWIND)
+#error Native dialogue composition requires exception-disabled compilation
+#endif
+
+namespace pal::native_v1::bootstrap {
+namespace h = history;
+namespace m = model;
+namespace p = persistence;
+namespace pr = prompt;
+namespace {
+struct Phase final : jacquard::DialoguePhase::Machine<Phase> {
+  struct Rules {
+    template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, Phase&) const noexcept { return true; }
+  };
+  using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+};
+static_assert(Phase::validate_rulebook());
+using S = Phase::State;
+using E = Phase::Event;
+std::uint64_t session_identity() noexcept {
+  static std::atomic<std::uint64_t> next{1};
+  auto value = next.load(std::memory_order_relaxed);
+  while(value && value != std::numeric_limits<std::uint64_t>::max()) {
+    if(next.compare_exchange_weak(value, value + 1, std::memory_order_relaxed)) return value;
+  }
+  return 0;
+}
+DialogueFault fault(DialogueCode code) { return {code, {}}; }
+template <class T> DialogueFault fault(DialogueCode code, T evidence) { return {code, DialogueEvidence(std::move(evidence))}; }
+DialogueFault history_fault(h::TableOutcome value) { return fault(DialogueCode::history, value); }
+DialogueFault model_fault(m::Failure value) { return fault(DialogueCode::model, std::move(value)); }
+RecoveryEvidence recovery_evidence(ColdRestoreResult const& value) {
+  return {value.code, value.sequence, value.journal_failure, value.manifest_failure, value.metadata_failure, value.history_failure, value.cut_failure};
+}
+bool valid_identity(std::string const& value) noexcept {
+  return !value.empty() && value.find_first_not_of(" \t\r\n\v\f") != value.npos && value.find('\0') == value.npos && ir::valid_utf8(value);
+}
+bool text_only(ir::ResponseRef const& response) noexcept {
+  if(!response || response->finish_reason != ir::Finish::stop || response->message.role != ir::Role::assistant ||
+     response->message.state != ir::State::complete)
+    return false;
+  bool text = false;
+  for(auto const& part : response->message.parts) {
+    if(auto* item = std::get_if<ir::Text>(&part)) text |= !item->text.empty();
+    else if(!std::holds_alternative<ir::Reasoning>(part)) return false;
+  }
+  return text;
+}
+bool text_contributions(std::vector<pr::EpochContribution> const& sources) noexcept {
+  for(auto const& source : sources)
+    if(source.context) {
+      auto const& context = *source.context;
+      if(!context.body.empty()) return false;
+      for(auto const& part : context.body_parts)
+        if(!std::holds_alternative<ir::Text>(part)) return false;
+    }
+  return true;
+}
+}
+class DialogueOwner::Impl {
+  const std::thread::id owner_ = std::this_thread::get_id();
+  const std::uint64_t session_ = session_identity();
+  std::uint64_t next_ = 1;
+  Phase phase_;
+  std::unique_ptr<MemoryCheckpoint> journal_;
+  std::unique_ptr<m::ModelHostPort> model_;
+  std::unique_ptr<execution::OwnerCell<ColdMemory>> memory_;
+  struct Pending {
+    DialogueWait wait;
+    std::variant<std::uint64_t, m::ModelAsyncTicket> local;
+  };
+  std::optional<Pending> pending_;
+  struct Current {
+    DialogueInput input;
+    DialogueTurn report;
+    h::TableNumber active;
+    bool record = false, stop = false, clarified = false;
+    std::optional<pr::ModelProjection> projection;
+    std::optional<m::HostNumber> stream;
+    ir::ResponseRef staged;
+  };
+  std::optional<Current> turn_;
+  bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
+  bool available_ticket() const noexcept { return session_ && next_ && next_ < std::numeric_limits<std::uint64_t>::max(); }
+  bool exact(DialogueTicket value) const noexcept { return pending_ && pending_->wait.ticket == value; }
+
+  template <E Event, class Ticket> std::variant<DialogueWait, DialogueFault> arm(DialogueOperation operation, Ticket ticket, int fd) {
+    // Only an actual accepted producer operation creates an outer ticket.
+    DialogueWait waiting{{session_, next_++, operation}, fd};
+    pending_.emplace(Pending{waiting, ticket});
+    if(!phase_.dispatch<Event>()) return fault(DialogueCode::invariant);
+    return waiting;
+  }
+  template <E Event, class Argument> std::variant<DialogueWait, DialogueFault> model_operation(DialogueOperation operation, Argument value) {
+    if(!available_ticket()) return fault(DialogueCode::exhausted);
+    auto receipt = model_->begin_native_async(m::ModelAsyncInput(std::move(value)));
+    if(!receipt.status) return fault(DialogueCode::model, receipt.status);
+    return arm<Event>(operation, receipt.ticket, receipt.fd);
+  }
+  template <E Event> std::variant<DialogueWait, DialogueFault> storage_operation(DialogueOperation operation, MemoryCheckpointAdmission receipt) {
+    if(receipt.code != MemoryCheckpointCode::ok) return fault(DialogueCode::storage, receipt);
+    return arm<Event>(operation, receipt.ticket, receipt.fd);
+  }
+  DialogueStep report_terminal(bool healthy) {
+    if(pending_ || !turn_) return fault(DialogueCode::invariant);
+    bool moved = healthy ? phase_.dispatch<E::Finish>() : phase_.dispatch<E::Fault>();
+    if(!moved) return fault(DialogueCode::invariant);
+    turn_->report.outstanding_stream = turn_->stream;
+    auto report = std::move(turn_->report);
+    turn_.reset();
+    return report;
+  }
+  DialogueStep finish_record() {
+    auto& turn = *turn_;
+    if(turn.stream) return fault(DialogueCode::invariant);
+    if(turn.stop) turn.report.cancelled = true;
+    if(turn.report.cleanup) return report_terminal(false);
+    if(!turn.record) return report_terminal(true);
+    auto closure = memory_->write([&](ColdMemory& state) -> h::TableOutcome {
+      auto& table = *state.records;
+      bool accept = turn.staged && !turn.report.failure && !turn.report.cancelled && !turn.stop;
+      if(accept) {
+        auto observed = turn.projection->current(table);
+        if(!observed) {
+          turn.report.failure = history_fault(observed);
+          accept = false;
+        } else {
+          auto accepted = table.stream_response(turn.input.turn, turn.staged, false, turn.input.timestamp);
+          if(!accepted.outcome) {
+            turn.report.failure = history_fault(accepted.outcome);
+            accept = false;
+          }
+        }
+      }
+      auto kind = accept ? h::CloseKind::settle : turn.report.cancelled || turn.stop ? h::CloseKind::interrupt : h::CloseKind::abort;
+      h::CloseAction action{kind};
+      if(kind != h::CloseKind::settle) action.reason = kind == h::CloseKind::interrupt ? "explicit turn interruption" : "native dialogue failure";
+      auto prepared = table.prepare_record_action(turn.input.turn, std::move(action), false);
+      if(!prepared.outcome) return prepared.outcome;
+      if(!prepared.changed) return {h::TableCode::invalid, "missing exact dialogue closure"};
+      auto published = table.publish(prepared.ticket);
+      if(!published) {
+        auto aborted = table.abort(prepared.ticket);
+        if(!aborted) turn.report.cleanup = history_fault(aborted);
+      }
+      if(published && accept) turn.report.response = std::move(turn.staged);
+      return published;
+    });
+    if(!closure) {
+      if(!turn.report.cleanup) turn.report.cleanup = history_fault(closure);
+      if(!turn.report.failure) turn.report.failure = history_fault(closure);
+      return report_terminal(false);
+    }
+    turn.report.memory_closed = true;
+    auto promoted = memory_->write([](ColdMemory& memory) { return promote_closed_prefix(memory); });
+    if(!promoted.history || promoted.cut != h::Status::ok) {
+      turn.report.persistence = fault(DialogueCode::history, std::move(promoted));
+      return report_terminal(false);
+    }
+    if(!available_ticket()) {
+      turn.report.persistence = fault(DialogueCode::exhausted);
+      return report_terminal(false);
+    }
+    auto receipt = memory_->write([&](ColdMemory& state) { return journal_->begin_save(state, "resident_checkpoint"); });
+    auto operation = storage_operation<E::Save>(DialogueOperation::save, receipt);
+    if(auto* error = std::get_if<DialogueFault>(&operation)) {
+      turn.report.persistence = std::move(*error);
+      if(pending_) return fault(DialogueCode::invariant);
+      return report_terminal(false);
+    }
+    return std::get<DialogueWait>(std::move(operation));
+  }
+  DialogueStep fail_before_stream(DialogueFault error) {
+    turn_->report.failure = std::move(error);
+    return finish_record();
+  }
+  DialogueStep schedule_measure() {
+    auto& turn = *turn_;
+    auto projection = memory_->write([&](ColdMemory& state) {
+      return pr::ModelProjection::capture(*state.records, {{"", turn.input.turn, turn.active}, turn.input.policy, turn.input.surface, turn.input.limits});
+    });
+    if(auto* error = std::get_if<h::TableOutcome>(&projection)) return fail_before_stream(history_fault(*error));
+    turn.projection = std::get<pr::ModelProjection>(std::move(projection));
+    turn.clarified = false;
+    auto operation = model_operation<E::Measure>(DialogueOperation::prepare, turn.projection->preparation());
+    if(auto* error = std::get_if<DialogueFault>(&operation)) {
+      if(pending_) return fault(DialogueCode::invariant);
+      return fail_before_stream(std::move(*error));
+    }
+    return std::get<DialogueWait>(std::move(operation));
+  }
+  DialogueStep observe(std::optional<m::TextDelta> delta = {}) {
+    auto& turn = *turn_;
+    auto operation = model_operation<E::Observe>(DialogueOperation::observe, m::AsyncObserve{*turn.stream, turn.input.stream});
+    if(auto* error = std::get_if<DialogueFault>(&operation)) {
+      if(pending_) return fault(DialogueCode::invariant);
+      turn.report.failure = std::move(*error);
+      // Opening has already produced a live stream. Join directly;
+      // never invent an observation admission that did not happen.
+      return join_stream();
+    }
+    auto wait = std::get<DialogueWait>(std::move(operation));
+    if(!turn.stop) wait.delta = std::move(delta);
+    return wait;
+  }
+  DialogueStep join_stream() {
+    auto& turn = *turn_;
+    auto operation = model_operation<E::Join>(DialogueOperation::join, m::AsyncClose{*turn.stream});
+    if(auto* error = std::get_if<DialogueFault>(&operation)) {
+      turn.report.cleanup = std::move(*error);
+      if(pending_) return fault(DialogueCode::invariant);
+      // Keep physical stream evidence with the host, and do not publish
+      // or persist a purportedly finished turn.
+      return report_terminal(false);
+    }
+    return std::get<DialogueWait>(std::move(operation));
+  }
+  DialogueStep prepared(m::HostCataloguePrepared value) {
+    auto& turn = *turn_;
+    if(turn.report.cleanup) return report_terminal(false);
+    if(turn.stop) {
+      turn.report.cancelled = true;
+      return finish_record();
+    }
+    if(turn.clarified) {
+      // The old read-only result was actually consumed. The new explicit
+      // user input has changed R; no provider generation was submitted.
+      return schedule_measure();
+    }
+    auto bound = memory_->write([&](ColdMemory& state) {
+      return turn.projection->bind(*state.records, std::move(value), std::move(turn.input.mount), turn.input.timeout_ms, turn.input.stream);
+    });
+    if(auto* error = std::get_if<h::TableOutcome>(&bound)) return fail_before_stream(history_fault(*error));
+    if(auto* error = std::get_if<m::Failure>(&bound)) return fail_before_stream(model_fault(std::move(*error)));
+    if(auto* refusal = std::get_if<m::HostCataloguePrepared>(&bound)) return fail_before_stream(fault(DialogueCode::model, std::move(*refusal)));
+    auto operation = model_operation<E::Open>(DialogueOperation::open,
+                                              m::RetainedGenerate{std::get<m::GenerateOpening>(std::move(bound)), turn.input.response_id, turn.input.stream});
+    if(auto* error = std::get_if<DialogueFault>(&operation)) {
+      if(pending_) return fault(DialogueCode::invariant);
+      return fail_before_stream(std::move(*error));
+    }
+    // Submission is not inferred from an admitted FF operation.
+    turn.report.extent = m::Extent::unknown;
+    return std::get<DialogueWait>(std::move(operation));
+  }
+  DialogueStep opened(m::HostGenerateResult value) {
+    auto& turn = *turn_;
+    if(auto* error = std::get_if<m::Failure>(&value)) {
+      turn.report.extent = error->extent;
+      return fail_before_stream(model_fault(std::move(*error)));
+    }
+    if(auto* refusal = std::get_if<m::MountReply>(&value)) {
+      turn.report.extent = m::Extent::not_submitted;
+      return fail_before_stream(fault(DialogueCode::model, std::move(*refusal)));
+    }
+    auto accepted = std::get<m::HostOpened>(std::move(value));
+    turn.stream = accepted.id;
+    return observe();
+  }
+  DialogueStep observed(m::Observed value) {
+    auto& turn = *turn_;
+    auto* observation = std::get_if<m::HostObservation>(&value);
+    if(!observation) {
+      turn.report.failure = fault(DialogueCode::unsupported_response);
+      return join_stream();
+    }
+    auto& semantic = observation->value;
+    if(auto* result = std::get_if<m::Completed>(&semantic)) {
+      turn.report.extent = m::Extent::submitted;
+      if(text_only(result->response)) turn.staged = std::move(result->response);
+      else turn.report.failure = fault(DialogueCode::unsupported_response);
+      if(turn.stop) turn.report.cancelled = true;
+      return join_stream();
+    }
+    if(auto* failure = std::get_if<m::Failure>(&semantic)) {
+      turn.report.extent = failure->extent;
+      turn.report.failure = model_fault(std::move(*failure));
+      return join_stream();
+    }
+    if(std::holds_alternative<m::Cancelled>(semantic)) {
+      turn.report.cancelled = true;
+      return join_stream();
+    }
+    if(auto* activity = std::get_if<m::Activity>(&semantic)) {
+      if(activity->wire_send || activity->http_status || activity->first_socket_frame) turn.report.extent = m::Extent::submitted;
+      return observe();
+    }
+    if(auto* delta = std::get_if<m::TextDelta>(&semantic)) {
+      turn.report.extent = m::Extent::submitted;
+      return observe(std::move(*delta));
+    }
+    if(std::holds_alternative<m::ReasoningDelta>(semantic)) {
+      turn.report.extent = m::Extent::submitted;
+      return observe();
+    }
+    if(auto* item = std::get_if<m::ItemCommitted>(&semantic); item && (item->kind == m::ItemKind::message || item->kind == m::ItemKind::reasoning)) {
+      turn.report.extent = m::Extent::submitted;
+      return observe();
+    }
+    // No tool call, other completion kind, or provider item grants another
+    // operation. This owner has only an explicit user text round.
+    turn.report.failure = fault(DialogueCode::unsupported_response);
+    return join_stream();
+  }
+  DialogueStep joined(m::CloseResult value) {
+    auto& turn = *turn_;
+    if(auto* failure = std::get_if<m::Failure>(&value)) {
+      turn.report.cleanup = model_fault(std::move(*failure));
+      return report_terminal(false);
+    }
+    turn.report.joined = std::get<m::Joined>(std::move(value));
+    turn.stream.reset();
+    if(turn.stop) turn.report.cancelled = true;
+    return finish_record();
+  }
+  DialogueStep restored(MemoryRestoreJoin value) {
+    if(!value.transport.ok() || !value.recovery) {
+      if(!phase_.dispatch<E::Fault>()) return fault(DialogueCode::invariant);
+      return fault(DialogueCode::storage, value.transport);
+    }
+    auto result = std::move(*value.recovery);
+    std::unique_ptr<ColdMemory> memory;
+    bool existed = result.code == ColdRestoreCode::prepared;
+    if(existed) memory = std::move(result.memory);
+    else if(result.code == ColdRestoreCode::absent) {
+      auto empty = empty_memory();
+      if(auto* code = std::get_if<ColdRestoreCode>(&empty)) {
+        result.code = *code;
+        if(!phase_.dispatch<E::Fault>()) return fault(DialogueCode::invariant);
+        return fault(DialogueCode::recovery, recovery_evidence(result));
+      }
+      memory = std::get<std::unique_ptr<ColdMemory>>(std::move(empty));
+    }
+    auto reject = [&](DialogueFault error) -> DialogueStep {
+      if(!phase_.dispatch<E::Fault>()) return fault(DialogueCode::invariant);
+      return error;
+    };
+    if(!memory || !memory->records || !memory->cut || !memory->metadata) return reject(fault(DialogueCode::recovery, recovery_evidence(result)));
+    if(!memory->references.outcome || !memory->references.references.empty() || memory->references.legacy) return reject(fault(DialogueCode::reference_owner));
+    auto index = memory->records->index();
+    if(!index.outcome) return reject(history_fault(index.outcome));
+    for(auto const& key : index.keys) {
+      auto active = memory->records->is_active(key.id);
+      if(!active.outcome) return reject(history_fault(active.outcome));
+      if(active.seen) return reject(fault(DialogueCode::active_history));
+    }
+    memory_ = std::make_unique<execution::OwnerCell<ColdMemory>>(std::move(*memory));
+    if(!phase_.dispatch<E::Restored>()) return fault(DialogueCode::invariant);
+    return DialogueStarted{result.sequence, existed};
+  }
+  DialogueStep saved(MemorySaveJoin value) {
+    auto& report = turn_->report;
+    if(!value.transport.ok() || !value.reply.failure.ok()) {
+      report.persistence = fault(DialogueCode::storage, value.transport.ok() ? value.reply.failure : value.transport);
+      return report_terminal(false);
+    }
+    report.checkpoint = DialogueCheckpoint{value.reply.sequence, value.reply.changed};
+    return report_terminal(true);
+  }
+
+public:
+  Impl(std::string root, p::Key key, ColdRestoreInput descriptors, unsigned capacity)
+      : journal_(std::make_unique<MemoryCheckpoint>(std::move(root), std::move(key), std::move(descriptors))),
+        model_(std::make_unique<m::ModelHostPort>(capacity)) {}
+  DialogueStep start() {
+    if(!on_owner()) return fault(DialogueCode::wrong_owner);
+    if(phase_.state() != S::Boot || pending_) return fault(DialogueCode::busy);
+    if(!available_ticket()) return fault(DialogueCode::exhausted);
+    auto status = model_->status();
+    if(!status) {
+      if(!phase_.dispatch<E::Fault>()) return fault(DialogueCode::invariant);
+      return fault(DialogueCode::model, status);
+    }
+    auto receipt = storage_operation<E::Restore>(DialogueOperation::restore, journal_->begin_restore());
+    if(auto* error = std::get_if<DialogueFault>(&receipt)) {
+      if(!pending_ && !phase_.dispatch<E::Fault>()) return fault(DialogueCode::invariant);
+      return std::move(*error);
+    }
+    return std::get<DialogueWait>(std::move(receipt));
+  }
+  std::variant<m::HostCatalogReceipt, DialogueFault> configure(m::HostCatalogUpdate input) {
+    if(!on_owner()) return fault(DialogueCode::wrong_owner);
+    if(phase_.state() != S::Ready || pending_) return fault(DialogueCode::busy);
+    return model_->configure_catalog(std::move(input));
+  }
+  std::variant<pr::EpochObservation, DialogueFault> epoch() {
+    if(!on_owner()) return fault(DialogueCode::wrong_owner);
+    if(phase_.state() != S::Ready || pending_) return fault(DialogueCode::busy);
+    auto value = memory_->read([](ColdMemory const& memory) { return pr::observe_epoch(*memory.records, *memory.cut); });
+    if(auto* error = std::get_if<pr::EpochFailure>(&value)) return fault(DialogueCode::prompt, *error);
+    return std::get<pr::EpochObservation>(std::move(value));
+  }
+  DialogueStep begin(DialogueInput input) {
+    if(!on_owner()) return fault(DialogueCode::wrong_owner);
+    if(phase_.state() != S::Ready || pending_ || turn_) return fault(DialogueCode::busy);
+    if(!available_ticket()) return fault(DialogueCode::exhausted);
+    if(!valid_identity(input.turn) || !valid_identity(input.message) || !valid_identity(input.response_id) || !ir::valid_utf8(input.text) ||
+       !ir::valid_utf8(input.timestamp) || !input.timeout_ms || input.surface.policy.tool_choice != "none" || !input.surface.suffix.empty() ||
+       !input.surface.request_instructions.empty() || input.policy.persist || !text_contributions(input.contributions))
+      return fault(DialogueCode::invalid);
+    auto actual = epoch();
+    if(auto* error = std::get_if<DialogueFault>(&actual)) return *error;
+    if(!input.epoch.same(std::get<pr::EpochObservation>(actual))) return fault(DialogueCode::stale);
+    if(!phase_.dispatch<E::Begin>()) return fault(DialogueCode::invariant);
+    auto id = input.turn;
+    turn_.emplace(Current{std::move(input), {std::move(id)}});
+    auto& turn = *turn_;
+    auto opening = memory_->write([&](ColdMemory& state) {
+      auto& table = *state.records;
+      auto prepared = table.prepare_opening(
+          turn.input.turn, {"{}", h::IngressText{turn.input.message, std::move(turn.input.text), "{}", "user_request"}, turn.input.timestamp, std::string{}},
+          false);
+      if(prepared.outcome && !prepared.changed) prepared.outcome = {h::TableCode::duplicate, "dialogue opening already exists"};
+      if(prepared.outcome) {
+        prepared.outcome = table.publish(prepared.ticket);
+        if(!prepared.outcome) {
+          auto aborted = table.abort(prepared.ticket);
+          if(!aborted) turn.report.cleanup = history_fault(aborted);
+        }
+      }
+      return prepared;
+    });
+    if(!opening.outcome) return fail_before_stream(history_fault(opening.outcome));
+    turn.record = true;
+    turn.active = opening.token;
+    auto prepared = memory_->write([&](ColdMemory& state) -> pr::EpochResult {
+      auto value = pr::prepare_epoch(
+          *state.records, *state.cut,
+          {turn.input.epoch, turn.input.turn, turn.input.boundary, turn.active, std::move(turn.input.contributions), turn.input.reminders}, false);
+      if(auto* accepted = std::get_if<pr::EpochPrepared>(&value); accepted && accepted->mutation.changed) {
+        if(auto error = pr::validate_epoch(*state.records, *state.cut, accepted->observed, accepted->turn, accepted->active)) {
+          auto aborted = state.records->abort(accepted->mutation.ticket);
+          if(!aborted) turn.report.cleanup = history_fault(aborted);
+          return *error;
+        }
+        auto published = state.records->publish(accepted->mutation.ticket);
+        if(!published) {
+          auto aborted = state.records->abort(accepted->mutation.ticket);
+          if(!aborted) turn.report.cleanup = history_fault(aborted);
+          return pr::EpochFailure{pr::EpochCode::history, published};
+        }
+      }
+      return value;
+    });
+    if(auto* error = std::get_if<pr::EpochFailure>(&prepared)) return fail_before_stream(fault(DialogueCode::prompt, *error));
+    auto prompt = std::get<pr::EpochPrepared>(std::move(prepared));
+    turn.active = prompt.mutation.token;
+    turn.input.surface.request_instructions = std::move(prompt.reminder);
+    return schedule_measure();
+  }
+  std::variant<DialogueClarified, DialogueFault> clarify(DialogueTicket ticket, std::vector<DialogueClarification> values, std::string timestamp) {
+    if(!on_owner()) return fault(DialogueCode::wrong_owner);
+    if(!exact(ticket)) return fault(DialogueCode::stale);
+    if(phase_.state() != S::Preparing || !turn_ || turn_->stop) return fault(DialogueCode::busy);
+    if(values.empty() || values.size() > 64 || !ir::valid_utf8(timestamp)) return fault(DialogueCode::invalid);
+    h::InterjectionAppend input{{}, false, std::move(timestamp), turn_->input.turn};
+    input.members.reserve(values.size());
+    for(auto& value : values) {
+      if(!valid_identity(value.message) || !ir::valid_utf8(value.text) || !ir::valid_utf8(value.timestamp)) return fault(DialogueCode::invalid);
+      input.members.emplace_back(
+          h::InterjectionMember{h::IngressText{std::move(value.message), std::move(value.text), "{}", "user_request"}, std::move(value.timestamp)});
+    }
+    auto result = memory_->write([&](ColdMemory& memory) {
+      auto prepared = memory.records->prepare_interjection(turn_->input.turn, std::move(input), false);
+      if(prepared.outcome && prepared.changed) {
+        prepared.outcome = memory.records->publish(prepared.ticket);
+        if(!prepared.outcome) {
+          auto aborted = memory.records->abort(prepared.ticket);
+          if(!aborted) turn_->report.cleanup = history_fault(aborted);
+        }
+      }
+      return prepared;
+    });
+    if(!result.outcome) return history_fault(result.outcome);
+    if(result.changed) {
+      turn_->active = result.token;
+      turn_->clarified = true;
+    }
+    return DialogueClarified{result.changed};
+  }
+  std::optional<DialogueFault> stop(DialogueTicket ticket) {
+    if(!on_owner()) return fault(DialogueCode::wrong_owner);
+    if(!exact(ticket)) return fault(DialogueCode::stale);
+    auto phase = phase_.state();
+    if(!turn_ || (phase != S::Preparing && phase != S::Opening && phase != S::Observing && phase != S::Joining)) return fault(DialogueCode::busy);
+    turn_->stop = true;
+    return {};
+  }
+  DialogueStep advance(DialogueTicket ticket) {
+    if(!on_owner()) return fault(DialogueCode::wrong_owner);
+    if(!exact(ticket)) return fault(DialogueCode::stale);
+    if(auto* local = std::get_if<std::uint64_t>(&pending_->local)) {
+      if(ticket.operation == DialogueOperation::restore) {
+        auto value = journal_->take_restore(*local);
+        if(!value.ready) return value.transport.ok() ? DialogueStep(pending_->wait) : DialogueStep(fault(DialogueCode::storage, value.transport));
+        pending_.reset();
+        return restored(std::move(value));
+      }
+      if(ticket.operation == DialogueOperation::save) {
+        auto value = journal_->take_save(*local);
+        if(!value.ready) return value.transport.ok() ? DialogueStep(pending_->wait) : DialogueStep(fault(DialogueCode::storage, value.transport));
+        pending_.reset();
+        return saved(std::move(value));
+      }
+      return fault(DialogueCode::invariant);
+    }
+    auto value = model_->take_native_async(std::get<m::ModelAsyncTicket>(pending_->local));
+    if(!value.status) return fault(DialogueCode::model, value.status); // exact pending credit remains
+    if(!value.value) return pending_->wait;
+    pending_.reset();
+    auto& result = *value.value;
+    switch(ticket.operation) {
+    case DialogueOperation::prepare:
+      if(auto* item = std::get_if<m::HostCataloguePrepared>(&result)) return prepared(std::move(*item));
+      break;
+    case DialogueOperation::open:
+      if(auto* item = std::get_if<m::HostGenerateResult>(&result)) return opened(std::move(*item));
+      break;
+    case DialogueOperation::observe:
+      if(auto* item = std::get_if<m::Observed>(&result)) return observed(std::move(*item));
+      break;
+    case DialogueOperation::join:
+      if(auto* item = std::get_if<m::CloseResult>(&result)) return joined(std::move(*item));
+      break;
+    default:
+      break;
+    }
+    // An impossible receipt alternative is never treated as a successful
+    // completion or an admission to send again.
+    if(turn_) {
+      turn_->report.cleanup = fault(DialogueCode::invariant);
+      return report_terminal(false);
+    }
+    return fault(DialogueCode::invariant);
+  }
+  DialogueClose close() {
+    if(!on_owner()) return {false, fault(DialogueCode::wrong_owner)};
+    if(phase_.state() == S::Closed) return {true, {}};
+    if(pending_ || turn_ || (phase_.state() != S::Boot && phase_.state() != S::Ready && phase_.state() != S::Faulted))
+      return {false, fault(DialogueCode::busy)};
+    if(model_) {
+      auto joined = model_->shutdown();
+      if(!joined) {
+        if(phase_.state() != S::Faulted && !phase_.dispatch<E::Fault>()) return {false, fault(DialogueCode::invariant)};
+        return {false, fault(DialogueCode::model, joined)};
+      }
+      model_.reset();
+    }
+    if(journal_) {
+      auto closed = journal_->close();
+      if(!closed.ok()) {
+        if(phase_.state() != S::Faulted && !phase_.dispatch<E::Fault>()) return {false, fault(DialogueCode::invariant)};
+        return {false, fault(DialogueCode::storage, closed)};
+      }
+      journal_.reset();
+    }
+    memory_.reset();
+    if(!phase_.dispatch<E::Close>()) return {false, fault(DialogueCode::invariant)};
+    return {true, {}};
+  }
+};
+DialogueOwner::DialogueOwner(std::string root, p::Key key, ColdRestoreInput descriptors, unsigned capacity)
+    : impl_(std::make_unique<Impl>(std::move(root), std::move(key), std::move(descriptors), capacity)) {}
+DialogueOwner::~DialogueOwner() = default;
+DialogueStep DialogueOwner::start() { return impl_->start(); }
+std::variant<m::HostCatalogReceipt, DialogueFault> DialogueOwner::configure(m::HostCatalogUpdate input) { return impl_->configure(std::move(input)); }
+std::variant<pr::EpochObservation, DialogueFault> DialogueOwner::epoch() { return impl_->epoch(); }
+DialogueStep DialogueOwner::begin(DialogueInput input) { return impl_->begin(std::move(input)); }
+DialogueStep DialogueOwner::advance(DialogueTicket ticket) { return impl_->advance(ticket); }
+std::variant<DialogueClarified, DialogueFault> DialogueOwner::clarify(DialogueTicket ticket, std::vector<DialogueClarification> values, std::string timestamp) {
+  return impl_->clarify(ticket, std::move(values), std::move(timestamp));
+}
+std::optional<DialogueFault> DialogueOwner::stop(DialogueTicket ticket) { return impl_->stop(ticket); }
+DialogueClose DialogueOwner::close() { return impl_->close(); }
+}

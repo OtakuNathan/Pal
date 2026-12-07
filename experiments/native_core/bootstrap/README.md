@@ -121,3 +121,58 @@ reference-bearing captures until the enclosing result-retention contract
 is joined. It neither discards references nor writes another module's
 opaque payload. This is an actual native storage composition, not yet
 global resident checkpoint orchestration or a new production entry point.
+
+### Independent native ordinary-dialogue owner
+
+The actual exception-disabled `pal_native_dialogue` library owns one
+ordinary-dialogue graph (`DialogueOwner`), including ModelHostPort,
+MemoryCheckpoint and the uniquely owned native History/Memory graph.
+Startup consumes the existing authenticated read receipt. Absence creates
+native identities and an empty graph; existing result references or
+unresolved active history require their actual enclosing owner contracts
+and are explicitly refused by this composition.
+
+The resident-affine embedding supplies explicit authored text,
+contribution values, catalogue policy/binding and timeout. The owner
+opens History, compiles or reuses its committed prompt epoch, captures a
+native retained projection and submits the actual FF model preparation.
+Its generated `DialoguePhase` relation owns the lifecycle. The sole
+outstanding operation is represented by an exact session/operation
+ticket and a wake descriptor; the embedding loop watches readiness and
+calls `advance`. No blocking model wait or serialized compatibility
+request is needed. The producer lanes retain their own physical tickets;
+a stale or foreign outer ticket cannot consume them.
+
+An explicit user clarification before submission is published through
+the native interjection transaction. The old measurement must physically
+join before a new read-only measurement; only the current one may open
+generation. A requested stop is latched before submission or until the
+terminal model boundary. The owner accepts only a terminal ordinary text
+response after physically joining its stream. Unsolicited tool or other
+unsupported response kinds are refused; there is no tool surface or
+automatic subsequent generation.
+
+Closure settles or records the actual failure/interruption in History,
+promotes the real closed prefix without changing the compact generation,
+and submits the native incremental checkpoint. A turn reports exact
+model submission extent, separate business/cleanup/persistence failures,
+terminal join, memory closure and durable checkpoint receipt. Failed
+persistence fences further dialogue until external recovery; it is not
+automatically retried. Cold shutdown joins the model and storage owners
+before reporting closure. A lost/unjoined/unknown operation never
+becomes a successful terminal result.
+
+The independent fixture uses the real library and libuv readiness only;
+the fixture does not implement the turn business steps. JSON/SSE and
+provider refusal, cancellation, stale measurement, unanswered active
+recovery and stale journal tests run on private authenticated roots.
+Formal verification uses the pinned Jacquard/TLC checker:
+
+```sh
+python experiments/native_core/spec/check_dialogue.py \
+  --jacquard <pinned-jacquard> --jar <approved-tla2tools.jar> --output <build-dir>
+```
+
+This is an independent ordinary-dialogue composition, not the complete
+production Resident/TurnProgram, tool/control/plugin lifecycle,
+compact/count continuation, or Bunshin integration.

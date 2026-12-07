@@ -1,0 +1,47 @@
+\* GENERATED from dialogue_phase.inc -- DO NOT EDIT
+\* Extend DialoguePhase in a separate module for business properties.
+---- MODULE DialoguePhase ----
+
+VARIABLES state, event
+
+States == {"Boot", "Restoring", "Ready", "Preparing", "Opening", "Observing", "Joining", "Saving", "Faulted", "Closed"}
+Events == {"Restore", "Restored", "Begin", "Measure", "Open", "Observe", "Join", "Save", "Finish", "Fault", "Close"}
+AllowedTerminals == {"Closed"}
+
+Init == state = "Boot" /\ event = "NONE"
+
+Next ==
+  \/ /\ state = "Boot" /\ state' = "Restoring" /\ event' = "Restore"
+  \/ /\ state = "Restoring" /\ state' = "Ready" /\ event' = "Restored"
+  \/ /\ state = "Ready" /\ state' = "Preparing" /\ event' = "Begin"
+  \/ /\ state = "Preparing" /\ state' = "Preparing" /\ event' = "Measure"
+  \/ /\ state = "Preparing" /\ state' = "Opening" /\ event' = "Open"
+  \/ /\ state = "Opening" /\ state' = "Observing" /\ event' = "Observe"
+  \/ /\ state = "Opening" /\ state' = "Joining" /\ event' = "Join"
+  \/ /\ state = "Observing" /\ state' = "Observing" /\ event' = "Observe"
+  \/ /\ state = "Observing" /\ state' = "Joining" /\ event' = "Join"
+  \/ /\ state = "Preparing" /\ state' = "Saving" /\ event' = "Save"
+  \/ /\ state = "Opening" /\ state' = "Saving" /\ event' = "Save"
+  \/ /\ state = "Joining" /\ state' = "Saving" /\ event' = "Save"
+  \/ /\ state = "Preparing" /\ state' = "Ready" /\ event' = "Finish"
+  \/ /\ state = "Saving" /\ state' = "Ready" /\ event' = "Finish"
+  \/ /\ state = "Boot" /\ state' = "Faulted" /\ event' = "Fault"
+  \/ /\ state = "Restoring" /\ state' = "Faulted" /\ event' = "Fault"
+  \/ /\ state = "Ready" /\ state' = "Faulted" /\ event' = "Fault"
+  \/ /\ state = "Preparing" /\ state' = "Faulted" /\ event' = "Fault"
+  \/ /\ state = "Opening" /\ state' = "Faulted" /\ event' = "Fault"
+  \/ /\ state = "Observing" /\ state' = "Faulted" /\ event' = "Fault"
+  \/ /\ state = "Joining" /\ state' = "Faulted" /\ event' = "Fault"
+  \/ /\ state = "Saving" /\ state' = "Faulted" /\ event' = "Fault"
+  \/ /\ state = "Boot" /\ state' = "Closed" /\ event' = "Close"
+  \/ /\ state = "Ready" /\ state' = "Closed" /\ event' = "Close"
+  \/ /\ state = "Faulted" /\ state' = "Closed" /\ event' = "Close"
+
+TypeOK == state \in States /\ event \in (Events \cup {"NONE"})
+
+\* Only declared terminals may lack a state-changing successor.
+\* Guards are abstracted away; this is not a liveness property.
+NoStuck == state \in AllowedTerminals \/ ENABLED (Next /\ state' # state)
+
+Spec == Init /\ [][Next]_<<state, event>>
+====

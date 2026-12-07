@@ -54,6 +54,19 @@ struct ColdRestoreResult {
   std::unique_ptr<ColdMemory> memory;
 };
 
+// Fresh owner graph is created only after authenticated absence, using
+// the same native identity owner as legacy root migration.
+[[nodiscard]] std::variant<std::unique_ptr<ColdMemory>, ColdRestoreCode> empty_memory() noexcept;
+struct PrefixPromotion {
+  history::TableOutcome history;
+  history::Status cut = history::Status::ok;
+  std::optional<history::Status> abort;
+  bool promoted = false;
+};
+// Capture the actual closed prefix on the owner thread; no epoch/compact
+// generation changes and no external I/O in this publication.
+[[nodiscard]] PrefixPromotion promote_closed_prefix(ColdMemory&) noexcept;
+
 // Consume the actual durable read receipt, not a reconstructed JSON DTO.
 // Failure returns no candidate. No external effect or live publication.
 [[nodiscard]] ColdRestoreResult prepare_cold_restore(persistence::Reply journal, ColdRestoreInput input) noexcept;

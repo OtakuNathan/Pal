@@ -1,0 +1,123 @@
+#pragma once
+#include "memory_checkpoint.hpp"
+#include "../prompt/epoch.hpp"
+#include "pal_native/model_host_values.hpp"
+
+namespace pal::native_v1::bootstrap {
+// Explicit human text input, not an agent task or execution capability.
+// The ordinary dialogue service does not expose a tool surface or use a
+// provider response to initiate another generation.
+enum class DialogueCode {
+  wrong_owner,
+  busy,
+  stale,
+  invalid,
+  exhausted,
+  invariant,
+  model,
+  storage,
+  history,
+  prompt,
+  recovery,
+  reference_owner,
+  active_history,
+  unsupported_response
+};
+struct RecoveryEvidence {
+  ColdRestoreCode code;
+  std::uint64_t sequence;
+  persistence::Failure journal;
+  persistence::manifest::RecoveryCode manifest;
+  persistence::memory_metadata::Code metadata;
+  history::TableOutcome history;
+  history::Status cut;
+};
+using DialogueEvidence =
+    std::variant<std::monostate, model::HostInit, model::PollStatus, model::Failure, model::MountReply, model::HostCataloguePrepared, model::RegistryJoin,
+                 MemoryCheckpointAdmission, persistence::Failure, history::TableOutcome, prompt::EpochFailure, RecoveryEvidence, PrefixPromotion>;
+struct DialogueFault {
+  DialogueCode code;
+  DialogueEvidence evidence{};
+};
+enum class DialogueOperation { restore, prepare, open, observe, join, save };
+struct DialogueTicket {
+  std::uint64_t session{}, sequence{};
+  DialogueOperation operation{};
+  friend bool operator==(DialogueTicket, DialogueTicket) = default;
+};
+struct DialogueWait {
+  DialogueTicket ticket;
+  int fd = -1;
+  std::optional<model::TextDelta> delta;
+};
+struct DialogueStarted {
+  std::uint64_t sequence;
+  bool restored;
+};
+struct DialogueCheckpoint {
+  std::uint64_t sequence;
+  bool changed;
+};
+struct DialogueTurn {
+  std::string turn;
+  model::Extent extent = model::Extent::not_submitted;
+  bool cancelled = false;
+  bool memory_closed = false;
+  ir::ResponseRef response{};
+  std::optional<DialogueFault> failure, cleanup, persistence;
+  std::optional<DialogueCheckpoint> checkpoint;
+  std::optional<model::Joined> joined;
+  std::optional<model::HostNumber> outstanding_stream;
+};
+using DialogueStep = std::variant<DialogueWait, DialogueStarted, DialogueTurn, DialogueFault>;
+struct DialogueInput {
+  std::string turn, message, text, timestamp, response_id, boundary;
+  prompt::EpochObservation epoch;
+  std::vector<prompt::EpochContribution> contributions;
+  prompt::RuntimePlacement reminders = prompt::RuntimePlacement::history;
+  model::HostGenerationPolicyQuery policy;
+  model::budget::Surface surface;
+  model::budget::Limits limits;
+  model::MountRequest mount;
+  std::uint32_t timeout_ms = 30000;
+  bool stream = false;
+};
+struct DialogueClarification {
+  std::string message, text, timestamp;
+};
+struct DialogueClarified {
+  bool changed;
+};
+struct DialogueClose {
+  bool closed = false;
+  std::optional<DialogueFault> failure;
+};
+
+// One uniquely owned, native resident-affine Memory/Prompt/Model graph.
+// Only typed receipt values cross the FF lanes. The embedding loop watches
+// the returned fd and joins the exact ticket; no busy waiting or Python
+// service/reconstructed request is involved. Cold configuration and final
+// host shutdown are separate from the asynchronous turn path.
+class DialogueOwner final {
+  class Impl;
+  std::unique_ptr<Impl> impl_;
+
+public:
+  DialogueOwner(std::string root, persistence::Key key, ColdRestoreInput descriptors, unsigned model_capacity);
+  ~DialogueOwner();
+  DialogueOwner(DialogueOwner const&) = delete;
+  DialogueOwner& operator=(DialogueOwner const&) = delete;
+  [[nodiscard]] DialogueStep start();
+  [[nodiscard]] std::variant<model::HostCatalogReceipt, DialogueFault> configure(model::HostCatalogUpdate);
+  [[nodiscard]] std::variant<prompt::EpochObservation, DialogueFault> epoch();
+  [[nodiscard]] DialogueStep begin(DialogueInput);
+  [[nodiscard]] DialogueStep advance(DialogueTicket);
+  // Explicit user clarification while preparation is outstanding. The
+  // current measurement is joined before a new read-only measurement.
+  [[nodiscard]] std::variant<DialogueClarified, DialogueFault> clarify(DialogueTicket, std::vector<DialogueClarification>, std::string timestamp);
+  // Latch the current explicit turn only. Stop is observed before
+  // submission or at the terminal model boundary, never a hidden retry.
+  [[nodiscard]] std::optional<DialogueFault> stop(DialogueTicket);
+  [[nodiscard]] DialogueClose close();
+};
+}

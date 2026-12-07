@@ -23,6 +23,36 @@ std::optional<std::string> random_identity(std::string prefix) noexcept {
   return prefix;
 }
 }
+std::variant<std::unique_ptr<ColdMemory>, ColdRestoreCode> empty_memory() noexcept {
+  auto incarnation = random_identity("inc-");
+  auto cut_id = random_identity("cut-");
+  if(!incarnation || !cut_id) return ColdRestoreCode::cut_identity;
+  auto value = std::make_unique<ColdMemory>();
+  value->records = std::make_unique<history::TurnTable>();
+  value->metadata = std::make_unique<persistence::memory_metadata::Owner>();
+  value->cut = std::make_unique<history::CutAuthority>(history::OwnerStamp{std::move(*incarnation), std::move(*cut_id)});
+  return value;
+}
+PrefixPromotion promote_closed_prefix(ColdMemory& memory) noexcept {
+  using namespace history;
+  if(!memory.records || !memory.cut) return {{TableCode::invalid, "missing native history owner"}};
+  auto current = memory.cut->read();
+  if(current.status != Status::ok || !current.stamp) return {{}, current.status == Status::ok ? Status::invalid : current.status};
+  auto const& prior = *current.stamp;
+  SubmissionPosition start{prior.whole, prior.intra};
+  auto target = memory.records->promotable(start, false);
+  if(!target.outcome) return {target.outcome};
+  if(target.position == start) return {};
+  if(prior.revision == std::numeric_limits<std::uint64_t>::max()) return {{}, Status::exhausted};
+  auto identity = random_identity("cut-");
+  if(!identity) return {{}, Status::invalid};
+  auto next = OwnerStamp{prior.incarnation, std::move(*identity), target.position.whole, target.position.intra, prior.revision + 1, prior.generation};
+  auto prepared = memory.cut->prepare(Change::promote, prior, std::move(next));
+  if(prepared.status != Status::ok) return {{}, prepared.status};
+  auto published = memory.cut->publish(prepared.ticket);
+  if(published.status != Status::ok) return {{}, published.status, memory.cut->abort(prepared.ticket)};
+  return {{}, Status::ok, {}, true};
+}
 ColdRestoreResult prepare_cold_restore(persistence::Reply journal, ColdRestoreInput input) noexcept {
   using namespace history;
   using namespace persistence;
