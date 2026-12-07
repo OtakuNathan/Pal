@@ -24,12 +24,28 @@ inline Json make_payload(WriteQuery query) {
                           {"cleanup_status", std::move(row.cleanup_status)},
                           {"created_at", std::move(row.created_at)}};
   }
-  return {{"context_epoch", query.context_epoch}, {"background_handoff_ids", std::move(query.background_ids)}, {"compaction_receipts", std::move(receipts)}};
+  Json root = nullptr;
+  if(query.history_root) {
+    auto state = std::move(*query.history_root);
+    Json abandoned = nullptr;
+    if(state.abandoned) abandoned = {{"run_id", std::move(state.abandoned->run_id)}, {"phase", std::move(state.abandoned->phase)}};
+    root = {{"incarnation", std::move(state.incarnation)},
+            {"left_generation", state.left_generation},
+            {"cut",
+             {{"turn_count", state.turn_count}, {"intra_messages", state.intra_messages}, {"revision", state.revision}, {"cut_id", std::move(state.cut_id)}}},
+            {"abandoned_run", std::move(abandoned)}};
+  }
+  return {{"context_epoch", query.context_epoch},
+          {"background_handoff_ids", std::move(query.background_ids)},
+          {"compaction_receipts", std::move(receipts)},
+          {"history_root", std::move(root)}};
 }
 // The packed shell and typed metadata cannot both claim these fields.
 inline bool attach_payload(Json& shell, WriteQuery query) {
   auto* memory = memory_payload(shell);
-  if(!memory || memory->contains("context_epoch") || memory->contains("background_handoff_ids") || memory->contains("compaction_receipts")) return false;
+  if(!memory || memory->contains("context_epoch") || memory->contains("background_handoff_ids") || memory->contains("compaction_receipts") ||
+     memory->contains("history_root"))
+    return false;
   auto values = make_payload(std::move(query));
   for(auto it = values.begin(); it != values.end(); ++it) memory->emplace(it.key(), std::move(it.value()));
   return true;

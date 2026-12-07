@@ -178,7 +178,10 @@ def test_typed_memory_metadata_written_directly_on_journal_lane(native_module, t
     from pal.memory.persistence.mapped_journal import MappedJournalStore
     from pal.memory.persistence.journal_wire import MappedJournalError
 
-    service = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)), l2_store=None)
+    from pal.memory.history_owner import native_history_owner_factory
+
+    service = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)), l2_store=None,
+                            history_owner_factory=native_history_owner_factory(native_module))
     service.l1_store.turns.append(L1TurnIR(
         "history", (LLMMessageIR(MessageRole.USER, (TextPartIR("text"),), message_id="u"),), L1TurnState.SETTLED))
     service.history_root.owner_state()
@@ -200,6 +203,8 @@ def test_typed_memory_metadata_written_directly_on_journal_lane(native_module, t
         pytest.fail("native journal write materialized the Python memory metadata dictionary")
     monkeypatch.setattr(codec, "encode_payload", forbidden)
     monkeypatch.setattr("pal.memory.runtime_state._receipt_to_payload", forbidden)
+    monkeypatch.setattr(service.history_root, "owner_state", forbidden)
+    monkeypatch.setattr(service.history_root._owner, "read", forbidden)
     async def capture_once():
         if archive:
             shell, capture = await coordinator.snapshot_native_archive(identity, store.history_cursor)
@@ -212,8 +217,9 @@ def test_typed_memory_metadata_written_directly_on_journal_lane(native_module, t
     async def run():
         shell, capture = await capture_once()
         memory = shell["modules"]["memory"]["payload"]
-        assert not set(memory).intersection({"context_epoch", "background_handoff_ids", "compaction_receipts"})
+        assert not set(memory).intersection({"context_epoch", "background_handoff_ids", "compaction_receipts", "history_root"})
         assert capture.memory_metadata is not None
+        assert capture.history_incarnation == expected["history_root"]["incarnation"]
         assert await save(shell, capture)
         assert MappedJournalStore(tmp_path, read_only=True).read()["modules"]["memory"]["payload"] == expected
         # A metadata-only change is persisted without materializing history.
@@ -234,12 +240,13 @@ def test_typed_memory_metadata_written_directly_on_journal_lane(native_module, t
         assert store.sequence == before + 1
         assert MappedJournalStore(tmp_path, read_only=True).read()["modules"]["memory"]["payload"] == actual
         before = store.sequence
-        shell, capture = await capture_once()
-        shell["modules"]["memory"]["payload"]["context_epoch"] = 99
-        with pytest.raises(MappedJournalError, match="invalid"):
-            await save(shell, capture)
-        assert store.sequence == before
-        assert MappedJournalStore(tmp_path, read_only=True).read()["modules"]["memory"]["payload"] == actual
+        for field, value in (("context_epoch", 99), ("history_root", actual["history_root"])):
+            shell, capture = await capture_once()
+            shell["modules"]["memory"]["payload"][field] = value
+            with pytest.raises(MappedJournalError, match="invalid"):
+                await save(shell, capture)
+            assert store.sequence == before
+            assert MappedJournalStore(tmp_path, read_only=True).read()["modules"]["memory"]["payload"] == actual
     try:
         asyncio.run(run())
     finally:
@@ -256,4 +263,21 @@ def test_native_memory_metadata_writer_preserves_payload_values(native_module):
     writer = NativeMemoryCheckpointMetadata(native_module)
     payload = writer.encode_payload(writer.write_query(7, ["z", "中文", "a"], [first, second]))
     assert payload == {"context_epoch": 7, "background_handoff_ids": sorted(["z", "中文", "a"]),
-                       "compaction_receipts": {row.op_id: _receipt_to_payload(row) for row in (first, second)}}
+                       "compaction_receipts": {row.op_id: _receipt_to_payload(row) for row in (first, second)},
+                       "history_root": None}
+    root = (("inc", "cut", 3, 2, 8, 4), ("diagnostic", "running"))
+    value = writer.encode_payload(writer.write_query(7, [], [], root))
+    assert value["history_root"] == {"incarnation": "inc", "left_generation": 4,
+                                     "cut": {"turn_count": 3, "intra_messages": 2, "revision": 8, "cut_id": "cut"},
+                                     "abandoned_run": {"run_id": "diagnostic", "phase": "running"}}
+
+
+def test_typed_root_checkpoint_keeps_lazy_root_unattached(native_module, table_factory):
+    service = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)))
+    codec = NativeMemoryCheckpointMetadata(native_module)
+    port = MemoryRuntimeStatePort(service, native_checkpoint_metadata=codec)
+    shell, capture = port.snapshot_native_history((0, ()))
+    assert service._history_root is None and "history_root" not in shell
+    assert capture.memory_metadata is not None and capture.history_incarnation is None
+    assert port.snapshot_state()["history_root"] is None
+    assert service._history_root is None

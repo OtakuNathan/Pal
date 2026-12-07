@@ -109,8 +109,9 @@ class ResidentHistory:
 
     def _capture_identity(self, reason: str) -> RuntimeSnapshotIdentity:
         # Assign the resident incarnation before serializing even when no
-        # provider request has attached the lazy history owner yet.
-        self.context.require_port(MEMORY).history_root.owner_state()
+        # provider request has attached the lazy history owner yet. The
+        # snapshot capture itself reads and validates the owner stamp.
+        _ = self.context.require_port(MEMORY).history_root
         return RuntimeSnapshotIdentity(
             logical_coroutine_id=RESIDENT_LOGICAL_COROUTINE_ID,
             workflow_id=RESIDENT_LOGICAL_COROUTINE_ID, stage_key=f"resident_{reason}",
@@ -232,7 +233,8 @@ class ResidentHistory:
             # Only archive boundaries inspect or publish the outbox.
             # Ordinary rounds, restore and shutdown save work only.
             if archive_boundary:
-                await self._publish_pending(snapshot, archive=archive_rows)
+                await self._publish_pending(snapshot, archive=archive_rows,
+                                            native_incarnation=capture.history_incarnation if capture is not None else None)
             if self.status == "saved":
                 self._notice_sent = False
             return True
@@ -248,7 +250,8 @@ class ResidentHistory:
             self.last_save_ms = (time.monotonic() - started) * 1000
             snapshots.release(prepared_owner)
 
-    async def _publish_pending(self, snapshot: dict, *, archive: NativeArchiveRows | None = None) -> bool:
+    async def _publish_pending(self, snapshot: dict, *, archive: NativeArchiveRows | None = None,
+                               native_incarnation: str | None = None) -> bool:
         try:
             if archive is None:
                 await asyncio.to_thread(self.archives.reconcile, snapshot)
@@ -256,11 +259,11 @@ class ResidentHistory:
                 def reconcile_native() -> None:
                     if archive.index_mode:
                         self.archives.reconcile(snapshot, live_ids=archive.require_live_ids(),
-                                                compact_ids=archive.require_compact_ids())
+                                                compact_ids=archive.require_compact_ids(), native_incarnation=native_incarnation)
                     else:
                         live_rows = finalize_native_archive_rows(archive.require_rows())
                         self.archives.reconcile(snapshot, live_rows=live_rows,
-                                                compact_ids=archive.require_compact_ids())
+                                                compact_ids=archive.require_compact_ids(), native_incarnation=native_incarnation)
 
                 await asyncio.to_thread(reconcile_native)
             self.archive_error = ""

@@ -71,6 +71,7 @@ SUMMARY_TURN_ID = "compact-summary"
 
 
 from pal.memory.history_contracts import (
+    HistoryCheckpointFacts,
     HistoryRootError,
     CompactLaneBusy,
     NoBeneficialCompaction,
@@ -283,24 +284,25 @@ class HistoryRoot:
         a restored process never resumes or re-runs it.
         """
 
-        active = self.active_run
-        owner = self._owner_state()
-        cut = owner.cut
+        stamp, abandoned = self.checkpoint_facts()
+        incarnation, cut_id, whole, intra, revision, generation = stamp
         return {
-            "incarnation": owner.incarnation,
-            "left_generation": int(owner.left_generation),
+            "incarnation": incarnation,
+            "left_generation": int(generation),
             "cut": {
-                "turn_count": int(cut.turn_count),
-                "intra_messages": int(cut.intra_messages),
-                "revision": int(cut.revision),
-                "cut_id": str(cut.cut_id),
+                "turn_count": int(whole),
+                "intra_messages": int(intra),
+                "revision": int(revision),
+                "cut_id": str(cut_id),
             },
-            "abandoned_run": (
-                {"run_id": active.run_id, "phase": active.phase.value}
-                if active is not None
-                else None
-            ),
+            "abandoned_run": ({"run_id": abandoned[0], "phase": abandoned[1]} if abandoned else None),
         }
+
+    def checkpoint_facts(self) -> HistoryCheckpointFacts:
+        active = self.active_run
+        stamp = self._owner.checkpoint_stamp()
+        abandoned = (active.run_id, active.phase.value) if active is not None else None
+        return stamp, abandoned
 
     def restore_owner_state(
         self,

@@ -44,6 +44,7 @@ class HistoryOwnerError(HistoryRootError):
 
 class HistoryOwnerPort(Protocol):
     def read(self) -> HistoryOwnerState: ...
+    def checkpoint_stamp(self) -> StampTuple: ...
     def prepare(self, kind: OwnerChangeKind, expected: HistoryOwnerState,
                 replacement: HistoryOwnerState, *, run_id: str = "", candidate_id: str = "") -> int: ...
     def open_run(self, run_id: str, expected: HistoryOwnerState) -> None: ...
@@ -70,6 +71,9 @@ class PythonHistoryOwner:
 
     def read(self) -> HistoryOwnerState:
         return self._state
+
+    def checkpoint_stamp(self) -> StampTuple:
+        return _stamp(self._state)
 
     def open_run(self, run_id: str, expected: HistoryOwnerState) -> None:
         if self._state != expected:
@@ -253,12 +257,15 @@ class NativeHistoryOwner:
         # Invalid construction returns a typed receipt, never a live empty root.
         self.read()
 
-    def read(self) -> HistoryOwnerState:
+    def checkpoint_stamp(self) -> StampTuple:
         status, stamp = self._native.read()
         _check("read", status)
         if stamp is None:
             raise HistoryRootError("native history owner returned no stamp")
-        return _decode_stamp(stamp)
+        return stamp
+
+    def read(self) -> HistoryOwnerState:
+        return _decode_stamp(self.checkpoint_stamp())
 
     def open_run(self, run_id: str, expected: HistoryOwnerState) -> None:
         _check("open_run", self._native.open_run(run_id, _stamp(expected)))

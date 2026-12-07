@@ -265,7 +265,7 @@ class MemoryRuntimeStatePort:
             return None
         return self.native_checkpoint_metadata.write_query(
             int(self.service.context_epoch or 0), self.service.background_handoff_ids,
-            self.service.compaction_receipts.values())
+            self.service.compaction_receipts.values(), self.service.history_checkpoint_facts_if_attached())
 
     def _snapshot_shell(self, turns: list[dict[str, Any]], *, detached_metadata: bool = False) -> Mapping[str, Any]:
         store = self.service.l2_store
@@ -297,17 +297,13 @@ class MemoryRuntimeStatePort:
                     receipt.op_id: _receipt_to_payload(receipt)
                     for receipt in self.service.compaction_receipts.values()
                 },
+                "history_root": self.service.history_owner_state_if_attached(),
             }
         return {
             "l1_turns": turns,
             **projection,
             **({"role_recall_refs": dict(self.service.role_recall_refs)} if self.service.role_recall_refs is not None else {}),
             **metadata,
-            # H02: the two-segment authority travels with the turns — without
-            # it a restored process would see every turn uncut and lose the
-            # incarnation/left-generation chain the projections rebase on.
-            # None only when this service never attached a root at all.
-            "history_root": self.service.history_owner_state_if_attached(),
         }
 
     def prepare_restore_state(self, payload: Mapping[str, Any]) -> _PreparedMemoryState:

@@ -144,8 +144,9 @@ def test_archive_refusal_is_not_a_checkpoint_save_failure(tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize("async_mode", [False, True])
+@pytest.mark.parametrize("typed_metadata", [False, True])
 def test_native_archive_save_uses_packed_capture_and_retains_journal_cursor(
-    native_module, table_factory, tmp_path, monkeypatch, async_mode,
+    native_module, table_factory, tmp_path, monkeypatch, async_mode, typed_metadata,
 ):
     from pal.memory.persistence.native_archive_plan import NativeArchivePlanner
     from pal.memory.persistence.native_journal import NativeMappedJournalStore
@@ -164,8 +165,13 @@ def test_native_archive_save_uses_packed_capture_and_retains_journal_cursor(
                                      message_id="summary", semantic_kind="runtime_context_summary",
                                      metadata={"conversation_history": {"compact_op_id": "packed-op"}}),),
         L1TurnState.SETTLED))
+    if typed_metadata:
+        from pal.memory.history_owner import native_history_owner_factory
+        memory.history_owner_factory = native_history_owner_factory(native_module)
     incarnation = memory.history_root.owner_state()["incarnation"]
-    port = MemoryRuntimeStatePort(memory)
+    from pal.memory.native_checkpoint_metadata import NativeMemoryCheckpointMetadata
+    codec = NativeMemoryCheckpointMetadata(native_module) if typed_metadata else None
+    port = MemoryRuntimeStatePort(memory, native_checkpoint_metadata=codec)
     registry = SimpleNamespace(modules={"memory": SimpleNamespace(runtime_state_port=port)})
     coordinator = RuntimeSnapshotCoordinator(registry)
     expected_memory = port.snapshot_state()
@@ -193,6 +199,8 @@ def test_native_archive_save_uses_packed_capture_and_retains_journal_cursor(
     monkeypatch.setattr("pal.memory.persistence.owner.snapshot_references", forbidden)
     monkeypatch.setattr("pal.memory.persistence.owner.finalize_native_archive_rows", forbidden)
     monkeypatch.setattr(owner, "_save_async", forbidden)
+    if typed_metadata:
+        monkeypatch.setattr(memory.history_root, "owner_state", forbidden)
     calls = []
     original = NativeTurnTable.checkpoint_native
     archive_calls = []

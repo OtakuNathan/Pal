@@ -66,7 +66,7 @@ class NativeMappedJournalStore:
                 raise RuntimeError("native persistence requires a history delta-enabled extension") from exc
             if history_enabled != 1:
                 raise RuntimeError("native persistence requires a history delta-enabled extension")
-            if getattr(module, "PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 0) != 1:
+            if getattr(module, "PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 0) != 2:
                 raise RuntimeError("native persistence requires typed memory checkpoint metadata")
         if async_mode:
             try:

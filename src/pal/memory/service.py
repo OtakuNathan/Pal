@@ -69,7 +69,7 @@ from pal.memory.repository import L3ProviderSelector
 from pal.memory.tool_protocol import l1_tool_protocol_validation_error
 from pal.memory.context_view import L1ContextView
 from pal.memory.visibility_values import LegacyStableInstructions, PreamblePin, RoundSafetyEvidence
-from pal.memory.history_contracts import HistoryReadPort, HistoryRootPort, LeftSnapshot, CompactPhase, OpeningEffortPolicy
+from pal.memory.history_contracts import HistoryCheckpointFacts, HistoryReadPort, HistoryRootPort, LeftSnapshot, CompactPhase, OpeningEffortPolicy
 from pal.memory.history_owner import HistoryOwnerFactory
 from pal.shared.json_values import thaw_json
 from pal.memory.turn_storage import apply_tool_success_hint, ContextAppend, InterjectionAppend, ContextAppendKind, PromptPlanRequest, RecordDiscard, ConversationReply, CloseRecord, NativeToolPublication
@@ -477,6 +477,11 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
         if self._history_root is None:
             return None
         return self.history_root.owner_state()
+
+    def history_checkpoint_facts_if_attached(self) -> HistoryCheckpointFacts | None:
+        if self._history_root is None:
+            return None
+        return self.history_root.checkpoint_facts()
 
     def left_transcripts(self) -> list[list[L1TranscriptMessage]]:
         """Transcript view of the compressible left segment only (v3 I10)."""

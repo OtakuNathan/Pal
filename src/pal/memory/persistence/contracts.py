@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Mapping, Protocol, TYPE_CHECKING
+from typing import Any, Mapping, Protocol, TYPE_CHECKING, TypeAlias
 
 from pal.shared.ports import PortKey
 from pal.shared.result_snapshot import ResultSnapshotRef
 
 if TYPE_CHECKING:
+    from pal.memory.history_contracts import HistoryCheckpointFacts
     from pal.memory.history_contracts import LeftSnapshot
     from pal.memory.persistence.conversation import ConversationHistoryReference
 
@@ -90,7 +91,7 @@ EMPTY_HISTORY_CURSOR: HistoryCursor = (0, ())
 
 
 MemoryMetadataRecord = tuple[str, str, int, int, str, str, str, int, tuple[str, ...], tuple[str, ...], str, str]
-MemoryMetadataWrite = tuple[int, tuple[str, ...], tuple[MemoryMetadataRecord, ...]]
+MemoryMetadataWrite: TypeAlias = tuple[int, tuple[str, ...], tuple[MemoryMetadataRecord, ...], "HistoryCheckpointFacts | None"]
 
 
 @dataclass(frozen=True)
@@ -103,6 +104,11 @@ class NativeHistoryCapture:
     # Detached, typed facts for the journal to encode at its owner lane.
     # No duplicate Python checkpoint metadata dictionary is needed.
     memory_metadata: MemoryMetadataWrite | None = None
+
+    @property
+    def history_incarnation(self) -> str | None:
+        root = self.memory_metadata[3] if self.memory_metadata is not None else None
+        return root[0][0] if root is not None else None
 
 
 @dataclass(frozen=True)

@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -38,10 +39,19 @@ struct Receipt {
   std::vector<CompactionRecord> receipts;
 };
 [[nodiscard]] Receipt decode(Query query) noexcept;
+struct AbandonedRun {
+  std::string run_id, phase;
+};
+struct HistoryRootRecord {
+  std::string incarnation, cut_id;
+  std::uint64_t turn_count{}, intra_messages{}, revision{}, left_generation{};
+  std::optional<AbandonedRun> abandoned;
+};
 struct WriteQuery {
   std::uint64_t context_epoch{};
   std::vector<std::string> background_ids;
   std::vector<CompactionRecord> receipts;
+  std::optional<HistoryRootRecord> history_root{};
 };
 enum class EncodeCode { ok, invalid, overflow };
 struct Encoded {

@@ -117,7 +117,8 @@ class HistoryArchiveStore:
 
     def reconcile(self, snapshot: dict, *, live_rows: list[dict] | None = None,
                   live_ids: frozenset[str] | None = None,
-                  compact_ids: frozenset[str] | None = None) -> None:
+                  compact_ids: frozenset[str] | None = None,
+                  native_incarnation: str | None = None) -> None:
         """Use a successfully saved working state, never a speculative snapshot.
 
         A prepared batch may be abandoned only when its source is still in
@@ -126,7 +127,12 @@ class HistoryArchiveStore:
         """
         with self._lock:
             payload = memory_payload(snapshot)
-            incarnation = payload["history_root"]["incarnation"]
+            if native_incarnation is not None:
+                if "history_root" in payload or (live_rows is None and live_ids is None):
+                    raise ValueError("archive reconciliation has conflicting or incomplete native root facts")
+                incarnation = native_incarnation
+            else:
+                incarnation = payload["history_root"]["incarnation"]
             if live_rows is not None and live_ids is not None:
                 raise ValueError("archive reconciliation has conflicting live captures")
             if live_rows is None and live_ids is None:

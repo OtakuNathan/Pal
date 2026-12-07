@@ -332,7 +332,14 @@ class HistoryReadPort(Protocol):
     ) -> None: ...
 
 
+# Detached checkpoint stamp and diagnostic-only abandoned compact run.
+HistoryCheckpointFacts = tuple[tuple[str, str, int, int, int, int], tuple[str, str] | None]
+
+
 class HistoryRootPort(Protocol):
+    def checkpoint_facts(self) -> HistoryCheckpointFacts:
+        ...
+
 
     @property
     def incarnation(self) -> str:

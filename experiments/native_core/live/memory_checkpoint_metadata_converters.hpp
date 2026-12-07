@@ -38,7 +38,7 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::memory_m
   static optional<::pal::native_v1::persistence::memory_metadata::WriteQuery> from(context_t& ctx, PyObject* value) {
     using namespace ::pal::native_v1::persistence::memory_metadata;
     using namespace catalog_py_detail;
-    if(!tuple(value, 3)) return {};
+    if(!tuple(value, 4)) return {};
     auto epoch = history_py_detail::integer(PyTuple_GET_ITEM(value, 0));
     auto ids = strings(ctx, PyTuple_GET_ITEM(value, 1));
     auto* rows = PyTuple_GET_ITEM(value, 2);
@@ -57,6 +57,25 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::memory_m
       if(!op || !status || !before || !after || !summary || !stamp || !successor || !revision || !turns || !refs || !cleanup || !created) return {};
       query.receipts.push_back({std::move(*op), std::move(*status), *before, *after, std::move(*summary), std::move(*stamp), std::move(*successor), *revision,
                                 std::move(*turns), std::move(*refs), std::move(*cleanup), std::move(*created)});
+    }
+    auto* root = PyTuple_GET_ITEM(value, 3);
+    if(root != Py_None) {
+      if(!tuple(root, 2)) return {};
+      auto* stamp = PyTuple_GET_ITEM(root, 0);
+      auto* abandoned = PyTuple_GET_ITEM(root, 1);
+      if(!tuple(stamp, 6)) return {};
+      auto incarnation = text(ctx, PyTuple_GET_ITEM(stamp, 0)), cut_id = text(ctx, PyTuple_GET_ITEM(stamp, 1));
+      auto whole = history_py_detail::integer(PyTuple_GET_ITEM(stamp, 2)), intra = history_py_detail::integer(PyTuple_GET_ITEM(stamp, 3));
+      auto revision = history_py_detail::integer(PyTuple_GET_ITEM(stamp, 4)), generation = history_py_detail::integer(PyTuple_GET_ITEM(stamp, 5));
+      if(!incarnation || !cut_id || !whole || !intra || !revision || !generation) return {};
+      HistoryRootRecord facts{std::move(*incarnation), std::move(*cut_id), *whole, *intra, *revision, *generation, {}};
+      if(abandoned != Py_None) {
+        if(!tuple(abandoned, 2)) return {};
+        auto id = text(ctx, PyTuple_GET_ITEM(abandoned, 0)), phase = text(ctx, PyTuple_GET_ITEM(abandoned, 1));
+        if(!id || !phase) return {};
+        facts.abandoned.emplace(AbandonedRun{std::move(*id), std::move(*phase)});
+      }
+      query.history_root.emplace(std::move(facts));
     }
     return optional<WriteQuery>(std::move(query));
   }
