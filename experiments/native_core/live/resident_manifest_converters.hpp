@@ -72,6 +72,32 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::manifest
   }
 };
 
+template <> struct py_backend::converter<::pal::native_v1::persistence::manifest::RecoveryQuery> {
+  using Value = ::pal::native_v1::persistence::manifest::RecoveryQuery;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    using namespace ::pal::native_v1::persistence::manifest;
+    if(!catalog_py_detail::tuple(raw, 4)) return {};
+    auto descriptors = converter<Query>::from(ctx, PyTuple_GET_ITEM(raw, 0));
+    auto sequence = history_py_detail::integer(PyTuple_GET_ITEM(raw, 1));
+    auto digest = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 2));
+    auto* snapshot = PyTuple_GET_ITEM(raw, 3);
+    if(!descriptors || !sequence || !digest || !PyBytes_CheckExact(snapshot) ||
+       static_cast<std::uint64_t>(PyBytes_GET_SIZE(snapshot)) > ::pal::native_v1::persistence::max_record)
+      return {};
+    auto* first = reinterpret_cast<unsigned char const*>(PyBytes_AS_STRING(snapshot));
+    return Value{std::move(*descriptors), *sequence, std::move(*digest), {first, first + PyBytes_GET_SIZE(snapshot)}};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::persistence::manifest::RecoveryReceipt> {
+  using Value = ::pal::native_v1::persistence::manifest::RecoveryReceipt;
+  static PyObject* to(context_t& ctx, Value value) {
+    using namespace ::pal::native_v1::persistence::manifest;
+    return history_py_detail::checked(Py_BuildValue("(iNNN)", static_cast<int>(value.code), converter<Receipt>::to(ctx, std::move(value.manifest)),
+                                                    PyBool_FromLong(value.upgraded),
+                                                    PyBytes_FromStringAndSize(reinterpret_cast<char const*>(value.snapshot.data()), value.snapshot.size())));
+  }
+};
+
 template <> struct py_backend::converter<::pal::native_v1::persistence::snapshot_transaction::Query> {
   using Value = ::pal::native_v1::persistence::snapshot_transaction::Query;
   static optional<Value> from(context_t& ctx, PyObject* value) {

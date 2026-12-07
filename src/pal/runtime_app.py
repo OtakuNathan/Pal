@@ -245,12 +245,21 @@ class PalRuntimeApp:
 
     async def _restore_checkpoint_async(self) -> None:
         try:
-            snapshot = await self.history.read_recovery_async()
+            manifest = self._native_manifest
+            native_recovery = manifest is not None and self.history.native_async_store is not None
+            if manifest is not None and native_recovery:
+                wire = await self.history.read_native_recovery_wire_async()
+                snapshot = (None if wire is None else manifest.admit_recovery(
+                    self.handle.core.context.module_registry, wire))
+            else:
+                snapshot = await self.history.read_recovery_async()
             if snapshot is None:
                 self.last_checkpoint_status = "none"
                 return
             expected_spec = self._runtime_spec_hash()
             if str(snapshot.get("runtime_spec_hash") or "") != expected_spec:
+                if native_recovery:
+                    raise ResidentCheckpointError("native resident recovery manifest changed")
                 snapshot = self._upgrade_compatible_snapshot(snapshot, expected_spec)
             self.history.protect(snapshot, restoring=True)
             await RuntimeSnapshotCoordinator(

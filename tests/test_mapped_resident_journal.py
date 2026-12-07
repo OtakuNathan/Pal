@@ -668,7 +668,11 @@ def test_resident_startup_consumes_native_recovery_view(native_module, tmp_path,
         target.history.store = target.history.native_async_store = selected
         target._native_manifest = NativeResidentManifest(native_module, host=RESIDENT_LOGICAL_COROUTINE_ID)
         try:
-            await target._restore_checkpoint_async()
+            with monkeypatch.context() as restore:
+                restore.setattr(target.history, "read_recovery_async", forbidden)
+                restore.setattr(target, "_upgrade_compatible_snapshot", forbidden)
+                restore.setattr(selected, "_restore_payload", forbidden)
+                await target._restore_checkpoint_async()
             assert target.last_checkpoint_status == "restored", target.last_checkpoint_error
             turn = target.handle.memory_service.l1_store.turns.get("t")
             assert turn.state.value == "interrupted"
@@ -734,3 +738,44 @@ def test_typed_checkpoint_shell_admits_one_exact_snapshot(native_module, tmp_pat
         asyncio.run(run())
     finally:
         store.close()
+
+
+def test_native_recovery_refuses_foreign_envelope_before_reference_protection(native_module, tmp_path, monkeypatch):
+    import asyncio
+    from pal.core.native_resident_manifest import NativeResidentManifest
+    from pal.memory.persistence.checkpoint import RESIDENT_LOGICAL_COROUTINE_ID
+    from tests.test_resident_history import app, begin
+
+    source = app(tmp_path)
+    begin(source, "private fixture")
+    writer = NativeMappedJournalStore(tmp_path, native_module, async_mode=True)
+    source.history.store = source.history.native_async_store = writer
+
+    async def run():
+        assert await source.history.checkpoint_async("submission")
+        snapshot = await writer.read_async()
+        snapshot["modules"]["foreign"] = {"schema_version": "1", "payload": {}}
+        assert await writer.save_async(snapshot, rebase=True)
+        writer.close()
+        before = disk_head(tmp_path)
+        target = app(tmp_path)
+        reader = NativeMappedJournalStore(tmp_path, native_module, async_mode=True)
+        target.history.store = target.history.native_async_store = reader
+        target._native_manifest = NativeResidentManifest(native_module, host=RESIDENT_LOGICAL_COROUTINE_ID)
+
+        def forbidden(*args, **kwargs):
+            pytest.fail("invalid module envelope reached reference protection")
+
+        monkeypatch.setattr(target.history, "protect", forbidden)
+        try:
+            await target._restore_checkpoint_async()
+            assert target.last_checkpoint_status == "restore_failed"
+            assert "module set mismatch" in target.last_checkpoint_error
+            assert disk_head(tmp_path) == before
+        finally:
+            reader.close()
+
+    try:
+        asyncio.run(run())
+    finally:
+        writer.close()

@@ -752,6 +752,9 @@ BEGIN_CLASS(pal_live, ResidentManifest)
     BEGIN_MEMBER_CALLABLE_GROUP(query)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::manifest::Receipt, ::pal::native_v1::persistence::manifest::Query)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(admit_recovery)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::manifest::RecoveryReceipt, ::pal::native_v1::persistence::manifest::RecoveryQuery)
+    END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
 BEGIN_CLASS(pal_live, ResidentSnapshotTransaction)

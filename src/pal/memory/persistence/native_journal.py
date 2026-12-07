@@ -5,6 +5,7 @@ import asyncio
 from pathlib import Path
 from typing import Any, Callable, Protocol, TypeVar, TYPE_CHECKING, Literal, cast
 
+from pal.memory.persistence.contracts import NativeRecoveryWire
 from pal.memory.persistence.contracts import EMPTY_HISTORY_CURSOR, HistoryCursor, NativeHistoryCapture, MemoryMetadataWrite, NativeCheckpointShell, ArchiveLaneJoin, ArchiveWriteJoin, ArchiveInventoryJoin
 from pal.memory.persistence.journal_fence import HEAD_NAME
 from pal.memory.persistence.journal_wire import JournalCode, MappedJournalError, WriteExtent, _pack_native, _unpack_native
@@ -322,10 +323,18 @@ class NativeMappedJournalStore:
         _, payload = await self._submit(lambda binding: binding.submit_read())
         return self._restore_payload(payload)
 
-    async def read_recovery_async(self) -> dict[str, Any] | None:
+    async def read_recovery_wire_async(self) -> NativeRecoveryWire | None:
         self._history_cursor = EMPTY_HISTORY_CURSOR
         _, payload = await self._submit(lambda binding: binding.submit_read_recovery())
-        return self._restore_payload(payload)
+        if not payload:
+            if self.sequence:
+                raise MappedJournalError(JournalCode.INVALID)
+            return None
+        return NativeRecoveryWire(self.sequence, self.runtime_spec_hash, payload)
+
+    async def read_recovery_async(self) -> dict[str, Any] | None:
+        wire = await self.read_recovery_wire_async()
+        return None if wire is None else self._restore_payload(wire.payload)
 
     async def save_async(self, snapshot: dict[str, Any], *, rebase: bool = False) -> bool:
         self._history_cursor = EMPTY_HISTORY_CURSOR

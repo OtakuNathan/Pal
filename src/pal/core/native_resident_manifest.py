@@ -6,8 +6,8 @@ from enum import IntEnum
 from typing import Any, Awaitable, Callable, Mapping, Protocol, TYPE_CHECKING, cast
 
 from pal.memory.persistence.checkpoint import ResidentCheckpointError
-from pal.memory.persistence.contracts import RuntimeSnapshotIdentity, RUNTIME_SNAPSHOT_SCHEMA_VERSION
-from pal.memory.persistence.journal_wire import _pack_native
+from pal.memory.persistence.contracts import NativeRecoveryWire, RuntimeSnapshotIdentity, RUNTIME_SNAPSHOT_SCHEMA_VERSION
+from pal.memory.persistence.journal_wire import _pack_native, _unpack_native
 
 if TYPE_CHECKING:
     from pal.core.runtime_state import RuntimeStatePort
@@ -29,6 +29,14 @@ class ManifestCode(IntEnum):
     INVALID_PAYLOAD = 6
     HASH_UNAVAILABLE = 7
     HASH_MISMATCH = 8
+
+
+class RecoveryCode(IntEnum):
+    OK = 0
+    INVALID_HEADER = 1
+    IDENTITY_MISMATCH = 2
+    INVALID_MANIFEST = 3
+    ENCODE_FAILURE = 4
 
 
 class HeaderCode(IntEnum):
@@ -70,6 +78,7 @@ ManifestReceipt = tuple[int, str, str, bool, tuple[str, ...], str, tuple[str, ..
 
 class ManifestBinding(Protocol):
     def query(self, value: ManifestQuery) -> ManifestReceipt: ...
+    def admit_recovery(self, value: tuple[ManifestQuery, int, str, bytes]) -> tuple[int, ManifestReceipt, bool, bytes]: ...
 
 
 class ManifestModule(Protocol):
@@ -92,7 +101,7 @@ class NativeResidentManifest:
 
     def __init__(self, module: object, *, host: str) -> None:
         native = cast(ManifestModule, module)
-        if (getattr(native, "RESIDENT_MANIFEST_ENABLED", 0) != 2
+        if (getattr(native, "RESIDENT_MANIFEST_ENABLED", 0) != 3
                 or not callable(getattr(native, "ResidentManifest", None))
                 or not callable(getattr(native, "validate_resident_header", None))):
             raise RuntimeError("native resident manifest contract unavailable")
@@ -126,11 +135,36 @@ class NativeResidentManifest:
         return [handle.runtime_state_port for handle in registry.modules.values()
                 if handle.runtime_state_port is not None]
 
+    @staticmethod
+    def _descriptors(ports: list[RuntimeStatePort]) -> tuple[ModuleValue, ...]:
+        return tuple((str(port.module_id), str(port.schema_version),
+                      tuple(port.readable_schema_versions), int(port.state_order)) for port in ports)
+
+    def admit_recovery(self, registry: Any, wire: NativeRecoveryWire) -> dict[str, Any]:
+        ports = self._ports(registry)
+        query: ManifestQuery = (self._host, self._descriptors(ports), int(ManifestMode.COMPILE), "", ())
+        code, result, upgraded, payload = self._owner.admit_recovery(
+            (query, wire.sequence, wire.runtime_spec_hash, wire.payload))
+        status = RecoveryCode(code)
+        raw, digest, _, _, order, module, missing, extra, duplicates = result
+        if status is RecoveryCode.INVALID_MANIFEST:
+            self._refused(ManifestCode(raw), ManifestMode.UPGRADE if upgraded else ManifestMode.EXACT,
+                          module, missing, extra, duplicates)
+        if status is RecoveryCode.IDENTITY_MISMATCH:
+            raise ResidentCheckpointError("resident checkpoint identity does not match its journal receipt")
+        if status is not RecoveryCode.OK:
+            raise ResidentCheckpointError(f"native resident recovery {status.name.lower()}")
+        if raw != ManifestCode.OK or len(digest) != 64 or len(order) != len(ports) or not payload:
+            raise ResidentCheckpointError("native resident recovery returned an invalid receipt")
+        snapshot = _unpack_native(payload)
+        if (not isinstance(snapshot, dict) or snapshot.get("sequence") != wire.sequence
+                or snapshot.get("runtime_spec_hash") != digest):
+            raise ResidentCheckpointError("native resident recovery returned a foreign snapshot")
+        return snapshot
+
     def _plan(self, ports: list[RuntimeStatePort], mode: ManifestMode,
               modules: Mapping[str, Any] | None = None, digest: str = "") -> ManifestPlan:
-        descriptors = tuple((str(port.module_id), str(port.schema_version),
-                             tuple(port.readable_schema_versions), int(port.state_order))
-                            for port in ports)
+        descriptors = self._descriptors(ports)
         stored: list[StoredValue] = []
         if modules is not None:
             for key, record in modules.items():

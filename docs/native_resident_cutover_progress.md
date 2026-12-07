@@ -3464,3 +3464,34 @@ execution typing failures. Actual generated relation/TLC checks:
 Memcheck zero errors and zero definite/indirect/possible loss;
 4,424 reachable bytes. Existing publication topology reused; no live
 activation, push or full memory-service cutover claim.
+
+
+## 2026-12-07 — Native checkpoint envelope admission
+
+`RESIDENT_MANIFEST_ENABLED=3` binds a detached native recovery command
+to the actual async journal read receipt. Startup passes the packed
+recovery bytes together with the authenticated sequence and stored
+digest, without first decoding a Python snapshot or selecting the
+compatible upgrade there. The native manifest validates the header,
+exact receipt, full module set, schemas and payload object shapes,
+computes the existing manifest digest and applies only the approved
+historical empty-checklist addition. It retains string and historical
+integer schema identities without inventing a schema for malformed
+container values. It returns a detached admitted envelope; no live
+module callback, reference ownership or execution action is performed
+by the codec. The existing coordinator independently checks actual
+module inputs, and reference protection/rebase/install order is
+unchanged after admission. The explicit portable/older journal path
+retains its original converter.
+
+Rebuilt actual Portal binding, manifest/journal/snapshot drivers. 98
+focused pytest passed without skips, including exact/upgrade packed
+admission, opaque payload parity, foreign receipt/digest/module,
+invalid payload and malformed header. Real private startup fixture
+fences the old Python recovery transform, full journal DTO decode and
+upgrade method for both exact and readable older schema. Foreign module
+evidence is refused before reference protection, without changing the
+durable head. Three native CTests passed; projected contract mypy
+120 source files clean. Standalone manifest driver Memcheck zero
+errors, zero live blocks (6,783 allocations/frees). No new lifecycle
+topology, live activation or claim of completed owner graph.

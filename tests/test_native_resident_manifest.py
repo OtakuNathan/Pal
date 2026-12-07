@@ -338,3 +338,44 @@ def test_native_snapshot_transaction_refuses_changed_module_identity(native):
         assert port.events == [("prepare", "memory")]
 
     asyncio.run(run())
+
+
+def test_native_recovery_owns_exact_and_upgrade_envelopes(native):
+    from pal.memory.persistence.contracts import NativeRecoveryWire
+
+    reg = registry(Port("memory", "6", ("5", "6"), 20),
+                   Port("checklist", "1", ("1",), 10))
+    digest = native.digest(reg)
+    old_digest = runtime_spec_hash(reg, identity_parts={"host": HOST},
+                                   exclude_module_ids=frozenset({"checklist"}),
+                                   schema_versions={"memory": "5"})
+    snapshot = {"schema_version": "1", "logical_coroutine_id": HOST,
+                "workflow_id": "resident", "stage_key": "snapshot",
+                "sequence": 2, "producer_fencing_token": 1,
+                "runtime_spec_hash": old_digest,
+                "modules": {"memory": {"schema_version": 5, "payload": {"opaque": ["中文", 2**63, None]}}}}
+    def wire(value, *, sequence=None, stored=None):
+        return NativeRecoveryWire(value["sequence"] if sequence is None else sequence,
+            value["runtime_spec_hash"] if stored is None else stored,
+            msgpack.packb(value, use_bin_type=True))
+    upgraded = native.admit_recovery(reg, wire(snapshot))
+    assert upgraded == {**snapshot, "runtime_spec_hash": digest,
+                        "modules": {**snapshot["modules"], "checklist": {"schema_version": "1", "payload": {"plan": None}}}}
+    assert native.admit_recovery(reg, wire(upgraded)) == upgraded
+    assert snapshot["modules"].keys() == {"memory"}
+    for wrong in (wire(snapshot, sequence=3), wire(snapshot, stored="different")):
+        with pytest.raises(ResidentCheckpointError, match="identity does not match"):
+            native.admit_recovery(reg, wrong)
+    with pytest.raises(ResidentCheckpointError, match="invalid_header"):
+        native.admit_recovery(reg, NativeRecoveryWire(2, old_digest, b"\xc1"))
+    with pytest.raises(ResidentCheckpointError, match="runtime spec does not match"):
+        native.admit_recovery(reg, wire({**snapshot, "runtime_spec_hash": "0" * 64}))
+    invalid = deepcopy(snapshot)
+    invalid["modules"]["memory"]["payload"] = "malformed"
+    with pytest.raises(ValueError, match="payload for memory is invalid"):
+        native.admit_recovery(reg, wire(invalid))
+    foreign = deepcopy(upgraded)
+    foreign["modules"]["unexpected"] = {"schema_version": "1", "payload": {}}
+    with pytest.raises(ValueError, match="module set mismatch"):
+        native.admit_recovery(reg, wire(foreign))
+    assert all(not handle.runtime_state_port.events for handle in reg.modules.values())

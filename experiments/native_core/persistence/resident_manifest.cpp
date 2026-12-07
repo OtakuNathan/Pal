@@ -165,6 +165,73 @@ bool retainable(Query const& query) noexcept {
 }
 }
 
+namespace {
+std::optional<std::string> legacy_schema(Json const& record) {
+  auto field = record.find("schema_version");
+  if(field == record.end() || field->is_null()) return std::string{};
+  if(field->is_string()) return field->get<std::string>();
+  // Historical integer version declarations were normalized to text at
+  // the DTO edge. Container values are not native schema identifiers.
+  if(field->is_number_unsigned()) {
+    auto value = field->get<std::uint64_t>();
+    return value ? std::to_string(value) : std::string{};
+  }
+  if(field->is_number_integer()) {
+    auto value = field->get<std::int64_t>();
+    return value ? std::to_string(value) : std::string{};
+  }
+  if(field->is_boolean()) return field->get<bool>() ? std::string("True") : std::string{};
+  return std::nullopt;
+}
+std::vector<StoredModule> stored_modules(Json const& modules) {
+  std::vector<StoredModule> result;
+  result.reserve(modules.size());
+  for(auto it = modules.begin(); it != modules.end(); ++it) {
+    auto record = it.value().is_object();
+    auto payload = record && it.value().contains("payload") && it.value()["payload"].is_object();
+    auto schema = record ? legacy_schema(it.value()) : std::nullopt;
+    result.push_back({it.key(), schema ? std::move(*schema) : std::string{}, record && schema.has_value(), payload});
+  }
+  return result;
+}
+}
+
+RecoveryReceipt Owner::admit_recovery(RecoveryQuery value) noexcept {
+  auto compiled = query(value.descriptors);
+  if(compiled.code != Code::ok || value.descriptors.mode != Mode::compile) {
+    if(compiled.code == Code::ok) compiled.code = Code::invalid_descriptor;
+    return {RecoveryCode::invalid_manifest, std::move(compiled)};
+  }
+  auto decoded = decode_value(std::move(value.snapshot));
+  if(!decoded.failure.ok() || !identity(decoded.value, false)) return {RecoveryCode::invalid_header};
+  auto snapshot = std::move(decoded.value);
+  auto stored_digest = snapshot["runtime_spec_hash"].get<std::string>();
+  if(!value.sequence || snapshot["sequence"].get<std::uint64_t>() != value.sequence || stored_digest != value.stored_digest)
+    return {RecoveryCode::identity_mismatch};
+  auto upgraded = stored_digest != compiled.digest;
+  auto& modules = snapshot["modules"];
+  auto descriptors = std::move(value.descriptors);
+  descriptors.mode = upgraded ? Mode::upgrade : Mode::exact;
+  descriptors.stored_digest = std::move(stored_digest);
+  descriptors.stored = stored_modules(modules);
+  auto admitted = plan(descriptors);
+  if(admitted.code != Code::ok) return {RecoveryCode::invalid_manifest, std::move(admitted), upgraded};
+  if(upgraded) {
+    if(admitted.add_checklist) modules.emplace("checklist", Json{{"schema_version", "1"}, {"payload", {{"plan", nullptr}}}});
+    snapshot["runtime_spec_hash"] = admitted.digest;
+    // Upgraded envelopes must also meet the actual restore payload
+    // contract before any module callback or ownership installation.
+    descriptors.mode = Mode::exact;
+    descriptors.stored_digest.clear();
+    descriptors.stored = stored_modules(modules);
+    auto exact = plan(std::move(descriptors));
+    if(exact.code != Code::ok) return {RecoveryCode::invalid_manifest, std::move(exact), false};
+  }
+  auto packed = encode_value(snapshot);
+  if(!packed.failure.ok()) return {RecoveryCode::encode_failure, std::move(admitted), upgraded};
+  return {RecoveryCode::ok, std::move(admitted), upgraded, std::move(packed.value)};
+}
+
 Receipt Owner::query(Query value) noexcept {
   if(version_ != 1) {
     Receipt out;

@@ -71,7 +71,14 @@ one successful compile receipt for the exact host and ordered immutable module
 schema descriptors, with a 64 KiB accounting budget. Larger valid inventories
 still compile but are not cached. Invalid queries never receive a previous
 success. Exact/upgrade checks validate each stored record independently;
-no callback or payload is retained. The adapter resolves current port objects
+no callback or payload is retained. The version 3 recovery command also
+joins the authenticated native journal's sequence and stored digest to
+the detached packed envelope, checks the full module inventory, and
+applies only the established compatible schema/checklist upgrade before
+any reference protection or module callback. Ordinary startup consumes
+that receipt directly; the known older portable import remains explicit.
+The snapshot transaction and module-specific payload validation are
+unchanged. The adapter resolves current port objects
 from the receipt on each use, so replacing a port with identical schema facts
 does not retain stale callbacks. There is no change to the manifest digest or
 on-disk identity.

@@ -19,6 +19,7 @@ from pal.memory.persistence.reply_stream import PortableReplyStream, ReplyStream
 from pal.memory.persistence.checkpoint import RESIDENT_LOGICAL_COROUTINE_ID
 from pal.memory.persistence.journal import ResidentJournalStore
 from pal.memory.persistence.journal_wire import MappedJournalError, WriteExtent, materialize_reset_recovery, interrupt_active_resident_turns
+from pal.memory.persistence.contracts import NativeRecoveryWire
 from pal.memory.persistence.contracts import RuntimeSnapshotCoordinatorPort, RuntimeSnapshotIdentity, ResidentJournalPort, NativeResidentJournalPort, AsyncResidentJournalPort, NativeArchiveRows, NativeCheckpointShell
 from pal.llm.serde import message_from_payload
 from pal.memory.history_contracts import LeftSnapshot
@@ -179,6 +180,11 @@ class ResidentHistory:
         if self.native_async_store is not None:
             return await self.native_async_store.read_async()
         return await asyncio.to_thread(self.store.read)
+
+    async def read_native_recovery_wire_async(self) -> NativeRecoveryWire | None:
+        if self.native_async_store is None:
+            raise RuntimeError("native recovery journal owner unavailable")
+        return await self.native_async_store.read_recovery_wire_async()
 
     async def read_recovery_async(self) -> dict | None:
         # The journal is fixed at composition. Native owns this detached

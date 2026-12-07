@@ -36,6 +36,22 @@ struct Receipt {
 };
 [[nodiscard]] Receipt plan(Query query) noexcept;
 
+// Cold, detached journal receipt. The original authenticated identity must
+// agree before any explicitly supported envelope migration is selected.
+struct RecoveryQuery {
+  Query descriptors;
+  std::uint64_t sequence{};
+  std::string stored_digest;
+  std::vector<unsigned char> snapshot;
+};
+enum class RecoveryCode { ok, invalid_header, identity_mismatch, invalid_manifest, encode_failure };
+struct RecoveryReceipt {
+  RecoveryCode code = RecoveryCode::ok;
+  Receipt manifest;
+  bool upgraded = false;
+  std::vector<unsigned char> snapshot;
+};
+
 // Owner-local memoization of a pure manifest compile; no module handles,
 // callback references or stored snapshot facts are retained. The resident
 // owns the instance on its main lane; callers must not share it across lanes.
@@ -51,6 +67,7 @@ class Owner {
 public:
   explicit Owner(unsigned version) noexcept : version_(version) {}
   [[nodiscard]] Receipt query(Query value) noexcept;
+  [[nodiscard]] RecoveryReceipt admit_recovery(RecoveryQuery value) noexcept;
 };
 
 // Full snapshot header values only. Module payloads are deliberately absent:

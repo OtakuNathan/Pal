@@ -1,6 +1,7 @@
 #include "pal_native/resident_manifest.hpp"
 #include "pal_native/memory_checkpoint_metadata.hpp"
 #include "pal_native/archive_plan.hpp"
+#include <nlohmann/json.hpp>
 #if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
 #error Resident manifest driver must compile without exceptions
 #endif
@@ -12,6 +13,31 @@ int main() {
      compiled.order != std::vector<std::string>{"checklist", "中文", "memory"})
     return 1;
   Owner owner(1);
+  {
+    using Json = nlohmann::json;
+    Query current{"pal:resident", {{"memory", "6", {"5", "6"}, 20}, {"checklist", "1", {"1"}, 10}}, Mode::compile, {}, {}};
+    Query old{"pal:resident", {{"memory", "5", {"5"}, 20}}, Mode::compile, {}, {}};
+    auto digest = plan(old).digest;
+    Json snapshot = {{"schema_version", "1"},
+                     {"logical_coroutine_id", "pal:resident"},
+                     {"workflow_id", "resident"},
+                     {"stage_key", "snapshot"},
+                     {"sequence", 2},
+                     {"producer_fencing_token", 1},
+                     {"runtime_spec_hash", digest},
+                     {"modules", {{"memory", {{"schema_version", 5}, {"payload", {{"text", "value"}}}}}}}};
+    auto recovery = owner.admit_recovery({current, 2, digest, Json::to_msgpack(snapshot)});
+    if(recovery.code != RecoveryCode::ok || !recovery.upgraded || !recovery.manifest.add_checklist) return 80;
+    auto restored = Json::from_msgpack(recovery.snapshot, true, false);
+    if(restored.is_discarded() || restored["modules"]["memory"] != snapshot["modules"]["memory"] ||
+       restored["modules"]["checklist"]["payload"]["plan"] != nullptr || restored["runtime_spec_hash"] != plan(current).digest)
+      return 81;
+    auto bad = owner.admit_recovery({current, 3, digest, Json::to_msgpack(snapshot)});
+    if(bad.code != RecoveryCode::identity_mismatch || !bad.snapshot.empty()) return 82;
+    snapshot["modules"]["memory"]["payload"] = "invalid";
+    bad = owner.admit_recovery({current, 2, digest, Json::to_msgpack(snapshot)});
+    if(bad.code != RecoveryCode::invalid_manifest || bad.manifest.code != Code::invalid_payload || !bad.snapshot.empty()) return 83;
+  }
   for(unsigned i = 0; i < 2; ++i) {
     auto receipt = owner.query(query);
     if(receipt.code != Code::ok || receipt.digest != compiled.digest || receipt.order != compiled.order) return 40;
