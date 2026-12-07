@@ -3354,3 +3354,70 @@ independent of this edit. The prior projected overlay's passing mypy
 is not sufficient evidence of the current full checkout gate. No
 native ABI or state-machine changes, deployment, or whole-resident
 acceptance.
+
+## 2026-12-07 — Combined passive-phase acceptance and plan re-audit
+
+Source commit `19a66315`; Python tests ran from the authoritative
+development checkout, with `build/native-cutover-channel-record`
+actual native artifacts. Compared every tracked C++ source/header/
+generated DSL file in history (24), persistence (23), identity (8),
+config (1), prompt (4), shape (48), IR (2), and public native include
+(68) against the pinned build source overlay: zero differences.
+The full build overlay intentionally does not represent all execution
+files of the development checkout. It cannot establish a full
+authoritative production artifact.
+
+Combined local acceptance:
+
+- 377 focused History, checkpoint, archive, metadata, identity,
+  configuration and prompt cases, no skips. Selection:
+  `test_frozen_preamble`, `test_history_archive_transactions`,
+  `test_history_root_authority`, `test_mapped_resident_journal`,
+  `test_native_archive_{calendar,checkpoint,lane,outbox,plan,range}`,
+  `test_native_cold_history_restore`,
+  `test_native_identity_{projection,repository}`,
+  `test_native_memory_{checkpoint_metadata,metadata_owner}`,
+  `test_native_runtime_config`, `test_resident_checkpoint`,
+  `test_resident_history`, `test_runtime_config`,
+  `test_native_prompt_layout`.
+- 401 offline SDK/reference/actual-DSO shape corpus pytest:
+  `test_native_shape_image_corpus.py`,
+  `test_native_independent_shape_protocol.py`,
+  `test_native_sdk_protocol.py`. No network or runtime execution.
+- Rebuilt selected native drivers from matched sources. 19 CTests
+  passed including independent entry, configuration, key, manifest,
+  snapshot transaction, archive, identity, history/table/visibility,
+  prompt layout and metadata owner.
+- Actual TLC and generated-relation checks of
+  `check_resident_journal.py`, `check_snapshot_transaction.py`,
+  `check_history_cut.py`, `check_compact_run.py`,
+  `check_turn_publication.py`, with the pinned Jacquard and approved
+  TLC jar. All 53 reports pass (18 safety, 35 expected mutants);
+  no inventory-only substitution.
+- Unsuppressed Memcheck on metadata owner, resident journal, snapshot
+  transaction, turn table and history cut: zero errors and zero
+  definite/indirect/possible loss. Journal retains 200 reachable bytes,
+  turn table 4,424 reachable bytes; the other three have zero live
+  blocks. Whole process startup/generation/shutdown is not covered.
+
+Re-audited original plan exit criteria against actual current source.
+Stages 0/6 remain open: `pal-native` has only read-only startup
+configuration/checkpoint commands; `main.py` still enters asyncio and
+`runtime_app.py` still composes Python. Stage 1 ordinary native cold
+history import and trusted semantic projection have substantial
+acceptance; the explicit separately authorized parked-cursor path and
+full dual-track final gate remain open. Stage 2 still constructs
+`LLMRuntime` in bootstrap and retains the legacy route admission
+adapter; domain-level native model acceptance is not a whole-owner
+cutover. Stage 3 still passes ordinary native resident effects through
+`NativeRoundEffects` and Python `AgentTurnRuntime`. Stage 4 ordinary
+cold table/cut/metadata candidates, native scoped mutations and archive
+lane now pass the combined selection, but `MemoryService` remains a
+Python business-level owner and restored module composition is not
+independent. Stage 5 still has the documented 13-module import SCC and
+three pre-existing contract typing errors in the authoritative checkout.
+Stage 6 still constructs Python MemoryService/LLMRuntime in the
+Bunshin runtime builder. No full resident acceptance, performance
+claim, release, push or activation. Next ownership work must address
+the actual service/composition boundary, not treat further passive
+micro-optimizations as the remaining plan's completion.
