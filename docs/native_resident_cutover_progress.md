@@ -3620,3 +3620,27 @@ parity, CTest and standalone zero-loss Memcheck passed (75ca3f97).
 The File SCC remains unchanged at 9 nodes / 21 edges. Stage 2 actual
 high-level native service and remaining independent Resident gates
 remain open.
+
+## 2026-12-07 — Native checkpoint recovery codec composition
+
+Implementation acd7eae1. Packed whole-snapshot preparation, detached
+record preparation and original reference-inventory decoding now reside
+under History, rather than the Portal binding. The Python edge continues
+to forward its original owning input and preserves the existing failure
+precedence and publication ticket; the native caller can pass the typed
+root value without a JSON text roundtrip. No disk or ABI change.
+
+The independent exception-disabled C++ turn-table executable now has a
+checkpoint owner graph test. It uses an actual encrypted v2 base/delta
+journal, manifest admission, detached Memory metadata owner and actual
+History table owner, without importing or linking Python. It compares
+the prepared native root, tokens and published record bytes against the
+existing text adapter, checks packed preparation/abort, and rejects
+authenticated invalid cut and invalid ledger snapshots before publication.
+It also refuses a second restore into a nonempty table.
+
+This is a native cold-data composition test, not the final native
+resident startup. The actual Python checkpoint coordinator still owns
+the surrounding reference protection, module preparation/installation
+and service startup. Their migration and the full phase 4 acceptance
+remain open.

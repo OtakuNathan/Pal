@@ -8159,3 +8159,25 @@ extension SHA-256
 This completes the passive metadata/list read boundary, not the
 remaining high-level Model Service generation/compaction owner.
 No live activation, full-resident acceptance or performance claim.
+
+### Packed History recovery codec and independent cold owner graph
+
+Implementation: acd7eae1. Rebuilt the existing ABI 128 checked
+exception-disabled extension and independent turn-table driver in
+build/native-cutover-channel-record (scoped frozen overlay
+build/native-cutover-source-f101cfff).
+
+- CTest 3/3: native_turn_table_test, native_checkpoint_owner_graph_test,
+  native_history_shape_repair_test. The new private fixture uses an
+  authenticated journal, manifest, metadata owner and real History
+  candidate; typed root versus prior text adapter produces the same
+  prepared stamp and published records. Authenticated malformed cut and
+  ledger, packed decode refusal and abort are exercised.
+- Focused pytest 254 passed, no skips (History, Memory metadata, manifest,
+  runtime state, resident checkpoint, independent legacy cold record
+  comparison).
+- Memcheck of --checkpoint-graph: 15,099 allocs / 15,097 frees, zero
+  definite/indirect/possible loss, 200 bytes still reachable (Lease
+  cache), zero invalid-access errors. ldd contains no libpython.
+- No formal topology change. No live activation or full resident
+  acceptance; the Python outer restore coordinator is still present.
