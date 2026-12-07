@@ -8028,3 +8028,48 @@ Actual extension SHA-256
 `b5f4d22bbdd5edd6ce4e27935040c73551a0c31892978092a54e3376a6e82c90`.
 Neither the independent full native prompt/turn owner nor the complete
 plugin lifecycle owner is claimed. No full-resident performance result.
+
+### Detached checkpoint recovery ledger envelope (d2645524)
+
+`RESIDENT_MANIFEST_ENABLED=5` and
+`PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED=5` complete the ordinary
+native cold recovery ledger boundary. The admitted envelope detaches
+L1 records and the entire remaining memory ledger (including unknown
+fields and historical retired projections) before converting the
+module shell to Python. The small history root, when present, remains
+the history owner's explicit descriptor. The same original native
+reference inspector, protection order, candidate preparation and
+publication transaction are retained. The detached ledger goes
+directly into a new native metadata candidate without Python
+unpack/pack, and its dedicated contract rejects embedded L1 or a
+second history root. The explicit whole-envelope reader remains
+available for portable schema fixtures. No durable format or
+generated lifecycle topology change.
+
+- **183 focused tests passed**: native manifest, metadata owner and
+  codec, cold history, mapped journal, archive checkpoint, runtime
+  state, profile and native prompt registry. The native manifest
+  fixture retains opaque unknown fields in the ledger, not the shell;
+  the owner refuses these and malformed retired projections instead
+  of silently discarding them. Duplicate shell/ledger authority,
+  reserved L1/root fields in the detached ledger and wrong owner
+  composition are explicit refusals without live publication.
+- The private mapped startup fixture recovers nonempty ledger and
+  history for exact and readable older schema, forbidding both the
+  previous Python metadata header encoder and decoder. Its shell
+  inspection allows only the cut descriptor; original reference
+  protection still precedes candidate preparation.
+- Independent wire comparison against pinned legacy 27874658 used
+  matching packed input (12 turns, 96 messages, 1,024 bytes per
+  message) and verified all 116,396 common output bytes; parity true.
+  This small workload is semantic evidence only, not a performance
+  improvement or whole-process memory claim.
+- The two exception-disabled manifest and metadata owner CTests
+  passed. Unsuppressed Memcheck: 7,485/7,485 and 686/686
+  allocations/frees respectively, zero live blocks and memory errors.
+- Projected contract mypy: 120 source files passed; authoritative
+  broader File subsystem typing and architecture debt remains.
+
+Actual extension SHA-256
+`2ad5623f3a5c3be15dc6b347435e039c6af32691418618fd29f813e8b0fc0fa5`.
+No live activation, full resident completion or new TLC claim.

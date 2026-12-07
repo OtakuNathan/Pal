@@ -3579,3 +3579,19 @@ remaining actual owner cycle is still reported. Authoritative domain
 mypy still reports the same three pre-existing file-service errors
 in native_logical_state.py and native_file_registry.py. No C++ build,
 state topology change, deployment or full gate claim.
+
+## 2026-12-07 — Fully detached native checkpoint ledger recovery
+
+The version 5 manifest now separates the packed L1 record inventory
+and the packed Memory ledger before the module shell crosses Portal.
+Only the small history cut descriptor remains in the memory shell.
+The version 5 ledger owner directly prepares the detached bytes,
+refuses duplicate L1/root ownership and retains the prior schema
+and retired-projection checks. Original reference protection and
+publication ordering are unchanged. Together with the earlier native
+capture value, the ordinary ledger read/write boundary no longer
+materializes Python records. 183 focused tests, independent legacy
+wire parity, two CTests and zero-loss standalone Memcheck passed
+(d2645524; exact build in MIGRATION_VERIFICATION.md). The outer
+checkpoint coordinator, actual standalone full-turn graph and
+remaining stage gates are still open.
