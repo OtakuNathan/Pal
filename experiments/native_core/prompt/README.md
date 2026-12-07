@@ -34,7 +34,11 @@ and compact/restore/reset replace the corresponding table payload together.
 Persona and other stable preamble values only change when a new compact
 epoch is admitted; a failed/cancelled compact does not change them. Warm
 requests skip stable system/developer rendering and reuse the exact frozen
-Tool IR definitions. The epoch also retains baseline instruction coverage so
+Tool IR definitions. On the admitted warm native L1 surface, the Python
+edge consumes the native placement receipt directly: only actual
+candidate blocks become authored-text DTOs; section identities and
+history-state metadata are detached without constructing a full PromptIR
+or normalizing an empty message list. The epoch also retains baseline instruction coverage so
 a changed dynamic plugin contributor is appended to R rather than mistaken
 for already-frozen text. Persona
 is not emitted as a mid-epoch developer correction. The plugin still owns

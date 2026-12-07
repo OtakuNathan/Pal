@@ -1653,3 +1653,38 @@ This is one identified owner-only field cut, not retirement of all
 message metadata migration debt or completion of stage 1. No new state
 topology, full-stage gate, remote CI or activation. Development source
 remains in compact format per the user's instruction.
+
+## 2026-12-07 — Eliminate full Python PromptIR on the warm native L1 surface
+
+Implementation 6f3161a5 (Python facade only; no new C++ ABI). The already
+admitted warm native L1 path now consumes the existing native layout
+and surface receipts directly. It retains ordered section identities
+and history-state metadata, materializing authored DTOs only at actual
+candidate ordinals. Stable system blocks, frozen summary/recent history,
+and history-state-only reminder blocks never become a discarded Python
+PromptIR. The existing stable and L/R semantic input is already owned by
+native history; the empty Python messages/artifact/normalization path
+is bypassed. Plugin authorship, actual candidate text callbacks and
+artifact projection remain unchanged. Cold explicit full PromptIR and
+failure prompt paths retain their established behavior.
+
+Exact isolated source 2696e006 with existing compiled ABI 88 native
+image 9b1114c8 (native code unchanged; no rebuild needed). Parallel
+file-helper changes remain excluded.
+- 113 focused pytest cases passed, no skips: native layout/text,
+  infrastructure, failure scalar fidelity, runtime prompt facts,
+  frozen preamble, context lifecycle and prefix stability.
+  Warm tests forbid full PromptIR/layout materialization, empty message
+  normalization and discarded recent-context rendering; verify exact
+  candidate/section/order/history-state parity and invalid-layout
+  diagnostics with the full portable/native path.
+- Isolated mypy 116 sources clean.
+- Seven interleaved component trials with two real candidates and
+  otherwise discarded stable/old-history blocks, median full
+  materialization / warm receipt: 30 blocks 0.0507/0.0331 ms,
+  300 blocks 0.4541/0.2703 ms, 1,000 blocks 1.5053/0.8850 ms.
+  Native layout/Portal cost is included; whole-turn/model latency is not.
+
+PromptCompiler still orchestrates the authored contributions and final
+request capture in Python. The direct independent Native Prompt/Turn
+Owner remains incomplete. No whole-stage gate, remote CI or activation.
