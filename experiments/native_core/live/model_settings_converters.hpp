@@ -301,6 +301,51 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostGeneration
                                                     converter<policy::RetainedDecision>::to(ctx, std::move(value.result)), pin));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::HostCataloguePreparation> {
+  using Value = ::pal::native_v1::model::HostCataloguePreparation;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    using namespace ::pal::native_v1::model;
+    if(!catalog_py_detail::tuple(raw, 7)) return {};
+    auto policy = converter<HostGenerationPolicyQuery>::from(ctx, PyTuple_GET_ITEM(raw, 0));
+    auto plan = converter<budget::PlanningInput>::from(ctx, PyTuple_GET_ITEM(raw, 1));
+    if(!policy || !plan) return {};
+    for(int i = 2; i < 6; ++i)
+      if(!PyBool_Check(PyTuple_GET_ITEM(raw, i))) return {};
+    std::optional<CatalogueCompactIntent> intent;
+    if(auto* value = PyTuple_GET_ITEM(raw, 6); value != Py_None) {
+      if(!catalog_py_detail::tuple(value, 3)) return {};
+      auto* pending = PyTuple_GET_ITEM(value, 0);
+      auto* tail = PyTuple_GET_ITEM(value, 1);
+      if(!PyBool_Check(pending) || !PyBool_Check(tail)) return {};
+      std::optional<compact::MarkerRoute> route;
+      if(auto* facts = PyTuple_GET_ITEM(value, 2); facts != Py_None) {
+        if(!catalog_py_detail::tuple(facts, 3)) return {};
+        auto model = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(facts, 0));
+        auto origin = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(facts, 1));
+        auto adapter = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(facts, 2));
+        if(!model || !origin || !adapter) return {};
+        route.emplace(compact::MarkerRoute{std::move(*model), std::move(*origin), std::move(*adapter), model_host_py_detail::compact_decimals()});
+      }
+      intent.emplace(CatalogueCompactIntent{pending == Py_True, tail == Py_True, std::move(route)});
+    }
+    return Value{std::move(*policy),
+                 std::move(*plan),
+                 PyTuple_GET_ITEM(raw, 2) == Py_True,
+                 PyTuple_GET_ITEM(raw, 3) == Py_True,
+                 PyTuple_GET_ITEM(raw, 4) == Py_True,
+                 PyTuple_GET_ITEM(raw, 5) == Py_True,
+                 std::move(intent)};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostCataloguePrepared> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostCataloguePrepared value) {
+    using namespace ::pal::native_v1::model;
+    auto* plan = value.prepared ? converter<budget::PreparedGeneration>::to(ctx, std::move(*value.prepared)) : Py_NewRef(Py_None);
+    auto* failure = value.failure ? model_host_py_detail::failure(ctx, *value.failure) : Py_NewRef(Py_None);
+    return history_py_detail::checked(Py_BuildValue("(NNKN)", converter<HostGenerationPolicyReceipt>::to(ctx, std::move(value.admission)), plan,
+                                                    static_cast<unsigned long long>(value.attempt.value), failure));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogUpdate> {
   using Value = ::pal::native_v1::model::HostCatalogUpdate;
   static optional<Value> from(context_t& ctx, PyObject* raw) {

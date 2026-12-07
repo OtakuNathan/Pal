@@ -913,13 +913,14 @@ inline optional<BudgetSurfaceWire> read_budget_surface(py_backend::context_t& ct
   if(!tuple(value, 8)) return {};
   auto suffix = py_backend::converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 0));
   auto slots = read_message_slots(ctx, PyTuple_GET_ITEM(value, 1));
-  auto* resolved = read_resolved_policy(PyTuple_GET_ITEM(value, 2));
+  auto* supplied_policy = PyTuple_GET_ITEM(value, 2);
+  auto* resolved = read_resolved_policy(supplied_policy);
   auto* temperature = PyTuple_GET_ITEM(value, 3);
   auto tool_choice = py_backend::converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 4));
   auto* model = PyTuple_GET_ITEM(value, 5);
   auto scope = py_backend::converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 6));
   auto instructions = py_backend::converter<std::string>::from(ctx, PyTuple_GET_ITEM(value, 7));
-  if(!suffix || !slots || !resolved || !tool_choice || !scope || !instructions) return {};
+  if(!suffix || !slots || (!resolved && supplied_policy != Py_None) || !tool_choice || !scope || !instructions) return {};
   std::optional<std::string> hint;
   if(model != Py_None) {
     auto text = py_backend::converter<std::string>::from(ctx, model);
@@ -933,9 +934,10 @@ inline optional<BudgetSurfaceWire> read_budget_surface(py_backend::context_t& ct
     if(PyErr_Occurred() || !std::isfinite(number)) return {};
     temp = number;
   }
+  auto effective = resolved ? *resolved : ir::ResolvedPolicy{0, {}, {}, ir::ThinkingSelection::configured, {}};
   ir::Policy policy{
-      resolved->max_output_tokens, temp, resolved->thinking_level, resolved->thinking_budget_tokens, std::move(*tool_choice), resolved->thinking_selection,
-      resolved->reasoning_context};
+      effective.max_output_tokens, temp, effective.thinking_level, effective.thinking_budget_tokens, std::move(*tool_choice), effective.thinking_selection,
+      effective.reasoning_context};
   return BudgetSurfaceWire{{std::move(policy), std::move(hint), std::move(*scope), std::move(*instructions), std::move(*suffix)}, std::move(*slots)};
 }
 }

@@ -979,6 +979,8 @@ def test_strict_native_switch_refusal_is_compaction_advice_not_generate_admissio
         if catalogue:
             monkeypatch.setattr(ShapeEndpointInvoker, "native_history_admission", fence)
             monkeypatch.setattr(host, "prepare_catalog_replay_guard", fence)
+            monkeypatch.setattr(host, "compile_catalog_admission", fence)
+            monkeypatch.setattr(host, "measure_budget", fence)
         monkeypatch.setattr(invoker.transport, "frames", fail)
         monkeypatch.setattr(runtime, "_count_native_program", fail)
         monkeypatch.setattr(runtime, "_count_payload", fail)

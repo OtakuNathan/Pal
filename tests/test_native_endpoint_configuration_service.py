@@ -12,7 +12,7 @@ from pal.llm.ir import GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRo
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.native_model_service import (
     BudgetCode, NativeBudgetError, NativeBudgetLimits, NativeCatalogueBudgetLimits, NativeCatalogCode, NativeEndpointConfig,
-    NativeModelError, NativeModelHost, SubmissionExtent,
+    NativeModelError, NativeModelHost, NativeCompactPreparation, SubmissionExtent,
 )
 from pal.llm.native_settings import NativeRuntimeSettingsRepository
 from pal.llm.repository import RuntimeSettingRepository
@@ -98,6 +98,28 @@ def test_catalog_issued_guard_and_retained_inputs_are_generation_bound(native_mo
         assert prepared.plan.physical == 3968
         assert prepared.generation_input is not None
         assert prepared.plan is not None and prepared.plan.terms is not None
+        # Compound Portal preparation owns effective settings, budget and
+        # optional compact attempt; retained response input is still detached.
+        from pal.shared.tool_protocol import ToolDefinitionIR
+        authored = replace(request, tools=(ToolDefinitionIR("fixture", "Fixture tool", {"type": "object"}),))
+        attempts = []
+        for candidate in (request, authored):
+            # An unresolved wire surface cannot be consumed on the separate
+            # legacy budget interface; only native compound preparation owns it.
+            unresolved = host._budget_value("a", "", "", candidate, typed_surface=True, defer_policy=True)
+            assert host._require().measure_budget(unresolved)[0] != BudgetCode.OK
+            decision, admitted, raw = host.prepare_catalogue_request(
+                "a", "d", 1, "", "", candidate, (128, 3, 0, 0, False, 0, 0),
+                NativeCatalogueBudgetLimits(0, False, True), authorized_output_ceiling=64,
+                persist=False, check_route=True, check_history=True, effort_updates=False,
+                retain_usage=False, retain_generate=True,
+                compact_preparation=NativeCompactPreparation(False, False, attempts.append))
+            assert decision[:5] == (0, 64, 3, 0, 0) and admitted is not None and raw is not None
+            effective = replace(candidate, policy=GenerationPolicyIR(64, thinking_level=ThinkingLevel.LOW))
+            result = host.catalogue_budget_receipt("a", "", "", effective, raw, retain_usage=False, retain_generate=True)
+            assert result.generation_input is not None and result.plan.physical == 4032
+            assert host.finish_compact(attempts[-1], False) is False
+        assert len(attempts) == 2 and attempts[0] != attempts[1]
         assert host.configure_catalog(1, ((*facts("a", digest="d2"), policy, generation_rules, (8192, 0, 100, 100, True), history),)).code is NativeCatalogCode.OK
         with pytest.raises(NativeBudgetError) as stale:
             host.measure_budget("a", "", "", request, replay_policy=guard)
@@ -291,3 +313,83 @@ def test_catalog_policy_matches_portable_runtime(native_module, tmp_path, monkey
                 native.close()
     finally:
         host.close()
+
+
+@pytest.mark.parametrize("with_pending", [False, True])
+def test_catalogue_compact_preparation_matches_portable(native_module, tmp_path, monkeypatch, with_pending):
+    import asyncio
+    import json
+    import threading
+    from dataclasses import replace
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from pal.llm.ir import PromptRegionIR
+    from pal.shared.json_values import thaw_json
+    from tests.test_model_compaction_strategies import OperationTransport, native_output
+    from tests.test_model_switch import Settings
+
+    seen = []
+    class Provider(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            seen.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            value = ({"output": native_output(), "usage": {"input_tokens": 80, "output_tokens": 41}}
+                     if self.path.endswith("/compact") else {"object": "response.input_tokens", "input_tokens": 41})
+            body = json.dumps(value).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    host = NativeModelHost(native_module)
+    host.configure_secrets(tmp_path)
+    monkeypatch.setenv("SHARED_TEST_KEY", "synthetic-fixture")
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("strict compact used a former preparation or provider path")
+
+    mount = host.prepare_endpoint_plan
+    monkeypatch.setattr(host, "prepare_endpoint_plan", lambda config: mount(
+        replace(config, base_url=f"http://127.0.0.1:{server.server_port}/v1")))
+    source = endpoint("a", model="gpt-6.2-sol", transport="http")
+    settings = NativeRuntimeSettingsRepository(host, prepare_database(tmp_path / "settings.sqlite"))
+    settings.set_active_llm_endpoint_id("a")
+    invoker = ShapeEndpointInvoker(
+        transport=DirectEndpointTransport(credential_resolver=forbidden), native_model_host=host,
+        native_model_auto=True, native_model_required=True, native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    native = LLMRuntime(EndpointResolver(endpoints=(source,)), settings, endpoint_invoker=invoker,
+                        config=RuntimeConfig(runtime_root=tmp_path))
+    portable = OperationTransport()
+    oracle = LLMRuntime(EndpointResolver(endpoints=(source,)), Settings("a"),
+                        endpoint_invoker=ShapeEndpointInvoker(transport=portable))
+    prompt = LLMMessageIR(MessageRole.SYSTEM, (TextPartIR("fixed"),), message_id="system", prompt_region=PromptRegionIR.STABLE_SYSTEM)
+    user = LLMMessageIR(MessageRole.USER, (TextPartIR("remember 47"),), message_id="u", prompt_region=PromptRegionIR.SETTLED_HISTORY)
+    answer = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("noted"),), message_id="a", prompt_region=PromptRegionIR.SETTLED_HISTORY)
+    request = LLMRequestIR((prompt, user, answer), (), GenerationPolicyIR(128), logical_scope_id="compact")
+    pending = replace(request, messages=(prompt, LLMMessageIR(MessageRole.USER, (TextPartIR("next"),), message_id="next"))) if with_pending else None
+    try:
+        expected = asyncio.run(oracle.acompact_native(request, next_request=pending))
+        monkeypatch.setattr(host, "compile_catalog_admission", forbidden)
+        monkeypatch.setattr(host, "measure_budget", forbidden)
+        monkeypatch.setattr(invoker, "encode_request", forbidden)
+        monkeypatch.setattr(invoker, "invoke_operation", forbidden)
+        actual = asyncio.run(native.acompact_native(request, next_request=pending))
+        assert actual[1] == expected[1]
+        actual_payload, expected_payload = thaw_json(actual[0].payload), thaw_json(expected[0].payload)
+        # Adapter identity binds each independent implementation to its own
+        # revision; all replay content and the semantic marker must match.
+        assert actual_payload["_pal_compaction"].pop("adapter") == native.model_adapters["a"].identity
+        assert expected_payload["_pal_compaction"].pop("adapter") == oracle.model_adapters["a"].identity
+        assert actual_payload == expected_payload
+        assert seen == [(f"/v1/responses/{r.operation}", thaw_json(r.payload)) for r in portable.requests]
+    finally:
+        native.close()
+        oracle.close()
+        server.shutdown()
+        server.server_close()
+        worker.join(2)

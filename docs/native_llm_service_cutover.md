@@ -392,3 +392,33 @@ generation and switch fixtures fencing the separate catalogue replay
 query, four-shape policy/settings parity, stale/foreign retained request
 refusals, and count failures. Mypy 120 files clean. No new state machine,
 deployment or microbenchmark work.
+
+### Compound native request preparation
+
+The production catalogue facade now submits one typed preparation command:
+authored policy inputs, the native L/R/tool surface, boundary identity,
+verification intent and optional compact-attempt intent. On one FF owner
+turn the catalogue compiles the effective policy, issues its replay pin,
+attaches the effective settings directly to native IR, applies semantic
+admission and runs the existing constexpr budget policy. The same owner
+creates count/generation/usage seeds and, where requested, the generated
+compact machine's attempt. It returns detached presentation values and
+opaque owning receipts; Python creates the public effective-request view
+and binds those receipts to that object without serializing it back into
+a second native budget operation. An unresolved authored surface cannot
+be consumed through the separate standalone budget API.
+
+Native count effects and initial count settlement still use the existing
+FF stream owner. The Python public facade adapts those receipts; final
+generation/recovery/compact orchestration is still migration scope.
+Strict preflight, generation and switch advice fixtures fence the old
+separate policy/replay/budget methods. Actual strict compact fixtures
+exercise the compound preparation through loopback provider count,
+compact and successor, with and without pending input, matching exact
+portable wire requests and replay contents. Each isolated implementation
+must attest its own adapter revision in the marker.
+
+Host SONAME 101. Focused 106 passed, no skips; additional recovery,
+compaction and auxiliary suite 80 passed with 8 intended skips
+(Responses-only compact). Actual native exception-disabled budget driver
+and mypy 120 files passed. No new lifecycle machine or deployment.

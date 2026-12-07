@@ -2445,6 +2445,57 @@ public:
     return plan_request(std::move(input.budget), input.retain_usage, true);
   }
 
+  HostCataloguePrepared prepare_catalogue_request(HostCataloguePreparation input) noexcept {
+    return wait<HostCataloguePrepared>(
+        [input = std::move(input)](ModelHostState& state, auto done) mutable {
+          auto& request = input.budget.request;
+          auto* empty_guard = std::get_if<std::string>(&request.replay_policy);
+          auto* profile = std::get_if<budget::BoundaryProfile>(&request.boundary);
+          if(request.key.endpoint != input.policy.endpoint || !input.budget.limits.catalogue_owned || !empty_guard || !empty_guard->empty() ||
+             request.resolved_policy || (request.surface && request.surface->policy.max_output_tokens) ||
+             (profile && (profile->generation != input.policy.generation || profile->configuration != input.policy.digest)) ||
+             (input.compact && (!input.retain_input || input.retain_usage || input.budget.limits.verify))) {
+            done(HostCataloguePrepared{{HostCatalogCode::invalid}});
+            return;
+          }
+          auto admission = state.compile_catalog_policy(std::move(input.policy));
+          if(admission.code != HostCatalogCode::ok || !admission.storage || admission.result.decision.code != policy::Code::ok) {
+            done(HostCataloguePrepared{std::move(admission)});
+            return;
+          }
+          if(!admission.result.resolved || !admission.replay_pin || (input.check_history && !admission.replay_pin->policy().history)) {
+            done(HostCataloguePrepared{{HostCatalogCode::invalid}});
+            return;
+          }
+          auto resolved = *admission.result.resolved;
+          request.replay_policy =
+              replay::GuardUse{*admission.replay_pin, input.check_route, true, input.check_history ? admission.replay_pin->policy().history : std::nullopt};
+          if(request.surface) {
+            auto& target = request.surface->policy;
+            target.max_output_tokens = resolved.max_output_tokens;
+            target.thinking_level = resolved.thinking_level;
+            target.thinking_budget_tokens = resolved.thinking_budget_tokens;
+            target.thinking_selection = resolved.thinking_selection;
+            target.reasoning_context = resolved.reasoning_context;
+          } else request.resolved_policy = resolved;
+          measure_planned(state, std::move(input.budget), input.retain_usage, input.retain_input,
+                          [&state, admission = std::move(admission), compact = std::move(input.compact),
+                           done = std::move(done)](budget::PreparedGeneration prepared) mutable {
+                            if(compact && prepared.input) {
+                              auto started = state.begin_compact({*prepared.input, compact->pending, compact->tail, std::move(compact->replay)});
+                              if(auto* failure = std::get_if<Failure>(&started)) {
+                                done(HostCataloguePrepared{std::move(admission), {}, {0}, std::move(*failure)});
+                                return;
+                              }
+                              done(HostCataloguePrepared{std::move(admission), std::move(prepared), std::get<compact::AttemptId>(started)});
+                              return;
+                            }
+                            done(HostCataloguePrepared{std::move(admission), std::move(prepared)});
+                          });
+        },
+        {{HostCatalogCode::closed}}, {{HostCatalogCode::busy}});
+  }
+
   PreparedCompact prepare_compact_generation(PrepareCompactGeneration input) noexcept {
     if(input.budget.limits.verify) return host_failure(FailureKind::invalid_request, Extent::not_submitted, "compact source preparation cannot count");
     return wait<PreparedCompact>(

@@ -966,7 +966,7 @@ NativeObservation = NativeAttemptRejected | NativeAttemptOpened | NativeActivity
 
 MessageSlot = tuple[int, str, object]
 InlineEnvelope = str | tuple[str, tuple[MessageSlot, ...]] | tuple[str, tuple[MessageSlot, ...], object]
-BudgetSurfaceWire = tuple[str, tuple[MessageSlot, ...], object, float | None, str, str | None, str, str]
+BudgetSurfaceWire = tuple[str, tuple[MessageSlot, ...], object | None, float | None, str, str | None, str, str]
 BudgetEnvelope = InlineEnvelope | BudgetSurfaceWire
 RequestValue = tuple[str, InlineEnvelope, int] | tuple[str, InlineEnvelope, int, object] | tuple[str, InlineEnvelope, int, object | None, object]
 Tagged = tuple[int, Any]
@@ -1127,6 +1127,7 @@ class NativeModelBinding(Protocol):
     def configure_catalog(self, value: CatalogUpdateValue) -> CatalogReceiptValue: ...
     def catalog_replay_policy(self, value: CatalogReplayQuery) -> CatalogReplayReceipt: ...
     def compile_catalog_policy(self, value: CatalogPolicyQuery) -> CatalogPolicyReceipt: ...
+    def prepare_catalogue_request(self, value: CataloguePreparationValue) -> CataloguePreparedValue: ...
     def prepare_selection(self, value: SelectionPrepareValue) -> SelectionTransactionValue: ...
     def finish_selection(self, value: SelectionFinishValue) -> SelectionTransactionValue: ...
     def read_endpoint_catalog(self, enabled_only: bool) -> EndpointCatalogReceipt: ...
@@ -1214,6 +1215,9 @@ RetainedPolicyDecision = tuple[int, int, int, int, int, object | None]
 CatalogPolicyRequest = tuple[int, int, int, int, bool, int, int]
 CatalogPolicyQuery = tuple[str, str, int, CatalogPolicyRequest, int | None, bool, str, bool | None]
 CatalogPolicyReceipt = tuple[int, SettingsReceipt, RetainedPolicyDecision, ReplayPinValue | None]
+PreparedBudgetValue = tuple[tuple[BudgetPlanValue, object | None], object | None]
+CataloguePreparationValue = tuple[CatalogPolicyQuery, tuple[BudgetValue, NativeCatalogueBudgetLimits], bool, bool, bool, bool, tuple[bool, bool, tuple[str, str, str] | None] | None]
+CataloguePreparedValue = tuple[CatalogPolicyReceipt, PreparedBudgetValue | None, int, tuple[Any, ...] | None]
 EffortSettingInput = tuple[tuple[str, ...], tuple[str, ...] | None, str, str]
 EffortSettingDecision = tuple[int, str | None, bool]
 
@@ -1782,8 +1786,14 @@ class NativeModelHost:
                                    authorized_output_ceiling: int | None, persist: bool, check_route: bool,
                                    check_history: bool = False, effort_updates: bool | None = None
                                    ) -> tuple[RetainedPolicyDecision, NativeReplayGuard | None]:
-        code, storage, decision, pin = self._require().compile_catalog_policy(
+        result = self._require().compile_catalog_policy(
             (endpoint, digest, generation, request, authorized_output_ceiling, persist, utc_now() if persist else "", effort_updates))
+        return self._catalogue_admission_receipt(result, persist=persist, check_route=check_route, check_history=check_history)
+
+    @staticmethod
+    def _catalogue_admission_receipt(result: CatalogPolicyReceipt, *, persist: bool, check_route: bool, check_history: bool
+                                     ) -> tuple[RetainedPolicyDecision, NativeReplayGuard | None]:
+        code, storage, decision, pin = result
         if code in (NativeCatalogCode.STALE, NativeCatalogCode.BUSY):
             raise NativeBudgetError(BudgetCode.STALE_CATALOG, "native endpoint catalogue generation changed")
         if code != NativeCatalogCode.OK:
@@ -1921,16 +1931,17 @@ class NativeModelHost:
             yield message
 
     def _encode_budget_surface(self, request: LLMRequestIR,
-                               messages: tuple[LLMMessageIR, ...] | NativeRightMessages | NativeProjectedMessages
+                               messages: tuple[LLMMessageIR, ...] | NativeRightMessages | NativeProjectedMessages,
+                               *, defer_policy: bool = False
                                ) -> tuple[BudgetEnvelope, object | None, object | None]:
         policy = request.policy
         frozen = request.native_tools
         # The retained budget surface requires a policy pin and frozen tools.
         # Owner data never participates in the shape or envelope selection.
-        if (not self.retains_budget_surface or not self.retains_policy or policy.native_policy_pin is None
+        if (not self.retains_budget_surface or not self.retains_policy or (policy.native_policy_pin is None and not defer_policy)
                 or (frozen is None and request.tools)):
-            return self._encode_right(request if messages is request.messages else replace(
-                request, messages=messages, native_history_projection=None))
+            detached = request if messages is request.messages else replace(request, messages=messages, native_history_projection=None)
+            return self._encode_right(detached, defer_policy=True) if defer_policy else self._encode_right(detached)
         right = None
         if isinstance(messages, NativeRightMessages):
             right = messages.batch.handle
@@ -1942,12 +1953,12 @@ class NativeModelHost:
             suffix = json.dumps([semantic_message_to_payload(message) for message in authored],
                                 ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         value: BudgetSurfaceWire = (
-            suffix, tuple(slots), policy.native_policy_pin, policy.temperature, policy.tool_choice,
+            suffix, tuple(slots), None if defer_policy else policy.native_policy_pin, policy.temperature, policy.tool_choice,
             request.model_hint, request.logical_scope_id, request.request_instructions,
         )
         return value, right, frozen.handle if frozen is not None else None
 
-    def _encode_right(self, request: LLMRequestIR) -> tuple[InlineEnvelope, object | None, object | None]:
+    def _encode_right(self, request: LLMRequestIR, *, defer_policy: bool = False) -> tuple[InlineEnvelope, object | None, object | None]:
         messages = request.messages
         frozen = request.native_tools
         right = None
@@ -1956,9 +1967,9 @@ class NativeModelHost:
             messages = messages.tail
         slots: list[MessageSlot] = []
 
-        policy_pin = request.policy.native_policy_pin if self.retains_policy else None
+        policy_pin = request.policy.native_policy_pin if self.retains_policy and not defer_policy else None
         envelope = semantic_request_envelope(request, self._inline_messages(messages, slots) if self._compact_slots else messages,
-                                    () if frozen is not None else request.tools, retained_policy=policy_pin is not None)
+                                    () if frozen is not None else request.tools, retained_policy=defer_policy or policy_pin is not None)
         payload = json.dumps(envelope, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         encoded: InlineEnvelope = (payload, tuple(slots)) if slots else payload
         if policy_pin is not None:
@@ -2023,7 +2034,7 @@ class NativeModelHost:
         return NativeLeftToken(endpoint, scope, token, count)
 
     def _budget_value(self, endpoint: str, scope: str, boundary: NativeBoundaryValue, request: LLMRequestIR,
-                      replay_policy: ReplayGuard | None = None, *, typed_surface: bool = False) -> BudgetValue:
+                      replay_policy: ReplayGuard | None = None, *, typed_surface: bool = False, defer_policy: bool = False) -> BudgetValue:
         recipe = request.native_history_projection
         if recipe is None:
             preamble = ()
@@ -2043,10 +2054,12 @@ class NativeModelHost:
             payload = (json.dumps([semantic_message_to_payload(message) for message in preamble],
                                   ensure_ascii=False, allow_nan=False, separators=(",", ":")) if preamble else "[]")
         if typed_surface:
-            right_payload, right_pin, tools = self._encode_budget_surface(request, right)
+            right_payload, right_pin, tools = (self._encode_budget_surface(request, right, defer_policy=True)
+                                               if defer_policy else self._encode_budget_surface(request, right))
         else:
-            right_payload, right_pin, tools = self._encode_right(request if right is request.messages else replace(
-                request, messages=right, native_history_projection=None))
+            detached = request if right is request.messages else replace(request, messages=right, native_history_projection=None)
+            right_payload, right_pin, tools = (self._encode_right(detached, defer_policy=True)
+                                               if defer_policy else self._encode_right(detached))
         if isinstance(right, NativeRightMessages) and isinstance(right.batch, NativeCompactBatch):
             right_pin = right.batch.raw_handle
         guard = self._guard_value(replay_policy)
@@ -2066,6 +2079,64 @@ class NativeModelHost:
         if min(estimate, growth, baseline, prepared) < 0 or estimate != growth + baseline or (not matched and baseline):
             raise NativeBudgetError(BudgetCode.INVALID, "invalid native budget receipt")
         return NativeBudgetReceipt(estimate, growth, baseline, matched, uncertain, native_window, prepared, plan, usage_prefix, generation_input)
+
+    def prepare_catalogue_request(self, endpoint: str, digest: str, generation: int, scope: str,
+                                  boundary: NativeBoundaryValue, request: LLMRequestIR,
+                                  policy: CatalogPolicyRequest, limits: NativeCatalogueBudgetLimits, *,
+                                  authorized_output_ceiling: int | None, persist: bool, check_route: bool,
+                                  check_history: bool, effort_updates: bool | None,
+                                  retain_usage: bool, retain_generate: bool,
+                                  compact_preparation: NativeCompactPreparation | None
+                                  ) -> tuple[RetainedPolicyDecision, NativeReplayGuard | None, PreparedBudgetValue | None]:
+        if type(limits.safety_margin) is not int or not 0 <= limits.safety_margin < 2**64:
+            raise NativeBudgetError(BudgetCode.LIMIT, "native budget limit outside token range")
+        if not self.retains_generate_input or not self.retains_count_input or not self.retains_policy:
+            raise NativeBudgetError(BudgetCode.INVALID, "native catalogue request preparation unavailable")
+        need_usage = bool(retain_usage and self.retains_usage_prefix and boundary)
+        intent = None
+        if compact_preparation is not None:
+            if not self.prepares_compact or limits.verify or not retain_generate or retain_usage:
+                raise NativeBudgetError(BudgetCode.INVALID, "invalid native compact source preparation")
+            if compact_preparation.route is not None and not self.owns_compact_replay:
+                raise NativeBudgetError(BudgetCode.INVALID, "native compact replay owner unavailable")
+            intent = (compact_preparation.pending, compact_preparation.tail, compact_preparation.route)
+        value = self._budget_value(endpoint, scope, boundary, request, typed_surface=self.retains_budget_surface, defer_policy=True)
+        query: CatalogPolicyQuery = (endpoint, digest, generation, policy, authorized_output_ceiling, persist,
+                                     utc_now() if persist else "", effort_updates)
+        admission, prepared, attempt, failure = self._require().prepare_catalogue_request(
+            (query, (value, limits), need_usage, retain_generate, check_route, check_history, intent))
+        if type(attempt) is not int or attempt < 0 or (attempt and compact_preparation is None):
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native catalogue compact attempt")
+        if attempt:
+            assert compact_preparation is not None
+            compact_preparation.started(attempt)
+        if failure is not None:
+            raise NativeModelError(_failure(failure))
+        decision, guard = self._catalogue_admission_receipt(admission, persist=persist, check_route=check_route, check_history=check_history)
+        if (guard is None) != (prepared is None):
+            raise NativeBudgetError(BudgetCode.INVALID, "native catalogue request preparation receipt incomplete")
+        if prepared is not None and compact_preparation is not None and not attempt and prepared[0][0][0][0] == BudgetCode.OK:
+            raise NativeBudgetError(BudgetCode.INVALID, "native compact preparation omitted its attempt")
+        return decision, guard, prepared
+
+    def catalogue_budget_receipt(self, endpoint: str, scope: str, boundary: NativeBoundaryValue,
+                                 request: LLMRequestIR, value: PreparedBudgetValue, *,
+                                 retain_usage: bool, retain_generate: bool) -> NativeBudgetReceipt:
+        (planned, usage), seed = value
+        measured, physical, target, count, premium, terms = planned
+        # Reject the typed measurement before interpreting any successful input.
+        if measured[0] != BudgetCode.OK:
+            return self._budget_receipt(measured)
+        need_usage = bool(retain_usage and self.retains_usage_prefix and boundary)
+        if (usage is not None) != need_usage or (seed is not None) != retain_generate:
+            raise NativeBudgetError(BudgetCode.INVALID, "native catalogue preparation omitted or added retained input")
+        action = BudgetCountAction(count)
+        if (action is BudgetCountAction.LOCAL) != (terms is None):
+            raise NativeBudgetError(BudgetCode.INVALID, "inconsistent native catalogue count plan")
+        prefix = NativeUsagePrefix(weakref.ref(request), (endpoint, scope), usage) if usage is not None else None
+        generation = NativeGenerationInput(weakref.ref(request), endpoint, seed) if seed is not None else None
+        source = weakref.ref(request) if terms is not None else None
+        return self._budget_receipt(measured, NativeBudgetPlan(physical, target, action, premium, terms, source), prefix, generation)
 
     def measure_budget(self, endpoint: str, scope: str, boundary: NativeBoundaryValue, request: LLMRequestIR,
                        *, replay_policy: ReplayGuard | None = None, limits: BudgetLimits | None = None,

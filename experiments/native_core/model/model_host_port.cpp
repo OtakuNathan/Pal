@@ -31,6 +31,7 @@ template <class T> T no_lane() noexcept {
     return {{settings::Code::unavailable}};
   else if constexpr(std::is_same_v<T, HostCatalogReceipt> || std::is_same_v<T, HostCatalogReplayReceipt> || std::is_same_v<T, HostGenerationPolicyReceipt>)
     return {HostCatalogCode::closed};
+  else if constexpr(std::is_same_v<T, HostCataloguePrepared>) return {{HostCatalogCode::closed}};
   else if constexpr(std::is_same_v<T, HostSelectionReceipt>) return {HostSelectionCode::closed};
   else if constexpr(std::is_same_v<T, usage::Reply>) return {usage::Code::unavailable};
   else if constexpr(std::is_same_v<T, endpoints::Inventory> || std::is_same_v<T, endpoints::RevisionInventory>)

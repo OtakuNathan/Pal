@@ -340,6 +340,10 @@ public:
     Unlock unlock;
     return lane_->prepare_compact_generation(std::move(value));
   }
+  auto prepare_catalogue_request(::pal::native_v1::model::HostCataloguePreparation value) noexcept {
+    Unlock unlock;
+    return lane_->prepare_catalogue_request(std::move(value));
+  }
   auto prepare_generation(::pal::native_v1::model::budget::PrepareGeneration value) noexcept {
     Unlock unlock;
     return lane_->prepare_generation(std::move(value));

@@ -669,6 +669,22 @@ struct PreparedCompactGeneration {
   compact::AttemptId attempt{0};
 };
 using PreparedCompact = std::variant<PreparedCompactGeneration, Failure>;
+struct CatalogueCompactIntent {
+  bool pending, tail;
+  std::optional<compact::MarkerRoute> replay{};
+};
+struct HostCataloguePreparation {
+  HostGenerationPolicyQuery policy;
+  budget::PlanningInput budget;
+  bool retain_usage, retain_input, check_route, check_history;
+  std::optional<CatalogueCompactIntent> compact{};
+};
+struct HostCataloguePrepared {
+  HostGenerationPolicyReceipt admission;
+  std::optional<budget::PreparedGeneration> prepared{};
+  compact::AttemptId attempt{0};
+  std::optional<Failure> failure{};
+};
 struct CompactStart {
   budget::GenerateSeed seed;
   bool pending, tail;

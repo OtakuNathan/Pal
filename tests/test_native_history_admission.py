@@ -49,6 +49,8 @@ def test_native_history_guard_without_python_message_scan(native_module, tmp_pat
         monkeypatch.setattr(NativeRouteAdmission, "select", staticmethod(fence))
         monkeypatch.setattr(host, "prepare_replay_guard", fence)
         monkeypatch.setattr(host, "prepare_catalog_replay_guard", fence)
+        monkeypatch.setattr(host, "compile_catalog_admission", fence)
+        monkeypatch.setattr(host, "measure_budget", fence)
         monkeypatch.setattr(ShapeEndpointInvoker, "native_history_admission", fence)
         assert runtime.prepare_generation_plan(request) is None
         prepared = runtime._compile_request(source, request, count_native=False)
