@@ -1274,6 +1274,24 @@ template <> struct py_backend::converter<::pal::native_v1::history::TablePrepare
     return out.release();
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::cold_record::RecoveryReferences> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::cold_record::RecoveryReferences value) {
+    using namespace table_py_detail;
+    py_backend::object_ref rows(history_py_detail::checked(PyTuple_New(value.references.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < value.references.size(); ++i) {
+      auto ref = std::move(value.references[i]);
+      PyTuple_SET_ITEM(rows.get(), i,
+                       history_py_detail::checked(Py_BuildValue(
+                           "(NNNKNN)", converter<std::string>::to(ctx, std::move(ref.snapshot_id)), converter<std::string>::to(ctx, std::move(ref.path)),
+                           converter<std::string>::to(ctx, std::move(ref.digest)), static_cast<unsigned long long>(ref.size_bytes),
+                           converter<std::string>::to(ctx, std::move(ref.origin_call_id)), converter<std::string>::to(ctx, std::move(ref.coverage)))));
+    }
+    return history_py_detail::checked(Py_BuildValue("(iNKNNN)", static_cast<int>(value.outcome.code), diagnostic(ctx, value.outcome),
+                                                    static_cast<unsigned long long>(value.count), catalog_py_detail::strings_to(ctx, value.replay_shapes),
+                                                    rows.release(),
+                                                    value.legacy ? converter<std::string>::to(ctx, std::move(*value.legacy)) : Py_NewRef(Py_None)));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::TableColdPrepared> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableColdPrepared const& r) {
     py_backend::object_ref out(history_py_detail::checked(PyTuple_New(8)), py_backend::ref_policy::owned);

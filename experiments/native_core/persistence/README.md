@@ -71,7 +71,7 @@ one successful compile receipt for the exact host and ordered immutable module
 schema descriptors, with a 64 KiB accounting budget. Larger valid inventories
 still compile but are not cached. Invalid queries never receive a previous
 success. Exact/upgrade checks validate each stored record independently;
-no callback or payload is retained. The version 6 recovery command
+no callback or payload is retained. The version 7 recovery command
 joins the authenticated native journal's sequence and stored digest to
 the detached packed envelope, checks the full module inventory, and
 applies only the established compatible schema/checklist upgrade before
@@ -82,7 +82,10 @@ DTO is empty. The optional root is normalized by the shared native legacy
 JSON display codec (also used by the identity owner) and travels as
 MessagePack directly to the private table candidate. The native
 History reader derives the existing explicit reference facts before
-protection, and the detached records feed the private table candidate.
+protection. Canonical references are deduplicated on the native value
+owner and returned as typed rows, in the exact first-position/last-value
+order; only noncanonical cold records use the established legacy value
+converter. The detached records feed the private table candidate.
 The native metadata owner consumes the bounded packed ledger directly,
 including all unknown fields for schema refusal and retired projection
 validation. Its detached command refuses embedded L1 or history root.

@@ -188,32 +188,89 @@ inline Result decode_value(ir::Json row, std::string repair_root) {
 }
 // Inspect the original persisted messages before any draft normalization.
 // These are explicit retention facts, not file-read or continuation grants.
-// Keep legacy authored reference values for the existing cold DTO converter.
-inline std::variant<ir::Json, TableOutcome> recovery_reference_facts(ir::Json records) {
-  if(!records.is_array()) return invalid("invalid cold recovery record inventory");
-  auto refs = ir::Json::array();
+struct ReferenceInventory {
+  std::size_t count{};
+  std::vector<std::variant<ir::SnapshotRef, ir::Json>> rows;
   std::set<std::string, std::less<>> replay_shapes;
+};
+inline std::variant<ReferenceInventory, TableOutcome> inspect_reference_inventory(ir::Json records) {
+  if(!records.is_array()) return invalid("invalid cold recovery record inventory");
+  ReferenceInventory inventory{records.size()};
   for(auto& row : records) {
-    if(!row.is_object() || !row.contains("messages") || !row["messages"].is_array())
-      return invalid("invalid cold recovery message inventory");
+    if(!row.is_object() || !row.contains("messages") || !row["messages"].is_array()) return invalid("invalid cold recovery message inventory");
     for(auto& raw : row["messages"]) {
       if(!legacy_message_defaults(raw)) return invalid("invalid cold recovery message");
       auto decoded = ir::decode_message(std::move(raw));
       if(auto* error = std::get_if<ir::Error>(&decoded)) return invalid_ir(*error);
       auto message = std::get<ir::Message>(std::move(decoded));
-      if(message.replay) replay_shapes.emplace(message.replay->shape.value);
-      for(auto const& part : message.parts)
+      if(message.replay) inventory.replay_shapes.emplace(message.replay->shape.value);
+      for(auto& part : message.parts)
         if(auto* result = std::get_if<ir::ToolResult>(&part))
-          for(auto const& ref : result->snapshot_refs)
-            refs.push_back({{"snapshot_id", ref.snapshot_id}, {"path", ref.path}, {"digest", ref.digest},
-                            {"size_bytes", ref.size_bytes}, {"origin_call_id", ref.origin_call_id}, {"coverage", ref.coverage}});
+          for(auto& ref : result->snapshot_refs) inventory.rows.emplace_back(std::move(ref));
       auto explicit_refs = message.metadata.find("result_snapshots");
       if(explicit_refs == message.metadata.end()) continue;
       if(!explicit_refs->is_array()) return invalid("invalid cold recovery reference metadata");
-      for(auto& ref : *explicit_refs) refs.push_back(std::move(ref));
+      for(auto& ref : *explicit_refs) inventory.rows.emplace_back(std::move(ref));
     }
   }
-  return ir::Json{{"count", records.size()}, {"references", std::move(refs)}, {"replay_shapes", std::move(replay_shapes)}};
+  return inventory;
+}
+inline ir::Json raw_reference_rows(ReferenceInventory inventory) {
+  auto refs = ir::Json::array();
+  for(auto& row : inventory.rows) {
+    if(auto* original = std::get_if<ir::Json>(&row)) refs.push_back(std::move(*original));
+    else {
+      auto ref = std::get<ir::SnapshotRef>(std::move(row));
+      refs.push_back({{"snapshot_id", std::move(ref.snapshot_id)},
+                      {"path", std::move(ref.path)},
+                      {"digest", std::move(ref.digest)},
+                      {"size_bytes", ref.size_bytes},
+                      {"origin_call_id", std::move(ref.origin_call_id)},
+                      {"coverage", std::move(ref.coverage)}});
+    }
+  }
+  return refs;
+}
+// Explicit record export used by the standalone legacy comparison.
+inline std::variant<ir::Json, TableOutcome> recovery_reference_facts(ir::Json records) {
+  auto scanned = inspect_reference_inventory(std::move(records));
+  if(auto* error = std::get_if<TableOutcome>(&scanned)) return *error;
+  auto inventory = std::get<ReferenceInventory>(std::move(scanned));
+  auto count = inventory.count;
+  auto shapes = std::move(inventory.replay_shapes);
+  return ir::Json{{"count", count}, {"references", raw_reference_rows(std::move(inventory))}, {"replay_shapes", std::move(shapes)}};
+}
+struct RecoveryReferences {
+  TableOutcome outcome;
+  std::size_t count{};
+  std::vector<std::string> replay_shapes;
+  std::vector<ir::SnapshotRef> references;
+  // Noncanonical historical metadata keeps its original explicit values.
+  // The established legacy converter still decides their coercion/refusal.
+  std::optional<std::string> legacy;
+};
+inline RecoveryReferences recovery_reference_receipt(ir::Json records) {
+  auto scanned = inspect_reference_inventory(std::move(records));
+  if(auto* error = std::get_if<TableOutcome>(&scanned)) return {*error};
+  auto inventory = std::get<ReferenceInventory>(std::move(scanned));
+  RecoveryReferences receipt{{}, inventory.count, {inventory.replay_shapes.begin(), inventory.replay_shapes.end()}};
+  std::map<std::string, std::size_t, std::less<>> positions;
+  for(auto const& row : inventory.rows) {
+    auto reference = [&]() -> ir::Result<ir::SnapshotRef> {
+      if(auto* typed = std::get_if<ir::SnapshotRef>(&row)) return *typed;
+      return ir::decode_snapshot_reference(std::get<ir::Json>(row));
+    }();
+    if(std::holds_alternative<ir::Error>(reference)) {
+      receipt.references.clear();
+      receipt.legacy = raw_reference_rows(std::move(inventory)).dump();
+      return receipt;
+    }
+    auto value = std::get<ir::SnapshotRef>(std::move(reference));
+    auto [position, inserted] = positions.try_emplace(value.snapshot_id, receipt.references.size());
+    if(inserted) receipt.references.push_back(std::move(value));
+    else receipt.references[position->second] = std::move(value);
+  }
+  return receipt;
 }
 
 inline Result decode(std::string_view payload, std::string repair_root) {

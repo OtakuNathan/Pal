@@ -69,7 +69,7 @@ def test_fingerprint_matches_legacy_bytes(native):
 
 
 def test_native_manifest_requires_owner_contract():
-    for version in (1, 2, 3, 4, 5):
+    for version in (1, 2, 3, 4, 5, 6):
         previous_image = SimpleNamespace(RESIDENT_MANIFEST_ENABLED=version,
                                          validate_resident_header=lambda _: 0,
                                          plan_resident_manifest=lambda _: pytest.fail("old manifest route"))
@@ -447,6 +447,49 @@ def test_detached_recovery_retains_exact_explicit_original_reference_inventory(n
         native.admit_detached_recovery(reg, receipt(bad_ref))
     # An unrelated text or structured object never becomes a retention fact.
     assert fake not in admitted.history.references
+
+
+def test_canonical_detached_references_are_typed_and_deduplicated_on_native_owner(native, monkeypatch):
+    from pal.llm.ir import LLMMessageIR, MessageRole, MessageState
+    from pal.llm.serde import message_to_payload
+    from pal.memory.persistence.contracts import NativeRecoveryWire
+    from pal.memory.persistence.owner import snapshot_references
+    from pal.shared.result_snapshot import ResultSnapshotRef
+    from pal.shared.tool_protocol import ToolResultIR
+
+    first = ResultSnapshotRef("first", "/fixture/first", "digest1", 7)
+    second = ResultSnapshotRef("second", "/fixture/second", "digest2", 9)
+    fake = ResultSnapshotRef("not-a-reference", "/fixture/fake", "digest3", 3)
+    updated = {**first.to_dict(), "size_bytes": 12, "coverage": "full"}
+    defaulted = second.to_dict()
+    del defaulted["origin_call_id"], defaulted["coverage"]
+    rows = [{"turn_id": "saved", "state": "active", "revision": 1, "metadata": {},
+             "messages": [
+                 message_to_payload(LLMMessageIR(MessageRole.TOOL, (
+                     ToolResultIR("call", "fixture", "old", snapshot_refs=(first, second),
+                                  structured={"unrelated": fake.to_dict()}),), message_id="result")),
+                 message_to_payload(LLMMessageIR(MessageRole.ASSISTANT, (), message_id="draft",
+                     state=MessageState.IN_PROGRESS, metadata={"result_snapshots": [defaulted, updated]})),
+             ]}]
+    reg = registry(Port("memory", "6", ("6",), 100))
+    digest = native.digest(reg)
+    snapshot = {"schema_version": "1", "logical_coroutine_id": HOST, "workflow_id": HOST,
+                "stage_key": "snapshot", "sequence": 1, "producer_fencing_token": 1,
+                "runtime_spec_hash": digest, "modules": {"memory": {
+                    "schema_version": "6", "payload": {"l1_turns": rows}}}}
+    expected = snapshot_references(snapshot)
+    assert tuple(ref.snapshot_id for ref in expected) == ("first", "second")
+    assert expected[0].size_bytes == 12
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("canonical recovery reference used the legacy dictionary converter")
+
+    monkeypatch.setattr(ResultSnapshotRef, "from_dict", forbidden)
+    receipt = NativeRecoveryWire(1, digest, msgpack.packb(snapshot, use_bin_type=True))
+    admitted = native.admit_detached_recovery(reg, receipt)
+    assert admitted.history.references == expected
+    assert admitted.history.count == 1
+    assert admitted.module_snapshot["modules"]["memory"]["payload"] == {}
 
 
 @pytest.mark.parametrize("value", [

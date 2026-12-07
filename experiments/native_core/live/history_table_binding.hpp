@@ -6,7 +6,7 @@
 #include "../model/replay_guard.hpp"
 #include "../execution/owner_cell.hpp"
 namespace portal::pal_live {
-inline ::pal::native_v1::history::TableRead read_cold_recovery_references(::pal::native_v1::persistence::PackedValue input) {
+inline ::pal::native_v1::history::cold_record::RecoveryReferences read_cold_recovery_references(::pal::native_v1::persistence::PackedValue input) {
   return ::pal::native_v1::history::read_packed_recovery_references(std::move(input.bytes));
 }
 inline ::pal::native_v1::history::TableRead read_tool_references(::pal::native_v1::history::ToolReferencePin pin) {

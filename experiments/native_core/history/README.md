@@ -554,11 +554,13 @@ inspect or change.
 `HISTORY_COLD_RECORD_ENABLED=5` binds the native cold-snapshot contract.
 The normal mapped-journal startup path receives admitted detached
 MessagePack records, Memory ledger and optional saved root from the
-resident manifest (version 6). The Memory module shell is empty. The
+resident manifest (version 7). The Memory module shell is empty. The
 root identities are normalized once in native code and the record/root
 bytes feed the private table, without Python root coercion or repacking.
 The same records bytes feed the native original-reference inspector. The inspector validates original messages, including
 drafts, and returns only their explicit retention reference values.
+Canonical values cross Portal as typed rows; noncanonical legacy authored
+references retain their exact original values for the cold converter.
 The existing result-store recovery validation and ownership order remain
 unchanged. No arbitrary text/structured result acquires protection.
 The explicit in-memory snapshot converter still supplies one bounded

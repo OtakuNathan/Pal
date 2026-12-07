@@ -11,12 +11,29 @@
 int main(int argc, char** argv) {
   namespace ir = pal::native_v1::ir;
   namespace cold = pal::native_v1::history::cold_record;
-  if(argc != 2 && (argc != 3 || (std::string_view(argv[2]) != "packed" && std::string_view(argv[2]) != "refs"))) return 2;
+  if(argc != 2 && (argc != 3 || (std::string_view(argv[2]) != "packed" && std::string_view(argv[2]) != "refs" && std::string_view(argv[2]) != "typed-refs")))
+    return 2;
   auto payload = std::string(std::istreambuf_iterator<char>(std::cin), {});
-  if(argc == 3 && std::string_view(argv[2]) == "refs") {
+  if(argc == 3 && (std::string_view(argv[2]) == "refs" || std::string_view(argv[2]) == "typed-refs")) {
     auto value = pal::native_v1::persistence::decode_value<ir::Json>({payload.begin(), payload.end()});
     if(!value.failure.ok()) {
       std::cout << ir::Json{{"code", 1}, {"diagnostic", "invalid packed recovery history"}}.dump();
+      return 0;
+    }
+    if(std::string_view(argv[2]) == "typed-refs") {
+      auto receipt = cold::recovery_reference_receipt(std::move(value.value));
+      if(!receipt.outcome) {
+        std::cout << ir::Json{{"code", static_cast<int>(receipt.outcome.code)}, {"diagnostic", receipt.outcome.diagnostic}}.dump();
+        return 0;
+      }
+      cold::ReferenceInventory inventory;
+      for(auto& ref : receipt.references) inventory.rows.emplace_back(std::move(ref));
+      std::cout << ir::Json{{"code", 0},
+                            {"count", receipt.count},
+                            {"replay_shapes", receipt.replay_shapes},
+                            {"references", cold::raw_reference_rows(std::move(inventory))},
+                            {"legacy", receipt.legacy ? ir::Json(*receipt.legacy) : ir::Json(nullptr)}}
+                       .dump();
       return 0;
     }
     auto facts = cold::recovery_reference_facts(std::move(value.value));

@@ -171,8 +171,8 @@ def test_standalone_reference_inspector_only_reads_original_explicit_fields():
         message_id="result")),
         msg("draft", MessageRole.ASSISTANT, state=MessageState.IN_PROGRESS,
             metadata={"result_snapshots": [{**ref.to_dict(), "size_bytes": "9"}]}))]
-    def inspect(value):
-        response = subprocess.run([str(path.resolve()), str(root.resolve()), "refs"],
+    def inspect(value, mode="refs"):
+        response = subprocess.run([str(path.resolve()), str(root.resolve()), mode],
                                   input=msgpack.packb(value, use_bin_type=True),
                                   capture_output=True, check=True, timeout=10)
         return json.loads(response.stdout)
@@ -185,3 +185,11 @@ def test_standalone_reference_inspector_only_reads_original_explicit_fields():
     assert tuple(refs.values()) == snapshot_references({"modules": {"memory": {"payload": {"l1_turns": rows}}}})
     assert fake.snapshot_id not in refs
     assert inspect([{"messages": None}])["code"] != 0
+    legacy = inspect(rows, "typed-refs")
+    assert legacy["code"] == 0 and legacy["count"] == 1 and legacy["references"] == []
+    assert json.loads(legacy["legacy"]) == reply["facts"]["references"]
+    rows[0]["messages"][-1]["metadata"]["result_snapshots"][0]["size_bytes"] = 9
+    typed = inspect(rows, "typed-refs")
+    assert typed["code"] == 0 and typed["count"] == 1 and typed["legacy"] is None
+    assert typed["references"] == [{**ref.to_dict(), "size_bytes": 9}]
+    assert inspect([{"messages": None}], "typed-refs")["code"] != 0

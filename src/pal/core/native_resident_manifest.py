@@ -90,7 +90,8 @@ class ManifestModule(Protocol):
     def ResidentSnapshotTransaction(self, query: tuple[int, tuple[str, ...]]) -> SnapshotTransactionBinding: ...
     def ResidentManifest(self, version: int) -> ManifestBinding: ...
     def validate_resident_header(self, value: tuple[bytes, bytes]) -> int: ...
-    def read_cold_recovery_references(self, value: bytes) -> tuple[int, str, str]: ...
+    def read_cold_recovery_references(self, value: bytes) -> tuple[
+        int, str, int, tuple[str, ...], tuple[tuple[str, str, str, int, str, str], ...], str | None]: ...
 
 
 @dataclass(frozen=True)
@@ -105,7 +106,7 @@ class NativeResidentManifest:
 
     def __init__(self, module: object, *, host: str) -> None:
         native = cast(ManifestModule, module)
-        if (getattr(native, "RESIDENT_MANIFEST_ENABLED", 0) != 6
+        if (getattr(native, "RESIDENT_MANIFEST_ENABLED", 0) != 7
                 or not callable(getattr(native, "ResidentManifest", None))
                 or not callable(getattr(native, "validate_resident_header", None))):
             raise RuntimeError("native resident manifest contract unavailable")
@@ -153,31 +154,38 @@ class NativeResidentManifest:
         if not callable(getattr(self._module, "read_cold_recovery_references", None)):
             raise ResidentCheckpointError("native recovery reference contract unavailable")
         snapshot, records, count, metadata, root = self._admit_recovery(registry, wire, detach_history=True)
-        code, diagnostic, payload = self._module.read_cold_recovery_references(records)
+        code, diagnostic, observed, shapes, canonical, legacy = self._module.read_cold_recovery_references(records)
         if code != 0:
             raise ResidentCheckpointError(f"native recovery history refused: {diagnostic}")
-        try:
-            facts = json.loads(payload)
-        except (TypeError, ValueError) as error:
-            raise ResidentCheckpointError("invalid native recovery reference receipt") from error
-        if (not isinstance(facts, dict) or type(facts.get("count")) is not int
-                or facts["count"] != count or not isinstance(facts.get("references"), list)
-                or not isinstance(facts.get("replay_shapes"), list)):
+        if (type(observed) is not int or observed != count or not isinstance(shapes, tuple)
+                or not isinstance(canonical, tuple) or (legacy is not None and
+                    (not isinstance(legacy, str) or bool(canonical)))):
             raise ResidentCheckpointError("invalid native recovery reference receipt")
-        # Historical replay shape identity was checked by the old record
-        # reader. Preserve that cold compatibility check without building
-        # Python semantic records or putting shape policy in the manifest.
+        # Preserve the existing replay-identity and exact reference checks.
+        # Only explicit noncanonical cold records need the legacy value
+        # converter; canonical rows already have stable native dedup order.
         from pal.llm.ir import WireShape
-        refs: dict[str, ResultSnapshotRef] = {}
         try:
-            for shape in facts["replay_shapes"]:
+            for shape in shapes:
                 WireShape(shape)
-            for item in facts["references"]:
-                reference = ResultSnapshotRef.from_dict(item)
-                refs[reference.snapshot_id] = reference
+            if legacy is None:
+                references = tuple(ResultSnapshotRef(*row) for row in canonical)
+                if len({ref.snapshot_id for ref in references}) != len(references):
+                    raise ResidentCheckpointError("invalid native recovery reference identity receipt")
+            else:
+                items = json.loads(legacy)
+                if not isinstance(items, list):
+                    raise ResidentCheckpointError("invalid native recovery reference receipt")
+                refs: dict[str, ResultSnapshotRef] = {}
+                for item in items:
+                    reference = ResultSnapshotRef.from_dict(item)
+                    refs[reference.snapshot_id] = reference
+                references = tuple(refs.values())
+        except ResidentCheckpointError:
+            raise
         except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as error:
             raise ResidentCheckpointError("invalid historical recovery reference or replay identity") from error
-        return NativeAdmittedRecovery(snapshot, NativeRecoveryHistory(records, count, tuple(refs.values()), metadata, root))
+        return NativeAdmittedRecovery(snapshot, NativeRecoveryHistory(records, count, references, metadata, root))
 
     def _admit_recovery(self, registry: Any, wire: NativeRecoveryWire, *,
                         detach_history: bool) -> tuple[dict[str, Any], bytes, int, bytes, bytes]:

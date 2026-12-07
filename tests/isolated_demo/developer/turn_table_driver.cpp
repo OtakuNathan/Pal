@@ -1168,7 +1168,7 @@ void checkpoint_owner_graph() {
     auto state = metadata.read();
     check(meta.code == ledger::Code::ok && state.context_epoch == 8 && state.background_ids == std::vector<std::string>{"background"});
     auto refs = read_packed_recovery_references(admitted.history);
-    check(bool(refs.outcome));
+    check(bool(refs.outcome) && refs.count == 2 && refs.references.empty() && !refs.legacy);
     auto prepared = prepare_detached_checkpoint_packed(table, admitted.history, "", admitted.history_root);
     check(table.index().keys.empty());
     if(sequence == 2) {

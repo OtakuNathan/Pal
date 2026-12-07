@@ -318,7 +318,7 @@ BEGIN_CALLABLE_GROUP(read_tool_references)
     DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::ToolReferencePin)
 END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_cold_recovery_references)
-    DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::persistence::PackedValue)
+    DECL_CALLABLE(::pal::native_v1::history::cold_record::RecoveryReferences, ::pal::native_v1::persistence::PackedValue)
 END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_selected_turn)
     DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::TableSelectionPin)
