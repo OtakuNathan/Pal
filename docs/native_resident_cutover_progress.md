@@ -3753,3 +3753,37 @@ plugin contributions, opaque state and alias projection retain their
 existing interfaces. Native/portable prompt regressions and private
 resident restart passed. Outer runtime composition and effect ownership
 are not closed by this change.
+
+## 2026-12-07 — Independent native cold Memory/History composition
+
+Implementation fcb9667e. The real independent startup entry now links a
+native detached recovery composition (pal_native_cold_restore) when the
+full owner and checked IR profile is selected. It shares the read-only
+authenticated journal receipt, manifest admission and packed History
+codec. It constructs the actual resident-affine TurnTable, Memory
+metadata ledger and Jacquard CutAuthority under one detached owner
+candidate, checks the exact original reference inventory and registered
+replay identities, and retains the other module state as an opaque shell.
+When the historical payload has no saved cut, the private table provides
+the closed prefix and the existing generated promotion transaction
+provides the initial cut. No new state relation.
+
+Typed refusal does not return a candidate. Noncanonical historical
+result references still require the existing explicit legacy conversion;
+the independent path refuses rather than silently discard or coerce
+them. The reference inventory does not grant access or substitute for
+the live transaction's existing reference protection.
+
+The actual independent executable now exposes read-only preparation
+against an explicitly supplied expected descriptor inventory
+(`check-restore`). New base/delta fixtures exercise the old and saved
+cut, invalid cut/ledger/manifest, absent journal and immutable evidence;
+the owner graph additionally verifies exact cut/table identity and
+canonical/noncanonical reference and replay identity receipts.
+
+Native-only Release configuration with APP/LIVE/HTTP disabled and
+the pinned owner dependencies built and passed the private CLI fixtures
+with invalid Python paths. The existing minimal bootstrap profile
+continues to pass. The Python outer restore coordinator, global
+reference protection/publication, other module payloads, full resident
+startup/turn/shutdown and final release gates remain unclosed.

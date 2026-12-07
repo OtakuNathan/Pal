@@ -8329,3 +8329,34 @@ build/native-cutover-channel-record, prompt surface contract 2.
 - Extension SHA256
   c64e6f803183b62ba5efcbe943b84390f8108b4490fa5f317b039c9e827eaaa9.
   No new state topology, no disk or model DSO ABI change, no activation.
+
+### Independent detached native Memory/History preparation
+
+Implementation fcb9667e. Checked source overlay
+build/native-cutover-source-f101cfff. Existing rich checked build
+build/native-cutover-channel-record:
+
+- CTest 7/7: bootstrap config, authenticated checkpoint, new complete
+  Memory/History preparation command, runtime config, native TurnTable,
+  checkpoint owner graph and actual history shape repair. The new graph
+  calls the real composition on authenticated journal receipts and
+  compares exact records and cut to the existing recovered table.
+  Invalid cut or ledger, legacy reference, unregistered replay shape
+  and missing-root promotion are explicit cases; canonical reference
+  evidence is retained but no referenced file is opened.
+- Existing minimal bootstrap Release profile build/native-cutover-bootstrap
+  (without full owner/IR): 3/3 configuration and journal CTests.
+- Fresh independent Release build/native-cutover-bootstrap-recovery
+  (APP=OFF, LIVE=OFF, HTTP=OFF, BOOTSTRAP=ON, RESIDENT_OWNER=ON,
+  IR=ON, MODEL_NOEXCEPT=ON, Lease checks enabled). Built pal-native with
+  no Python runtime in the graph, then passed the same real CLI
+  encrypted base/delta and descriptor refusal fixtures using invalid
+  Python paths. No undefined CPython symbols or libpython dependency.
+  Binary SHA256:
+  99cf10638404a1cba8e24dcc2e6deba21fe1cc5f4b355e58aef7858d857dd9a0.
+- Memcheck of rich checked actual CLI: 7,338 allocs / 7,336 frees.
+  Of independent native graph test: 29,030 allocs / 29,028 frees.
+  Both report zero definite/indirect/possible loss and zero errors;
+  200 bytes still reachable in the existing two Lease cache allocations.
+- Cold preparation only. No Python API/extension version change, no new
+  formal state relation, no full runtime restore claim or live activation.
