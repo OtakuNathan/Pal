@@ -1,5 +1,6 @@
 #pragma once
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <variant>
@@ -30,9 +31,16 @@ public:
   // Owner-local synchronous read. The pin remains alive for the entire check.
   Policy const& policy() const noexcept { return *value_; }
 };
+// Bound image/shape capabilities, not request-owned metadata. The native
+// history owner applies these to its sealed semantic facts.
+struct HistoryAdmission {
+  bool vision, scoped, effort, unbound_reasoning, private_recovery;
+  bool root_instructions, manual_budget, reasoning_context;
+};
 struct GuardUse {
   PolicyPin pin;
   bool check_route, check_payload;
+  std::optional<HistoryAdmission> history{};
 };
 // Empty legacy string means no check. A typed mode always has a policy pin.
 using GuardRequest = std::variant<std::string, GuardUse>;

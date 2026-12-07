@@ -29,7 +29,7 @@ from pal.llm.response_evidence import NativeProviderEvidence
 from pal.llm.native_diagnostic_values import NativeDiagnosticFrames
 from pal.llm.cache_policy import NativeAnthropicPolicy
 from pal.llm.native_anthropic_evidence import NativeAnthropicSettlement, NativeKeepaliveToken
-from pal.llm.native_model_service import NativeCarrierSettlement, NativeCacheLifetime, NativeBindingPolicy, NativeSelectionTransaction
+from pal.llm.native_model_service import NativeCarrierSettlement, NativeCacheLifetime, NativeBindingPolicy, NativeSelectionTransaction, NativeHistoryAdmission
 from pal.llm.native_model_service import (
     AccessPauseReceipt, BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAttemptOpened, NativeAttemptRejected, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeComplete, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeEndpointConfig, EndpointConfiguration, NativeLeftToken,
     NativeFailure, NativeInputLayout, NativeItem, NativeKeepaliveCompleted, NativeModelError, NativeModelHost, NativeStreamReceipt, NativeObservation, NativePollError, NativeDelayTicket, NativeDelayOutcome, PollCode,
@@ -382,14 +382,31 @@ class NativeRouteReason(StrEnum):
     HISTORY = "history_features"
 
 
+def native_history_admission(host: NativeModelHost, binding: EndpointCodec, policy: NativeBindingPolicy) -> NativeHistoryAdmission:
+    shape = binding.context.wire_shape
+    image = _native_model_assembly(binding)
+    return NativeHistoryAdmission(
+        host.supports_vision_projection and binding.spec.supports_vision,
+        host.supports_anthropic_scope and bool(policy.wire_options.get("turn_scoped_instructions")),
+        bool(policy.wire_options.get("effort_updates")) and (
+            shape is WireShape.OPENAI_RESPONSE or (shape is WireShape.ANTHROPIC_MESSAGES and host.supports_anthropic_scope)),
+        bool(image and binding.response_hooks.native_omits_unsigned_reasoning),
+        bool(image and binding.response_hooks.native_private_recovery_replay),
+        bool(policy.wire_options.get("instructions")),
+        host.supports_shape_policy and shape is WireShape.ANTHROPIC_MESSAGES,
+        shape is WireShape.OPENAI_RESPONSE,
+    )
+
+
 class NativeRouteAdmission:
     """Pre-submission capability selection, not recovery from a failed send.
 
     Known unported shape/extension policy is routed to the compatibility
-    encoder *before* a native model operation is prepared. The direct pilot
-    deliberately does not use this negotiation. Once selected, native errors
-    remain native errors. Immutable table batches retain only detached
-    admission facts, never Python payload ownership.
+    encoder *before* a native model operation is prepared. Strict native
+    preparation delegates request/history semantics to the native budget
+    owner; its route selection checks only the endpoint/profile compatibility
+    boundary. The explicit legacy inspection keeps the Python semantic
+    checks for comparison and direct compatibility calls.
     """
 
     @staticmethod
@@ -398,7 +415,7 @@ class NativeRouteAdmission:
                response_markers: bool = False, completion_markers: bool = False, anthropic_economics: bool = False,
                gemini_evidence: bool = False, generation_context: bool = False,
                subscription_access: bool = False, vision_projection: bool = False,
-               native_binding: NativeBindingPolicy | None = None) -> NativeRouteReason:
+               native_binding: NativeBindingPolicy | None = None, check_semantics: bool = True) -> NativeRouteReason:
         if not isinstance(binding, LLMEndpoint):
             return NativeRouteReason.ACCESS
         spec = binding.spec
@@ -454,6 +471,8 @@ class NativeRouteAdmission:
                 return NativeRouteReason.WIRE_POLICY
             if not generation_context and (request.metadata.get("purpose") == "memory_compaction_engine" or legacy_scope):
                 return NativeRouteReason.WIRE_POLICY
+        if not check_semantics:
+            return NativeRouteReason.DIRECT
         policy = request.policy
         if (policy.thinking_selection != "configured"
                 or (policy.thinking_budget_tokens is not None and not (shape_policy and context.wire_shape == WireShape.ANTHROPIC_MESSAGES))

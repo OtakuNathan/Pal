@@ -976,7 +976,8 @@ public:
     input.fixed.key.scope = "pal:control:model-switch:fixed";
     auto history = measure_budget(std::move(input.history));
     if(!history) {
-      if(history.code != Code::effort_binding && history.code != Code::window_origin && history.code != Code::opaque_binding)
+      if(history.code != Code::effort_binding && history.code != Code::window_origin && history.code != Code::opaque_binding &&
+         history.code != Code::history_feature)
         return {history.code, history.diagnostic, SwitchStage::history};
       input.facts.incompatible = true;
     }

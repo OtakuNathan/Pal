@@ -104,6 +104,7 @@ inline ir::Result<Segment> aggregate_stable(std::vector<Segment> parts) {
     if(auto error = sum(candidate.all, part->all)) return *error;
     if(auto error = sum(candidate.persistent, part->persistent)) return *error;
     if(part->last_user) candidate.last_user = pos + *part->last_user;
+    candidate.replay.history.merge(part->replay.history);
     candidate.replay.efforts.insert(part->replay.efforts.begin(), part->replay.efforts.end());
     for(auto const& route : part->replay.routes)
       if(std::find(candidate.replay.routes.begin(), candidate.replay.routes.end(), route) == candidate.replay.routes.end())
@@ -205,7 +206,24 @@ inline ir::Result<Size> measure_tail(Sequence const& value, std::size_t start) n
 inline bool native_window(Sequence const& value) noexcept {
   return std::any_of(value.segments.begin(), value.segments.end(), [](auto const& part) { return part->all.native_window; });
 }
-inline Reply guard_replay(Sequence const& sequence, replay::Policy const& policy, bool check_route, bool check_payload) {
+inline Reply guard_semantic_request(ir::RequestRef request, replay::HistoryAdmission admission) {
+  if(!request) return {Code::invalid, "missing native semantic request"};
+  auto const& policy = request->policy;
+  if(policy.thinking_selection != ir::ThinkingSelection::configured) return {Code::request_feature, "configured thinking policy required"};
+  if(policy.thinking_budget_tokens && !admission.manual_budget) return {Code::request_feature, "manual thinking budget not supported"};
+  if(policy.reasoning_context && !admission.reasoning_context) return {Code::request_feature, "reasoning context not supported"};
+  if(!request->request_instructions.empty() && !admission.root_instructions) return {Code::request_feature, "request-scoped instructions not supported"};
+  if(policy.tool_choice != "auto" && policy.tool_choice != "omit" && policy.tool_choice != "required" && policy.tool_choice != "none")
+    return {Code::request_feature, "unsupported tool choice"};
+  if(policy.tool_choice == "required" && ir::tool_definitions(request->tools).empty())
+    return {Code::request_feature, "required tool choice without definitions"};
+  return {};
+}
+inline Reply guard_replay(Sequence const& sequence, replay::Policy const& policy, bool check_route, bool check_payload,
+                          std::optional<replay::HistoryAdmission> history = {}) {
+  if(history)
+    for(auto const& segment : sequence.segments)
+      if(auto issue = segment->replay.history.issue(policy, *history); !issue.empty()) return {Code::history_feature, issue};
   if(check_route) {
     for(auto const& segment : sequence.segments)
       if(segment->replay.effort_issue(policy) != replay::Issue::none) return {Code::effort_binding, "retained effort update route or level"};
@@ -570,6 +588,7 @@ public:
     std::optional<replay::LegacyGuard> decoded_policy;
     replay::Policy const* policy = nullptr;
     bool check_route = false, check_payload = false;
+    std::optional<replay::HistoryAdmission> history;
     if(auto* encoded = std::get_if<std::string>(&guard_request)) {
       if(!encoded->empty()) {
         auto decoded = replay::decode_policy(*encoded);
@@ -585,13 +604,18 @@ public:
       policy = &guard.pin.policy();
       check_route = guard.check_route;
       check_payload = guard.check_payload;
+      history = guard.history;
     }
     if(policy && policy->target.endpoint != key.endpoint) return {Code::invalid, "native replay policy endpoint mismatch"};
     auto prepared = prepare(std::move(input), std::move(retained));
     if(auto* error = std::get_if<ir::Error>(&prepared)) return reply_error(*error);
     auto value = std::move(std::get<0>(prepared));
+    if(history) {
+      auto guard = guard_semantic_request(value.request, *history);
+      if(!guard) return guard;
+    }
     if(policy) {
-      auto guard = guard_replay(value.sequence, *policy, check_route, check_payload);
+      auto guard = guard_replay(value.sequence, *policy, check_route, check_payload, history);
       if(!guard) return guard;
     }
     BoundaryKey bk{key, std::move(value.boundary)};

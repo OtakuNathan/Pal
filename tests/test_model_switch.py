@@ -961,6 +961,12 @@ def test_strict_native_switch_refusal_is_compaction_advice_not_generate_admissio
     continuity = replace(user, semantic_kind="conversation_continuity")
     try:
         assert runtime.supports_native_switch_advice("b")
+        from pal.llm.native_model_invocation import NativeRouteAdmission
+        original_select = NativeRouteAdmission.select
+        def fence(*args, **kwargs):
+            assert kwargs.get("check_semantics") is False, "switch advice scanned history in Python"
+            return original_select(*args, **kwargs)
+        monkeypatch.setattr(NativeRouteAdmission, "select", staticmethod(fence))
         monkeypatch.setattr(invoker.transport, "frames", fail)
         monkeypatch.setattr(runtime, "_count_native_program", fail)
         monkeypatch.setattr(runtime, "_count_payload", fail)

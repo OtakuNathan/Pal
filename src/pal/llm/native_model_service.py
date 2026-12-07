@@ -113,6 +113,8 @@ class BudgetCode(IntEnum):
     WINDOW_ORIGIN = 9
     OPAQUE_BINDING = 10
     REPLAY_PAYLOAD = 11
+    HISTORY_FEATURE = 12
+    REQUEST_FEATURE = 13
 
 
 class NativeCompactAdmissionError(LLMTransportError):
@@ -160,7 +162,18 @@ class NativeBudgetLimits(NamedTuple):
 ReplayPinValue = NewType("ReplayPinValue", object)
 ReplayBindings = tuple[tuple[str, str, str], ...]
 ReplayPolicyValue = tuple[str, str, str, str, ReplayBindings, tuple[str, ...], tuple[str, ...], bool]
-ReplayGuardWire = str | tuple[ReplayPinValue, bool, bool]
+class NativeHistoryAdmission(NamedTuple):
+    vision: bool
+    scoped: bool
+    effort: bool
+    unbound_reasoning: bool
+    private_recovery: bool
+    root_instructions: bool
+    manual_budget: bool
+    reasoning_context: bool
+
+
+ReplayGuardWire = str | tuple[ReplayPinValue, bool, bool] | tuple[ReplayPinValue, bool, bool, tuple[bool, bool, bool, bool, bool, bool, bool, bool]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,6 +181,7 @@ class NativeReplayGuard:
     pin: ReplayPinValue = field(repr=False)
     check_route: bool
     check_payload: bool = True
+    history: NativeHistoryAdmission | None = None
 
 
 ReplayGuard = Mapping[str, Any] | NativeReplayGuard
@@ -1761,6 +1775,11 @@ class NativeModelHost:
         if policy is None:
             return ""
         if isinstance(policy, NativeReplayGuard):
+            if policy.history is not None:
+                facts = policy.history
+                return policy.pin, policy.check_route, policy.check_payload, (
+                    facts.vision, facts.scoped, facts.effort, facts.unbound_reasoning, facts.private_recovery,
+                    facts.root_instructions, facts.manual_budget, facts.reasoning_context)
             return policy.pin, policy.check_route, policy.check_payload
         return json.dumps(dict(policy), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
@@ -2966,7 +2985,8 @@ class NativeModelHost:
         facts: SwitchAdviceFacts = (source_model or "", target_model, source_model is not None,
                                    handoff, incompatible, budget_compact, target_budget, 0, reserved_output)
         history_value = self._budget_value(endpoint, "", "", history, guard, typed_surface=self.retains_budget_surface)
-        fixed_value = self._budget_value(endpoint, "", "", fixed, typed_surface=self.retains_budget_surface)
+        fixed_guard = replace(guard, check_route=False, check_payload=False) if isinstance(guard, NativeReplayGuard) and guard.history is not None else None
+        fixed_value = self._budget_value(endpoint, "", "", fixed, fixed_guard, typed_surface=self.retains_budget_surface)
         code, diagnostic, stage, advice, history_prepared, fixed_prepared = self._require().measure_switch_advice(
             (history_value, fixed_value, facts))
         if code != BudgetCode.OK:

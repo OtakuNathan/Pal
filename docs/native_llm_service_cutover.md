@@ -194,3 +194,38 @@ frozen history, raw/untrusted metadata refusal, and genuine invalid
 semantic controls. The Python compatibility route still examines real
 message/shape features; the next request-preparation milestone must
 move those checks into the bound native service, not delete the checks.
+
+## Native request/history semantic admission
+
+Strict native request preparation now sends detached bound-model capability
+facts on the typed replay guard, and the native budget owner applies the
+actual effective policy and history admission in the same preparation
+operation. It derives semantic facts on its sealed native message segments,
+aggregates stable facts without materializing L in Python, and checks
+message closure/scope, user vision, reasoning, effort, authored identities,
+private recovery replay and exact replay binding. Effective request
+instructions, thinking controls and tool choice are also checked. Genuine
+refusals retain a typed request/history code and a specific safe diagnostic.
+Generic local annotations do not contribute to these decisions.
+
+The strict preparation and retained generation paths no longer call the
+Python compatibility message/request scanner, and strict generation plans
+do not build a portable projection. The legacy inspection/pilot remains
+available as an independent oracle. Endpoint/profile capability selection
+and the actual shape encoder remain separate; this milestone does not
+claim to have removed all Python endpoint or generation orchestration.
+
+Read-only switch assessment feeds the same native facts to both history
+and fixed prompt. History mismatch becomes Compact advice; fixed semantic
+refusal remains an error. Ordinary preparation cannot use a read-only
+advice receipt or disable lineage admission by disabling replay payload
+validation.
+
+Actual exception-disabled model-host build (SONAME 94), native budget book
+CTest and **155 pytest passed**, no skips, including native history admission,
+strict model, switch, vision, Anthropic scope, initial counts, shape policy
+and output recovery. New native settings cases fence Python semantic scanning
+and exercise both preflight and actual loopback generation; incompatible
+native L, invalid private replay, unbound reasoning, authored identity and
+tool choice refusals happen before provider I/O. Mypy 120 files clean. No
+new state machine; existing model/stream lifecycle is unchanged.

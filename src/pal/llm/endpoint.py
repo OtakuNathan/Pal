@@ -33,10 +33,10 @@ from pal.llm.native_diagnostic_values import NativeDiagnosticFrames
 from pal.llm.response_evidence import WireResponseEvidence
 from pal.llm.models import LLMEndpointModel
 from pal.llm.model_hooks import ModelHookRegistry
-from pal.llm.native_model_service import NativeCarrierSettlement, NativeCacheLifetime, NativeBindingPolicy, NativeSelectionTransaction
+from pal.llm.native_model_service import NativeCarrierSettlement, NativeCacheLifetime, NativeBindingPolicy, NativeSelectionTransaction, NativeHistoryAdmission
 from pal.llm.native_model_service import NativeAttemptRejected, NativeAuxKind, NativeBudgetPlan, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeModelHost, NativeModelError, NativeFailure, FailureKind, SubmissionExtent
 from pal.llm.request_contracts import NativeGenerationInput
-from pal.llm.native_model_invocation import marker_keepalive_supported, native_cache_lifetime, native_binding_policy, native_observer_context, apply_native_user_selection, prepare_native_selection
+from pal.llm.native_model_invocation import marker_keepalive_supported, native_cache_lifetime, native_binding_policy, native_observer_context, apply_native_user_selection, prepare_native_selection, native_history_admission
 from pal.llm.native_model_invocation import _failure as native_failure_exception, native_subscription_available, NativePreparedEvidence, NativeGenerationSettlement, NativeProjectionBridge, NativePull, NativeRouteAdmission, NativeRouteReason, NativeRetainedPrefix, NativeUpdate, anthropic_keepalive_supported, invoke_native_anthropic_keepalive, iterate_native_auxiliary, iterate_native_model
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint, compile_endpoint_codec
 from pal.llm.endpoint_spec import LLMEndpointSpec, endpoint_spec_fingerprint
@@ -128,7 +128,7 @@ class ShapeEndpointInvoker:
         return self.native_model_route(endpoint, request, allow_marker_generation=allow_marker_generation) is NativeRouteReason.DIRECT
 
     def native_model_route(self, endpoint: LLMEndpointModel, request: LLMRequestIR | None = None, *,
-                           allow_marker_generation: bool = True) -> NativeRouteReason:
+                           allow_marker_generation: bool = True, check_semantics: bool = True) -> NativeRouteReason:
         if self.native_model_host is None:
             return NativeRouteReason.ACCESS
         if not self.native_model_auto:
@@ -155,7 +155,14 @@ class ShapeEndpointInvoker:
                                                generation_context=self.native_model_host.supports_generation_context,
                                                subscription_access=self.native_direct_projection and native_subscription_available(self.native_model_host),
                                                vision_projection=self.native_model_host.supports_vision_projection,
-                                               native_binding=policy)
+                                               native_binding=policy, check_semantics=check_semantics)
+
+    def native_history_admission(self, endpoint: LLMEndpointModel, policy: NativeBindingPolicy) -> NativeHistoryAdmission:
+        with self._binding_lock:
+            host = self.native_model_host
+            if host is None or not self.native_model_required:
+                raise self._native_required_error("native history admission")
+            return native_history_admission(host, self._binding(endpoint), policy)
 
     def _native_marker_generation(self, host: NativeModelHost) -> bool:
         return (self.native_direct_projection and host.supports_marker_evidence and host.supports_wire_diagnostics
@@ -882,7 +889,8 @@ class ShapeEndpointInvoker:
                                                    gemini_evidence=native_host.supports_gemini_provider_evidence,
                                                    generation_context=native_host.supports_generation_context,
                                                    subscription_access=self.native_direct_projection and native_subscription_available(native_host),
-                                                   vision_projection=native_host.supports_vision_projection,native_binding=selected_policy)
+                                                   vision_projection=native_host.supports_vision_projection,native_binding=selected_policy,
+                                                   check_semantics=not (self.native_model_required and generation_input is not None))
             if projection is not None and reason is NativeRouteReason.DIRECT:
                 reason = NativeRouteReason.WIRE_POLICY  # pinned compatibility plan
             if reason is not NativeRouteReason.DIRECT:

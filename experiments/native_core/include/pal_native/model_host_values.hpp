@@ -158,7 +158,22 @@ struct PollTaken {
   std::optional<HostObservation> value{};
 };
 namespace budget {
-enum class Code { ok, invalid, syntax, schema, limit, closed, capacity, effort_binding, window_schema, window_origin, opaque_binding, replay_payload };
+enum class Code {
+  ok,
+  invalid,
+  syntax,
+  schema,
+  limit,
+  closed,
+  capacity,
+  effort_binding,
+  window_schema,
+  window_origin,
+  opaque_binding,
+  replay_payload,
+  history_feature,
+  request_feature
+};
 struct Reply {
   Code code = Code::ok;
   std::string_view diagnostic{};

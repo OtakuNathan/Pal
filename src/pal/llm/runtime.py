@@ -32,7 +32,7 @@ from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import _failure as native_failure_exception, NativeDelay, NativePull, NativeProgramItem, materialize_presentation, join_native_recovery_count, native_binding_policy, NativeRouteReason
-from pal.llm.native_model_service import NativeSwitchAdviceError, SwitchAssessmentStage, NativeSelectionTransaction, NativeSelectionCode, NativeCatalogReceipt, NativeCatalogCode, CatalogEndpointFacts
+from pal.llm.native_model_service import NativeSwitchAdviceError, SwitchAssessmentStage, NativeSelectionTransaction, NativeSelectionCode, NativeCatalogReceipt, NativeCatalogCode, CatalogEndpointFacts, NativeHistoryAdmission
 from pal.llm.native_settings import NativeRuntimeSettingsRepository, NativeSettingsError, SettingsCode, SettingsExtent, EffortDeclaration, SelectionReceipt
 from pal.llm.native_endpoint_catalog import NativeLLMEndpointRepository
 from pal.llm.native_model_service import RecoveryAction, NativeRecoveryBudgetReceipt, NativeStreamReceipt, NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeRoutePolicy, NativeModelMountError, NativePollError, SubmissionExtent
@@ -1014,6 +1014,10 @@ class LLMRuntime:
             # A sidecar's process-bound invoker owns provider compilation;
             # a worker must never prepare a competing wire projection.
             return None
+        if self._native_model_required():
+            # Strict native preparation is the sole plan authority, even
+            # when the authored request eventually fails native validation.
+            return None
         try:
             endpoints = self._enabled_endpoints(request)
         except Exception:
@@ -1660,7 +1664,7 @@ class LLMRuntime:
         if self._native_model_required():
             invoker = self.endpoint_invoker
             assert isinstance(invoker, ShapeEndpointInvoker)
-            reason = invoker.native_model_route(endpoint, self._native_route_request(endpoint, fixed))
+            reason = invoker.native_model_route(endpoint, self._native_route_request(endpoint, fixed), check_semantics=False)
             if reason is not NativeRouteReason.DIRECT:
                 raise LLMRequestPreparationError(f"native-only request route is not admitted ({reason.value})")
             host = invoker.native_model_host
@@ -1675,9 +1679,14 @@ class LLMRuntime:
         if prepared.request.messages is not request.messages:
             raise LLMRequestPreparationError("Model hook changed an admitted native switch projection")
         bindings = prepared.request.metadata[REPLAY_BINDINGS_KEY]
-        effort_updates=(bool(self.endpoint_invoker.model_binding_policy(endpoint,prepared.request.metadata).wire_options.get("effort_updates"))
-                        if self._native_model_required() and isinstance(self.endpoint_invoker,ShapeEndpointInvoker) else None)
-        guard = without_replay_payload(self._native_replay_policy(endpoint,bindings,check_replay=True,host=host,effort_updates=effort_updates))
+        effort_updates = None
+        history_admission = None
+        if self._native_model_required() and isinstance(self.endpoint_invoker, ShapeEndpointInvoker):
+            policy = self.endpoint_invoker.model_binding_policy(endpoint, prepared.request.metadata)
+            effort_updates = bool(policy.wire_options.get("effort_updates"))
+            history_admission = self.endpoint_invoker.native_history_admission(endpoint, policy)
+        guard = without_replay_payload(self._native_replay_policy(endpoint, bindings, check_replay=True, host=host,
+                                                                 effort_updates=effort_updates, history_admission=history_admission))
         source = self.active_endpoint()
         base = replace(prepared.request, messages=fixed.messages, native_history_projection=None)
         try:
@@ -1690,7 +1699,7 @@ class LLMRuntime:
                 reserved_output=prepared.request.policy.max_output_tokens,
             )
         except NativeSwitchAdviceError as exc:
-            if exc.stage is not SwitchAssessmentStage.HISTORY:
+            if exc.stage is not SwitchAssessmentStage.HISTORY and exc.code not in (BudgetCode.HISTORY_FEATURE, BudgetCode.REQUEST_FEATURE):
                 raise
             translated = self._native_budget_failure(exc)
             if translated is exc:
@@ -3099,8 +3108,7 @@ class LLMRuntime:
         if self._native_model_required():
             assert isinstance(self.endpoint_invoker,ShapeEndpointInvoker)
             selected_binding=self.endpoint_invoker.model_binding_policy(endpoint,hooked.metadata)
-            if hooked.request_instructions and not selected_binding.wire_options.get("instructions"):
-                raise LLMRequestPreparationError("Endpoint does not support request-scoped instructions")
+
         else:
             validate_cache_policy(ShapeContext(
                 wire_shape=WireShape(endpoint.wire_shape), endpoint_id=endpoint.endpoint_id,
@@ -3124,26 +3132,13 @@ class LLMRuntime:
         reason = None
         if not stub and self._native_model_required():
             assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
-            reason = self.endpoint_invoker.native_model_route(endpoint, prepared)
+            reason = self.endpoint_invoker.native_model_route(endpoint, prepared, check_semantics=False)
             direct = reason is NativeRouteReason.DIRECT
         else:
             direct = (not stub or switch_advice_host is None) and self._native_direct_for(endpoint, prepared)
         if not stub and not direct:
             if reason is not None:
-                if not (
-                    switch_advice_host is not None
-                    and reason is NativeRouteReason.HISTORY
-                    and prepared.messages is request.messages
-                    and isinstance(prepared.messages, NativeProjectedMessages)
-                    and prepared.native_history_projection is not None
-                    and prepared.native_history_projection.source_messages is prepared.messages
-                    and self._native_direct_for(endpoint, replace(
-                        prepared, messages=prepared.messages.preamble, native_history_projection=None))
-                ):
-                    raise LLMRequestPreparationError(f"native-only request route is not admitted ({reason.value})")
-                # Only an exact read-only switch projection may measure refused
-                # history. The fixed prompt must still pass strict admission.
-                # The caller converts HISTORY into a mandatory Compact result.
+                raise LLMRequestPreparationError(f"native-only request route is not admitted ({reason.value})")
             if (poll_native and isinstance(self.endpoint_invoker, ShapeEndpointInvoker) and self.endpoint_invoker.native_model_auto):
                 raise LLMEndpointSpecStaleError("native request route changed during compilation")
         native_host = switch_advice_host
@@ -3151,8 +3146,13 @@ class LLMRuntime:
             assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
             native_host = self.endpoint_invoker.native_model_host
         if native_host is not None:
-            replay_policy = self._native_replay_policy(endpoint,replay_bindings,check_replay=check_replay,host=native_host,
-                effort_updates=bool(selected_binding.wire_options.get("effort_updates")) if selected_binding is not None else None)
+            history_admission = None
+            if self._native_model_required() and selected_binding is not None and switch_advice_host is None:
+                assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
+                history_admission = self.endpoint_invoker.native_history_admission(endpoint, selected_binding)
+            replay_policy = self._native_replay_policy(endpoint, replay_bindings, check_replay=check_replay, host=native_host,
+                effort_updates=bool(selected_binding.wire_options.get("effort_updates")) if selected_binding is not None else None,
+                history_admission=history_admission)
             # Original and effective projections have separate authority.
             # Only an identical immutable message tuple can share a guard.
             if check_replay and request.messages is not prepared.messages:
@@ -3162,8 +3162,6 @@ class LLMRuntime:
                 poll_native=poll_native, replay_policy=replay_policy, retain_for=retain_for,
                 compact_preparation=compact_preparation, host=native_host, switch_advice=switch_advice_host is not None,
             )
-            if switch_advice_host is not None and reason is NativeRouteReason.HISTORY:
-                return replace(result, switch_history_incompatible=True)
             return result
 
         if compact_preparation is not None:
@@ -3376,10 +3374,14 @@ class LLMRuntime:
 
     @staticmethod
     def _native_replay_policy(endpoint, replay_bindings, *, check_replay: bool, host: NativeModelHost | None = None,
-                              effort_updates: bool | None = None) -> ReplayGuard:
+                              effort_updates: bool | None = None,
+                              history_admission: NativeHistoryAdmission | None = None) -> ReplayGuard:
         if host is not None and host.retains_replay_guard:
-            return host.prepare_replay_guard(endpoint, tuple((shape, ep, model) for shape, ep, model in replay_bindings),
-                                             check_route=check_replay,effort_updates=effort_updates)
+            guard = host.prepare_replay_guard(endpoint, tuple((shape, ep, model) for shape, ep, model in replay_bindings),
+                                             check_route=check_replay, effort_updates=effort_updates)
+            return replace(guard, history=history_admission)
+        if history_admission is not None:
+            raise LLMRequestPreparationError("native history admission owner unavailable")
         from pal.llm.cache_capabilities import supports_effort_updates
         origin = native_origin(endpoint)
         return {
@@ -3443,9 +3445,14 @@ class LLMRuntime:
             effort_updates=effort_updates),limits)
 
     def _native_budget_host(self, endpoint, request: LLMRequestIR | None = None) -> NativeModelHost | None:
+        invoker = self.endpoint_invoker
+        if self._native_model_required() and isinstance(invoker, ShapeEndpointInvoker):
+            if invoker.native_model_route(endpoint, self._native_route_request(endpoint, request), check_semantics=False) is NativeRouteReason.DIRECT:
+                return invoker.native_model_host
+            return None
         if self._native_direct_for(endpoint, request):
-            assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
-            return self.endpoint_invoker.native_model_host
+            assert isinstance(invoker, ShapeEndpointInvoker)
+            return invoker.native_model_host
         return None
 
     def _native_budget_key(self, endpoint, request, host: NativeModelHost | None) -> tuple[str, NativeBoundaryValue]:
@@ -3484,6 +3491,12 @@ class LLMRuntime:
 
     @staticmethod
     def _native_budget_failure(exc: NativeBudgetError) -> Exception:
+        if exc.code is BudgetCode.REQUEST_FEATURE:
+            if exc.diagnostic == "request-scoped instructions not supported":
+                return LLMRequestPreparationError("Endpoint does not support request-scoped instructions")
+            return LLMRequestPreparationError(f"native-only request route is not admitted (request_features): {exc.diagnostic}")
+        if exc.code is BudgetCode.HISTORY_FEATURE:
+            return LLMRequestPreparationError(f"native-only request route is not admitted (history_features): {exc.diagnostic}")
         if exc.code is BudgetCode.EFFORT_BINDING:
             return LLMRequestPreparationError("Retained effort updates require semantic handoff on the previous route")
         if exc.code is BudgetCode.WINDOW_SCHEMA:

@@ -155,7 +155,81 @@ template <class Equal> bool payload_valid(ir::MessageView message, Equal equal) 
     return !next_call();
   });
 }
+struct HistoryFacts {
+  bool incomplete = false, invalid_context = false, scoped = false, invalid_part = false, image = false, unbound_reasoning = false;
+  bool effort = false, invalid_private_recovery = false, private_recovery = false;
+  std::set<Binding> bindings, private_bindings;
+
+  void add(ir::MessageView message) {
+    incomplete |= message.state != ir::State::complete;
+    if(message.instruction_scope != ir::Scope::persistent) {
+      scoped = true;
+      invalid_part |= message.role != ir::Role::system && message.role != ir::Role::developer;
+    }
+    auto const& meta = message.metadata;
+    bool tool_context = meta.tool_context();
+    if((message.semantic_kind == "reference" || message.semantic_kind == "runtime_context_skill") &&
+       (meta.contains("source_tool_call_id") || meta.contains("source_tool_name")) && !tool_context)
+      invalid_context = true;
+    if(message.semantic_kind == "runtime_context_artifact" && (message.role != ir::Role::user || message.replay)) invalid_context = true;
+    if(message.semantic_kind == "runtime_generated_closure" &&
+       (message.role != ir::Role::assistant || message.replay || message.parts.size() != 1 || !std::holds_alternative<ir::Text>(message.parts[0]) ||
+        (meta.contains("pal_authored") && !meta.is_true("pal_authored"))))
+      invalid_context = true;
+    effort |= message.has_effort_update();
+    bool recover = !tool_context && meta.contains("preserve_replay_for_output_recovery");
+    if(recover) {
+      private_recovery = true;
+      invalid_private_recovery |= !meta.is_true("preserve_replay_for_output_recovery") || message.role != ir::Role::assistant || !message.replay ||
+                                  message.prompt_region == ir::Region::stable_system || message.prompt_region == ir::Region::settled_history;
+    }
+    if(message.replay) {
+      message.read_replay([&](ir::Replay const& replay) {
+        Binding binding{replay.shape.value, replay.endpoint_id, replay.model_id};
+        bindings.insert(binding);
+        if(recover) private_bindings.insert(std::move(binding));
+      });
+    }
+    for(auto const& part : message.parts) {
+      if(std::holds_alternative<ir::Image>(part)) {
+        image = true;
+        invalid_part |= message.role != ir::Role::user;
+      } else if(std::holds_alternative<ir::Reasoning>(part)) unbound_reasoning |= !message.replay;
+      else if(!std::holds_alternative<ir::Text>(part) && !std::holds_alternative<ir::ToolCall>(part) && !std::holds_alternative<ir::ToolResult>(part))
+        invalid_part = true;
+    }
+  }
+  void merge(HistoryFacts const& other) {
+    incomplete |= other.incomplete;
+    invalid_context |= other.invalid_context;
+    scoped |= other.scoped;
+    invalid_part |= other.invalid_part;
+    image |= other.image;
+    unbound_reasoning |= other.unbound_reasoning;
+    effort |= other.effort;
+    invalid_private_recovery |= other.invalid_private_recovery;
+    private_recovery |= other.private_recovery;
+    bindings.insert(other.bindings.begin(), other.bindings.end());
+    private_bindings.insert(other.private_bindings.begin(), other.private_bindings.end());
+  }
+  [[nodiscard]] std::string_view issue(Policy const& policy, HistoryAdmission admission) const noexcept {
+    if(incomplete) return "unclosed message";
+    if(invalid_context) return "invalid authored context identity";
+    if(invalid_part) return "unsupported semantic message part or scope";
+    if(scoped && !admission.scoped) return "scoped instruction not supported";
+    if(image && !admission.vision) return "image input not supported";
+    if(unbound_reasoning && !admission.unbound_reasoning) return "unbound reasoning not supported";
+    if(effort && !admission.effort) return "effort update not supported";
+    if(invalid_private_recovery || (private_recovery && !admission.private_recovery)) return "invalid private recovery replay";
+    for(auto const& binding : private_bindings)
+      if(binding != policy.target) return "private recovery binding mismatch";
+    for(auto const& binding : bindings)
+      if(binding != policy.target && !policy.accepted.contains(binding)) return "history replay binding mismatch";
+    return {};
+  }
+};
 struct Summary {
+  HistoryFacts history;
   std::set<Effort> efforts;
   struct RouteFact {
     Binding binding;
@@ -168,6 +242,7 @@ struct Summary {
   std::vector<RouteFact> routes;
   bool valid_payload = true, invalid_payload_window = false, malformed_effort = false;
   template <class Equal> void add(ir::MessageView message, Equal equal) {
+    history.add(message);
     malformed_effort |= message.malformed_effort_update();
     (void)message.read_effort(false, [&](ir::EffortUpdate const& effort) {
       efforts.insert({{effort.wire_shape, effort.endpoint_id, effort.model_id}, effort.route_origin, effort.effort});

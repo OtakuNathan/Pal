@@ -857,12 +857,24 @@ template <> struct py_backend::converter<::pal::native_v1::model::replay::GuardR
   using Request = ::pal::native_v1::model::replay::GuardRequest;
   static optional<Request> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
-    if(tuple(value, 3)) {
+    if(tuple(value, 3) || tuple(value, 4)) {
       auto* pin = read_replay_policy(PyTuple_GET_ITEM(value, 0));
       auto* route = PyTuple_GET_ITEM(value, 1);
       auto* payload = PyTuple_GET_ITEM(value, 2);
       if(!pin || !pin->valid() || !PyBool_Check(route) || !PyBool_Check(payload)) return {};
-      return Request(m::replay::GuardUse{*pin, route == Py_True, payload == Py_True});
+      std::optional<m::replay::HistoryAdmission> history;
+      if(tuple(value, 4)) {
+        auto* fields = PyTuple_GET_ITEM(value, 3);
+        if(!tuple(fields, 8)) return {};
+        std::array<bool, 8> flags{};
+        for(std::size_t i = 0; i < flags.size(); ++i) {
+          auto* item = PyTuple_GET_ITEM(fields, i);
+          if(!PyBool_Check(item)) return {};
+          flags[i] = item == Py_True;
+        }
+        history.emplace(m::replay::HistoryAdmission{flags[0], flags[1], flags[2], flags[3], flags[4], flags[5], flags[6], flags[7]});
+      }
+      return Request(m::replay::GuardUse{*pin, route == Py_True, payload == Py_True, std::move(history)});
     }
     auto encoded = converter<std::string>::from(ctx, value);
     if(!encoded) return {};
