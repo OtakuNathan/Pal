@@ -1,0 +1,188 @@
+"""Passive memory ledger ownership, independent of any operation dispatch."""
+from __future__ import annotations
+
+from collections.abc import Iterable, ItemsView, Iterator, Mapping, MutableMapping, MutableSet, ValuesView
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Protocol, cast
+
+if TYPE_CHECKING:
+    from _typeshed import SupportsKeysAndGetItem
+
+from pal.memory.contracts import CompactionReceipt, HandoffIds
+from pal.memory.native_checkpoint_metadata import (
+    MemoryCheckpointFacts, MetadataReceipt, NativeMemoryCheckpointMetadata,
+)
+from pal.memory.persistence.contracts import MemoryMetadataWrite
+
+
+class MemoryMetadataState(Protocol):
+    @property
+    def epoch(self) -> int: ...
+    @epoch.setter
+    def epoch(self, value: int) -> None: ...
+    @property
+    def receipts(self) -> MutableMapping[str, CompactionReceipt]: ...
+    @property
+    def handoffs(self) -> HandoffIds: ...
+    def set_receipts(self, value: Mapping[str, CompactionReceipt]) -> None: ...
+    def set_handoffs(self, value: Iterable[str]) -> None: ...
+    def snapshot(self) -> MemoryCheckpointFacts: ...
+    def with_snapshot(self, value: MemoryCheckpointFacts) -> MemoryMetadataState: ...
+
+
+@dataclass
+class PortableMemoryMetadataState:
+    epoch: int = 0
+    receipts: dict[str, CompactionReceipt] = field(default_factory=dict)
+    handoffs: set[str] = field(default_factory=set)
+
+    def set_receipts(self, value: Mapping[str, CompactionReceipt]) -> None:
+        self.receipts = dict(value)
+
+    def set_handoffs(self, value: Iterable[str]) -> None:
+        self.handoffs = set(value)
+
+    def snapshot(self) -> MemoryCheckpointFacts:
+        return MemoryCheckpointFacts(self.epoch, dict(self.receipts), frozenset(self.handoffs))
+
+    def with_snapshot(self, value: MemoryCheckpointFacts) -> MemoryMetadataState:
+        return PortableMemoryMetadataState(value.context_epoch, dict(value.compaction_receipts),
+                                           set(value.background_handoff_ids))
+
+
+class MetadataOwnerBinding(Protocol):
+    def read(self) -> MetadataReceipt: ...
+    def replace(self, value: MemoryMetadataWrite) -> MetadataReceipt: ...
+
+
+class MetadataOwnerModule(Protocol):
+    PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED: int
+    def MemoryMetadataOwner(self, version: int) -> MetadataOwnerBinding: ...
+
+
+class NativeMemoryMetadataState:
+    """The native cell owns the values; all Python reads are detached DTOs."""
+
+    def __init__(self, module: object) -> None:
+        native = cast(MetadataOwnerModule, module)
+        if (getattr(native, "PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED", 0) != 1
+                or not callable(getattr(native, "MemoryMetadataOwner", None))):
+            raise RuntimeError("native memory metadata owner contract unavailable")
+        self._module = native
+        self._owner = native.MemoryMetadataOwner(1)
+
+    @staticmethod
+    def _check(receipt: MetadataReceipt) -> None:
+        code, field, _, _, _ = receipt
+        if code != 0:
+            raise ValueError(f"native memory metadata refused ({code}, {field})")
+
+    def snapshot(self) -> MemoryCheckpointFacts:
+        receipt = self._owner.read()
+        self._check(receipt)
+        _, _, epoch, ids, records = receipt
+        return MemoryCheckpointFacts(epoch, {row[0]: CompactionReceipt(*row) for row in records}, frozenset(ids))
+
+    def _replace(self, facts: MemoryCheckpointFacts) -> None:
+        if any(identity != record.op_id for identity, record in facts.compaction_receipts.items()):
+            raise ValueError("memory metadata receipt identity mismatch")
+        query = NativeMemoryCheckpointMetadata.write_query(
+            facts.context_epoch, facts.background_handoff_ids, facts.compaction_receipts.values())
+        self._check(self._owner.replace(query))
+
+    def with_snapshot(self, value: MemoryCheckpointFacts) -> MemoryMetadataState:
+        candidate = NativeMemoryMetadataState(self._module)
+        candidate._replace(value)
+        return candidate
+
+    @property
+    def epoch(self) -> int:
+        return self.snapshot().context_epoch
+
+    @epoch.setter
+    def epoch(self, value: int) -> None:
+        self._replace(replace(self.snapshot(), context_epoch=value))
+
+    @property
+    def receipts(self) -> MutableMapping[str, CompactionReceipt]:
+        return _ReceiptMap(self)
+
+    @property
+    def handoffs(self) -> HandoffIds:
+        return _HandoffSet(self)
+
+    def set_receipts(self, value: Mapping[str, CompactionReceipt]) -> None:
+        self._replace(replace(self.snapshot(), compaction_receipts=dict(value)))
+
+    def set_handoffs(self, value: Iterable[str]) -> None:
+        self._replace(replace(self.snapshot(), background_handoff_ids=frozenset(value)))
+
+
+class _ReceiptMap(MutableMapping[str, CompactionReceipt]):
+    def __init__(self, owner: NativeMemoryMetadataState) -> None:
+        self._owner = owner
+
+    def __getitem__(self, identity: str) -> CompactionReceipt:
+        return self._owner.snapshot().compaction_receipts[identity]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._owner.snapshot().compaction_receipts)
+
+    def __len__(self) -> int:
+        return len(self._owner.snapshot().compaction_receipts)
+
+    def __setitem__(self, identity: str, record: CompactionReceipt) -> None:
+        facts = self._owner.snapshot()
+        facts.compaction_receipts[identity] = record
+        self._owner._replace(facts)
+
+    def __delitem__(self, identity: str) -> None:
+        facts = self._owner.snapshot()
+        del facts.compaction_receipts[identity]
+        self._owner._replace(facts)
+
+    def update(self, other: SupportsKeysAndGetItem[str, CompactionReceipt] | Iterable[tuple[str, CompactionReceipt]] = (),
+               /, **kwargs: CompactionReceipt) -> None:
+        candidate = self._owner.snapshot().compaction_receipts
+        candidate.update(other, **kwargs)
+        self._owner.set_receipts(candidate)
+
+    def clear(self) -> None:
+        self._owner.set_receipts({})
+
+    def items(self) -> ItemsView[str, CompactionReceipt]:
+        return self._owner.snapshot().compaction_receipts.items()
+
+    def values(self) -> ValuesView[CompactionReceipt]:
+        return self._owner.snapshot().compaction_receipts.values()
+
+
+class _HandoffSet(MutableSet[str]):
+    def __init__(self, owner: NativeMemoryMetadataState) -> None:
+        self._owner = owner
+
+    def __contains__(self, value: object) -> bool:
+        return value in self._owner.snapshot().background_handoff_ids
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._owner.snapshot().background_handoff_ids)
+
+    def __len__(self) -> int:
+        return len(self._owner.snapshot().background_handoff_ids)
+
+    def add(self, value: str) -> None:
+        self.update((value,))
+
+    def discard(self, value: str) -> None:
+        self.difference_update((value,))
+
+    def update(self, *values: Iterable[str]) -> None:
+        facts = self._owner.snapshot()
+        self._owner._replace(replace(facts, background_handoff_ids=facts.background_handoff_ids.union(*values)))
+
+    def difference_update(self, *values: Iterable[str]) -> None:
+        facts = self._owner.snapshot()
+        self._owner._replace(replace(facts, background_handoff_ids=facts.background_handoff_ids.difference(*values)))
+
+    def clear(self) -> None:
+        self._owner.set_handoffs(())

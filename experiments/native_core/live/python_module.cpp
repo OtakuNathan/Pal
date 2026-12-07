@@ -148,6 +148,16 @@ inline ::pal::native_v1::persistence::manifest::HeaderCode validate_resident_hea
   WithoutGil unlock;
   return ::pal::native_v1::persistence::manifest::validate_header(std::move(value));
 }
+class MemoryMetadataOwner {
+  ::pal::native_v1::persistence::memory_metadata::Owner owner_;
+
+public:
+  explicit MemoryMetadataOwner(unsigned version) : owner_(version) {}
+  ::pal::native_v1::persistence::memory_metadata::Receipt read() const noexcept { return owner_.read(); }
+  ::pal::native_v1::persistence::memory_metadata::Receipt replace(::pal::native_v1::persistence::memory_metadata::WriteQuery value) noexcept {
+    return owner_.replace(std::move(value));
+  }
+};
 inline ::pal::native_v1::persistence::memory_metadata::Receipt decode_memory_checkpoint_metadata(::pal::native_v1::persistence::memory_metadata::Query value) {
   WithoutGil unlock;
   return ::pal::native_v1::persistence::memory_metadata::decode(std::move(value));
@@ -1003,6 +1013,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::ResidentSnapshotTransaction::register_all(*state->context, module);
     portal::export_plan_resident_manifest(*state->context, module, portal::pal_live::plan_resident_manifest);
     portal::export_validate_resident_header(*state->context, module, portal::pal_live::validate_resident_header);
+    portal::exports::MemoryMetadataOwner::register_all(*state->context, module);
     portal::export_decode_memory_checkpoint_metadata(*state->context, module, portal::pal_live::decode_memory_checkpoint_metadata);
     portal::export_decode_retired_memory_checkpoint_metadata(*state->context, module, portal::pal_live::decode_retired_memory_checkpoint_metadata);
     portal::export_encode_memory_checkpoint_metadata(*state->context, module, portal::pal_live::encode_memory_checkpoint_metadata);
@@ -1102,6 +1113,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_RECOVERY_VIEW_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_SHELL_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 2) != 0 ||
        PyModule_AddIntConstant(object, "ARCHIVE_OUTBOX_ENABLED", 10) != 0 || PyModule_AddIntConstant(object, "ARCHIVE_RANGE_ENABLED", 2) != 0 ||
        PyModule_AddIntConstant(object, "RESIDENT_MANIFEST_ENABLED", 2) != 0 ||

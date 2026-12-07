@@ -4,7 +4,7 @@ from contextvars import ContextVar
 
 from pal.llm.compaction import is_native_window
 
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, replace
 from typing import Any, Mapping
 from uuid import uuid4
 
@@ -13,7 +13,8 @@ from pal.llm.ir import LLMMessageIR, MessageRole, MessageState, ReasoningPartIR
 from pal.llm.serde import message_from_payload, message_to_payload
 from pal.llm.replay_acceptance import is_legacy_uncommitted_reasoning
 from pal.memory.contracts import CompactionReceipt, L2Entry
-from pal.memory.native_checkpoint_metadata import NativeMemoryCheckpointMetadata
+from pal.memory.native_checkpoint_metadata import MemoryCheckpointFacts, NativeMemoryCheckpointMetadata
+from pal.memory.metadata_state import MemoryMetadataState
 from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture, NativeArchiveRows, NativeArchiveCapture, NativeResetArchiveCapture, MemoryMetadataWrite
 from pal.memory.persistence.journal_wire import unpack_complete_history
 from pal.memory.service import MemoryService
@@ -196,12 +197,22 @@ class _PreparedMemoryState:
     top_of_mind_refs: tuple[str, ...]
     heat: dict[str, HeatState]
     role_refs: dict[str, str]
-    context_epoch: int = 0
-    compaction_receipts: dict[str, CompactionReceipt] = field(default_factory=dict)
-    background_handoff_ids: frozenset[str] = frozenset()
+    metadata_state: MemoryMetadataState
     # H02: (incarnation, cut, left_generation) — None means the payload
     # predates two-segment authority (explicit migration: fresh root).
     history_root: tuple[str, Any, int] | None = None
+
+    @property
+    def context_epoch(self) -> int:
+        return self.metadata_state.epoch
+
+    @property
+    def compaction_receipts(self) -> dict[str, CompactionReceipt]:
+        return self.metadata_state.snapshot().compaction_receipts
+
+    @property
+    def background_handoff_ids(self) -> frozenset[str]:
+        return self.metadata_state.snapshot().background_handoff_ids
 
 
 @dataclass
@@ -275,9 +286,10 @@ class MemoryRuntimeStatePort:
     def _native_metadata_query(self) -> MemoryMetadataWrite | None:
         if self.native_checkpoint_metadata is None:
             return None
+        facts = self.service.metadata_state.snapshot()
         return self.native_checkpoint_metadata.write_query(
-            int(self.service.context_epoch or 0), self.service.background_handoff_ids,
-            self.service.compaction_receipts.values(), self.service.history_checkpoint_facts_if_attached())
+            facts.context_epoch, facts.background_handoff_ids,
+            facts.compaction_receipts.values(), self.service.history_checkpoint_facts_if_attached())
 
     def _snapshot_shell(self, turns: list[dict[str, Any]], *, detached_metadata: bool = False) -> Mapping[str, Any]:
         store = self.service.l2_store
@@ -359,9 +371,8 @@ class MemoryRuntimeStatePort:
             entries=entries,
             top_of_mind_refs=top_of_mind_refs,
             heat=heat, role_refs=role_refs,
-            context_epoch=context_epoch,
-            compaction_receipts=receipts,
-            background_handoff_ids=frozenset(background_ids),
+            metadata_state=self.service.metadata_state.with_snapshot(
+                MemoryCheckpointFacts(context_epoch, receipts, frozenset(background_ids))),
             history_root=_prepared_history_root(
                 value.get("history_root"), turns, original_turns=original_turns,
             ),
@@ -380,9 +391,7 @@ class MemoryRuntimeStatePort:
             store.heat_registry = prepared.heat
         if self.service.role_recall_refs is not None:
             self.service.role_recall_refs = prepared.role_refs
-        self.service.context_epoch = int(prepared.context_epoch)
-        self.service.compaction_receipts = dict(prepared.compaction_receipts)
-        self.service.background_handoff_ids = set(prepared.background_handoff_ids)
+        self.service.metadata_state = prepared.metadata_state
         if prepared.history_root is not None:
             from pal.memory.history_root import CutPosition
 

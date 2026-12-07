@@ -22,6 +22,7 @@ class MetadataCode(IntEnum):
     INVALID_FIELD = 7
     IDENTITY_MISMATCH = 8
     INVALID_LEGACY_PROJECTION = 9
+    WRONG_OWNER = 10
 
 
 MetadataReceipt = tuple[int, str, int, tuple[str, ...], tuple[MemoryMetadataRecord, ...]]

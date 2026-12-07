@@ -21,6 +21,9 @@ import json
 import logging
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
+from collections.abc import Iterable, MutableMapping
+from pal.memory.metadata_state import MemoryMetadataState, PortableMemoryMetadataState
+from pal.memory.contracts import HandoffIds
 
 if TYPE_CHECKING:
     from pal.llm.ir import NativeControlHistory
@@ -333,9 +336,7 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
     failed_commits: list[MemoryCommitRequest] = field(default_factory=list)
     failed_retirements: list[L2Entry] = field(default_factory=list)
     review_storage: Any = None
-    context_epoch: int = 0
-    compaction_receipts: dict[str, CompactionReceipt] = field(default_factory=dict)
-    background_handoff_ids: set[str] = field(default_factory=set)
+    metadata_state: MemoryMetadataState = field(default_factory=PortableMemoryMetadataState, repr=False)
     _reviews: Any = field(default=None, init=False, repr=False)
     _conversation_turns: set[str] = field(default_factory=set, init=False, repr=False)
     _conversation_times: dict[tuple[str, str], str] = field(default_factory=dict, init=False, repr=False)
@@ -345,6 +346,30 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
 
     # A role's result cites L3 identities. The resident needs no recall ledger.
     role_recall_refs: dict[str, str] | None = field(default=None, repr=False)
+
+    @property
+    def context_epoch(self) -> int:
+        return self.metadata_state.epoch
+
+    @context_epoch.setter
+    def context_epoch(self, value: int) -> None:
+        self.metadata_state.epoch = value
+
+    @property
+    def compaction_receipts(self) -> MutableMapping[str, CompactionReceipt]:
+        return self.metadata_state.receipts
+
+    @compaction_receipts.setter
+    def compaction_receipts(self, value: Mapping[str, CompactionReceipt]) -> None:
+        self.metadata_state.set_receipts(value)
+
+    @property
+    def background_handoff_ids(self) -> HandoffIds:
+        return self.metadata_state.handoffs
+
+    @background_handoff_ids.setter
+    def background_handoff_ids(self, value: Iterable[str]) -> None:
+        self.metadata_state.set_handoffs(value)
 
     @property
     def reviews(self):

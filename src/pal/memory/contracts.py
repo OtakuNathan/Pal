@@ -7,7 +7,7 @@ from pal.memory.history_contracts import HistoryReadPort, HistoryRootPort, Openi
 from pal.memory.backend_contracts import SqliteGenerationPort
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from enum import IntEnum, StrEnum
 from typing import Any, Protocol, runtime_checkable
@@ -402,6 +402,15 @@ class ToolHintPublicationPort(Protocol):
     def append_hinted_l1_tool_result(self, turn_id: str, result: ToolResultIR, hint: ToolSuccessHint) -> "L1TurnIR": ...
 
 
+class HandoffIds(Protocol):
+    def __contains__(self, item: object) -> bool: ...
+    def __iter__(self) -> Iterator[str]: ...
+    def __len__(self) -> int: ...
+    def add(self, value: str) -> None: ...
+    def update(self, *values: Iterable[str]) -> None: ...
+    def difference_update(self, *values: Iterable[str]) -> None: ...
+
+
 class MemoryServicePort(Protocol):
     def remember_case(self, case: MemoryCase) -> L3MutationResult: ...
 
@@ -515,7 +524,8 @@ class MemoryServicePort(Protocol):
 
     async def append_interjection(self, turn_id: str, message: LLMMessageIR) -> L1TurnIR: ...
 
-    background_handoff_ids: set[str]
+    @property
+    def background_handoff_ids(self) -> HandoffIds: ...
 
     def append_l1_user_contexts(
         self,

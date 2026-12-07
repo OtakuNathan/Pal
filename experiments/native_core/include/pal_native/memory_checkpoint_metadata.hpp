@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace pal::native_v1::persistence::memory_metadata {
@@ -29,7 +30,8 @@ enum class Code {
   invalid_receipt,
   invalid_field,
   identity_mismatch,
-  invalid_legacy_projection
+  invalid_legacy_projection,
+  wrong_owner
 };
 struct Receipt {
   Code code = Code::ok;
@@ -59,4 +61,18 @@ struct Encoded {
   std::vector<unsigned char> bytes;
 };
 [[nodiscard]] Encoded encode(WriteQuery query) noexcept;
+
+// Resident-affine passive metadata. No execution, history or archive effects.
+class Owner {
+  const std::thread::id thread_ = std::this_thread::get_id();
+  const unsigned version_;
+  Receipt state_;
+
+public:
+  explicit Owner(unsigned version = 1) : version_(version) {}
+  Owner(Owner const&) = delete;
+  Owner& operator=(Owner const&) = delete;
+  [[nodiscard]] Receipt read() const noexcept;
+  [[nodiscard]] Receipt replace(WriteQuery query) noexcept;
+};
 }

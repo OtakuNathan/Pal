@@ -181,8 +181,11 @@ def test_typed_memory_metadata_written_directly_on_journal_lane(native_module, t
 
     from pal.memory.history_owner import native_history_owner_factory
 
+    from pal.memory.metadata_state import NativeMemoryMetadataState
+
     service = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)), l2_store=None,
-                            history_owner_factory=native_history_owner_factory(native_module))
+                            history_owner_factory=native_history_owner_factory(native_module),
+                            metadata_state=NativeMemoryMetadataState(native_module))
     service.l1_store.turns.append(L1TurnIR(
         "history", (LLMMessageIR(MessageRole.USER, (TextPartIR("text"),), message_id="u"),), L1TurnState.SETTLED))
     service.history_root.owner_state()

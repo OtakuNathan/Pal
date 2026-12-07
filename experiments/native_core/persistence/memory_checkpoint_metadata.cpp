@@ -181,6 +181,33 @@ Receipt decode(Query query) noexcept {
   }
   return out;
 }
+Receipt Owner::read() const noexcept {
+  if(thread_ != std::this_thread::get_id()) return refuse(Code::wrong_owner);
+  if(version_ != 1) return refuse(Code::invalid_field, "owner_version");
+  return state_;
+}
+
+Receipt Owner::replace(WriteQuery query) noexcept {
+  if(thread_ != std::this_thread::get_id()) return refuse(Code::wrong_owner);
+  if(version_ != 1) return refuse(Code::invalid_field, "owner_version");
+  if(query.history_root) return refuse(Code::invalid_field, "history_root");
+  std::set<std::string> ids;
+  for(auto const& id : query.background_ids)
+    if(id.empty()) return refuse(Code::invalid_background);
+  std::sort(query.background_ids.begin(), query.background_ids.end());
+  query.background_ids.erase(std::unique(query.background_ids.begin(), query.background_ids.end()), query.background_ids.end());
+  for(auto const& row : query.receipts) {
+    if(row.op_id.empty() || text::strip(row.op_id) != row.op_id || row.status.empty() || text::strip(row.status) != row.status || row.source_stamp.empty() ||
+       text::strip(row.source_stamp) != row.source_stamp)
+      return refuse(Code::invalid_receipt);
+    if(row.cleanup_status != "ok" && row.cleanup_status != "pending") return refuse(Code::invalid_field, "cleanup_status");
+    if(!ids.insert(row.op_id).second) return refuse(Code::identity_mismatch);
+  }
+  Receipt candidate{Code::ok, {}, query.context_epoch, std::move(query.background_ids), std::move(query.receipts)};
+  state_ = std::move(candidate);
+  return {};
+}
+
 Encoded encode(WriteQuery query) noexcept {
   auto value = make_payload(std::move(query));
   auto packed = encode_value(value);

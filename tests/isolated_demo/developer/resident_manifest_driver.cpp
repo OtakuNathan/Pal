@@ -117,6 +117,17 @@ int main() {
   if(readback.code != meta::Code::ok || readback.context_epoch != 9 || readback.background_ids != std::vector<std::string>{"a", "z"} ||
      readback.receipts.size() != 1 || readback.receipts[0].op_id != "op" || readback.receipts[0].removed_result_refs != std::vector<std::string>{"snapshot"})
     return 32;
+  meta::Owner metadata_owner;
+  if(metadata_owner.replace({9, {"z", "a", "z"}, {durable}}).code != meta::Code::ok) return 80;
+  auto snapshot = metadata_owner.read();
+  if(snapshot.context_epoch != 9 || snapshot.background_ids != std::vector<std::string>{"a", "z"} || snapshot.receipts.size() != 1) return 81;
+  snapshot.receipts.clear();
+  if(metadata_owner.read().receipts.size() != 1) return 82;
+  if(metadata_owner.replace({10, {"a"}, {durable, durable}}).code != meta::Code::identity_mismatch || metadata_owner.read().context_epoch != 9) return 83;
+  meta::Code foreign = meta::Code::ok;
+  std::thread worker([&] { foreign = metadata_owner.replace({10, {"b"}, {}}).code; });
+  worker.join();
+  if(foreign != meta::Code::wrong_owner || metadata_owner.read().context_epoch != 9) return 84;
   namespace archive = pal::native_v1::persistence::archive;
   archive::Query archive_query{"current",
                                {{"current", "live"}},

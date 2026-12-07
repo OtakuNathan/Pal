@@ -294,7 +294,9 @@ def compose_runtime(
     )
     from pal.memory.service import InMemoryL1Store, InMemoryL2Store
     from pal.memory.turn_ir import L1TurnStore
+    from pal.memory.metadata_state import NativeMemoryMetadataState, PortableMemoryMetadataState
     memory_service = MemoryService(
+        metadata_state=NativeMemoryMetadataState(native_module) if native_core else PortableMemoryMetadataState(),
         l1_store=InMemoryL1Store(L1TurnStore(table_factory=turn_table_factory)),
         l2_store=None if native_core else InMemoryL2Store(),
         review_storage=memory_storage,

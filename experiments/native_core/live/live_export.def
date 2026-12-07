@@ -767,6 +767,16 @@ BEGIN_CALLABLE_GROUP(validate_resident_header)
     DECL_CALLABLE(::pal::native_v1::persistence::manifest::HeaderCode, ::pal::native_v1::persistence::manifest::HeaderQuery)
 END_CALLABLE_GROUP
 
+BEGIN_CLASS(pal_live, MemoryMetadataOwner)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(read)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::memory_metadata::Receipt)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(replace)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::memory_metadata::Receipt, ::pal::native_v1::persistence::memory_metadata::WriteQuery)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 BEGIN_CALLABLE_GROUP(decode_memory_checkpoint_metadata)
     DECL_CALLABLE(::pal::native_v1::persistence::memory_metadata::Receipt, ::pal::native_v1::persistence::memory_metadata::Query)
 END_CALLABLE_GROUP
