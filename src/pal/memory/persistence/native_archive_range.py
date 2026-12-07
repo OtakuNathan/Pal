@@ -8,7 +8,6 @@ import json
 from pathlib import Path
 from typing import Any, Protocol, cast
 
-from pal.memory.persistence.checkpoint import atomic_json
 from pal.memory.persistence.conversation import ConversationTextJournal
 
 
@@ -19,6 +18,7 @@ class RangeCode(IntEnum):
     BUSY = 3
     CONFLICT = 4
     DIGEST_UNAVAILABLE = 5
+    UNAVAILABLE = 6
 
 
 class RangeExtent(IntEnum):
@@ -27,22 +27,36 @@ class RangeExtent(IntEnum):
     UNKNOWN = 2
 
 
+class BatchStage(IntEnum):
+    COMPLETE = 0
+    VALIDATION = 1
+    DIRECTORY = 2
+    RANGE = 3
+    CURSOR = 4
+
+
 Stamp = tuple[int, int, int, int, int, int, int]
 Boundary = tuple[Stamp | None, str, bool]
 Receipt = tuple[int, int, int, int, Boundary]
+Partition = tuple[str, Boundary, str, bytes]
+BatchReceipt = tuple[int, int, Receipt, int, tuple[Receipt, ...]]
 
 
 class RangeModule(Protocol):
     ARCHIVE_RANGE_ENABLED: int
     def probe_archive_range(self, value: tuple[str, str]) -> Receipt: ...
-    def publish_archive_range(self, value: tuple[str, str, Boundary, str, bytes]) -> Receipt: ...
+    def probe_archive_cursor(self, value: tuple[str, str]) -> tuple[Receipt, bool]: ...
+    def publish_archive_batch(self, value: tuple[str, tuple[Partition, ...]]) -> BatchReceipt: ...
 
 
 class ArchiveRangeError(OSError):
-    def __init__(self, code: RangeCode, extent: RangeExtent, system: int, written: int):
+    def __init__(self, code: RangeCode, extent: RangeExtent, system: int, written: int, *,
+                 stage: BatchStage | None = None, index: int = 0, cleanup: int = 0):
         self.code, self.extent, self.system, self.written = code, extent, system, written
-        super().__init__(f"archive range {code.name.lower()}; extent={extent.name.lower()}; "
-                         f"errno={system}; written={written}")
+        self.stage, self.index, self.cleanup = stage, index, cleanup
+        prefix = "archive range" if stage is None else f"archive batch {stage.name.lower()} at partition {index}"
+        super().__init__(f"{prefix} {code.name.lower()}; extent={extent.name.lower()}; "
+                         f"errno={system}; written={written}; cleanup={cleanup}")
 
 
 def _digest(content: bytes) -> str:
@@ -82,9 +96,10 @@ class NativeArchiveBatchWriter:
     """
 
     def __init__(self, root: Path, module: object) -> None:
-        if (getattr(module, "ARCHIVE_RANGE_ENABLED", 0) != 1
+        if (getattr(module, "ARCHIVE_RANGE_ENABLED", 0) != 2
                 or not callable(getattr(module, "probe_archive_range", None))
-                or not callable(getattr(module, "publish_archive_range", None))):
+                or not callable(getattr(module, "probe_archive_cursor", None))
+                or not callable(getattr(module, "publish_archive_batch", None))):
             raise RuntimeError("native archive range contract unavailable")
         self.root = root
         self._native = cast(RangeModule, module)
@@ -98,13 +113,17 @@ class NativeArchiveBatchWriter:
         return (isinstance(value, dict) and value.get("schema_version") == 1
                 and value.get("phase") == "done")
 
-    def _probe(self, day: str) -> Boundary:
-        code, extent, system, written, boundary = self._native.probe_archive_range((str(self.root), day))
+    @staticmethod
+    def _probe_receipt(receipt: Receipt) -> Boundary:
+        code, extent, system, written, boundary = receipt
         if code != RangeCode.OK:
             raise ArchiveRangeError(RangeCode(code), RangeExtent(extent), system, written)
         if extent != RangeExtent.NOT_APPLIED or written:
             raise ValueError("invalid archive probe receipt")
         return _boundary(boundary)
+
+    def _probe(self, day: str) -> Boundary:
+        return self._probe_receipt(self._native.probe_archive_range((str(self.root), day)))
 
     def _cursor(self, day: str) -> Path:
         return self._cursors / (day + ".json")
@@ -131,19 +150,12 @@ class NativeArchiveBatchWriter:
                     raise ValueError("invalid daily conversation record")
 
     def _prepare_boundary(self, writer: ConversationTextJournal, day: str) -> Boundary:
-        current = self._probe(day)
+        receipt, known = self._native.probe_archive_cursor((str(self.root), day))
+        current = self._probe_receipt(receipt)
         if not current[2]:
             raise ValueError("daily conversation has an unowned incomplete tail")
-        if current[0] is None or not current[0][2]:
+        if known:
             return current
-        cursor = self._cursor(day)
-        if cursor.exists():
-            prior = json.loads(cursor.read_text(encoding="utf-8"))
-            if (not isinstance(prior, dict) or set(prior) != {"schema_version", "boundary"}
-                    or prior["schema_version"] != 1):
-                raise ValueError("invalid daily conversation cursor")
-            if _boundary(prior["boundary"]) == current:
-                return current
         self._validate_existing(writer.directory / (day + ".jsonl"))
         if self._probe(day) != current:
             raise ValueError("daily conversation changed during cold validation")
@@ -196,36 +208,45 @@ class NativeArchiveBatchWriter:
         partitions = self._partitions(writer, batch)
         if len(partitions) != len(plan["ranges"]):
             raise ValueError("archive range partition mismatch")
-        commands = []
-        # Validate the complete immutable plan before any publication.
+        commands: list[Partition] = []
+        # Build one immutable typed command. Native validates every digest
+        # and all date identities before opening the whole batch for I/O.
         for (day, rows), recorded in zip(partitions.items(), plan["ranges"], strict=True):
             if (not isinstance(recorded, dict) or set(recorded) != {"day", "base", "size", "digest"}
                     or recorded["day"] != day or type(recorded["size"]) is not int):
                 raise ValueError("invalid archive range partition")
             base = _boundary(recorded["base"])
             content = self._content(writer, day, rows, base, plan["recorded_at"])
-            digest = _digest(content)
-            if not base[2] or recorded["digest"] != digest or recorded["size"] != len(content):
+            digest = recorded["digest"]
+            if not base[2] or not isinstance(digest, str) or recorded["size"] != len(content):
                 raise ValueError("archive range content does not match prepared proof")
             commands.append((day, base, digest, content))
         writer.last_bytes = 0
-        for day, base, digest, content in commands:
-            code, extent, system, written, raw = self._native.publish_archive_range(
-                (str(self.root), day, base, digest, content))
-            if code != RangeCode.OK:
-                raise ArchiveRangeError(RangeCode(code), RangeExtent(extent), system, written)
+        raw_stage, index, refusal, cleanup, joined = self._native.publish_archive_batch((str(self.root), tuple(commands)))
+        stage = BatchStage(raw_stage)
+        if stage is BatchStage.COMPLETE:
+            valid = index == len(commands) == len(joined) and refusal[0] == RangeCode.OK and not cleanup
+        elif stage is BatchStage.VALIDATION:
+            valid = 0 <= index < len(commands) and not joined and refusal[0] != RangeCode.OK
+        elif stage is BatchStage.DIRECTORY:
+            valid = bool(commands) and index == 0 and not joined and refusal[0] != RangeCode.OK
+        else:
+            valid = 0 <= index < len(commands) and index == len(joined) and refusal[0] != RangeCode.OK
+        if not valid:
+            raise ValueError("invalid archive batch receipt")
+        for (day, base, _, content), receipt in zip(commands[:len(joined)], joined, strict=True):
+            code, extent, _, written, raw = receipt
             boundary = _boundary(raw)
             end = (base[0][2] if base[0] is not None else 0) + len(content)
-            if (extent != RangeExtent.COMMITTED or boundary[0] is None or boundary[0][2] < end
+            if (code != RangeCode.OK or extent != RangeExtent.COMMITTED or boundary[0] is None or boundary[0][2] < end
                     or not 0 <= written <= len(content)
                     or (written and boundary[0][2] != end)
                     or (boundary[0][2] == end and not boundary[2])):
                 raise ValueError("invalid archive publication receipt")
-            # A resurrected receipt may precede a later range. Acknowledge
-            # only its verified bytes; do not adopt or regress the later
-            # file's cursor on that old task's authority.
-            if boundary[0][2] == end:
-                atomic_json(self._cursor(day), {"schema_version": 1, "boundary": boundary})
             writer.path = writer.directory / (day + ".jsonl")
             writer.last_bytes += written
+        if stage is not BatchStage.COMPLETE:
+            code, extent, system, written, _ = refusal
+            raise ArchiveRangeError(RangeCode(code), RangeExtent(extent), system, written,
+                                    stage=stage, index=index, cleanup=cleanup)
         writer.clear_cache()

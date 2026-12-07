@@ -30,9 +30,17 @@ its exact range without modifying any later bytes. Conflicting content
 is preserved and refused. No truncation or per-message history index is
 needed for ordinary native archive publication.
 
-Each day has a small file-boundary cursor (not commit authority) so a
+The range service v2 accepts the entire ordered task as one typed Portal
+command. It validates every partition digest before opening any output,
+holds one archive directory fence over the ordered publication and
+atomically installs each completed day cursor in C++. One batch receipt
+identifies the joined partition prefix and any failing ordinal, code,
+extent and cleanup diagnostic. A cursor failure after a durable range
+retains the task and can rejoin the range without rewriting it.
+
+Each day has a small native file-boundary cursor (not commit authority) so a
 warm append, including after a process restart, does not parse old
-messages. Changed/adopted files receive cold format validation. Legacy
+messages. The prior Python cursor schema reads unchanged. Changed/adopted files receive cold format validation. Legacy
 pending batches and the rare late-cancelled-batch ownership check retain
 the prior explicit cold path. The existing archive outbox coordinator
 and its offloaded storage caller are still Python; this is not yet the

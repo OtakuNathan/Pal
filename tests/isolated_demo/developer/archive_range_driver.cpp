@@ -91,5 +91,42 @@ int main() {
   auto link = fixture.file("undated");
   fs::create_symlink(fixture.file(day), link, ec);
   check(!ec && publish(newfile).code == Code::io && bytes(fixture.file(day)) == evidence);
+  // Complete native batch: validate all content before any file effect.
+  Fixture batches;
+  auto base1 = probe_cursor({batches.root, "2001-01-01"});
+  auto base2 = probe_cursor({batches.root, "2001-01-02"});
+  check(base1.known && base2.known && base1.receipt.code == Code::ok && base2.receipt.code == Code::ok);
+  PublishBatch batch{batches.root, {{"2001-01-01", base1.receipt.boundary, first.digest, a}, {"2001-01-02", base2.receipt.boundary, second.digest, b}}};
+  auto invalid = batch;
+  invalid.partitions[1].digest.assign(64, '0');
+  auto refused_batch = publish_batch(std::move(invalid));
+  check(refused_batch.stage == BatchStage::validation && refused_batch.index == 1 && refused_batch.joined.empty() && !fs::exists(batches.file("2001-01-01")));
+  invalid = batch;
+  invalid.partitions[1].day = invalid.partitions[0].day;
+  check(publish_batch(std::move(invalid)).stage == BatchStage::validation);
+  auto obstruction = fs::path(batches.root) / "data/core/history-archive-cursors/2001-01-02.json";
+  fs::create_directories(obstruction, ec);
+  check(!ec);
+  auto joined = publish_batch(batch);
+  check(joined.stage == BatchStage::cursor && joined.index == 1 && joined.joined.size() == 1 && joined.refusal.extent == Extent::committed);
+  check(bytes(batches.file("2001-01-01")) == a && bytes(batches.file("2001-01-02")) == b);
+  check(probe_cursor({batches.root, "2001-01-01"}).known);
+  fs::remove(obstruction, ec);
+  check(!ec);
+  joined = publish_batch(batch);
+  check(joined.stage == BatchStage::complete && joined.index == 2 && joined.joined.size() == 2 && joined.joined[0].written == 0 &&
+        joined.joined[1].written == 0);
+  check(probe_cursor({batches.root, "2001-01-02"}).known);
+  {
+    std::ofstream stream(batches.file("2001-01-01"), std::ios::app | std::ios::binary);
+    stream << "external data\n";
+  }
+  auto changed = probe_cursor({batches.root, "2001-01-01"});
+  check(changed.receipt.code == Code::ok && !changed.known);
+  {
+    std::ofstream stream(obstruction, std::ios::binary);
+    stream << "invalid cursor";
+  }
+  check(probe_cursor({batches.root, "2001-01-02"}).receipt.code == Code::invalid);
   return 0;
 }

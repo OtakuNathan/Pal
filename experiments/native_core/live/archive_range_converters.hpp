@@ -76,4 +76,46 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::archive_
                                                     archive_range_py_detail::boundary_to(ctx, std::move(value.boundary))));
   }
 };
+
+template <> struct py_backend::converter<::pal::native_v1::persistence::archive_range::PublishBatch> {
+  using Value = ::pal::native_v1::persistence::archive_range::PublishBatch;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    using namespace archive_range_py_detail;
+    if(!tuple(raw, 2)) return {};
+    auto root = text(ctx, PyTuple_GET_ITEM(raw, 0));
+    auto* parts = PyTuple_GET_ITEM(raw, 1);
+    if(!root || !PyTuple_CheckExact(parts)) return {};
+    Value out{std::move(*root), {}};
+    out.partitions.reserve(PyTuple_GET_SIZE(parts));
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(parts); ++i) {
+      auto* part = PyTuple_GET_ITEM(parts, i);
+      if(!tuple(part, 4)) return {};
+      auto day = text(ctx, PyTuple_GET_ITEM(part, 0));
+      auto base = boundary(ctx, PyTuple_GET_ITEM(part, 1));
+      auto digest = text(ctx, PyTuple_GET_ITEM(part, 2));
+      auto* content = PyTuple_GET_ITEM(part, 3);
+      if(!day || !base || !digest || !PyBytes_CheckExact(content)) return {};
+      out.partitions.push_back({std::move(*day), std::move(*base), std::move(*digest),
+                                std::string(PyBytes_AS_STRING(content), static_cast<std::size_t>(PyBytes_GET_SIZE(content)))});
+    }
+    return out;
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::persistence::archive_range::CursorProbe> {
+  using Value = ::pal::native_v1::persistence::archive_range::CursorProbe;
+  static PyObject* to(context_t& ctx, Value value) {
+    using Receipt = ::pal::native_v1::persistence::archive_range::Receipt;
+    return history_py_detail::checked(Py_BuildValue("(NO)", converter<Receipt>::to(ctx, std::move(value.receipt)), value.known ? Py_True : Py_False));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::persistence::archive_range::BatchReceipt> {
+  using Value = ::pal::native_v1::persistence::archive_range::BatchReceipt;
+  static PyObject* to(context_t& ctx, Value value) {
+    using Receipt = ::pal::native_v1::persistence::archive_range::Receipt;
+    object_ref joined(history_py_detail::checked(PyTuple_New(value.joined.size())), ref_policy::owned);
+    for(std::size_t i = 0; i < value.joined.size(); ++i) PyTuple_SET_ITEM(joined.get(), i, converter<Receipt>::to(ctx, std::move(value.joined[i])));
+    return history_py_detail::checked(Py_BuildValue("(iKNiN)", static_cast<int>(value.stage), static_cast<unsigned long long>(value.index),
+                                                    converter<Receipt>::to(ctx, std::move(value.refusal)), value.cleanup, joined.release()));
+  }
+};
 }

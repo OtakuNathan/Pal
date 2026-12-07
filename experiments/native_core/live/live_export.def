@@ -779,6 +779,14 @@ BEGIN_CALLABLE_GROUP(publish_archive_range)
     DECL_CALLABLE(::pal::native_v1::persistence::archive_range::Receipt, ::pal::native_v1::persistence::archive_range::Publish)
 END_CALLABLE_GROUP
 
+BEGIN_CALLABLE_GROUP(probe_archive_cursor)
+    DECL_CALLABLE(::pal::native_v1::persistence::archive_range::CursorProbe, ::pal::native_v1::persistence::archive_range::Probe)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(publish_archive_batch)
+    DECL_CALLABLE(::pal::native_v1::persistence::archive_range::BatchReceipt, ::pal::native_v1::persistence::archive_range::PublishBatch)
+END_CALLABLE_GROUP
+
 BEGIN_CALLABLE_GROUP(load_runtime_config)
     DECL_CALLABLE(::pal::native_v1::config::LoadReceipt, std::string)
 END_CALLABLE_GROUP

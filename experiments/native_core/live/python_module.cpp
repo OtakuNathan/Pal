@@ -168,6 +168,14 @@ inline ::pal::native_v1::persistence::archive_range::Receipt publish_archive_ran
   WithoutGil unlock;
   return ::pal::native_v1::persistence::archive_range::publish(std::move(value));
 }
+inline ::pal::native_v1::persistence::archive_range::CursorProbe probe_archive_cursor(::pal::native_v1::persistence::archive_range::Probe value) {
+  WithoutGil unlock;
+  return ::pal::native_v1::persistence::archive_range::probe_cursor(std::move(value));
+}
+inline ::pal::native_v1::persistence::archive_range::BatchReceipt publish_archive_batch(::pal::native_v1::persistence::archive_range::PublishBatch value) {
+  WithoutGil unlock;
+  return ::pal::native_v1::persistence::archive_range::publish_batch(std::move(value));
+}
 inline ::pal::native_v1::persistence::archive::AdmissionReceipt admit_archive_batch(::pal::native_v1::persistence::archive::AdmissionQuery value) {
   WithoutGil unlock;
   return ::pal::native_v1::persistence::archive::admit(std::move(value));
@@ -896,6 +904,8 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::export_plan_archive_reconciliation(*state->context, module, portal::pal_live::plan_archive_reconciliation);
     portal::export_probe_archive_range(*state->context, module, portal::pal_live::probe_archive_range);
     portal::export_publish_archive_range(*state->context, module, portal::pal_live::publish_archive_range);
+    portal::export_probe_archive_cursor(*state->context, module, portal::pal_live::probe_archive_cursor);
+    portal::export_publish_archive_batch(*state->context, module, portal::pal_live::publish_archive_batch);
     portal::export_admit_archive_batch(*state->context, module, portal::pal_live::admit_archive_batch);
     portal::export_plan_authenticated_archive_reconciliation(*state->context, module, portal::pal_live::plan_authenticated_archive_reconciliation);
     portal::exports::ExecutionSearchRank::register_all(*state->context, module);
@@ -975,7 +985,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "IDENTITY_PROJECTION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "IDENTITY_REPOSITORY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "RUNTIME_CONFIG_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 2) != 0 ||
-       PyModule_AddIntConstant(object, "ARCHIVE_RANGE_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "RESIDENT_MANIFEST_ENABLED", 2) != 0 ||
+       PyModule_AddIntConstant(object, "ARCHIVE_RANGE_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "RESIDENT_MANIFEST_ENABLED", 2) != 0 ||
        PyModule_AddIntConstant(object, "REPLY_STREAM_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "FROZEN_MODEL_TOOLS_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_NOEXCEPT_ENABLED", model_noexcept) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_BATCH_SERIES_ENABLED", model_enabled) != 0 ||

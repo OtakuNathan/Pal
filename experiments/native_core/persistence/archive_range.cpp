@@ -18,7 +18,11 @@ Receipt refused(Code code, int system = 0, Extent extent = Extent::not_applied, 
 }
 Receipt failure(Failure value) noexcept {
   using StorageCode = ::pal::native_v1::persistence::Code;
-  return refused(value.code == StorageCode::busy ? Code::busy : value.code == StorageCode::invalid ? Code::invalid : Code::io, value.system);
+  return refused(value.code == StorageCode::busy          ? Code::busy
+                 : value.code == StorageCode::invalid     ? Code::invalid
+                 : value.code == StorageCode::unavailable ? Code::unavailable
+                                                          : Code::io,
+                 value.system);
 }
 bool valid_day(std::string_view value) noexcept {
   if(value == "undated") return true;
@@ -75,26 +79,20 @@ Receipt current_boundary(int fd) noexcept {
   if(!info.failure.ok()) return failure(info.failure);
   return boundary(fd, stamp(info.value), info.value.size);
 }
-}
-
-Receipt probe(Probe value) noexcept {
-  if(!valid_day(value.day)) return refused(Code::invalid);
-  auto opened = archive_directory(std::move(value.root), false);
-  if(!opened.failure.ok()) return failure(opened.failure);
-  if(!opened.value.valid()) return boundary(-1, {}, 0);
-  auto name = value.day + ".jsonl";
-  Descriptor file(::openat(opened.value.get(), name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+Receipt probe_opened(int dir, std::string day) noexcept {
+  if(dir < 0) return boundary(-1, {}, 0);
+  auto name = std::move(day) + ".jsonl";
+  Descriptor file(::openat(dir, name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
   if(!file.valid()) return errno == ENOENT ? boundary(-1, {}, 0) : refused(Code::io, errno);
   return current_boundary(file.get());
 }
 
-Receipt publish(Publish value) noexcept {
+Receipt validate_partition(Partition const& value) noexcept {
   if(!valid_day(value.day) || !value.base.complete || !valid_digest(value.base.anchor) || !valid_digest(value.digest) || value.content.empty() ||
      value.content.back() != '\n')
     return refused(Code::invalid);
   auto start = value.base.stamp ? value.base.stamp->size : 0;
   if(start > offset_limit || value.content.size() > offset_limit - start) return refused(Code::invalid);
-  auto end = start + value.content.size();
   auto hashed = sha256(std::span(reinterpret_cast<unsigned char const*>(value.content.data()), value.content.size()));
   if(!hashed.failure.ok()) return refused(Code::digest_unavailable);
   if(hex(hashed.value) != value.digest) return refused(Code::invalid);
@@ -103,10 +101,12 @@ Receipt publish(Publish value) noexcept {
     if(empty.code != Code::ok) return empty;
     if(empty.boundary.anchor != value.base.anchor) return refused(Code::invalid);
   }
-  auto opened = archive_directory(std::move(value.root), true);
-  if(!opened.failure.ok()) return failure(opened.failure);
+  return {};
+}
+Receipt publish_opened(int dir, Partition value) noexcept {
+  auto start = value.base.stamp ? value.base.stamp->size : 0;
+  auto end = start + value.content.size();
   auto name = value.day + ".jsonl";
-  auto dir = opened.value.get();
   Descriptor file(::openat(dir, name.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
   if(!file.valid()) {
     if(errno != ENOENT) return refused(Code::io, errno);
@@ -155,5 +155,142 @@ Receipt publish(Publish value) noexcept {
   result.extent = Extent::committed;
   result.written = written;
   return result;
+}
+
+Outcome<Descriptor> cursor_directory(std::string root, bool write) noexcept {
+  Descriptor parent(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  if(!parent.valid()) return errno == ENOENT && !write ? Outcome<Descriptor>{} : Outcome<Descriptor>{io_failure()};
+  auto data = open_child(parent.get(), "data", write);
+  if(!data.failure.ok() || !data.value.valid()) return data;
+  auto core = open_child(data.value.get(), "core", write);
+  if(!core.failure.ok() || !core.value.valid()) return core;
+  return open_child(core.value.get(), "history-archive-cursors", write);
+}
+std::optional<std::uint64_t> natural(Json const& value) noexcept {
+  if(value.is_number_unsigned()) return value.get<std::uint64_t>();
+  if(value.is_number_integer() && value.get<std::int64_t>() >= 0) return static_cast<std::uint64_t>(value.get<std::int64_t>());
+  return {};
+}
+std::optional<std::int64_t> signed_number(Json const& value) noexcept {
+  if(value.is_number_unsigned() && value.get<std::uint64_t>() > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) return {};
+  return value.is_number_integer() ? std::optional<std::int64_t>(value.get<std::int64_t>()) : std::nullopt;
+}
+std::optional<Boundary> decode_cursor(Json value) noexcept {
+  if(!value.is_object() || value.size() != 2 || !value.contains("schema_version") || value["schema_version"] != 1 || !value.contains("boundary")) return {};
+  auto const& fields = value["boundary"];
+  if(!fields.is_array() || fields.size() != 3 || !fields[1].is_string() || !fields[2].is_boolean()) return {};
+  auto anchor = fields[1].get<std::string>();
+  if(!valid_digest(anchor)) return {};
+  Boundary result{{}, std::move(anchor), fields[2].get<bool>()};
+  auto const& raw = fields[0];
+  if(raw.is_null()) return result;
+  if(!raw.is_array() || raw.size() != 7) return {};
+  auto device = natural(raw[0]), inode = natural(raw[1]), size = natural(raw[2]);
+  auto ms = signed_number(raw[3]), mn = signed_number(raw[4]), cs = signed_number(raw[5]), cn = signed_number(raw[6]);
+  if(!device || !inode || !size || !ms || !mn || !cs || !cn || *mn < 0 || *mn >= 1000000000 || *cn < 0 || *cn >= 1000000000) return {};
+  result.stamp = Stamp{*device, *inode, *size, *ms, *mn, *cs, *cn};
+  return result;
+}
+Outcome<std::optional<Boundary>> read_cursor(std::string root, std::string day) noexcept {
+  auto directory = cursor_directory(std::move(root), false);
+  if(!directory.failure.ok() || !directory.value.valid()) return {directory.failure, {}};
+  auto name = std::move(day) + ".json";
+  Descriptor file(::openat(directory.value.get(), name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+  if(!file.valid()) return errno == ENOENT ? Outcome<std::optional<Boundary>>{} : Outcome<std::optional<Boundary>>{io_failure()};
+  auto info = fingerprint(file.get(), 0);
+  if(!info.failure.ok()) return {info.failure};
+  // Fixed generated schema: the actual cursor contains no body data and
+  // is less than 300 bytes. Refuse malformed/oversized control records.
+  if(!info.value.size || info.value.size > 4096) return {{::pal::native_v1::persistence::Code::invalid}};
+  Bytes bytes(info.value.size);
+  if(!read_at(file.get(), bytes, 0)) return {io_failure()};
+  auto parsed = decode_cursor(Json::parse(bytes, nullptr, false));
+  if(!parsed) return {{::pal::native_v1::persistence::Code::invalid}};
+  return {{}, std::move(parsed)};
+}
+Failure write_cursor(int dir, std::string day, Boundary value) noexcept {
+  using StorageCode = ::pal::native_v1::persistence::Code;
+  if(!value.stamp || !value.complete) return {StorageCode::invalid};
+  auto s = *value.stamp;
+  auto payload =
+      Json{{"schema_version", 1},
+           {"boundary", Json::array({Json::array({s.device, s.inode, s.size, s.mseconds, s.mnano, s.cseconds, s.cnano}), std::move(value.anchor), true})}}
+          .dump();
+  auto nonce = random_hash();
+  if(!nonce.failure.ok()) return nonce.failure;
+  auto name = std::move(day) + ".json";
+  auto temporary = "." + name + "." + hex(nonce.value) + ".tmp";
+  Descriptor output(::openat(dir, temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
+  if(!output.valid()) return io_failure();
+  Failure result;
+  if(!write_all(output.get(), std::span(reinterpret_cast<unsigned char const*>(payload.data()), payload.size()), 0) || ::fsync(output.get()) != 0)
+    result = io_failure();
+  if(auto error = output.close(); error && result.ok()) result = io_failure(error);
+  if(result.ok() && ::renameat(dir, temporary.c_str(), dir, name.c_str()) != 0) result = io_failure();
+  if(!result.ok()) {
+    if(::unlinkat(dir, temporary.c_str(), 0) != 0 && errno != ENOENT) result.cleanup = errno;
+    return result;
+  }
+  if(::fsync(dir) != 0) return io_failure();
+  return {};
+}
+}
+Receipt probe(Probe value) noexcept {
+  if(!valid_day(value.day)) return refused(Code::invalid);
+  auto opened = archive_directory(std::move(value.root), false);
+  if(!opened.failure.ok()) return failure(opened.failure);
+  return probe_opened(opened.value.get(), std::move(value.day));
+}
+CursorProbe probe_cursor(Probe value) noexcept {
+  if(!valid_day(value.day)) return {refused(Code::invalid), false};
+  auto opened = archive_directory(value.root, false);
+  if(!opened.failure.ok()) return {failure(opened.failure), false};
+  auto result = probe_opened(opened.value.get(), value.day);
+  if(result.code != Code::ok || !result.boundary.complete) return {std::move(result), false};
+  if(!result.boundary.stamp || !result.boundary.stamp->size) return {std::move(result), true};
+  auto prior = read_cursor(std::move(value.root), std::move(value.day));
+  if(!prior.failure.ok()) return {failure(prior.failure), false};
+  auto known = prior.value && *prior.value == result.boundary;
+  return {std::move(result), known};
+}
+Receipt publish(Publish value) noexcept {
+  Partition partition{std::move(value.day), std::move(value.base), std::move(value.digest), std::move(value.content)};
+  auto checked = validate_partition(partition);
+  if(checked.code != Code::ok) return checked;
+  auto opened = archive_directory(std::move(value.root), true);
+  if(!opened.failure.ok()) return failure(opened.failure);
+  return publish_opened(opened.value.get(), std::move(partition));
+}
+BatchReceipt publish_batch(PublishBatch value) noexcept {
+  BatchReceipt out;
+  for(std::size_t i = 0; i < value.partitions.size(); ++i) {
+    auto checked = validate_partition(value.partitions[i]);
+    if(checked.code != Code::ok) return {BatchStage::validation, i, std::move(checked), {}, 0};
+    if(i && value.partitions[i - 1].day >= value.partitions[i].day) return {BatchStage::validation, i, refused(Code::invalid), {}, 0};
+  }
+  if(value.partitions.empty()) return out;
+  auto directory = archive_directory(value.root, true);
+  if(!directory.failure.ok()) return {BatchStage::directory, 0, failure(directory.failure), {}, directory.failure.cleanup};
+  auto cursors = cursor_directory(std::move(value.root), true);
+  if(!cursors.failure.ok()) return {BatchStage::directory, 0, failure(cursors.failure), {}, cursors.failure.cleanup};
+  out.joined.reserve(value.partitions.size());
+  for(auto& partition : value.partitions) {
+    auto day = partition.day;
+    auto end = (partition.base.stamp ? partition.base.stamp->size : 0) + partition.content.size();
+    auto receipt = publish_opened(directory.value.get(), std::move(partition));
+    if(receipt.code != Code::ok) return {BatchStage::range, out.joined.size(), std::move(receipt), std::move(out.joined), 0};
+    if(receipt.boundary.stamp->size == end) {
+      auto saved = write_cursor(cursors.value.get(), std::move(day), receipt.boundary);
+      if(!saved.ok()) {
+        auto refused_cursor = failure(saved);
+        refused_cursor.extent = Extent::committed;
+        refused_cursor.written = receipt.written;
+        return {BatchStage::cursor, out.joined.size(), std::move(refused_cursor), std::move(out.joined), saved.cleanup};
+      }
+    }
+    out.joined.push_back(std::move(receipt));
+  }
+  out.index = out.joined.size();
+  return out;
 }
 }
