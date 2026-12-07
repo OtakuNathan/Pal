@@ -5,6 +5,7 @@
 #include "endpoint_configuration_service.hpp"
 #include "endpoint_declaration.hpp"
 #include "endpoint_policy_inventory.hpp"
+#include "endpoint_catalogue_compiler.hpp"
 #include "../control/model_selection_commit.hpp"
 #include "binding_descriptor.hpp"
 #include "usage_ledger.hpp"
@@ -894,6 +895,10 @@ public:
   ModelHostState(uv_loop_t& loop, Executor& ff, std::size_t capacity, RecoveryOwnerId owner)
       : loop_(loop), ff_(ff), endpoint_configuration_(owner.value()), delays_(&loop, capacity), socket_pool_(std::make_shared<HostSocketPool>(&loop, capacity)),
         recovery_owner_(owner), streams_(capacity, recovery_owner_), lefts_(capacity * 4), budgets_(256), capacity_(capacity), cache_retirements_(capacity) {}
+  HostCatalogueBindingReceipt read_catalogue_binding(HostCatalogueRouteQuery value) noexcept {
+    if(pending_catalog_ || pending_selection_) return {HostCatalogCode::busy};
+    return endpoint_configuration_.catalogue_binding(std::move(value), selection_.active());
+  }
   HostCatalogueRouteReceipt select_catalogue_route(HostCatalogueRouteQuery value) noexcept {
     if(pending_catalog_ || pending_selection_) return {HostCatalogCode::busy};
     return endpoint_configuration_.select_route(std::move(value), selection_.active());
@@ -1111,8 +1116,11 @@ public:
   }
   HostEndpointPolicyInventory read_endpoint_policies(HostEndpointPolicyQuery value) noexcept {
     auto declarations = read_endpoint_declarations(value.inventory);
-    return compile_endpoint_policies(std::move(declarations), std::move(value),
-                                     [this](HostBindingPolicyQuery query) { return typed_binding_policy(std::move(query)); });
+    return compile_endpoint_policies(
+        std::move(declarations), std::move(value), bool(secrets_), [this](HostBindingPolicyQuery query) { return typed_binding_policy(std::move(query)); },
+        [this](ColdImageArtifact shape, ColdImageArtifact strategy) {
+          return registry_.validate_shape_strategy(std::move(shape.path), std::move(shape.identity), std::move(strategy.path), std::move(strategy.identity));
+        });
   }
   HostTypedBindingPolicyReply typed_binding_policy(HostBindingPolicyQuery value) noexcept {
     auto shape = value.query.shape;
@@ -2924,6 +2932,27 @@ public:
     if(old) invoke(old->service.drop_keepalive({std::move(old->ticket)}), Extent::not_submitted, std::move(retire));
     else retire(CloseResult(Joined{}));
   }
+  template <class Done> void configure_persisted_catalogue(HostPersistedCatalogueQuery value, Done done) {
+    if(pending_catalog_ || pending_selection_) {
+      done(HostPersistedCatalogueReceipt(HostCatalogReceipt{HostCatalogCode::busy, endpoint_configuration_.generation()}));
+      return;
+    }
+    if(value.expected_generation != endpoint_configuration_.generation()) {
+      done(HostPersistedCatalogueReceipt(HostCatalogReceipt{HostCatalogCode::stale, endpoint_configuration_.generation()}));
+      return;
+    }
+    if(!value.policy.inventory.enabled_only) {
+      done(HostPersistedCatalogueReceipt(HostCatalogReceipt{HostCatalogCode::invalid, endpoint_configuration_.generation()}));
+      return;
+    }
+    auto compiled = compile_bound_catalogue(read_endpoint_policies(std::move(value.policy)), value.expected_generation);
+    if(auto* failure = std::get_if<HostEndpointPolicyInventory>(&compiled)) {
+      done(HostPersistedCatalogueReceipt(std::move(*failure)));
+      return;
+    }
+    configure_catalog(std::get<HostCatalogUpdate>(std::move(compiled)),
+                      [done = std::move(done)](HostCatalogReceipt result) mutable { done(HostPersistedCatalogueReceipt(std::move(result))); });
+  }
   template <class Done> void prepare_selection(HostSelectionPrepare input, Done done, std::optional<std::string> commit_timestamp = {}) {
     if(pending_selection_ || pending_catalog_ || !next_selection_ticket_) {
       done(HostSelectionReceipt{HostSelectionCode::busy});
@@ -3540,6 +3569,7 @@ private:
           if constexpr(std::is_same_v<Input, settings::Configure>) done(ModelControlResult(state.apply_settings(settings::Command(std::move(value)))));
           else if constexpr(std::is_same_v<Input, HostCatalogueSettingsQuery>) done(ModelControlResult(state.capture_catalogue_settings(std::move(value))));
           else if constexpr(std::is_same_v<Input, HostCatalogueViewQuery>) done(ModelControlResult(state.read_catalogue_view(std::move(value))));
+          else if constexpr(std::is_same_v<Input, HostCatalogueRouteQuery>) done(ModelControlResult(state.read_catalogue_binding(std::move(value))));
           else if constexpr(std::is_same_v<Input, HostCatalogueEffortRead>) done(ModelControlResult(state.read_catalogue_effort(std::move(value))));
           else if constexpr(std::is_same_v<Input, HostCatalogueEffortCommit>) done(ModelControlResult(state.write_catalogue_effort(std::move(value))));
           else if constexpr(std::is_same_v<Input, HostCatalogueSwitchQuery>)
@@ -3829,6 +3859,11 @@ public:
         [value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.resolve_configured_effort(std::move(value))); },
         {{settings::Code::unavailable}}, {{settings::Code::busy}});
   }
+  HostCatalogueBindingReceipt read_catalogue_binding(HostCatalogueRouteQuery value) noexcept {
+    return wait<HostCatalogueBindingReceipt>(
+        [value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.read_catalogue_binding(std::move(value))); },
+        {HostCatalogCode::closed}, {HostCatalogCode::busy});
+  }
   HostCatalogueRouteReceipt select_catalogue_route(HostCatalogueRouteQuery value) noexcept {
     return wait<HostCatalogueRouteReceipt>(
         [value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.select_catalogue_route(std::move(value))); },
@@ -3885,6 +3920,11 @@ public:
     return wait<HostCatalogReceipt>(
         [value = std::move(value)](ModelHostState& state, auto done) mutable { state.configure_catalog(std::move(value), std::move(done)); },
         {HostCatalogCode::closed}, {HostCatalogCode::busy});
+  }
+  HostPersistedCatalogueReceipt configure_persisted_catalogue(HostPersistedCatalogueQuery value) noexcept {
+    return wait<HostPersistedCatalogueReceipt>(
+        [value = std::move(value)](ModelHostState& state, auto done) mutable { state.configure_persisted_catalogue(std::move(value), std::move(done)); },
+        HostPersistedCatalogueReceipt(HostCatalogReceipt{HostCatalogCode::closed}), HostPersistedCatalogueReceipt(HostCatalogReceipt{HostCatalogCode::busy}));
   }
   HostSelectionReceipt prepare_selection(HostSelectionPrepare value) noexcept {
     return wait<HostSelectionReceipt>(

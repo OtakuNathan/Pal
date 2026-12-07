@@ -90,6 +90,11 @@ database.close()
     assert actual["rows"][0]["effort_allowed"] == ["low", "medium", "high", "xhigh", "max"]
     assert actual["rows"][1]["wire_options"]["effort_updates"] is True
     assert actual["rows"][2]["wire_options"]["store"] is True
+    assert [row["cold_options"]["api_key_access"]["header"] for row in actual["rows"]] == [
+        "Authorization", "x-api-key", "x-goog-api-key", "Authorization"]
+    assert actual["rows"][0]["cold_options"]["compact"] is True
+    assert "cache_affinity" not in actual["rows"][2]["cold_options"]
+
     revised = read("revision")
     assert revised["code"] == 0
     assert [row["origin"] for row in revised["rows"]] == [row["origin"] for row in actual["rows"]]
@@ -131,5 +136,62 @@ database.close()
     assert (rejected["code"], rejected["refused"], rejected["rows"]) == (6, "fixture-Unicode/模型", [])
     assert rejected["diagnostic"] == "unsupported native endpoint capability"
     # This passive operation does not mutate settings or mount a provider.
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM pal_runtime_settings").fetchone()[0] == 0
+
+
+def test_native_persisted_catalogue_publication(tmp_path):
+    image_root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    legacy_root = os.environ.get("PAL_NATIVE_CATALOGUE_LEGACY_ROOT")
+    if not image_root or not legacy_root:
+        pytest.skip("actual native model build and pinned legacy checkout required")
+    image_root, legacy_root = Path(image_root).resolve(), Path(legacy_root).resolve()
+    db = tmp_path / "catalogue.sqlite"
+    program = """
+import json, sys
+from pathlib import Path
+from pal.foundation.persistence import PalV2Database
+from pal.llm.models import LLMEndpointModel, PalRuntimeSettingModel
+from pal.llm.repository import LLMEndpointRepository
+from pal.llm.endpoint_spec import LLMEndpointSpec
+from pal.llm.compaction import native_origin
+from pal.llm.replay_compatibility import compatible_replay_bindings
+database = PalV2Database(Path(sys.argv[1]))
+database.initialize((LLMEndpointModel, PalRuntimeSettingModel))
+repo = LLMEndpointRepository()
+def add(provider, model, priority, *, key="SYNTHETIC_REF", **extra):
+    return repo.upsert(provider=provider, model_id=model, wire_shape="openai_response",
+        base_url="https://api.openai.com/v1", priority=priority, auth_kind="api_key_ref", credential_ref=key,
+        context_window=100000, max_output_tokens=4096, thinking_levels_blob=["low","high"],
+        default_thinking_level="low", **extra)
+target = add("openai","gpt-6.2-sol",0)
+add("mirror","gpt-6.2-sol",1)
+origin = native_origin(LLMEndpointSpec.from_value(target))
+add("openai","gpt-6.2-sol",0, capabilities_blob={"replay_endpoint_aliases":{"old-route":origin,"mirror-gpt-6.2-sol":origin},
+                                               "catalog_extension":{"wide":10**400}})
+for index, suffix in enumerate(("sol","terra","luna"),2):
+    add("openai","gpt-5.6-"+suffix,index)
+add("foreign","gpt-5.6-sol",6,key="OTHER_SYNTHETIC_REF")
+rows = [LLMEndpointSpec.from_value(row) for row in repo.list_enabled()]
+print(json.dumps([{"endpoint":row.endpoint_id,"origin":native_origin(row),"bindings":compatible_replay_bindings(row,rows),
+                   "capabilities":row.to_payload()["capabilities_blob"]} for row in rows],ensure_ascii=False))
+database.close()
+"""
+    expected = subprocess.run([sys.executable, "-c", program, str(db)], cwd=legacy_root,
+                              env={**os.environ, "PYTHONPATH": f"{legacy_root / 'src'}:{legacy_root}"},
+                              capture_output=True, text=True, timeout=30, check=True)
+    command = [str(image_root / "native_model_host_driver"), "--endpoint-policies", str(db), str(image_root), "catalogue"]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=60,
+                            env={**os.environ, "PYTHONHOME": "/pal-fixture-no-python", "PYTHONPATH": "/pal-fixture-no-python"})
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    actual = json.loads(result.stdout)
+    assert actual["generation"] == 2
+    legacy = json.loads(expected.stdout)
+    assert [row["endpoint"] for row in actual["rows"]] == [row["endpoint"] for row in legacy]
+    for native, old in zip(actual["rows"], legacy):
+        assert native["metadata"]["route_origin"] == old["origin"]
+        assert native["metadata"]["replay_compatible_bindings"] == old["bindings"]
+        assert native["accepted"] == len(old["bindings"])
+        assert json.loads(native["metadata"]["capabilities_wire"]) == old["capabilities"]
     with sqlite3.connect(db) as connection:
         assert connection.execute("SELECT COUNT(*) FROM pal_runtime_settings").fetchone()[0] == 0

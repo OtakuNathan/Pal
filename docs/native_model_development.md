@@ -392,3 +392,31 @@ and full output/replay equality against the identical stream without keepalives.
 The four-shape private human-control dogfood now runs Responses over actual
 loopback SSE with keepalives inside the opaque reasoning item, both Python and
 Native, including subsequent model/think changes and normal checkpoint shutdown.
+
+
+## 2026-12-07：持久化配置与冷绑定契约（image ABI 93）
+
+当前 Model Host SONAME 135、IR SONAME 32。独立原生 Dialogue 的冷路径：
+
+```text
+SQLite typed declaration + trusted deployment image inventory
+  -> actual assembly strict BindingPolicy + BindingColdPolicy
+  -> native replay compatibility / catalogue candidate
+  -> existing catalogue generation retirement + publication
+  -> exact current catalogue binding -> retained ordinary request
+```
+
+- 数据库只有逻辑 identity；部署注册提供受信任 SO 路径与 revision，不能把数据库字段
+  直接当成文件路径。冷编译检查 assembly/shape/common-strategy 的实际描述符身份和 ABI，
+  实际挂载仍通过原有 Registry。
+- 新的可选 `BindingColdPolicy` 由选定 assembly 声明：已有 access reference 的
+  组装、cache options、history/instruction 能力、reasoning/recovery 及已审查的 replay
+  family。不是解析后再让 Core 按 provider/name 补一套规则。Secret material 仍由原生
+  Secret Owner 和实际模型 access strategy 处理。
+- 原始 declaration stamp、有效策略 stamp、最终 catalogue binding stamp 三者用途不同。
+  冻结的 catalogue 由同一个发布事务提交；原始 discovery JSON 保留数值字节且不会进入
+  wire policy。历史别名必须匹配原始 replay origin，已注册 endpoint 优先。
+- 独立 Dialogue 可以显式配置既有 secret store、读取持久化 catalogue、读取实际选中
+  binding，然后完成普通人类文本、切换 effort/model 和 checkpoint 恢复。这个实际
+  私有 fixture 不代表全量生产 Resident / TurnProgram 已上线。扩展启动、完整工具回合、
+  Compact 与其余生产迁移仍须按原计划验收。

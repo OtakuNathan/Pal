@@ -67,8 +67,10 @@ changes. SONAME 131 adds the cold catalogue source and bound retained
 opening. SONAME 132 binds the selection access source and adds the
 exact bound selection command. SONAME 133 adds typed cold endpoint
 declaration inventory from the actual model SQLite owner. SONAME 134
-adds the compiled native cold policy inventory. The image and existing
-IR value ABI are unchanged.
+adds the compiled native cold policy inventory. SONAME 135 adds
+persisted catalogue publication and exact bound route lookup. Image ABI
+93 adds the optional typed cold binding plan from the selected assembly;
+IR SONAME 32 and semantic IR layout are unchanged.
 
 For a catalogue-bound mount, the exact catalogue owner/generation/digest
 and immutable mount source identify an idempotent binding. The host
@@ -88,7 +90,8 @@ External explicit mount requests carrying the same catalogue identity
 must match that source. This shares the ordinary retained generation
 path and existing lazy SO publication rather than creating a second
 transport/shape entry. Actual image admission is still the registry's
-responsibility. The old explicit unbound fixture/edge contracts remain.
+responsibility. Persisted catalogue compilation also checks the actual
+shape/common strategy descriptor identities before publication. The old explicit unbound fixture/edge contracts remain.
 
 A fully bound candidate also carries the existing cold access source.
 It must refer to the same assembly, endpoint, model, URL and shape as
@@ -128,9 +131,9 @@ the policy. The loaded image descriptor's identity must equal the
 registered logical assembly identity before construction. Its real route capacity and effort vocabulary are checked
 against the declaration. A missing registration, image ABI/entry
 refusal or invalid policy returns no partial inventory. This read opens
-only the declared trusted assembly descriptor, not an endpoint
-transport or access stream; shape/common-strategy ABI admission still
-takes place at actual composed registry binding.
+only the declared trusted image descriptors, not an endpoint transport
+or access stream. The actual composed registry binding still validates
+the executable images and service construction again.
 
 The durable replay origin uses the legacy exact Python JSON/ASCII/SHA256
 encoding, including the later explicit image replay contract when
@@ -138,9 +141,37 @@ present. The native policy stamp binds the effective typed endpoint
 data, selected artifact identities/revisions and actual descriptor.
 The separate exact declaration stamp detects raw DB changes, including
 opaque discovery and display data, without invalidating semantic policy
-identity. The policy stamp is not yet the final committed catalogue
-stamp: cross-endpoint replay compatibility and complete bound mount/
-access strategy facts still need to be compiled from these records.
+identity. The published catalogue stamp additionally includes the exact accepted
+replay binding inventory and aliases. Both actual SO policy and the
+complete declaration are frozen before the existing publication effects.
+
+For persisted native startup, the selected assembly's strict
+`BindingPolicy` contains an optional typed `BindingColdPolicy`, including
+mount options, access source, instruction/history capabilities, recovery
+settings and any reviewed cross-model replay family. Built-in model
+strategies construct the existing access-reference and cache options
+inside the image; actual secret resolution and transport remain the
+existing service behavior. No model-name or provider branch is added to
+the common catalogue compiler. The native compiler combines exact
+same-service/model replay identities and signed-off image families
+with matching access and contract identity; registered endpoint IDs
+take precedence over historical aliases. The common compiler creates
+the typed budget, generation, cache, recovery and public metadata facts
+and mount/access source. It uses the same existing catalogue prepare,
+retire and commit mechanism; stale generation or any incomplete image
+or policy candidate refuses without partial publication.
+
+`configure_persisted_catalogue` is an actual cold Model host operation.
+It admits only enabled DB rows. `read_catalogue_binding` returns the exact
+committed owner/generation/endpoint/digest to a native consumer without
+exposing image paths, credentials or reconstructing request JSON. The
+private independent Dialogue owner configures its existing secret
+store, reads the persisted catalogue, captures settings and consumes
+this binding. Actual ordinary text generation, explicit model/effort
+controls and encrypted restart are exercised without Python.
+The old explicit mount/edge entry points remain for the separately
+existing compatibility composition; startup of the full production
+Resident remains a separate gate.
 
 The remaining outer model and resident startup/turn composition is
 still separate migration work. A successful native port fixture is

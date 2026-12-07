@@ -100,15 +100,59 @@ int main(int argc, char** argv) {
     query.assemblies = {artifact("default_assembly", mode == "revision" ? "fixture-image-v2" : "fixture-image-v1"), artifact("gemini_assembly"),
                         artifact("deepseek_assembly")};
     query.strategies = {artifact("common_strategies")};
-    query.selections = {{"fixture-Unicode/模型", "default_assembly", "common_strategies"},
-                        {"openai-gpt-6.2-sol", "default_assembly", "common_strategies"},
-                        {"anthropic-claude-sonnet-5-5", "default_assembly", "common_strategies"},
-                        {"google-gemini-3.1-pro-preview", "gemini_assembly", "common_strategies"}};
+    query.selections = {
+        {"fixture-Unicode/模型", "default_assembly", "common_strategies"},        {"openai-gpt-6.2-sol", "default_assembly", "common_strategies"},
+        {"anthropic-claude-sonnet-5-5", "default_assembly", "common_strategies"}, {"mirror-gpt-6.2-sol", "default_assembly", "common_strategies"},
+        {"openai-gpt-5.6-sol", "default_assembly", "common_strategies"},          {"openai-gpt-5.6-terra", "default_assembly", "common_strategies"},
+        {"openai-gpt-5.6-luna", "default_assembly", "common_strategies"},         {"foreign-gpt-5.6-sol", "default_assembly", "common_strategies"},
+        {"google-gemini-3.1-pro-preview", "gemini_assembly", "common_strategies"}};
     if(mode == "missing") query.selections.pop_back();
     if(mode == "conflicting") query.selections[0].assembly = "deepseek_assembly";
     if(mode == "duplicate") query.shapes.push_back(query.shapes.front());
     if(mode == "wrong-image") query.assemblies[0].path = query.shapes[0].path;
     if(mode == "wrong-assembly-name") query.assemblies[0].path = query.assemblies[1].path;
+    if(mode == "catalogue") {
+      auto published = host.configure_persisted_catalogue({0, query});
+      check(std::holds_alternative<m::HostCatalogReceipt>(published));
+      auto first = std::get<m::HostCatalogReceipt>(std::move(published));
+      check(first.code == m::HostCatalogCode::ok && first.generation == 1);
+      auto view = host.read_catalogue_view({1});
+      check(view.code == m::HostCatalogCode::ok && view.entries.size() == first.count);
+      auto rows = ir::Json::array();
+      std::vector<m::replay::CatalogBinding> bindings;
+      for(auto& entry : view.entries) {
+        auto actual = host.read_catalogue_binding({1, entry.endpoint, false});
+        check(actual.code == m::HostCatalogCode::ok && actual.binding);
+        auto meta = host.read_catalogue_metadata({1, entry.endpoint, false});
+        check(meta.code == m::HostCatalogCode::ok && meta.snapshot);
+        auto parsed = ir::parse_json(*meta.snapshot);
+        check(std::holds_alternative<ir::Json>(parsed));
+        auto replay = host.catalog_replay_policy({entry.endpoint, actual.binding->digest, 1, {}});
+        check(replay.code == m::HostCatalogCode::ok && replay.pin);
+        rows.push_back({{"endpoint", entry.endpoint},
+                        {"digest", actual.binding->digest},
+                        {"metadata", std::get<ir::Json>(std::move(parsed))},
+                        {"accepted", replay.pin->policy().accepted.size()}});
+        bindings.push_back(*actual.binding);
+      }
+      // Refused candidate must not publish any part of its new generation.
+      auto bad = query;
+      bad.shapes[0].path = bad.shapes[1].path;
+      auto refused = host.configure_persisted_catalogue({1, std::move(bad)});
+      check(std::holds_alternative<m::HostEndpointPolicyInventory>(refused) &&
+            std::get<m::HostEndpointPolicyInventory>(refused).code == m::HostEndpointPolicyCode::assembly_refused);
+      check(host.read_catalogue_view({1}).entries.size() == first.count);
+      auto stale = host.configure_persisted_catalogue({0, query});
+      check(std::get<m::HostCatalogReceipt>(stale).code == m::HostCatalogCode::stale);
+      auto replacement = host.configure_persisted_catalogue({1, std::move(query)});
+      auto second = std::get<m::HostCatalogReceipt>(std::move(replacement));
+      check(second.code == m::HostCatalogCode::ok && second.generation == 2 && second.count == first.count);
+      check(host.read_catalogue_view({1}).code == m::HostCatalogCode::stale);
+      for(auto const& binding : bindings)
+        check(host.catalog_replay_policy({binding.endpoint, binding.digest, binding.generation, {}}).code == m::HostCatalogCode::stale);
+      std::cout << ir::Json{{"rows", std::move(rows)}, {"generation", second.generation}}.dump();
+      return 0;
+    }
     auto result = host.read_endpoint_policies(std::move(query));
     auto out = ir::Json::array();
     for(auto& row : result.rows) {
@@ -126,6 +170,7 @@ int main(int argc, char** argv) {
                      {"dialect", policy.dialect},
                      {"affinity", policy.affinity},
                      {"wire_options", std::move(policy.wire_options)},
+                     {"cold_options", policy.cold ? policy.cold->mount_options : ir::Json(nullptr)},
                      {"effort_allowed", std::move(allowed)},
                      {"effort_append", std::move(row.policy.effort_append)},
                      {"route",

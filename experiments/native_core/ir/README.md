@@ -287,8 +287,9 @@ The subsequent native model control/retained preparation port requires
 host SONAME 130; the subsequent bound catalogue opening requires host
 SONAME 131 and bound selection control requires SONAME 132. The typed
 cold endpoint declaration port requires host SONAME 133; compiled
-endpoint policy inventory requires SONAME 134. The Message
-and image layouts are unchanged.
+endpoint policy inventory requires SONAME 134. Persisted catalogue
+publication requires host SONAME 135 and image ABI 93 (new cold
+model binding descriptor). The Message and IR layouts are unchanged.
 
 
 ### Cold JSON member lexemes

@@ -35,6 +35,7 @@ inline HostTypedBindingPolicyReply validate_binding_descriptor(HostBindingPolicy
     // No wire options are needed for a refused descriptor. Never serialize
     // potentially malformed values from an image that failed its contract.
     options = ir::Json::object();
+    policy.cold.reset();
     return result;
   }
   auto refuse = [&](std::string_view reason) {
@@ -42,6 +43,7 @@ inline HostTypedBindingPolicyReply validate_binding_descriptor(HostBindingPolicy
     options = ir::Json::object();
     result.effort_allowed.reset();
     result.effort_append.clear();
+    policy.cold.reset();
     return std::move(result);
   };
   if(ir::validate_wire_json(options)) return refuse("invalid native model wire options");
@@ -79,6 +81,13 @@ inline HostTypedBindingPolicyReply validate_binding_descriptor(HostBindingPolicy
   auto const& route = policy.route;
   if((!route.counter.empty() && route.counter != shape) || (route.compact != "semantic_checkpoint" && route.compact != "openai_responses")) {
     return refuse("invalid native auxiliary route descriptor");
+  }
+  if(policy.cold) {
+    auto const& cold = *policy.cold;
+    if(cold.base_url.empty() || !ir::valid_utf8(cold.base_url) || !ir::valid_utf8(cold.access_profile) || !ir::valid_utf8(cold.replay_family) ||
+       !cold.mount_options.is_object() || ir::validate_wire_json(cold.mount_options) || cold.history.scoped != cold.instructions[3] ||
+       cold.history.root_instructions != cold.instructions[0])
+      return refuse("invalid native cold binding descriptor");
   }
   // Only the typed fields cross the host boundary for these contracts.
   options.erase("effort_allowed_levels");

@@ -285,7 +285,140 @@ inline std::optional<std::string> strict_endpoint_issue(BindingPolicyQuery const
   }
   return {};
 }
-inline BindingPolicy compile(BindingPolicyQuery query, bool subscription_image = false, bool continuation_image = false) {
+inline std::optional<BindingColdPolicy> cold_plan(BindingPolicyQuery const& query, BindingPolicy const& policy, bool subscription_image,
+                                                  bool continuation_image, bool deepseek_image) {
+  if(!query.cold || !query.strict_endpoint || query.cold->replay_origin.empty()) return {};
+  auto const& request = *query.cold;
+  auto const& caps = query.capabilities;
+  bool responses = query.shape == "openai_response", messages = query.shape == "anthropic_messages", gemini = query.shape == "gemini_interactions";
+  if((subscription_image && (query.auth != "oauth" || !responses)) || (continuation_image && (!gemini || string_field(caps, "continuation_mode") == "full")) ||
+     (deepseek_image && !messages))
+    return {};
+  BindingColdPolicy out;
+  out.base_url = query.url;
+  out.access_profile = string_field(caps, "access_profile");
+  auto& options = out.mount_options;
+  options = policy.wire_options;
+  options.erase("effort_allowed_levels");
+  options.erase("effort_append_from");
+  if(query.auth == "api_key_ref") {
+    // Existing access strategy consumes references only. The actual
+    // secret store and request scope remain separate runtime authority.
+    auto ref = query.credential_ref;
+    auto sep = ref.find(':');
+    auto service = sep == ref.npos ? ref : trim(ref.substr(0, sep));
+    auto account = sep == ref.npos ? std::string("api-key") : trim(ref.substr(sep + 1));
+    if(service.empty()) {
+      service = ref;
+      account = "api-key";
+    }
+    if(account.empty()) account = "api-key";
+    auto header = messages ? "x-api-key" : gemini ? "x-goog-api-key" : "Authorization";
+    auto prefix = messages || gemini ? "" : "Bearer ";
+    if(ref.empty()) return {};
+    options["api_key_access"] = {
+        {"environment", ref}, {"service", std::move(service)}, {"account", std::move(account)}, {"header", header}, {"prefix", prefix}};
+  } else if(subscription_image) {
+    constexpr std::string_view prefix = "pal.chatgpt:";
+    if(!query.credential_ref.starts_with(prefix)) return {};
+    while(out.base_url.ends_with('/')) out.base_url.pop_back();
+    options["access_account"] = query.credential_ref.substr(prefix.size());
+    options["generation_transport"] = "websocket";
+    options["continuation_mode"] = string_field(caps, "continuation_mode", "auto");
+  } else return {};
+  options["vision"] = request.vision;
+  if(!gemini) options["cache_affinity"] = {{"kind", policy.affinity}, {"profile", policy.affinity_profile}};
+  auto cache = caps.value("prompt_cache", J::object());
+  if(cache.is_null()) cache = J::object();
+  auto paid = [&](std::string ttl) {
+    if(!request.secrets_available) return false;
+    return builtin_cache_lifetime({query.provider,
+                                   query.model,
+                                   query.shape,
+                                   query.url,
+                                   query.auth,
+                                   query.transport,
+                                   {std::move(ttl)},
+                                   {},
+                                   string_field(cache, "protocol") == "general"})
+        .paid.has_value();
+  };
+  if(policy.economic) {
+    auto const& e = *policy.economic;
+    options["anthropic_cache_policy"] = {{"gateway", e.gateway}, {"minimum", e.minimum},     {"threshold", e.threshold},
+                                         {"read", e.read},       {"anchor_write", e.anchor}, {"frontier_write", e.frontier}};
+    options["anthropic_cache_binding"] = e.generation;
+    if(paid("1h")) options["anthropic_keepalive"] = true;
+  }
+  if(policy.marker) {
+    auto const& marker = *policy.marker;
+    options["cache_marker_policy"] = {{"mode", policy.mode}, {"gateway", marker.gateway}, {"lookup_limit", marker.limit}};
+    if(policy.mode == "explicit" && responses && paid("30m")) options["response_keepalive"] = true;
+    if(policy.mode == "explicit" && !marker.gateway && policy.route.compact == "openai_responses")
+      options["compact_cache_marker_policy"] = {{"lookup_limit", marker.limit}, {"profile", policy.affinity_profile}, {"empty_scope", "pal:resident"}};
+  }
+  if(subscription_image && (policy.marker || !policy.route.counter.empty() || policy.route.compact != "semantic_checkpoint")) return {};
+  if(options.contains("effort_updates")) {
+    options["native_origin"] = request.replay_origin;
+    options["thinking_levels"] = request.levels;
+  }
+  if(!policy.route.counter.empty()) options["count_input"] = true;
+  if(policy.route.compact == "openai_responses") options["compact"] = true;
+  if(auto image = caps.find("native_model"); image != caps.end() && !image->is_null()) {
+    if(!image->is_object()) return {};
+    if(auto features = image->find("features"); features != image->end()) {
+      if(!features->is_array()) return {};
+      for(auto const& feature : *features) {
+        if(!feature.is_string()) return {};
+        if((feature == "unsigned_reasoning" || feature == "private_recovery_replay") && deepseek_image) continue;
+        if(feature == "subscription_access" && subscription_image) continue;
+        if(feature == "response_continuation" && (continuation_image || subscription_image)) continue;
+        return {};
+      }
+    }
+    if(auto assembly = image->find("options"); assembly != image->end()) {
+      if(!assembly->is_object()) return {};
+      if(!assembly->empty()) options["assembly_options"] = *assembly;
+    }
+  }
+  auto instructions = truth_field(policy.wire_options, "instructions");
+  auto scoped = messages && truth_field(policy.wire_options, "turn_scoped_instructions");
+  auto effort = truth_field(policy.wire_options, "effort_updates");
+  out.instructions = {instructions, responses && instructions, responses && instructions && truth_field(policy.wire_options, "instructions_are_suffix"), scoped,
+                      gemini && instructions};
+  out.history = {request.vision, scoped, effort && (messages || responses), deepseek_image, deepseek_image, instructions, messages, responses};
+  if(auto context = caps.find("reasoning_context"); context != caps.end() && !context->is_null()) {
+    if(!responses || !context->is_string()) return {};
+    if(*context == "auto") out.reasoning_context = ir::ReasoningContext::automatic;
+    else if(*context == "current_turn") out.reasoning_context = ir::ReasoningContext::current_turn;
+    else if(*context == "all_turns") out.reasoning_context = ir::ReasoningContext::all_turns;
+    else return {};
+  }
+  // A reviewed cross-model replay relation is declared by the image,
+  // not inferred from model name prefixes by the resident.
+  auto url = query.url;
+  while(url.ends_with('/')) url.pop_back();
+  if(responses && query.auth == "api_key_ref" && !query.credential_ref.empty() && out.access_profile.empty() && url == "https://api.openai.com/v1" &&
+     model_in(query.model, {"gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"}))
+    out.replay_family = "openai-responses-5.6";
+  auto recovery = J::object();
+  if(auto raw = caps.find("max_output_recovery"); raw != caps.end()) {
+    if(raw->is_object()) recovery = *raw;
+    else if(raw->is_boolean()) out.recovery_enabled = raw->get<bool>();
+    else if(!raw->is_null()) return {};
+  }
+  if(auto enabled = recovery.find("enabled"); enabled != recovery.end()) out.recovery_enabled = truth(*enabled);
+  auto upper = integer(caps, "max_output_tokens_upper_limit", 0);
+  auto attempts = integer(caps, "max_output_recovery_attempts", request.default_recovery_attempts);
+  if(!upper || !attempts) return {};
+  auto recovery_upper = integer(recovery, "upper_limit", *upper);
+  auto recovery_attempts = integer(recovery, "max_continuations", *attempts);
+  if(!recovery_upper || !recovery_attempts) return {};
+  out.recovery_upper = *recovery_upper;
+  out.recovery_attempts = *recovery_attempts;
+  return out;
+}
+inline BindingPolicy compile(BindingPolicyQuery query, bool subscription_image = false, bool continuation_image = false, bool deepseek_image = false) {
   BindingPolicy result;
   auto refuse = [](std::string why) {
     BindingPolicy value;
@@ -412,7 +545,11 @@ inline BindingPolicy compile(BindingPolicyQuery query, bool subscription_image =
   auto route = route_policy(query);
   if(!route) return refuse("invalid native compact route policy");
   result.route = std::move(*route);
-  result.wire_options = shape_options(std::move(query));
+  if(query.cold) {
+    result.wire_options = shape_options(query);
+    result.cold = cold_plan(query, result, subscription_image, continuation_image, deepseek_image);
+    if(!result.cold) return refuse("native cold mount strategy refused");
+  } else result.wire_options = shape_options(std::move(query));
   result.valid = true;
   return result;
 }

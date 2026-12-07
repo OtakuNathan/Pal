@@ -85,8 +85,9 @@ struct DialogueConfirmSelection {
   DialogueTicket advice;
   std::string timestamp;
 };
-using DialogueControlInput = std::variant<model::settings::Configure, model::HostCatalogueSettingsQuery, model::HostCatalogueViewQuery,
-                                          model::HostCatalogueEffortRead, model::HostCatalogueEffortCommit, DialogueSwitchRequest, DialogueConfirmSelection>;
+using DialogueControlInput =
+    std::variant<model::settings::Configure, model::HostCatalogueSettingsQuery, model::HostCatalogueViewQuery, model::HostCatalogueRouteQuery,
+                 model::HostCatalogueEffortRead, model::HostCatalogueEffortCommit, DialogueSwitchRequest, DialogueConfirmSelection>;
 struct DialogueControlReceipt {
   DialogueTicket ticket;
   model::ModelControlResult value;
@@ -132,6 +133,8 @@ public:
   DialogueOwner& operator=(DialogueOwner const&) = delete;
   [[nodiscard]] DialogueStep start();
   [[nodiscard]] std::variant<model::HostCatalogReceipt, DialogueFault> configure(model::HostCatalogUpdate);
+  [[nodiscard]] std::variant<model::HostPersistedCatalogueReceipt, DialogueFault> configure_persisted(model::HostPersistedCatalogueQuery);
+  [[nodiscard]] std::variant<model::CloseResult, DialogueFault> configure_secret_store(security::SecretStoreSetup);
   [[nodiscard]] std::variant<prompt::EpochObservation, DialogueFault> epoch();
   [[nodiscard]] DialogueStep begin(DialogueInput);
   // This separate explicit user entry cannot be reached through model

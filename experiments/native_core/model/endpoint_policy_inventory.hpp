@@ -76,6 +76,14 @@ inline std::optional<std::string> configuration_digest(HostEndpointPolicyRecord 
                                                      policy.economic->anchor, policy.economic->frontier, policy.economic->generation})
                                   : ir::Json(nullptr);
   auto const& route = policy.route;
+  if(!policy.cold) return {};
+  auto const& cold = *policy.cold;
+  auto const& h = cold.history;
+  auto compiled = ir::Json::array(
+      {cold.base_url, cold.access_profile, cold.replay_family, cold.mount_options,
+       ir::Json::array({h.vision, h.scoped, h.effort, h.unbound_reasoning, h.private_recovery, h.root_instructions, h.manual_budget, h.reasoning_context}),
+       cold.instructions, cold.reasoning_context ? ir::Json(static_cast<unsigned>(*cold.reasoning_context)) : ir::Json(nullptr), cold.recovery_enabled,
+       cold.recovery_upper, cold.recovery_attempts, value.ca, value.direct});
   auto allowed = reply.effort_allowed ? ir::Json(*reply.effort_allowed) : ir::Json(nullptr);
   // Semantic policy stamp, separate from the exact raw declaration stamp.
   // Discovery and display changes do not mutate model binding identity.
@@ -86,7 +94,7 @@ inline std::optional<std::string> configuration_digest(HostEndpointPolicyRecord 
                        ir::Json::array({policy.mode, policy.dialect, policy.profile_id, policy.strategy, policy.affinity, policy.affinity_profile,
                                         std::move(marker), std::move(economic), policy.wire_options,
                                         ir::Json::array({route.counter, route.compact, route.physical_window, route.max_input, route.standard_input}),
-                                        std::move(allowed), reply.effort_append})});
+                                        std::move(allowed), reply.effort_append, std::move(compiled)})});
   if(ir::validate_wire_json(material)) return {};
   return sha256(nlohmann::json(material).dump(-1, ' ', true));
 }
@@ -110,8 +118,9 @@ inline std::optional<Artifacts> registry(std::vector<ColdImageArtifact> input) {
   return out;
 }
 }
-template <class Describe>
-HostEndpointPolicyInventory compile_endpoint_policies(endpoints::DeclarationInventory declarations, HostEndpointPolicyQuery query, Describe describe) {
+template <class Describe, class Validate>
+HostEndpointPolicyInventory compile_endpoint_policies(endpoints::DeclarationInventory declarations, HostEndpointPolicyQuery query, bool secrets_available,
+                                                      Describe describe, Validate validate) {
   using namespace endpoint_policy;
   if(!declarations) {
     auto result = refuse(declarations.field == endpoints::DeclarationField::none ? HostEndpointPolicyCode::storage : HostEndpointPolicyCode::declaration,
@@ -127,7 +136,7 @@ HostEndpointPolicyInventory compile_endpoint_policies(endpoints::DeclarationInve
   for(auto& selected : query.selections) {
     auto key = selected.endpoint;
     if(!endpoints::declarations::exact_nonempty(key) || !assemblies->contains(selected.assembly) || !strategies->contains(selected.strategy) ||
-       !selections.emplace(std::move(key), std::move(selected)).second)
+       (!selected.ca.empty() && !endpoints::declarations::exact_nonempty(selected.ca)) || !selections.emplace(std::move(key), std::move(selected)).second)
       return refuse(HostEndpointPolicyCode::deployment, "", "invalid native deployment endpoint selection");
   }
   HostEndpointPolicyInventory result;
@@ -143,10 +152,29 @@ HostEndpointPolicyInventory compile_endpoint_policies(endpoints::DeclarationInve
       return refuse(HostEndpointPolicyCode::deployment, row.endpoint_id, "persisted image declaration conflicts with deployment selection");
     auto const& assembly = assemblies->find(selection.assembly)->second;
     auto const& strategy = strategies->find(selection.strategy)->second;
+    auto checked = validate(shape->second, strategy);
+    if(!checked) {
+      auto rejected = refuse(HostEndpointPolicyCode::assembly_refused, row.endpoint_id, "native shape or strategy image refused");
+      rejected.image_status = checked;
+      return rejected;
+    }
+
+    auto origin = replay_origin(declaration);
+    if(!origin) return refuse(HostEndpointPolicyCode::digest, row.endpoint_id, "native endpoint replay origin unavailable");
     // Actual selected SO performs provider and shape policy admission.
-    BindingPolicyQuery input{row.provider,  row.model_id,      row.wire_shape, row.base_url,  declaration.request_capabilities,
-                             query.minimum, query.threshold,   row.auth_kind,  row.transport, static_cast<std::uint64_t>(row.context_window.value_or(0)),
-                             true,          row.credential_ref};
+    BindingPolicyQuery input{row.provider,
+                             row.model_id,
+                             row.wire_shape,
+                             row.base_url,
+                             declaration.request_capabilities,
+                             query.minimum,
+                             query.threshold,
+                             row.auth_kind,
+                             row.transport,
+                             static_cast<std::uint64_t>(row.context_window.value_or(0)),
+                             true,
+                             row.credential_ref,
+                             ColdBindingRequest{*origin, declaration.levels, row.supports_vision, secrets_available, query.default_recovery_attempts}};
     auto policy = describe(HostBindingPolicyQuery{assembly.path, std::move(input), assembly.identity});
     if(!policy.status || !policy.value.valid || !policy.diagnostic.empty()) {
       // Preserve the selected image's existing safe typed diagnostic.
@@ -158,17 +186,22 @@ HostEndpointPolicyInventory compile_endpoint_policies(endpoints::DeclarationInve
       rejected.image_status = policy.status;
       return rejected;
     }
+    if(!policy.value.cold) return refuse(HostEndpointPolicyCode::policy, row.endpoint_id, "native model image omitted cold binding policy");
+    auto source_url = row.base_url, plan_url = policy.value.cold->base_url;
+    while(source_url.ends_with('/')) source_url.pop_back();
+    while(plan_url.ends_with('/')) plan_url.pop_back();
+    if(source_url != plan_url || policy.value.cold->history.vision != row.supports_vision)
+      return refuse(HostEndpointPolicyCode::policy, row.endpoint_id, "native cold binding conflicts with stored endpoint");
     if(policy.value.route.physical_window && row.max_output_tokens && static_cast<std::uint64_t>(*row.max_output_tokens) > policy.value.route.physical_window)
       return refuse(HostEndpointPolicyCode::policy, row.endpoint_id, "native endpoint output exceeds physical context capacity");
     if(policy.effort_allowed)
       for(auto const& level : declaration.levels)
         if(std::ranges::find(*policy.effort_allowed, level) == policy.effort_allowed->end())
           return refuse(HostEndpointPolicyCode::policy, row.endpoint_id, "native endpoint effort declaration exceeds assembly vocabulary");
-    auto origin = replay_origin(declaration);
-    if(!origin) return refuse(HostEndpointPolicyCode::digest, row.endpoint_id, "native endpoint replay origin unavailable");
     auto exact = declaration_digest(row);
     if(!exact) return refuse(HostEndpointPolicyCode::digest, row.endpoint_id, "native endpoint declaration digest unavailable");
-    HostEndpointPolicyRecord record{std::move(declaration), shape->second, assembly, strategy, std::move(*origin), std::move(*exact), {}, std::move(policy)};
+    HostEndpointPolicyRecord record{std::move(declaration), shape->second,      assembly,          strategy, selection.ca,
+                                    selection.direct,       std::move(*origin), std::move(*exact), {},       std::move(policy)};
     auto digest = configuration_digest(record, query.minimum, query.threshold);
     if(!digest) return refuse(HostEndpointPolicyCode::digest, record.declaration.persisted.endpoint_id, "native endpoint configuration digest unavailable");
     record.configuration_digest = std::move(*digest);

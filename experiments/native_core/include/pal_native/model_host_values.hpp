@@ -181,6 +181,10 @@ struct HostCatalogueRouteReceipt {
   HostCatalogCode code = HostCatalogCode::ok;
   std::optional<std::string> endpoint{};
 };
+struct HostCatalogueBindingReceipt {
+  HostCatalogCode code = HostCatalogCode::ok;
+  std::optional<replay::CatalogBinding> binding{};
+};
 // Passive committed catalogue view. No settings refresh, endpoint activation
 // or provider operation is performed by this query.
 struct HostCatalogueViewQuery {
@@ -310,16 +314,20 @@ struct ColdImageArtifact {
 };
 struct ColdEndpointSelection {
   std::string endpoint, assembly, strategy;
+  std::string ca;
+  bool direct = false;
 };
 struct HostEndpointPolicyQuery {
   endpoints::Query inventory;
   std::vector<ColdImageArtifact> shapes, assemblies, strategies;
   std::vector<ColdEndpointSelection> selections;
-  std::uint64_t minimum = 1024, threshold = 1024;
+  std::uint64_t minimum = 1024, threshold = 1024, default_recovery_attempts = 3;
 };
 struct HostEndpointPolicyRecord {
   endpoints::Declaration declaration;
   ColdImageArtifact shape, assembly, strategy;
+  std::string ca;
+  bool direct;
   std::string replay_origin, declaration_digest, configuration_digest;
   HostTypedBindingPolicyReply policy;
 };
@@ -334,6 +342,11 @@ struct HostEndpointPolicyInventory {
   std::vector<HostEndpointPolicyRecord> rows;
   explicit operator bool() const noexcept { return code == HostEndpointPolicyCode::ok; }
 };
+struct HostPersistedCatalogueQuery {
+  std::uint64_t expected_generation;
+  HostEndpointPolicyQuery policy;
+};
+using HostPersistedCatalogueReceipt = std::variant<HostCatalogReceipt, HostEndpointPolicyInventory>;
 class RecoveryBinding;
 using RecoveryBindingRef = std::shared_ptr<RecoveryBinding const>;
 struct RecoveryPermit {
@@ -1059,10 +1072,11 @@ struct AsyncAccept {
 };
 // Explicit human control operations share the existing model-lane owners.
 // No arbitrary repository write or model-generated control invocation.
-using ModelControlInput = std::variant<settings::Configure, HostCatalogueSettingsQuery, HostCatalogueViewQuery, HostCatalogueEffortRead,
-                                       HostCatalogueEffortCommit, HostCatalogueSwitchQuery, HostSelectionCommit, HostBoundSelectionCommit>;
+using ModelControlInput =
+    std::variant<settings::Configure, HostCatalogueSettingsQuery, HostCatalogueViewQuery, HostCatalogueEffortRead, HostCatalogueEffortCommit,
+                 HostCatalogueSwitchQuery, HostSelectionCommit, HostBoundSelectionCommit, HostCatalogueRouteQuery>;
 using ModelControlResult = std::variant<settings::Reply, HostCatalogueSettingsReceipt, HostCatalogueViewReceipt, HostCatalogueEffortReadReceipt,
-                                        HostCatalogueEffortReceipt, HostCatalogueSwitchReceipt, HostSelectionReceipt>;
+                                        HostCatalogueEffortReceipt, HostCatalogueSwitchReceipt, HostSelectionReceipt, HostCatalogueBindingReceipt>;
 using ModelAsyncInput =
     std::variant<HostCataloguePreparation, RetainedGenerate, AsyncObserve, AsyncClose, AsyncCancel, AsyncAccept, ModelControlInput, BoundRetainedGenerate>;
 using ModelAsyncResult = std::variant<HostCataloguePrepared, HostGenerateResult, Observed, CloseResult, CancelResult, ModelControlResult>;

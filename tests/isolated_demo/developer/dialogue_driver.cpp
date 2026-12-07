@@ -414,9 +414,58 @@ void controls(std::string directory, m::MountInput config) {
   auto final = b::read_cold_restore(directory, descriptors());
   check(final.code == b::ColdRestoreCode::prepared && final.sequence == 4 && final.memory && final.memory->records->index().keys.size() == 4);
 }
+void persisted_dialogue(std::string directory, std::string db, std::string image) {
+  Consumer consumer;
+  auto root = std::filesystem::path(image).parent_path();
+  auto artifact = [&](std::string name) { return m::ColdImageArtifact{name, (root / ("pal_model_" + name + ".so")).string(), "fixture-v1"}; };
+  m::HostEndpointPolicyQuery query;
+  query.shapes = {artifact("openai_completion")};
+  query.assemblies = {artifact("default_assembly")};
+  query.strategies = {artifact("common_strategies")};
+  query.selections = {{"fixture-offline", "default_assembly", "common_strategies", "", true},
+                      {"mirror-offline", "default_assembly", "common_strategies", "", true}};
+  for(unsigned round = 0; round < 2; ++round) {
+    auto key = p::runtime_key::resolve(directory, round ? p::runtime_key::Policy::require_existing : p::runtime_key::Policy::create_if_pristine);
+    check(key.failure.ok() && key.key);
+    b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
+    auto started = take<b::DialogueStarted>(consumer.finish(owner, owner.start()));
+    check(started.restored == bool(round) && started.sequence == round);
+    check(std::holds_alternative<m::Joined>(take<m::CloseResult>(owner.configure_secret_store({directory, "fixture", "fixture-host"}))));
+    check(bool(control<m::settings::Reply>(consumer, owner, m::settings::Configure{db})));
+    auto committed = take<m::HostCatalogReceipt>(take<m::HostPersistedCatalogueReceipt>(owner.configure_persisted({0, query})));
+    check(committed.code == m::HostCatalogCode::ok && committed.generation == 1 && committed.count == 2);
+    auto captured = control<m::HostCatalogueSettingsReceipt>(consumer, owner, m::HostCatalogueSettingsQuery{1, false, std::string(when)});
+    check(captured.code == m::HostCatalogCode::ok && captured.setting.view && captured.setting.view->active == (round ? "mirror-offline" : "fixture-offline") &&
+          captured.setting.view->effort == (round ? "low" : "off"));
+    if(!round) {
+      auto effort = control<m::HostCatalogueEffortReceipt>(consumer, owner, m::HostCatalogueEffortCommit{1, {}, "high", std::string(when)});
+      check(effort.code == m::HostCatalogCode::ok && effort.setting.storage && setting(db, "think_level:fixture-offline") == "high");
+    }
+    auto binding = control<m::HostCatalogueBindingReceipt>(consumer, owner, m::HostCatalogueRouteQuery{1, {}, false});
+    check(binding.code == m::HostCatalogCode::ok && binding.binding && binding.binding->endpoint == (round ? "mirror-offline" : "fixture-offline"));
+    auto request = input(owner, 1, round ? "second" : "first", round ? "second question" : "first question", false);
+    request.policy.endpoint = binding.binding->endpoint;
+    request.policy.digest = binding.binding->digest;
+    successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(std::move(request)))), round + 1,
+               round ? "private second answer" : "private first answer");
+    if(!round) {
+      auto target = control<m::HostCatalogueBindingReceipt>(consumer, owner, m::HostCatalogueRouteQuery{1, "mirror-offline", false});
+      check(target.code == m::HostCatalogCode::ok && target.binding);
+      auto proposal = switch_request(owner, 1, 'c', "low");
+      proposal.endpoint = target.binding->endpoint;
+      proposal.digest = target.binding->digest;
+      auto advised = take<b::DialogueControlReceipt>(consumer.finish(owner, owner.control(std::move(proposal))));
+      check(advised.confirmable && !advised.confirmation_refusal);
+      selected(consumer, owner, advised.ticket, "mirror-offline", "low");
+    }
+    check(owner.close().closed);
+  }
+  auto saved = b::read_cold_restore(directory, descriptors());
+  check(saved.code == b::ColdRestoreCode::prepared && saved.sequence == 2 && saved.memory && saved.memory->records->index().keys.size() == 2);
+}
 int main(int argc, char** argv) {
   bool active_fixture = argc == 2 && std::string_view(argv[1]) == "--active-restore";
-  check(active_fixture || argc == 4);
+  check(active_fixture || argc == 4 || (argc == 5 && std::string_view(argv[3]) == "persisted"));
   auto mode = active_fixture ? std::string_view("active") : std::string_view(argv[3]);
   bool stream = mode == "stream";
   bool failures = mode == "failures";
@@ -424,6 +473,14 @@ int main(int argc, char** argv) {
   auto directory = (std::filesystem::temp_directory_path(ec) / "pal-native-dialogue-XXXXXX").string();
   check(!ec && ::mkdtemp(directory.data()));
   Consumer consumer;
+  if(mode == "persisted") {
+    check(argc == 5);
+    persisted_dialogue(directory, argv[4], argv[1]);
+    std::filesystem::remove_all(directory, ec);
+    check(!ec);
+    std::cout << "native dialogue lifecycle passed\n";
+    return 0;
+  }
   if(mode == "controls") {
     controls(directory, mount(argv[1], argv[2]));
     std::filesystem::remove_all(directory, ec);

@@ -105,6 +105,8 @@ public:
                                                 IoPorts) noexcept;
   [[nodiscard]] BoundService bind(std::string) const noexcept;
   [[nodiscard]] RegistryValue<CacheLifetime> describe_cache(std::filesystem::path, CacheLifetimeQuery) const noexcept;
+  [[nodiscard]] RegistryStatus validate_shape_strategy(std::filesystem::path shape, std::string shape_id, std::filesystem::path strategy,
+                                                       std::string strategy_id) const noexcept;
   [[nodiscard]] RegistryValue<BindingPolicy> describe_binding(std::filesystem::path, BindingPolicyQuery, std::string expected_identity = {}) const noexcept;
   using AccessSelection = std::variant<AccessSelectionResult, BoundInvocation<AccessSelectionResult>>;
   [[nodiscard]] AccessSelection on_user_selected(std::filesystem::path, ColdAccessSelection, IoPorts) noexcept;

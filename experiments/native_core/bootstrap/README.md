@@ -237,11 +237,20 @@ descriptors and foreign/stale catalogue identities refuse before the
 access or settings effects. The bound model identity supplies the
 semantic request hint for advice and ordinary retained preparation.
 
-Sources are still supplied as trusted cold declarations by the embedding
-configuration composition. The actual Model port now reads typed stored endpoint declarations
-directly from its SQLite Owner and compiles their strict selected SO
-policy against the trusted deployment image inventory. The remaining
-compiler must consume the policy records and assemble the complete
-bound catalogue candidate, including replay compatibility and exact
-mount/access policy. Full production
-startup also remains further work.
+The independent owner can now call `configure_persisted` with the
+trusted deployment image inventory instead of synthesizing
+`HostEndpointFacts` at the embedding boundary. Its actual Model lane
+reads stored endpoint rows, validates all three image descriptor
+identities and compiles the selected assembly's typed cold plan.
+The native catalogue compiler derives replay compatibility and commits
+the complete bound mount/access/metadata candidate through the existing
+publication transaction. Explicit cold secret-store setup delegates
+to the existing Model owner. A native catalogue binding read supplies
+the current identity for ordinary input or a human switch command.
+
+The private independent persisted dialogue fixture exercises actual
+generation through the already authorized local synthetic provider,
+a human effort change and compatible explicit model selection, then
+authenticated restart against the same stored settings and history.
+The trusted deployment image inventory remains a startup input; the
+full production Resident and extensions are not yet switched.

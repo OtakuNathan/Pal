@@ -414,6 +414,19 @@ public:
     if(settings_bound_) settings_observed_ = false;
     return receipt;
   }
+  std::variant<m::HostPersistedCatalogueReceipt, DialogueFault> configure_persisted(m::HostPersistedCatalogueQuery input) {
+    if(!on_owner()) return fault(DialogueCode::wrong_owner);
+    if(phase_.state() != S::Ready || pending_) return fault(DialogueCode::busy);
+    advice_.reset();
+    auto receipt = model_->configure_persisted_catalogue(std::move(input));
+    if(settings_bound_) settings_observed_ = false;
+    return receipt;
+  }
+  std::variant<m::CloseResult, DialogueFault> configure_secret_store(security::SecretStoreSetup input) {
+    if(!on_owner()) return fault(DialogueCode::wrong_owner);
+    if(phase_.state() != S::Ready || pending_) return fault(DialogueCode::busy);
+    return model_->configure_secrets(std::move(input));
+  }
   std::variant<pr::EpochObservation, DialogueFault> epoch() {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(phase_.state() != S::Ready || pending_) return fault(DialogueCode::busy);
@@ -537,7 +550,7 @@ public:
           if constexpr(std::is_same_v<T, m::settings::Configure>) {
             if(settings_bound_ || value.path.empty()) return fault(DialogueCode::invalid);
             return m::ModelControlInput(std::move(value));
-          } else if constexpr(std::is_same_v<T, m::HostCatalogueViewQuery>) {
+          } else if constexpr(std::is_same_v<T, m::HostCatalogueViewQuery> || std::is_same_v<T, m::HostCatalogueRouteQuery>) {
             return m::ModelControlInput(std::move(value));
           } else {
             if(!settings_bound_) return fault(DialogueCode::settings_unobserved);
@@ -721,6 +734,12 @@ DialogueOwner::DialogueOwner(std::string root, p::Key key, ColdRestoreInput desc
 DialogueOwner::~DialogueOwner() = default;
 DialogueStep DialogueOwner::start() { return impl_->start(); }
 std::variant<m::HostCatalogReceipt, DialogueFault> DialogueOwner::configure(m::HostCatalogUpdate input) { return impl_->configure(std::move(input)); }
+std::variant<m::HostPersistedCatalogueReceipt, DialogueFault> DialogueOwner::configure_persisted(m::HostPersistedCatalogueQuery input) {
+  return impl_->configure_persisted(std::move(input));
+}
+std::variant<m::CloseResult, DialogueFault> DialogueOwner::configure_secret_store(security::SecretStoreSetup input) {
+  return impl_->configure_secret_store(std::move(input));
+}
 std::variant<pr::EpochObservation, DialogueFault> DialogueOwner::epoch() { return impl_->epoch(); }
 DialogueStep DialogueOwner::begin(DialogueInput input) { return impl_->begin(std::move(input)); }
 DialogueStep DialogueOwner::control(DialogueControlInput input) { return impl_->control(std::move(input)); }
