@@ -97,6 +97,17 @@ Channel ingress still strips private fields and owns control interpretation.
 The durable compatibility converter restores the old representation,
 including nested interjection source records and absent/null distinctions.
 
+## Summary archive references (IR 29 / model ABI 88)
+
+Recognized text and native-window summaries move their existing
+`conversation_history` reference into the conversation owner record.
+The compact operation identity is a typed annotation, and all remaining
+legacy reference fields are preserved opaquely for durable roundtrip.
+The semantic request does not carry this reference. The passive archive
+index reads the typed identity; malformed reference values remain
+detached archive errors. Unclassified summaries retain the previous
+metadata and admission behavior.
+
 ## Frozen effective L and current R
 
 A native `Request` optionally carries a `FrozenLeftRef`; when present its
