@@ -186,13 +186,10 @@ public:
     WithoutGil unlock;
     return owner_->write(std::move(value));
   }
-  ::pal::native_v1::persistence::archive_outbox::TaskReceipt complete(::pal::native_v1::persistence::archive_outbox::Task value) const noexcept {
+  ::pal::native_v1::persistence::archive_outbox::DailyReceipt
+  complete_calendar(::pal::native_v1::persistence::archive_outbox::CalendarTask value) const noexcept {
     WithoutGil unlock;
-    return owner_->complete(std::move(value));
-  }
-  ::pal::native_v1::persistence::archive_outbox::DailyReceipt complete_daily(::pal::native_v1::persistence::archive_outbox::DailyTask value) const noexcept {
-    WithoutGil unlock;
-    return owner_->complete_daily(std::move(value));
+    return owner_->complete_calendar(std::move(value));
   }
 };
 inline ::pal::native_v1::persistence::archive_outbox::Inventory archive_outbox_inventory(std::string root) {
@@ -1042,7 +1039,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "IDENTITY_PROJECTION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "IDENTITY_REPOSITORY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "RUNTIME_CONFIG_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 2) != 0 ||
-       PyModule_AddIntConstant(object, "ARCHIVE_OUTBOX_ENABLED", 3) != 0 || PyModule_AddIntConstant(object, "ARCHIVE_RANGE_ENABLED", 2) != 0 ||
+       PyModule_AddIntConstant(object, "ARCHIVE_OUTBOX_ENABLED", 4) != 0 || PyModule_AddIntConstant(object, "ARCHIVE_RANGE_ENABLED", 2) != 0 ||
        PyModule_AddIntConstant(object, "RESIDENT_MANIFEST_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "REPLY_STREAM_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "FROZEN_MODEL_TOOLS_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_NOEXCEPT_ENABLED", model_noexcept) != 0 ||

@@ -39,7 +39,7 @@ Stamp = tuple[int, int, int, int, int, int, int]
 Boundary = tuple[Stamp | None, str, bool]
 Receipt = tuple[int, int, int, int, Boundary]
 Partition = tuple[str, Boundary, str, bytes]
-DailyPartition = tuple[str, Boundary | None, bytes]
+CalendarPartition = tuple[str, Boundary | None]
 Proof = tuple[str, Boundary, int, str]
 BatchReceipt = tuple[int, int, Receipt, int, tuple[Receipt, ...]]
 
@@ -189,13 +189,19 @@ class NativeArchiveBatchWriter:
                   "redaction": "recognizable_credentials"}
         return _encode([header, *rows])
 
-    def daily_values(self, writer: ConversationTextJournal, batch: dict) -> tuple[DailyPartition, ...]:
-        """Calendar/opaque JSON codec only; native authors the durable plan."""
+    def calendar_values(self, writer: ConversationTextJournal, batch: dict) -> tuple[tuple[str, ...], tuple[CalendarPartition, ...]]:
+        """Only date and cold boundary facts; never re-encode the authenticated rows."""
         if not self.layout_ready():
             raise ValueError("archive range publication requires the migrated daily layout")
+        if writer.directory != self.root / "data" / "conversation-history":
+            raise ValueError("archive range writer directory mismatch")
+        if batch["timezone"] != str(writer.timezone):
+            raise ValueError("archive range writer timezone mismatch")
+        days = [writer.record_path(row).stem for row in batch["records"]]
         retry = "range_plan" in batch
-        return tuple((day, None if retry else self._prepare_boundary(writer, day), _encode(rows))
-                     for day, rows in self._partitions(writer, batch).items())
+        partitions = tuple((day, None if retry else self._prepare_boundary(writer, day))
+                           for day in sorted(set(days)))
+        return tuple(days), partitions
 
     def prepare(self, writer: ConversationTextJournal, batch: dict) -> dict:
         if not self.layout_ready():
@@ -243,8 +249,8 @@ class NativeArchiveBatchWriter:
         NativeArchiveBatchWriter._accept_proofs(writer, proofs, result)
 
     @staticmethod
-    def accept_daily_receipt(writer: ConversationTextJournal, commands: tuple[DailyPartition, ...],
-                             proofs: tuple[Proof, ...], result: BatchReceipt) -> None:
+    def accept_calendar_receipt(writer: ConversationTextJournal, commands: tuple[CalendarPartition, ...],
+                                proofs: tuple[Proof, ...], result: BatchReceipt) -> None:
         raw_stage, index, refusal, cleanup, joined = result
         if raw_stage == BatchStage.VALIDATION:
             if proofs or joined or not 0 <= index < len(commands) or refusal[0] == RangeCode.OK:
@@ -254,11 +260,10 @@ class NativeArchiveBatchWriter:
                                     stage=BatchStage.VALIDATION, index=index, cleanup=cleanup)
         if len(proofs) != len(commands):
             raise ValueError("daily archive proof count mismatch")
-        for (day, fresh, rows), (proof_day, raw, size, digest) in zip(commands, proofs, strict=True):
+        for (day, fresh), (proof_day, raw, size, digest) in zip(commands, proofs, strict=True):
             base = _boundary(raw)
-            existing = base[0] is not None and base[0][2] > 0
             if (day != proof_day or not base[2] or (fresh is not None and fresh != base)
-                    or (size != len(rows) if existing else size <= len(rows))
+                    or type(size) is not int or size <= 0
                     or not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest)):
                 raise ValueError("invalid native daily archive proof")
         NativeArchiveBatchWriter._accept_proofs(writer, proofs, result)

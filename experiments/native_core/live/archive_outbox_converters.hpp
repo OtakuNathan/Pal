@@ -48,20 +48,6 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::archive_
     return history_py_detail::checked(Py_BuildValue("(NN)", converter<Receipt>::to(ctx, value.receipt), records.release()));
   }
 };
-template <> struct py_backend::converter<::pal::native_v1::persistence::archive_outbox::Task> {
-  using Value = ::pal::native_v1::persistence::archive_outbox::Task;
-  static optional<Value> from(context_t& ctx, PyObject* raw) {
-    if(!catalog_py_detail::tuple(raw, 5)) return {};
-    auto operation = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 0));
-    auto* predecessor = PyTuple_GET_ITEM(raw, 1);
-    auto recorded = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 2));
-    auto timestamp = history_py_detail::integer(PyTuple_GET_ITEM(raw, 3));
-    auto partitions = archive_range_py_detail::partitions(ctx, PyTuple_GET_ITEM(raw, 4));
-    if(!operation || !PyBytes_CheckExact(predecessor) || !recorded || !timestamp || !partitions) return {};
-    return Value{std::move(*operation), std::string(PyBytes_AS_STRING(predecessor), static_cast<std::size_t>(PyBytes_GET_SIZE(predecessor))),
-                 std::move(*recorded), *timestamp, std::move(*partitions)};
-  }
-};
 template <> struct py_backend::converter<::pal::native_v1::persistence::archive_outbox::TaskReceipt> {
   using Value = ::pal::native_v1::persistence::archive_outbox::TaskReceipt;
   static PyObject* to(context_t& ctx, Value value) {
@@ -72,38 +58,45 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::archive_
   }
 };
 
-template <> struct py_backend::converter<::pal::native_v1::persistence::archive_outbox::DailyTask> {
-  using Value = ::pal::native_v1::persistence::archive_outbox::DailyTask;
+template <> struct py_backend::converter<::pal::native_v1::persistence::archive_outbox::CalendarTask> {
+  using Value = ::pal::native_v1::persistence::archive_outbox::CalendarTask;
   static optional<Value> from(context_t& ctx, PyObject* raw) {
     using ::pal::native_v1::persistence::archive_range::Boundary;
-    if(!catalog_py_detail::tuple(raw, 6)) return {};
+    if(!catalog_py_detail::tuple(raw, 7)) return {};
     auto operation = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 0));
     auto* predecessor = PyTuple_GET_ITEM(raw, 1);
     auto recorded = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 2));
     auto tz = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 3));
     auto timestamp = history_py_detail::integer(PyTuple_GET_ITEM(raw, 4));
-    auto* parts = PyTuple_GET_ITEM(raw, 5);
-    if(!operation || !PyBytes_CheckExact(predecessor) || !recorded || !tz || !timestamp || !PyTuple_CheckExact(parts)) return {};
+    auto* dates = PyTuple_GET_ITEM(raw, 5);
+    auto* parts = PyTuple_GET_ITEM(raw, 6);
+    if(!operation || !PyBytes_CheckExact(predecessor) || !recorded || !tz || !timestamp || !PyTuple_CheckExact(dates) || !PyTuple_CheckExact(parts)) return {};
     Value out{std::move(*operation),
               std::string(PyBytes_AS_STRING(predecessor), static_cast<std::size_t>(PyBytes_GET_SIZE(predecessor))),
               std::move(*recorded),
               std::move(*tz),
               *timestamp,
+              {},
               {}};
+    out.row_days.reserve(PyTuple_GET_SIZE(dates));
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(dates); ++i) {
+      auto day = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(dates, i));
+      if(!day) return {};
+      out.row_days.push_back(std::move(*day));
+    }
     out.partitions.reserve(PyTuple_GET_SIZE(parts));
     for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(parts); ++i) {
       auto* raw_part = PyTuple_GET_ITEM(parts, i);
-      if(!catalog_py_detail::tuple(raw_part, 3)) return {};
+      if(!catalog_py_detail::tuple(raw_part, 2)) return {};
       auto day = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw_part, 0));
       auto* base = PyTuple_GET_ITEM(raw_part, 1);
-      auto* body = PyTuple_GET_ITEM(raw_part, 2);
-      if(!day || !PyBytes_CheckExact(body)) return {};
+      if(!day) return {};
       std::optional<Boundary> fresh;
       if(base != Py_None) {
         fresh = archive_range_py_detail::boundary(ctx, base);
         if(!fresh) return {};
       }
-      out.partitions.push_back({std::move(*day), std::move(fresh), std::string(PyBytes_AS_STRING(body), static_cast<std::size_t>(PyBytes_GET_SIZE(body)))});
+      out.partitions.push_back({std::move(*day), std::move(fresh)});
     }
     return out;
   }

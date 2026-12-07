@@ -148,5 +148,59 @@ int main() {
         "{\"date\":\"2001-01-01\",\"kind\":\"daily_dialogue\",\"recorded_at\":\"2001-01-02T00:00:00+00:00\",\"redaction\":\"recognizable_credentials\","
         "\"schema_version\":2,\"timezone\":\"UTC\",\"type\":\"header\"}\n{\"text\":\"hello\"}\n");
   check(daily_owner.read_all().records.empty());
+  Fixture calendar;
+  Owner calendar_owner(calendar.root, std::vector<unsigned char>(32, 0));
+  std::string row_a = R"({"conversation_id":"inc","message_id":"a","text":{"huge":1267650600228229401496703205376,"escaped":"a\n\"b"},"type":"message"})";
+  std::string row_b = R"({"conversation_id":"inc","message_id":"b","text":["{[]}",null],"type":"message"})";
+  std::string row_c = R"({"conversation_id":"inc","message_id":"c","text":"last","type":"message"})";
+  std::string prefix =
+      R"({"operation_id":"calendar","state":"committed","source_incarnation":"inc","range_version":1,"range_task_version":1,"timezone":"UTC","records":[)";
+  auto calendar_raw = prefix + row_a + "," + row_b + "," + row_c + "]}";
+  check(calendar_owner.write({"calendar", calendar_raw, 123}).extent == Extent::committed);
+  auto cbase1 = range::probe({calendar.root, "2002-01-01"}).boundary;
+  auto cbase2 = range::probe({calendar.root, "2002-01-02"}).boundary;
+  CalendarTask calendar_task{"calendar",
+                             calendar_raw,
+                             "2002-01-03T00:00:00+00:00",
+                             "UTC",
+                             124,
+                             {"2002-01-01", "2002-01-02", "2002-01-01"},
+                             {{"2002-01-01", cbase1}, {"2002-01-02", cbase2}}};
+  auto short_dates = calendar_task;
+  short_dates.row_days.pop_back();
+  check(calendar_owner.complete_calendar(std::move(short_dates)).receipt.stage == TaskStage::admission);
+  auto absent_day = calendar_task;
+  absent_day.row_days[0] = "2002-01-04";
+  check(calendar_owner.complete_calendar(std::move(absent_day)).receipt.stage == TaskStage::admission);
+  auto duplicate = prefix + row_a + "," + row_b + "," + row_a + "]}";
+  check(calendar_owner.write({"calendar", duplicate, 123}).extent == Extent::committed);
+  auto duplicate_task = calendar_task;
+  duplicate_task.expected = duplicate;
+  check(calendar_owner.complete_calendar(std::move(duplicate_task)).receipt.stage == TaskStage::admission);
+  check(calendar_owner.write({"calendar", calendar_raw, 123}).extent == Extent::committed);
+  auto bad_source = calendar_raw;
+  auto source_pos = bad_source.find("\"conversation_id\":\"inc\"");
+  check(source_pos != std::string::npos);
+  bad_source.replace(source_pos, std::string("\"conversation_id\":\"inc\"").size(), "\"conversation_id\":\"other\"");
+  check(calendar_owner.write({"calendar", bad_source, 123}).extent == Extent::committed);
+  auto bad_source_task = calendar_task;
+  bad_source_task.expected = bad_source;
+  check(calendar_owner.complete_calendar(std::move(bad_source_task)).receipt.stage == TaskStage::admission);
+  check(calendar_owner.write({"calendar", calendar_raw, 123}).extent == Extent::committed);
+  check(calendar_owner.read_all().records.front().plaintext == calendar_raw);
+  check(!fs::exists(fs::path(calendar.root) / "data/conversation-history"));
+  auto calendar_result = calendar_owner.complete_calendar(std::move(calendar_task));
+  check(calendar_result.receipt.stage == TaskStage::complete && calendar_result.proofs.size() == 2);
+  for(auto day : {"2002-01-01", "2002-01-02"}) {
+    std::ifstream in(fs::path(calendar.root) / "data/conversation-history" / (std::string(day) + ".jsonl"));
+    std::string header, content;
+    std::getline(in, header);
+    content.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    check(content == (day == std::string_view("2002-01-01") ? row_a + "\n" + row_c + "\n" : row_b + "\n"));
+  }
+  auto empty_raw = prefix + "]}";
+  check(calendar_owner.write({"calendar", empty_raw, 123}).extent == Extent::committed);
+  auto empty_task = calendar_owner.complete_calendar({"calendar", empty_raw, "2002-01-04", "UTC", 124, {}, {}});
+  check(empty_task.receipt.stage == TaskStage::complete && empty_task.proofs.empty() && calendar_owner.read_all().records.empty());
   return 0;
 }

@@ -3,6 +3,7 @@
 #include "../security/fernet.hpp"
 #include "pal_native/static_flow.hpp"
 #include <lease/lease.hpp>
+#include <set>
 #if defined(PAL_NATIVE_REQUIRE_MANIFEST_NOEXCEPT) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
 #error Archive outbox must compile without exceptions
 #endif
@@ -228,11 +229,17 @@ namespace {
 struct Span {
   std::size_t first{}, last{};
 };
+struct RowSpan {
+  Span body;
+  Span identity;
+  Span source;
+};
 struct TaskFields {
-  std::optional<Span> operation, state, version, range_version, plan, timezone;
+  std::optional<Span> operation, state, version, range_version, plan, timezone, source;
+  std::optional<std::vector<RowSpan>> records;
   std::size_t end{};
 };
-std::optional<TaskFields> task_fields(std::string_view value) noexcept {
+std::optional<TaskFields> task_fields(std::string_view value, bool collect_rows = false) noexcept {
   std::size_t i = 0;
   auto space = [&] {
     while(i < value.size() && (value[i] == ' ' || value[i] == '\n' || value[i] == '\r' || value[i] == '\t')) ++i;
@@ -271,6 +278,40 @@ std::optional<TaskFields> task_fields(std::string_view value) noexcept {
     while(i > first && (value[i - 1] == ' ' || value[i - 1] == '\r' || value[i - 1] == '\n' || value[i - 1] == '\t')) --i;
     return i > first;
   };
+  auto scan_row = [&]() -> std::optional<RowSpan> {
+    auto begin = i;
+    if(i == value.size() || value[i++] != '{') return {};
+    std::optional<Span> identity, source, type;
+    space();
+    for(;;) {
+      auto key = i;
+      if(!string_end()) return {};
+      auto name = value.substr(key, i - key);
+      space();
+      if(i == value.size() || value[i++] != ':') return {};
+      space();
+      auto first = i;
+      if(!value_end()) return {};
+      auto field = [&](std::optional<Span>& dst) {
+        if(dst || value[first] != '"') return false;
+        dst = Span{first, i};
+        return true;
+      };
+      if(name == "\"message_id\"" && !field(identity)) return {};
+      if(name == "\"conversation_id\"" && !field(source)) return {};
+      if(name == "\"type\"" && !field(type)) return {};
+      space();
+      if(i == value.size()) return {};
+      if(value[i] == '}') {
+        ++i;
+        break;
+      }
+      if(value[i++] != ',') return {};
+      space();
+    }
+    if(!identity || !source || !type || value.substr(type->first, type->last - type->first) != "\"message\"") return {};
+    return RowSpan{{begin, i}, *identity, *source};
+  };
   TaskFields result;
   space();
   if(i == value.size() || value[i++] != '{') return {};
@@ -284,7 +325,27 @@ std::optional<TaskFields> task_fields(std::string_view value) noexcept {
     if(i == value.size() || value[i++] != ':') return {};
     space();
     auto first = i;
-    if(!value_end()) return {};
+    if(collect_rows && name == "\"records\"") {
+      if(result.records || i == value.size() || value[i++] != '[') return {};
+      result.records.emplace();
+      space();
+      if(i == value.size()) return {};
+      if(value[i] == ']') ++i;
+      else
+        for(;;) {
+          auto row = scan_row();
+          if(!row) return {};
+          result.records->push_back(*row);
+          space();
+          if(i == value.size()) return {};
+          if(value[i] == ']') {
+            ++i;
+            break;
+          }
+          if(value[i++] != ',') return {};
+          space();
+        }
+    } else if(!value_end()) return {};
     Span span{first, i};
     auto set = [&](std::optional<Span>& dest) {
       if(dest) return false;
@@ -297,6 +358,7 @@ std::optional<TaskFields> task_fields(std::string_view value) noexcept {
     if(name == "\"range_version\"" && !set(result.range_version)) return {};
     if(name == "\"range_plan\"" && !set(result.plan)) return {};
     if(name == "\"timezone\"" && !set(result.timezone)) return {};
+    if(name == "\"source_incarnation\"" && !set(result.source)) return {};
     space();
     if(i == value.size()) return {};
     if(value[i] == ',') {
@@ -328,6 +390,7 @@ std::optional<std::string> plan_json(std::string recorded_at, std::vector<archiv
 struct DailySource {
   std::string timezone;
   std::vector<DailyPartition> partitions;
+  std::optional<std::vector<std::string>> row_days;
 };
 std::optional<archive_range::Boundary> decode_plan_base(Json const& raw) noexcept {
   if(!raw.is_array() || raw.size() != 3 || !raw[1].is_string() || !raw[2].is_boolean()) return {};
@@ -352,6 +415,45 @@ std::optional<archive_range::Boundary> decode_plan_base(Json const& raw) noexcep
                                     stamp[5].get<std::int64_t>(),
                                     cn};
   return base;
+}
+// The authenticated object contains the exact canonical rows. Group
+// their local spans once; no JSON DOM or caller-supplied row body.
+bool group_rows(DailySource& source, std::string_view raw, std::vector<RowSpan> const& spans, std::string_view incarnation) noexcept {
+  if(!source.row_days || spans.size() != source.row_days->size() || !Json::parse(incarnation, nullptr, false).is_string()) return false;
+  if(source.partitions.empty()) return spans.empty();
+  for(std::size_t i = 1; i < source.partitions.size(); ++i)
+    if(source.partitions[i - 1].day >= source.partitions[i].day) return false;
+  std::set<std::string> identities;
+  std::vector<std::size_t> sizes(source.partitions.size()), indices;
+  indices.reserve(spans.size());
+  for(std::size_t i = 0; i < spans.size(); ++i) {
+    auto const& day = (*source.row_days)[i];
+    auto part = std::lower_bound(source.partitions.begin(), source.partitions.end(), day,
+                                 [](DailyPartition const& part, std::string const& key) { return part.day < key; });
+    if(part == source.partitions.end() || part->day != day) return false;
+    auto index = static_cast<std::size_t>(part - source.partitions.begin());
+    auto entry = spans[i];
+    auto field = [&](Span span) { return raw.substr(span.first, span.last - span.first); };
+    auto identity = Json::parse(field(entry.identity), nullptr, false);
+    if(field(entry.source) != incarnation || !identity.is_string() || !identities.insert(std::move(identity.get_ref<std::string&>())).second) return false;
+    auto row = field(entry.body);
+    // Canonical JSONL records cannot contain a raw line break. String
+    // contents containing escaped CR/LF are opaque and remain untouched.
+    if(row.find_first_of("\r\n") != std::string_view::npos || row.size() >= std::numeric_limits<std::size_t>::max() - sizes[index]) return false;
+    sizes[index] += row.size() + 1;
+    indices.push_back(index);
+  }
+  for(std::size_t i = 0; i < sizes.size(); ++i) {
+    if(!sizes[i]) return false;
+    source.partitions[i].rows.reserve(sizes[i]);
+  }
+  for(std::size_t i = 0; i < spans.size(); ++i) {
+    auto span = spans[i].body;
+    auto& rows = source.partitions[indices[i]].rows;
+    rows.append(raw.substr(span.first, span.last - span.first));
+    rows.push_back('\n');
+  }
+  return true;
 }
 // Rebuild range bytes from the original canonical rows. A retry consumes
 // the persisted plan, never a new date boundary or wall-clock value.
@@ -434,7 +536,8 @@ std::variant<TaskBound, TaskReceipt> bind_task(TaskInput value) noexcept {
   if(existing.receipt.code != Code::ok) return refuse(TaskStage::admission, existing.receipt);
   fern::Cleansed raw(std::move(existing.records.front().plaintext));
   if(raw.value != expected.value) return refuse(TaskStage::admission, {Code::stale});
-  auto fields = task_fields(raw.value);
+  bool calendar = value.daily && value.daily->row_days.has_value();
+  auto fields = task_fields(raw.value, calendar);
   if(!fields || !fields->operation || !fields->state || !fields->version || !fields->range_version) return refuse(TaskStage::admission, {Code::invalid});
   auto field = [&](Span span) { return std::string_view(raw.value).substr(span.first, span.last - span.first); };
   auto operation = Json::parse(field(*fields->operation), nullptr, false);
@@ -445,6 +548,7 @@ std::variant<TaskBound, TaskReceipt> bind_task(TaskInput value) noexcept {
     return refuse(TaskStage::admission, {Code::invalid});
   if(value.daily) {
     if(!fields->timezone || Json::parse(field(*fields->timezone), nullptr, false) != value.daily->timezone ||
+       (calendar && (!fields->records || !fields->source || !group_rows(*value.daily, raw.value, *fields->records, field(*fields->source)))) ||
        !resolve_daily(value.task, std::move(*value.daily), fields->plan ? std::optional(field(*fields->plan)) : std::nullopt))
       return refuse(TaskStage::admission, {Code::invalid});
   }
@@ -530,6 +634,15 @@ DailyReceipt Owner::complete_daily(DailyTask value) const noexcept {
   if(status_.code != Code::ok) return {{TaskStage::admission, status_, {}}, {}};
   Task task{std::move(value.operation), std::move(value.expected), std::move(value.recorded_at), value.timestamp, {}};
   return run_task(
-      {root_, lease::access::make_ro(std::as_const(key_->value)), std::move(task), DailySource{std::move(value.timezone), std::move(value.partitions)}});
+      {root_, lease::access::make_ro(std::as_const(key_->value)), std::move(task), DailySource{std::move(value.timezone), std::move(value.partitions), {}}});
 }
+DailyReceipt Owner::complete_calendar(CalendarTask value) const noexcept {
+  if(status_.code != Code::ok) return {{TaskStage::admission, status_, {}}, {}};
+  Task task{std::move(value.operation), std::move(value.expected), std::move(value.recorded_at), value.timestamp, {}};
+  DailySource source{std::move(value.timezone), {}, std::move(value.row_days)};
+  source.partitions.reserve(value.partitions.size());
+  for(auto& part : value.partitions) source.partitions.push_back({std::move(part.day), std::move(part.fresh_base), {}});
+  return run_task({root_, lease::access::make_ro(std::as_const(key_->value)), std::move(task), std::move(source)});
+}
+
 }

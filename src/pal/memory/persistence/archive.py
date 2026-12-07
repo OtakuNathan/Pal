@@ -269,12 +269,12 @@ class HistoryArchiveStore:
                     self.root, batch["timezone"])
                 if batch.get("range_task_version") == 1:
                     assert self._outbox is not None and self._range_writer is not None and expected is not None
-                    commands = self._range_writer.daily_values(writer, batch)
-                    (raw_stage, receipt, ranges), proofs = self._outbox.complete_daily(
-                        batch["operation_id"], expected, batch["timezone"], commands)
+                    days, commands = self._range_writer.calendar_values(writer, batch)
+                    (raw_stage, receipt, ranges), proofs = self._outbox.complete_calendar(
+                        batch["operation_id"], expected, batch["timezone"], days, commands)
                     stage = TaskStage(raw_stage)
                     if stage in (TaskStage.VALIDATION, TaskStage.PUBLISH, TaskStage.RETIRE, TaskStage.COMPLETE):
-                        self._range_writer.accept_daily_receipt(writer, commands, proofs, ranges)
+                        self._range_writer.accept_calendar_receipt(writer, commands, proofs, ranges)
                     if stage in (TaskStage.VALIDATION, TaskStage.PUBLISH):
                         raise ValueError("native archive task failure returned a successful range receipt")
                     self._outbox._check(receipt, committed=True)
