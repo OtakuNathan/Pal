@@ -357,3 +357,10 @@ MessagePack buffer, with the fixed cursor envelope authored from typed
 index facts directly. The old canonical per-row encoder and exact
 cursor semantics remain; no complete changed-record DOM is constructed.
 The same bounded writer is used for explicit cold reset recovery.
+
+The Native Journal distinguishes ordinary durable reads from resident
+recovery reads (`PERSISTENCE_RECOVERY_VIEW_ENABLED=1`). Recovery marks
+saved active turns interrupted in the detached view on the storage
+owner, preserving original indexed records and every message value.
+Only the explicit recovery/rebase transaction may persist that view.
+Python startup does not deep-copy the history to mark interruption.

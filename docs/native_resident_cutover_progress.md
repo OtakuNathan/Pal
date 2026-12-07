@@ -2594,3 +2594,43 @@ Old binary copy removed. These are synthetic native capture measurements,
 not end-to-end resident or model throughput claims.
 
 General checkpoint coordinator and cold restore ownership still remain.
+
+## 2026-12-07 — Native resident recovery snapshot view
+
+Implementation `be4107ee`, isolated build source `656d1c1d`.
+The journal now distinguishes ordinary authenticated durable read from
+explicit resident recovery read. The existing FF storage owner restores
+the detached indexed snapshot and marks saved active turns interrupted
+with the established restart reason while reconstructing their records.
+The indexed durable authority, cursor, message values, references and
+other module payloads are not changed; no new disk write occurs until
+the existing restore/rebase transaction. The same typed view is
+available through blocking and async Portal commands, with capability
+`PERSISTENCE_RECOVERY_VIEW_ENABLED=1`. No new state machine.
+
+Resident startup consumes the recovered view directly rather than
+deep-copying the entire Python snapshot to mark the turn state. On
+native manifest schema upgrade, only the admitted outer header/module
+map changes; no payload deepcopy is needed. The legacy oracle remains
+in the persistence adapter. The broader portable message normalization
+and candidate installation still remain at the cold restore boundary.
+
+Actual extension and exception-disabled storage driver rebuilt.
+184 focused pytest passed without skips, including native recovery
+vs portable byte-value parity on malformed/missing legacy metadata,
+both journal modes, empty recovery, unchanged durable head, subsequent
+unchanged save, and an isolated resident application fixture that
+forbids portable transformation/deepcopy on native journal recovery
+for both current and readable older module schemas. The fixture is
+not the independent native resident executable gate. Eight selected
+CTest passed; mypy checked 116 sources. Native standalone journal
+Memcheck: zero errors, zero definite/indirect/possible loss, 200
+reachable bytes.
+
+An additional architecture check returned 187 passed and one failure:
+existing runtime import cycle `execution.file_edit` ->
+`execution.native_file_text` -> `execution.file_edit`. The identical
+failure was independently reproduced from pre-change isolated HEAD
+`e50dcdd4` using the committed test and source archive; this change
+does not modify those modules. The all-repository architecture gate
+is not green. No full cutover acceptance, push or activation.
