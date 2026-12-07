@@ -413,7 +413,10 @@ class NativeCatalogCode(IntEnum):
 
 CatalogGenerationRules = tuple[int, int, tuple[str, ...] | None, str]
 CatalogBudgetRules = tuple[int, int, int, int, bool]
-CatalogueMetadataDeclaration = tuple[tuple[bool, bool, bool, bool, bool], bool, ReplayBindings]
+CatalogueMetadataDeclaration = (
+    tuple[tuple[bool, bool, bool, bool, bool], bool, ReplayBindings, str]
+    | tuple[tuple[bool, bool, bool, bool, bool], bool, ReplayBindings]
+)
 CatalogEndpointFacts = (
     tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules, CatalogBudgetRules, HistoryAdmissionValue, bool, RecoveryRules, tuple[str, str, str], CatalogueMetadataDeclaration]
     | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules, CatalogBudgetRules, HistoryAdmissionValue, bool, RecoveryRules, tuple[str, str, str]]
@@ -1773,7 +1776,7 @@ class NativeModelHost:
                                     and callable(getattr(self._binding, "read_catalogue_view", None)))
         self.owns_catalogue_cache_snapshot = (getattr(binding_module, "MODEL_CATALOGUE_CACHE_SNAPSHOT_ENABLED", 0) == 1
             and callable(getattr(self._binding, "read_catalogue_cache_snapshot", None)))
-        self.owns_catalogue_metadata = (getattr(binding_module, "MODEL_CATALOGUE_METADATA_ENABLED", 0) == 1
+        self.owns_catalogue_metadata = (getattr(binding_module, "MODEL_CATALOGUE_METADATA_ENABLED", 0) == 2
             and callable(getattr(self._binding, "read_catalogue_metadata", None)))
         self.owns_catalogue_switch = self.owns_selection_settings and callable(getattr(self._binding, "assess_catalogue_switch", None))
         try:
@@ -3649,6 +3652,33 @@ class NativeModelHost:
                     for levels in relation.values())):
                 raise NativeBudgetError(BudgetCode.INVALID, "invalid native model metadata effort receipt")
             facts["effort_append_from"] = {key: tuple(levels) for key, levels in relation.items()}
+        for field in ("context_window", "max_output_tokens", "max_output_tokens_upper_limit"):
+            if field not in facts:
+                raise NativeBudgetError(BudgetCode.INVALID, "missing native model presentation limit")
+            raw = facts[field]
+            if raw is not None:
+                if type(raw) is not str or not raw or raw[0] not in "123456789" or not raw.isascii() or not raw.isdecimal():
+                    raise NativeBudgetError(BudgetCode.INVALID, "invalid native model presentation limit")
+                try:
+                    facts[field] = int(raw)
+                except ValueError as error:
+                    raise NativeBudgetError(BudgetCode.INVALID, "invalid native model presentation limit") from error
+        if (any(type(facts.get(field)) is not bool for field in (
+                "supports_streaming", "supports_tools", "supports_vision", "direct_projection"))
+                or any(not isinstance(facts.get(field), list) or any(type(item) is not str for item in facts[field])
+                       for field in ("input_modalities", "output_modalities", "thinking_levels"))
+                or "default_thinking_level" not in facts
+                or (facts["default_thinking_level"] is not None and type(facts["default_thinking_level"]) is not str)):
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native model presentation facts")
+        try:
+            capabilities = json.loads(facts.pop("capabilities_wire"))
+        except (KeyError, TypeError, ValueError) as error:
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native model presentation capabilities") from error
+        if not isinstance(capabilities, dict):
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native model presentation capabilities")
+        if facts.pop("direct_projection"):
+            capabilities["_pal_native_direct_projection"] = True
+        facts["capabilities"] = capabilities
         return selected, facts
 
     def configure_catalog(self, expected_generation: int, entries: tuple[CatalogEndpointFacts, ...]) -> NativeCatalogReceipt:

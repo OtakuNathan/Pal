@@ -700,7 +700,6 @@ finally:
 def test_committed_public_metadata_uses_native_catalogue(native_module, tmp_path, monkeypatch):
     from pal.llm import runtime as runtime_module
     from pal.llm.native_model_service import NativeBudgetError, BudgetCode
-    from pal.llm.transport_contracts import LLMEndpointSpecStaleError
 
     def forbidden(*args, **kwargs):
         pytest.fail("committed metadata recomputed policy or invoked a provider")
@@ -710,7 +709,10 @@ def test_committed_public_metadata_uses_native_catalogue(native_module, tmp_path
     host.configure_secrets(tmp_path)
     settings = NativeRuntimeSettingsRepository(host, path)
     settings.set_active_llm_endpoint_id("a")
-    sources = (endpoint("b"), endpoint("a"), endpoint("c", model="gpt-5.6-sol"))
+    wide = 2**1200
+    sources = (endpoint("b"), endpoint("a", capabilities_blob={
+        "prompt_cache": {"enabled": False}, "catalog_extension": {"wide": wide, "exact": "中文"},
+    }), endpoint("c", model="gpt-5.6-sol"))
     invoker = ShapeEndpointInvoker(
         transport=DirectEndpointTransport(credential_resolver=forbidden),
         native_model_host=host, native_model_auto=True, native_model_required=True,
@@ -733,7 +735,15 @@ def test_committed_public_metadata_uses_native_catalogue(native_module, tmp_path
         row = next(row for row in declared if row[0] == "a")
         assert facts["replay_compatible_bindings"] == [list(item) for item in row[15][2]]
         assert facts["replay_compatible_bindings"]
-        invalid = tuple((*row[:15], (*row[15][:2], ())) if row[0] == "a" else row for row in declared)
+        assert facts["capabilities"]["catalog_extension"]["wide"] == wide
+        assert facts["context_window"] == sources[1].context_window
+        invalid = tuple((*row[:15], (*row[15][:2], (), row[15][3])) if row[0] == "a" else row for row in declared)
+        assert host.configure_catalog(generation, invalid).code is NativeCatalogCode.INVALID
+        assert host.read_catalogue_metadata(generation, "a") == (selected, facts)
+        import json
+        malformed = json.loads(row[15][3])
+        malformed["thinking_levels"] = ["foreign-level"]
+        invalid = tuple((*row[:15], (*row[15][:3], json.dumps(malformed))) if row[0] == "a" else row for row in declared)
         assert host.configure_catalog(generation, invalid).code is NativeCatalogCode.INVALID
         assert host.read_catalogue_metadata(generation, "a") == (selected, facts)
         with pytest.raises(NativeBudgetError) as stale:
@@ -750,6 +760,9 @@ def test_committed_public_metadata_uses_native_catalogue(native_module, tmp_path
             patch.setattr(invoker, "model_binding_policy", forbidden)
             patch.setattr(runtime, "_enabled_endpoints_for_preference", forbidden)
             patch.setattr(runtime, "_effort_policy_facts", forbidden)
+            patch.setattr(runtime, "_endpoint_by_id", forbidden)
+            patch.setattr(runtime, "_native_direct_for", forbidden)
+            patch.setattr(runtime_module, "endpoint_output_upper_limit", forbidden)
             assert [runtime.metadata(preferred_endpoint_id=key).to_payload()
                     for key in preferred] == expected
         assert rows(path) == before
@@ -791,9 +804,23 @@ finally:
                     left.pop("effort_append_from", None)
                 assert left == right
 
+        # Committed public display belongs to Native, not the mutable
+        # resolver DTO. This cannot authorize a generation.
         runtime.endpoint_resolver.endpoints = sources[:1]
-        with pytest.raises(LLMEndpointSpecStaleError, match="presentation"):
-            runtime.metadata(preferred_endpoint_id="a")
+        assert runtime.metadata(preferred_endpoint_id="a").to_payload() == expected[1]
+        sources[0].context_window = 150000
+        sources[0].capabilities_blob = {"catalog_extension": {"changed": True}}
+        assert runtime.metadata(preferred_endpoint_id="b").to_payload() == expected[2]
+        runtime.endpoint_resolver.endpoints = sources
+        runtime.refresh_llm_endpoints()
+        assert runtime.cache_profile_generation > generation
+        refreshed = runtime.metadata(preferred_endpoint_id="b").to_payload()
+        assert refreshed["context_window"] == 150000
+        assert refreshed["capabilities"]["catalog_extension"] == {"changed": True}
+        assert expected[2]["context_window"] != 150000
+        with pytest.raises(NativeBudgetError) as stale:
+            host.read_catalogue_metadata(generation, "b")
+        assert stale.value.code is BudgetCode.STALE_CATALOG
     finally:
         runtime.close()
         host.close()

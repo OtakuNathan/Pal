@@ -478,8 +478,8 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogUpd
       }
       if(PyTuple_GET_SIZE(row) == 16) {
         auto* meta = PyTuple_GET_ITEM(row, 15);
-        if(!catalog_py_detail::tuple(meta, 3) || !catalog_py_detail::tuple(PyTuple_GET_ITEM(meta, 0), 5) ||
-           !PyBool_Check(PyTuple_GET_ITEM(meta, 1)) || !PyTuple_CheckExact(PyTuple_GET_ITEM(meta, 2)))
+        if((!catalog_py_detail::tuple(meta, 3) && !catalog_py_detail::tuple(meta, 4)) || !catalog_py_detail::tuple(PyTuple_GET_ITEM(meta, 0), 5) || !PyBool_Check(PyTuple_GET_ITEM(meta, 1)) ||
+           !PyTuple_CheckExact(PyTuple_GET_ITEM(meta, 2)))
           return {};
         HostPublicMetadataDeclaration declaration{};
         for(Py_ssize_t j = 0; j < 5; ++j) {
@@ -497,6 +497,13 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogUpd
           auto model = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(entry, 2));
           if(!shape || !endpoint || !model) return {};
           declaration.ordered_bindings.push_back({std::move(*shape), std::move(*endpoint), std::move(*model)});
+        }
+        if(PyTuple_GET_SIZE(meta) == 4) {
+          auto presentation = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(meta, 3));
+          if(!presentation) return {};
+          auto parsed = ::pal::native_v1::ir::parse_json(*presentation);
+          if(std::holds_alternative<::pal::native_v1::ir::Error>(parsed)) return {};
+          declaration.presentation.emplace(std::get<::pal::native_v1::ir::Json>(std::move(parsed)));
         }
         facts.public_declaration.emplace(std::move(declaration));
       }

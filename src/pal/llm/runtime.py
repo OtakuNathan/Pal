@@ -400,6 +400,22 @@ class LLMRuntime:
                 raise LLMTransportError("native endpoint omitted its budget rules")
             budget_rules = (route.physical_window, route.max_input or 0, route.standard_input or 0,
                             endpoint.context_window or 0, bool(route.counter))
+            presentation = {
+                "context_window": str(endpoint.context_window) if endpoint.context_window is not None else None,
+                "max_output_tokens": str(endpoint.max_output_tokens) if endpoint.max_output_tokens is not None else None,
+                "max_output_tokens_upper_limit": str(upper) if (upper := endpoint_output_upper_limit(endpoint)) is not None else None,
+                "supports_streaming": bool(endpoint.supports_streaming),
+                "supports_tools": bool(endpoint.supports_tools),
+                "supports_vision": bool(endpoint.supports_vision),
+                "input_modalities": list(endpoint.input_modalities_blob or ()),
+                "output_modalities": list(endpoint.output_modalities_blob or ()),
+                # Open catalog-only JSON remains lossless even outside the
+                # native protocol's numeric range.
+                "capabilities_wire": json.dumps(thaw_json(dict(endpoint.capabilities_blob or {})), separators=(",", ":")),
+                "thinking_levels": list(levels),
+                "default_thinking_level": endpoint.default_thinking_level,
+                "direct_projection": bool(invoker.native_direct_projection),
+            }
             rows.append((endpoint.endpoint_id,
                 self._endpoint_config_digest(endpoint, adapter_identity=adapters[endpoint.endpoint_id].identity,
                     replay_bindings=bindings), origin, stub, supports, supports, append, levels, replay_policy, rules, budget_rules, native_history_admission(host, binding, policy).wire(), bool(endpoint.supports_vision),
@@ -409,7 +425,8 @@ class LLMRuntime:
                                 ensure_ascii=False, allow_nan=False, separators=(",", ":"))),
                     ((instructions["supports_request_instructions"], instructions["supports_response_instructions"],
                       instructions["supports_suffix_instructions"], instructions["supports_turn_scoped_instructions"],
-                      instructions["supports_interaction_instructions"]), not stub, replay_policy[4])))
+                      instructions["supports_interaction_instructions"]), not stub, replay_policy[4],
+                     json.dumps(presentation, ensure_ascii=True, separators=(",", ":")))))
         return tuple(rows)
 
     @staticmethod
@@ -2191,10 +2208,9 @@ class LLMRuntime:
                     if exc.code is BudgetCode.STALE_CATALOG:
                         raise LLMEndpointSpecStaleError(exc.diagnostic) from exc
                     raise LLMRequestPreparationError(exc.diagnostic) from exc
-                endpoint = self._endpoint_by_id(native_facts["endpoint_id"]) if native_facts is not None else None
-                if native_facts is not None and (endpoint is None or endpoint.model_id != native_facts["model_id"]
-                        or endpoint.wire_shape != native_facts["wire_shape"]):
-                    raise LLMEndpointSpecStaleError("native model metadata presentation identity changed")
+                if native_facts is not None:
+                    return native_facts
+                endpoint = None
         else:
             endpoints = self._enabled_endpoints_for_preference(
                 preferred_endpoint_id=preferred_endpoint_id,
@@ -2219,9 +2235,7 @@ class LLMRuntime:
                 "default_thinking_level": None,
             }
         policy_facts: dict[str, Any]
-        if native_facts is not None:
-            policy_facts = native_facts
-        elif self._native_model_required() and not _is_stub_endpoint(endpoint):
+        if self._native_model_required() and not _is_stub_endpoint(endpoint):
             # The same selected assembly that admits the codec options is
             # authoritative for the public prompt capability facts.
             assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
@@ -2234,7 +2248,7 @@ class LLMRuntime:
         else:
             policy_facts = {**self._effort_policy_facts(endpoint), **self._portable_instruction_facts(endpoint)}
         return {
-            "route_origin": native_facts["route_origin"] if native_facts is not None else native_origin(endpoint),
+            "route_origin": native_origin(endpoint),
             **policy_facts,
             "endpoint_id": endpoint.endpoint_id,
             "model_id": endpoint.model_id,
@@ -2252,7 +2266,7 @@ class LLMRuntime:
                 **({"_pal_native_direct_projection": True}
                    if self._native_direct_for(endpoint) else {}),
             },
-            "replay_compatible_bindings": native_facts["replay_compatible_bindings"] if native_facts is not None else compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints),
+            "replay_compatible_bindings": compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints),
             "thinking_levels": list(endpoint.thinking_levels_blob or ()),
             "default_thinking_level": endpoint.default_thinking_level,
         }

@@ -20,6 +20,45 @@ class EndpointConfigurationService {
     } else if(before.supports_effort_updates != after.supports_effort_updates || before.effort_append != after.effort_append) return false;
     return std::includes(after.declared_levels.begin(), after.declared_levels.end(), before.declared_levels.begin(), before.declared_levels.end());
   }
+  static bool append_public_presentation(HostEndpointFacts const& row, ir::Json presentation, ir::Json& facts) {
+    constexpr std::array<std::string_view, 12> fields{
+        "context_window", "max_output_tokens", "max_output_tokens_upper_limit", "supports_streaming", "supports_tools", "supports_vision",
+        "input_modalities", "output_modalities", "capabilities_wire", "thinking_levels", "default_thinking_level", "direct_projection"};
+    if(!presentation.is_object() || presentation.size() != fields.size()) return false;
+    for(auto field : fields) if(!presentation.contains(field)) return false;
+    for(auto field : {"context_window", "max_output_tokens", "max_output_tokens_upper_limit"}) {
+      auto const& value = presentation[field];
+      // Public configured limits are not necessarily the native protocol
+      // ceiling. Retain their exact decimal spelling, without narrowing.
+      if(!value.is_null()) {
+        if(!value.is_string()) return false;
+        auto const& text = value.get_ref<std::string const&>();
+        if(text.empty() || text.front() < '1' || text.front() > '9' ||
+           !std::ranges::all_of(text, [](char ch) { return ch >= '0' && ch <= '9'; })) return false;
+      }
+    }
+    for(auto field : {"supports_streaming", "supports_tools", "supports_vision", "direct_projection"})
+      if(!presentation[field].is_boolean()) return false;
+    if(row.supports_vision && presentation["supports_vision"] != *row.supports_vision) return false;
+    for(auto field : {"input_modalities", "output_modalities", "thinking_levels"}) {
+      auto const& value = presentation[field];
+      if(!value.is_array() || !std::ranges::all_of(value, [](auto const& item) { return item.is_string(); })) return false;
+    }
+    auto levels = presentation["thinking_levels"].get<std::vector<std::string>>();
+    std::sort(levels.begin(), levels.end());
+    if(levels != row.declared_levels) return false;
+    auto const& level = presentation["default_thinking_level"];
+    if(!level.is_null() && !level.is_string()) return false;
+    if(row.generation_rules && (level.is_null() ? std::string{} : level.get<std::string>()) != row.generation_rules->default_level) return false;
+    auto const& wire = presentation["capabilities_wire"];
+    if(!wire.is_string()) return false;
+    auto const& document = wire.get_ref<std::string const&>();
+    // The cold spec adapter supplies already validated open JSON. Keep its
+    // exact numeric lexemes, including values beyond native numeric range.
+    if(document.size() < 2 || document.front() != '{' || document.back() != '}' || !ir::valid_utf8(document)) return false;
+    for(auto it = presentation.begin(); it != presentation.end(); ++it) facts[it.key()] = std::move(it.value());
+    return true;
+  }
   static bool freeze_public_metadata(HostEndpointFacts& row) {
     row.public_metadata.reset();
     if(!row.public_declaration) return true;
@@ -45,6 +84,7 @@ class EndpointConfigurationService {
       for(auto const& [target, sources] : row.effort_append) relation[target] = sources;
       facts["effort_append_from"] = std::move(relation);
     }
+    if(declaration.presentation && !append_public_presentation(row, *declaration.presentation, facts)) return false;
     if(ir::validate_wire_json(facts)) return false;
     row.public_metadata.emplace(facts.dump());
     return true;

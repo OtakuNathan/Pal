@@ -78,6 +78,9 @@ struct HostPublicMetadataDeclaration {
   std::array<bool, 5> instructions;
   bool effort_relation;
   std::vector<replay::Binding> ordered_bindings;
+  // Public display only, including a lossless opaque capability document.
+  // No field in this descriptor grants provider or replay admission.
+  std::optional<ir::Json> presentation;
 };
 struct HostEndpointFacts {
   std::string endpoint, digest, replay_origin;

@@ -64,17 +64,19 @@ catalogue. The portable model-hook precedence remains confined to the
 portable profile. Actual cache semantics and provider-specific strategy
 are unchanged and still belong to the selected model assembly/shape.
 
-Model-host ABI 126 captures the bound model's public instruction and
-effort facts with the same committed catalogue generation
-(`MODEL_CATALOGUE_METADATA_ENABLED=1`). The frozen metadata receipt
-retains the public replay binding order while requiring its set to
-equal the existing admitted replay policy. Actual replay and generation
-guards are unchanged. Public metadata reads do not call the model
-strategy or recalculate replay compatibility in Python. The facade
-joins already admitted endpoint presentation fields by identity; missing
-or stale presentation identity is an explicit refusal. Legacy explicit
-low-level catalogue fixtures without a declaration cannot produce a
-native metadata receipt.
+Model-host ABI 127 captures the bound model's public instruction,
+effort and complete endpoint presentation facts with the same committed
+catalogue generation (`MODEL_CATALOGUE_METADATA_ENABLED=2`). The frozen
+metadata receipt retains the public replay binding order while requiring
+its set to equal the existing admitted replay policy. Actual replay and
+generation guards are unchanged. The typed presentation fields are
+checked at candidate publication; configured display limits retain
+exact decimal spelling and open capability JSON remains opaque and
+lossless. Public metadata reads do not call the model strategy,
+recalculate replay compatibility or join a mutable Python resolver DTO.
+The Python adapter decodes the detached presentation document only.
+Explicit low-level catalogue fixtures without the full presentation
+declaration cannot produce a complete public metadata receipt.
 
 The strict resident also binds the native usage ledger on the existing
 model FF lane. Successful logical requests, separate provider attempts,

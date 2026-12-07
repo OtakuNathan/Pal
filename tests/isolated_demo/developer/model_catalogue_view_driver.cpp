@@ -19,9 +19,14 @@ int main() {
       "fixture", "https://fixture.invalid", {{"enabled", false}, {"origin", "old"}, {"generation", "old"}, {"opaque", {{"wide", std::uint64_t(1) << 63}}}}};
   a.replay_policy->accepted.insert(a.replay_policy->target);
   a.replay_policy->accepted.insert(b.replay_policy->target);
-  a.public_declaration = m::HostPublicMetadataDeclaration{{true, false, true, false, false}, true,
-      {b.replay_policy->target, a.replay_policy->target}};
+  a.public_declaration = m::HostPublicMetadataDeclaration{{true, false, true, false, false}, true, {b.replay_policy->target, a.replay_policy->target}};
   b.public_declaration = m::HostPublicMetadataDeclaration{{false, false, false, false, false}, false, {}};
+  auto opaque = std::string("{\"wide\":1") + std::string(400, '0') + "}";
+  a.public_declaration->presentation = ir::Json{{"context_window", "100000"}, {"max_output_tokens", "4096"},
+      {"max_output_tokens_upper_limit", "184467440737095516160"}, {"supports_streaming", true},
+      {"supports_tools", true}, {"supports_vision", false}, {"input_modalities", ir::Json::array({"text"})},
+      {"output_modalities", ir::Json::array({"text"})}, {"capabilities_wire", opaque},
+      {"thinking_levels", ir::Json::array()}, {"default_thinking_level", nullptr}, {"direct_projection", true}};
   auto pending = owner.prepare({0, {b, a}});
   if(owner.cache_snapshot({0}).snapshot != "{}") return 8;
   auto empty = owner.catalogue_view({0}, "a");
@@ -45,18 +50,26 @@ int main() {
   auto decoded = ir::parse_json(*metadata.snapshot);
   if(std::holds_alternative<ir::Error>(decoded)) return 17;
   auto public_facts = std::get<ir::Json>(std::move(decoded));
-  if(public_facts["endpoint_id"] != "a" || public_facts["route_origin"] != "origin-a" ||
-     public_facts["supports_request_instructions"] != true || public_facts["supports_response_instructions"] != false ||
-     public_facts["effort_append_from"] != ir::Json::object() ||
-     public_facts["replay_compatible_bindings"] != ir::Json::array({ir::Json::array({"other-shape", "b", "second"}),
-                                                                  ir::Json::array({"fixture-shape", "a", "first"})})) return 18;
+  if(public_facts["endpoint_id"] != "a" || public_facts["route_origin"] != "origin-a" || public_facts["supports_request_instructions"] != true ||
+     public_facts["supports_response_instructions"] != false || public_facts["effort_append_from"] != ir::Json::object() ||
+     public_facts["replay_compatible_bindings"] !=
+         ir::Json::array({ir::Json::array({"other-shape", "b", "second"}), ir::Json::array({"fixture-shape", "a", "first"})}))
+    return 18;
+  if(public_facts["context_window"] != "100000" || public_facts["capabilities_wire"] != opaque ||
+     public_facts["max_output_tokens_upper_limit"] != "184467440737095516160" || public_facts["direct_projection"] != true) return 22;
+  auto incompatible = a;
+  (*incompatible.public_declaration->presentation)["thinking_levels"] = ir::Json::array({"foreign"});
+  if(owner.prepare({1, {incompatible}}).receipt.code != m::HostCatalogCode::invalid ||
+     owner.metadata_snapshot({1, std::nullopt, false}, "a").snapshot != metadata.snapshot) return 23;
   auto wrong = a;
   wrong.public_declaration->ordered_bindings.pop_back();
   if(owner.prepare({1, {wrong}}).receipt.code != m::HostCatalogCode::invalid ||
-     owner.metadata_snapshot({1, std::nullopt, false}, "a").snapshot != metadata.snapshot) return 19;
+     owner.metadata_snapshot({1, std::nullopt, false}, "a").snapshot != metadata.snapshot)
+    return 19;
   auto absent = owner.metadata_snapshot({1, "missing", false}, "a");
   if(absent.code != m::HostCatalogCode::ok || absent.selected != "a" || absent.snapshot ||
-     owner.metadata_snapshot({0, std::nullopt, false}, "a").code != m::HostCatalogCode::stale) return 20;
+     owner.metadata_snapshot({0, std::nullopt, false}, "a").code != m::HostCatalogCode::stale)
+    return 20;
   auto bad = a;
   bad.cache_declaration->options = ir::Json::array();
   if(owner.prepare({1, {bad}}).receipt.code != m::HostCatalogCode::invalid || owner.cache_snapshot({1}).snapshot != cache.snapshot) return 11;
