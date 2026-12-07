@@ -3516,3 +3516,16 @@ metadata restoration slice (606c8c00). See
 `experiments/native_core/MIGRATION_VERIFICATION.md` for the actual
 build and earlier parity records. The Python outer checkpoint
 coordinator and other full Resident completion gates remain open.
+
+## 2026-12-07 — Native metadata ledger capture and restore
+
+The version 4 memory metadata owner adds an immutable owning native
+checkpoint capture. Native journal submission consumes that value
+directly through Portal; no Python compaction-receipt reconstruction.
+The existing FF storage lane and transaction remain unchanged. A later
+mutation cannot change an earlier capture. Both ordinary and archive
+capture and the direct detached restore are verified: 177 focused
+tests, exception-disabled CTest, zero-loss standalone Memcheck, and
+projected contract mypy. See the detailed evidence for ddbb2102.
+This is the completed ledger boundary, not the independent Resident
+graph or the remaining Stage 4 outer coordinator.

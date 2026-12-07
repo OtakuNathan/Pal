@@ -7938,3 +7938,42 @@ The ledger remains a passive native owner. This removes the restore
 round-trip, not the Python outer snapshot coordinator or all of the
 checkpoint capture DTO boundary. No new performance claim or live
 activation is made.
+
+### Detached native memory metadata capture (ddbb2102)
+
+`PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED=4` now captures an
+immutable owning write value directly from the resident-affine ledger,
+with the existing typed history cut facts. Portal holds a detached
+capsule; the journal converter copies an owning native write value into
+the existing FF storage operation. Neither a naked borrow into the
+live ledger nor a mutable Python copy survives the boundary. Explicit
+portable tuple fixtures remain admitted by the same schema writer.
+The normal native checkpoint and archive capture no longer read the
+whole ledger as CompactionReceipt DTOs or re-author WriteQuery in Python.
+A later owner mutation or owner destruction cannot change the capture;
+an explicit portable reader can still serialize the detached value.
+There is no change to existing journal admission, reference protections,
+effect ordering, authorization or generated lifecycle topology.
+
+- **177 focused tests passed:** native metadata owner/codec, cold history,
+  mapped journal, native archive checkpoint, runtime state, native
+  manifest and profile. The real journal fixture covers blocking and
+  async storage, ordinary and archive capture, forbids both Python ledger
+  export and WriteQuery authoring, and publishes the original captured
+  state after live metadata advances. Portable journal reads match the
+  established schema; unchanged writes and rebases retain prior
+  behavior; duplicate metadata authority is refused.
+- Explicit native capture tests cover owner mutation/destruction,
+  wrong thread and version refusal, unattached cut and exact receipt.
+  Native restore still matches the independent pinned legacy process.
+- Exception-disabled standalone metadata driver passed CTest;
+  unsuppressed Memcheck: all 622 allocations freed, 0 bytes at exit,
+  0 errors.
+- Projected domain contract mypy: 120 source files passed.
+  No generated state-machine relation has changed.
+
+Actual extension SHA-256:
+`78b5d57218628b8fe359eb30e8a3d9f61b3b28f4158212e37cb8a5327b4e8f94`.
+This closes both normal capture and restore DTO round-trips for the
+metadata ledger, not the entire native checkpoint coordinator.
+No live activation, full resident completion or performance claim.
