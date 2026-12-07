@@ -331,3 +331,14 @@ old references and does not speculate. The existing portable restore
 normalization still receives the explicitly materialized copy on
 that cold path. Native capture encoding remains in C++; the native
 binding requires `HISTORY_RESET_ARCHIVE_ENABLED=2`.
+
+Reset recovery receipt v3 retains immutable native message-series
+pins and detached turn headers rather than eagerly encoding the
+complete recovery buffer. Each row's exact MessagePack extent
+and reference facts are validated before reset with the existing
+encoder, but packed bytes are allocated only for explicit cold
+rollback. The archive is projected from these same pinned records.
+Cold read emits the same complete checkpoint bytes into a reserved
+buffer, without constructing a full intermediate checkpoint DOM.
+The 256 MiB transfer limit and portable cold recovery semantics
+are unchanged.

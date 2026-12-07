@@ -2464,3 +2464,60 @@ Remaining: native recovery import/rollback normalization, deferred
 native capture encoding if appropriate, checkpoint/offload ownership,
 historical timestamp comparison and independent resident composition.
 No full-resident acceptance, remote CI, push or activation.
+
+## 2026-12-07 — Deferred native reset recovery encoding
+
+Implementation `6e006937`, isolated build source `d6a65018`.
+The native reset recovery capsule now owns detached turn headers and
+the already immutable native message-series pins, rather than an
+eagerly packed complete recovery buffer. Preparation validates each
+visible native record with the existing checkpoint encoder, and
+measures its exact MessagePack size using the actual library writer
+against a bounded counting sink. Each temporary row is discarded
+immediately; the exact full envelope and array header are counted
+before reset. The existing 256 MiB recovery and reference limits are
+unchanged. The archive projection consumes these same pinned series,
+including a captured active draft, rather than reading the live
+table twice. No new live mutability, owner access or disk format.
+
+Only explicit cold rollback encodes the recovery proof. It reserves
+the exact validated extent, emits the shared envelope, and appends
+the canonical records using the library writer, with no complete
+intermediate checkpoint DOM. It checks count, measured size and
+header boundaries; a mismatched extent refuses. Byte-for-byte
+equality with the existing complete checkpoint is tested, including
+after history removal and active draft replacement. The existing
+portable recovery normalization remains the cold adapter.
+`HISTORY_RESET_ARCHIVE_ENABLED=3` requires the typed-record proof;
+the internal capsule type is versioned. No new lifecycle machine.
+
+- Actual Portal extension, exception-disabled turn-table and model-left
+  drivers rebuilt. 314 focused pytest passed without skips; isolated
+  mypy: 116 sources clean. Eight selected native CTests passed.
+  Standalone driver exercises count limit/refusal, MessagePack
+  array boundaries 15/16 and 65535/65536, complete checkpoint byte
+  equality for 0/1/15/16/257 turns, active draft immutability and
+  invalid cold-proof extent refusal. Memcheck zero errors and zero
+  definite/indirect/possible loss, 4,424 reachable bytes.
+- Actual CPython extension/capsule Memcheck with the same raw synthetic
+  nonempty record and matched scripts, 1 vs 100 complete iterations:
+  both report 172,520 definite bytes (3,142 blocks), zero indirect,
+  432 possible, 172,757 reachable, and 952 error contexts with no
+  added suppressions. No incremental definite/indirect loss or
+  error growth in this exercise; CPython process is not leak-free.
+- Matched local benchmark, five alternating fresh processes per ABI,
+  96 turns with 256 KiB of non-archive context each (24 MiB) and a
+  small visible message. Same build profile and synthetic input.
+  ABI 2 vs final ABI 3 medians: 19.22 vs 4.40 ms capture;
+  additional current RSS 49.21 vs 1.18 MiB; additional VmHWM
+  56.46 vs 1.18 MiB. Reproduction script
+  `experiments/native_core/history/benchmark_reset_recovery.py`;
+  raw samples at build/native-cutover-channel-record/
+  reset-recovery-deferred-final-benchmark.jsonl. This is only reset
+  capture, not an end-to-end resident/model throughput claim.
+  Temporary old extension copy removed.
+
+Native recovery import/rollback normalization, general checkpoint
+coordinator/offload ownership and independent resident composition
+remain. No full stage acceptance, remote CI, push or production
+activation.
