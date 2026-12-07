@@ -247,3 +247,12 @@ and durably replaces only the state field. The exact revised digest
 binds the subsequent task or retirement. A stale predecessor or an
 invalid inventory cannot authorize an effect. Calendar conversion and
 old-file cold checks continue to be explicit adapter work.
+
+The selected ledger also owns staging and reset-target assignment.
+Staging accepts authored canonical JSON once, refuses caller-owned
+publication fields, chooses the version from the actual layout marker,
+and assigns Prepared under the native outbox fence. Repeated staging
+checks the canonical authored fields and rejoins the directory receipt
+without rewriting the ciphertext. A reset target update authenticates
+and edits only its field; a committed target can be rejoined but not
+replaced. No Python read/compare/write round trip is required.

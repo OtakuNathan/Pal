@@ -2047,3 +2047,44 @@ provisioning, calendar conversion, cold changed-file/layout validation,
 checkpoint fact delivery, and existing Python offload. Independent
 resident and whole stage 4 remain incomplete. No whole-stage gate,
 runtime activation, remote CI, or human review snapshot.
+
+## 2026-12-07 — Native archive staging and reset-target authority
+
+Implementation 11c9eb2c; exact isolated integration 24e58ce7 on b497c2bc.
+The selected archive ledger exposes typed stage/reset-target operations
+(ARCHIVE_OUTBOX_ENABLED=6). Python passes the initial canonical authored
+JSON once, not an owner-authored prepared record. Under the single
+native ledger fence, stage rejects caller-supplied publication fields,
+authenticates/validates an existing record and compares its canonical
+authored fields (ignoring owner-only state/version/plan), or constructs
+a new Prepared record from the actual native layout marker. Existing
+legacy task mode is not retroactively changed. An identical stage
+rejoins the directory receipt without rewriting the ciphertext;
+different authored bytes return conflict. Reset target preserves all
+opaque data and updates only the authenticated target field. A
+prepared reset can acquire a different successor; a committed target
+can only be rejoined, never retargeted.
+
+- Actual native extension and archive driver rebuilt in
+  build/native-cutover-channel-record; 109 isolated focused pytest
+  passed without skips. Tests forbid the old Python read/compare/
+  write/sync and layout checks for selected stage and target operations.
+  Exact raw preservation, unchanged repeated ciphertext, 3011-digit
+  opaque integer, caller authority refusal, malformed marker and
+  committed retarget refusal exercised.
+- Five selected native CTests passed. Valgrind of actual outbox
+  driver: zero errors and zero definite/indirect/possible loss,
+  200 bytes still reachable. Mypy 116 sources clean.
+- Generated ArchiveAdmissionPhase conformance checked. Extended its
+  safety model with an abstract reset target and committed-target
+  invariant; actual TLC positive and checkpoint/revision/target-fence
+  mutants passed their declared expectations. Existing range receipt
+  positive and both mutants passed; inventory clean. No changed
+  lifecycle topology or claim that TLC proves disk effects.
+
+The current native archive adapter still authors initial rows from
+the frozen archive capture, provisions the runtime master key,
+supplies calendar/date conversion, validates cold changed files and
+legacy layout, and delivers checkpoint facts and offload. No stage-wide
+or independent resident acceptance; no production activation or
+remote CI.
