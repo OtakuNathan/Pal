@@ -248,7 +248,7 @@ class NativeTableBinding(Protocol):
         tuple[int, str, int, tuple[int, ...], tuple[str, ...], str, str, str], StampTuple | None]: ...
     def prepare_cold_snapshot_packed(self, payload: bytes, repair_root: str) -> tuple[
         tuple[int, str, int, tuple[int, ...], tuple[str, ...], str, str, str], StampTuple | None]: ...
-    def prepare_cold_recovery_records(self, records: bytes, repair_root: str, root: str) -> tuple[
+    def prepare_cold_recovery_packed(self, records: bytes, repair_root: str, root: bytes) -> tuple[
         tuple[int, str, int, tuple[int, ...], tuple[str, ...], str, str, str], StampTuple | None]: ...
     def publish(self, ticket: int) -> tuple[int, str]: ...
     def abort(self, ticket: int) -> tuple[int, str]: ...
@@ -1778,11 +1778,10 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
             self._replay_repair_root)
         return self._cold_receipt(reply, stamp, len(original), raw_root is not None)
 
-    def prepare_cold_recovery(self, history: NativeRecoveryHistory, raw_root: Any) -> NativeColdRestore:
-        reply, stamp = self._native.prepare_cold_recovery_records(
-            history.records, self._replay_repair_root,
-            json.dumps(self._cold_root_value(raw_root), ensure_ascii=False, allow_nan=False, separators=(",", ":")))
-        return self._cold_receipt(reply, stamp, history.count, raw_root is not None)
+    def prepare_cold_recovery(self, history: NativeRecoveryHistory) -> NativeColdRestore:
+        reply, stamp = self._native.prepare_cold_recovery_packed(
+            history.records, self._replay_repair_root, history.history_root)
+        return self._cold_receipt(reply, stamp, history.count, bool(history.history_root))
 
     def _cold_receipt(self, reply: tuple[int, str, int, tuple[int, ...], tuple[str, ...], str, str, str],
                       stamp: StampTuple | None, count: int, has_root: bool) -> NativeColdRestore:
@@ -1854,7 +1853,7 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         raise RuntimeError("native L1 pilot requires a payload-enabled native extension with round ownership") from exc
     if enabled != 1 or not callable(constructor):
         raise RuntimeError("native L1 pilot requires a payload-enabled native extension with round ownership")
-    if getattr(binding, "HISTORY_COLD_RECORD_ENABLED", 0) != 4:
+    if getattr(binding, "HISTORY_COLD_RECORD_ENABLED", 0) != 5:
         raise RuntimeError("native cold history record contract unavailable")
     archive_version = getattr(binding, "HISTORY_ARCHIVE_CHECKPOINT_ENABLED", 0)
     if archive_version != 7:

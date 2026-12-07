@@ -1194,7 +1194,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED", 5) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 2) != 0 ||
        PyModule_AddIntConstant(object, "ARCHIVE_MEMBERSHIP_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "ARCHIVE_OUTBOX_ENABLED", 11) != 0 ||
-       PyModule_AddIntConstant(object, "ARCHIVE_RANGE_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "RESIDENT_MANIFEST_ENABLED", 5) != 0 ||
+       PyModule_AddIntConstant(object, "ARCHIVE_RANGE_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "RESIDENT_MANIFEST_ENABLED", 6) != 0 ||
        PyModule_AddIntConstant(object, "RESIDENT_SNAPSHOT_TRANSACTION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "REPLY_STREAM_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "FROZEN_MODEL_TOOLS_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_NOEXCEPT_ENABLED", model_noexcept) != 0 ||
@@ -1347,7 +1347,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_TEXT_CONTEXT_DIGEST_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_RECORD_ACTION_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_REPLAY_REPAIR_ENABLED", payload_enabled && model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_COLD_RECORD_ENABLED", payload_enabled ? 4 : 0) != 0 ||
+       PyModule_AddIntConstant(object, "HISTORY_COLD_RECORD_ENABLED", payload_enabled ? 5 : 0) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_ACTIVE_RECORD_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_REFERENCE_TURN_ID_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_ROUND_ENABLED", payload_enabled) != 0 ||

@@ -1155,7 +1155,9 @@ void checkpoint_owner_graph() {
     auto shell = storage::decode_value<ir::Json>(std::move(admitted.snapshot));
     check(shell.failure.ok());
     auto& restored = shell.value["modules"]["memory"]["payload"];
-    check(restored.size() == 1 && restored.contains("history_root"));
+    check(restored.is_object() && restored.empty() && !admitted.history_root.empty());
+    auto root_value = storage::decode_value<ir::Json>(admitted.history_root);
+    check(root_value.failure.ok());
     ledger::Owner metadata;
     auto meta = metadata.restore({std::move(admitted.memory_metadata), ledger::Projection::detached_retired});
     TurnTable table;
@@ -1167,7 +1169,7 @@ void checkpoint_owner_graph() {
     check(meta.code == ledger::Code::ok && state.context_epoch == 8 && state.background_ids == std::vector<std::string>{"background"});
     auto refs = read_packed_recovery_references(admitted.history);
     check(bool(refs.outcome));
-    auto prepared = prepare_detached_checkpoint(table, admitted.history, "", restored["history_root"]);
+    auto prepared = prepare_detached_checkpoint_packed(table, admitted.history, "", admitted.history_root);
     check(table.index().keys.empty());
     if(sequence == 2) {
       check(prepared.records.outcome.code == TableCode::schema && !prepared.records.ticket.value && !prepared.stamp);
@@ -1176,19 +1178,19 @@ void checkpoint_owner_graph() {
     check(bool(prepared.records.outcome) && prepared.stamp == OwnerStamp{"fixture", "cut", 1, 0, 5, 7});
     // The old Portal text adapter produces exactly the same private candidate.
     TurnTable legacy;
-    auto old = prepare_detached_checkpoint_text(legacy, admitted.history, "", restored["history_root"].dump());
+    auto old = legacy.prepare_cold_snapshot({{turn("left", "settled", 2, "saved"), turn("right", "settled", 3, "tail")}}, "", root_value.value.dump());
     check(bool(old.records.outcome) && old.stamp == prepared.stamp && old.records.tokens == prepared.records.tokens);
     TurnTable packed;
-    auto whole = prepare_packed_checkpoint(
-        packed, ir::Json::to_msgpack(ir::Json::array({ir::Json::from_msgpack(admitted.history, true, false), restored["history_root"]})), "");
+    auto whole =
+        prepare_packed_checkpoint(packed, ir::Json::to_msgpack(ir::Json::array({ir::Json::from_msgpack(admitted.history, true, false), root_value.value})), "");
     check(bool(whole.records.outcome) && whole.stamp == prepared.stamp);
     check(bool(packed.abort(whole.records.ticket)) && packed.index().keys.empty());
-    auto malformed = prepare_detached_checkpoint_text(packed, {0xc1}, "", "{");
+    auto malformed = prepare_detached_checkpoint_packed(packed, {0xc1}, "", {0xc1});
     check(malformed.records.outcome.code == TableCode::syntax);
     check(bool(table.publish(prepared.records.ticket)) && bool(legacy.publish(old.records.ticket)));
     check(table.index().keys == legacy.index().keys && table.index().keys.size() == 2);
     check(table.read_base("left", table.lookup("left").token).payload == legacy.read_base("left", legacy.lookup("left").token).payload);
-    check(prepare_detached_checkpoint(table, admitted.history, "", restored["history_root"]).records.outcome.code == TableCode::invalid);
+    check(prepare_detached_checkpoint_packed(table, admitted.history, "", admitted.history_root).records.outcome.code == TableCode::invalid);
   }
   writer.close();
   std::filesystem::remove_all(directory, error);

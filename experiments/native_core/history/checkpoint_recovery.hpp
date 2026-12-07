@@ -17,19 +17,17 @@ inline TableColdSnapshotPrepared prepare_detached_checkpoint_value(TurnTable& ta
   payload.push_back(std::move(root));
   return table.prepare_cold_snapshot_value(std::move(payload), std::move(repair_root));
 }
-inline TableColdSnapshotPrepared prepare_detached_checkpoint(TurnTable& table, persistence::Bytes records, std::string repair_root, ir::Json root) {
+inline TableColdSnapshotPrepared prepare_detached_checkpoint_packed(TurnTable& table, persistence::Bytes records, std::string repair_root,
+                                                                    persistence::Bytes root) {
   auto value = persistence::decode_value<ir::Json>(std::move(records));
   if(!value.failure.ok()) return {{{TableCode::syntax, "invalid packed recovery records"}}, {}};
-  return prepare_detached_checkpoint_value(table, std::move(value.value), std::move(repair_root), std::move(root));
-}
-inline TableColdSnapshotPrepared prepare_detached_checkpoint_text(TurnTable& table, persistence::Bytes records, std::string repair_root,
-                                                                  std::string root_payload) {
-  // Retain the established failure precedence: records before root.
-  auto value = persistence::decode_value<ir::Json>(std::move(records));
-  if(!value.failure.ok()) return {{{TableCode::syntax, "invalid packed recovery records"}}, {}};
-  auto root = ir::parse_json(root_payload);
-  if(auto* error = std::get_if<ir::Error>(&root)) return {{table_error(*error)}, {}};
-  return prepare_detached_checkpoint_value(table, std::move(value.value), std::move(repair_root), std::get<ir::Json>(std::move(root)));
+  ir::Json root_value = nullptr;
+  if(!root.empty()) {
+    auto decoded = persistence::decode_value<ir::Json>(std::move(root));
+    if(!decoded.failure.ok() || decoded.value.is_null()) return {{{TableCode::syntax, "invalid packed recovery root"}}, {}};
+    root_value = std::move(decoded.value);
+  }
+  return prepare_detached_checkpoint_value(table, std::move(value.value), std::move(repair_root), std::move(root_value));
 }
 inline TableRead read_packed_recovery_references(persistence::Bytes bytes) {
   auto decoded = persistence::decode_value<ir::Json>(std::move(bytes));

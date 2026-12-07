@@ -411,11 +411,12 @@ public:
       return history::prepare_packed_checkpoint(table, std::move(input.bytes), std::move(repair_root));
     });
   }
-  auto prepare_cold_recovery_records(::pal::native_v1::persistence::PackedValue records, std::string repair_root, std::string root_payload) {
+  auto prepare_cold_recovery_packed(::pal::native_v1::persistence::PackedValue records, std::string repair_root,
+                                    ::pal::native_v1::persistence::PackedValue root) {
     using namespace ::pal::native_v1;
     return write_owner([records = std::move(records), repair_root = std::move(repair_root),
-                        root_payload = std::move(root_payload)](Table& table) mutable -> history::TableColdSnapshotPrepared {
-      return history::prepare_detached_checkpoint_text(table, std::move(records.bytes), std::move(repair_root), std::move(root_payload));
+                        root = std::move(root)](Table& table) mutable -> history::TableColdSnapshotPrepared {
+      return history::prepare_detached_checkpoint_packed(table, std::move(records.bytes), std::move(repair_root), std::move(root.bytes));
     });
   }
   auto publish(TableNumber ticket) noexcept {

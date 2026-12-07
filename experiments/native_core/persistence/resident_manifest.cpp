@@ -1,3 +1,5 @@
+#include "legacy_display.hpp"
+#include "pal_native/text_trim.hpp"
 #include "pal_native/resident_manifest.hpp"
 #include "values.hpp"
 #include <algorithm>
@@ -196,6 +198,42 @@ std::vector<StoredModule> stored_modules(Json const& modules) {
 }
 }
 
+namespace {
+bool legacy_truthy(Json const& value) noexcept {
+  if(value.is_null()) return false;
+  if(value.is_boolean()) return value.get<bool>();
+  if(value.is_number()) return value.get<double>() != 0;
+  if(value.is_string()) return !value.get_ref<std::string const&>().empty();
+  return !value.empty();
+}
+// The old cold adapter applied str(value or "").strip() to just these
+// identity fields. Use the shared legacy display codec for non-string
+// values rather than coercing or discarding any other part of the root.
+bool normalize_root_identity(Json& object, char const* key) {
+  if(!object.is_object()) return true;
+  auto found = object.find(key);
+  if(found == object.end()) return true;
+  if(!legacy_truthy(*found)) {
+    *found = "";
+    return true;
+  }
+  if(found->is_string()) {
+    *found = text::strip(std::move(found->get_ref<std::string&>()));
+    return true;
+  }
+  auto rendered = legacy_display::display(found->dump());
+  if(!rendered) return false;
+  *found = std::move(*rendered);
+  return true;
+}
+bool normalize_root(Json& root) {
+  if(!root.is_object()) return true;
+  if(!normalize_root_identity(root, "incarnation")) return false;
+  if(auto cut = root.find("cut"); cut != root.end() && !normalize_root_identity(*cut, "cut_id")) return false;
+  if(auto run = root.find("abandoned_run"); run != root.end() && !normalize_root_identity(*run, "run_id")) return false;
+  return true;
+}
+}
 RecoveryReceipt Owner::admit_recovery(RecoveryQuery value) noexcept {
   auto compiled = query(value.descriptors);
   if(compiled.code != Code::ok || value.descriptors.mode != Mode::compile) {
@@ -227,7 +265,7 @@ RecoveryReceipt Owner::admit_recovery(RecoveryQuery value) noexcept {
     auto exact = plan(std::move(descriptors));
     if(exact.code != Code::ok) return {RecoveryCode::invalid_manifest, std::move(exact), false};
   }
-  Bytes history, metadata;
+  Bytes history, metadata, root_wire;
   std::uint64_t history_count = 0;
   if(value.detach_history) {
     auto memory = modules.find("memory");
@@ -240,22 +278,25 @@ RecoveryReceipt Owner::admit_recovery(RecoveryQuery value) noexcept {
     if(!detached.failure.ok()) return {RecoveryCode::encode_failure, std::move(admitted), upgraded};
     history = std::move(detached.value);
     payload.erase(records);
-    auto owner = Json::object();
-    for(auto it = payload.begin(); it != payload.end();) {
-      if(it.key() == "history_root") {
-        ++it;
-        continue;
+    if(auto root = payload.find("history_root"); root != payload.end()) {
+      if(!root->is_null()) {
+        if(!normalize_root(*root)) return {RecoveryCode::invalid_history, std::move(admitted), upgraded};
+        auto detached_root = encode_value(*root);
+        if(!detached_root.failure.ok()) return {RecoveryCode::encode_failure, std::move(admitted), upgraded};
+        root_wire = std::move(detached_root.value);
       }
-      owner.emplace(it.key(), std::move(it.value()));
-      it = payload.erase(it);
+      payload.erase(root);
     }
+    auto owner = std::move(payload);
+    payload = Json::object();
     auto detached_metadata = encode_value(owner);
     if(!detached_metadata.failure.ok()) return {RecoveryCode::encode_failure, std::move(admitted), upgraded};
     metadata = std::move(detached_metadata.value);
   }
   auto packed = encode_value(snapshot);
   if(!packed.failure.ok()) return {RecoveryCode::encode_failure, std::move(admitted), upgraded};
-  return {RecoveryCode::ok, std::move(admitted), upgraded, std::move(packed.value), std::move(history), history_count, std::move(metadata)};
+  return {RecoveryCode::ok,    std::move(admitted), upgraded, std::move(packed.value), std::move(history), history_count,
+          std::move(metadata), std::move(root_wire)};
 }
 
 Receipt Owner::query(Query value) noexcept {

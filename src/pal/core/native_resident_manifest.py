@@ -81,7 +81,7 @@ ManifestReceipt = tuple[int, str, str, bool, tuple[str, ...], str, tuple[str, ..
 
 class ManifestBinding(Protocol):
     def query(self, value: ManifestQuery) -> ManifestReceipt: ...
-    def admit_recovery(self, value: tuple[ManifestQuery, int, str, bytes, bool]) -> tuple[int, ManifestReceipt, bool, bytes, bytes, int, bytes]: ...
+    def admit_recovery(self, value: tuple[ManifestQuery, int, str, bytes, bool]) -> tuple[int, ManifestReceipt, bool, bytes, bytes, int, bytes, bytes]: ...
 
 
 class ManifestModule(Protocol):
@@ -105,7 +105,7 @@ class NativeResidentManifest:
 
     def __init__(self, module: object, *, host: str) -> None:
         native = cast(ManifestModule, module)
-        if (getattr(native, "RESIDENT_MANIFEST_ENABLED", 0) != 5
+        if (getattr(native, "RESIDENT_MANIFEST_ENABLED", 0) != 6
                 or not callable(getattr(native, "ResidentManifest", None))
                 or not callable(getattr(native, "validate_resident_header", None))):
             raise RuntimeError("native resident manifest contract unavailable")
@@ -146,13 +146,13 @@ class NativeResidentManifest:
 
     def admit_recovery(self, registry: Any, wire: NativeRecoveryWire) -> dict[str, Any]:
         # Explicit whole-value converter for portable state ports.
-        snapshot, _, _, _ = self._admit_recovery(registry, wire, detach_history=False)
+        snapshot, _, _, _, _ = self._admit_recovery(registry, wire, detach_history=False)
         return snapshot
 
     def admit_detached_recovery(self, registry: Any, wire: NativeRecoveryWire) -> NativeAdmittedRecovery:
         if not callable(getattr(self._module, "read_cold_recovery_references", None)):
             raise ResidentCheckpointError("native recovery reference contract unavailable")
-        snapshot, records, count, metadata = self._admit_recovery(registry, wire, detach_history=True)
+        snapshot, records, count, metadata, root = self._admit_recovery(registry, wire, detach_history=True)
         code, diagnostic, payload = self._module.read_cold_recovery_references(records)
         if code != 0:
             raise ResidentCheckpointError(f"native recovery history refused: {diagnostic}")
@@ -177,13 +177,13 @@ class NativeResidentManifest:
                 refs[reference.snapshot_id] = reference
         except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as error:
             raise ResidentCheckpointError("invalid historical recovery reference or replay identity") from error
-        return NativeAdmittedRecovery(snapshot, NativeRecoveryHistory(records, count, tuple(refs.values()), metadata))
+        return NativeAdmittedRecovery(snapshot, NativeRecoveryHistory(records, count, tuple(refs.values()), metadata, root))
 
     def _admit_recovery(self, registry: Any, wire: NativeRecoveryWire, *,
-                        detach_history: bool) -> tuple[dict[str, Any], bytes, int, bytes]:
+                        detach_history: bool) -> tuple[dict[str, Any], bytes, int, bytes, bytes]:
         ports = self._ports(registry)
         query: ManifestQuery = (self._host, self._descriptors(ports), int(ManifestMode.COMPILE), "", ())
-        code, result, upgraded, payload, records, count, metadata = self._owner.admit_recovery(
+        code, result, upgraded, payload, records, count, metadata, root = self._owner.admit_recovery(
             (query, wire.sequence, wire.runtime_spec_hash, wire.payload, detach_history))
         status = RecoveryCode(code)
         raw, digest, _, _, order, module, missing, extra, duplicates = result
@@ -203,11 +203,11 @@ class NativeResidentManifest:
         if detach_history:
             memory = snapshot.get("modules", {}).get("memory", {}).get("payload", {})
             if (not records or type(count) is not int or count < 0 or not isinstance(memory, dict)
-                    or set(memory) - {"history_root"} or not isinstance(metadata, bytes) or not metadata):
+                    or memory or not isinstance(metadata, bytes) or not metadata or not isinstance(root, bytes)):
                 raise ResidentCheckpointError("invalid detached memory recovery receipt")
-        elif records or count or metadata:
+        elif records or count or metadata or root:
             raise ResidentCheckpointError("unexpected detached history receipt")
-        return snapshot, records, count, metadata
+        return snapshot, records, count, metadata, root
 
     def _plan(self, ports: list[RuntimeStatePort], mode: ManifestMode,
               modules: Mapping[str, Any] | None = None, digest: str = "") -> ManifestPlan:

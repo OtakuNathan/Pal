@@ -339,7 +339,7 @@ class MemoryRuntimeStatePort:
         return self._prepare_restore_state(payload)
 
     def prepare_restore_detached_history(self, payload: Mapping[str, Any], history: NativeRecoveryHistory) -> _PreparedMemoryState:
-        if "l1_turns" in payload or _expected_pending.get() is not None:
+        if "l1_turns" in payload or "history_root" in payload or _expected_pending.get() is not None:
             raise ValueError("detached recovery history is not a parked or duplicate payload")
         return self._prepare_restore_state(payload, history)
 
@@ -349,7 +349,7 @@ class MemoryRuntimeStatePort:
         codec = self.native_checkpoint_metadata
         if history is not None and history.memory_metadata is not None:
             if (codec is None or not codec.retires_legacy_projection or not isinstance(owner, NativeMemoryMetadataState)
-                    or set(value) - {"history_root"}):
+                    or value):
                 raise ValueError("detached recovery requires the exact native memory metadata owner")
             metadata_state = owner.prepare_detached_checkpoint(codec, history.memory_metadata)
         elif codec is not None and isinstance(owner, NativeMemoryMetadataState):
@@ -368,7 +368,7 @@ class MemoryRuntimeStatePort:
         # native converter. The separately authenticated parked-cursor
         # contract is unchanged; never infer that authorization from data.
         turns = self.service.l1_store.turns.new_like()
-        native_snapshot = (turns.restore_cold_recovery(history, value.get("history_root"))
+        native_snapshot = (turns.restore_cold_recovery(history)
                            if history is not None else
                            turns.restore_cold_snapshot(original_turns, value.get("history_root"))
                            if _expected_pending.get() is None else None)

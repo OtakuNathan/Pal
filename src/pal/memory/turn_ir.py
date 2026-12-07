@@ -452,9 +452,9 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
         result = self._records.prepare_cold_records(original, raw_root)
         return self._publish_cold_candidate(result) if result is not None else None
 
-    def restore_cold_recovery(self, history: NativeRecoveryHistory, raw_root: Any) -> tuple[frozenset[str], StampTuple | None]:
+    def restore_cold_recovery(self, history: NativeRecoveryHistory) -> tuple[frozenset[str], StampTuple | None]:
         self._require_cold_candidate()
-        return self._publish_cold_candidate(self._records.prepare_cold_recovery(history, raw_root))
+        return self._publish_cold_candidate(self._records.prepare_cold_recovery(history))
 
     def _require_cold_candidate(self) -> None:
         if self._records.ids() or self._change_listeners or self._change_validators or self._reference_hooks or self._replacement_reference_hooks:

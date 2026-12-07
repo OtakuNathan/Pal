@@ -69,7 +69,7 @@ def test_fingerprint_matches_legacy_bytes(native):
 
 
 def test_native_manifest_requires_owner_contract():
-    for version in (1, 2, 3, 4):
+    for version in (1, 2, 3, 4, 5):
         previous_image = SimpleNamespace(RESIDENT_MANIFEST_ENABLED=version,
                                          validate_resident_header=lambda _: 0,
                                          plan_resident_manifest=lambda _: pytest.fail("old manifest route"))
@@ -429,7 +429,8 @@ def test_detached_recovery_retains_exact_explicit_original_reference_inventory(n
     assert [item.snapshot_id for item in admitted.history.references] == ["first", "second"]
     expected = deepcopy(snapshot)
     del expected["modules"]["memory"]["payload"]["l1_turns"]
-    expected["modules"]["memory"]["payload"] = {"history_root": root}
+    expected["modules"]["memory"]["payload"] = {}
+    assert msgpack.unpackb(admitted.history.history_root, raw=False) == root
     assert msgpack.unpackb(admitted.history.memory_metadata, raw=False) == metadata
     assert admitted.module_snapshot == expected
     assert native.admit_recovery(reg, receipt(snapshot)) == snapshot
@@ -446,3 +447,36 @@ def test_detached_recovery_retains_exact_explicit_original_reference_inventory(n
         native.admit_detached_recovery(reg, receipt(bad_ref))
     # An unrelated text or structured object never becomes a retention fact.
     assert fake not in admitted.history.references
+
+
+@pytest.mark.parametrize("value", [
+    None, False, True, 0, 1, -7, 0.0, -0.0, 1e20, 0.0001, 1e-6,
+    "", "　identity　", [], {}, ["'quoted'", '\n', "中文", True],
+    {"z": 2**64 - 1, "a": ["quote\"", None, "\t"]},
+])
+def test_detached_history_root_identity_coercion_preserves_legacy_display(native, value):
+    from pal.memory.persistence.contracts import NativeRecoveryWire
+
+    reg = registry(Port("memory", "6", ("6",), 100))
+    digest = native.digest(reg)
+    root = {"incarnation": value, "left_generation": 7,
+            "cut": {"turn_count": 0, "intra_messages": 0, "revision": 3, "cut_id": value},
+            "abandoned_run": {"run_id": value, "phase": "running"}}
+    snapshot = {"schema_version": "1", "logical_coroutine_id": HOST, "workflow_id": HOST,
+                "stage_key": "snapshot", "sequence": 1, "producer_fencing_token": 1,
+                "runtime_spec_hash": digest, "modules": {"memory": {
+                    "schema_version": "6", "payload": {"l1_turns": [], "history_root": root}}}}
+    receipt = NativeRecoveryWire(1, digest, msgpack.packb(snapshot, use_bin_type=True))
+    # The old native shell decoder sorted object keys into the durable
+    # canonical order before Python's str(value or "").strip().
+    expected = native.admit_recovery(reg, receipt)["modules"]["memory"]["payload"]["history_root"]
+    expected["incarnation"] = str(expected["incarnation"] or "").strip()
+    expected["cut"]["cut_id"] = str(expected["cut"]["cut_id"] or "").strip()
+    expected["abandoned_run"]["run_id"] = str(expected["abandoned_run"]["run_id"] or "").strip()
+    detached = native.admit_detached_recovery(reg, receipt)
+    assert detached.module_snapshot["modules"]["memory"]["payload"] == {}
+    assert msgpack.unpackb(detached.history.history_root, raw=False) == expected
+    for absent in (None,):
+        snapshot["modules"]["memory"]["payload"]["history_root"] = absent
+        receipt = NativeRecoveryWire(1, digest, msgpack.packb(snapshot, use_bin_type=True))
+        assert native.admit_detached_recovery(reg, receipt).history.history_root == b""

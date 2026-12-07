@@ -116,7 +116,7 @@ def test_missing_cold_record_contract_refuses_native_table_factory():
     from types import SimpleNamespace
     from pal.memory.native_turn_storage import native_turn_table_factory
 
-    for version in (0, 1, 2, 3):
+    for version in (0, 1, 2, 3, 4):
         old = SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1, HISTORY_ROUND_ENABLED=1,
                               HISTORY_COLD_RECORD_ENABLED=version, HistoryTable=lambda _: None)
         with pytest.raises(RuntimeError, match="cold history record contract unavailable"):
@@ -327,9 +327,11 @@ def test_detached_recovery_uses_the_same_candidate_and_preserves_live_state(nati
     port = MemoryRuntimeStatePort(service)
     original = port.snapshot_state()
 
-    history = NativeRecoveryHistory(msgpack.packb(records, use_bin_type=True), len(records), ())
+    history = NativeRecoveryHistory(msgpack.packb(records, use_bin_type=True), len(records), (),
+                                    history_root=msgpack.packb(root, use_bin_type=True))
+    shell = {"context_epoch": 7}
     with pytest.raises(L1TurnProtocolError, match="invalid native cold history receipt"):
-        port.prepare_restore_detached_history(shell, NativeRecoveryHistory(history.records, 999, ()))
+        port.prepare_restore_detached_history(shell, NativeRecoveryHistory(history.records, 999, (), history_root=history.history_root))
     assert port.snapshot_state() == original
 
     def forbidden(*args, **kwargs):
@@ -337,6 +339,7 @@ def test_detached_recovery_uses_the_same_candidate_and_preserves_live_state(nati
 
     with monkeypatch.context() as patch:
         patch.setattr(NativeTurnTable, "prepare_cold_records", forbidden)
+        patch.setattr(NativeTurnTable, "_cold_root_value", forbidden)
         patch.setattr(runtime_state, "_turn_from_payload", forbidden)
         prepared = port.prepare_restore_detached_history(shell, history)
         assert not prepared.turns._records._views
@@ -347,6 +350,14 @@ def test_detached_recovery_uses_the_same_candidate_and_preserves_live_state(nati
     assert not service.l1_store.turns._records._views
     with pytest.raises(ValueError, match="duplicate payload"):
         port.prepare_restore_detached_history({**shell, "l1_turns": []}, history)
+    with pytest.raises(ValueError, match="duplicate payload"):
+        port.prepare_restore_detached_history({**shell, "history_root": root}, history)
+    for invalid_root in (b"\xc1", b"\xc0", msgpack.packb({"cut": {}}, use_bin_type=True)):
+        with pytest.raises(ValueError):
+            port.prepare_restore_detached_history(shell, NativeRecoveryHistory(
+                history.records, history.count, (), history_root=invalid_root))
+    assert port.snapshot_state() == portable.snapshot_state()
+
 
 
 def test_detached_memory_metadata_requires_exact_owner_and_refuses_duplicate_authority(native_module, table_factory, monkeypatch):

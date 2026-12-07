@@ -92,12 +92,13 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::manifest
   using Value = ::pal::native_v1::persistence::manifest::RecoveryReceipt;
   static PyObject* to(context_t& ctx, Value value) {
     using namespace ::pal::native_v1::persistence::manifest;
-    return history_py_detail::checked(Py_BuildValue("(iNNNNKN)", static_cast<int>(value.code), converter<Receipt>::to(ctx, std::move(value.manifest)),
-                                                    PyBool_FromLong(value.upgraded),
-                                                    PyBytes_FromStringAndSize(reinterpret_cast<char const*>(value.snapshot.data()), value.snapshot.size()),
-                                                    PyBytes_FromStringAndSize(reinterpret_cast<char const*>(value.history.data()), value.history.size()),
-                                                    static_cast<unsigned long long>(value.history_count),
-                                                    PyBytes_FromStringAndSize(reinterpret_cast<char const*>(value.memory_metadata.data()), value.memory_metadata.size())));
+    return history_py_detail::checked(
+        Py_BuildValue("(iNNNNKNN)", static_cast<int>(value.code), converter<Receipt>::to(ctx, std::move(value.manifest)), PyBool_FromLong(value.upgraded),
+                      PyBytes_FromStringAndSize(reinterpret_cast<char const*>(value.snapshot.data()), value.snapshot.size()),
+                      PyBytes_FromStringAndSize(reinterpret_cast<char const*>(value.history.data()), value.history.size()),
+                      static_cast<unsigned long long>(value.history_count),
+                      PyBytes_FromStringAndSize(reinterpret_cast<char const*>(value.memory_metadata.data()), value.memory_metadata.size()),
+                      PyBytes_FromStringAndSize(reinterpret_cast<char const*>(value.history_root.data()), value.history_root.size())));
   }
 };
 

@@ -319,6 +319,7 @@ class NativeRecoveryHistory:
     count: int
     references: tuple[ResultSnapshotRef, ...] = field(repr=False)
     memory_metadata: bytes | None = field(default=None, repr=False)
+    history_root: bytes = field(default=b"", repr=False)  # empty means no saved cut
 
 
 @dataclass(frozen=True)

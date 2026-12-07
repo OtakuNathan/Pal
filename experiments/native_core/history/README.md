@@ -551,12 +551,13 @@ inspect or change.
 
 ### Detached cold checkpoint record import
 
-`HISTORY_COLD_RECORD_ENABLED=4` binds the native cold-snapshot contract.
-The normal mapped-journal startup path receives an admitted detached
-MessagePack records inventory from the resident manifest (version 4).
-Only module metadata and the small saved root value become Python DTOs;
-the same records bytes feed the native original-reference inspector and
-the private table. The inspector validates original messages, including
+`HISTORY_COLD_RECORD_ENABLED=5` binds the native cold-snapshot contract.
+The normal mapped-journal startup path receives admitted detached
+MessagePack records, Memory ledger and optional saved root from the
+resident manifest (version 6). The Memory module shell is empty. The
+root identities are normalized once in native code and the record/root
+bytes feed the private table, without Python root coercion or repacking.
+The same records bytes feed the native original-reference inspector. The inspector validates original messages, including
 drafts, and returns only their explicit retention reference values.
 The existing result-store recovery validation and ownership order remain
 unchanged. No arbitrary text/structured result acquires protection.
