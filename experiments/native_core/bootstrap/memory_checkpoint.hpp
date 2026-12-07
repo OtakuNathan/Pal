@@ -1,0 +1,88 @@
+#pragma once
+#include "cold_restore.hpp"
+
+namespace pal::native_v1::persistence {
+class Lane;
+}
+namespace pal::native_v1::bootstrap {
+// Independent Memory owner composition. The current durable write path is
+// admitted only for the Memory-only module graph with no result references;
+// the enclosing live result-retention transaction remains a separate owner.
+enum class MemoryCheckpointCode {
+  ok,
+  wrong_owner,
+  unavailable,
+  busy,
+  manifest,
+  unobserved,
+  graph_mismatch,
+  overflow,
+  cut,
+  history,
+  metadata,
+  reference_owner,
+  storage
+};
+struct MemoryCheckpointAdmission {
+  MemoryCheckpointCode code = MemoryCheckpointCode::ok;
+  persistence::Failure storage{};
+  history::TableOutcome history{};
+  history::Status cut{};
+  persistence::memory_metadata::Code metadata{};
+  std::uint64_t ticket{};
+  int fd = -1;
+};
+struct MemoryRestoreJoin {
+  persistence::Failure transport{};
+  bool ready = false;
+  std::optional<ColdRestoreResult> recovery;
+};
+struct MemorySaveJoin {
+  persistence::Failure transport{};
+  bool ready = false;
+  persistence::Reply reply;
+};
+struct MemoryCheckpointView {
+  MemoryCheckpointCode code = MemoryCheckpointCode::ok;
+  std::optional<std::uint64_t> sequence;
+  history::CheckpointCursor cursor;
+};
+
+class MemoryCheckpoint final {
+  const std::thread::id owner_ = std::this_thread::get_id();
+  ColdRestoreInput restore_;
+  persistence::manifest::Receipt manifest_;
+  std::unique_ptr<persistence::Lane> lane_;
+  std::optional<std::uint64_t> sequence_;
+  std::uint64_t bound_table_ = 0;
+  std::string stored_spec_;
+  history::CheckpointCursor cursor_;
+  enum class Operation { read, save };
+  struct Pending {
+    Operation operation;
+    std::uint64_t ticket;
+    history::CheckpointCursor candidate;
+  };
+  std::optional<Pending> pending_;
+
+  [[nodiscard]] bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
+  void invalidate() noexcept;
+
+public:
+  // The key has already been resolved by the existing deployment-key owner.
+  // This constructor does not provision credentials or choose a runtime root.
+  MemoryCheckpoint(std::string runtime_root, persistence::Key key, ColdRestoreInput descriptors);
+  ~MemoryCheckpoint();
+  MemoryCheckpoint(MemoryCheckpoint const&) = delete;
+  MemoryCheckpoint& operator=(MemoryCheckpoint const&) = delete;
+  [[nodiscard]] MemoryCheckpointAdmission status() const noexcept;
+  [[nodiscard]] MemoryCheckpointAdmission begin_restore() noexcept;
+  [[nodiscard]] MemoryRestoreJoin take_restore(std::uint64_t ticket) noexcept;
+  // Synchronous owner-local capture only: the borrowed graph does not escape
+  // this call. Its native detached values go to the FF storage lane.
+  [[nodiscard]] MemoryCheckpointAdmission begin_save(ColdMemory& memory, std::string stage, bool rebase = false) noexcept;
+  [[nodiscard]] MemorySaveJoin take_save(std::uint64_t ticket) noexcept;
+  [[nodiscard]] MemoryCheckpointView view() const;
+  [[nodiscard]] persistence::Failure close() noexcept;
+};
+}

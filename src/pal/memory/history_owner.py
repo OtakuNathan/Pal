@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from enum import IntEnum
 from typing import Callable, Protocol, TypeAlias, cast
 
-from pal.memory.history_contracts import CompactPhase, CompactRunState, CutPosition, HistoryRootError
+from pal.memory.history_contracts import CompactPhase, CompactRunState, CutPosition, HistoryCheckpointFacts, HistoryRootError
 
 
 @dataclass(frozen=True)
@@ -45,6 +45,7 @@ class HistoryOwnerError(HistoryRootError):
 class HistoryOwnerPort(Protocol):
     def read(self) -> HistoryOwnerState: ...
     def checkpoint_stamp(self) -> StampTuple: ...
+    def checkpoint_facts(self) -> HistoryCheckpointFacts: ...
     def prepare(self, kind: OwnerChangeKind, expected: HistoryOwnerState,
                 replacement: HistoryOwnerState, *, run_id: str = "", candidate_id: str = "") -> int: ...
     def open_run(self, run_id: str, expected: HistoryOwnerState) -> None: ...
@@ -74,6 +75,12 @@ class PythonHistoryOwner:
 
     def checkpoint_stamp(self) -> StampTuple:
         return _stamp(self._state)
+
+    def checkpoint_facts(self) -> HistoryCheckpointFacts:
+        abandoned = None
+        if self._active:
+            abandoned = self._active, self._runs[self._active].phase.value
+        return _stamp(self._state), abandoned
 
     def open_run(self, run_id: str, expected: HistoryOwnerState) -> None:
         if self._state != expected:
@@ -198,6 +205,7 @@ RunTuple: TypeAlias = tuple[int, str, int]
 
 class NativeHistoryBinding(Protocol):
     def read(self) -> tuple[int, StampTuple | None]: ...
+    def checkpoint_facts(self) -> tuple[int, StampTuple | None, tuple[str, int] | None]: ...
     def prepare(self, kind: int, expected: StampTuple, replacement: StampTuple) -> tuple[int, int]: ...
     def prepare_install(self, expected: StampTuple, replacement: StampTuple, run_id: str, candidate_id: str) -> tuple[int, int]: ...
     def open_run(self, run_id: str, expected: StampTuple) -> int: ...
@@ -211,6 +219,7 @@ class NativeHistoryBinding(Protocol):
 
 class NativeHistoryModule(Protocol):
     HISTORY_CUT_ENABLED: int
+    HISTORY_CUT_CHECKPOINT_ENABLED: int
     HISTORY_RUN_ENABLED: int
     HistoryCut: Callable[[StampTuple], NativeHistoryBinding]
 
@@ -264,6 +273,19 @@ class NativeHistoryOwner:
             raise HistoryRootError("native history owner returned no stamp")
         return stamp
 
+    def checkpoint_facts(self) -> HistoryCheckpointFacts:
+        status, stamp, run = self._native.checkpoint_facts()
+        _check("checkpoint_facts", status)
+        if stamp is None:
+            raise HistoryRootError("native history checkpoint omitted its committed stamp")
+        if run is None:
+            return stamp, None
+        run_id, phase_code = run
+        phase = _RUN_PHASES.get(phase_code)
+        if not run_id or phase not in (CompactPhase.RUNNING, CompactPhase.READY):
+            raise HistoryRootError("native history checkpoint returned an invalid active run")
+        return stamp, (run_id, phase.value)
+
     def read(self) -> HistoryOwnerState:
         return _decode_stamp(self.checkpoint_stamp())
 
@@ -309,7 +331,8 @@ class NativeHistoryOwner:
 def native_history_owner_factory(module: object) -> HistoryOwnerFactory:
     binding = cast(NativeHistoryModule, module)
     try:
-        enabled = binding.HISTORY_CUT_ENABLED == 1 and binding.HISTORY_RUN_ENABLED == 1
+        enabled = (binding.HISTORY_CUT_ENABLED == 1 and binding.HISTORY_RUN_ENABLED == 1
+                   and binding.HISTORY_CUT_CHECKPOINT_ENABLED == 1)
     except AttributeError as exc:
         raise RuntimeError("native history cut pilot requires a history-enabled native wheel") from exc
     if not enabled:

@@ -97,3 +97,27 @@ by a build-time interpreter, not by a runtime Python service. The
 standalone executable has no CPython link. The remaining runtime graph,
 global restore/publication and complete startup/turn/shutdown gate are
 still open; a successful check is not full resident acceptance.
+
+### Native Memory checkpoint owner
+
+The independent recovery composition also has a real asynchronous writer,
+`MemoryCheckpoint`, using the existing FF journal lane and its exact
+operation receipts. It receives the explicit deployment key and expected
+Memory-only descriptor; it does not provision a key or choose a runtime
+root. A successful read binds the restored table identity (or authenticated
+absence). A save captures the committed native cut, abandoned-compaction
+diagnostic, metadata ledger, and native history revision cursor on the
+owner thread. Only detached values cross to the storage lane.
+
+The writer joins by exact operation ticket. Clean durable/no-op receipts
+advance the capture cursor; failure invalidates the observation and
+requires a fresh authenticated read. A stale graph cannot write against a
+new observation. The native cut checkpoint facts are also consumed by the
+existing Python facade through Portal, so facade bookkeeping no longer
+determines the abandoned-run diagnostic.
+
+The independent writer admits only the Memory module and refuses
+reference-bearing captures until the enclosing result-retention contract
+is joined. It neither discards references nor writes another module's
+opaque payload. This is an actual native storage composition, not yet
+global resident checkpoint orchestration or a new production entry point.

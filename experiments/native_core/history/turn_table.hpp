@@ -101,6 +101,10 @@ struct ConversationMembership {
   // In request order, one nonempty-turn flag followed by its message flags.
   std::vector<std::uint8_t> present{};
 };
+struct TableIdentity {
+  TableOutcome outcome;
+  std::uint64_t table{};
+};
 struct TableIndex {
   TableOutcome outcome;
   std::vector<TurnKey> keys;
@@ -1470,6 +1474,11 @@ public:
     auto it = position_at(first);
     for(auto n = first; n < last; ++n, ++it) result.ids.push_back(it->turn.id);
     return result;
+  }
+  [[nodiscard]] TableIdentity identity() const noexcept {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    if(!table_id_) return {{TableCode::exhausted, "history table identity exhausted"}};
+    return {{}, table_id_};
   }
   [[nodiscard]] TableIndex index() const {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}, {}};

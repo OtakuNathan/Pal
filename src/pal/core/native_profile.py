@@ -104,7 +104,9 @@ def select_native_profile(module: object | None, root: Path, environment: Mappin
     selected["prompt_layout"] = _native_flag(declarations, "PROMPT_LAYOUT_ENABLED")
     selected["http"] = _native_flag(declarations, "HTTP_ENABLED")
     selected["websocket"] = _native_flag(declarations, "WS_ENABLED")
-    selected["history_cut"] = _native_flag(declarations, "HISTORY_CUT_ENABLED") and _native_flag(declarations, "HISTORY_RUN_ENABLED")
+    selected["history_cut"] = (_native_flag(declarations, "HISTORY_CUT_ENABLED")
+                               and _native_flag(declarations, "HISTORY_RUN_ENABLED")
+                               and _native_flag(declarations, "HISTORY_CUT_CHECKPOINT_ENABLED"))
     selected["history_payload"] = selected["history_cut"] and declarations.get("HISTORY_COLD_RECORD_ENABLED") == 7 and all(_native_flag(declarations, flag) for flag in (
         "HISTORY_PAYLOAD_ENABLED", "HISTORY_ROUND_ENABLED", "HISTORY_CHECKPOINT_DELTA_ENABLED", "HISTORY_CHECKPOINT_PIN_ENABLED", "HISTORY_RESTORE_ROOT_ENABLED",
     ))

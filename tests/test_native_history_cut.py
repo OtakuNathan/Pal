@@ -87,6 +87,27 @@ def factory(request):
     return native_history_owner_factory(module)
 
 
+def test_checkpoint_facts_follow_exact_cut_and_run_owner(factory):
+    root = HistoryRoot(owner_factory=factory)
+    owner = root._owner
+    base = owner.read()
+    stamp = owner.checkpoint_stamp()
+    assert root.checkpoint_facts() == (stamp, None)
+    owner.open_run("direct", base)
+    assert root.active_run is None  # no facade run object was constructed
+    assert root.checkpoint_facts() == (stamp, ("direct", "running"))
+    owner.ready_run("direct", "candidate")
+    assert root.checkpoint_facts() == (stamp, ("direct", "ready"))
+    owner.close_run("direct", cancelled=True)
+    assert root.checkpoint_facts() == (stamp, None)
+    promoted = replace(base, cut=CutPosition(1, 0, 1, "next"))
+    pending = owner.prepare(OwnerChangeKind.PROMOTE, base, promoted)
+    assert root.checkpoint_facts() == (stamp, None)
+    owner.publish(pending)
+    assert root.checkpoint_facts() == (owner.checkpoint_stamp(), None)
+    assert owner.read() == promoted
+
+
 def message(role, body, identity):
     return LLMMessageIR(role=role, parts=(TextPartIR(body),), message_id=identity)
 
@@ -374,3 +395,8 @@ def test_reset_receipt_preserves_old_view_and_releases_native_archive(factory):
 def test_cut_only_wheel_cannot_silently_select_legacy_run_authority():
     with pytest.raises(RuntimeError, match="history-enabled"):
         native_history_owner_factory(SimpleNamespace(HISTORY_CUT_ENABLED=1))
+
+def test_old_cut_wheel_cannot_bind_checkpoint_owner():
+    with pytest.raises(RuntimeError, match="history-enabled"):
+        native_history_owner_factory(SimpleNamespace(HISTORY_CUT_ENABLED=1, HISTORY_RUN_ENABLED=1,
+                                                     HISTORY_CUT_CHECKPOINT_ENABLED=0))

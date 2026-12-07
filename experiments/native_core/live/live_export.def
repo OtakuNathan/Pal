@@ -233,6 +233,9 @@ BEGIN_CLASS(pal_live, HistoryCut)
     BEGIN_MEMBER_CALLABLE_GROUP(read)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::ReadReceipt)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(checkpoint_facts)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::CheckpointFacts)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(prepare)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::PrepareReceipt, int, const ::pal::native_v1::history::OwnerStamp&, ::pal::native_v1::history::OwnerStamp)
     END_MEMBER_CALLABLE_GROUP

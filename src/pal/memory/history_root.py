@@ -299,10 +299,7 @@ class HistoryRoot:
         }
 
     def checkpoint_facts(self) -> HistoryCheckpointFacts:
-        active = self.active_run
-        stamp = self._owner.checkpoint_stamp()
-        abandoned = (active.run_id, active.phase.value) if active is not None else None
-        return stamp, abandoned
+        return self._owner.checkpoint_facts()
 
     def restore_owner_state(
         self,

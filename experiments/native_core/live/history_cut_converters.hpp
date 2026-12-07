@@ -57,6 +57,16 @@ template <> struct py_backend::converter<HistoryReadReceipt> {
     return history_py_detail::checked(Py_BuildValue("(iN)", static_cast<int>(result.status), stamp));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::CheckpointFacts> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::CheckpointFacts const& result) {
+    py_backend::object_ref stamp(result.stamp ? converter<HistoryStamp>::to(ctx, *result.stamp) : Py_NewRef(Py_None), py_backend::ref_policy::owned);
+    py_backend::object_ref run(result.abandoned ? history_py_detail::checked(Py_BuildValue("(Ni)", converter<std::string>::to(ctx, result.abandoned->run_id),
+                                                                                           static_cast<int>(result.abandoned->phase)))
+                                                : Py_NewRef(Py_None),
+                               py_backend::ref_policy::owned);
+    return history_py_detail::checked(Py_BuildValue("(iNN)", static_cast<int>(result.status), stamp.release(), run.release()));
+  }
+};
 template <> struct py_backend::converter<HistoryPrepareReceipt> {
   static PyObject* to(context_t&, HistoryPrepareReceipt const& result) {
     return history_py_detail::checked(Py_BuildValue("(iK)", static_cast<int>(result.status), static_cast<unsigned long long>(result.ticket.value)));

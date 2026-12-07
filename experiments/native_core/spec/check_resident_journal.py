@@ -111,6 +111,21 @@ def main() -> int:
             (path / "ResidentJournalSlotSafety.cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, support_module=slot)
 
+        memory = SPEC / "NativeMemoryCheckpointSafety.tla"
+        check(memory, memory.stem, support_module=slot)
+        memory_source = memory.read_text()
+        for name, before, after, invariant in (
+            ("memory_wrong_graph", r"/\ (bound=0 \/ bound=t)", r"/\ TRUE", "NoWrongGraph"),
+            ("memory_failed_ack", "  /\\ IF clean\n       THEN", "  /\\ IF TRUE\n       THEN", "FailureClearsObservation"),
+        ):
+            path = work / name
+            path.mkdir()
+            assert memory_source.count(before) == 1
+            module = path / memory.name
+            module.write_text(memory_source.replace(before, after, 1))
+            (path / memory.with_suffix(".cfg").name).write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, support_module=slot)
+
         lane = SPEC / "ResidentStorageLaneSafety.tla"
         check(lane, lane.stem, support_module=slot)
         lane_source = lane.read_text()
