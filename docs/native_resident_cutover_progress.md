@@ -3662,3 +3662,27 @@ record produces byte-identical wire; repeated identical selections reuse
 the frozen L. New ABI 92 / shared IR SONAME 32 / host SONAME 129.
 Remaining typed owner controls and independent service composition still
 open; no production activation.
+
+## 2026-12-07 — Complete native packed HistoryRoot detachment
+
+Implementation 7c762f06. The native manifest now detaches the entire
+Memory payload into three owning packed values: records, ledger and
+optional HistoryRoot. The module shell contains no Memory payload.
+The actual normal restore passes root bytes directly through Portal
+into the private History table; the prior detached-root JSON text
+method is removed. Explicit whole-value cold compatibility retains its
+established converter. The old Python identity spelling
+(str(value or "").strip()) is reproduced in C++ using the single
+existing legacy display codec, extracted from the Identity owner into a
+shared persistence codec. Both consumers reuse the same implementation.
+
+Manifest version 6 / History cold record version 5; no journal schema or
+model-image ABI change. Targeted legacy coercion cases include absent,
+null, boolean, signed/integer boundary, float spelling, whitespace,
+Unicode text, arrays and dictionaries. Unknown or malformed cut fields
+still refuse at the native candidate. The complete native cold fixture
+and a real private legacy/native socket restart have passed.
+
+The outer RuntimeSnapshotCoordinator and remaining module callbacks
+still need native composition. This is not an independent full native
+resident startup or production activation.

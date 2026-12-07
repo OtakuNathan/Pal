@@ -8209,3 +8209,32 @@ build/native-cutover-source-f101cfff).
   host SHA256 7625ebef38637cf70187f09bf85ee691a8e5045b37066f0b67fe37cc172a52b3;
   IR SHA256 5c7c5f3d8ef051d7f00626dcd47f65165581b8a77843d688f5a08a7c4c00cd8d.
   No formal topology change; no live activation.
+
+### Complete native packed HistoryRoot detachment
+
+Implementation 7c762f06. Scoped source overlay
+build/native-cutover-source-f101cfff, artifact
+build/native-cutover-channel-record (IR SONAME 32, host SONAME 129,
+manifest feature 6 and History cold-record feature 5).
+
+- Focused pytest **205 passed**, no skips: manifest and legacy coercion,
+  cold record restore, exact owner refusal, native profile flags, archive,
+  memory metadata, identity repository/projection, runtime state and
+  checkpoint, pinned legacy cold-history differential. In particular
+  the native detached recovery test forbids Python root conversion.
+- CTest **6/6**, real journal, native manifest, identity repository,
+  History table/repair and native checkpoint owner graph.
+- Native checkpoint graph Memcheck 15,269 allocs / 15,267 frees,
+  zero definite/indirect/possible loss and errors, 200 reachable bytes.
+- Projected mypy contracts **120 files**, zero errors.
+- Executed the existing independent resident oracle's run_checkout
+  harness against the pinned legacy checkout and scoped native build
+  source, using separate private roots, fresh host startup, two user
+  turns and a think command, shutdown/restart, a third turn, local
+  SSE fixture and exact conversation marker checks. Both return
+  (3, gpt-6.2-sol, {effort: low}). This is a direct harness run with
+  a projected build overlay, not a claim of the clean-source pytest
+  fixture's provenance gate or of the remaining full resident cutover.
+  Log: checkpoint-root-owner-private-restart.log.
+- Extension SHA256 2013d908f1702c8d1e6c23f256d698f8fa85a2a405765d2c7325e4d67d8f9334.
+  No new state topology, no production activation.
