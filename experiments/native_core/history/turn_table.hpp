@@ -4078,7 +4078,23 @@ public:
     if(!fence.seen) return {{TableCode::stale, "frozen compact span changed"}};
     auto decoded = decode(seed_payload);
     if(auto* error = std::get_if<TableOutcome>(&decoded)) return {*error};
-    auto seed = std::get<DecodedTurn>(std::move(decoded));
+    return prepare_compact_install_decoded(cut, std::get<DecodedTurn>(std::move(decoded)), include_refs);
+  }
+  [[nodiscard]] TableCompactPrepared prepare_owned_compact_install(FrozenSpanPin pin, OwnerStamp stamp, Turn seed, bool include_refs) {
+    auto fence = validate_owned_compact_span(std::move(pin), stamp);
+    if(!fence.outcome) return {fence.outcome};
+    if(!fence.seen) return {{TableCode::stale, "native frozen compact source changed"}};
+    if(seed.id != "compact-summary" || !seed.metadata.is_object() || !seed.messages || seed.messages->size() != 1 ||
+       seed.messages->front().role != ir::Role::assistant || seed.messages->front().state != ir::State::complete ||
+       seed.messages->front().semantic_kind != "runtime_context_summary")
+      return {{TableCode::schema, "invalid native compact seed"}};
+    auto decoded = validate_turn(std::move(seed));
+    if(auto* error = std::get_if<TableOutcome>(&decoded)) return {*error};
+    return prepare_compact_install_decoded({stamp.whole, stamp.intra}, std::get<DecodedTurn>(std::move(decoded)), include_refs);
+  }
+
+private:
+  [[nodiscard]] TableCompactPrepared prepare_compact_install_decoded(SubmissionPosition cut, DecodedTurn seed, bool include_refs) {
     if(seed.value.state != TurnState::settled || seed.value.messages->empty()) return {{TableCode::schema, "compact seed must be a settled record"}};
     auto seed_id = seed.value.id;
     constexpr auto max = std::numeric_limits<std::uint64_t>::max();
@@ -4169,6 +4185,8 @@ public:
     pending_.try_emplace(ticket, Candidate{TableChange::compact_replace, epoch_, std::move(data), {}, std::move(order), std::move(retained)});
     return {{}, {ticket}, {seed_token}, std::move(refs), std::move(retired)};
   }
+
+public:
   [[nodiscard]] TableOutcome publish(TableNumber ticket) noexcept {
     if(!on_owner()) return {TableCode::wrong_owner, "foreign turn owner"};
     auto pos = pending_.find(ticket.value);

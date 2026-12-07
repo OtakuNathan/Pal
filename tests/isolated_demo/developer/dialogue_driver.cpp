@@ -434,7 +434,10 @@ void compact_archive_stage(std::string directory) {
   auto projection = take<pr::CompactProjection>(pr::capture_compact_projection(*memory->records, *memory->cut));
   auto source = b::MemoryArchiveSource{projection.stamp, projection.source_pin};
   auto const run = std::string("private-compact-archive");
-  auto const candidate = std::string("private-compact-candidate");
+  const auto document = std::string(
+      R"({"schema":"pal.compaction.continuity.v1","kind":"pal","summary":{"summary":"Private fixture dialogue was summarized."},"continuity":{"constraints":[],"state":["Two ordinary questions answered"],"decisions":[],"references":[]}})");
+  auto const candidate = take<b::CompactTextCandidate>(b::prepare_compact_text(document)).identity;
+  check(storage.begin_install_compact_text(*memory, source, run, candidate, document, std::string(when)).admission.code == b::MemoryCheckpointCode::archive);
   check(storage.begin_compact_archive(*memory, source, run, candidate, "UTC").code == b::MemoryCheckpointCode::cut);
   check(memory->cut->open_run(run, source.stamp) == h::Status::ok);
   check(storage.begin_compact_archive(*memory, source, run, candidate, "UTC").code == b::MemoryCheckpointCode::cut);
@@ -483,7 +486,6 @@ void compact_archive_stage(std::string directory) {
         header["record_count"] == 4 && header["timezone"] == "UTC");
   check(storage.view().sequence == 2 && memory->records->index().keys.size() == 2);
   check(!pr::validate_compact_source(*memory->records, *memory->cut, projection));
-  check(memory->cut->close_run(run, true) == h::Status::ok && storage.close().ok());
   // The actual encrypted archive is readable through the original owner.
   // Staging alone must not retire history or publish a calendar file.
   auto inventory = archive::inventory(directory);
@@ -500,7 +502,47 @@ void compact_archive_stage(std::string directory) {
   }
   check(contents == std::vector<std::string>{"first question", "private first answer", "second question", "private second answer"});
   check(!std::filesystem::exists(std::filesystem::path(directory) / "data/conversation-history", ec) && !ec);
+  auto original = memory->records->index().keys;
+  auto invalid = storage.begin_install_compact_text(*memory, source, run, candidate, "{}", std::string(when));
+  check(!invalid.installed && invalid.candidate_failure && invalid.admission.code == b::MemoryCheckpointCode::history);
+  auto modified = document;
+  modified.replace(modified.find("was summarized"), std::string_view("was summarized").size(), "is a different summary");
+  auto conflict = storage.begin_install_compact_text(*memory, source, run, candidate, modified, std::string(when));
+  check(!conflict.installed && conflict.admission.cut == h::Status::candidate_conflict);
+  check(memory->records->index().keys == original && memory->cut->read().stamp == source.stamp);
+  auto installed = storage.begin_install_compact_text(*memory, source, run, candidate, document, std::string(when));
+  check(installed.installed && installed.admission.code == b::MemoryCheckpointCode::ok && installed.cut &&
+        installed.cut->generation == source.stamp.generation + 1 && installed.cut->revision == source.stamp.revision + 1 && installed.cut->whole == 1 &&
+        installed.retired == std::vector<std::string>{"first", "second"});
+  check(memory->records->index().keys.size() == 1 && memory->records->index().keys.front().id == "compact-summary");
+  auto record = memory->cut->read_run(run);
+  check(record.status == h::Status::ok && record.run && record.run->phase == h::RunPhase::committed &&
+        record.run->committed_revision == installed.cut->revision);
+  check(take<pr::EpochObservation>(pr::observe_epoch(*memory->records, *memory->cut)).cold());
+  auto metadata = memory->metadata->read();
+  check(metadata.code == p::memory_metadata::Code::ok && metadata.context_epoch == 1 && metadata.receipts.size() == 1 &&
+        metadata.receipts.front().op_id == run && metadata.receipts.front().removed_turn_ids == installed.retired);
+  check(storage.begin_install_compact_text(*memory, source, run, candidate, document, std::string(when)).admission.code == b::MemoryCheckpointCode::busy);
+  wait(installed.admission);
+  auto durable = storage.take_save(installed.admission.ticket);
+  check(durable.ready && durable.transport.ok() && durable.reply.failure.ok() && durable.reply.sequence == 3 && storage.view().sequence == 3);
+  auto stale = storage.begin_install_compact_text(*memory, source, run, candidate, document, std::string(when));
+  check(!stale.installed && stale.admission.code == b::MemoryCheckpointCode::archive);
+  check(storage.close().ok());
+  auto recovered = b::read_cold_restore(directory, descriptors());
+  check(recovered.code == b::ColdRestoreCode::prepared && recovered.sequence == 3 && recovered.memory && recovered.memory->records->index().keys.size() == 1 &&
+        recovered.memory->cut->read().stamp == installed.cut);
+  auto summary = recovered.memory->records->summary_identity();
+  check(bool(summary.outcome) && summary.value.turn_id == "compact-summary" && summary.value.source_id == "compact-summary:" + run);
+  auto shown = recovered.memory->records->read_summary(summary.value.turn_id, summary.value.source_id, {summary.value.token});
+  check(bool(shown.outcome) && shown.rendered.find("Private fixture dialogue was summarized.") != shown.rendered.npos);
+  auto summary_meta = take<ir::Json>(ir::parse_json(shown.metadata));
+  check(summary_meta["conversation_history"]["compact_op_id"] == run && summary_meta["schema"] == "pal.compaction.continuity.v1");
+  auto cold_meta = recovered.memory->metadata->read();
+  check(cold_meta.code == p::memory_metadata::Code::ok && cold_meta.context_epoch == 1 && cold_meta.receipts.size() == 1 &&
+        cold_meta.receipts.front().source_stamp == source.pin.stamp);
 }
+
 void persisted_dialogue(std::string directory, std::string db, std::string image) {
   Consumer consumer;
   auto root = std::filesystem::path(image).parent_path();
@@ -569,7 +611,6 @@ void persisted_dialogue(std::string directory, std::string db, std::string image
     }
     check(owner.close().closed);
   }
-  compact_archive_stage(directory);
   auto saved = b::read_cold_restore(directory, descriptors());
   check(saved.code == b::ColdRestoreCode::prepared && saved.sequence == 2 && saved.memory && saved.memory->records->index().keys.size() == 2);
   // A private restored table with a cold cut at the first whole record
@@ -609,6 +650,50 @@ void persisted_dialogue(std::string directory, std::string db, std::string image
   check(promote.status == h::Status::ok && cut.publish(promote.ticket).status == h::Status::ok);
   auto stale = pr::validate_compact_source(*saved.memory->records, cut, left);
   check(stale && stale->code == h::TableCode::stale);
+  // Native table candidate (separate detached fixture) preserves the
+  // retained right record and exact token rather than rebuilding R.
+  h::CutAuthority partial_cut(partial);
+  auto frozen = take<pr::CompactProjection>(pr::capture_compact_projection(*saved.memory->records, partial_cut));
+  auto right = saved.memory->records->lookup("second");
+  check(bool(right.outcome));
+  auto retained = saved.memory->records->read("second", right.token);
+  ir::Message direct{ir::Role::assistant, {ir::Text{"Fixture left summary"}}, "direct-summary"};
+  direct.semantic_kind = "runtime_context_summary";
+  auto seed = take<ir::MessageBatch>(ir::NativeValues::seal_messages({std::move(direct)}));
+  auto replacement = saved.memory->records->prepare_owned_compact_install(
+      frozen.source_pin, partial, {"compact-summary", h::TurnState::settled, 0, ir::Json::object(), std::move(seed)}, false);
+  check(bool(replacement.outcome) && replacement.retired == std::vector<std::string>{"first"} && bool(saved.memory->records->publish(replacement.ticket)));
+  check(saved.memory->records->lookup("second").token.value == right.token.value &&
+        saved.memory->records->read("second", right.token).payload == retained.payload && saved.memory->records->index().keys.size() == 2);
+  compact_archive_stage(directory);
+  // Actual independent Model/Prompt/History owner resumes the compacted
+  // encrypted history, retaining the selected endpoint and effort.
+  auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::require_existing);
+  check(key.failure.ok() && key.key);
+  b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
+  auto started = take<b::DialogueStarted>(consumer.finish(owner, owner.start()));
+  check(started.restored && started.sequence == 3);
+  check(std::holds_alternative<m::Joined>(take<m::CloseResult>(owner.configure_secret_store({directory, "fixture", "fixture-host"}))));
+  check(bool(control<m::settings::Reply>(consumer, owner, m::settings::Configure{db})));
+  auto committed = take<m::HostCatalogReceipt>(take<m::HostPersistedCatalogueReceipt>(owner.configure_persisted({0, query})));
+  check(committed.code == m::HostCatalogCode::ok && committed.generation == 1);
+  auto captured = control<m::HostCatalogueSettingsReceipt>(consumer, owner, m::HostCatalogueSettingsQuery{1, false, std::string(when)});
+  check(captured.code == m::HostCatalogCode::ok && captured.setting.view && captured.setting.view->active == "mirror-offline" &&
+        captured.setting.view->effort == "low");
+  auto binding = control<m::HostCatalogueBindingReceipt>(consumer, owner, m::HostCatalogueRouteQuery{1, {}, false});
+  check(binding.code == m::HostCatalogCode::ok && binding.binding);
+  auto target = control<m::HostCatalogueBindingReceipt>(consumer, owner, m::HostCatalogueRouteQuery{1, "fixture-offline", false});
+  check(target.code == m::HostCatalogCode::ok && target.binding);
+  auto proposal = switch_request(owner, 1, 'a', "low");
+  proposal.endpoint = target.binding->endpoint;
+  proposal.digest = target.binding->digest;
+  auto advised = take<b::DialogueControlReceipt>(consumer.finish(owner, owner.control(std::move(proposal))));
+  check(advised.confirmable && !advised.confirmation_refusal);
+  auto request = input(owner, 1, "third", "third question", false);
+  request.policy.endpoint = binding.binding->endpoint;
+  request.policy.digest = binding.binding->digest;
+  successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(std::move(request)))), 4, "private third answer");
+  check(owner.close().closed);
 }
 int main(int argc, char** argv) {
   bool active_fixture = argc == 2 && std::string_view(argv[1]) == "--active-restore";

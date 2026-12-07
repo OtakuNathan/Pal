@@ -34,7 +34,7 @@ def test_native_dialogue_owner(mode, tmp_path):
             answer = ("private first answer" if number == 1 else "private second answer")
             if mode == "failures":
                 answer = {3: "cancelled answer", 4: "private first answer", 5: "private second answer"}.get(number, "")
-            if mode == "controls":
+            if mode in ("controls", "persisted"):
                 answer = {1: "private first answer", 2: "private second answer", 3: "private third answer"}[number]
             if (mode == "failures" and number == 1) or (mode == "cli" and number == 3):
                 status = 429
@@ -169,7 +169,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                                      "PAL_SYNTHETIC_HOST_KEY": "private-fixture-key"})
         assert result.returncode == 0, (result.stdout, result.stderr)
         assert "native dialogue lifecycle passed" in result.stdout
-        assert len(seen) == (5 if mode == "failures" else 1 if mode == "storage-conflict" else 3 if mode == "controls" else 2)
+        assert len(seen) == (5 if mode == "failures" else 1 if mode == "storage-conflict" else 3 if mode in ("controls", "persisted") else 2)
         assert all(path == "/v1/chat/completions" and body["model"] == ("offline-b" if mode == "controls" else "offline") and not body.get("tools")
                    for path, body in seen)
 
@@ -199,14 +199,21 @@ def test_native_dialogue_owner(mode, tmp_path):
                 print(result.stderr)
             return
         if mode == "persisted":
-            assert authorizations == ["Bearer private-fixture-key", "Bearer private-fixture-key"]
-            assert [body.get("reasoning_effort") for _, body in seen] == ["high", "low"]
+            assert authorizations == ["Bearer private-fixture-key"] * 3
+            assert [body.get("reasoning_effort") for _, body in seen] == ["high", "low", "low"]
             with sqlite3.connect(db) as connection:
                 assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='active_llm_endpoint_id'").fetchone() == ("mirror-offline",)
-            first, second = [rows(body) for _, body in seen]
+            first, second, compacted = [rows(body) for _, body in seen]
             assert first == [("system", "<identity>\nnative fixed prompt\n</identity>"), ("user", "first question")]
             assert second[:len(first)] == first
             assert second[len(first):] == [("assistant", "private first answer"), ("user", "second question")]
+            # The completion shape coalesces adjacent user messages;
+            # the native summary seal and new R remain separate in IR.
+            assert compacted[0] == first[0] and compacted[-1][0] == "user"
+            assert compacted[-1][1].endswith("third question")
+            assert "".join(text for _, text in compacted).count("Private fixture dialogue was summarized.") == 1
+            assert all(text not in str(compacted) for text in ("first question", "second question", "private first answer", "private second answer"))
+
             if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
                 print(result.stderr)
             return

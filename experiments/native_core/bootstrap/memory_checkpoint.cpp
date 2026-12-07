@@ -35,6 +35,7 @@ void MemoryCheckpoint::invalidate() noexcept {
   bound_table_ = 0;
   stored_spec_.clear();
   cursor_ = {};
+  staged_.reset();
 }
 MemoryCheckpointAdmission MemoryCheckpoint::status() const noexcept {
   if(!on_owner()) return {MemoryCheckpointCode::wrong_owner};
@@ -203,6 +204,7 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_compact_archive(ColdMemory con
     return {MemoryCheckpointCode::archive, {}, {TableCode::unsupported, "compact archive requires current calendar format"}};
   auto receipt = lane_->submit_archive_prepared({std::move(*prepared.batch), true});
   if(!receipt.failure.ok()) return storage_failure(receipt.failure);
+  staged_.reset();
   pending_.emplace(
       Pending{Operation::archive_stage,
               receipt.ticket.value,
@@ -222,7 +224,136 @@ MemoryArchiveJoin MemoryCheckpoint::take_compact_archive(std::uint64_t ticket) n
   auto* receipt = std::get_if<archive_outbox::Receipt>(&value.reply);
   if(!receipt) return {{Code::invalid}, true};
   if(!value.transport.ok() || receipt->code != archive_outbox::Code::ok || receipt->extent != archive_outbox::Extent::committed) staged.reset();
+  if(staged) staged_ = *staged;
   return {value.transport, true, *receipt, std::move(staged)};
+}
+MemoryCompactInstall MemoryCheckpoint::begin_install_compact_text(ColdMemory& memory, MemoryArchiveSource source, std::string run, std::string candidate,
+                                                                  std::string document, std::string timestamp) noexcept {
+  auto admitted = status();
+  if(admitted.code != MemoryCheckpointCode::ok) return {admitted};
+  if(pending_) return {{MemoryCheckpointCode::busy}};
+  if(!sequence_ || !*sequence_ || !bound_table_) return {{MemoryCheckpointCode::unobserved}};
+  if(!memory.records || !memory.cut || !memory.metadata) return {{MemoryCheckpointCode::unavailable}};
+  auto table = memory.records->identity();
+  if(!table.outcome) return {{MemoryCheckpointCode::history, {}, table.outcome}};
+  if(table.table != bound_table_ || !source.pin.value || source.pin.value->table != table.table) return {{MemoryCheckpointCode::graph_mismatch}};
+  if(!staged_ || staged_->table != table.table || staged_->checkpoint_sequence != *sequence_ || staged_->cut != source.stamp || staged_->run != run ||
+     staged_->candidate != candidate || staged_->source_stamp != source.pin.stamp)
+    return {{MemoryCheckpointCode::archive}};
+  auto facts = memory.cut->checkpoint_facts();
+  if(facts.status != Status::ok || !facts.stamp || *facts.stamp != source.stamp || !facts.abandoned || facts.abandoned->run_id != run ||
+     facts.abandoned->phase != RunPhase::ready)
+    return {{MemoryCheckpointCode::cut, {}, {}, facts.status == Status::ok ? Status::stale : facts.status}};
+  auto selected = memory.cut->read_run(run);
+  if(selected.status != Status::ok || !selected.run || selected.run->phase != RunPhase::ready || selected.run->candidate_id != candidate)
+    return {{MemoryCheckpointCode::cut, {}, {}, selected.status == Status::ok ? Status::candidate_conflict : selected.status}};
+  if(!source.stamp.whole || source.stamp.intra) return {{MemoryCheckpointCode::cut, {}, {}, Status::invalid}};
+  auto span = memory.records->validate_owned_compact_span(source.pin, source.stamp);
+  if(!span.outcome) return {{MemoryCheckpointCode::history, {}, span.outcome}};
+  if(!span.seen) return {{MemoryCheckpointCode::history, {}, {TableCode::stale, "compact install source changed"}}};
+  auto extent = memory.records->restored_cut_extent({source.stamp.whole}, false);
+  auto closed = memory.records->promotable({0, 0}, false);
+  if(!extent.outcome) return {{MemoryCheckpointCode::history, {}, extent.outcome}};
+  if(!closed.outcome) return {{MemoryCheckpointCode::history, {}, closed.outcome}};
+  if(closed.position.whole != extent.total || closed.position.intra)
+    return {{MemoryCheckpointCode::history, {}, {TableCode::stale, "compact install requires idle closed history"}}};
+  // The Memory-only owner has no result/artifact protection authority.
+  // Refuse references before retiring any source record.
+  auto snapshots = memory.records->initial_snapshot_references();
+  auto results = memory.records->compact_references<ir::ToolResult>();
+  auto artifacts = memory.records->compact_references<ir::ArtifactRef>();
+  if(!snapshots.outcome) return {{MemoryCheckpointCode::history, {}, snapshots.outcome}};
+  if(!results.outcome) return {{MemoryCheckpointCode::history, {}, results.outcome}};
+  if(!artifacts.outcome) return {{MemoryCheckpointCode::history, {}, artifacts.outcome}};
+  if(!snapshots.rows.empty() || !results.ids.empty() || !results.legacy.empty() || !artifacts.ids.empty() || !artifacts.legacy.empty() ||
+     !memory.references.references.empty() || memory.references.legacy)
+    return {{MemoryCheckpointCode::reference_owner}};
+  constexpr auto max = std::numeric_limits<std::uint64_t>::max();
+  auto meta = memory.metadata->read();
+  if(meta.code != memory_metadata::Code::ok) return {{MemoryCheckpointCode::metadata, {}, {}, {}, meta.code}};
+  if(source.stamp.revision == max || source.stamp.generation == max || meta.context_epoch == max || *sequence_ == max)
+    return {{MemoryCheckpointCode::overflow}};
+  if(run.empty() || run.size() > 256 || timestamp.empty() || !ir::valid_utf8(run) || !ir::valid_utf8(timestamp))
+    return {{MemoryCheckpointCode::history, {}, {TableCode::invalid, "invalid compact publication identity"}}};
+  if(std::any_of(meta.receipts.begin(), meta.receipts.end(), [&](auto const& receipt) { return receipt.op_id == run; }))
+    return {{MemoryCheckpointCode::metadata, {}, {}, {}, memory_metadata::Code::identity_mismatch}};
+  auto validated = prepare_compact_text(std::move(document));
+  if(auto* error = std::get_if<CompactTextFailure>(&validated))
+    return {{MemoryCheckpointCode::history, {}, {TableCode::schema, "compact candidate refused"}}, false, std::move(*error)};
+  auto seed = std::get<CompactTextCandidate>(std::move(validated));
+  if(seed.identity != candidate) return {{MemoryCheckpointCode::cut, {}, {}, Status::candidate_conflict}};
+  auto archive = ir::parse_json(staged_->header);
+  auto* header = std::get_if<ir::Json>(&archive);
+  if(!header || !header->is_object()) return {{MemoryCheckpointCode::archive}};
+  auto summary_id = "compact-summary:" + run;
+  ir::Message message{ir::Role::assistant, {ir::Text{std::move(seed.rendered)}}, summary_id};
+  message.semantic_kind = "runtime_context_summary";
+  message.owner.conversation.text_summary = std::move(seed.summary);
+  message.owner.conversation.archive_reference = ir::import_summary_archive_reference(std::move(*header));
+  auto sealed = ir::NativeValues::seal_messages({std::move(message)});
+  if(auto* error = std::get_if<ir::Error>(&sealed)) return {{MemoryCheckpointCode::history, {}, table_error(*error)}};
+  auto prepared = memory.records->prepare_owned_compact_install(
+      source.pin, source.stamp,
+      {"compact-summary", TurnState::settled, 0, ir::Json{{"compact_retained_result_refs", ir::Json::array()}}, std::get<ir::MessageBatch>(std::move(sealed))},
+      false);
+  if(!prepared.outcome) return {{MemoryCheckpointCode::history, {}, prepared.outcome}};
+  MemoryCompactInstall result;
+  auto reject_table = [&](MemoryCheckpointAdmission failure) {
+    result.admission = failure;
+    auto aborted = memory.records->abort(prepared.ticket);
+    if(!aborted) result.abort_table = aborted;
+  };
+  auto next = source.stamp;
+  next.cut_id = "compact-cut:" + run;
+  next.whole = 1;
+  next.intra = 0;
+  ++next.revision;
+  ++next.generation;
+  // Prepare metadata before publication. The unique detached owner can be
+  // swapped without allocation after both generated publications.
+  auto replacement = std::make_unique<memory_metadata::Owner>();
+  auto old_epoch = meta.context_epoch;
+  meta.receipts.push_back(
+      {run, "committed", old_epoch, old_epoch + 1, summary_id, source.pin.stamp, "compact-summary", 0, prepared.retired, {}, "ok", std::move(timestamp)});
+  auto metadata = replacement->replace({old_epoch + 1, std::move(meta.background_ids), std::move(meta.receipts), {}});
+  if(metadata.code != memory_metadata::Code::ok) {
+    reject_table({MemoryCheckpointCode::metadata, {}, {}, {}, metadata.code});
+    return result;
+  }
+  auto reservation = memory.cut->prepare(Change::install, source.stamp, next, run, candidate);
+  if(reservation.status != Status::ok) {
+    reject_table({MemoryCheckpointCode::cut, {}, {}, reservation.status});
+    return result;
+  }
+  auto can_publish = memory.cut->check_publish(reservation.ticket);
+  if(can_publish != Status::ok) {
+    reject_table({MemoryCheckpointCode::cut, {}, {}, can_publish});
+    result.abort_cut = memory.cut->abort(reservation.ticket);
+    return result;
+  }
+  // Single owner thread, no reentry or external effect between publication
+  // of the validated table candidate and its reserved generated cut.
+  auto history = memory.records->publish(prepared.ticket);
+  if(!history) {
+    reject_table({MemoryCheckpointCode::history, {}, history});
+    result.abort_cut = memory.cut->abort(reservation.ticket);
+    return result;
+  }
+  result.history_published = true;
+  auto published = memory.cut->publish(reservation.ticket);
+  if(published.status != Status::ok) {
+    result.admission = {MemoryCheckpointCode::cut, {}, {}, published.status};
+    invalidate();
+    return result;
+  }
+  memory.metadata.swap(replacement);
+  result.installed = true;
+  std::erase_if(memory.conversation_turns, [&](auto const& id) { return std::ranges::find(prepared.retired, id) != prepared.retired.end(); });
+  staged_.reset();
+  result.cut = std::move(next);
+  result.retired = std::move(prepared.retired);
+  result.admission = begin_save(memory, "resident_checkpoint");
+  return result;
 }
 MemoryCheckpointView MemoryCheckpoint::view() const {
   if(!on_owner()) return {MemoryCheckpointCode::wrong_owner};

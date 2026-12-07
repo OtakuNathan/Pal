@@ -1,5 +1,6 @@
 #pragma once
 #include "cold_restore.hpp"
+#include "compact_text_candidate.hpp"
 #include "pal_native/archive_outbox.hpp"
 
 namespace pal::native_v1::persistence {
@@ -62,6 +63,19 @@ struct MemoryArchiveJoin {
   std::optional<persistence::archive_outbox::Receipt> storage{};
   std::optional<MemoryArchiveStaged> staged{};
 };
+// In-memory publication and the subsequent durable checkpoint admission
+// are separate facts. A failed checkpoint must never be reported as a
+// durable compact. Caller owns fencing until the actual save is joined.
+struct MemoryCompactInstall {
+  MemoryCheckpointAdmission admission{};
+  bool installed = false;
+  std::optional<CompactTextFailure> candidate_failure{};
+  std::optional<history::OwnerStamp> cut{};
+  std::optional<history::TableOutcome> abort_table{};
+  std::optional<history::Status> abort_cut{};
+  std::vector<std::string> retired{};
+  bool history_published = false;
+};
 struct MemoryCheckpointView {
   MemoryCheckpointCode code = MemoryCheckpointCode::ok;
   std::optional<std::uint64_t> sequence;
@@ -86,6 +100,7 @@ class MemoryCheckpoint final {
     std::optional<MemoryArchiveStaged> archive{};
   };
   std::optional<Pending> pending_;
+  std::optional<MemoryArchiveStaged> staged_;
 
   [[nodiscard]] bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
   void invalidate() noexcept;
@@ -110,6 +125,11 @@ public:
   [[nodiscard]] MemoryCheckpointAdmission begin_compact_archive(ColdMemory const&, MemoryArchiveSource, std::string run, std::string candidate,
                                                                 std::string timezone) noexcept;
   [[nodiscard]] MemoryArchiveJoin take_compact_archive(std::uint64_t ticket) noexcept;
+  // Requires the owner's internally retained successful archive receipt.
+  // The candidate document is independently revalidated and identity-
+  // checked, not accepted as an arbitrary caller-authored history seed.
+  [[nodiscard]] MemoryCompactInstall begin_install_compact_text(ColdMemory&, MemoryArchiveSource, std::string run, std::string candidate, std::string document,
+                                                                std::string timestamp) noexcept;
   [[nodiscard]] MemoryCheckpointView view() const;
   [[nodiscard]] persistence::Failure close() noexcept;
 };

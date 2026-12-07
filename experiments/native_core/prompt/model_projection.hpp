@@ -1,5 +1,6 @@
 #pragma once
 #include "../history/turn_table.hpp"
+#include "continuity_projection.hpp"
 #include "pal_native/model_host_values.hpp"
 
 namespace pal::native_v1::prompt {
@@ -34,6 +35,9 @@ public:
     auto const& selection = input.history;
     auto projected = table.model_projection(selection.source, selection.turn, selection.active, selection.scope, selection.dynamic_id);
     if(!projected.outcome) return projected.outcome;
+    auto continuity = project_continuity(table);
+    if(!continuity.wire.outcome) return continuity.wire.outcome;
+    if(continuity.wire.messages) projected.stable.append_leading(std::move(continuity.wire.messages));
     auto const& policy = input.policy;
     model::budget::Input budget{
         {policy.endpoint, input.surface.logical_scope_id}, model::budget::BoundaryProfile{policy.generation, policy.digest}, "[]", projected.stable, ""};

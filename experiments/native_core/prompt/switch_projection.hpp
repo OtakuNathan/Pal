@@ -1,5 +1,6 @@
 #pragma once
 #include "epoch.hpp"
+#include "continuity_projection.hpp"
 #include "pal_native/model_host_values.hpp"
 
 namespace pal::native_v1::prompt {
@@ -36,8 +37,14 @@ using SwitchProjection = std::variant<model::HostCatalogueSwitchQuery, history::
   }
   auto history = table.idle_model_projection();
   if(!history.outcome) return history.outcome;
+  auto continuity = project_continuity(table);
+  if(!continuity.wire.outcome) return continuity.wire.outcome;
   auto const& target = input.policy.endpoint;
-  model::budget::Input full{{target, ""}, std::string{}, "[]", ir::StableBatchList({fixed}, std::move(history.series)), ""};
+  std::vector<ir::MessageBatch> leading{fixed};
+  if(continuity.wire.messages) leading.push_back(std::move(continuity.wire.messages));
+  history.handoff |= continuity.wire.facts.native_window;
+  history.incompatible |= continuity.wire.facts.unbound_reasoning;
+  model::budget::Input full{{target, ""}, std::string{}, "[]", ir::StableBatchList(std::move(leading), std::move(history.series)), ""};
   full.surface = input.surface;
   model::budget::Input base{{target, ""}, std::string{}, "[]", ir::StableBatchList({std::move(fixed)}), ""};
   base.surface = std::move(input.surface);

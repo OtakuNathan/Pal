@@ -61,6 +61,36 @@ def main() -> int:
         check(phase, "phase")
         check(SPEC / "CompactRunSafety.tla", "safety", (phase,))
         check(SPEC / "CompactRunPublication.tla", "publication", (phase, cut))
+        table = SPEC / "TurnPublication.tla"
+        slot = SPEC / "ResidentJournalSlot.tla"
+        durability = SPEC / "CompactInstallDurability.tla"
+        check(durability, "install_durability", (phase, cut, table, slot))
+        for name, old, new, invariant in [
+            ("install_without_archive",
+             '  /\\ state = "Ready" /\\ table = "Prepared" /\\ current /\\ staged',
+             '  /\\ state = "Ready" /\\ table = "Prepared" /\\ current',
+             "ArchiveBeforeInstall"),
+            ("install_stale_source",
+             '  /\\ current /\\ staged /\\ archive = "Idle" /\\ journal = "Idle"',
+             '  /\\ staged /\\ archive = "Idle" /\\ journal = "Idle"',
+             "ExactSource"),
+            ("durable_without_install",
+             r'  /\ metadata /\ ~durable /\ archive = "Idle"',
+             r'  /\ ~durable /\ archive = "Idle"',
+             "DurableAfterInstall"),
+        ]:
+            mutant = work / name
+            mutant.mkdir()
+            source = durability.read_text()
+            assert old in source
+            source = source.replace(old, new)
+            if name == "install_without_archive":
+                source = source.replace(r'  /\ current /\ staged /\ archive = "Idle" /\ journal = "Idle"',
+                                        r'  /\ current /\ archive = "Idle" /\ journal = "Idle"')
+            (mutant / durability.name).write_text(source)
+            (mutant / durability.with_suffix(".cfg").name).write_text(durability.with_suffix(".cfg").read_text())
+            check(mutant / durability.name, name, (phase, cut, table, slot), invariant)
+
 
         # Mutate the exact generated DSL, not a hand-written duplicate TLA
         # relation. All faulty topologies must be rejected by TLC.

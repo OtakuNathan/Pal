@@ -68,6 +68,7 @@ public:
   std::size_t size() const noexcept { return leading_.size() + series_.size(); }
   bool empty() const noexcept { return size() == 0; }
   void prepend(MessageBatch batch) { leading_.insert(leading_.begin(), std::move(batch)); }
+  void append_leading(MessageBatch batch) { leading_.push_back(std::move(batch)); }
   bool valid() const noexcept {
     for(auto const& batch : leading_)
       if(!batch) return false;
