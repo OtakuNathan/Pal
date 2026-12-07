@@ -16,6 +16,12 @@ static_assert(JournalMachine::validate_rulebook());
 struct PackedValue {
   Bytes bytes;
 };
+// Only the history payload argument accepts a detached native capture.
+// Shells and ordinary snapshots retain their distinct packed value contract.
+struct HistoryPackedValue {
+  PackedValue packed;
+};
+inline PackedValue read_checkpoint_payload(HistoryPackedValue value) { return std::move(value.packed); }
 struct Reply {
   Failure failure{};
   std::uint64_t sequence = 0, last_bytes = 0;

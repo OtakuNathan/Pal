@@ -97,14 +97,14 @@ template <> struct py_backend::converter<::pal::native_v1::history::CheckpointCu
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::history::TableCheckpoint> {
-  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableCheckpoint const& value) {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableCheckpoint value) {
     py_backend::object_ref out(history_py_detail::checked(PyTuple_New(6)), py_backend::ref_policy::owned);
     PyTuple_SET_ITEM(out.get(), 0, history_py_detail::checked(PyLong_FromLong(static_cast<int>(value.outcome.code))));
     PyTuple_SET_ITEM(out.get(), 1, table_py_detail::diagnostic(ctx, value.outcome));
     PyTuple_SET_ITEM(out.get(), 2, table_py_detail::number(value.cursor.table));
     PyTuple_SET_ITEM(out.get(), 3, table_py_detail::keys(ctx, value.cursor.keys));
     PyTuple_SET_ITEM(out.get(), 4,
-                     history_py_detail::checked(PyBytes_FromStringAndSize(reinterpret_cast<char const*>(value.payload.data()), value.payload.size())));
+                     value.outcome ? history_py_detail::checked(checkpoint_payload_py_detail::hold({std::move(value.payload)})) : Py_NewRef(Py_None));
     PyTuple_SET_ITEM(out.get(), 5, converter<std::string>::to(ctx, value.references));
     return out.release();
   }
@@ -173,7 +173,7 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableArchive
                       converter<std::string>::to(ctx, std::move(value.archive_rows)), catalog_py_detail::strings_to(ctx, value.compact_ids),
                       converter<std::string>::to(ctx, std::move(value.archive_identities)), static_cast<unsigned long long>(value.index_projected),
                       static_cast<unsigned long long>(value.index_reused), PyBool_FromLong(value.index_cache_hit)));
-    return history_py_detail::checked(Py_BuildValue("(NN)", converter<TableCheckpoint>::to(ctx, value.checkpoint), archive));
+    return history_py_detail::checked(Py_BuildValue("(NN)", converter<TableCheckpoint>::to(ctx, std::move(value.checkpoint)), archive));
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::history::TableCutExtent> {

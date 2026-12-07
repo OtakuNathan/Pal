@@ -3,9 +3,11 @@
 #include "../persistence/runtime_key.hpp"
 #include <Python.h>
 namespace portal::pal_live {
+using ::pal::native_v1::persistence::read_checkpoint_payload;
 class ResidentJournal {
   using Lane = ::pal::native_v1::persistence::Lane;
   using Packed = ::pal::native_v1::persistence::PackedValue;
+  using HistoryPacked = ::pal::native_v1::persistence::HistoryPackedValue;
   using Reply = ::pal::native_v1::persistence::Reply;
   using Code = ::pal::native_v1::persistence::Code;
   using Admission = ::pal::native_v1::persistence::Admission;
@@ -49,22 +51,23 @@ public:
     Unlock unlock;
     return lane_ ? lane_->reset(std::move(value)) : Reply{initial_failure_};
   }
-  Reply save_history(Packed shell, Packed history, bool rebase) noexcept {
+  Reply save_history(Packed shell, HistoryPacked history, bool rebase) noexcept {
     Unlock unlock;
-    return lane_ ? lane_->save_history(std::move(shell), std::move(history), rebase) : Reply{initial_failure_};
+    return lane_ ? lane_->save_history(std::move(shell), std::move(history.packed), rebase) : Reply{initial_failure_};
   }
-  Reply save_history_metadata(Packed shell, Packed history, ::pal::native_v1::persistence::memory_metadata::WriteQuery metadata, bool rebase) noexcept {
+  Reply save_history_metadata(Packed shell, HistoryPacked history, ::pal::native_v1::persistence::memory_metadata::WriteQuery metadata, bool rebase) noexcept {
     Unlock unlock;
-    return lane_ ? lane_->save_history_metadata(std::move(shell), std::move(history), std::move(metadata), rebase) : Reply{initial_failure_};
+    return lane_ ? lane_->save_history_metadata(std::move(shell), std::move(history.packed), std::move(metadata), rebase) : Reply{initial_failure_};
   }
   int wake_fd() const noexcept { return lane_ ? lane_->wake_fd() : -1; }
   Admission submit_read() noexcept { return lane_ ? lane_->submit_read() : Admission{initial_failure_}; }
   Admission submit_save(Packed value, bool rebase) noexcept { return lane_ ? lane_->submit_save(std::move(value), rebase) : Admission{initial_failure_}; }
-  Admission submit_history(Packed shell, Packed history, bool rebase) noexcept {
-    return lane_ ? lane_->submit_history(std::move(shell), std::move(history), rebase) : Admission{initial_failure_};
+  Admission submit_history(Packed shell, HistoryPacked history, bool rebase) noexcept {
+    return lane_ ? lane_->submit_history(std::move(shell), std::move(history.packed), rebase) : Admission{initial_failure_};
   }
-  Admission submit_history_metadata(Packed shell, Packed history, ::pal::native_v1::persistence::memory_metadata::WriteQuery metadata, bool rebase) noexcept {
-    return lane_ ? lane_->submit_history_metadata(std::move(shell), std::move(history), std::move(metadata), rebase) : Admission{initial_failure_};
+  Admission submit_history_metadata(Packed shell, HistoryPacked history, ::pal::native_v1::persistence::memory_metadata::WriteQuery metadata,
+                                    bool rebase) noexcept {
+    return lane_ ? lane_->submit_history_metadata(std::move(shell), std::move(history.packed), std::move(metadata), rebase) : Admission{initial_failure_};
   }
   Admission submit_reset(Packed value) noexcept { return lane_ ? lane_->submit_reset(std::move(value)) : Admission{initial_failure_}; }
   Taken take(Number ticket) noexcept {

@@ -65,7 +65,7 @@ def test_full_native_capture_empty_and_strict_receipt_binding(table_factory):
     store = L1TurnStore(_fixture_turns(), table_factory=table_factory)
     complete = store.capture_complete_native_history()
     assert isinstance(complete, NativeHistoryCapture)
-    wire = _unpack_native(complete.payload)
+    wire = _unpack_native(complete.read_payload())
     assert [row["turn_id"] for row in unpack_complete_history(complete)] == ["left", "right"]
     for edited in (
         {**wire, "prior_table": wire["table"]},
@@ -79,3 +79,20 @@ def test_full_native_capture_empty_and_strict_receipt_binding(table_factory):
     delta = store.checkpoint_native(complete.cursor)
     with pytest.raises(MappedJournalError):
         unpack_complete_history(delta)
+
+
+def test_native_checkpoint_pin_retains_exact_payload_after_history_owner_destruction(table_factory):
+    store = L1TurnStore(_fixture_turns(), table_factory=table_factory)
+    capture = store.capture_complete_native_history()
+    assert isinstance(capture, NativeHistoryCapture)
+    assert not isinstance(capture.storage_payload(), bytes)
+    expected = capture.read_payload()
+    store.stream_assistant("right", LLMMessageIR(
+        MessageRole.ASSISTANT, (TextPartIR("new draft"),), message_id="right-answer"))
+    changed = store.capture_complete_native_history()
+    assert isinstance(changed, NativeHistoryCapture)
+    assert changed.read_payload() != expected
+    del store
+    assert capture.read_payload() == expected
+    assert capture.read_payload() == expected
+    assert [row["turn_id"] for row in unpack_complete_history(capture)] == ["left", "right"]

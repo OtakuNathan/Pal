@@ -94,16 +94,32 @@ MemoryMetadataRecord = tuple[str, str, int, int, str, str, str, int, tuple[str, 
 MemoryMetadataWrite: TypeAlias = tuple[int, tuple[str, ...], tuple[MemoryMetadataRecord, ...], "HistoryCheckpointFacts | None"]
 
 
+@dataclass(frozen=True, eq=False)
+class NativeCheckpointPayload:
+    pin: object = field(repr=False)
+    read: Callable[[object], bytes] = field(repr=False)
+
+
 @dataclass(frozen=True)
 class NativeHistoryCapture:
     # Detached values. The cursor is an export hint; only the storage lane
     # validates/adopts it as the acknowledged durable revision.
     cursor: HistoryCursor
-    payload: bytes
+    payload: bytes | NativeCheckpointPayload
     references: tuple[ResultSnapshotRef, ...]
     # Detached, typed facts for the journal to encode at its owner lane.
     # No duplicate Python checkpoint metadata dictionary is needed.
     memory_metadata: MemoryMetadataWrite | None = None
+
+    def storage_payload(self) -> object:
+        return self.payload.pin if isinstance(self.payload, NativeCheckpointPayload) else self.payload
+
+    def read_payload(self) -> bytes:
+        # Explicit cold portable restore/diagnostic read only.
+        value = self.payload.read(self.payload.pin) if isinstance(self.payload, NativeCheckpointPayload) else self.payload
+        if not isinstance(value, bytes) or not value:
+            raise ValueError("invalid native checkpoint payload receipt")
+        return value
 
     @property
     def history_incarnation(self) -> str | None:

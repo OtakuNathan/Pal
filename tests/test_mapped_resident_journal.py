@@ -417,7 +417,7 @@ def test_native_history_delta_direct_owner_portable_parity(native_module, tmp_pa
                 raise AssertionError("checkpoint read the compatibility turn")
             patches.setattr(NativeTurnTable, "get", forbidden)
             capture = history.checkpoint_native(store.history_cursor)
-        assert len(msgpack.unpackb(capture.payload, raw=False)["changed"]) == changed_count
+        assert len(msgpack.unpackb(capture.read_payload(), raw=False)["changed"]) == changed_count
         assert store.save_history(shell, capture, rebase=rebase) is changed
         assert MappedJournalStore(tmp_path, read_only=True).read() == expected()
         return capture
@@ -476,7 +476,7 @@ def test_native_history_delta_rejects_stale_or_incomplete_capture(native_module,
     assert exc.value.code is JournalCode.STALE
     assert store.history_cursor == (0, ())
     complete = history.checkpoint_native(store.history_cursor)
-    broken = msgpack.unpackb(complete.payload, raw=False)
+    broken = msgpack.unpackb(complete.read_payload(), raw=False)
     broken["changed"].pop()
     with pytest.raises(MappedJournalError) as exc:
         store.save_history(shell, replace(complete, payload=msgpack.packb(broken, use_bin_type=True)))
@@ -541,13 +541,20 @@ def test_native_async_storage_exact_join_and_cancel(native_module, tmp_path, mon
     asyncio.run(run())
 
 
-def test_native_async_history_delta_portable_rollback(native_module, tmp_path):
+def test_native_async_history_delta_portable_rollback(native_module, tmp_path, monkeypatch):
     import asyncio
     from pal.memory.native_turn_storage import native_turn_table_factory
     from pal.memory.turn_ir import L1TurnStore
 
     if not getattr(native_module, "HISTORY_CHECKPOINT_DELTA_ENABLED", False):
         pytest.skip("native history delta extension required")
+
+    from pal.memory.persistence.contracts import NativeHistoryCapture
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("native journal materialized history payload bytes in Python")
+
+    monkeypatch.setattr(NativeHistoryCapture, "read_payload", forbidden)
 
     async def run():
         history = L1TurnStore(table_factory=native_turn_table_factory(native_module))

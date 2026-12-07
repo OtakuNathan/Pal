@@ -1038,6 +1038,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::export_read_frozen_archive(*state->context, module, portal::pal_live::read_frozen_archive);
     portal::export_prepare_frozen_archive(*state->context, module, portal::pal_live::prepare_frozen_archive);
     portal::export_read_reset_recovery(*state->context, module, portal::pal_live::read_reset_recovery);
+    portal::export_read_checkpoint_payload(*state->context, module, portal::pal_live::read_checkpoint_payload);
     portal::export_read_diagnostic_right(*state->context, module, portal::pal_live::read_diagnostic_right);
     portal::export_read_frozen_ids(*state->context, module, portal::pal_live::read_frozen_ids);
     portal::export_project_frozen_compact(*state->context, module, portal::pal_live::project_frozen_compact);
@@ -1220,6 +1221,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_REFERENCE_TURN_ID_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_ROUND_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_CHECKPOINT_DELTA_ENABLED", payload_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "HISTORY_CHECKPOINT_PIN_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_RESTORE_ROOT_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_ROUTES_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_CATALOG_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_CATALOG_PRESENTATION_ENABLED", 1) != 0 ||

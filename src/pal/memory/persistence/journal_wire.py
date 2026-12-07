@@ -105,7 +105,7 @@ def unpack_complete_history(capture: NativeHistoryCapture) -> list[dict[str, Any
     receipt identity, complete extent and ordering; do not decode message IR.
     Partial captures cannot be used here.
     """
-    value = _unpack_native(capture.payload)
+    value = _unpack_native(capture.read_payload())
     table, keys = capture.cursor
     if (not isinstance(value, dict) or
             set(value) != {"table", "prior_table", "prior", "keys", "changed"} or

@@ -8,6 +8,39 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::PackedVa
     auto* data = reinterpret_cast<unsigned char const*>(PyBytes_AS_STRING(value));
     return ::pal::native_v1::persistence::PackedValue{{data, data + size}};
   }
+  static PyObject* to(context_t&, ::pal::native_v1::persistence::PackedValue const& value) {
+    return PyBytes_FromStringAndSize(reinterpret_cast<char const*>(value.bytes.data()), value.bytes.size());
+  }
+};
+namespace checkpoint_payload_py_detail {
+using Packed = ::pal::native_v1::persistence::PackedValue;
+inline constexpr char name[] = "pal.native.checkpoint_payload.v1";
+inline void destroy(PyObject* capsule) noexcept {
+  auto* value = static_cast<Packed*>(PyCapsule_GetPointer(capsule, name));
+  if(value) delete value;
+  else PyErr_Clear();
+}
+inline PyObject* hold(Packed value) {
+  auto owned = std::make_unique<Packed>(std::move(value));
+  auto* capsule = PyCapsule_New(owned.get(), name, destroy);
+  if(capsule) (void)owned.release();
+  return capsule;
+}
+}
+template <> struct py_backend::converter<::pal::native_v1::persistence::HistoryPackedValue> {
+  using Value = ::pal::native_v1::persistence::HistoryPackedValue;
+  static optional<Value> from(context_t& ctx, PyObject* value) {
+    if(PyCapsule_IsValid(value, checkpoint_payload_py_detail::name)) {
+      auto* packed = static_cast<checkpoint_payload_py_detail::Packed const*>(PyCapsule_GetPointer(value, checkpoint_payload_py_detail::name));
+      if(!packed || packed->bytes.size() > ::pal::native_v1::persistence::max_record) return {};
+      // The capsule remains immutable for retry and explicit cold reads.
+      // Only this owning native command crosses into the storage lane.
+      return Value{*packed};
+    }
+    auto bytes = converter<::pal::native_v1::persistence::PackedValue>::from(ctx, value);
+    if(!bytes) return {};
+    return Value{std::move(*bytes)};
+  }
 };
 template <> struct py_backend::converter<::pal::native_v1::persistence::Reply> {
   static PyObject* to(context_t&, ::pal::native_v1::persistence::Reply const& r) {

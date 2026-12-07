@@ -158,6 +158,16 @@ def test_reset_archive_contract_refuses_missing_native_preparation(version):
         native_turn_table_factory(module)
 
 
+def test_checkpoint_contract_refuses_missing_native_payload_pin():
+    from pal.memory.native_turn_storage import native_turn_table_factory
+    module = SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1, HISTORY_ROUND_ENABLED=1, HistoryTable=lambda *_: None,
+                             HISTORY_ARCHIVE_CHECKPOINT_ENABLED=7, HISTORY_FROZEN_ARCHIVE_ENABLED=2,
+                             HISTORY_ARCHIVE_REFERENCE_ENABLED=1, HISTORY_RESET_ARCHIVE_ENABLED=3,
+                             HISTORY_CHECKPOINT_PIN_ENABLED=0)
+    with pytest.raises(RuntimeError, match="native checkpoint payload pin unavailable"):
+        native_turn_table_factory(module)
+
+
 def test_archive_refusal_is_not_a_checkpoint_save_failure(tmp_path, monkeypatch):
     instance = app(tmp_path)
     begin(instance)
@@ -244,7 +254,7 @@ def test_native_archive_save_uses_packed_capture_and_retains_journal_cursor(
 
     def delta(table, prior):
         capture = original(table, prior)
-        calls.append((prior, len(msgpack.unpackb(capture.payload, raw=False)["changed"])))
+        calls.append((prior, len(msgpack.unpackb(capture.read_payload(), raw=False)["changed"])))
         return capture
 
     def archive_delta(table, prior, identities_only):
@@ -252,7 +262,7 @@ def test_native_archive_save_uses_packed_capture_and_retains_journal_cursor(
         capture = original_archive(table, prior, identities_only)
         assert capture is not None
         assert capture.archive.rows is None and capture.archive.index_mode
-        packed = msgpack.unpackb(capture.history.payload, raw=False)
+        packed = msgpack.unpackb(capture.history.read_payload(), raw=False)
         archive_calls.append((prior, len(packed["changed"]),
                               capture.archive.require_live_ids(),
                               capture.archive.index_projected, capture.archive.index_reused))
@@ -355,7 +365,7 @@ def test_archive_identity_index_preserves_legacy_stamp_comparison_and_first_dupl
     assert index is not None and index.archive.rows is None and index.archive.index_mode
     assert index.archive.identity_rows == (
         ("first-user", "a"), ("duplicate", "a"), ("second-user", None if missing_stamp else second_stamp))
-    assert not msgpack.unpackb(index.history.payload, raw=False)["changed"]
+    assert not msgpack.unpackb(index.history.read_payload(), raw=False)["changed"]
     if refuses:
         with pytest.raises(TypeError):
             finalize_native_archive_rows(full.archive.require_rows())
@@ -420,7 +430,7 @@ def test_merged_archive_index_is_exact_and_independent_of_recovery_cursor(table_
     assert full_recovery.archive.index_cache_hit
     assert full_recovery.archive.identity_rows == first.archive.identity_rows
     assert full_recovery.archive.require_compact_ids() == first.archive.require_compact_ids()
-    assert msgpack.unpackb(full_recovery.history.payload, raw=False)["changed"]
+    assert msgpack.unpackb(full_recovery.history.read_payload(), raw=False)["changed"]
 
     store.replace_all(())
     empty = store.capture_native_archive(first.history.cursor, identities_only=True)
@@ -457,7 +467,7 @@ def test_merged_archive_index_refuses_changed_malformed_revision(table_factory):
                           metadata={"conversation_replies": {"invalid": True}}))
     invalid = store.capture_native_archive(first.history.cursor, identities_only=True)
     assert not invalid.archive.index_cache_hit
-    assert msgpack.unpackb(invalid.history.payload, raw=False)["changed"]
+    assert msgpack.unpackb(invalid.history.read_payload(), raw=False)["changed"]
     with pytest.raises(ValueError, match="invalid conversation reply ledger"):
         invalid.archive.require_live_ids()
     store.replace(replace(previous, revision=previous.revision + 2))
@@ -480,7 +490,7 @@ def test_redaction_refusal_preserves_recovery_and_no_partial_archive(table_facto
     assert captured.archive.code != 0 and captured.archive.rows is None
     with pytest.raises(ValueError, match="archive text redaction refused"):
         captured.archive.require_rows()
-    assert msgpack.unpackb(captured.history.payload, raw=False)["changed"]
+    assert msgpack.unpackb(captured.history.read_payload(), raw=False)["changed"]
     assert store.get("redaction-fixture") == turn
 
 
@@ -627,7 +637,7 @@ def test_native_reset_archive_legacy_comparison_is_explicit(table_factory):
     assert result.archive.require_stage() is None
     assert result.archive.legacy_rows is not None
     assert [row["timestamp"] for row in finalize_native_archive_rows(result.archive.legacy_rows)] == [1, 2]
-    assert msgpack.unpackb(result.history.read().payload, raw=False)["changed"]
+    assert msgpack.unpackb(result.history.read().read_payload(), raw=False)["changed"]
 
 def test_native_reset_only_materializes_recovery_on_actual_rollback(native_module, table_factory, tmp_path, monkeypatch):
     from pal.memory.persistence.native_archive_outbox import NativeArchiveOutbox
@@ -766,6 +776,7 @@ def test_native_reset_recovery_pin_survives_owner_without_exporting_old_bytes(ta
     assert owner() is None
     with ThreadPoolExecutor(max_workers=1) as worker:
         read = worker.submit(captured.history.read).result()
-    assert read == expected
+    assert read.cursor == expected.cursor and read.references == expected.references
+    assert read.read_payload() == expected.read_payload()
     assert unpack_complete_history(read)[0]["messages"][0]["message_id"] == "pin-message"
-    assert captured.history.read() == read
+    assert captured.history.read().read_payload() == read.read_payload()

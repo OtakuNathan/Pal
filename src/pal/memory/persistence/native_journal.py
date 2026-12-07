@@ -19,8 +19,8 @@ class BlockingBinding(Protocol):
     def read(self) -> Receipt: ...
     def save(self, snapshot: bytes, rebase: bool) -> Receipt: ...
     def reset(self, snapshot: bytes) -> Receipt: ...
-    def save_history(self, shell: bytes, capture: bytes, rebase: bool) -> Receipt: ...
-    def save_history_metadata(self, shell: bytes, capture: bytes, metadata: MemoryMetadataWrite, rebase: bool) -> Receipt: ...
+    def save_history(self, shell: bytes, capture: object, rebase: bool) -> Receipt: ...
+    def save_history_metadata(self, shell: bytes, capture: object, metadata: MemoryMetadataWrite, rebase: bool) -> Receipt: ...
 
 
 class AsyncBinding(Protocol):
@@ -28,8 +28,8 @@ class AsyncBinding(Protocol):
     def wake_fd(self) -> int: ...
     def submit_read(self) -> AdmissionReceipt: ...
     def submit_save(self, snapshot: bytes, rebase: bool) -> AdmissionReceipt: ...
-    def submit_history(self, shell: bytes, capture: bytes, rebase: bool) -> AdmissionReceipt: ...
-    def submit_history_metadata(self, shell: bytes, capture: bytes, metadata: MemoryMetadataWrite, rebase: bool) -> AdmissionReceipt: ...
+    def submit_history(self, shell: bytes, capture: object, rebase: bool) -> AdmissionReceipt: ...
+    def submit_history_metadata(self, shell: bytes, capture: object, metadata: MemoryMetadataWrite, rebase: bool) -> AdmissionReceipt: ...
     def submit_reset(self, snapshot: bytes) -> AdmissionReceipt: ...
     def take(self, ticket: int) -> CompletionReceipt: ...
     def close_async(self) -> Receipt: ...
@@ -40,6 +40,7 @@ class NativeJournalModule(Protocol):
     PERSISTENCE_NATIVE_MASTER_KEY_ENABLED: int
     PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED: int
     HISTORY_CHECKPOINT_DELTA_ENABLED: int
+    HISTORY_CHECKPOINT_PIN_ENABLED: int
     PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED: int
     PERSISTENCE_ASYNC_ENABLED: int
     def ResidentJournal(self, root: str, read_only: bool) -> BlockingBinding: ...
@@ -68,6 +69,8 @@ class NativeMappedJournalStore:
                 raise RuntimeError("native persistence requires a history delta-enabled extension") from exc
             if history_enabled != 1:
                 raise RuntimeError("native persistence requires a history delta-enabled extension")
+            if getattr(module, "HISTORY_CHECKPOINT_PIN_ENABLED", 0) != 1:
+                raise RuntimeError("native persistence requires the checkpoint payload pin")
             if getattr(module, "PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 0) != 2:
                 raise RuntimeError("native persistence requires typed memory checkpoint metadata")
         if async_mode:
@@ -209,8 +212,8 @@ class NativeMappedJournalStore:
         self._history_cursor = EMPTY_HISTORY_CURSOR
         packed = _pack_native(shell)
         metadata = capture.memory_metadata
-        receipt = (binding.save_history(packed, capture.payload, rebase) if metadata is None
-                   else binding.save_history_metadata(packed, capture.payload, metadata, rebase))
+        receipt = (binding.save_history(packed, capture.storage_payload(), rebase) if metadata is None
+                   else binding.save_history_metadata(packed, capture.storage_payload(), metadata, rebase))
         changed, _ = self._receipt(receipt)
         self._history_cursor = capture.cursor
         return changed
@@ -248,9 +251,9 @@ class NativeMappedJournalStore:
         packed = _pack_native(shell)
         metadata = capture.memory_metadata
         if metadata is None:
-            changed, _ = await self._submit(lambda binding: binding.submit_history(packed, capture.payload, rebase))
+            changed, _ = await self._submit(lambda binding: binding.submit_history(packed, capture.storage_payload(), rebase))
         else:
-            changed, _ = await self._submit(lambda binding: binding.submit_history_metadata(packed, capture.payload, metadata, rebase))
+            changed, _ = await self._submit(lambda binding: binding.submit_history_metadata(packed, capture.storage_payload(), metadata, rebase))
         self._history_cursor = capture.cursor
         return changed
 

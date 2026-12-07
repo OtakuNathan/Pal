@@ -175,6 +175,7 @@ def test_typed_memory_metadata_written_directly_on_journal_lane(native_module, t
     from pal.memory.contracts import CompactionReceipt
     from pal.memory.turn_ir import L1TurnIR, L1TurnState
     from pal.memory.persistence.native_journal import NativeMappedJournalStore
+    from pal.memory.persistence.contracts import NativeHistoryCapture
     from pal.memory.persistence.mapped_journal import MappedJournalStore
     from pal.memory.persistence.journal_wire import MappedJournalError
 
@@ -211,9 +212,12 @@ def test_typed_memory_metadata_written_directly_on_journal_lane(native_module, t
             return shell, capture.history
         return await coordinator.snapshot_native_history(identity, store.history_cursor)
     async def save(shell, capture, *, rebase=False):
-        if async_mode:
-            return await store.save_history_async(shell, capture, rebase=rebase)
-        return store.save_history(shell, capture, rebase=rebase)
+        assert not isinstance(capture.storage_payload(), bytes)
+        with monkeypatch.context() as patch:
+            patch.setattr(NativeHistoryCapture, "read_payload", forbidden)
+            if async_mode:
+                return await store.save_history_async(shell, capture, rebase=rebase)
+            return store.save_history(shell, capture, rebase=rebase)
     async def run():
         shell, capture = await capture_once()
         memory = shell["modules"]["memory"]["payload"]
@@ -226,7 +230,7 @@ def test_typed_memory_metadata_written_directly_on_journal_lane(native_module, t
         service.context_epoch = 8
         service.background_handoff_ids.add("new")
         shell, capture = await capture_once()
-        assert msgpack.unpackb(capture.payload, raw=False)["changed"] == []
+        assert msgpack.unpackb(capture.read_payload(), raw=False)["changed"] == []
         assert await save(shell, capture)
         actual = MappedJournalStore(tmp_path, read_only=True).read()["modules"]["memory"]["payload"]
         assert actual == {**expected, "context_epoch": 8,

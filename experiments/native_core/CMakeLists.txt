@@ -605,8 +605,9 @@ if(PAL_NATIVE_BUILD_TESTS)
         add_test(NAME native_snapshot_ledger_test COMMAND native_snapshot_ledger_driver)
 
         add_executable(native_resident_journal_driver
+            persistence/memory_checkpoint_metadata.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/resident_journal_driver.cpp)
-        target_include_directories(native_resident_journal_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/persistence
+        target_include_directories(native_resident_journal_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/persistence
             ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
         target_link_libraries(native_resident_journal_driver PRIVATE ${PAL_NATIVE_LIBUV_LIBRARY} pthread OpenSSL::Crypto nlohmann_json::nlohmann_json)
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

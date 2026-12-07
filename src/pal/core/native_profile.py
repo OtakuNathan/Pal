@@ -106,7 +106,7 @@ def select_native_profile(module: object | None, root: Path, environment: Mappin
     selected["websocket"] = _native_flag(declarations, "WS_ENABLED")
     selected["history_cut"] = _native_flag(declarations, "HISTORY_CUT_ENABLED") and _native_flag(declarations, "HISTORY_RUN_ENABLED")
     selected["history_payload"] = selected["history_cut"] and all(_native_flag(declarations, flag) for flag in (
-        "HISTORY_PAYLOAD_ENABLED", "HISTORY_ROUND_ENABLED", "HISTORY_CHECKPOINT_DELTA_ENABLED", "HISTORY_RESTORE_ROOT_ENABLED",
+        "HISTORY_PAYLOAD_ENABLED", "HISTORY_ROUND_ENABLED", "HISTORY_CHECKPOINT_DELTA_ENABLED", "HISTORY_CHECKPOINT_PIN_ENABLED", "HISTORY_RESTORE_ROOT_ENABLED",
     ))
     # The model host is available independently of endpoint-policy coverage.
     # Normal composition selects a route before operation admission, while
