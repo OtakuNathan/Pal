@@ -2231,3 +2231,24 @@ The archive capture/redaction and checkpoint/offload orchestration
 remain outstanding, as do the explicit legacy compatibility paths
 and independent resident composition. No stage-wide gate, remote CI,
 production activation or human review snapshot.
+
+## 2026-12-07 — Archive preview already projected at the native owner
+
+Implementation `434edf6a`; rebuilt isolated source `7c7f5bf3`.
+Frozen-archive reads and complete checkpoint archive captures now mask
+both legacy and current snapshot delivery hints inside the native
+projection, against the existing typed snapshot facts. Only the preview
+text and `preview_only` flag are exported in the archive row; the
+previous `_preview_refs` serialization and Python snapshot-reference
+construction are unnecessary. The separate recovery reference contract
+is unchanged. No mutation of history, new state machine or disk schema
+change is introduced. Credential masking and the remaining initial
+archive-record finalization still occur at the existing Python archive
+boundary; the portable projection remains the oracle.
+
+Actual extension rebuilt; 57 focused tests passed across frozen archive,
+native archive checkpoint, daily conversation history and archive
+transactions. The fixture checks both delivery formats, repeated hints,
+raw detached rows before finalization, and portable parity with the
+Python preview masker forbidden on the native read path. No production
+activation or full resident acceptance was attempted.
