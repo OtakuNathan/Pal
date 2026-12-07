@@ -1425,3 +1425,40 @@ rebuilt. Concurrent file-helper changes are not included.
   the existing recovery delta and facade decode, not total turn latency.
 
 No new state topology, full-stage gate, remote CI or activation.
+
+## 2026-12-07 — Native passive prompt text rendering
+
+Implementation 28830639 and Unicode edge-scalar trim 334af0f7.
+The existing prompt layout now owns user-context text placement, the
+system-reminder and attributed runtime-reminder/context-update wrappers,
+attribute-label normalization and exact Unicode whitespace trimming.
+The Portal contract transfers owning string/boolean values and receives
+detached text parts; authored guidance, plugin payloads, text projection
+callbacks and opaque non-text content remain unchanged. The native
+facade requires the versioned text-render contract at composition, rather
+than falling back to the portable formatter during a request. No changes
+to tool routes, remote execution, authorization or runtime state topology.
+
+Exact isolated integration 79938631 on 3e98cf9a / 6ed2b1a5. The native
+extension and standalone exception-disabled layout driver were rebuilt;
+unrelated parallel file-dispatch changes are not in this image. The
+changed lines of shared integration files match the development commit.
+- 69 focused pytest cases passed without skips, covering portable/native
+  prompt output, failure scalar fidelity, user-context/reminder text,
+  blank and raw content, attached parts, embedded NUL, all Python
+  whitespace code points, missing native contract and original ordering.
+  Tests forbid portable formatter use on the native surface.
+- Standalone layout CTest 1/1; Valgrind 0 errors, 0 live blocks.
+- Mypy 116 sources clean in the isolated source. The combined development
+  tree has 3 unrelated mypy failures in native_logical_state.py and
+  native_file_registry.py from the parallel file work; no clean integrated
+  claim.
+- Seven interleaved trials of 10,000 calls, 256 Unicode body characters:
+  portable/native runtime reminder 5.378/7.470 ms, context parts
+  14.941/18.369 ms including the Portal edge. Before edge-only trimming,
+  native was 12.555/25.220 ms in a separate trial. Ownership moved,
+  but this transitional cross-language microbenchmark is still slower
+  than Python's specialized string operations; it is not a performance
+  win or total-turn measurement. Direct C++ composition remains open.
+
+No new state topology, whole-stage acceptance, remote CI or activation.

@@ -6,9 +6,11 @@ section/target identifiers, authored ordering facts, and source ordinals, not
 fragment body JSON. It validates section/target compatibility, default block
 identities/titles, empty protocol fragments, and stable ordering of the four
 prompt regions. System/developer grouping, default-instruction wrappers,
-and XML section rendering are also native owning-value operations. The Python
-facade retains authored plugin bodies, alias text projection, artifact
-resolution, user-context rendering, and debug views. Native refusal is not retried
+and XML section rendering are also native owning-value operations. The
+versioned text-render contract now also owns user-context text placement,
+reminder markup, attribute-label normalization and Unicode edge trimming.
+Python still supplies authored plugin bodies, alias text projection, artifact
+resolution, opaque non-text parts, and debug views. Native refusal is not retried
 as a Python plan; the existing public validation message is constructed on the
 refusal path only.
 
