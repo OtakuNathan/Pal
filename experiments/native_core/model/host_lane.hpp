@@ -30,6 +30,7 @@
 #include "cache_reminder_book.hpp"
 #include "retry_attempt.hpp"
 #include "recovery_binding.hpp"
+#include "recovery_transaction.hpp"
 #include "left_table.hpp"
 #include "budget_book.hpp"
 #include "budget_policy.hpp"
@@ -464,6 +465,21 @@ class ModelHostState {
   }
 
   RecoveryOwnerId const recovery_owner_;
+  struct RecoveryProgram {
+    RecoveryBindingRef binding;
+    recovery::Transaction transaction;
+    std::optional<Completed> transformed;
+    bool busy = false; // one outstanding FF effect credit, not a lifecycle phase
+    RecoveryProgram(RecoveryBindingRef pin, recovery_policy::Input policy, RecoveryFragment first, bool discard)
+        : binding(std::move(pin)), transaction(policy, std::move(first), discard) {}
+  };
+  std::map<std::uint64_t, std::unique_ptr<RecoveryProgram>> recovery_programs_;
+  std::uint64_t next_recovery_program_ = 1;
+  using RecoveryDone = std::function<void(HostRecoveryProgramResult)>;
+  RecoveryProgram* recovery_program(HostNumber id) noexcept {
+    auto found = recovery_programs_.find(id.value);
+    return found == recovery_programs_.end() ? nullptr : found->second.get();
+  }
   execution::OwnerCell<HostStreams> streams_;
   execution::OwnerCell<LeftTable> lefts_;
   execution::OwnerCell<budget::Book> budgets_;
@@ -945,7 +961,7 @@ public:
     return {};
   }
   RegistryJoin shutdown() {
-    if(!delays_.empty() || !retries_.empty()) return {{RegistryCode::bound_with_work}, false};
+    if(!delays_.empty() || !retries_.empty() || !recovery_programs_.empty()) return {{RegistryCode::bound_with_work}, false};
     abandon_keepalive();
     auto status = registry_.shutdown();
     if(status.joined && secrets_ && !secrets_->quiescent()) return {{RegistryCode::bound_with_work}, false};
@@ -1170,6 +1186,171 @@ public:
     if(!input.binding || !input.binding->belongs(recovery_owner_, input.binding->endpoint()))
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid native recovery budget settlement");
     return input.binding->settle_budget(input.ticket, input.cancelled);
+  }
+  HostRecoveryProgramStarted start_recovery_program(HostRecoveryProgramStart input) {
+    auto binding = std::move(input.binding);
+    if(!binding || !binding->belongs(recovery_owner_, binding->endpoint()) || !binding->root_matches(input.first.response) || !binding->has_budget())
+      return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid native recovery program binding");
+    auto policy = binding->policy(recovery_policy::Intent{input.explicit_present, input.explicit_truthy, input.explicit_true, input.authorized_ceiling});
+    if(!policy) return host_failure(FailureKind::invalid_request, Extent::not_submitted, "native recovery program has no catalogue policy");
+    if(recovery_programs_.size() >= capacity_ || next_recovery_program_ == std::numeric_limits<std::uint64_t>::max())
+      return host_failure(FailureKind::unavailable, Extent::not_submitted, "native recovery program capacity");
+    auto id = next_recovery_program_++;
+    auto value = std::make_unique<RecoveryProgram>(std::move(binding), *policy, std::move(input.first), input.discard);
+    if(value->transaction.step().action == recovery::Action::aborted)
+      return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid native recovery program policy");
+    recovery_programs_.emplace(id, std::move(value));
+    return HostNumber{id};
+  }
+  HostRecoveryProgramStarted abort_recovery_program(HostNumber id) noexcept {
+    auto* program = recovery_program(id);
+    if(program && (program->busy || program->binding->physical_effect_open()))
+      return host_failure(FailureKind::unavailable, Extent::unknown, "native recovery program has an unjoined physical effect");
+    if(program) (void)program->transaction.abort(program->transaction.step().ticket);
+    recovery_programs_.erase(id.value);
+    return id;
+  }
+  void fail_recovery_program(HostNumber id, Failure failure, RecoveryDone done) {
+    if(auto* program = recovery_program(id)) (void)program->transaction.abort(program->transaction.step().ticket);
+    recovery_programs_.erase(id.value);
+    done(std::move(failure));
+  }
+  void publish_recovery_budget(HostNumber id, std::uint32_t timeout, bool poll, recovery::BudgetReceipt receipt, RecoveryDone done) {
+    using recovery::Action;
+    auto* program = recovery_program(id);
+    auto step = program->transaction.step();
+    if(receipt.ticket != step.ticket || (step.action != Action::probe_escalation && step.action != Action::probe_continuation)) {
+      fail_recovery_program(id, host_failure(FailureKind::invalid_request, Extent::not_submitted, "native recovery budget ticket changed"), std::move(done));
+      return;
+    }
+    auto next = program->transaction.budget(receipt.ticket, receipt.admitted);
+    if(receipt.admitted) {
+      if((next.action != Action::submit_escalation && next.action != Action::submit_continuation) ||
+         (next.action == Action::submit_continuation && (receipt.instruction_id.empty() || !program->transformed))) {
+        fail_recovery_program(id, host_failure(FailureKind::invalid_request, Extent::not_submitted, "native recovery budget omitted candidate"),
+                              std::move(done));
+        return;
+      }
+      program->busy = false;
+      done(HostRecoveryProposed{{program->binding, next.ticket, next.attempt, next.upper, program->transaction.current_response()},
+                                std::move(receipt.instruction_id),
+                                std::move(program->transformed)});
+      return;
+    }
+    defer([this, id, timeout, poll, done = std::make_unique<RecoveryDone>(std::move(done))]() mutable noexcept {
+      drive_recovery_program(id, timeout, poll, std::move(*done));
+    });
+  }
+  void drive_recovery_program(HostNumber id, std::uint32_t timeout, bool poll, RecoveryDone done) {
+    using recovery::Action;
+    auto* program = recovery_program(id);
+    auto step = program->transaction.step();
+    if(step.action == Action::original || step.action == Action::complete) {
+      auto result = HostRecoveryFinished{std::move(program->transformed)};
+      recovery_programs_.erase(id.value);
+      done(std::move(result));
+      return;
+    }
+    if(step.action == Action::probe_escalation || step.action == Action::probe_continuation) {
+      prepare_recovery_budget({program->binding, step.ticket, step.attempt, step.upper, program->transaction.current_response(), timeout, poll},
+                              [this, id, timeout, poll, done = std::move(done)](HostRecoveryBudgetOpening result) mutable {
+                                if(auto* failure = std::get_if<Failure>(&result)) {
+                                  fail_recovery_program(id, std::move(*failure), std::move(done));
+                                } else if(auto* opened = std::get_if<HostOpened>(&result)) {
+                                  auto* program = recovery_program(id);
+                                  program->busy = false;
+                                  done(std::move(*opened));
+                                } else publish_recovery_budget(id, timeout, poll, std::move(std::get<recovery::BudgetReceipt>(result)), std::move(done));
+                              });
+      return;
+    }
+    const bool sanitize = step.action == Action::sanitize_only || step.action == Action::sanitize_fragment;
+    const bool merge = step.action == Action::merge_success || step.action == Action::merge_committed || step.action == Action::merge_exhausted;
+    if(!sanitize && !merge) {
+      fail_recovery_program(id, host_failure(FailureKind::invalid_request, Extent::not_submitted, "native recovery program refused effect"), std::move(done));
+      return;
+    }
+    auto command = program->transaction.transform(step.ticket);
+    if(!command) {
+      fail_recovery_program(id, host_failure(FailureKind::invalid_request, Extent::not_submitted, "native recovery transform omitted command"),
+                            std::move(done));
+      return;
+    }
+    recover_transform({std::string(program->binding->endpoint()), std::move(*command), program->binding}, [this, id, timeout, poll, step, sanitize,
+                                                                                                           done = std::move(done)](Observed result) mutable {
+      auto observation = std::move(result).raw();
+      if(auto* failure = std::get_if<Failure>(&observation.value)) {
+        fail_recovery_program(id, std::move(*failure), std::move(done));
+        return;
+      }
+      auto* completed = std::get_if<Completed>(&observation.value);
+      if(!completed || !completed->response) {
+        fail_recovery_program(id, host_failure(FailureKind::protocol, Extent::not_submitted, "native recovery transform omitted response"), std::move(done));
+        return;
+      }
+      auto* program = recovery_program(id);
+      RecoveryFragment fragment{completed->response, completed->response->attempt_ids};
+      auto next = sanitize ? program->transaction.sanitized(step.ticket, std::move(fragment)) : program->transaction.merged(step.ticket, std::move(fragment));
+      if(next.action == Action::invalid) {
+        fail_recovery_program(id, host_failure(FailureKind::invalid_request, Extent::not_submitted, "native recovery transform receipt refused"),
+                              std::move(done));
+        return;
+      }
+      if(!sanitize) {
+        auto event = step.action == Action::merge_success ? 1 : step.action == Action::merge_exhausted ? 2 : 0;
+        auto finished = HostRecoveryFinished{std::move(*completed), static_cast<std::uint8_t>(event), program->transaction.escalated() && step.attempt == 0,
+                                             step.attempt, step.upper};
+        recovery_programs_.erase(id.value);
+        done(std::move(finished));
+        return;
+      }
+      program->transformed = std::move(*completed);
+      defer([this, id, timeout, poll, done = std::make_unique<RecoveryDone>(std::move(done))]() mutable noexcept {
+        drive_recovery_program(id, timeout, poll, std::move(*done));
+      });
+    });
+  }
+  void advance_recovery_program(HostRecoveryProgramAdvance input, RecoveryDone done) {
+    auto id = input.id;
+    auto* program = recovery_program(id);
+    if(!program || program->busy || !input.timeout_ms) {
+      done(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid native recovery program credit"));
+      return;
+    }
+    if(program->binding->physical_effect_open()) {
+      done(host_failure(FailureKind::unavailable, Extent::unknown, "native recovery physical effect not joined"));
+      return;
+    }
+    program->busy = true;
+    auto step = program->transaction.step();
+    if(input.cancelled) {
+      fail_recovery_program(id, host_failure(FailureKind::closed, Extent::not_submitted, "native recovery cancelled"), std::move(done));
+      return;
+    }
+    if(program->binding->pending_probe(step.ticket)) {
+      if(input.submitted) {
+        fail_recovery_program(id, host_failure(FailureKind::invalid_request, Extent::not_submitted, "unexpected native recovery count receipt"),
+                              std::move(done));
+        return;
+      }
+      auto result = finish_recovery_budget({program->binding, step.ticket, false});
+      if(auto* failure = std::get_if<Failure>(&result)) fail_recovery_program(id, std::move(*failure), std::move(done));
+      else publish_recovery_budget(id, input.timeout_ms, input.poll, std::move(std::get<recovery::BudgetReceipt>(result)), std::move(done));
+      return;
+    }
+    if(step.action == recovery::Action::submit_escalation || step.action == recovery::Action::submit_continuation) {
+      if(!input.submitted || !program->binding->settled_generation(step.ticket, input.submitted->response) ||
+         program->transaction.accepted(step.ticket, std::move(*input.submitted)).action == recovery::Action::invalid) {
+        fail_recovery_program(id, host_failure(FailureKind::invalid_request, Extent::not_submitted, "native recovery submission receipt refused"),
+                              std::move(done));
+        return;
+      }
+    } else if(input.submitted) {
+      fail_recovery_program(id, host_failure(FailureKind::invalid_request, Extent::not_submitted, "unexpected native recovery submission receipt"),
+                            std::move(done));
+      return;
+    }
+    drive_recovery_program(id, input.timeout_ms, input.poll, std::move(done));
   }
   template <class Done> void generate_recovery(HostRecoveryGenerate input, Done done) {
     auto binding = input.permit.binding;
@@ -2774,6 +2955,20 @@ public:
       }
     }
     return result;
+  }
+  HostRecoveryProgramStarted start_recovery_program(HostRecoveryProgramStart value) noexcept {
+    return wait<HostRecoveryProgramStarted>(
+        [value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.start_recovery_program(std::move(value))); },
+        host_failure(FailureKind::closed), host_failure(FailureKind::unavailable));
+  }
+  HostRecoveryProgramStarted abort_recovery_program(HostNumber value) noexcept {
+    return wait<HostRecoveryProgramStarted>([value](ModelHostState& state, auto done) { done(state.abort_recovery_program(value)); },
+                                            host_failure(FailureKind::closed), host_failure(FailureKind::unavailable), true);
+  }
+  HostRecoveryProgramResult advance_recovery_program(HostRecoveryProgramAdvance value) noexcept {
+    return open_stream<HostRecoveryProgramResult>(std::move(value), [](ModelHostState& state, HostRecoveryProgramAdvance input, auto done) {
+      state.advance_recovery_program(std::move(input), std::move(done));
+    });
   }
   HostRecoveryBudgetOpening prepare_recovery_budget(HostRecoveryBudgetProbe value) noexcept {
     return open_stream<HostRecoveryBudgetOpening>(std::move(value), [](ModelHostState& state, HostRecoveryBudgetProbe input, auto done) {

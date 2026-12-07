@@ -2452,4 +2452,65 @@ template <> struct py_backend::converter<::pal::native_v1::model::CompactResult>
     return tagged(1, failure(ctx, std::get<m::Failure>(value)));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryProgramStart> {
+  static optional<::pal::native_v1::model::HostRecoveryProgramStart> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 4) || !PyBool_Check(PyTuple_GET_ITEM(value, 3))) return {};
+    auto intent = converter<m::recovery_policy::Selection>::from(ctx, PyTuple_GET_ITEM(value, 1));
+    auto first = converter<m::RecoveryFragment>::from(ctx, PyTuple_GET_ITEM(value, 2));
+    if(!intent || !first) return {};
+    auto* fields = std::get_if<m::recovery_policy::Intent>(&*intent);
+    if(!fields) return {};
+    auto binding = converter<m::RecoveryBindingRef>::from(ctx, PyTuple_GET_ITEM(value, 0));
+    if(!binding || !*binding) return {};
+    return m::HostRecoveryProgramStart{std::move(*binding),       std::move(*first),     fields->explicit_present,
+                                       fields->explicit_truthy,   fields->explicit_true, PyTuple_GET_ITEM(value, 3) == Py_True,
+                                       fields->authorized_ceiling};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryProgramStarted> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostRecoveryProgramStarted value) {
+    using namespace model_host_py_detail;
+    if(auto* id = std::get_if<m::HostNumber>(&value)) return tagged(0, number(id->value));
+    return tagged(1, failure(ctx, std::get<m::Failure>(value)));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryProgramAdvance> {
+  static optional<::pal::native_v1::model::HostRecoveryProgramAdvance> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 5) || !PyBool_Check(PyTuple_GET_ITEM(value, 2)) || !PyBool_Check(PyTuple_GET_ITEM(value, 3))) return {};
+    auto id = history_py_detail::integer(PyTuple_GET_ITEM(value, 0)), timeout = history_py_detail::integer(PyTuple_GET_ITEM(value, 1));
+    if(!id || !*id || !timeout || !*timeout || *timeout > std::numeric_limits<std::uint32_t>::max()) return {};
+    std::optional<m::RecoveryFragment> submitted;
+    if(auto* raw = PyTuple_GET_ITEM(value, 4); raw != Py_None) {
+      auto fragment = converter<m::RecoveryFragment>::from(ctx, raw);
+      if(!fragment) return {};
+      submitted = std::move(*fragment);
+    }
+    return m::HostRecoveryProgramAdvance{
+        {*id}, static_cast<std::uint32_t>(*timeout), PyTuple_GET_ITEM(value, 2) == Py_True, PyTuple_GET_ITEM(value, 3) == Py_True, std::move(submitted)};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryProgramResult> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostRecoveryProgramResult value) {
+    using namespace model_host_py_detail;
+    if(auto* opened = std::get_if<m::HostOpened>(&value))
+      return tagged(2, history_py_detail::checked(Py_BuildValue("(NNi)", number(opened->id.value), number(opened->wire_bytes), opened->poll_fd)));
+    auto response = [&](std::optional<m::Completed> completed) {
+      return completed ? converter<m::HostObservation>::to(ctx, m::HostObservation(std::move(*completed))) : Py_NewRef(Py_None);
+    };
+    if(auto* proposed = std::get_if<m::HostRecoveryProposed>(&value)) {
+      auto& permit = proposed->permit;
+      auto command = pal_live::RecoveryGenerationCommand{
+          pal_live::RecoveryGenerationCommand::Payload{permit.binding, permit.ticket, permit.attempt, permit.upper, std::move(permit.previous)}};
+      return tagged(3, history_py_detail::checked(Py_BuildValue(
+                           "(NNNNN)", number(permit.attempt), number(permit.upper), text(ctx, std::move(proposed->instruction)),
+                           converter<pal_live::RecoveryGenerationCommand>::to(ctx, std::move(command)), response(std::move(proposed->previous)))));
+    }
+    if(auto* finished = std::get_if<m::HostRecoveryFinished>(&value))
+      return tagged(4, history_py_detail::checked(Py_BuildValue("(NiONN)", response(std::move(finished->result)), static_cast<int>(finished->event),
+                                                                finished->escalated ? Py_True : Py_False, number(finished->attempt), number(finished->upper))));
+    return tagged(1, failure(ctx, std::get<m::Failure>(value)));
+  }
+};
 }

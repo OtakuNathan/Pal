@@ -161,6 +161,16 @@ public:
     if(value && !recognizes(value)) recognized_.push_back(std::move(value));
     return true;
   }
+  bool physical_effect_open() const noexcept {
+    return active_ticket_ != 0 || transforming_ || (budget_attempt_ && budget_attempt_->state() == recovery::BudgetAttempt::State::Counting);
+  }
+  bool pending_probe(std::uint64_t ticket) const noexcept {
+    return budget_attempt_ && budget_attempt_->ticket() == ticket &&
+           (budget_attempt_->state() == recovery::BudgetAttempt::State::Counting || budget_attempt_->state() == recovery::BudgetAttempt::State::Joined);
+  }
+  bool settled_generation(std::uint64_t ticket, ir::ResponseRef response) const noexcept {
+    return physically_joined_ && !active_ticket_ && latest_ticket_ == ticket && recognizes(std::move(response));
+  }
   bool root_matches(ir::ResponseRef value) const noexcept { return bool(root_) && root_ == value; }
   BoundService service() const noexcept { return service_; }
   ir::RequestRef origin() const noexcept { return origin_.request; }

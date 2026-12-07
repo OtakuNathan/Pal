@@ -245,6 +245,8 @@ def test_strict_runtime_length_recovery_uses_native_transform_and_preserves_orac
         if catalogue:
             monkeypatch.setattr("pal.llm.runtime.recovery_policy_input", forbidden)
             monkeypatch.setattr(runtime, "_default_recovery_attempts", forbidden)
+            for name in ("recovery_transaction", "prepare_recovery_budget", "finish_recovery_budget", "transform_recovery_step"):
+                monkeypatch.setattr(host, name, forbidden)
         result = runtime._generate_response(request).response if mode=="escalate" else asyncio.run(collect_generation(runtime.generate(request))).response
         if expected is not None:
             assert (result.finish_reason, result.text, result.usage.input_tokens, result.usage.output_tokens,
@@ -560,8 +562,10 @@ def test_native_owned_recovery_request_exact_wire(native_module, shape, scoped, 
         thread.join(2)
 
 
-@pytest.mark.parametrize("count_mode", ["allowed", "over_budget", "optional_failure"])
-def test_native_recovery_budget_count_is_pinned_and_physically_joined(native_module, monkeypatch, tmp_path, count_mode):
+@pytest.mark.parametrize("count_mode,catalogue", [
+    (mode, catalogue) for mode in ("allowed", "over_budget", "optional_failure") for catalogue in (False, True)
+] + [("cancelled", True)])
+def test_native_recovery_budget_count_is_pinned_and_physically_joined(native_module, monkeypatch, tmp_path, count_mode, catalogue):
     import asyncio
     from pal.llm.contracts import collect_generation
     from pal.llm.endpoint import ShapeEndpointInvoker
@@ -627,7 +631,13 @@ def test_native_recovery_budget_count_is_pinned_and_physically_joined(native_mod
     invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden),
         native_model_host=host, native_model_auto=True, native_model_required=True,
         native_projection_bridge=NativeProjectionBridge(host,direct=True))
-    runtime = LLMRuntime(EndpointResolver(endpoints=(spec,)),Settings("recovery"),endpoint_invoker=invoker)
+    settings = Settings("recovery")
+    if catalogue:
+        from pal.llm.native_settings import NativeRuntimeSettingsRepository
+        from tests.test_native_model_settings import prepare_database
+        settings = NativeRuntimeSettingsRepository(host, prepare_database(tmp_path / "settings.sqlite"))
+        settings.set_active_llm_endpoint_id("recovery")
+    runtime = LLMRuntime(EndpointResolver(endpoints=(spec,)),settings,endpoint_invoker=invoker)
     decisions = []
     try:
         bridge = invoker.native_projection_bridge
@@ -669,26 +679,71 @@ def test_native_recovery_budget_count_is_pinned_and_physically_joined(native_mod
             decisions.append(result)
             return result
         monkeypatch.setattr(host,"finish_recovery_budget",observe_finish)
+        if catalogue:
+            real_advance = host.advance_recovery_program
+            identities = []
+            def observe_advance(identity, **kwargs):
+                identities.append(identity)
+                if not decisions:
+                    host.mount(replace(config_log[-1], base_url=f"http://127.0.0.1:{server.server_port}/replacement/v1"))
+                result = real_advance(identity, **kwargs)
+                if isinstance(result, NativeStreamReceipt):
+                    with pytest.raises(NativeModelError) as early:
+                        real_advance(identity, timeout_ms=3000, poll=False)
+                    assert "not joined" in early.value.failure.diagnostic
+                    with pytest.raises(NativeModelError) as premature_abort:
+                        host.abort_recovery_program(identity)
+                    assert "unjoined" in premature_abort.value.failure.diagnostic
+                decisions.append(result)
+                return result
+            monkeypatch.setattr(host,"advance_recovery_program",observe_advance)
+            for name in ("recovery_transaction", "prepare_recovery_budget", "finish_recovery_budget", "transform_recovery_step"):
+                monkeypatch.setattr(host,name,forbidden)
+        if count_mode == "cancelled":
+            from pal.llm import runtime as runtime_module
+            original_join = runtime_module.join_native_recovery_count
+            def cancel_before_count_join(host, receipt, *, poll, control):
+                assert control is not None
+                control.cancel("fixture cancellation")
+                yield from original_join(host, receipt, poll=poll, control=control)
+            monkeypatch.setattr(runtime_module, "join_native_recovery_count", cancel_before_count_join)
         request = LLMRequestIR((LLMMessageIR(MessageRole.USER,(TextPartIR("question"),)),),(),GenerationPolicyIR(128))
         result = asyncio.run(collect_generation(runtime.generate(request))).response
-        assert len(counts)==2 and len(decisions)==1
+        if catalogue:
+            assert len(set(identities)) == 1
+            with pytest.raises(NativeModelError):
+                real_advance(identities[0], timeout_ms=3000, poll=False)
+        if count_mode == "cancelled":
+            assert result.finish_reason.value == "error"
+            assert len(generations) == 1
+            assert len(decisions) == 1 and isinstance(decisions[0], NativeStreamReceipt)
+            return
+        assert len(counts)==2
         assert invoker.transport.is_current_binding(published)
-        decision = decisions[0]
-        assert isinstance(decision, NativeRecoveryBudgetReceipt)
+        if catalogue:
+            assert isinstance(decisions[0], NativeStreamReceipt)
+            assert len(decisions) == (3 if count_mode == "allowed" else 2)
+        else:
+            assert len(decisions)==1
+            decision = decisions[0]
+            assert isinstance(decision, NativeRecoveryBudgetReceipt)
         assert all(path.startswith("/original/") for path, _ in requests)
         if count_mode == "allowed":
-            assert decision.admitted and decision.source == RecoveryBudgetSource.PROVIDER
+            if not catalogue:
+                assert decision.admitted and decision.source == RecoveryBudgetSource.PROVIDER
             assert len(generation_receipts) == 1 and generation_receipts[0] is not None
             assert not generation_receipts[0].active_generation
             assert result.text=="first second" and result.finish_reason.value=="stop" and len(generations)==2
             assert "Output limit reached" in json.dumps(generations[1])
         else:
-            assert not decision.admitted and result.text=="first" and result.finish_reason.value=="length"
+            assert result.text=="first" and result.finish_reason.value=="length"
             assert len(generations)==1
-            if count_mode == "optional_failure":
-                assert decision.source == RecoveryBudgetSource.CONSERVATIVE and decision.count_failure is not None
-            else:
-                assert decision.source == RecoveryBudgetSource.PROVIDER and decision.estimate==5000
+            if not catalogue:
+                assert not decision.admitted
+                if count_mode == "optional_failure":
+                    assert decision.source == RecoveryBudgetSource.CONSERVATIVE and decision.count_failure is not None
+                else:
+                    assert decision.source == RecoveryBudgetSource.PROVIDER and decision.estimate==5000
     finally:
         runtime.close()
         server.shutdown()
@@ -697,7 +752,8 @@ def test_native_recovery_budget_count_is_pinned_and_physically_joined(native_mod
 
 
 @pytest.mark.parametrize("mode", ["explicit", "hybrid"])
-def test_native_recovery_cache_receipts_use_exact_observer_message_ids(native_module, monkeypatch, tmp_path, mode):
+@pytest.mark.parametrize("catalogue", [False, True])
+def test_native_recovery_cache_receipts_use_exact_observer_message_ids(native_module, monkeypatch, tmp_path, mode, catalogue):
     import asyncio
     from pal.llm.contracts import collect_generation
     from pal.llm.endpoint import ShapeEndpointInvoker
@@ -746,7 +802,13 @@ def test_native_recovery_cache_receipts_use_exact_observer_message_ids(native_mo
     bridge=NativeProjectionBridge(host,direct=True)
     invoker=ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden),
         native_model_host=host,native_model_auto=True,native_model_required=True,native_projection_bridge=bridge)
-    runtime=LLMRuntime(EndpointResolver(endpoints=(spec,)),Settings("recovery-marker"),endpoint_invoker=invoker)
+    settings = Settings("recovery-marker")
+    if catalogue:
+        from pal.llm.native_settings import NativeRuntimeSettingsRepository
+        from tests.test_native_model_settings import prepare_database
+        settings = NativeRuntimeSettingsRepository(host, prepare_database(tmp_path / "settings.sqlite"))
+        settings.set_active_llm_endpoint_id("recovery-marker")
+    runtime=LLMRuntime(EndpointResolver(endpoints=(spec,)),settings,endpoint_invoker=invoker)
     try:
         material=[LLMMessageIR(MessageRole.SYSTEM,(TextPartIR("stable " * 600),),message_id="system",prompt_region=PromptRegionIR.STABLE_SYSTEM)]
         for index in range(8):

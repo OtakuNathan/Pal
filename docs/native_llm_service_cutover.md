@@ -522,3 +522,54 @@ generation: the facade still dispatches recovery probe, submit, transform,
 and merge actions and mirrors observer payloads. The next service-level
 step must remove that effect loop from the native profile. Full service
 acceptance and live activation remain pending.
+
+## Recovery effect owner
+
+The native catalogue profile now opens one `HostRecoveryProgram` on the FF
+model lane, consuming the exact physically joined LENGTH binding. A
+capacity-bounded unique owner entry holds the existing Jacquard
+`recovery::Transaction` and retained generation. The facade no longer
+interprets its action enum or issues budget-admission, sanitize or merge
+commands. The owner drives these operations through the pinned shape and
+native budget mechanism, including local and provider-count verdicts,
+continuation identity, discarded escalation and final merge.
+
+The typed Portal surface exposes only the next observable carrier (a
+physical count), a once-issued native generation permit with the exact
+observer facts, a joined result, or a typed failure. Poll count draining
+and generation publication remain at the existing interpreter observation
+boundary so cancellation, cache projections and physical-attempt accounting
+continue to follow the existing public contract; they are not independent
+recovery policy owners. The owner checks the exact count ticket and
+generation response identity on return. Early advance/abort cannot assert
+that an outstanding physical carrier joined. Owner retirement is explicit,
+and cleanup failures preserve the primary error. No new state machine was
+introduced; the program uses the existing transaction and budget generated
+phases, with `busy` only an outstanding FF invocation guard. Host ABI 106;
+the shape image ABI is unchanged.
+
+Formal verification: re-emitted both recovery Jacquard phase relations
+from the pinned DSL and verified exact generated TLA+/CFG conformance.
+TLC using the approved jar passed ModelRecoveryTransactionPhase,
+ModelRecoveryTransactionSafety, ModelRecoveryBudgetPhase,
+ModelRecoveryBudgetSafety and ModelRecoveryBindingSafety. Those models
+prove their declared bounded topology and safety properties, not arbitrary
+C++ payload guards.
+
+Private offline acceptance: the final exception-disabled host and resident
+binding built successfully. 107 focused pytest passed (48 recovery, plus
+catalogue, initial budget and strict model); contract mypy passed 120 source
+files and the native budget-book CTest passed. The strict catalogue
+fixtures fence off the old transaction/probe/finish/transform Python
+methods, preserve eight independent Python terminal comparisons, and cover
+provider count admission/refusal/conservative failure, cancellation with a
+live count, premature resume and abort refusal, stale program identity,
+retired-generation pin retention and explicit/hybrid cache observer
+identities. The premature-operation tests inspect the typed private
+diagnostic rather than the intentionally redacted public error message.
+
+Remaining: the Python facade still mirrors the native candidate for
+physical generation observer functions and invokes the physical generation
+adapter; the initial logical generation and compact observer/settlement
+ownership also remain open. Neither full LLM Service completion nor live
+activation is claimed.

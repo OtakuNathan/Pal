@@ -9,6 +9,7 @@ import logging
 import random
 import sqlite3
 import time
+import sys
 from collections.abc import AsyncGenerator, Callable, Generator, Iterator, Mapping
 from contextlib import aclosing, suppress
 from contextvars import ContextVar
@@ -35,7 +36,7 @@ from pal.llm.native_model_invocation import _failure as native_failure_exception
 from pal.llm.native_model_service import NativeSwitchAdviceError, SwitchAssessmentStage, NativeSelectionTransaction, NativeSelectionCode, NativeCatalogReceipt, NativeCatalogCode, CatalogEndpointFacts, NativeHistoryAdmission, CatalogPolicyRequest, NativeReplayGuard
 from pal.llm.native_settings import NativeRuntimeSettingsRepository, NativeSettingsError, SettingsCode, SettingsExtent, EffortDeclaration, SelectionReceipt
 from pal.llm.native_endpoint_catalog import NativeLLMEndpointRepository
-from pal.llm.native_model_service import RecoveryAction, NativeRecoveryBudgetReceipt, NativeStreamReceipt, NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeCatalogueBudgetLimits, BudgetLimits, NativeBudgetReceipt, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeRoutePolicy, NativeModelMountError, NativePollError, SubmissionExtent
+from pal.llm.native_model_service import RecoveryAction, NativeRecoveryBudgetReceipt, NativeRecoveryProposal, NativeRecoveryFinished, NativeStreamReceipt, NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeCatalogueBudgetLimits, BudgetLimits, NativeBudgetReceipt, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeRoutePolicy, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import CacheTurnInvokerPort, KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort, SemanticRequestInvokerPort, SemanticCompactInvokerPort, SemanticRetryInvokerPort, SemanticGenerationInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix, LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent, NativeSwitchPrompt
@@ -3981,19 +3982,88 @@ class LLMRuntime:
             program.close()
         raise RuntimeError("synchronous recovery produced a native async effect")
 
+    def _catalogue_recovery_program(
+        self, host: NativeModelHost, endpoint: LLMEndpointModel, request: LLMRequestIR, first: LLMResponseIR, *,
+        allow_discarded_retry: bool, poll_native: bool, stream_control: LLMStreamControl | None,
+        authorized_output_ceiling: int | None,
+    ) -> Generator[NativePull, None, LLMResponseIR]:
+        # Only native-issued physical effects reach the observer. Neither
+        # recovery phase transitions nor transform/budget decisions are
+        # interpreted at the application boundary.
+        if stream_control is not None:
+            stream_control.raise_if_cancelled()
+        identity = host.start_recovery_program(first, recovery_intent(request, authorized_output_ceiling),
+                                               allow_discarded_retry=allow_discarded_retry)
+        observer_request = request
+        submitted: LLMResponseIR | None = None
+        try:
+            while True:
+                if stream_control is not None:
+                    stream_control.raise_if_cancelled()
+                effect = host.advance_recovery_program(identity, timeout_ms=int(self._timeout_seconds(observer_request) * 1000),
+                                                       poll=poll_native, submitted=submitted)
+                submitted = None
+                if isinstance(effect, NativeStreamReceipt):
+                    control = stream_control.for_auxiliary_request() if stream_control is not None else None
+                    yield from join_native_recovery_count(host, effect, poll=poll_native, control=control)
+                    continue
+                if isinstance(effect, NativeRecoveryFinished):
+                    if effect.event == 1:
+                        self._emit("llm_output_limit_recovery_succeeded", endpoint=endpoint,
+                                   stage="escalate" if effect.escalated else "continue",
+                                   attempt=effect.attempt, max_output_tokens=effect.upper)
+                    elif effect.event == 2:
+                        self._emit("llm_output_limit_recovery_exhausted", endpoint=endpoint, stage="continue",
+                                   attempt=effect.attempt, max_output_tokens=effect.upper)
+                    return replace(effect.response if effect.response is not None else first, native_recovery_binding=None)
+                if not isinstance(effect, NativeRecoveryProposal):
+                    raise LLMRequestPreparationError("native recovery omitted its physical effect")
+                if effect.attempt == 0:
+                    observer_request = with_recovery_stage(observer_request, stage="escalate", attempt=0, max_output_tokens=effect.upper)
+                    stage = "escalate"
+                else:
+                    if effect.previous is None:
+                        raise LLMRequestPreparationError("native recovery omitted sanitized observer response")
+                    observer_request = continuation_request(observer_request, effect.previous, max_output_tokens=effect.upper,
+                            attempt=effect.attempt, sanitized_message=effect.previous.message, instruction_message_id=effect.instruction_id)
+                    stage = "continue"
+                self._emit("llm_output_limit_recovery_started", endpoint=endpoint, stage=stage,
+                           attempt=effect.attempt, max_output_tokens=effect.upper)
+                invoker = self._invoker()
+                if not isinstance(invoker, ShapeEndpointInvoker):
+                    raise LLMRequestPreparationError("native output recovery lost its invoker")
+                if poll_native:
+                    submitted = yield from invoker.native_response_program(
+                        endpoint, observer_request, timeout_seconds=self._timeout_seconds(observer_request),
+                        stream_control=stream_control, recovery_permit=effect.permit)
+                else:
+                    submitted, _ = invoker.invoke(endpoint, observer_request, stream=False,
+                        timeout_seconds=self._timeout_seconds(observer_request), recovery_permit=effect.permit)
+        finally:
+            primary = sys.exc_info()[1]
+            try:
+                host.abort_recovery_program(identity)
+            except Exception as cleanup:
+                if primary is None:
+                    raise
+                primary.add_note(f"native recovery program cleanup refused: {cleanup}")
+
     def _native_recover_length_program(
         self, host: NativeModelHost, endpoint: LLMEndpointModel, request: LLMRequestIR, first: LLMResponseIR, *,
         allow_discarded_retry: bool, poll_native: bool, stream_control: LLMStreamControl | None,
         default_attempts: int, authorized_output_ceiling: int | None = None,
     ) -> Generator[NativePull, None, LLMResponseIR]:
+        if self._selection_store() is not None:
+            return (yield from self._catalogue_recovery_program(host, endpoint, request, first,
+                allow_discarded_retry=allow_discarded_retry, poll_native=poll_native, stream_control=stream_control,
+                authorized_output_ceiling=authorized_output_ceiling))
         owned_budget = host.owns_recovery_budget and first.native_recovery_binding is not None
         if self._native_model_required() and not owned_budget:
             raise LLMRequestPreparationError("native output recovery omitted its retained generation binding")
         transaction = host.recovery_transaction(
             endpoint.endpoint_id,
-            recovery_intent(request, authorized_output_ceiling) if self._selection_store() is not None
-            else recovery_policy_input(endpoint, request, default_attempts=default_attempts,
-                                       authorized_output_ceiling=authorized_output_ceiling),
+            recovery_policy_input(endpoint, request, default_attempts=default_attempts,
+                                  authorized_output_ceiling=authorized_output_ceiling),
             first, allow_discarded_retry=allow_discarded_retry,
         )
         step = transaction.step()

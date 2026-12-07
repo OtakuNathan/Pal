@@ -1395,6 +1395,15 @@ BEGIN_CLASS(pal_live, ModelHost)
     BEGIN_MEMBER_CALLABLE_GROUP(recover_transform)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::Observed, ::pal::native_v1::model::HostRecoveryTransform)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(start_recovery_program)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostRecoveryProgramStarted, ::pal::native_v1::model::HostRecoveryProgramStart)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(advance_recovery_program)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostRecoveryProgramResult, ::pal::native_v1::model::HostRecoveryProgramAdvance)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(abort_recovery_program)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostRecoveryProgramStarted, ::pal::native_v1::model::HostNumber)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(prepare_recovery_budget)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostRecoveryBudgetOpening, ::pal::native_v1::model::HostRecoveryBudgetProbe)
     END_MEMBER_CALLABLE_GROUP

@@ -616,6 +616,33 @@ struct HostRecoveryBudgetFinish {
   bool cancelled;
 };
 using HostRecoveryBudgetOpening = std::variant<HostOpened, recovery::BudgetReceipt, Failure>;
+// Logical recovery program: the lane owns the transaction and all budget /
+// transform effects. Only physical-generation observer work crosses back.
+struct HostRecoveryProgramStart {
+  RecoveryBindingRef binding;
+  RecoveryFragment first;
+  bool explicit_present, explicit_truthy, explicit_true, discard;
+  std::optional<std::uint64_t> authorized_ceiling;
+};
+using HostRecoveryProgramStarted = std::variant<HostNumber, Failure>;
+struct HostRecoveryProgramAdvance {
+  HostNumber id;
+  std::uint32_t timeout_ms;
+  bool poll, cancelled;
+  std::optional<RecoveryFragment> submitted;
+};
+struct HostRecoveryProposed {
+  RecoveryPermit permit;
+  std::string instruction;
+  std::optional<Completed> previous;
+};
+struct HostRecoveryFinished {
+  std::optional<Completed> result;
+  std::uint8_t event = 0; // none / succeeded / exhausted; observer only
+  bool escalated = false;
+  std::uint64_t attempt = 0, upper = 0;
+};
+using HostRecoveryProgramResult = std::variant<HostOpened, HostRecoveryProposed, HostRecoveryFinished, Failure>;
 struct HostAux {
   HostRequest input;
   AuxKind kind;

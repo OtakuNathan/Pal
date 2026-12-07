@@ -1039,6 +1039,24 @@ class NativeRecoveryBudgetReceipt:
     instruction_id: str = ""
 
 
+@dataclass(frozen=True, slots=True)
+class NativeRecoveryProposal:
+    attempt: int
+    upper: int
+    instruction_id: str
+    permit: object
+    previous: LLMResponseIR | None
+
+
+@dataclass(frozen=True, slots=True)
+class NativeRecoveryFinished:
+    response: LLMResponseIR | None
+    event: int
+    escalated: bool
+    attempt: int
+    upper: int
+
+
 RecoveryStep = tuple[int, int, int, int]
 RecoveryFragmentValue = tuple[object, tuple[str, ...]]
 RecoveryOptionsWire = tuple[bool, object | None]
@@ -1153,6 +1171,9 @@ class NativeModelBinding(Protocol):
     def retire(self, endpoint: str) -> tuple[int, int]: ...
     def retain(self, endpoints: tuple[str, ...]) -> tuple[int, int]: ...
     def recover_transform(self, value: object) -> Tagged: ...
+    def start_recovery_program(self, value: tuple[object, RecoveryIntent, RecoveryFragmentValue, bool]) -> Tagged: ...
+    def advance_recovery_program(self, value: tuple[int, int, bool, bool, RecoveryFragmentValue | None]) -> Tagged: ...
+    def abort_recovery_program(self, value: int) -> Tagged: ...
     def prepare_recovery_budget(self, value: tuple[object, int, bool]) -> Tagged: ...
     def finish_recovery_budget(self, value: tuple[object, bool]) -> Tagged: ...
     def generate_recovery(self, value: tuple[RecoveryOptionsWire, str, bool, int, bool, CacheScopeWireValue | None, GenerationContextWire]) -> Tagged: ...
@@ -1284,6 +1305,7 @@ class NativeModelModule(Protocol):
     MODEL_RECOVERY_BINDING_ENABLED: int
     MODEL_RECOVERY_REQUEST_ENABLED: int
     MODEL_RECOVERY_BUDGET_ENABLED: int
+    MODEL_RECOVERY_PROGRAM_ENABLED: int
     def RecoveryTransaction(self, endpoint: str, policy: RecoveryPolicyInput | RecoveryIntent, first: RecoveryFragmentValue, discard: bool, binding: object | None) -> NativeRecoveryTransaction: ...
     def resolve_effort_setting(self, value: EffortSettingInput) -> EffortSettingDecision: ...
     def compile_request_policy(self, value: RequestPolicyValue) -> RequestPolicyDecision: ...
@@ -1656,6 +1678,10 @@ class NativeModelHost:
             self.owns_recovery_budget = self.owns_recovery_requests and binding_module.MODEL_RECOVERY_BUDGET_ENABLED == 1
         except AttributeError:
             self.owns_recovery_budget = False
+        try:
+            self.owns_recovery_program = self.owns_recovery_budget and binding_module.MODEL_RECOVERY_PROGRAM_ENABLED == 1
+        except AttributeError:
+            self.owns_recovery_program = False
         self.resolve_effort_setting: Callable[[EffortSettingInput], EffortSettingDecision] | None
         try:
             self.resolve_effort_setting = binding_module.resolve_effort_setting
@@ -2499,6 +2525,46 @@ class NativeModelHost:
         if value[0] != 0:
             raise RuntimeError(f"native keepalive account refused: {value[0]}")
         return value
+
+    def start_recovery_program(self, first: LLMResponseIR, intent: RecoveryIntent, *, allow_discarded_retry: bool) -> int:
+        if not self.owns_recovery_program or first.native_recovery_binding is None:
+            raise LLMTransportError("native recovery program unavailable")
+        result = _tagged(self._require().start_recovery_program((first.native_recovery_binding.handle, intent,
+            self.recovery_fragment(first), allow_discarded_retry)))
+        if type(result) is not int or result <= 0:
+            raise LLMTransportError("invalid native recovery program identity")
+        return result
+
+    def advance_recovery_program(self, identity: int, *, timeout_ms: int, poll: bool,
+                                 submitted: LLMResponseIR | None = None, cancelled: bool = False
+                                 ) -> NativeRecoveryProposal | NativeRecoveryFinished | NativeStreamReceipt:
+        tag, value = self._require().advance_recovery_program((identity, timeout_ms, poll, cancelled,
+            self.recovery_fragment(submitted) if submitted is not None else None))
+        if tag == 2:
+            return self._opened_receipt(value, poll)
+
+        def response(raw: Tagged | None) -> LLMResponseIR | None:
+            if raw is None:
+                return None
+            complete = self._observation(raw)
+            if not isinstance(complete, NativeComplete):
+                raise LLMTransportError("native recovery omitted semantic response")
+            return complete.response
+
+        if tag == 3:
+            attempt, upper, instruction, permit, previous = value
+            if permit is None or (attempt != 0 and (not instruction or previous is None)):
+                raise LLMTransportError("native recovery omitted observer facts")
+            return NativeRecoveryProposal(attempt, upper, instruction, permit, response(previous))
+        if tag == 4:
+            raw, event, escalated, attempt, upper = value
+            return NativeRecoveryFinished(response(raw), event, escalated, attempt, upper)
+        _tagged((tag, value))
+        raise LLMTransportError("invalid native recovery program receipt")
+
+    def abort_recovery_program(self, identity: int) -> None:
+        if _tagged(self._require().abort_recovery_program(identity)) != identity:
+            raise LLMTransportError("native recovery program abort refused")
 
     def prepare_recovery_budget(self, command: object | None, *, timeout_ms: int, poll: bool) -> NativeRecoveryBudgetReceipt | NativeStreamReceipt:
         if not self.owns_recovery_budget or command is None or type(timeout_ms) is not int or not 0 < timeout_ms <= 0xffffffff:

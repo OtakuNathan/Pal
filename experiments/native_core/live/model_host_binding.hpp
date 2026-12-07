@@ -375,6 +375,18 @@ public:
     Unlock unlock;
     return lane_->recover_transform(std::move(value));
   }
+  auto start_recovery_program(::pal::native_v1::model::HostRecoveryProgramStart value) noexcept {
+    Unlock unlock;
+    return lane_->start_recovery_program(std::move(value));
+  }
+  auto advance_recovery_program(::pal::native_v1::model::HostRecoveryProgramAdvance value) noexcept {
+    Unlock unlock;
+    return lane_->advance_recovery_program(std::move(value));
+  }
+  auto abort_recovery_program(::pal::native_v1::model::HostNumber value) noexcept {
+    Unlock unlock;
+    return lane_->abort_recovery_program(value);
+  }
   auto prepare_recovery_budget(::pal::native_v1::model::HostRecoveryBudgetProbe value) noexcept {
     Unlock unlock;
     return lane_->prepare_recovery_budget(std::move(value));
