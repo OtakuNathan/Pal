@@ -1919,3 +1919,39 @@ blocking waiter or an independently scheduled archive lane.
 Python still partitions records and coordinates checkpoint admission,
 legacy work and offload. No whole-stage gate, remote CI, human-format
 snapshot, or activation; independent resident remains unfinished.
+
+## 2026-12-07 — Native authoring of exact daily range proofs
+
+Implementation f54e93f6; exact isolated integration c96a5371 on a0412f56.
+The selected normal versioned task now consumes a typed Portal daily
+command (ARCHIVE_OUTBOX_ENABLED=3), consisting of canonical opaque row
+bytes per date, the authenticated predecessor, timezone and optional
+fresh boundary. The old Python prepare/commands/header/digest sequence
+is no longer on this path. Native builds the header and authors each
+digest once through a move-only validated batch; the same typed range
+proof feeds the persisted immutable plan and the external receipt.
+Retries parse the native-authored plan and reconstruct the exact
+original ranges (including the original recorded-at), reject changed
+timezone/body/plan, and do not request fresh boundaries. The existing
+FF persist -> publish -> retire pipeline and durable topology are
+unchanged. Unmarked pending tasks retain their explicit older codec.
+
+- Actual Portal extension and archive drivers rebuilt in
+  build/native-cutover-channel-record; 105 exact isolated focused
+  pytest cases passed without skips. Multiday/undated fixture proves
+  byte-for-byte portable header/body parity, large opaque integer and
+  Unicode preservation, a single encoding per date, real cursor
+  failure, and successful retry without Python header/digest/plan
+  authoring or boundary probe.
+- Five CTests passed. Standalone driver checks fixed header bytes,
+  wrong timezone and changed retry body refusal, exact empty-day
+  recovery with the original recorded-at. Valgrind of the actual
+  native outbox driver: zero errors, zero definite/indirect/possible
+  loss, 200 bytes still reachable. Isolated mypy: 116 clean.
+- Existing ArchiveRangeReceipt TLC positive and both negative mutants
+  passed their expectations, with no new state machine.
+
+The adapter still maps the calendar (ZoneInfo), canonicalizes row JSON,
+and validates an externally changed legacy file before a first plan;
+checkpoint admission and offload remain Python-owned. No stage-wide
+acceptance, remote CI, activation or independent resident claim.
