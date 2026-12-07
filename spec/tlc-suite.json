@@ -754,6 +754,29 @@
       "invariant": "RetryReplacementWitness"
     },
     {
+      "config": "spec/memory/RuntimeKeyPublication.cfg",
+      "module": "spec/memory/RuntimeKeyPublication.tla",
+      "kind": "positive"
+    },
+    {
+      "config": "spec/memory/RuntimeKeyReplace.cfg",
+      "module": "spec/memory/RuntimeKeyPublication.tla",
+      "kind": "negative",
+      "invariant": "NoRotation"
+    },
+    {
+      "config": "spec/memory/RuntimeKeyIgnoreEvidence.cfg",
+      "module": "spec/memory/RuntimeKeyPublication.tla",
+      "kind": "negative",
+      "invariant": "NoRekeyWithEvidence"
+    },
+    {
+      "config": "spec/memory/RuntimeKeyEarlyReceipt.cfg",
+      "module": "spec/memory/RuntimeKeyPublication.tla",
+      "kind": "negative",
+      "invariant": "ReceiptAfterDurable"
+    },
+    {
       "config": "spec/memory/ArchiveAdmissionPhase.cfg",
       "module": "spec/memory/ArchiveAdmissionPhase.tla",
       "kind": "positive"

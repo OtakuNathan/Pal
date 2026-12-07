@@ -8,7 +8,6 @@ from pathlib import Path
 import time
 from typing import Any, Protocol, cast
 
-from pal.foundation.encryption import _load_or_create_runtime_master_key, _read_runtime_master_key
 
 
 from pal.memory.persistence.native_archive_range import BatchReceipt, Proof
@@ -28,6 +27,7 @@ class OutboxCode(IntEnum):
     CONFLICT = 9
     INVALID_TIMEZONE = 10
     CALENDAR_RANGE = 11
+    MASTER_KEY = 12
 
 
 class OutboxExtent(IntEnum):
@@ -97,7 +97,7 @@ class OutboxBinding(Protocol):
 
 class OutboxModule(Protocol):
     ARCHIVE_OUTBOX_ENABLED: int
-    def ArchiveOutbox(self, root: str, master: bytes) -> OutboxBinding: ...
+    def ArchiveOutbox(self, root: str, write: bool) -> OutboxBinding: ...
     def archive_outbox_inventory(self, root: str) -> tuple[Receipt, tuple[str, ...]]: ...
     def archive_outbox_exists(self, value: tuple[str, str]) -> Receipt: ...
     def archive_outbox_sync(self, root: str) -> Receipt: ...
@@ -107,7 +107,8 @@ class OutboxModule(Protocol):
 class OutboxDataError(ValueError):
     def __init__(self, code: OutboxCode, extent: OutboxExtent, system: int, cleanup: int):
         self.code, self.extent, self.system, self.cleanup = code, extent, system, cleanup
-        super().__init__(f"native history outbox {code.name.lower()}; extent={extent.name.lower()}; errno={system}; cleanup={cleanup}")
+        label = "master key" if code is OutboxCode.MASTER_KEY else code.name.lower()
+        super().__init__(f"native history outbox {label}; extent={extent.name.lower()}; errno={system}; cleanup={cleanup}")
 
 
 class OutboxIOError(OSError):
@@ -118,12 +119,12 @@ class OutboxIOError(OSError):
 
 class NativeArchiveOutbox:
     def __init__(self, root: Path, module: object) -> None:
-        if (getattr(module, "ARCHIVE_OUTBOX_ENABLED", 0) != 8
+        if (getattr(module, "ARCHIVE_OUTBOX_ENABLED", 0) != 9
                 or any(not callable(getattr(module, name, None)) for name in (
                     "ArchiveOutbox", "archive_outbox_inventory", "archive_outbox_exists",
                     "archive_outbox_sync", "archive_outbox_retire"))):
             raise RuntimeError("native archive outbox contract unavailable")
-        self.root = root
+        self.root = root.resolve()
         self._module = cast(OutboxModule, module)
         self._binding: OutboxBinding | None = None
 
@@ -135,7 +136,7 @@ class NativeArchiveOutbox:
             return False
         if code is OutboxCode.MISSING:
             raise FileNotFoundError("native history outbox batch missing")
-        if code in (OutboxCode.INVALID, OutboxCode.AUTHENTICATION, OutboxCode.LIMIT, OutboxCode.CONFLICT, OutboxCode.INVALID_TIMEZONE, OutboxCode.CALENDAR_RANGE):
+        if code in (OutboxCode.INVALID, OutboxCode.AUTHENTICATION, OutboxCode.LIMIT, OutboxCode.CONFLICT, OutboxCode.INVALID_TIMEZONE, OutboxCode.CALENDAR_RANGE, OutboxCode.MASTER_KEY):
             raise OutboxDataError(code, extent, system, cleanup)
         if code is not OutboxCode.OK:
             raise OutboxIOError(code, extent, system, cleanup)
@@ -154,14 +155,9 @@ class NativeArchiveOutbox:
 
     def _bind(self, *, write: bool) -> OutboxBinding:
         if self._binding is None:
-            # Key provisioning remains the existing deployment boundary.
-            # Merely inspecting an empty outbox must not create a key.
-            key_path = self.root / "data" / "security" / "runtime_state.key"
-            if write and not key_path.exists() and not self.inventory():
-                master = _load_or_create_runtime_master_key(self.root)
-            else:
-                master = _read_runtime_master_key(key_path)
-            owner = self._module.ArchiveOutbox(str(self.root), master)
+            # The native owner binds its key directly. No key bytes cross
+            # Portal, and inspection never provisions an empty ledger.
+            owner = self._module.ArchiveOutbox(str(self.root), write)
             self._check(owner.status())
             self._binding = owner
         return self._binding

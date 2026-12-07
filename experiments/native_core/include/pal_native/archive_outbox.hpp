@@ -9,7 +9,7 @@
 namespace pal::native_v1::persistence::archive_outbox {
 // The local encrypted archive task ledger is independent of execution and
 // model state. Plaintext JSON is an opaque codec value at this boundary.
-enum class Code { ok, missing, invalid, io, busy, authentication, limit, unavailable, stale, conflict, invalid_timezone, calendar_range };
+enum class Code { ok, missing, invalid, io, busy, authentication, limit, unavailable, stale, conflict, invalid_timezone, calendar_range, master_key };
 enum class Extent { not_applied, committed, unknown };
 struct Receipt {
   Code code{};
@@ -121,6 +121,7 @@ class Owner {
 
 public:
   Owner(std::string root, std::vector<unsigned char> master) noexcept;
+  Owner(std::string root, bool write) noexcept;
   ~Owner();
   Owner(Owner const&) = delete;
   Owner& operator=(Owner const&) = delete;

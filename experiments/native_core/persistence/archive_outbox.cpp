@@ -1,6 +1,7 @@
 #include "pal_native/archive_outbox.hpp"
 #include "pal_native/archive_calendar.hpp"
 #include "io.hpp"
+#include "runtime_key.hpp"
 #include "archive_json.hpp"
 #include "../security/fernet.hpp"
 #include "pal_native/static_flow.hpp"
@@ -140,22 +141,52 @@ struct Owner::KeyState {
   fern::Key value;
   explicit KeyState(fern::Key key) noexcept : value(std::move(key)) {}
 };
+namespace {
+std::variant<fern::Key, Receipt> archive_key(persistence::Key master) noexcept {
+  auto derived = master.derive(prefix(purpose));
+  if(!derived.failure.ok()) return failure(derived.failure);
+  Bytes bytes(derived.value.begin(), derived.value.end());
+  OPENSSL_cleanse(derived.value.data(), derived.value.size());
+  auto key = fern::Key::from_bytes(std::move(bytes));
+  if(auto* error = std::get_if<fern::Failure>(&key)) return crypto_failure(*error);
+  return std::move(std::get<fern::Key>(key));
+}
+Receipt key_failure(Failure value) noexcept {
+  auto receipt = failure(value);
+  if(value.code == StorageCode::authentication) receipt.code = Code::master_key;
+  else if(value.code == StorageCode::stale) receipt.code = Code::stale;
+  receipt.extent = static_cast<Extent>(value.extent);
+  return receipt;
+}
+}
 Owner::Owner(std::string root, std::vector<unsigned char> master) noexcept : root_(std::move(root)) {
   fern::Cleansed secret(std::move(master));
   if(!valid_root(root_) || secret.value.size() != 32) {
     status_.code = Code::invalid;
     return;
   }
-  fern::Cleansed derived(Bytes(32));
-  unsigned int length = 0;
-  if(!HMAC(EVP_sha256(), secret.value.data(), 32, reinterpret_cast<unsigned char const*>(purpose.data()), purpose.size(), derived.value.data(), &length) ||
-     length != 32) {
-    status_.code = Code::unavailable;
+  fern::Cleansed hash(Hash{});
+  std::copy_n(secret.value.begin(), hash.value.size(), hash.value.begin());
+  auto key = archive_key(persistence::Key(hash.value));
+  if(auto* error = std::get_if<Receipt>(&key)) {
+    status_ = *error;
     return;
   }
-  auto key = fern::Key::from_bytes(std::move(derived.value));
-  if(auto* error = std::get_if<fern::Failure>(&key)) {
-    status_ = crypto_failure(*error);
+  key_ = std::make_unique<KeyState>(std::move(std::get<fern::Key>(key)));
+}
+Owner::Owner(std::string root, bool write) noexcept : root_(std::move(root)) {
+  auto resolved = runtime_key::resolve(root_, write ? runtime_key::Policy::create_if_pristine : runtime_key::Policy::require_existing);
+  if(!resolved.failure.ok()) {
+    status_ = key_failure(resolved.failure);
+    return;
+  }
+  if(!resolved.key) {
+    status_.code = Code::master_key;
+    return;
+  }
+  auto key = archive_key(std::move(*resolved.key));
+  if(auto* error = std::get_if<Receipt>(&key)) {
+    status_ = *error;
     return;
   }
   key_ = std::make_unique<KeyState>(std::move(std::get<fern::Key>(key)));

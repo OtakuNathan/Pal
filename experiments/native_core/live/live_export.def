@@ -772,7 +772,7 @@ BEGIN_CALLABLE_GROUP(plan_authenticated_archive_reconciliation)
 END_CALLABLE_GROUP
 
 BEGIN_CLASS(pal_live, ArchiveOutbox)
-    DECL_CONSTRUCTOR(std::string, ::pal::native_v1::persistence::PackedValue)
+    DECL_CONSTRUCTOR(std::string, bool)
     BEGIN_MEMBER_CALLABLE_GROUP(status)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::Receipt)
     END_MEMBER_CALLABLE_GROUP
@@ -1003,7 +1003,7 @@ BEGIN_CLASS(pal_live, ExecutionOutputRules)
 END_CLASS
 
 BEGIN_CLASS(pal_live, ResidentJournal)
-    DECL_CONSTRUCTOR(std::string, ::pal::native_v1::persistence::PackedValue, bool)
+    DECL_CONSTRUCTOR(std::string, bool)
     BEGIN_MEMBER_CALLABLE_GROUP(status)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply)
     END_MEMBER_CALLABLE_GROUP
@@ -1025,7 +1025,7 @@ BEGIN_CLASS(pal_live, ResidentJournal)
 END_CLASS
 
 BEGIN_CLASS(pal_live, AsyncResidentJournal)
-    DECL_CONSTRUCTOR(std::string, ::pal::native_v1::persistence::PackedValue, bool)
+    DECL_CONSTRUCTOR(std::string, bool)
     BEGIN_MEMBER_CALLABLE_GROUP(status)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply)
     END_MEMBER_CALLABLE_GROUP

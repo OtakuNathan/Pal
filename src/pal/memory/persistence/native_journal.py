@@ -5,9 +5,8 @@ import asyncio
 from pathlib import Path
 from typing import Any, Callable, Protocol, cast
 
-from pal.foundation.encryption import _load_or_create_runtime_master_key, _read_runtime_master_key
 from pal.memory.persistence.contracts import EMPTY_HISTORY_CURSOR, HistoryCursor, NativeHistoryCapture, MemoryMetadataWrite
-from pal.memory.persistence.journal_fence import HEAD_NAME, entry_exists, journal_fence, mapped_present
+from pal.memory.persistence.journal_fence import HEAD_NAME
 from pal.memory.persistence.journal_wire import JournalCode, MappedJournalError, WriteExtent, _pack_native, _unpack_native
 
 Receipt = tuple[int, int, int, int, int, int, str, bool, bytes]
@@ -38,12 +37,13 @@ class AsyncBinding(Protocol):
 
 class NativeJournalModule(Protocol):
     PERSISTENCE_V2_ENABLED: int
+    PERSISTENCE_NATIVE_MASTER_KEY_ENABLED: int
     PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED: int
     HISTORY_CHECKPOINT_DELTA_ENABLED: int
     PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED: int
     PERSISTENCE_ASYNC_ENABLED: int
-    def ResidentJournal(self, root: str, key: bytes, read_only: bool) -> BlockingBinding: ...
-    def AsyncResidentJournal(self, root: str, key: bytes, read_only: bool) -> AsyncBinding: ...
+    def ResidentJournal(self, root: str, read_only: bool) -> BlockingBinding: ...
+    def AsyncResidentJournal(self, root: str, read_only: bool) -> AsyncBinding: ...
 
 
 class NativeMappedJournalStore:
@@ -57,6 +57,8 @@ class NativeMappedJournalStore:
             raise RuntimeError("native persistence requires a v2 journal-enabled extension") from exc
         if enabled != 1:
             raise RuntimeError("native persistence requires a v2 journal-enabled extension")
+        if getattr(module, "PERSISTENCE_NATIVE_MASTER_KEY_ENABLED", 0) != 1:
+            raise RuntimeError("native persistence requires the native master-key owner")
         if getattr(module, "PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED", 0) != 1:
             raise RuntimeError("native persistence requires the snapshot authority contract")
         if history_delta:
@@ -76,27 +78,16 @@ class NativeMappedJournalStore:
             if async_enabled != 1:
                 raise RuntimeError("native persistence requires an async-enabled extension")
         self._reader_active = False
-        with journal_fence(self.root, write=False) as directory:
-            present = mapped_present(directory)
-            legacy = entry_exists(directory, "resident_checkpoint.json") or entry_exists(directory, "resident_journal.jsonl")
-        if present or legacy:
-            master = _read_runtime_master_key(self.root / "data/security/runtime_state.key")
-        elif read_only:
-            # No key is created by a private inspection of an empty root.
-            # If state appears, the zero key cannot authenticate it.
-            master = bytes(32)
-        else:
-            master = _load_or_create_runtime_master_key(self.root)
         self._blocking_binding: BlockingBinding | None = None
         self._async_binding: AsyncBinding | None = None
         self._history_cursor = EMPTY_HISTORY_CURSOR
         self.sequence = self.last_bytes = 0
         self.runtime_spec_hash = ""
         if async_mode:
-            self._async_binding = module.AsyncResidentJournal(str(self.root), master, read_only)
+            self._async_binding = module.AsyncResidentJournal(str(self.root), read_only)
             self._receipt(self._async_binding.status())
         else:
-            self._blocking_binding = module.ResidentJournal(str(self.root), master, read_only)
+            self._blocking_binding = module.ResidentJournal(str(self.root), read_only)
             self._receipt(self._blocking_binding.status())
 
     def _require_blocking(self) -> BlockingBinding:

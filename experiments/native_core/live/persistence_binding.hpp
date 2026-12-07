@@ -1,5 +1,6 @@
 #pragma once
 #include "../persistence/lane.hpp"
+#include "../persistence/runtime_key.hpp"
 #include <Python.h>
 namespace portal::pal_live {
 class ResidentJournal {
@@ -15,68 +16,71 @@ class ResidentJournal {
     ~Unlock() { PyEval_RestoreThread(state); }
   };
   std::unique_ptr<Lane> lane_;
+  ::pal::native_v1::persistence::Failure initial_failure_{Code::invalid};
 
 public:
-  ResidentJournal(std::string root, Packed key, bool read_only) : ResidentJournal(std::move(root), std::move(key), read_only, false) {}
+  ResidentJournal(std::string root, bool read_only) : ResidentJournal(std::move(root), read_only, false) {}
 
 protected:
-  ResidentJournal(std::string root, Packed key, bool read_only, bool async_mode) {
+  ResidentJournal(std::string root, bool read_only, bool async_mode) {
     using namespace ::pal::native_v1::persistence;
-    if(key.bytes.size() != 32) {
-      OPENSSL_cleanse(key.bytes.data(), key.bytes.size());
+    Unlock unlock;
+    auto key = runtime_key::resolve(root, read_only ? runtime_key::Policy::inspect_empty_journal : runtime_key::Policy::create_if_pristine);
+    if(!key.failure.ok()) {
+      initial_failure_ = key.failure;
       return;
     }
-    Hash value{};
-    std::copy_n(key.bytes.begin(), value.size(), value.begin());
-    OPENSSL_cleanse(key.bytes.data(), key.bytes.size());
-    lane_ = std::make_unique<Lane>(std::move(root), Key(value), read_only, async_mode);
-    OPENSSL_cleanse(value.data(), value.size());
+    if(!key.key && !read_only) {
+      initial_failure_ = {Code::authentication};
+      return;
+    }
+    // An explicitly empty inspection is never allowed to authenticate
+    // later persisted state and cannot write. No key file is created.
+    lane_ = std::make_unique<Lane>(std::move(root), key.key ? std::move(*key.key) : Key(Hash{}), read_only, async_mode);
   }
 
 public:
-  Reply status() const noexcept { return {lane_ ? lane_->status() : ::pal::native_v1::persistence::Failure{Code::invalid}}; }
+  Reply status() const noexcept { return {lane_ ? lane_->status() : initial_failure_}; }
   Reply read() noexcept {
     Unlock unlock;
-    return lane_ ? lane_->read() : Reply{{Code::invalid}};
+    return lane_ ? lane_->read() : Reply{initial_failure_};
   }
   Reply reset(Packed value) noexcept {
     Unlock unlock;
-    return lane_ ? lane_->reset(std::move(value)) : Reply{{Code::invalid}};
+    return lane_ ? lane_->reset(std::move(value)) : Reply{initial_failure_};
   }
   Reply save_history(Packed shell, Packed history, bool rebase) noexcept {
     Unlock unlock;
-    return lane_ ? lane_->save_history(std::move(shell), std::move(history), rebase) : Reply{{Code::invalid}};
+    return lane_ ? lane_->save_history(std::move(shell), std::move(history), rebase) : Reply{initial_failure_};
   }
   Reply save_history_metadata(Packed shell, Packed history, ::pal::native_v1::persistence::memory_metadata::WriteQuery metadata, bool rebase) noexcept {
     Unlock unlock;
-    return lane_ ? lane_->save_history_metadata(std::move(shell), std::move(history), std::move(metadata), rebase) : Reply{{Code::invalid}};
+    return lane_ ? lane_->save_history_metadata(std::move(shell), std::move(history), std::move(metadata), rebase) : Reply{initial_failure_};
   }
   int wake_fd() const noexcept { return lane_ ? lane_->wake_fd() : -1; }
-  Admission submit_read() noexcept { return lane_ ? lane_->submit_read() : Admission{{Code::invalid}}; }
-  Admission submit_save(Packed value, bool rebase) noexcept { return lane_ ? lane_->submit_save(std::move(value), rebase) : Admission{{Code::invalid}}; }
+  Admission submit_read() noexcept { return lane_ ? lane_->submit_read() : Admission{initial_failure_}; }
+  Admission submit_save(Packed value, bool rebase) noexcept { return lane_ ? lane_->submit_save(std::move(value), rebase) : Admission{initial_failure_}; }
   Admission submit_history(Packed shell, Packed history, bool rebase) noexcept {
-    return lane_ ? lane_->submit_history(std::move(shell), std::move(history), rebase) : Admission{{Code::invalid}};
+    return lane_ ? lane_->submit_history(std::move(shell), std::move(history), rebase) : Admission{initial_failure_};
   }
   Admission submit_history_metadata(Packed shell, Packed history, ::pal::native_v1::persistence::memory_metadata::WriteQuery metadata, bool rebase) noexcept {
-    return lane_ ? lane_->submit_history_metadata(std::move(shell), std::move(history), std::move(metadata), rebase) : Admission{{Code::invalid}};
+    return lane_ ? lane_->submit_history_metadata(std::move(shell), std::move(history), std::move(metadata), rebase) : Admission{initial_failure_};
   }
-  Admission submit_reset(Packed value) noexcept { return lane_ ? lane_->submit_reset(std::move(value)) : Admission{{Code::invalid}}; }
+  Admission submit_reset(Packed value) noexcept { return lane_ ? lane_->submit_reset(std::move(value)) : Admission{initial_failure_}; }
   Taken take(Number ticket) noexcept {
     // The exceptional broken-descriptor path may have to join one exact
     // physical operation. Never hold the interpreter in that cold path.
     Unlock unlock;
-    return lane_ ? lane_->take(ticket) : Taken{{Code::invalid}};
+    return lane_ ? lane_->take(ticket) : Taken{initial_failure_};
   }
-  Reply close_async() noexcept { return {lane_ ? lane_->close_async() : ::pal::native_v1::persistence::Failure{Code::invalid}}; }
+  Reply close_async() noexcept { return {lane_ ? lane_->close_async() : initial_failure_}; }
   Reply save(Packed value, bool rebase) noexcept {
     Unlock unlock;
-    return lane_ ? lane_->save(std::move(value), rebase) : Reply{{Code::invalid}};
+    return lane_ ? lane_->save(std::move(value), rebase) : Reply{initial_failure_};
   }
 };
 class AsyncResidentJournal : public ResidentJournal {
-  using Packed = ::pal::native_v1::persistence::PackedValue;
-
 public:
-  AsyncResidentJournal(std::string root, Packed key, bool read_only) : ResidentJournal(std::move(root), std::move(key), read_only, true) {}
+  AsyncResidentJournal(std::string root, bool read_only) : ResidentJournal(std::move(root), read_only, true) {}
 };
 }
