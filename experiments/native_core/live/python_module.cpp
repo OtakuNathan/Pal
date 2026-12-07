@@ -1184,7 +1184,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_FROZEN_SOURCE_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_FROZEN_ARCHIVE_ENABLED", payload_enabled ? 2 : 0) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_ARCHIVE_REFERENCE_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_RESET_ARCHIVE_ENABLED", payload_enabled ? 2 : 0) != 0 ||
+       PyModule_AddIntConstant(object, "HISTORY_RESET_ARCHIVE_ENABLED", payload_enabled ? 3 : 0) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_ARCHIVE_CHECKPOINT_ENABLED", payload_enabled ? 7 : 0) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_FROZEN_SPAN_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_DIAGNOSTIC_RIGHT_ENABLED", payload_enabled) != 0 ||

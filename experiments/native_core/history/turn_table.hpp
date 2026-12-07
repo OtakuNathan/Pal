@@ -17,6 +17,8 @@
 #include <array>
 #include <atomic>
 #include <limits>
+#include <ostream>
+#include <streambuf>
 #include <list>
 #include <ranges>
 #include <map>
@@ -54,17 +56,6 @@ struct TableArchiveCheckpoint {
   std::string archive_identities{};
   std::size_t index_projected{}, index_reused{};
   bool index_cache_hit{};
-};
-// A cold recovery read carries a detached owning copy, not a table lease.
-struct ResetRecoveryRead {
-  TableCheckpoint checkpoint;
-};
-inline TableCheckpoint read_reset_recovery(ResetRecoveryRead value) { return std::move(value.checkpoint); }
-struct TableResetArchiveCheckpoint {
-  TableCheckpoint checkpoint;
-  TableOutcome archive_outcome;
-  std::optional<persistence::archive_outbox::PreparedBatch> batch{};
-  std::string legacy_rows{};
 };
 struct TableCutExtent {
   TableOutcome outcome;
@@ -243,6 +234,25 @@ struct Turn {
   std::uint64_t revision;
   ir::Json metadata;
   MessageSeries messages;
+};
+// Reset retains immutable native message series and detached turn headers,
+// not the live table or a packed checkpoint. Capture premeasures the exact
+// portable bytes before any destructive effect. Cold read encodes the pin.
+struct ResetRecoveryProof {
+  TableOutcome outcome;
+  CheckpointCursor cursor{};
+  std::vector<Turn> turns{};
+  std::string references{};
+  std::size_t packed_size{};
+};
+struct ResetRecoveryRead {
+  ResetRecoveryProof checkpoint;
+};
+struct TableResetArchiveCheckpoint {
+  ResetRecoveryProof checkpoint;
+  TableOutcome archive_outcome;
+  std::optional<persistence::archive_outbox::PreparedBatch> batch{};
+  std::string legacy_rows{};
 };
 // An exact detached rollback proof for one published tool-result append.
 // The table token is the authority; a later publication invalidates it.
@@ -620,6 +630,80 @@ inline TableIdRange read_frozen_ids(FrozenSpanPin pin) {
   auto result = ir::Json::array();
   for(auto const& key : keys) result.push_back(ir::Json::array({key.id, key.token}));
   return result;
+}
+inline constexpr std::size_t max_checkpoint_capture_bytes = 256ull * 1024 * 1024;
+// Use the actual MessagePack writer against a bounded counting sink. It
+// never copies string bodies into a recovery buffer during preparation.
+class CheckpointCountingSink final : public std::streambuf {
+  std::size_t size_{};
+  std::size_t limit_;
+  bool exceeded_{};
+  void charge(std::size_t count) noexcept {
+    if(exceeded_ || count > limit_ - size_) exceeded_ = true;
+    else size_ += count;
+  }
+
+protected:
+  std::streamsize xsputn(char const*, std::streamsize count) override {
+    if(count < 0) return 0;
+    charge(static_cast<std::size_t>(count));
+    return count;
+  }
+  int_type overflow(int_type ch) override {
+    if(!traits_type::eq_int_type(ch, traits_type::eof())) charge(1);
+    return traits_type::not_eof(ch);
+  }
+
+public:
+  explicit CheckpointCountingSink(std::size_t limit) noexcept : limit_(limit) {}
+  std::optional<std::size_t> size() const noexcept { return exceeded_ ? std::nullopt : std::optional<std::size_t>(size_); }
+};
+inline std::optional<std::size_t> checkpoint_packed_size(ir::Json const& value, std::size_t limit) {
+  CheckpointCountingSink sink(limit);
+  std::ostream stream(&sink);
+  ir::Json::to_msgpack(value, stream);
+  return stream.good() ? sink.size() : std::nullopt;
+}
+inline ir::Json checkpoint_payload(CheckpointCursor const& current, CheckpointCursor const& prior, ir::Json changed) {
+  return {{"table", current.table},
+          {"prior_table", prior.table == current.table ? current.table : 0},
+          {"prior", prior.table == current.table ? checkpoint_keys(prior.keys) : ir::Json::array()},
+          {"keys", checkpoint_keys(current.keys)},
+          {"changed", std::move(changed)}};
+}
+inline TableCheckpoint read_reset_recovery(ResetRecoveryRead value) {
+  auto& proof = value.checkpoint;
+  if(!proof.outcome) return {proof.outcome};
+  auto count = proof.turns.size();
+  if(!proof.packed_size || proof.packed_size > max_checkpoint_capture_bytes || count != proof.cursor.keys.size() ||
+     count > std::numeric_limits<std::uint32_t>::max())
+    return {{TableCode::invalid, "invalid reset recovery extent"}};
+  std::vector<std::uint8_t> packed;
+  packed.reserve(proof.packed_size);
+  // The shared envelope has changed as its final field. Replace its empty
+  // array marker with the measured extent, then append each canonical row
+  // through the same MessagePack writer. Even cold read needs no full DOM.
+  ir::Json::to_msgpack(checkpoint_payload(proof.cursor, {}, ir::Json::array()), packed);
+  if(packed.empty() || packed.back() != 0x90) return {{TableCode::invalid, "reset recovery envelope changed"}};
+  packed.pop_back();
+  if(count <= 15) packed.push_back(static_cast<std::uint8_t>(0x90 | count));
+  else if(count <= 65535) {
+    packed.push_back(0xdc);
+    packed.push_back(static_cast<std::uint8_t>(count >> 8));
+    packed.push_back(static_cast<std::uint8_t>(count));
+  } else {
+    packed.push_back(0xdd);
+    for(unsigned shift : {24u, 16u, 8u, 0u}) packed.push_back(static_cast<std::uint8_t>(count >> shift));
+  }
+  for(auto const& turn : proof.turns) {
+    auto encoded = encode_turn_value(turn);
+    if(auto* failure = std::get_if<TableOutcome>(&encoded)) return {*failure};
+    ir::Json::to_msgpack(std::get<ir::Json>(encoded), packed);
+    if(packed.size() > proof.packed_size) return {{TableCode::invalid, "reset recovery encoding extent changed"}};
+  }
+  if(packed.size() != proof.packed_size || packed.size() > max_checkpoint_capture_bytes)
+    return {{TableCode::invalid, "reset recovery encoding extent changed"}};
+  return {{}, std::move(proof.cursor), std::move(packed), std::move(proof.references)};
 }
 // Only explicit IR references acquire durable snapshot ownership.
 [[nodiscard]] inline std::variant<ir::Json, TableOutcome> checkpoint_references(ir::Json const& turn) {
@@ -2387,16 +2471,12 @@ public:
     }
     // A mismatched table identity explicitly starts a full capture, including
     // after restore/reset. Same-table partial captures carry the exact base.
-    ir::Json payload = {{"table", table_id_},
-                        {"prior_table", prior.table == table_id_ ? table_id_ : 0},
-                        {"prior", prior.table == table_id_ ? checkpoint_keys(prior.keys) : ir::Json::array()},
-                        {"keys", checkpoint_keys(current.keys)},
-                        {"changed", std::move(changed)}};
-    auto packed = ir::Json::to_msgpack(payload);
+    CheckpointCursor cursor{table_id_, std::move(current.keys)};
+    auto packed = ir::Json::to_msgpack(checkpoint_payload(cursor, prior, std::move(changed)));
     auto references = refs.dump();
-    constexpr std::size_t max_capture_bytes = 256ull * 1024 * 1024;
-    if(packed.size() > max_capture_bytes || references.size() > max_capture_bytes) return {{TableCode::limit, "checkpoint capture exceeds transfer bound"}};
-    return {{}, {table_id_, std::move(current.keys)}, std::move(packed), std::move(references)};
+    if(packed.size() > max_checkpoint_capture_bytes || references.size() > max_checkpoint_capture_bytes)
+      return {{TableCode::limit, "checkpoint capture exceeds transfer bound"}};
+    return {{}, std::move(cursor), std::move(packed), std::move(references)};
   }
   // Both detached views are captured in one native owner call. No caller
   // reconstitutes a history IR or observes a later turn between the views.
@@ -2417,12 +2497,61 @@ public:
     if(!finalized) return finalized;
     return projection;
   }
+  [[nodiscard]] ResetRecoveryProof capture_reset_recovery() {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    if(!table_id_) return {{TableCode::exhausted, "history table identity exhausted"}};
+    auto current = index();
+    ResetRecoveryProof proof{{}, {table_id_, std::move(current.keys)}};
+    auto count = proof.cursor.keys.size();
+    if(count > std::numeric_limits<std::uint32_t>::max()) return {{TableCode::limit, "checkpoint capture exceeds transfer bound"}};
+    auto header = checkpoint_packed_size(checkpoint_payload(proof.cursor, {}, ir::Json::array()), max_checkpoint_capture_bytes);
+    // Empty changed array already contributed its one-byte marker. Account
+    // only for the array header growth at the actual number of turn rows.
+    std::size_t additional = count <= 15 ? 0 : count <= 65535 ? 2 : 4;
+    if(!header || additional > max_checkpoint_capture_bytes - *header) return {{TableCode::limit, "checkpoint capture exceeds transfer bound"}};
+    proof.packed_size = *header + additional;
+    proof.turns.reserve(count);
+    auto refs = ir::Json::array();
+    for(auto& record : current_.records) {
+      auto visible = visible_series(record);
+      if(auto* error = std::get_if<TableOutcome>(&visible)) return {*error};
+      Turn saved{record.turn.id, record.turn.state, record.draft ? record.draft->revision : record.turn.revision, record.turn.metadata,
+                 std::move(std::get<MessageSeries>(visible))};
+      // Validate the same per-record IR as the normal checkpoint. The
+      // encoded temporary dies per row; no whole checkpoint DOM is retained.
+      auto encoded = encode_turn_value(saved);
+      if(auto* error = std::get_if<TableOutcome>(&encoded)) return {*error};
+      auto const& row = std::get<ir::Json>(encoded);
+      auto bytes = checkpoint_packed_size(row, max_checkpoint_capture_bytes - proof.packed_size);
+      if(!bytes) return {{TableCode::limit, "checkpoint capture exceeds transfer bound"}};
+      proof.packed_size += *bytes;
+      if(record.refs_token != record.token) {
+        auto references = checkpoint_references(row);
+        if(auto* error = std::get_if<TableOutcome>(&references)) return {*error};
+        record.references = std::move(std::get<ir::Json>(references));
+        record.refs_token = record.token;
+      }
+      for(auto const& reference : record.references) refs.push_back(reference);
+      proof.turns.push_back(std::move(saved));
+    }
+    proof.references = refs.dump();
+    if(proof.references.size() > max_checkpoint_capture_bytes) return {{TableCode::limit, "checkpoint capture exceeds transfer bound"}};
+    return proof;
+  }
   [[nodiscard]] TableResetArchiveCheckpoint checkpoint_reset_archive(persistence::archive_reference::ResetRequest request) {
-    auto captured = checkpoint({});
+    auto captured = capture_reset_recovery();
     if(!captured.outcome) return {std::move(captured), {TableCode::invalid, "checkpoint capture refused"}};
-    auto projected = project_complete_archive();
-    if(auto* error = std::get_if<TableOutcome>(&projected)) return {std::move(captured), *error};
-    auto prepared = persistence::archive_reference::prepare_reset(std::move(request), std::move(std::get<ArchiveProjection>(projected).rows));
+    ArchiveProjection projection;
+    projection.compact_ids.emplace();
+    // The archive and recovery pin consume the identical visible series,
+    // including a frozen active draft. No second live-table read is needed.
+    for(auto const& turn : captured.turns) {
+      auto outcome = project_archive_turn(projection, turn.id, turn.metadata, {turn.messages, 0, turn.messages->size(), {}});
+      if(!outcome) return {std::move(captured), outcome};
+    }
+    auto finalized = projection.finalize();
+    if(!finalized) return {std::move(captured), finalized};
+    auto prepared = persistence::archive_reference::prepare_reset(std::move(request), std::move(projection.rows));
     using Code = persistence::archive_reference::Code;
     if(prepared.code == Code::ok) return {std::move(captured), {}, std::move(prepared.batch), {}};
     if(prepared.code == Code::legacy_comparison) return {std::move(captured), {}, {}, std::move(prepared.legacy_rows)};

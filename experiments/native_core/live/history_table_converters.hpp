@@ -118,8 +118,8 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::archive_
   }
 };
 namespace reset_recovery_py_detail {
-using Checkpoint = ::pal::native_v1::history::TableCheckpoint;
-inline constexpr char name[] = "pal.native.reset_recovery.v1";
+using Checkpoint = ::pal::native_v1::history::ResetRecoveryProof;
+inline constexpr char name[] = "pal.native.reset_recovery.v2";
 inline void destroy(PyObject* capsule) noexcept {
   auto* value = static_cast<Checkpoint*>(PyCapsule_GetPointer(capsule, name));
   if(value) delete value;
@@ -138,7 +138,8 @@ template <> struct py_backend::converter<::pal::native_v1::history::ResetRecover
     if(!PyCapsule_IsValid(capsule, reset_recovery_py_detail::name)) return {};
     auto* checkpoint = static_cast<reset_recovery_py_detail::Checkpoint const*>(PyCapsule_GetPointer(capsule, reset_recovery_py_detail::name));
     if(!checkpoint) return {};
-    // Only an explicit rollback read copies the immutable captured bytes.
+    // Only the explicit rollback read copies the detached proof. Its
+    // sealed message series are immutable, and encoding happens afterward.
     return Value{*checkpoint};
   }
 };

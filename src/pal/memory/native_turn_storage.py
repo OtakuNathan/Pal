@@ -1789,7 +1789,7 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         raise RuntimeError("unsupported native frozen archive receipt version")
     if getattr(binding, "HISTORY_ARCHIVE_REFERENCE_ENABLED", 0) != 1:
         raise RuntimeError("native frozen archive preparation unavailable")
-    if getattr(binding, "HISTORY_RESET_ARCHIVE_ENABLED", 0) != 2:
+    if getattr(binding, "HISTORY_RESET_ARCHIVE_ENABLED", 0) != 3:
         raise RuntimeError("native reset archive preparation unavailable")
     try:
         projection_facts = binding.HISTORY_PROJECTION_FACTS_ENABLED == 1

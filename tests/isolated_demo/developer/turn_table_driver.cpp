@@ -1059,8 +1059,55 @@ void restored_stamp_contract() {
   check(exhausted.outcome.code == TableCode::exhausted && !exhausted.stamp);
   check(table.index().keys == keys);
 }
+void reset_recovery_proof_parity() {
+  auto value = ir::Json{{"unicode", "中文"}, {"numbers", {-33, -32, 127, 128, 65536, 1.5, 1e100}}, {"null", nullptr}};
+  auto bytes = ir::Json::to_msgpack(value).size();
+  check(checkpoint_packed_size(value, bytes) == bytes);
+  check(checkpoint_packed_size(value, std::numeric_limits<std::size_t>::max()) == bytes);
+  check(!checkpoint_packed_size(value, bytes - 1));
+  for(auto count : {15u, 16u, 65535u, 65536u}) {
+    auto array = ir::Json::array();
+    array.get_ref<ir::Json::array_t&>().resize(count);
+    auto expected = count + (count <= 15 ? 1 : count <= 65535 ? 3 : 5);
+    check(checkpoint_packed_size(array, expected) == expected);
+  }
+  for(auto count : {0u, 1u, 15u, 16u, 257u}) {
+    TurnTable table;
+    TurnInputs input;
+    for(unsigned i = 0; i < count; ++i) input.payloads.push_back(turn("pin-" + std::to_string(i), "settled", i, "immutable recovery"));
+    auto installed = table.prepare(TableChange::replace_all, std::move(input));
+    check(bool(installed.outcome) && bool(table.publish(installed.ticket)));
+    auto expected = table.checkpoint({});
+    auto proof = table.capture_reset_recovery();
+    check(bool(proof.outcome) && proof.turns.size() == count && proof.packed_size == expected.payload.size());
+    auto bad = proof;
+    bad.packed_size = max_checkpoint_capture_bytes + 1;
+    check(read_reset_recovery({std::move(bad)}).outcome.code == TableCode::invalid);
+    if(count) {
+      bad = proof;
+      bad.turns.pop_back();
+      check(read_reset_recovery({std::move(bad)}).outcome.code == TableCode::invalid);
+    }
+    auto cleared = table.prepare(TableChange::replace_all, {});
+    check(bool(cleared.outcome) && bool(table.publish(cleared.ticket)));
+    auto restored = read_reset_recovery({std::move(proof)});
+    check(bool(restored.outcome) && restored.cursor.table == expected.cursor.table && restored.cursor.keys == expected.cursor.keys &&
+          restored.payload == expected.payload && restored.references == expected.references);
+  }
+  TurnTable streaming;
+  auto opening = streaming.prepare(TableChange::append, {{turn("active", "active", 0, "input")}});
+  check(bool(opening.outcome) && bool(streaming.publish(opening.ticket)));
+  check(bool(streaming.stream_assistant("active", fragment("draft", "original draft")).outcome));
+  auto expected = streaming.checkpoint({});
+  auto proof = streaming.capture_reset_recovery();
+  check(bool(proof.outcome) && proof.packed_size == expected.payload.size());
+  check(bool(streaming.stream_assistant("active", fragment("draft", "changed draft")).outcome));
+  auto restored = read_reset_recovery({std::move(proof)});
+  check(bool(restored.outcome) && restored.payload == expected.payload && restored.references == expected.references);
+}
 int main(int argc, char** argv) {
   summary_owner_equality();
+  reset_recovery_proof_parity();
   restored_stamp_contract();
   if(argc == 2 && std::string_view(argv[1]) == "--diagnostic-right") {
     diagnostic_right_contract();

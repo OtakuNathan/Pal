@@ -148,7 +148,7 @@ def test_frozen_archive_preparation_contract_refuses_missing_native_stage_input(
         native_turn_table_factory(module)
 
 
-@pytest.mark.parametrize("version", [0, 1])
+@pytest.mark.parametrize("version", [0, 1, 2])
 def test_reset_archive_contract_refuses_missing_native_preparation(version):
     from pal.memory.native_turn_storage import native_turn_table_factory
     module = SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1, HISTORY_ROUND_ENABLED=1, HistoryTable=lambda *_: None,
@@ -517,7 +517,7 @@ def test_native_reset_archive_stages_exact_capture_before_clearing_history(
     from pal.memory.persistence.journal_wire import unpack_complete_history
     from pal.shared.result_snapshot import ResultSnapshotRef
 
-    assert native_module.HISTORY_RESET_ARCHIVE_ENABLED == 2
+    assert native_module.HISTORY_RESET_ARCHIVE_ENABLED == 3
     memory = _memory(table_factory)
     ref = ResultSnapshotRef("fixture-reference", "opaque-fixture-path", "digest", 1)
     memory.l1_store.turns.append(L1TurnIR("reference-turn", (
