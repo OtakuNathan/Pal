@@ -4024,3 +4024,28 @@ or change to the previously verified generated relation. Host SONAME
 occurs through existing lazy registry binding. Native persisted policy
 decoding, access descriptor ownership and production Resident wiring
 remain open. No live activation.
+
+## 2026-12-07 — Bound native selection access
+
+Implementation a39dc7e8. Native Dialogue catalogue candidates now bind
+both mount and existing cold access descriptor. Candidate validation
+ensures that access refers to the same assembly, URL, endpoint, model
+and shape. Switch advice carries only the user-selected target,
+generation/digest and effort, not the access descriptor. Its actual
+admitted replay policy supplies the exact owner binding retained in
+the one-use confirmation permit. The Model lane joins the same existing
+selection transaction and SO access behavior using the committed source.
+A conflicting explicit access descriptor or foreign binding refuses
+before any access or settings effect. Bound preparation/advice also
+derives the model hint from the committed policy rather than caller data.
+
+Independent actual dialogue/prompt 7 pytest, 5 CTest; rich focused
+104 pytest (43 drivers and 61 settings/catalogue/selection/strict edge),
+6 CTest. New actual host refusal fixture verifies descriptor mismatch,
+foreign binding, and that an exact source reaches the real settings
+guard. Cold conflicting URL refusal, compatible switch, hot source
+replacement, persisted effort and encrypted restart pass. Memcheck
+zero lost bytes and access errors. Host SONAME 132. No new state machine;
+existing bounded phase and control properties remain applicable.
+Native persisted endpoint decoding and final production composition
+are still outstanding. No live activation.

@@ -8610,3 +8610,30 @@ SONAME 129 (additive native port symbols).
   rich extension SHA256
   8a542ea726017a47be85bb77466f86919c5bb5244ff622d0cce3d80a2b5835d3.
   No complete production startup or activation claim.
+
+### 2026-12-07 — Bound selection access (a39dc7e8)
+
+- Actual independent APP/LIVE-off dialogue and prompt composition:
+  7 pytest, CTest 5/5. Rich build 43 driver plus 61 edge/strict model,
+  catalogue, settings, selection and history admission pytest, no skips;
+  CTest 6/6. The rich extension links host SONAME 132.
+- Cold candidate guard covers absent access, wrong assembly and URL,
+  exact owner/digest, generation replacement and removal. Actual host
+  test refuses an explicit mismatched access source and foreign bound
+  selection before access/settings settlement; exact descriptor reaches
+  the actual unconfigured settings guard. Existing private B/C switch
+  and A compact recommendation, CAS conflict, hot configuration update
+  and authenticated restart remain passing. The producer supplies no
+  model hint or switch access descriptor; provider request fixture
+  observes the same three model/effort/header sequences.
+- Reuses the existing generated DialoguePhase and selection/publication
+  relation; no new state transition. Previous three TLC models and nine
+  mutants remain the bounded relation evidence.
+- Unsuppressed controls/restart Memcheck: 42,723 allocations, 42,719
+  frees, 5,718,007 bytes allocated; zero definite/indirect/possible
+  lost bytes, zero access errors, 656 bytes still reachable.
+  Independent driver SHA256
+  875b2f4788ae4f62db37ddd9d90d37b401d61b6c143a1edf2a57f8308a4836d0;
+  rich extension SHA256
+  1c41adbeeafabd848c7f8727c2a5aeee65118049b5b8c00be05248c3f23f1f53.
+  No production activation or whole-resident acceptance claim.
