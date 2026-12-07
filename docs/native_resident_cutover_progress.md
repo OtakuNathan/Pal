@@ -3719,3 +3719,20 @@ History cold-record feature 6. Native postcompact request projection,
 record import, archive, native table and private restart validations
 passed. Full independent continuity rendering and outer Memory/Turn
 service ownership still remain; no release or activation.
+
+## 2026-12-07 — Native summary presentation
+
+Implementation c54e4403. Exact summary record reads now produce a
+typed native presentation at the committed turn/source/token. The
+frozen model projection and presentation use the same native trimmed
+text and continuity wrapper implementation. Native cold restore
+receives the same presentation directly and no longer reconstructs
+a full Python LLMMessageIR for the summary; an unchanged cached
+presentation needs no record materialization. The legacy DTO edge
+preserves metadata value coercion and the existing replay validation,
+including malformed-window refusal and separation of provider
+diagnostics. Portable behavior remains unchanged.
+
+History cold-record feature 7. Native identity/presentation and
+postcompact L/R regression passed; outer Memory and full independent
+resident composition remain open.

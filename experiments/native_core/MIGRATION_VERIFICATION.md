@@ -8283,3 +8283,25 @@ build/native-cutover-source-f101cfff, history cold record feature 6.
   previous independent harness's concrete expected observations.
 - Extension SHA256 24abbb2f81be4220161d8fb4e6326ce5689085a3b404d19779becfd0084b613e.
   Existing generated record publication topology unchanged; no live activation.
+
+### Native summary presentation
+
+Implementation c54e4403, checked source overlay
+build/native-cutover-source-f101cfff and build
+build/native-cutover-channel-record. History cold-record feature 7.
+
+- Focused pytest 359 passed, no skips. Covers native table/compact/
+  freeze and history owner, manifest/cold restore/legacy summary,
+  ordinary native L/R postcompact projection and portable behavior.
+  New tests forbid the general Python message decoder on native cold
+  summary restore and full turn reads on exact native summary view,
+  verify Unicode/old markup and legacy metadata spelling, and compare
+  good/bad native window summary outcomes to the portable profile.
+- Standalone CTest 3/3: native table (read identity/current/retired
+  token), actual cold graph and shape repair.
+- Standalone table Memcheck 813,272 allocs / 813,270 frees, no
+  definite/indirect/possible loss or invalid access errors, 4,424
+  reachable bytes in the existing two cache allocations.
+- Projected mypy 120 files, zero errors. Extension SHA256
+  44d3111e2fd02ac6209ef941af68d4fca9b9705246e89e0f02ee55cc63aef5b5.
+  No new state topology, no production activation or full-resident claim.
