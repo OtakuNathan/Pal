@@ -431,7 +431,8 @@ CatalogEndpointFacts = (
 CatalogueRouteQuery = tuple[int, str | None, bool]
 CatalogueRouteReceipt = tuple[int, str | None]
 CatalogueViewEntry = tuple[str, str, str]
-CatalogueViewReceipt = tuple[int, int, str | None, str | None, tuple[CatalogueViewEntry, ...]]
+CatalogueViewWireEntry = tuple[str, str, str, str | None]
+CatalogueViewReceipt = tuple[int, int, str | None, str | None, tuple[CatalogueViewWireEntry, ...]]
 CatalogueCacheReceipt = tuple[int, int, str]
 CatalogueMetadataReceipt = tuple[int, int, str | None, str | None]
 PUBLIC_INSTRUCTION_FACTS = (
@@ -460,11 +461,77 @@ def decode_catalogue_cache_snapshot(payload: str, generation: int) -> dict[str, 
 
 
 @dataclass(frozen=True, slots=True)
+class NativeEndpointPresentation:
+    """Public model inventory only; not a usable endpoint/credential binding."""
+
+    endpoint_id: str
+    model_id: str
+    wire_shape: str
+    display_name: str | None
+    provider: str
+    priority: int
+    enabled: bool
+    transport: str
+    context_window: int | None
+    max_output_tokens: int | None
+    thinking_levels_blob: tuple[str, ...]
+    default_thinking_level: str | None
+    supports_streaming: bool
+    supports_tools: bool
+    supports_vision: bool
+
+
+def decode_catalogue_presentation(entry: CatalogueViewWireEntry) -> NativeEndpointPresentation:
+    endpoint, model, shape, payload = entry
+    try:
+        facts = json.loads(payload) if payload is not None else None
+    except (TypeError, ValueError) as error:
+        raise NativeBudgetError(BudgetCode.INVALID, "invalid native catalogue presentation") from error
+    expected = {"endpoint_id", "model_id", "wire_shape", "display_name", "provider", "priority",
+                "enabled", "transport", "context_window", "max_output_tokens", "thinking_levels",
+                "default_thinking_level", "supports_streaming", "supports_tools", "supports_vision"}
+    if (not isinstance(facts, dict) or set(facts) != expected
+            or (facts["endpoint_id"], facts["model_id"], facts["wire_shape"]) != (endpoint, model, shape)
+            or type(facts["provider"]) is not str or not facts["provider"]
+            or facts["transport"] not in ("http", "websocket")
+            or any(facts[field] is not None and type(facts[field]) is not str
+                   for field in ("display_name", "default_thinking_level"))
+            or any(type(facts[field]) is not bool for field in ("enabled", "supports_streaming", "supports_tools", "supports_vision"))
+            or not isinstance(facts["thinking_levels"], list)
+            or any(type(level) is not str for level in facts["thinking_levels"])):
+        raise NativeBudgetError(BudgetCode.INVALID, "invalid native catalogue presentation")
+    def decimal(field: str, *, signed: bool = False) -> int | None:
+        raw = facts[field]
+        if raw is None and not signed:
+            return None
+        if type(raw) is not str or not raw:
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native catalogue presentation number")
+        digits = raw[1:] if signed and raw.startswith("-") else raw
+        if not digits or not digits.isascii() or not digits.isdecimal():
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native catalogue presentation number")
+        try:
+            value = int(raw)
+        except ValueError as error:
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native catalogue presentation number") from error
+        if not signed and value <= 0:
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native catalogue presentation number")
+        return value
+    priority = decimal("priority", signed=True)
+    if priority is None:
+        raise NativeBudgetError(BudgetCode.INVALID, "invalid native catalogue presentation priority")
+    return NativeEndpointPresentation(endpoint, model, shape, facts["display_name"], facts["provider"], priority,
+        facts["enabled"], facts["transport"], decimal("context_window"), decimal("max_output_tokens"),
+        tuple(facts["thinking_levels"]), facts["default_thinking_level"],
+        facts["supports_streaming"], facts["supports_tools"], facts["supports_vision"])
+
+
+@dataclass(frozen=True, slots=True)
 class NativeCatalogueView:
     generation: int
     selected: str | None
     effective: str | None
     entries: tuple[CatalogueViewEntry, ...]
+    presentations: tuple[NativeEndpointPresentation, ...]
 
 CatalogueOutputQuery = tuple[int, str | None, int | None, int]
 CatalogueOutputReceipt = tuple[int, int | None, int]
@@ -1772,11 +1839,11 @@ class NativeModelHost:
         self.owns_catalogue_effort_read = self.owns_selection_settings and callable(getattr(self._binding, "read_catalogue_effort", None))
         self.owns_catalogue_output = self.owns_selection_settings and callable(getattr(self._binding, "read_catalogue_output", None))
         self.owns_catalogue_settings = self.owns_selection_settings and callable(getattr(self._binding, "capture_catalogue_settings", None))
-        self.owns_catalogue_view = (getattr(binding_module, "MODEL_CATALOGUE_VIEW_ENABLED", 0) == 1
+        self.owns_catalogue_view = (getattr(binding_module, "MODEL_CATALOGUE_VIEW_ENABLED", 0) == 2
                                     and callable(getattr(self._binding, "read_catalogue_view", None)))
         self.owns_catalogue_cache_snapshot = (getattr(binding_module, "MODEL_CATALOGUE_CACHE_SNAPSHOT_ENABLED", 0) == 1
             and callable(getattr(self._binding, "read_catalogue_cache_snapshot", None)))
-        self.owns_catalogue_metadata = (getattr(binding_module, "MODEL_CATALOGUE_METADATA_ENABLED", 0) == 2
+        self.owns_catalogue_metadata = (getattr(binding_module, "MODEL_CATALOGUE_METADATA_ENABLED", 0) == 3
             and callable(getattr(self._binding, "read_catalogue_metadata", None)))
         self.owns_catalogue_switch = self.owns_selection_settings and callable(getattr(self._binding, "assess_catalogue_switch", None))
         try:
@@ -3598,15 +3665,18 @@ class NativeModelHost:
             raise NativeBudgetError(BudgetCode.STALE_CATALOG, f"native catalogue view {status.name.lower()}")
         if status is not NativeCatalogCode.OK:
             raise NativeBudgetError(BudgetCode.INVALID, f"native catalogue view {status.name.lower()}")
-        if any(type(entry) is not tuple or len(entry) != 3
-               or any(type(item) is not str or not item for item in entry) for entry in entries):
+        if any(type(entry) is not tuple or len(entry) != 4
+               or any(type(item) is not str or not item for item in entry[:3])
+               or type(entry[3]) is not str or not entry[3] for entry in entries):
             raise NativeBudgetError(BudgetCode.INVALID, "invalid native catalogue entry")
         identities = {entry[0] for entry in entries}
         if (observed != generation or len(identities) != len(entries)
                 or any(value is not None and (type(value) is not str or not value) for value in (selected, effective))
                 or effective != (selected if selected in identities else None)):
             raise NativeBudgetError(BudgetCode.INVALID, "invalid native committed catalogue view")
-        return NativeCatalogueView(observed, selected, effective, entries)
+        presentations = tuple(decode_catalogue_presentation(entry) for entry in entries)
+        return NativeCatalogueView(observed, selected, effective,
+                                   tuple((entry[0], entry[1], entry[2]) for entry in entries), presentations)
 
     def read_catalogue_cache_snapshot(self, generation: int) -> dict[str, Any]:
         if not self.owns_catalogue_cache_snapshot:

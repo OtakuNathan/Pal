@@ -14,6 +14,7 @@ from pal.llm.models import LLMEndpointModel
 from pal.llm.contracts import LLM_RUNTIME
 from pal.llm.runtime import LLMRuntime, LLMModelCatalogueSnapshot
 from pal.llm.endpoint_spec import LLMEndpointSpec
+from pal.llm.native_model_service import NativeEndpointPresentation
 from pal.shared import (
     INTROSPECTION_NAMESPACE,
     IntrospectionCall,
@@ -119,7 +120,7 @@ class LLMIntrospectionProvider:
                         "root_effort": root, "pending": status.get("current") != pin["effective"]}
         return status
 
-    def iter_endpoints(self) -> list[LLMEndpointModel | LLMEndpointSpec]:
+    def iter_endpoints(self) -> list[LLMEndpointModel | LLMEndpointSpec | NativeEndpointPresentation]:
         return list(self.runtime.catalogue_snapshot().endpoints)
 
     @capability_action(
@@ -343,7 +344,7 @@ def _usage_summary(usage: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-def _model_snapshot(endpoint: LLMEndpointModel | LLMEndpointSpec) -> LLMModelSnapshot:
+def _model_snapshot(endpoint: LLMEndpointModel | LLMEndpointSpec | NativeEndpointPresentation) -> LLMModelSnapshot:
     return LLMModelSnapshot(
         model_id=endpoint.model_id,
         endpoint_id=endpoint.endpoint_id,

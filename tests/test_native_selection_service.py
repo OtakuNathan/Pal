@@ -499,7 +499,6 @@ def test_catalogue_effort_read_separates_status_from_explicit_inventory_repair(n
 def test_passive_native_catalogue_view_owns_order_and_selection(native_module, tmp_path, monkeypatch, initial):
     from pal.llm.capabilities import LLMIntrospectionProvider
     from pal.llm.native_model_service import NativeBudgetError, BudgetCode
-    from pal.llm.transport_contracts import LLMEndpointSpecStaleError
     from pal.shared import IntrospectionCall
 
     def forbidden(*args, **kwargs):
@@ -511,7 +510,7 @@ def test_passive_native_catalogue_view_owns_order_and_selection(native_module, t
     settings = NativeRuntimeSettingsRepository(host, path)
     if initial is not None:
         settings.set_active_llm_endpoint_id(initial)
-    sources = (endpoint("b"), endpoint("a"), endpoint("c"))
+    sources = (endpoint("b", display_name="Public B", priority=-7, supports_vision=False), endpoint("a"), endpoint("c"))
     invoker = ShapeEndpointInvoker(
         transport=DirectEndpointTransport(credential_resolver=forbidden),
         native_model_host=host, native_model_auto=True, native_model_required=True,
@@ -524,6 +523,11 @@ def test_passive_native_catalogue_view_owns_order_and_selection(native_module, t
         original = host.read_catalogue_view(generation)
         selected, effective = original.selected, original.effective
         assert [entry[0] for entry in original.entries] == ["b", "a", "c"]
+        assert [entry.endpoint_id for entry in original.presentations] == ["b", "a", "c"]
+        assert original.presentations[0].display_name == "Public B"
+        assert original.presentations[0].priority == -7
+        assert not original.presentations[0].supports_vision
+        assert all(not hasattr(entry, "credential_ref") and not hasattr(entry, "base_url") for entry in original.presentations)
         assert selected == runtime.active_endpoint_id
         assert effective == (selected if selected in {"a", "b", "c"} else None)
         before = rows(path)
@@ -594,11 +598,13 @@ finally:
             facts["endpoints"] = [{key: value for key, value in item.items() if key != "usage"} for item in report["endpoints"]]
             assert json.loads(json.dumps(facts)) == json.loads(oracle.stdout)
 
-        # The missing presentation row is a refused view, never an empty or
-        # substituted catalogue.
+        # The native inventory is complete and remains independent of the
+        # mutable resolver presentation, including its display details.
         runtime.endpoint_resolver.endpoints = sources[:1]
-        with pytest.raises(LLMEndpointSpecStaleError, match="presentation"):
-            runtime.catalogue_snapshot()
+        sources[0].display_name = "foreign"
+        sources[0].priority = -40
+        assert runtime.catalogue_snapshot().endpoints == original.presentations
+        assert [item["endpoint_id"] for item in provider.inspect(IntrospectionCall(name="inspect_llm")).structured["endpoints"]] == ["b", "a", "c"]
     finally:
         runtime.close()
         host.close()
@@ -810,6 +816,7 @@ finally:
         assert runtime.metadata(preferred_endpoint_id="a").to_payload() == expected[1]
         sources[0].context_window = 150000
         sources[0].capabilities_blob = {"catalog_extension": {"changed": True}}
+        sources[0].display_name = "Refreshed B"
         assert runtime.metadata(preferred_endpoint_id="b").to_payload() == expected[2]
         runtime.endpoint_resolver.endpoints = sources
         runtime.refresh_llm_endpoints()
@@ -817,6 +824,8 @@ finally:
         refreshed = runtime.metadata(preferred_endpoint_id="b").to_payload()
         assert refreshed["context_window"] == 150000
         assert refreshed["capabilities"]["catalog_extension"] == {"changed": True}
+        public = runtime.catalogue_snapshot().endpoint("b")
+        assert public is not None and public.context_window == 150000 and public.display_name == "Refreshed B"
         assert expected[2]["context_window"] != 150000
         with pytest.raises(NativeBudgetError) as stale:
             host.read_catalogue_metadata(generation, "b")

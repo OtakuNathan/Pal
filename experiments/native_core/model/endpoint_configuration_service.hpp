@@ -20,12 +20,14 @@ class EndpointConfigurationService {
     } else if(before.supports_effort_updates != after.supports_effort_updates || before.effort_append != after.effort_append) return false;
     return std::includes(after.declared_levels.begin(), after.declared_levels.end(), before.declared_levels.begin(), before.declared_levels.end());
   }
-  static bool append_public_presentation(HostEndpointFacts const& row, ir::Json presentation, ir::Json& facts) {
-    constexpr std::array<std::string_view, 12> fields{
+  static bool append_public_presentation(HostEndpointFacts& row, ir::Json presentation, ir::Json& facts) {
+    constexpr std::array<std::string_view, 17> fields{
         "context_window", "max_output_tokens", "max_output_tokens_upper_limit", "supports_streaming", "supports_tools", "supports_vision",
-        "input_modalities", "output_modalities", "capabilities_wire", "thinking_levels", "default_thinking_level", "direct_projection"};
+        "input_modalities", "output_modalities", "capabilities_wire", "thinking_levels", "default_thinking_level", "direct_projection",
+        "display_name", "provider", "priority", "enabled", "transport"};
     if(!presentation.is_object() || presentation.size() != fields.size()) return false;
-    for(auto field : fields) if(!presentation.contains(field)) return false;
+    for(auto field : fields)
+      if(!presentation.contains(field)) return false;
     for(auto field : {"context_window", "max_output_tokens", "max_output_tokens_upper_limit"}) {
       auto const& value = presentation[field];
       // Public configured limits are not necessarily the native protocol
@@ -33,8 +35,7 @@ class EndpointConfigurationService {
       if(!value.is_null()) {
         if(!value.is_string()) return false;
         auto const& text = value.get_ref<std::string const&>();
-        if(text.empty() || text.front() < '1' || text.front() > '9' ||
-           !std::ranges::all_of(text, [](char ch) { return ch >= '0' && ch <= '9'; })) return false;
+        if(text.empty() || text.front() < '1' || text.front() > '9' || !std::ranges::all_of(text, [](char ch) { return ch >= '0' && ch <= '9'; })) return false;
       }
     }
     for(auto field : {"supports_streaming", "supports_tools", "supports_vision", "direct_projection"})
@@ -56,11 +57,31 @@ class EndpointConfigurationService {
     // The cold spec adapter supplies already validated open JSON. Keep its
     // exact numeric lexemes, including values beyond native numeric range.
     if(document.size() < 2 || document.front() != '{' || document.back() != '}' || !ir::valid_utf8(document)) return false;
+    // The catalogue list has a separate bounded public descriptor; it
+    // intentionally contains no URL, authentication or opaque capabilities.
+    if(!presentation["display_name"].is_null() && !presentation["display_name"].is_string()) return false;
+    if(!presentation["provider"].is_string() || presentation["provider"].get_ref<std::string const&>().empty() ||
+       (row.cache_declaration && presentation["provider"] != row.cache_declaration->provider)) return false;
+    if(!presentation["enabled"].is_boolean() || !presentation["priority"].is_string() ||
+       (presentation["transport"] != "http" && presentation["transport"] != "websocket")) return false;
+    auto priority = std::string_view(presentation["priority"].get_ref<std::string const&>());
+    if(priority.starts_with('-')) priority.remove_prefix(1);
+    if(priority.empty() || !std::ranges::all_of(priority, [](char ch) { return ch >= '0' && ch <= '9'; })) return false;
+    auto summary = ir::Json{{"endpoint_id", facts["endpoint_id"]}, {"model_id", facts["model_id"]}, {"wire_shape", facts["wire_shape"]}};
+    for(auto field : {"context_window", "max_output_tokens", "supports_streaming", "supports_tools", "supports_vision",
+                     "thinking_levels", "default_thinking_level"}) summary[field] = presentation[field];
+    for(auto field : {"display_name", "provider", "priority", "enabled", "transport"}) {
+      summary[field] = std::move(presentation[field]);
+      presentation.erase(field);
+    }
+    if(ir::validate_wire_json(summary)) return false;
+    row.public_summary.emplace(summary.dump());
     for(auto it = presentation.begin(); it != presentation.end(); ++it) facts[it.key()] = std::move(it.value());
     return true;
   }
   static bool freeze_public_metadata(HostEndpointFacts& row) {
     row.public_metadata.reset();
+    row.public_summary.reset();
     if(!row.public_declaration) return true;
     if(!row.replay_policy) return false;
     auto const& declaration = *row.public_declaration;
@@ -217,7 +238,7 @@ public:
       auto found = entries_.find(endpoint);
       if(found == entries_.end() || !found->second.replay_policy) return {HostCatalogCode::invalid};
       auto const& target = found->second.replay_policy->target;
-      result.entries.push_back({endpoint, target.model, target.shape});
+      result.entries.push_back({endpoint, target.model, target.shape, found->second.public_summary});
     }
     return result;
   }

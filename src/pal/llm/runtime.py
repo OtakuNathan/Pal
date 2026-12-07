@@ -33,7 +33,7 @@ from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import _failure as native_failure_exception, NativeDelay, NativePull, NativeProgramItem, materialize_presentation, join_native_recovery_count, drain_native_auxiliary, native_binding_policy, native_history_admission, NativeRouteReason
-from pal.llm.native_model_service import GenerationCallAction, GenerationCallCode, NativeSwitchAdviceError, SwitchAssessmentStage, NativeSelectionTransaction, NativeSelectionCode, NativeCatalogReceipt, NativeCatalogCode, CatalogEndpointFacts, NativeHistoryAdmission, CatalogPolicyRequest, NativeReplayGuard
+from pal.llm.native_model_service import GenerationCallAction, GenerationCallCode, NativeSwitchAdviceError, SwitchAssessmentStage, NativeSelectionTransaction, NativeSelectionCode, NativeCatalogReceipt, NativeCatalogCode, CatalogEndpointFacts, NativeHistoryAdmission, CatalogPolicyRequest, NativeReplayGuard, NativeEndpointPresentation
 from pal.llm.native_settings import NativeRuntimeSettingsRepository, NativeSettingsError, SettingsCode, SettingsExtent, EffortDeclaration, SelectionReceipt
 from pal.llm.native_endpoint_catalog import NativeLLMEndpointRepository
 from pal.llm.native_model_service import RecoveryAction, NativeRecoveryBudgetReceipt, NativeRecoveryProposal, NativeRecoveryFinished, NativeGenerationSettled, NativeStreamReceipt, NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, NativeCompactNeedPending, NativeCompactSubmitReady, NativeCompactFinished, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeCatalogueBudgetLimits, BudgetLimits, NativeBudgetReceipt, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeRoutePolicy, NativeModelMountError, NativePollError, SubmissionExtent
@@ -229,9 +229,9 @@ class EndpointResolver:
 class LLMModelCatalogueSnapshot:
     selected: str | None
     effective: str | None
-    endpoints: tuple[LLMEndpointModel | LLMEndpointSpec, ...]
+    endpoints: tuple[LLMEndpointModel | LLMEndpointSpec | NativeEndpointPresentation, ...]
 
-    def endpoint(self, identity: str | None) -> LLMEndpointModel | LLMEndpointSpec | None:
+    def endpoint(self, identity: str | None) -> LLMEndpointModel | LLMEndpointSpec | NativeEndpointPresentation | None:
         return next((item for item in self.endpoints if item.endpoint_id == identity), None)
 
 
@@ -415,6 +415,11 @@ class LLMRuntime:
                 "thinking_levels": list(levels),
                 "default_thinking_level": endpoint.default_thinking_level,
                 "direct_projection": bool(invoker.native_direct_projection),
+                "display_name": getattr(endpoint, "display_name", None),
+                "provider": str(endpoint.provider),
+                "priority": str(int(getattr(endpoint, "priority", 0) or 0)),
+                "enabled": bool(getattr(endpoint, "enabled", True)),
+                "transport": getattr(endpoint, "transport", "http"),
             }
             rows.append((endpoint.endpoint_id,
                 self._endpoint_config_digest(endpoint, adapter_identity=adapters[endpoint.endpoint_id].identity,
@@ -1068,21 +1073,7 @@ class LLMRuntime:
                 if exc.code is BudgetCode.STALE_CATALOG:
                     raise LLMEndpointSpecStaleError(exc.diagnostic) from exc
                 raise LLMRequestPreparationError(exc.diagnostic) from exc
-            # The existing immutable endpoint DTOs supply presentation fields,
-            # not selection or order. Join the exact committed identities.
-            values = self.endpoint_resolver.endpoints
-            presented = {item.endpoint_id: item for item in values}
-            if len(presented) != len(values):
-                raise LLMEndpointSpecStaleError("duplicate native catalogue presentation identity")
-            endpoints = []
-            for identity, model, shape in view.entries:
-                endpoint = presented.pop(identity, None)
-                if endpoint is None or endpoint.model_id != model or endpoint.wire_shape != shape:
-                    raise LLMEndpointSpecStaleError("native catalogue identity differs from its presentation values")
-                endpoints.append(endpoint)
-            if presented:
-                raise LLMEndpointSpecStaleError("native catalogue omitted a presentation identity")
-            return LLMModelCatalogueSnapshot(view.selected, view.effective, tuple(endpoints))
+            return LLMModelCatalogueSnapshot(view.selected, view.effective, view.presentations)
         selected = self.active_endpoint_id
         primary = self.endpoint_resolver.primary(preferred_endpoint_id=selected)
         return LLMModelCatalogueSnapshot(selected, primary.endpoint_id if primary is not None else None,

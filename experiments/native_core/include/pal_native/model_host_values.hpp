@@ -95,6 +95,7 @@ struct HostEndpointFacts {
   std::optional<HostCacheDeclaration> cache_declaration{};
   std::optional<HostPublicMetadataDeclaration> public_declaration{};
   std::optional<std::string> public_metadata{};
+  std::optional<std::string> public_summary{};
 };
 struct HostCatalogUpdate {
   std::uint64_t expected_generation = 0;
@@ -125,6 +126,7 @@ struct HostCatalogueViewQuery {
 };
 struct HostCatalogueViewEntry {
   std::string endpoint, model, shape;
+  std::optional<std::string> public_summary{};
 };
 struct HostCatalogueViewReceipt {
   HostCatalogCode code = HostCatalogCode::ok;

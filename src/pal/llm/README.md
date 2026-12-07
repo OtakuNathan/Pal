@@ -45,13 +45,15 @@ refresh prepares the entire candidate before publication. CLI/provisioning
 edits continue to use the existing administrative database contract.
 
 Passive LLM inspection reads one committed catalogue receipt from the
-model owner lane (`MODEL_CATALOGUE_VIEW_ENABLED=1`).
+model owner lane (`MODEL_CATALOGUE_VIEW_ENABLED=2`).
 It supplies the exact generation, selected/effective identity and ordered
-endpoint/model/shape identities. A pending publication or stale generation
-is an explicit refusal. The Python presentation facade joins the already
-validated endpoint DTOs to that receipt; it does not resolve the active
-model or order the native inventory independently. Status reads do not
-refresh settings, activate endpoints, or perform provider I/O.
+public endpoint display values. The native inventory includes only the
+fields needed by inspection/list/status, not URLs, credential references
+or request capabilities. A pending publication, stale generation or
+incomplete presentation is an explicit refusal. The Python presentation
+facade decodes that receipt without joining endpoint resolver DTOs.
+Status reads do not refresh settings, activate endpoints, or perform
+provider I/O.
 
 Model-host ABI 125 also freezes the declared cache policy when preparing
 a catalogue generation (`MODEL_CATALOGUE_CACHE_SNAPSHOT_ENABLED=1`).
@@ -64,9 +66,9 @@ catalogue. The portable model-hook precedence remains confined to the
 portable profile. Actual cache semantics and provider-specific strategy
 are unchanged and still belong to the selected model assembly/shape.
 
-Model-host ABI 127 captures the bound model's public instruction,
+Model-host ABI 128 captures the bound model's public instruction,
 effort and complete endpoint presentation facts with the same committed
-catalogue generation (`MODEL_CATALOGUE_METADATA_ENABLED=2`). The frozen
+catalogue generation (`MODEL_CATALOGUE_METADATA_ENABLED=3`). The frozen
 metadata receipt retains the public replay binding order while requiring
 its set to equal the existing admitted replay policy. Actual replay and
 generation guards are unchanged. The typed presentation fields are

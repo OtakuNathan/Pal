@@ -22,11 +22,19 @@ int main() {
   a.public_declaration = m::HostPublicMetadataDeclaration{{true, false, true, false, false}, true, {b.replay_policy->target, a.replay_policy->target}};
   b.public_declaration = m::HostPublicMetadataDeclaration{{false, false, false, false, false}, false, {}};
   auto opaque = std::string("{\"wide\":1") + std::string(400, '0') + "}";
-  a.public_declaration->presentation = ir::Json{{"context_window", "100000"}, {"max_output_tokens", "4096"},
-      {"max_output_tokens_upper_limit", "184467440737095516160"}, {"supports_streaming", true},
-      {"supports_tools", true}, {"supports_vision", false}, {"input_modalities", ir::Json::array({"text"})},
-      {"output_modalities", ir::Json::array({"text"})}, {"capabilities_wire", opaque},
-      {"thinking_levels", ir::Json::array()}, {"default_thinking_level", nullptr}, {"direct_projection", true}};
+  a.public_declaration->presentation = ir::Json{{"context_window", "100000"},
+                                                {"max_output_tokens", "4096"},
+                                                {"max_output_tokens_upper_limit", "184467440737095516160"},
+                                                {"supports_streaming", true},
+                                                {"supports_tools", true},
+                                                {"supports_vision", false},
+                                                {"input_modalities", ir::Json::array({"text"})},
+                                                {"output_modalities", ir::Json::array({"text"})},
+                                                {"capabilities_wire", opaque},
+                                                {"thinking_levels", ir::Json::array()},
+                                                {"default_thinking_level", nullptr},
+                                                {"direct_projection", true}, {"display_name", "Example"}, {"provider", "fixture"},
+      {"priority", "-3"}, {"enabled", true}, {"transport", "http"}};
   auto pending = owner.prepare({0, {b, a}});
   if(owner.cache_snapshot({0}).snapshot != "{}") return 8;
   auto empty = owner.catalogue_view({0}, "a");
@@ -37,6 +45,12 @@ int main() {
   if(view.code != m::HostCatalogCode::ok || view.selected != "a" || view.effective != "a" || view.entries.size() != 2 || view.entries[0].endpoint != "b" ||
      view.entries[0].model != "second" || view.entries[0].shape != "other-shape" || view.entries[1].endpoint != "a" || view.entries[1].model != "first")
     return 3;
+  if(!view.entries[1].public_summary) return 24;
+  auto summary = ir::parse_json(*view.entries[1].public_summary);
+  if(std::holds_alternative<ir::Error>(summary)) return 25;
+  auto public_list = std::get<ir::Json>(std::move(summary));
+  if(public_list["display_name"] != "Example" || public_list["priority"] != "-3" ||
+     public_list.contains("capabilities_wire") || public_list.contains("base_url") || public_list.contains("credential_ref")) return 26;
   auto cache = owner.cache_snapshot({1});
   auto parsed = ir::parse_json(cache.snapshot);
   if(cache.code != m::HostCatalogCode::ok || cache.generation != 1 || std::holds_alternative<ir::Error>(parsed)) return 9;
@@ -56,11 +70,13 @@ int main() {
          ir::Json::array({ir::Json::array({"other-shape", "b", "second"}), ir::Json::array({"fixture-shape", "a", "first"})}))
     return 18;
   if(public_facts["context_window"] != "100000" || public_facts["capabilities_wire"] != opaque ||
-     public_facts["max_output_tokens_upper_limit"] != "184467440737095516160" || public_facts["direct_projection"] != true) return 22;
+     public_facts["max_output_tokens_upper_limit"] != "184467440737095516160" || public_facts["direct_projection"] != true)
+    return 22;
   auto incompatible = a;
   (*incompatible.public_declaration->presentation)["thinking_levels"] = ir::Json::array({"foreign"});
   if(owner.prepare({1, {incompatible}}).receipt.code != m::HostCatalogCode::invalid ||
-     owner.metadata_snapshot({1, std::nullopt, false}, "a").snapshot != metadata.snapshot) return 23;
+     owner.metadata_snapshot({1, std::nullopt, false}, "a").snapshot != metadata.snapshot)
+    return 23;
   auto wrong = a;
   wrong.public_declaration->ordered_bindings.pop_back();
   if(owner.prepare({1, {wrong}}).receipt.code != m::HostCatalogCode::invalid ||

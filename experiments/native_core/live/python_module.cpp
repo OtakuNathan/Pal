@@ -1224,9 +1224,9 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MODEL_ENDPOINT_CONFIGURATION_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_ENDPOINT_CATALOG_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_ENDPOINT_CATALOG_REVISION_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_CATALOGUE_VIEW_ENABLED", model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_CATALOGUE_VIEW_ENABLED", model_enabled ? 2 : 0) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_CATALOGUE_CACHE_SNAPSHOT_ENABLED", model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "MODEL_CATALOGUE_METADATA_ENABLED", model_enabled ? 2 : 0) != 0 ||
+       PyModule_AddIntConstant(object, "MODEL_CATALOGUE_METADATA_ENABLED", model_enabled ? 3 : 0) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_USAGE_LEDGER_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_INITIAL_COUNT_SETTLEMENT_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_ANCHOR_SOURCE_ENABLED", model_enabled) != 0 ||
