@@ -4341,3 +4341,35 @@ generation/compact/archive/restart lifecycle: 0 definite, indirect or
 possible loss; 0 access errors, 3,788 reachable bytes. No new transition
 topology; the existing generated compact and archive relations are
 unchanged. No production activation.
+
+### Actual standalone DialogueOwner semantic Compact and startup recovery
+
+The independent executable now routes explicit human `/compact` to
+its owned native lifecycle instead of a driver stitching components
+together. Generated DialoguePhase exclusivity covers selected binding,
+preparation/open/observe/physical join, archive stage, table/cut
+installation, encrypted checkpoint and checkpoint-bound reconciliation.
+All pending operations retain their exact receipt identity. An invalid
+candidate after physical join closes the run and preserves the history
+and checkpoint. Archive/install/save failure fences further admission,
+and incomplete reconciliation cannot appear successful merely because
+its lower receipt code is OK. Current native startup joins authenticated
+archive debt before Ready; legacy/synthesized cut migration remains an
+independently selected cold path.
+
+Actual standalone fixture:
+empty/summary-only compact refusal, invalid model candidate, success,
+restart, another ordinary turn, second compact and another restart.
+Old/new summaries occur once at the appropriate boundaries, old retired
+history is not replayed, and four unique original daily message IDs
+remain after two compacts. An actual native owner test obstructs the
+calendar after archive stage/installation admission, observes durable
+checkpoint 2 and failed reconciliation, observes a second startup
+refusal with the obstruction intact, then removes it and recovers the
+archive exactly once at startup without any model resubmission. It
+continues ordinary dialogue and checkpoint 3.
+
+Local standalone/fixture acceptance is distinct from the production
+entrypoint, which remains unactivated. This stage changes no model
+host/image ABI. The remaining production graph gates and opaque compact
+strategy are not claimed complete.

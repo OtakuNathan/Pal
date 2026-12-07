@@ -4,8 +4,8 @@
 
 VARIABLES state, event
 
-States == {"Boot", "Restoring", "Ready", "Controlling", "Preparing", "Opening", "Observing", "Joining", "Saving", "Faulted", "Closed"}
-Events == {"Restore", "Restored", "Control", "Begin", "Measure", "Open", "Observe", "Join", "Save", "Finish", "Fault", "Close"}
+States == {"Boot", "Restoring", "RestoreReconciling", "Ready", "Controlling", "Preparing", "Opening", "Observing", "Joining", "Saving", "CompactBinding", "CompactPreparing", "CompactOpening", "CompactObserving", "CompactJoining", "CompactArchiving", "CompactSaving", "CompactReconciling", "Faulted", "Closed"}
+Events == {"Restore", "Restored", "ReconcileRestored", "Control", "Begin", "Measure", "Open", "Observe", "Join", "Save", "BindCompact", "MeasureCompact", "OpenCompact", "ObserveCompact", "JoinCompact", "ArchiveCompact", "SaveCompact", "ReconcileCompact", "Finish", "Fault", "Close"}
 AllowedTerminals == {"Closed"}
 
 Init == state = "Boot" /\ event = "NONE"
@@ -13,6 +13,9 @@ Init == state = "Boot" /\ event = "NONE"
 Next ==
   \/ /\ state = "Boot" /\ state' = "Restoring" /\ event' = "Restore"
   \/ /\ state = "Restoring" /\ state' = "Ready" /\ event' = "Restored"
+  \/ /\ state = "Restoring" /\ state' = "RestoreReconciling" /\ event' = "ReconcileRestored"
+  \/ /\ state = "RestoreReconciling" /\ state' = "Ready" /\ event' = "Restored"
+  \/ /\ state = "RestoreReconciling" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "Ready" /\ state' = "Controlling" /\ event' = "Control"
   \/ /\ state = "Controlling" /\ state' = "Ready" /\ event' = "Finish"
   \/ /\ state = "Controlling" /\ state' = "Faulted" /\ event' = "Fault"
@@ -36,6 +39,29 @@ Next ==
   \/ /\ state = "Observing" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "Joining" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "Saving" /\ state' = "Faulted" /\ event' = "Fault"
+  \/ /\ state = "Ready" /\ state' = "CompactBinding" /\ event' = "BindCompact"
+  \/ /\ state = "CompactBinding" /\ state' = "CompactPreparing" /\ event' = "MeasureCompact"
+  \/ /\ state = "CompactPreparing" /\ state' = "CompactOpening" /\ event' = "OpenCompact"
+  \/ /\ state = "CompactOpening" /\ state' = "CompactObserving" /\ event' = "ObserveCompact"
+  \/ /\ state = "CompactObserving" /\ state' = "CompactJoining" /\ event' = "JoinCompact"
+  \/ /\ state = "CompactJoining" /\ state' = "CompactArchiving" /\ event' = "ArchiveCompact"
+  \/ /\ state = "CompactArchiving" /\ state' = "CompactSaving" /\ event' = "SaveCompact"
+  \/ /\ state = "CompactSaving" /\ state' = "CompactReconciling" /\ event' = "ReconcileCompact"
+  \/ /\ state = "CompactObserving" /\ state' = "CompactObserving" /\ event' = "ObserveCompact"
+  \/ /\ state = "CompactOpening" /\ state' = "CompactJoining" /\ event' = "JoinCompact"
+  \/ /\ state = "CompactBinding" /\ state' = "Ready" /\ event' = "Finish"
+  \/ /\ state = "CompactPreparing" /\ state' = "Ready" /\ event' = "Finish"
+  \/ /\ state = "CompactOpening" /\ state' = "Ready" /\ event' = "Finish"
+  \/ /\ state = "CompactJoining" /\ state' = "Ready" /\ event' = "Finish"
+  \/ /\ state = "CompactReconciling" /\ state' = "Ready" /\ event' = "Finish"
+  \/ /\ state = "CompactBinding" /\ state' = "Faulted" /\ event' = "Fault"
+  \/ /\ state = "CompactPreparing" /\ state' = "Faulted" /\ event' = "Fault"
+  \/ /\ state = "CompactOpening" /\ state' = "Faulted" /\ event' = "Fault"
+  \/ /\ state = "CompactObserving" /\ state' = "Faulted" /\ event' = "Fault"
+  \/ /\ state = "CompactJoining" /\ state' = "Faulted" /\ event' = "Fault"
+  \/ /\ state = "CompactArchiving" /\ state' = "Faulted" /\ event' = "Fault"
+  \/ /\ state = "CompactSaving" /\ state' = "Faulted" /\ event' = "Fault"
+  \/ /\ state = "CompactReconciling" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "Boot" /\ state' = "Closed" /\ event' = "Close"
   \/ /\ state = "Ready" /\ state' = "Closed" /\ event' = "Close"
   \/ /\ state = "Faulted" /\ state' = "Closed" /\ event' = "Close"

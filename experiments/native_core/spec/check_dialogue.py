@@ -84,6 +84,41 @@ def main() -> int:
             (mutant / control.with_suffix(".cfg").name).write_text(
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, True, invariant)
+        compact = SPEC / "DialogueCompactSafety.tla"
+        check(compact, "compact", True)
+        source = compact.read_text()
+        for name, before, after, invariant in (
+            ("compact_wrong_ticket", r"/\ ticket=pending /\ claimed'=ticket", r"/\ claimed'=ticket", "ExactJoin"),
+            ("compact_archive_before_join", r"/\ joined /\ terminal /\ candidate", r"/\ TRUE", "ArchiveAfterJoin"),
+            ("compact_install_without_stage", r"/\ staged /\ candidate /\ joined", r"/\ candidate /\ joined", "InstallAfterStage"),
+            ("compact_reconcile_without_save", r"/\ installed /\ durable", r"/\ installed", "ReconcileAfterSave"),
+            ("compact_early_ready", r'/\ (state="CompactReconciling" => reconciled)', r"/\ TRUE", "NoPrematureReady"),
+        ):
+            assert source.count(before) == 1
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / compact.name
+            module.write_text(source.replace(before, after, 1))
+            (mutant / compact.with_suffix(".cfg").name).write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, True, invariant)
+        restore_archive = SPEC / "DialogueRestoreArchiveSafety.tla"
+        check(restore_archive, "restore_archive", True)
+        source = restore_archive.read_text()
+        for name, before, after, invariant in (
+            ("restore_archive_wrong_ticket", r"/\ ticket=pending /\ claimed'=ticket", r"/\ claimed'=ticket", "ExactJoin"),
+            ("restore_archive_legacy", r"/\ observed /\ current /\ Arm", r"/\ observed /\ Arm", "ArchiveFromCurrent"),
+            ("restore_archive_skip_current", r"/\ observed /\ ~current", r"/\ observed", "ReadyAfterRecovery"),
+            ("restore_archive_early_ready", r"/\ pending=0 /\ reconciled", r"/\ pending=0", "ReadyAfterRecovery"),
+        ):
+            assert source.count(before) == 1
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / restore_archive.name
+            module.write_text(source.replace(before, after, 1))
+            (mutant / restore_archive.with_suffix(".cfg").name).write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, True, invariant)
     return 0
 
 

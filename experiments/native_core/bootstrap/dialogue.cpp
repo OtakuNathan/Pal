@@ -1,4 +1,5 @@
 #include "dialogue.hpp"
+#include "semantic_compact.hpp"
 #include "../execution/owner_cell.hpp"
 #include "../prompt/model_projection.hpp"
 #include "../prompt/switch_projection.hpp"
@@ -45,6 +46,11 @@ RecoveryEvidence recovery_evidence(ColdRestoreResult const& value) {
 bool valid_identity(std::string const& value) noexcept {
   return !value.empty() && value.find_first_not_of(" \t\r\n\v\f") != value.npos && value.find('\0') == value.npos && ir::valid_utf8(value);
 }
+bool archive_complete(MemoryArchiveReconcileJoin const& value) noexcept {
+  namespace archive = p::archive_outbox;
+  return value.transport.ok() && value.checkpoint.ok() && value.archive && value.archive->stage == archive::ReconcileStage::complete &&
+         value.archive->receipt.code == archive::Code::ok && !value.archive->receipt.system && !value.archive->receipt.cleanup;
+}
 bool text_only(ir::ResponseRef const& response) noexcept {
   if(!response || response->finish_reason != ir::Finish::stop || response->message.role != ir::Role::assistant ||
      response->message.state != ir::State::complete)
@@ -80,6 +86,7 @@ class DialogueOwner::Impl {
     std::variant<std::uint64_t, m::ModelAsyncTicket> local;
   };
   std::optional<Pending> pending_;
+  std::optional<DialogueStarted> starting_;
   struct Current {
     DialogueInput input;
     DialogueTurn report;
@@ -90,6 +97,18 @@ class DialogueOwner::Impl {
     ir::ResponseRef staged;
   };
   std::optional<Current> turn_;
+  struct CompactCurrent {
+    DialogueCompactInput input;
+    DialogueCompactReport report;
+    pr::CompactProjection source;
+    std::optional<SemanticCompactProjection> model_projection;
+    std::optional<m::HostNumber> stream;
+    ir::ResponseRef response;
+    std::optional<SemanticCompactCandidate> candidate;
+    bool run_open = false;
+  };
+  std::optional<CompactCurrent> compact_;
+
   bool settings_bound_ = false, settings_observed_ = false;
   std::optional<std::string> observed_active_;
   struct SwitchIntent {
@@ -338,6 +357,186 @@ class DialogueOwner::Impl {
     if(turn.stop) turn.report.cancelled = true;
     return finish_record();
   }
+  // Compact has its own explicit human admission and one live producer
+  // credit. No model observation can select this entry, change route,
+  // invoke a tool, or initiate another generation.
+  DialogueStep finish_compact(bool healthy, std::optional<DialogueFault> error = {}) {
+    auto& current = *compact_;
+    auto& report = current.report;
+    if(pending_) return fault(DialogueCode::invariant);
+    if(error) report.failure = std::move(error);
+    if(current.stream) healthy = false;
+    report.outstanding_stream = current.stream;
+    if(current.run_open) {
+      // A partially published table must be fenced, not converted into
+      // an ordinary failed run. The persisted checkpoint stays authoritative.
+      if(report.install && report.install->history_published) healthy = false;
+      else {
+        auto status = memory_->write([&](ColdMemory& state) { return state.cut->close_run(current.input.run, report.cancelled); });
+        report.run_closure = status;
+        if(status != h::Status::ok) healthy = false;
+        current.run_open = false;
+      }
+    }
+    report.ready = healthy && !report.cleanup;
+    if(!(report.ready ? phase_.dispatch<E::Finish>() : phase_.dispatch<E::Fault>())) return fault(DialogueCode::invariant);
+    auto result = std::move(report);
+    compact_.reset();
+    return result;
+  }
+  DialogueStep compact_bound(m::HostCatalogueBindingReceipt selected) {
+    auto& current = *compact_;
+    auto& input = current.input;
+    if(selected.code != m::HostCatalogCode::ok || !selected.binding) return finish_compact(true, fault(DialogueCode::model, std::move(selected)));
+    m::HostGenerationPolicyQuery policy{selected.binding->endpoint, selected.binding->digest, input.generation, input.policy, {}, false, input.timestamp};
+    auto projection = SemanticCompactProjection::prepare(current.source, std::move(selected), std::move(policy), input.limits, input.run);
+    if(auto* error = std::get_if<h::TableOutcome>(&projection)) return finish_compact(true, history_fault(*error));
+    current.model_projection.emplace(std::get<SemanticCompactProjection>(std::move(projection)));
+    auto status = memory_->write([&](ColdMemory& state) { return state.cut->open_run(input.run, current.source.stamp); });
+    if(status != h::Status::ok) return finish_compact(true, fault(DialogueCode::history, MemoryCheckpointAdmission{MemoryCheckpointCode::cut, {}, {}, status}));
+    current.run_open = true;
+    auto operation = model_operation<E::MeasureCompact>(DialogueOperation::compact_prepare, current.model_projection->preparation());
+    if(auto* error = std::get_if<DialogueFault>(&operation)) return finish_compact(true, std::move(*error));
+    return std::get<DialogueWait>(std::move(operation));
+  }
+  DialogueStep compact_prepared(m::HostCataloguePrepared value) {
+    auto& current = *compact_;
+    auto bound = current.model_projection->bind(std::move(value), current.input.timeout_ms);
+    if(auto* error = std::get_if<m::Failure>(&bound)) return finish_compact(true, model_fault(std::move(*error)));
+    if(auto* rejected = std::get_if<m::HostCataloguePrepared>(&bound)) return finish_compact(true, fault(DialogueCode::model, std::move(*rejected)));
+    auto operation = model_operation<E::OpenCompact>(
+        DialogueOperation::compact_open, m::BoundRetainedGenerate{std::get<m::BoundGenerateOpening>(std::move(bound)), current.input.run + ":response", false});
+    if(auto* error = std::get_if<DialogueFault>(&operation)) return finish_compact(true, std::move(*error));
+    current.report.extent = m::Extent::unknown;
+    return std::get<DialogueWait>(std::move(operation));
+  }
+  DialogueStep compact_join_stream() {
+    auto& current = *compact_;
+    auto operation = model_operation<E::JoinCompact>(DialogueOperation::compact_join, m::AsyncClose{*current.stream});
+    if(auto* error = std::get_if<DialogueFault>(&operation)) {
+      current.report.cleanup = std::move(*error);
+      return finish_compact(false);
+    }
+    return std::get<DialogueWait>(std::move(operation));
+  }
+  DialogueStep compact_observe() {
+    auto& current = *compact_;
+    auto operation = model_operation<E::ObserveCompact>(DialogueOperation::compact_observe, m::AsyncObserve{*current.stream});
+    if(auto* error = std::get_if<DialogueFault>(&operation)) {
+      current.report.failure = std::move(*error);
+      return compact_join_stream();
+    }
+    return std::get<DialogueWait>(std::move(operation));
+  }
+  DialogueStep compact_opened(m::HostGenerateResult value) {
+    auto& current = *compact_;
+    if(auto* error = std::get_if<m::Failure>(&value)) {
+      current.report.extent = error->extent;
+      return finish_compact(true, model_fault(std::move(*error)));
+    }
+    if(auto* error = std::get_if<m::MountReply>(&value)) {
+      current.report.extent = m::Extent::not_submitted;
+      return finish_compact(true, fault(DialogueCode::model, std::move(*error)));
+    }
+    current.stream = std::get<m::HostOpened>(std::move(value)).id;
+    return compact_observe();
+  }
+  DialogueStep compact_observed(m::Observed value) {
+    auto& current = *compact_;
+    auto* observation = std::get_if<m::HostObservation>(&value);
+    if(!observation) {
+      current.report.failure = fault(DialogueCode::unsupported_response);
+      return compact_join_stream();
+    }
+    auto& semantic = observation->value;
+    if(auto* result = std::get_if<m::Completed>(&semantic)) {
+      current.report.extent = m::Extent::submitted;
+      current.response = std::move(result->response);
+      return compact_join_stream();
+    }
+    if(auto* failure = std::get_if<m::Failure>(&semantic)) {
+      current.report.extent = failure->extent;
+      current.report.failure = model_fault(std::move(*failure));
+      return compact_join_stream();
+    }
+    if(std::holds_alternative<m::Cancelled>(semantic)) {
+      current.report.cancelled = true;
+      return compact_join_stream();
+    }
+    if(auto* activity = std::get_if<m::Activity>(&semantic)) {
+      if(activity->wire_send || activity->http_status || activity->first_socket_frame) current.report.extent = m::Extent::submitted;
+      return compact_observe();
+    }
+    current.report.failure = fault(DialogueCode::unsupported_response);
+    return compact_join_stream();
+  }
+  DialogueStep compact_joined(m::CloseResult value) {
+    auto& current = *compact_;
+    auto& report = current.report;
+    if(auto* failure = std::get_if<m::Failure>(&value)) {
+      report.cleanup = model_fault(std::move(*failure));
+      return finish_compact(false);
+    }
+    report.joined = std::get<m::Joined>(std::move(value));
+    current.stream.reset();
+    if(report.failure || report.cancelled) return finish_compact(true);
+    auto validated = current.model_projection->candidate(std::move(current.response));
+    if(auto* error = std::get_if<m::Failure>(&validated)) return finish_compact(true, model_fault(std::move(*error)));
+    if(auto* error = std::get_if<CompactTextFailure>(&validated)) {
+      report.candidate_failure = std::move(*error);
+      return finish_compact(true);
+    }
+    current.candidate.emplace(std::get<SemanticCompactCandidate>(std::move(validated)));
+    auto status = memory_->write([&](ColdMemory& state) { return state.cut->ready_run(current.input.run, current.candidate->value.identity); });
+    if(status != h::Status::ok)
+      return finish_compact(false, fault(DialogueCode::history, MemoryCheckpointAdmission{MemoryCheckpointCode::cut, {}, {}, status}));
+    if(!available_ticket()) return finish_compact(true, fault(DialogueCode::exhausted));
+    auto receipt = memory_->read([&](ColdMemory const& state) {
+      return journal_->begin_compact_archive(state, {current.source.stamp, current.source.source_pin}, current.input.run, current.candidate->value.identity,
+                                             current.input.timezone);
+    });
+    auto operation = storage_operation<E::ArchiveCompact>(DialogueOperation::compact_archive, receipt);
+    if(auto* error = std::get_if<DialogueFault>(&operation)) return finish_compact(true, std::move(*error));
+    return std::get<DialogueWait>(std::move(operation));
+  }
+  DialogueStep compact_archived(MemoryArchiveJoin value) {
+    auto& current = *compact_;
+    current.report.stage.emplace(std::move(value));
+    auto& stage = *current.report.stage;
+    if(!stage.transport.ok() || !stage.staged) return finish_compact(false, fault(DialogueCode::storage));
+    if(!available_ticket()) return finish_compact(false, fault(DialogueCode::exhausted));
+    auto install = memory_->write([&](ColdMemory& state) {
+      return journal_->begin_install_compact_text(state, {current.source.stamp, current.source.source_pin}, current.input.run,
+                                                  current.candidate->value.identity, std::move(current.candidate->document), current.input.timestamp);
+    });
+    auto receipt = install.admission;
+    current.report.installed = install.installed;
+    if(install.installed) current.run_open = false;
+    current.report.install.emplace(std::move(install));
+    if(!current.report.installed) return finish_compact(false, fault(DialogueCode::storage, receipt));
+    auto operation = storage_operation<E::SaveCompact>(DialogueOperation::compact_save, receipt);
+    if(auto* error = std::get_if<DialogueFault>(&operation)) return finish_compact(false, std::move(*error));
+    return std::get<DialogueWait>(std::move(operation));
+  }
+  DialogueStep compact_saved(MemorySaveJoin value) {
+    auto& current = *compact_;
+    current.report.checkpoint.emplace(std::move(value));
+    auto& checkpoint = *current.report.checkpoint;
+    if(!checkpoint.transport.ok() || !checkpoint.reply.failure.ok())
+      return finish_compact(false, fault(DialogueCode::storage, checkpoint.transport.ok() ? checkpoint.reply.failure : checkpoint.transport));
+    if(!available_ticket()) return finish_compact(false, fault(DialogueCode::exhausted));
+    auto receipt = memory_->write([&](ColdMemory& state) { return journal_->begin_archive_reconcile(state); });
+    auto operation = storage_operation<E::ReconcileCompact>(DialogueOperation::compact_reconcile, receipt);
+    if(auto* error = std::get_if<DialogueFault>(&operation)) return finish_compact(false, std::move(*error));
+    return std::get<DialogueWait>(std::move(operation));
+  }
+  DialogueStep compact_reconciled(MemoryArchiveReconcileJoin value) {
+    auto& current = *compact_;
+    current.report.reconciliation.emplace(std::move(value));
+    auto& receipt = *current.report.reconciliation;
+    if(!archive_complete(receipt)) return finish_compact(false, fault(DialogueCode::storage));
+    return finish_compact(true);
+  }
   DialogueStep restored(MemoryRestoreJoin value) {
     if(!value.transport.ok() || !value.recovery) {
       if(!phase_.dispatch<E::Fault>()) return fault(DialogueCode::invariant);
@@ -370,8 +569,31 @@ class DialogueOwner::Impl {
       if(active.seen) return reject(fault(DialogueCode::active_history));
     }
     memory_ = std::make_unique<execution::OwnerCell<ColdMemory>>(std::move(*memory));
+    // A validated current native checkpoint can settle crash-left archive
+    // debt before admitting any new user request. Legacy/synthesized cut
+    // migration has its own explicitly selected cold path.
+    if(existed && result.persisted_cut && !result.upgraded) {
+      if(!available_ticket()) return reject(fault(DialogueCode::exhausted));
+      auto receipt = memory_->write([&](ColdMemory& state) { return journal_->begin_archive_reconcile(state); });
+      auto operation = storage_operation<E::ReconcileRestored>(DialogueOperation::restore_reconcile, receipt);
+      if(auto* error = std::get_if<DialogueFault>(&operation)) return reject(std::move(*error));
+      starting_.emplace(DialogueStarted{result.sequence, true});
+      return std::get<DialogueWait>(std::move(operation));
+    }
     if(!phase_.dispatch<E::Restored>()) return fault(DialogueCode::invariant);
     return DialogueStarted{result.sequence, existed};
+  }
+  DialogueStep restore_reconciled(MemoryArchiveReconcileJoin value) {
+    if(!starting_) return fault(DialogueCode::invariant);
+    auto started = std::move(*starting_);
+    starting_.reset();
+    if(!archive_complete(value)) {
+      if(!phase_.dispatch<E::Fault>()) return fault(DialogueCode::invariant);
+      return fault(DialogueCode::storage, std::move(value));
+    }
+    started.reconciliation.emplace(std::move(value));
+    if(!phase_.dispatch<E::Restored>()) return fault(DialogueCode::invariant);
+    return started;
   }
   DialogueStep saved(MemorySaveJoin value) {
     auto& report = turn_->report;
@@ -441,6 +663,27 @@ public:
     if(auto* failure = std::get_if<h::TableOutcome>(&captured)) return history_fault(*failure);
     if(auto* failure = std::get_if<pr::EpochFailure>(&captured)) return fault(DialogueCode::prompt, *failure);
     return std::get<pr::CompactProjection>(std::move(captured));
+  }
+  DialogueStep compact(DialogueCompactInput input) {
+    if(!on_owner()) return fault(DialogueCode::wrong_owner);
+    if(phase_.state() != S::Ready || pending_ || turn_ || compact_) return fault(DialogueCode::busy);
+    if(!available_ticket()) return fault(DialogueCode::exhausted);
+    if(!settings_bound_ || !settings_observed_) return fault(DialogueCode::settings_unobserved);
+    if(!valid_identity(input.run) || input.run.size() > 256 || !valid_identity(input.timestamp) || !valid_identity(input.timezone) || !input.timeout_ms ||
+       !input.limits.catalogue_owned || input.limits.verify)
+      return fault(DialogueCode::invalid);
+    auto source = capture_compact();
+    if(auto* error = std::get_if<DialogueFault>(&source)) return std::move(*error);
+    input.policy.level.reset();
+    input.policy.selection = ir::ThinkingSelection::configured;
+    input.policy.configured = {m::policy::Configured::unresolved, {}};
+    auto operation =
+        model_operation<E::BindCompact>(DialogueOperation::compact_binding, m::ModelControlInput(m::HostCatalogueRouteQuery{input.generation, {}, false}));
+    if(auto* error = std::get_if<DialogueFault>(&operation)) return std::move(*error);
+    advice_.reset();
+    auto id = input.run;
+    compact_.emplace(CompactCurrent{std::move(input), {std::move(id)}, std::get<pr::CompactProjection>(std::move(source))});
+    return std::get<DialogueWait>(std::move(operation));
   }
   DialogueStep begin(DialogueInput input) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
@@ -665,6 +908,30 @@ public:
         pending_.reset();
         return restored(std::move(value));
       }
+      if(ticket.operation == DialogueOperation::restore_reconcile) {
+        auto value = journal_->take_archive_reconcile(*local);
+        if(!value.ready) return value.transport.ok() ? DialogueStep(pending_->wait) : DialogueStep(fault(DialogueCode::storage, value.transport));
+        pending_.reset();
+        return restore_reconciled(std::move(value));
+      }
+      if(ticket.operation == DialogueOperation::compact_archive) {
+        auto value = journal_->take_compact_archive(*local);
+        if(!value.ready) return value.transport.ok() ? DialogueStep(pending_->wait) : DialogueStep(fault(DialogueCode::storage, value.transport));
+        pending_.reset();
+        return compact_archived(std::move(value));
+      }
+      if(ticket.operation == DialogueOperation::compact_save) {
+        auto value = journal_->take_save(*local);
+        if(!value.ready) return value.transport.ok() ? DialogueStep(pending_->wait) : DialogueStep(fault(DialogueCode::storage, value.transport));
+        pending_.reset();
+        return compact_saved(std::move(value));
+      }
+      if(ticket.operation == DialogueOperation::compact_reconcile) {
+        auto value = journal_->take_archive_reconcile(*local);
+        if(!value.ready) return value.transport.ok() ? DialogueStep(pending_->wait) : DialogueStep(fault(DialogueCode::storage, value.transport));
+        pending_.reset();
+        return compact_reconciled(std::move(value));
+      }
       if(ticket.operation == DialogueOperation::save) {
         auto value = journal_->take_save(*local);
         if(!value.ready) return value.transport.ok() ? DialogueStep(pending_->wait) : DialogueStep(fault(DialogueCode::storage, value.transport));
@@ -679,6 +946,22 @@ public:
     pending_.reset();
     auto& result = *value.value;
     switch(ticket.operation) {
+    case DialogueOperation::compact_binding:
+      if(auto* control = std::get_if<m::ModelControlResult>(&result))
+        if(auto* item = std::get_if<m::HostCatalogueBindingReceipt>(control)) return compact_bound(std::move(*item));
+      break;
+    case DialogueOperation::compact_prepare:
+      if(auto* item = std::get_if<m::HostCataloguePrepared>(&result)) return compact_prepared(std::move(*item));
+      break;
+    case DialogueOperation::compact_open:
+      if(auto* item = std::get_if<m::HostGenerateResult>(&result)) return compact_opened(std::move(*item));
+      break;
+    case DialogueOperation::compact_observe:
+      if(auto* item = std::get_if<m::Observed>(&result)) return compact_observed(std::move(*item));
+      break;
+    case DialogueOperation::compact_join:
+      if(auto* item = std::get_if<m::CloseResult>(&result)) return compact_joined(std::move(*item));
+      break;
     case DialogueOperation::prepare:
       if(auto* item = std::get_if<m::HostCataloguePrepared>(&result)) return prepared(std::move(*item));
       break;
@@ -699,6 +982,10 @@ public:
     }
     // An impossible receipt alternative is never treated as a successful
     // completion or an admission to send again.
+    if(compact_) {
+      compact_->report.cleanup = fault(DialogueCode::invariant);
+      return finish_compact(false);
+    }
     if(turn_) {
       turn_->report.cleanup = fault(DialogueCode::invariant);
       return report_terminal(false);
@@ -714,7 +1001,7 @@ public:
   DialogueClose close() {
     if(!on_owner()) return {false, fault(DialogueCode::wrong_owner)};
     if(phase_.state() == S::Closed) return {true, {}};
-    if(pending_ || turn_ || (phase_.state() != S::Boot && phase_.state() != S::Ready && phase_.state() != S::Faulted))
+    if(pending_ || starting_ || turn_ || compact_ || (phase_.state() != S::Boot && phase_.state() != S::Ready && phase_.state() != S::Faulted))
       return {false, fault(DialogueCode::busy)};
     if(model_) {
       auto joined = model_->shutdown();
@@ -750,6 +1037,7 @@ std::variant<m::CloseResult, DialogueFault> DialogueOwner::configure_secret_stor
 }
 std::variant<pr::EpochObservation, DialogueFault> DialogueOwner::epoch() { return impl_->epoch(); }
 std::variant<pr::CompactProjection, DialogueFault> DialogueOwner::capture_compact() { return impl_->capture_compact(); }
+DialogueStep DialogueOwner::compact(DialogueCompactInput input) { return impl_->compact(std::move(input)); }
 DialogueStep DialogueOwner::begin(DialogueInput input) { return impl_->begin(std::move(input)); }
 DialogueStep DialogueOwner::control(DialogueControlInput input) { return impl_->control(std::move(input)); }
 DialogueStep DialogueOwner::advance(DialogueTicket ticket) { return impl_->advance(ticket); }

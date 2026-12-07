@@ -910,9 +910,118 @@ void persisted_dialogue(std::string directory, std::string db, std::string image
   successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(std::move(request)))), 5, "private third answer");
   check(owner.close().closed);
 }
+void owner_compact_recovery(std::string directory, std::string db, std::string image) {
+  namespace archive = p::archive_outbox;
+  Consumer consumer;
+  auto root = std::filesystem::path(image).parent_path();
+  auto artifact = [&](std::string name) { return m::ColdImageArtifact{name, (root / ("pal_model_" + name + ".so")).string(), "fixture-v1"}; };
+  m::HostEndpointPolicyQuery query;
+  query.shapes = {artifact("openai_completion")};
+  query.assemblies = {artifact("default_assembly")};
+  query.strategies = {artifact("common_strategies")};
+  query.selections = {{"fixture-offline", "default_assembly", "common_strategies", "", true},
+                      {"mirror-offline", "default_assembly", "common_strategies", "", true}};
+  auto configure = [&](b::DialogueOwner& owner) {
+    check(std::holds_alternative<m::Joined>(take<m::CloseResult>(owner.configure_secret_store({directory, "fixture", "fixture-host"}))));
+    check(bool(control<m::settings::Reply>(consumer, owner, m::settings::Configure{db})));
+    auto committed = take<m::HostCatalogReceipt>(take<m::HostPersistedCatalogueReceipt>(owner.configure_persisted({0, query})));
+    check(committed.code == m::HostCatalogCode::ok && committed.generation == 1);
+    auto settings = control<m::HostCatalogueSettingsReceipt>(consumer, owner, m::HostCatalogueSettingsQuery{1, false, std::string(when)});
+    check(settings.code == m::HostCatalogCode::ok && settings.setting.view && settings.setting.view->active == "fixture-offline");
+    return control<m::HostCatalogueBindingReceipt>(consumer, owner, m::HostCatalogueRouteQuery{1, {}, false});
+  };
+  auto calendar = std::filesystem::path(directory) / "data/conversation-history";
+  {
+    auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
+    check(key.failure.ok() && key.key);
+    b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
+    check(take<b::DialogueStarted>(consumer.finish(owner, owner.start())).sequence == 0);
+    auto route = configure(owner);
+    check(bool(route.binding));
+    auto request = input(owner, 1, "first", "first question", false);
+    request.policy.endpoint = route.binding->endpoint;
+    request.policy.digest = route.binding->digest;
+    successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(std::move(request)))), 1, "private first answer");
+    auto step = owner.compact({"owner-compact-recovery",
+                               std::string(when),
+                               "UTC",
+                               1,
+                               {64, {}, {}, {}, ir::ThinkingSelection::configured, {m::policy::Configured::unresolved, {}}},
+                               {0, 0, 0, 16, 0, 0, false, false, true, true},
+                               3000});
+    bool obstructed = false;
+    while(auto* waiting = std::get_if<b::DialogueWait>(&step)) {
+      check(take<b::DialogueFault>(owner.capture_compact()).code == b::DialogueCode::busy);
+      if(waiting->ticket.operation == b::DialogueOperation::compact_save) {
+        check(!obstructed);
+        // Stage already joined and installation admitted. Obstruct only
+        // the real subsequent calendar publication, not the checkpoint.
+        std::ofstream obstacle(calendar);
+        obstacle << "fixture obstruction";
+        check(bool(obstacle));
+        obstructed = true;
+      }
+      step = consumer.next(owner, *waiting);
+    }
+    auto receipt = take<b::DialogueCompactReport>(std::move(step));
+    check(obstructed && receipt.installed && !receipt.ready && receipt.failure && !receipt.cleanup && receipt.joined && receipt.checkpoint &&
+          receipt.checkpoint->transport.ok() && receipt.checkpoint->reply.failure.ok() && receipt.checkpoint->reply.sequence == 2 && receipt.reconciliation &&
+          receipt.reconciliation->archive && receipt.reconciliation->archive->stage != archive::ReconcileStage::complete);
+    check(archive::inventory(directory).names.size() == 1);
+    check(owner.close().closed);
+  }
+  // The first restart cannot report Ready while the actual archive debt
+  // remains blocked. Its structured startup fault retains reconciliation.
+  {
+    auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::require_existing);
+    check(key.failure.ok() && key.key);
+    b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
+    auto blocked = take<b::DialogueFault>(consumer.finish(owner, owner.start()));
+    auto* evidence = std::get_if<b::MemoryArchiveReconcileJoin>(&blocked.evidence);
+    check(blocked.code == b::DialogueCode::storage && evidence && evidence->archive && evidence->archive->stage != archive::ReconcileStage::complete &&
+          owner.close().closed);
+    check(archive::inventory(directory).names.size() == 1);
+  }
+  std::error_code ec;
+  check(std::filesystem::remove(calendar, ec) && !ec);
+  {
+    auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::require_existing);
+    check(key.failure.ok() && key.key);
+    b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
+    auto started = take<b::DialogueStarted>(consumer.finish(owner, owner.start()));
+    check(started.restored && started.sequence == 2 && started.reconciliation && started.reconciliation->archive &&
+          started.reconciliation->archive->stage == archive::ReconcileStage::complete && started.reconciliation->archive->joined.size() == 1);
+    check(archive::inventory(directory).names.empty());
+    auto route = configure(owner);
+    check(bool(route.binding));
+    auto request = input(owner, 1, "second", "second question", false);
+    request.policy.endpoint = route.binding->endpoint;
+    request.policy.digest = route.binding->digest;
+    successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(std::move(request)))), 3, "private second answer");
+    check(owner.close().closed);
+  }
+  auto days = std::filesystem::directory_iterator(calendar, ec);
+  check(!ec);
+  std::set<std::string> message_ids;
+  std::size_t rows = 0;
+  for(auto const& entry : days)
+    if(entry.path().extension() == ".jsonl") {
+      std::ifstream stream(entry.path());
+      std::string row;
+      while(std::getline(stream, row)) {
+        auto row_value = take<ir::Json>(ir::parse_json(row));
+        if(row_value["type"] == "message") {
+          check(message_ids.insert(row_value["message_id"].get<std::string>()).second);
+          ++rows;
+        } else check(row_value["type"] == "header");
+      }
+      check(stream.eof());
+    }
+  check(rows == 2);
+}
 int main(int argc, char** argv) {
   bool active_fixture = argc == 2 && std::string_view(argv[1]) == "--active-restore";
-  check(active_fixture || argc == 4 || (argc == 5 && std::string_view(argv[3]) == "persisted"));
+  check(active_fixture || argc == 4 || (argc == 5 && (std::string_view(argv[3]) == "persisted" || std::string_view(argv[3]) == "owner-compact")));
   auto mode = active_fixture ? std::string_view("active") : std::string_view(argv[3]);
   bool stream = mode == "stream";
   bool failures = mode == "failures";
@@ -920,9 +1029,10 @@ int main(int argc, char** argv) {
   auto directory = (std::filesystem::temp_directory_path(ec) / "pal-native-dialogue-XXXXXX").string();
   check(!ec && ::mkdtemp(directory.data()));
   Consumer consumer;
-  if(mode == "persisted") {
+  if(mode == "persisted" || mode == "owner-compact") {
     check(argc == 5);
-    persisted_dialogue(directory, argv[4], argv[1]);
+    if(mode == "persisted") persisted_dialogue(directory, argv[4], argv[1]);
+    else owner_compact_recovery(directory, argv[4], argv[1]);
     std::filesystem::remove_all(directory, ec);
     check(!ec);
     std::cout << "native dialogue lifecycle passed\n";

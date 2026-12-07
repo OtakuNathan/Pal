@@ -35,14 +35,31 @@ struct RecoveryEvidence {
   history::TableOutcome history;
   history::Status cut;
 };
-using DialogueEvidence =
-    std::variant<std::monostate, model::HostInit, model::PollStatus, model::Failure, model::MountReply, model::HostCataloguePrepared, model::RegistryJoin,
-                 MemoryCheckpointAdmission, persistence::Failure, history::TableOutcome, prompt::EpochFailure, RecoveryEvidence, PrefixPromotion>;
+using DialogueEvidence = std::variant<std::monostate, model::HostInit, model::PollStatus, model::Failure, model::MountReply, model::HostCataloguePrepared,
+                                      model::RegistryJoin, MemoryCheckpointAdmission, persistence::Failure, history::TableOutcome, prompt::EpochFailure,
+                                      RecoveryEvidence, PrefixPromotion, model::HostCatalogueBindingReceipt, MemoryArchiveReconcileJoin>;
 struct DialogueFault {
   DialogueCode code;
   DialogueEvidence evidence{};
 };
-enum class DialogueOperation { restore, prepare, open, observe, join, save, control };
+enum class DialogueOperation {
+  restore,
+  restore_reconcile,
+  prepare,
+  open,
+  observe,
+  join,
+  save,
+  control,
+  compact_binding,
+  compact_prepare,
+  compact_open,
+  compact_observe,
+  compact_join,
+  compact_archive,
+  compact_save,
+  compact_reconcile
+};
 struct DialogueTicket {
   std::uint64_t session{}, sequence{};
   DialogueOperation operation{};
@@ -56,6 +73,7 @@ struct DialogueWait {
 struct DialogueStarted {
   std::uint64_t sequence;
   bool restored;
+  std::optional<MemoryArchiveReconcileJoin> reconciliation{};
 };
 struct DialogueCheckpoint {
   std::uint64_t sequence;
@@ -95,7 +113,29 @@ struct DialogueControlReceipt {
   bool confirmable = false;
   std::optional<DialogueFault> confirmation_refusal;
 };
-using DialogueStep = std::variant<DialogueWait, DialogueStarted, DialogueTurn, DialogueFault, DialogueControlReceipt>;
+// One human-selected semantic checkpoint request, no tools or automatic retry.
+struct DialogueCompactInput {
+  std::string run, timestamp, timezone;
+  std::uint64_t generation;
+  model::policy::Request policy;
+  model::budget::Limits limits;
+  std::uint32_t timeout_ms;
+};
+struct DialogueCompactReport {
+  std::string run;
+  model::Extent extent = model::Extent::not_submitted;
+  bool ready = false, installed = false, cancelled = false;
+  std::optional<DialogueFault> failure, cleanup;
+  std::optional<history::Status> run_closure;
+  std::optional<model::Joined> joined;
+  std::optional<model::HostNumber> outstanding_stream;
+  std::optional<CompactTextFailure> candidate_failure;
+  std::optional<MemoryArchiveJoin> stage;
+  std::optional<MemoryCompactInstall> install;
+  std::optional<MemorySaveJoin> checkpoint;
+  std::optional<MemoryArchiveReconcileJoin> reconciliation;
+};
+using DialogueStep = std::variant<DialogueWait, DialogueStarted, DialogueTurn, DialogueFault, DialogueControlReceipt, DialogueCompactReport>;
 struct DialogueInput {
   std::string turn, message, text, timestamp, response_id, boundary;
   prompt::EpochObservation epoch;
@@ -139,6 +179,7 @@ public:
   [[nodiscard]] std::variant<prompt::EpochObservation, DialogueFault> epoch();
   [[nodiscard]] DialogueStep begin(DialogueInput);
   [[nodiscard]] std::variant<prompt::CompactProjection, DialogueFault> capture_compact();
+  [[nodiscard]] DialogueStep compact(DialogueCompactInput);
   // This separate explicit user entry cannot be reached through model
   // output. The existing native host executes the actual settings CAS.
   [[nodiscard]] DialogueStep control(DialogueControlInput);

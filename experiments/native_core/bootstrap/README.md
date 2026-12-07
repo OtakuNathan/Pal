@@ -398,3 +398,48 @@ authenticated checkpoint, joins an injected calendar failure and then
 an explicit successful archive reconciliation. The resulting four daily
 rows occur once, the outbox is gone, repeated reconciliation leaves
 bytes unchanged, and the native summary still resumes ordinary dialogue.
+
+#### Explicit semantic Compact on the native dialogue owner
+
+The actual independent `pal-native dialogue` process accepts an explicit
+human `/compact [timezone]` command (UTC default in this standalone
+entrypoint). This handler does not create a user turn or expose a tool
+to the model. The generated DialoguePhase owns the complete operation:
+committed catalogue binding, selected SO strategy, retained sealed L
+preparation, one model opening, observation, physical join, native
+candidate validation, encrypted archive stage, atomic table/cut/metadata
+installation, durable checkpoint join and authenticated reconciliation.
+Each physical operation supplies exactly one FF/Portal or storage ticket
+and the outer libuv consumer joins that exact receipt. No other turn,
+settings update, source capture or shutdown can overtake the operation.
+
+Unsupported strategy, empty/summary-only history and invalid candidate
+are explicit refusals. A pre-install rejection after physical model join
+closes its compact run without changing the checkpoint. An uncertain or
+failed archive/install/save/reconciliation has separate typed evidence
+and fences the owner; it is not reported as a successful compact. In
+particular an archive reconciliation can carry an OK low-level status
+while its stage reports an incomplete calendar/legacy/membership
+transaction. The owner requires the actual complete stage and clean
+storage/transport receipts, not just that status.
+
+Current native startup also joins the archive reconciliation of the exact
+authenticated restored checkpoint before declaring Ready. An incomplete
+archive receipt refuses startup and remains available for diagnosis; after
+the obstruction is resolved, a new startup reconciles the same retained
+archive task without regenerating a model response. Synthesized/upgraded
+legacy cut paths do not gain this native archive authority.
+
+The independent actual process fixture performs a failed candidate,
+successful compact, restart, summary-only refusal, another turn, second
+compact and second restart. It checks old continuity once on the second
+compact request, new continuity once on the next turn, and four unique
+archive message IDs (calendar headers excluded). A separate actual owner
+fixture obstructs the calendar after stage/installation but before
+reconciliation, proves the checkpoint was committed and archive retained,
+proves restart refusal while the obstruction remains, and then proves
+successful recovery and continued ordinary dialogue after the obstruction
+is removed. Neither fixture uses Python business orchestration.
+This is still ordinary human dialogue/semantic checkpoint acceptance,
+not opaque-window execution, autonomous compaction, or full production
+resident cutover.

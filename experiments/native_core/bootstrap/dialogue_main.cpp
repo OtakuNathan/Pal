@@ -42,6 +42,15 @@ Json fault_json(std::optional<DialogueFault> const& fault) {
     result["system"] = journal->system;
     result["storage_cleanup"] = journal->cleanup;
   }
+  if(auto* archive = std::get_if<MemoryArchiveReconcileJoin>(&fault->evidence)) {
+    result["archive_transport"] = static_cast<int>(archive->transport.code);
+    result["archive_checkpoint"] = static_cast<int>(archive->checkpoint.code);
+    if(archive->archive) {
+      result["archive_stage"] = static_cast<int>(archive->archive->stage);
+      result["archive_code"] = static_cast<int>(archive->archive->receipt.code);
+      result["archive_extent"] = static_cast<int>(archive->archive->receipt.extent);
+    }
+  }
   return result;
 }
 struct File {
@@ -223,6 +232,32 @@ bool turn_result(DialogueTurn value) {
     if(auto* body = std::get_if<ir::Text>(&part)) text += body->text;
   return emit({{"event", "reply"}, {"text", std::move(text)}, {"checkpoint", value.checkpoint->sequence}});
 }
+bool compact_result(DialogueCompactReport value) {
+  auto sequence =
+      value.checkpoint && value.checkpoint->transport.ok() && value.checkpoint->reply.failure.ok() ? Json(value.checkpoint->reply.sequence) : Json(nullptr);
+  bool complete = value.ready && value.installed && !value.failure && !value.cleanup && !value.candidate_failure && !value.cancelled && value.reconciliation &&
+                  sequence.is_number();
+  Json event{{"event", complete ? "compacted" : "compact_failed"},
+             {"checkpoint", std::move(sequence)},
+             {"installed", value.installed},
+             {"extent", static_cast<int>(value.extent)},
+             {"ready", value.ready}};
+  if(!complete) {
+    event["failure"] = fault_json(value.failure);
+    event["cleanup"] = fault_json(value.cleanup);
+    if(value.candidate_failure) event["candidate_code"] = static_cast<int>(value.candidate_failure->code);
+    if(value.stage && value.stage->storage) {
+      event["archive_code"] = static_cast<int>(value.stage->storage->code);
+      event["archive_extent"] = static_cast<int>(value.stage->storage->extent);
+    }
+    if(value.reconciliation && value.reconciliation->archive) {
+      event["reconciliation_stage"] = static_cast<int>(value.reconciliation->archive->stage);
+      event["reconciliation_code"] = static_cast<int>(value.reconciliation->archive->receipt.code);
+      event["reconciliation_extent"] = static_cast<int>(value.reconciliation->archive->receipt.extent);
+    }
+  }
+  return emit(std::move(event)) && value.ready;
+}
 enum class InputEnd { eof, invalid };
 std::variant<std::string, InputEnd> line() {
   std::string result;
@@ -293,7 +328,7 @@ int run_dialogue(std::string root, std::string manifest) {
     auto* captured = capture ? std::get_if<m::HostCatalogueSettingsReceipt>(&capture->value) : nullptr;
     if(!captured || captured->code != m::HostCatalogCode::ok || !captured->setting.view || !captured->setting.storage) return error("selection");
     if(captured->setting.rejected_declaration || !captured->setting.view->active) return error("selection");
-    auto initial = std::get<DialogueStarted>(*started);
+    auto initial = std::get<DialogueStarted>(std::move(*started));
     if(!emit({{"event", "ready"},
               {"restored", initial.restored},
               {"checkpoint", initial.sequence},
@@ -330,6 +365,22 @@ int run_dialogue(std::string root, std::string manifest) {
         }
         confirmation.reset();
         if(command.name == "quit" && args.empty()) break;
+        // Standalone explicit human command. No auto-compact and no
+        // control command is passed to the model as a user turn.
+        if(command.name == "compact" && args.size() <= 1) {
+          auto id = identifier();
+          auto compact_ms = cfg.llm_compaction_timeout_seconds * 1000;
+          if(!id || !std::isfinite(compact_ms) || compact_ms < 1 || compact_ms > UINT32_MAX) return error("compact_prepare");
+          auto step = consumer.finish(
+              owner, owner.compact({*id, *now, args.empty() ? "UTC" : args[0], generation, policy(cfg), limits(cfg), static_cast<std::uint32_t>(compact_ms)}));
+          if(!step) return error("compact_wait");
+          if(auto* refused = std::get_if<DialogueFault>(&*step)) {
+            if(!emit({{"event", "compact_refused"}, {"fault", fault_json(*refused)}})) return 1;
+          } else if(auto* done = std::get_if<DialogueCompactReport>(&*step)) {
+            if(!compact_result(std::move(*done))) return 1;
+          } else return error("compact");
+          continue;
+        }
         if(command.name == "think" && args.empty()) {
           auto receipt = consumer.control(owner, m::HostCatalogueEffortRead{generation, {}, false, *now});
           auto* result = receipt ? std::get_if<m::HostCatalogueEffortReadReceipt>(&receipt->value) : nullptr;

@@ -10,14 +10,14 @@ import threading
 import pytest
 
 
-@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "controls", "persisted", "cli"])
+@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "controls", "persisted", "cli", "cli-compact", "owner-compact"])
 def test_native_dialogue_owner(mode, tmp_path):
     root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
     if not root:
         pytest.skip("native model build not supplied")
     root = Path(root).resolve()
     driver = root / "native_dialogue_driver"
-    if mode != "cli" and not driver.exists():
+    if mode not in ("cli", "cli-compact") and not driver.exists():
         pytest.skip("independent dialogue owner not built")
     seen = []
     bindings = []
@@ -36,6 +36,25 @@ def test_native_dialogue_owner(mode, tmp_path):
                 answer = {3: "cancelled answer", 4: "private first answer", 5: "private second answer"}.get(number, "")
             if mode == "controls":
                 answer = {1: "private first answer", 2: "private second answer", 3: "private third answer"}[number]
+            if mode == "cli-compact":
+                answer = {1: "private first answer", 2: "not valid compact JSON", 3: json.dumps({
+                    "schema": "pal.compaction.continuity.v1", "kind": "pal",
+                    "summary": {"summary": "Private fixture dialogue was summarized."},
+                    "continuity": {"constraints": [], "state": ["One ordinary question answered"],
+                                   "decisions": [], "references": []}, "retained_result_refs": [],
+                }), 4: "private second answer", 5: json.dumps({
+                    "schema": "pal.compaction.continuity.v1", "kind": "pal",
+                    "summary": {"summary": "Both fixture questions were summarized."},
+                    "continuity": {"constraints": [], "state": ["Two ordinary questions answered"],
+                                   "decisions": [], "references": []}, "retained_result_refs": [],
+                }), 6: "private third answer"}[number]
+            if mode == "owner-compact":
+                answer = {1: "private first answer", 2: json.dumps({
+                    "schema": "pal.compaction.continuity.v1", "kind": "pal",
+                    "summary": {"summary": "Private fixture dialogue was summarized."},
+                    "continuity": {"constraints": [], "state": ["One ordinary question answered"],
+                                   "decisions": [], "references": []}, "retained_result_refs": [],
+                }), 3: "private second answer"}[number]
             if mode == "persisted":
                 answer = {1: "private first answer", 2: "private second answer", 3: json.dumps({
                     "schema": "pal.compaction.continuity.v1", "kind": "pal",
@@ -81,8 +100,8 @@ def test_native_dialogue_owner(mode, tmp_path):
     try:
         command = [str(driver), str(root / "pal_model_openai_completion.so"),
                    f"http://127.0.0.1:{server.server_port}/v1", mode]
-        if mode in ("persisted", "cli"):
-            db = tmp_path / ("pal.sqlite3" if mode == "cli" else "fixture.sqlite")
+        if mode in ("persisted", "cli", "cli-compact", "owner-compact"):
+            db = tmp_path / ("pal.sqlite3" if mode in ("cli", "cli-compact") else "fixture.sqlite")
             # Private schema identical to the typed endpoint row and settings
             # storage contracts. No credential material is persisted.
             with sqlite3.connect(db) as connection:
@@ -106,7 +125,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                      f"http://127.0.0.1:{server.server_port}/v1","api_key_ref","PAL_SYNTHETIC_HOST_KEY",4096,64,
                      '["off","low","high"]',"off",0,1,0,'["text"]','["text"]',1,1,'{}',None))
             command.append(str(db))
-        if mode == "cli":
+        if mode in ("cli", "cli-compact"):
             cli = root / "pal-native"
             if not cli.exists() or "--deployment" not in subprocess.check_output([cli, "--help"], text=True):
                 pytest.skip("independent dialogue executable not built")
@@ -135,6 +154,43 @@ def test_native_dialogue_owner(mode, tmp_path):
                 if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
                     print(result.stderr)
                 return [json.loads(line) for line in result.stdout.splitlines()]
+            if mode == "cli-compact":
+                first = invoke("/compact\nfirst question\n/compact\n/compact\n/quit\n")
+                assert [event["event"] for event in first] == ["ready", "compact_refused", "reply", "compact_failed", "compacted", "closed"], first
+                assert first[2]["checkpoint"] == 1
+                assert first[3]["ready"] and not first[3]["installed"] and first[3]["checkpoint"] is None
+                assert "candidate_code" in first[3] and first[3]["extent"] == 2
+                assert first[4]["installed"] and first[4]["ready"] and first[4]["checkpoint"] == 2
+                second = invoke("/compact\nsecond question\n/compact\n/quit\n")
+                assert [event["event"] for event in second] == ["ready", "compact_refused", "reply", "compacted", "closed"], second
+                assert second[0]["restored"] and second[0]["checkpoint"] == 2
+                assert second[2] == {"event": "reply", "text": "private second answer", "checkpoint": 3}
+                assert second[3]["installed"] and second[3]["checkpoint"] == 4
+                third = invoke("third question\n/quit\n")
+                assert third[0]["restored"] and third[0]["checkpoint"] == 4
+                assert third[1] == {"event": "reply", "text": "private third answer", "checkpoint": 5}
+                assert len(seen) == 6 and authorizations == ["Bearer private-fixture-key"] * 6
+                assert all(path == "/v1/chat/completions" and not body.get("tools") for path, body in seen)
+                def rows(body):
+                    return [(row["role"], row["content"] if isinstance(row["content"], str) else
+                             "".join(part["text"] for part in row["content"] if part["type"] == "text")) for row in body["messages"]]
+                original, failed, compacted, resumed, compact_again, resumed_again = [rows(body) for _, body in seen]
+                assert failed == compacted and failed[:len(original)] == original
+                assert failed[len(original)] == ("assistant", "private first answer")
+                assert failed[-1][0] == "user" and "Produce a bounded continuity checkpoint" in failed[-1][1]
+                assert resumed[0] == original[0]
+                assert sum(text.count("Private fixture dialogue was summarized.") for _, text in resumed) == 1
+                assert "second question" in resumed[-1][1] and not any("first question" in text for _, text in resumed)
+                assert sum(text.count("Private fixture dialogue was summarized.") for _, text in compact_again) == 1
+                assert "second question" in str(compact_again) and "private second answer" in str(compact_again)
+                assert sum(text.count("Both fixture questions were summarized.") for _, text in resumed_again) == 1
+                assert "Private fixture dialogue was summarized." not in str(resumed_again) and "second question" not in str(resumed_again)
+                assert not list((tmp_path / "data/core/history-outbox").glob("*.json"))
+                archive_files = list((tmp_path / "data/conversation-history").glob("*.jsonl"))
+                rows = [json.loads(line) for file in archive_files for line in file.read_text().splitlines()]
+                messages = [row for row in rows if row["type"] == "message"]
+                assert len(messages) == len({row["message_id"] for row in messages}) == 4
+                return
             manifest.write_text("{}")
             assert invoke("", 1)[-1] == {"event": "error", "stage": "deployment"}
             manifest.write_text(json.dumps(spec))
@@ -176,7 +232,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                                      "PAL_SYNTHETIC_HOST_KEY": "private-fixture-key"})
         assert result.returncode == 0, (result.stdout, result.stderr)
         assert "native dialogue lifecycle passed" in result.stdout
-        assert len(seen) == (5 if mode == "failures" else 1 if mode == "storage-conflict" else 4 if mode == "persisted" else 3 if mode == "controls" else 2)
+        assert len(seen) == (5 if mode == "failures" else 1 if mode == "storage-conflict" else 4 if mode == "persisted" else 3 if mode in ("controls", "owner-compact") else 2)
         assert all(path == "/v1/chat/completions" and body["model"] == ("offline-b" if mode == "controls" else "offline") and not body.get("tools")
                    for path, body in seen)
 
@@ -202,6 +258,16 @@ def test_native_dialogue_owner(mode, tmp_path):
             return
         if mode == "storage-conflict":
             assert rows(seen[0][1]) == [("system", "<identity>\nnative fixed prompt\n</identity>"), ("user", "first question")]
+            if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                print(result.stderr)
+            return
+        if mode == "owner-compact":
+            first, compact, resumed = [rows(body) for _, body in seen]
+            assert compact[:len(first)] == first and compact[len(first)] == ("assistant", "private first answer")
+            assert compact[-1][0] == "user" and "Produce a bounded continuity checkpoint" in compact[-1][1]
+            assert "Private fixture dialogue was summarized." in resumed[-1][1]
+            assert "first question" not in str(resumed) and resumed[-1][1].endswith("second question")
+            assert authorizations == ["Bearer private-fixture-key"] * 3
             if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
                 print(result.stderr)
             return

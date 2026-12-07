@@ -8915,3 +8915,44 @@ SONAME 129 (additive native port symbols).
   rich extension SHA256
   944de703d7721c285feb1af46e9f558bb8838d28428f46cc68bb9795ab8441f7.
   No new generated topology or production activation.
+
+### Explicit native dialogue compact and crash-left archive recovery
+
+- The actual exception-disabled standalone DialogueOwner and its
+  `pal-native dialogue` libuv consumer compose selected assembly binding,
+  sealed semantic preparation, one model round and physical join,
+  candidate validation, archive stage, in-memory installation, durable
+  checkpoint and authenticated reconciliation. Exact outer/inner
+  ticket checks remain enforced. Only human text/control enters this
+  independent composition; no implicit generation/retry or tool execution.
+- The generated DialoguePhase relation now includes compact phase
+  exclusivity and authenticated startup reconciliation. Pinned
+  `check_dialogue.py` verified generated-relation conformance and ran
+  actual TLC: 5 safe models and 18 expected counterexamples. New guard
+  mutants cover wrong compact/restore receipt, archive before join,
+  install without stage, reconciliation without durable save, premature
+  Ready, legacy archive admission, and skipping current restore recovery.
+- Actual standalone private provider integration rejects empty compact,
+  rejects an invalid candidate without installing, then performs two
+  successful semantic compacts across three processes. Summary-only
+  compact refuses without submission. The original and replacement
+  continuity each occur once; daily archive has four distinct message
+  IDs with no duplicate retired history. Actual native owner fixture
+  injects calendar obstruction at admitted save, proves durable checkpoint
+  with incomplete reconciliation, startup refusal with retained outbox,
+  exact startup reconciliation after obstruction removal, two unique
+  archived messages and resumed dialogue. Incomplete reconciliation is
+  tested by its actual stage, not solely its low-level receipt code.
+- Independent Release build with APP/LIVE disabled: 13 focused pytest
+  (no skips), 6 CTest. Final CLI test rerun 2/2 after move-only cleanup.
+  Host SONAME 136 and IR 32 unchanged; no linked libpython.
+- Unsuppressed Memcheck on the exact final CLI across three processes
+  (20,240 / 24,273 / 19,925 allocs) and the actual owner
+  archive-failure/recovery fixture (33,280 allocs): all zero definite,
+  indirect or possible lost bytes and zero access errors; 2,676–3,532
+  reachable bytes per process. Final CLI SHA256
+  238118807cf2c631879b0eab35680f551fb0b6f7308e9fa6161625250d4bdb5b;
+  driver SHA256
+  e1de4721561204be331b5d906380572ae80920ff3cbf314e393b3381a2227503.
+  This acceptance is not opaque-window execution, full production
+  graph acceptance, or production activation.
