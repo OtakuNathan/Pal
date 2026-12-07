@@ -723,6 +723,14 @@ struct CompleteReplay {
   std::optional<bool> same_adapter;
 };
 using ReplayCompleted = std::variant<replay::CompactMarkerPin, Step, Failure>;
+struct CatalogueResult {
+  replay::CompactOutputPin output;
+  replay::CompactMarkerPin marker;
+  std::uint64_t tokens;
+  std::string endpoint, model;
+  ir::Json usage;
+};
+using CatalogueCompleted = std::variant<CatalogueResult, Step, Failure>;
 }
 struct PrepareCompactGeneration {
   budget::PlanningInput budget;

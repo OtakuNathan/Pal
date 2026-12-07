@@ -32,6 +32,7 @@ PAL_HOST_CALL(open_catalogue_successor, OwnedSuccessorResult, CatalogueSuccessor
 PAL_HOST_CALL(open_owned_successor, OwnedSuccessorResult, OwnedSuccessorOpening)
 PAL_HOST_CALL(open_compact_count, HostBudgetOpening, CompactCountOpening)
 PAL_HOST_CALL(control_compact, compact::Step, compact::Control)
+PAL_HOST_CALL(finalize_catalogue_compact, compact::CatalogueCompleted, HostNumber)
 PAL_HOST_CALL(complete_compact_replay, compact::ReplayCompleted, compact::CompleteReplay)
 PAL_HOST_CALL(finish_compact, compact::FailureDisposition, compact::Finish)
 PAL_HOST_CALL(open_source_price, HostBudgetOpening, GenerateOpening)

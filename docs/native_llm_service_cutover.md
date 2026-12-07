@@ -649,3 +649,42 @@ The adjacent catalogue, response route, initial budget and output recovery
 suites passed 121 tests; the exception-disabled budget-book CTest passed.
 This is a domain-ownership change, not a throughput optimization. Full
 logical-generation/compact service acceptance remains outstanding.
+
+## Compact physical join and final result receipt
+
+The FF host associates each compact count or submission carrier with its
+exact attempt and stream number. The existing generated CompactAdmission
+relation still consumes the semantic result, but that receipt alone
+cannot advance another effect, complete replay, or retire the attempt.
+Only the existing HostStream generated join/refusal transition clears
+the carrier guard. Early retirement while a carrier is live is an
+explicit refusal, not an implicit cleanup success.
+
+The catalogue profile finalizes through one typed native receipt with
+the exact output pin, bound replay marker, successor token count, route
+identity and provider usage, obtained from the retained compact attempt.
+The facade no longer composes replay and usage from independently
+observed proposal/count values. The legacy non-catalogue marker
+completion is kept for its independent compatibility fixtures. Cleanup
+errors are attached to the primary failure rather than concealing it.
+Host ABI 109; the independently loaded shape image ABI and generated
+compact topology are unchanged.
+
+Added the `CompactPhysicalJoinSafety` product model over the generated
+CompactAdmission relation. TLC passed the bounded physical ownership,
+retirement and publication properties; removing the no-live-carrier
+control guard violates NoUnjoinedPublication. The positive and mutant
+checks are integrated in the existing model registry verification.
+The model is a bounded abstraction of the payload ownership guard, not
+a proof of arbitrary C++ effects.
+
+Private verification: the final exception-disabled native host and
+resident binding built. 144 pytest passed across catalogue service,
+native response route, strict model and model-compaction strategies.
+The catalogue fixtures compare full result/replay/usage with the
+portable oracle and exercise premature retirement on source/submission
+carriers and premature completion/retirement on successor count before
+actual close. Mypy passed 120 source files, native budget-book CTest
+passed, and generated CompactAdmission relation conformance was checked.
+Full service migration remains outstanding: the facade still drives
+the physical count/submission operation scheduling and observer adapters.

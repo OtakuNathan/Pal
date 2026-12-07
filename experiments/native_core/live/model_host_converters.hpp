@@ -1984,6 +1984,18 @@ template <> struct py_backend::converter<::pal::native_v1::model::compact::Compl
     return m::compact::CompleteReplay{{*attempt}, raw == Py_None ? std::nullopt : std::optional<bool>(raw == Py_True)};
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::compact::CatalogueCompleted> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::compact::CatalogueCompleted value) {
+    using namespace model_host_py_detail;
+    if(auto* refused = std::get_if<m::Failure>(&value)) return tagged(1, failure(ctx, *refused));
+    if(auto* step = std::get_if<m::compact::Step>(&value)) return tagged(2, converter<m::compact::Step>::to(ctx, *step));
+    auto result = std::move(std::get<m::compact::CatalogueResult>(value));
+    return tagged(0, history_py_detail::checked(Py_BuildValue("(NNNNNN)", converter<m::replay::CompactOutputPin>::to(ctx, std::move(result.output)),
+                                                              converter<m::replay::CompactMarkerPin>::to(ctx, std::move(result.marker)), number(result.tokens),
+                                                              text(ctx, std::move(result.endpoint)), text(ctx, std::move(result.model)),
+                                                              text(ctx, result.usage.dump()))));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::compact::ReplayCompleted> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::model::compact::ReplayCompleted value) {
     using namespace model_host_py_detail;

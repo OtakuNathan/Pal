@@ -105,6 +105,12 @@ class HostStreams {
     std::optional<anchor::Attempt> anchor_attempt;
     std::optional<anchor::Read> anchor_read;
     std::variant<AssistantStream, HostCountPolicy, compact::AttemptId> payload{std::in_place_index<0>};
+    std::optional<compact::AttemptId> compact_effect() const noexcept {
+      if(auto* id = std::get_if<compact::AttemptId>(&payload)) return *id;
+      if(auto* policy = std::get_if<HostCountPolicy>(&payload))
+        if(auto* terms = std::get_if<compact::CountTerms>(policy)) return terms->attempt;
+      return {};
+    }
   };
   std::map<std::uint64_t, Entry> entries_;
   std::uint64_t next_ = 1;
@@ -145,6 +151,10 @@ public:
                                     std::optional<LeftAccess> capture_left = {}, std::optional<anchor::Candidate> candidate = {}) {
     if(!service || !next_ || entries_.size() >= capacity_) return {};
     auto number = next_++;
+    auto compact_effect = submission;
+    if(!compact_effect && terms)
+      if(auto* count = std::get_if<compact::CountTerms>(&*terms)) compact_effect = count->attempt;
+    if(compact_effect && !compacts.open_physical(*compact_effect, number)) return {};
     auto [where, inserted] = entries_.try_emplace(number);
     if(!inserted) host_invariant("native model stream identity reused");
     where->second.service = std::move(service);
@@ -212,6 +222,7 @@ public:
       host_invariant("native recovery refusal ticket changed");
     if(auto& count = found->second.recovery_count; count && !count->binding->budget_joined(count->ticket))
       host_invariant("native recovery count refusal lost ticket");
+    if(auto id = found->second.compact_effect(); id && !compacts.join_physical(*id, number.value)) host_invariant("native compact carrier join ticket changed");
     entries_.erase(found);
   }
   std::optional<HostStreamAccess> lookup(HostNumber number) const {
@@ -366,6 +377,7 @@ public:
       host_invariant("native recovery physical join ticket changed");
     if(auto& count = found->second.recovery_count; count && !count->binding->budget_joined(count->ticket))
       host_invariant("native recovery count physical join lost ticket");
+    if(auto id = found->second.compact_effect(); id && !compacts.join_physical(*id, number.value)) host_invariant("native compact carrier join ticket changed");
     entries_.erase(found);
   }
   std::vector<HostNumber> open_ids() const {
@@ -1629,6 +1641,12 @@ public:
   }
   compact::Step control_compact(compact::Control input) {
     return streams_.write([input](HostStreams& streams) { return streams.compacts.control(input); });
+  }
+  compact::CatalogueCompleted finalize_catalogue_compact(HostNumber input) {
+    compact::AttemptId id{input.value};
+    auto catalogue = streams_.read([id](HostStreams const& streams) { return streams.compacts.catalogue(id); });
+    const bool current = catalogue && catalog_current(catalogue, catalogue->endpoint);
+    return streams_.write([id, current](HostStreams& streams) { return streams.compacts.complete_catalogue(id, current); });
   }
   compact::ReplayCompleted complete_compact_replay(compact::CompleteReplay input) {
     auto catalogue = streams_.read([id = input.attempt](HostStreams const& streams) { return streams.compacts.catalogue(id); });
@@ -3132,6 +3150,10 @@ public:
   compact::Step control_compact(compact::Control input) noexcept {
     compact::Step refused{compact::Action::refused, 0, "native compact owner unavailable"};
     return wait<compact::Step>([input](ModelHostState& state, auto done) { done(state.control_compact(input)); }, refused, refused);
+  }
+  compact::CatalogueCompleted finalize_catalogue_compact(HostNumber input) noexcept {
+    return wait<compact::CatalogueCompleted>([input](ModelHostState& state, auto done) { done(state.finalize_catalogue_compact(input)); },
+                                             host_failure(FailureKind::closed), host_failure(FailureKind::unavailable));
   }
   compact::ReplayCompleted complete_compact_replay(compact::CompleteReplay input) noexcept {
     return wait<compact::ReplayCompleted>([input](ModelHostState& state, auto done) { done(state.complete_compact_replay(input)); },

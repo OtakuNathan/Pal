@@ -1209,6 +1209,19 @@ def main() -> int:
             check(module, name, invariant=invariant, extra_support=path / phase.name)
         compact_owner = SPEC / "CompactCountOwnership.tla"
         check(compact_owner, compact_owner.stem, extra_support=phase)
+        physical = SPEC / "CompactPhysicalJoinSafety.tla"
+        check(physical, physical.stem, extra_support=phase)
+        path = work / "compact_unjoined_publication"
+        path.mkdir()
+        source = physical.read_text()
+        before = 'Control ==\n  /\\ ~retired /\\ carrier=0'
+        after = 'Control ==\n  /\\ ~retired'
+        if source.count(before) != 1:
+            raise AssertionError("compact physical join mutant did not select one guard")
+        module = path / physical.name
+        module.write_text(source.replace(before, after, 1))
+        module.with_suffix(".cfg").write_text("SPECIFICATION SpecJoined\nINVARIANT NoUnjoinedPublication\nCHECK_DEADLOCK FALSE\n")
+        check(module, "compact_unjoined_publication", invariant="NoUnjoinedPublication", extra_support=phase)
         for name, before, after, invariant in (
             ("compact_stale_owner_count", "IF live /\\ receipt=active", "IF live /\\ receipt[2]=active[2]", "AppliedExact"),
             ("compact_wrong_target_count", "IF live /\\ receipt=active",

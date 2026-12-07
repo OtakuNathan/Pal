@@ -400,12 +400,17 @@ def test_catalogue_compact_preparation_matches_portable(native_module, tmp_path,
         monkeypatch.setattr(native, "_compact_successor_context", forbidden)
         open_successor = host.open_owned_successor
         successor_calls = []
+        successor_streams = {}
         def retained_successor(attempt, context, config, **kwargs):
             assert context is None, "catalogue successor must use admitted native facts"
             successor_calls.append(attempt)
             if refresh_at == "successor":
                 native.refresh_llm_endpoints()
-            return open_successor(attempt, context, config, **kwargs)
+            from pal.llm.native_model_service import NativeStreamReceipt
+            result = open_successor(attempt, context, config, **kwargs)
+            if isinstance(result, NativeStreamReceipt):
+                successor_streams[result.stream_id] = attempt
+            return result
         monkeypatch.setattr(host, "open_owned_successor", retained_successor)
         from pal.llm.native_model_service import NativeAuxKind
         auxiliary = invoker.native_auxiliary_program
@@ -413,15 +418,42 @@ def test_catalogue_compact_preparation_matches_portable(native_module, tmp_path,
             assert kwargs["kind"] is not NativeAuxKind.DESCRIBE_COMPACT, "strict catalogue describes on native owner"
             return auxiliary(*args, **kwargs)
         monkeypatch.setattr(invoker, "native_auxiliary_program", observed_auxiliary)
-        complete = host.complete_compact_replay
-        completions = []
-        def finalize(attempt, *, same_adapter=None):
-            assert same_adapter is None, "native catalogue decides current binding"
+        complete = host.finalize_catalogue_compact
+        completions, joined = [], []
+        def finalize(attempt):
             completions.append(attempt)
             if refresh_at == "final":
                 native.refresh_llm_endpoints()
-            return complete(attempt, same_adapter=same_adapter)
-        monkeypatch.setattr(host, "complete_compact_replay", finalize)
+            return complete(attempt)
+        monkeypatch.setattr(host, "finalize_catalogue_compact", finalize)
+        monkeypatch.setattr(host, "complete_compact_replay", forbidden)
+        close = host.close_stream
+        prepare_aux = host.prepare_auxiliary
+        compact_streams = {}
+        def remember_aux(*args, **kwargs):
+            from pal.llm.native_model_service import NativeStreamReceipt
+            result = prepare_aux(*args, **kwargs)
+            query = kwargs.get("compact_count") or kwargs.get("owned_compact")
+            if query is not None and isinstance(result, NativeStreamReceipt):
+                compact_streams[result.stream_id] = query[0]
+            return result
+        monkeypatch.setattr(host, "prepare_auxiliary", remember_aux)
+        def close_checked(stream):
+            if stream in successor_streams:
+                from pal.llm.native_model_service import NativeCompactAdmissionError
+                attempt = successor_streams.pop(stream)
+                with pytest.raises(NativeCompactAdmissionError, match="out-of-order"):
+                    complete(attempt)
+                with pytest.raises(RuntimeError, match="could not settle"):
+                    host.finish_compact(attempt, True)
+                close(stream)
+                joined.append(attempt)
+            else:
+                if stream in compact_streams:
+                    with pytest.raises(RuntimeError, match="could not settle"):
+                        host.finish_compact(compact_streams.pop(stream), True)
+                close(stream)
+        monkeypatch.setattr(host, "close_stream", close_checked)
         if refresh_at == "description":
             from pal.llm.native_model_service import SubmissionExtent
             describe = invoker.native_compact_descriptions
@@ -450,8 +482,8 @@ def test_catalogue_compact_preparation_matches_portable(native_module, tmp_path,
             assert sum(path.endswith("/compact") for path, _ in seen) == 1
             return
         actual = asyncio.run(native.acompact_native(request, next_request=pending))
-        assert len(completions) == 1 and successor_calls == completions
-        assert actual[1] == expected[1]
+        assert len(completions) == 1 and successor_calls == completions == joined
+        assert actual[1:] == expected[1:]
         actual_payload, expected_payload = thaw_json(actual[0].payload), thaw_json(expected[0].payload)
         # Adapter identity binds each independent implementation to its own
         # revision; all replay content and the semantic marker must match.

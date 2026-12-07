@@ -753,7 +753,8 @@ class LLMRuntime:
                     premium_submitted = above_tier
                 if not isinstance(proposal, NativeCompactionProposal):
                     raise LLMRequestPreparationError("Native compact proposal receipt is invalid")
-                output, usage = proposal.body, thaw_json(proposal.usage)
+                output = proposal.body
+                usage = {} if catalogue_compact else thaw_json(proposal.usage)
                 if owns_replay:
                     assert host is not None
                     if not isinstance(output, NativeCompactOutput) or proposal.marker_pin is None:
@@ -776,8 +777,12 @@ class LLMRuntime:
                         if not isinstance(successor_receipt, NativeCompactCount):
                             raise LLMRequestPreparationError("Native compact successor omitted its count receipt")
                         _compact_step(successor_receipt.step, CompactAction.CHECK_BINDING)
+                        if catalogue_compact:
+                            finalized = host.finalize_catalogue_compact(attempt)
+                            attempt = None
+                            return finalized
                         tokens = successor_receipt.input_tokens
-                        bound = host.complete_compact_replay(attempt, same_adapter=None if catalogue_compact else self.model_adapters.get(endpoint.endpoint_id) is adapter)
+                        bound = host.complete_compact_replay(attempt, same_adapter=self.model_adapters.get(endpoint.endpoint_id) is adapter)
                         attempt = None
                         marker = host.compact_marker_from_pin(bound, endpoint.endpoint_id, endpoint.model_id)
                         return ReplayEnvelope(WireShape.OPENAI_RESPONSE, endpoint.endpoint_id, endpoint.model_id,
@@ -906,10 +911,14 @@ class LLMRuntime:
                 next_request = self._portable_worker_request(next_request)
             return await self._await_native_job(lambda: _run_native_sync(program(poll_native=False)), control)
         except Exception as exc:
-            if attempt is not None:
-                premium_submitted = finish_owner(possibly_submitted(exc))
-            elif gate is not None:
-                premium_submitted = gate.failed(possibly_submitted(exc))
+            try:
+                if attempt is not None:
+                    premium_submitted = finish_owner(possibly_submitted(exc))
+                elif gate is not None:
+                    premium_submitted = gate.failed(possibly_submitted(exc))
+            except Exception as cleanup:
+                exc.add_note(f"native compact cleanup refused: {cleanup}")
+                raise exc from cleanup
             if premium_submitted:
                 raise PremiumCompactionError(str(exc)) from exc
             if isinstance(exc, NativeCompactAdmissionError):
@@ -917,7 +926,13 @@ class LLMRuntime:
             raise
         finally:
             if attempt is not None:
-                finish_owner(False)
+                primary = sys.exc_info()[1]
+                try:
+                    finish_owner(False)
+                except Exception as cleanup:
+                    if primary is None:
+                        raise
+                    primary.add_note(f"native compact cleanup refused: {cleanup}")
 
     @staticmethod
     def _portable_worker_request(request: LLMRequestIR) -> LLMRequestIR:

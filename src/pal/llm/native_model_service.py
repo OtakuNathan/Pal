@@ -1190,6 +1190,7 @@ class NativeModelBinding(Protocol):
     def open_catalogue_successor(self, value: tuple[int, MountWireValue, int, bool]) -> Tagged: ...
     def open_owned_successor(self, value: tuple[int, MountWireValue, tuple[str, NativeBoundaryValue, ReplayGuardWire, BudgetLimits], int, bool]) -> Tagged: ...
     def control_compact(self, value: tuple[int, int, bool]) -> CompactStep: ...
+    def finalize_catalogue_compact(self, value: int) -> Tagged: ...
     def complete_compact_replay(self, value: tuple[int, bool | None]) -> Tagged: ...
     def finish_compact(self, value: tuple[int, bool]) -> bool: ...
     def open_source_price(self, value: OpeningValue) -> Tagged: ...
@@ -2790,6 +2791,20 @@ class NativeModelHost:
             self._mount_receipt(tagged[1])
             raise LLMTransportError("invalid native successor mount refusal")
         return self._stream_receipt(_tagged(tagged), poll)
+
+    def finalize_catalogue_compact(self, attempt: int) -> tuple[ReplayEnvelope, int, dict[str, Any]]:
+        tagged = self._require().finalize_catalogue_compact(attempt)
+        if tagged[0] == 2:
+            if tagged[1][0] != CompactAction.REFUSED:
+                raise LLMTransportError("invalid native compact completion refusal")
+            raise NativeCompactAdmissionError(tagged[1][2])
+        output, marker, tokens, endpoint, model, raw_usage = _tagged(tagged)
+        usage = json.loads(raw_usage)
+        if not isinstance(usage, dict) or type(tokens) is not int or tokens < 0 or not endpoint or not model:
+            raise LLMTransportError("invalid native compact completion facts")
+        body = NativeCompactOutput(NativeIRPin(NativeIRPinKind.COMPACT_OUTPUT, output))
+        bound = self.compact_marker_from_pin(marker, endpoint, model)
+        return ReplayEnvelope(WireShape.OPENAI_RESPONSE, endpoint, model, NativeCompactPayload(body, bound)), tokens, usage
 
     def complete_compact_replay(self, attempt: int, *, same_adapter: bool | None = None) -> object:
         tagged = self._require().complete_compact_replay((attempt, same_adapter))

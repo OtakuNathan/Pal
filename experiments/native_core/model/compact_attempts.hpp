@@ -14,6 +14,7 @@ class Attempts {
     ir::RequestRef::Identity source;
     Admission admission;
     std::optional<CountTerms> active;
+    std::uint64_t physical = 0; // exact HostStream carrier, cleared only at physical join/refusal
     bool submitting = false;
     bool has_pending;
     bool source_described = false;
@@ -23,6 +24,7 @@ class Attempts {
     std::optional<CompactionEvidence> evidence;
     replay::CompactMarkerPin marker;
     replay::CompactOutputPin output;
+    std::optional<ir::Json> usage;
     ir::RequestRef successor_base;
     std::optional<Tokens> successor_count;
     std::optional<std::pair<budget::RetainedBudgetContext, budget::Limits>> successor_context;
@@ -62,12 +64,24 @@ public:
     return AttemptId{number};
   }
 
+  bool open_physical(AttemptId id, std::uint64_t number) noexcept {
+    auto found = entries_.find(id.value);
+    if(found == entries_.end() || !number || found->second.physical || (!found->second.active && !found->second.submitting)) return false;
+    found->second.physical = number;
+    return true;
+  }
+  bool join_physical(AttemptId id, std::uint64_t number) noexcept {
+    auto found = entries_.find(id.value);
+    if(found == entries_.end() || !number || found->second.physical != number) return false;
+    found->second.physical = 0;
+    return true;
+  }
   using Preparation = std::variant<CountTerms, CountReceipt, Failure>;
   Preparation prepare(AttemptId id, CountStage stage, budget::GenerateSeed const& seed) {
     auto found = entries_.find(id.value);
     if(found == entries_.end()) return stale();
     auto& entry = found->second;
-    if(!seed.right || seed.endpoint != entry.endpoint || !same_catalogue(entry.catalogue, seed.catalog) || entry.active || entry.submitting ||
+    if(!seed.right || seed.endpoint != entry.endpoint || !same_catalogue(entry.catalogue, seed.catalog) || entry.active || entry.submitting || entry.physical ||
        !entry.admission.awaits(stage))
       return stale();
     if(entry.route && (!seed.right->model_hint || *seed.right->model_hint != entry.route->model)) return stale();
@@ -111,7 +125,8 @@ public:
     auto found = entries_.find(id.value);
     if(found == entries_.end()) return {refused};
     auto& entry = found->second;
-    if(entry.active || entry.submitting || seed.endpoint != entry.endpoint || !same_catalogue(entry.catalogue, seed.catalog) || !entry.admission.describing())
+    if(entry.active || entry.submitting || entry.physical || seed.endpoint != entry.endpoint || !same_catalogue(entry.catalogue, seed.catalog) ||
+       !entry.admission.describing())
       return {refused};
     bool source = operation == OwnedOp::describe_source;
     if(source) {
@@ -139,8 +154,8 @@ public:
     auto found = entries_.find(id.value);
     if(found == entries_.end()) return {Action::refused, 0, "Compact admission received an out-of-order receipt"};
     auto& entry = found->second;
-    if(entry.active || entry.submitting || !entry.source_described || seed.endpoint != entry.endpoint || !same_catalogue(entry.catalogue, seed.catalog) ||
-       !entry.source.matches(seed.right))
+    if(entry.active || entry.submitting || entry.physical || !entry.source_described || seed.endpoint != entry.endpoint ||
+       !same_catalogue(entry.catalogue, seed.catalog) || !entry.source.matches(seed.right))
       return {Action::refused, 0, "Compact admission received an out-of-order receipt"};
     if(entry.route && !entry.marker.value) return {Action::refused, 0, "native compact marker unavailable"};
     auto step = entry.admission.submission_target();
@@ -160,6 +175,7 @@ public:
     if(entry.route) {
       if(!entry.marker.value || !replay::window_output(proposal.output)) return {{Action::refused, 0, "invalid native compact proposal"}};
       entry.output = replay::CompactOutputPin{std::make_shared<const ir::Json>(std::move(proposal.output))};
+      if(entry.catalogue) entry.usage = proposal.usage;
     }
     auto step = entry.admission.submitted();
     if(step.action != Action::verify_successor) return {step};
@@ -186,7 +202,7 @@ public:
     auto found = entries_.find(id.value);
     if(found == entries_.end()) return stale();
     auto const& entry = found->second;
-    if(!entry.route || entry.endpoint != endpoint || entry.route->model != model || entry.active || entry.submitting ||
+    if(!entry.route || entry.endpoint != endpoint || entry.route->model != model || entry.active || entry.submitting || entry.physical ||
        !entry.admission.awaits(CountStage::successor) || !entry.successor_base)
       return stale();
     auto identity = compact_seed_identity();
@@ -203,7 +219,8 @@ public:
     auto found = entries_.find(candidate.attempt_.value);
     if(found == entries_.end()) return stale();
     auto& entry = found->second;
-    if(!entry.route || entry.active || entry.submitting || !entry.admission.awaits(CountStage::successor) || !entry.successor_base) return stale();
+    if(!entry.route || entry.active || entry.submitting || entry.physical || !entry.admission.awaits(CountStage::successor) || !entry.successor_base)
+      return stale();
     if(!candidate.request_) return stale();
     CountTerms terms{candidate.attempt_, CountStage::successor, target};
     entry.active = terms;
@@ -222,9 +239,27 @@ public:
     auto found = entries_.find(id.value);
     return found != entries_.end() && same_catalogue(found->second.catalogue, value);
   }
+  CatalogueCompleted complete_catalogue(AttemptId id, bool current) noexcept {
+    auto found = entries_.find(id.value);
+    if(found == entries_.end() || found->second.active || found->second.submitting || found->second.physical)
+      return Step{Action::refused, 0, "Compact admission received an out-of-order receipt"};
+    auto& entry = found->second;
+    if(!entry.catalogue || !entry.route || !entry.marker.value || !entry.output.value || !entry.successor_count || !entry.usage)
+      return Step{Action::refused, 0, "Compact admission received an out-of-order receipt"};
+    if(!current) return entry.admission.binding(false);
+    auto bound = bind_marker(entry.marker, *entry.successor_count);
+    if(auto* failure = std::get_if<Failure>(&bound)) return std::move(*failure);
+    auto step = entry.admission.binding(true);
+    if(step.action != Action::complete) return step;
+    CatalogueResult result{std::move(entry.output),       std::move(std::get<replay::CompactMarkerPin>(bound)),
+                           *entry.successor_count,        std::move(entry.endpoint),
+                           std::move(entry.route->model), std::move(*entry.usage)};
+    entries_.erase(found);
+    return result;
+  }
   ReplayCompleted complete_replay(CompleteReplay input) noexcept {
     auto found = entries_.find(input.attempt.value);
-    if(found == entries_.end() || found->second.active || found->second.submitting)
+    if(found == entries_.end() || found->second.active || found->second.submitting || found->second.physical)
       return Step{Action::refused, 0, "Compact admission received an out-of-order receipt"};
     auto& entry = found->second;
     if(!entry.route || !entry.marker.value || !entry.output.value || !entry.successor_count)
@@ -240,7 +275,7 @@ public:
   }
   Step control(Control input) noexcept {
     auto found = entries_.find(input.attempt.value);
-    if(found == entries_.end() || (found->second.active || found->second.submitting))
+    if(found == entries_.end() || (found->second.active || found->second.submitting || found->second.physical))
       return {Action::refused, 0, "Compact admission received an out-of-order receipt"};
     auto& admission = found->second.admission;
     switch(input.action) {
@@ -259,7 +294,7 @@ public:
   }
   FailureDisposition finish(Finish input) noexcept {
     auto found = entries_.find(input.attempt.value);
-    if(found == entries_.end()) return FailureDisposition::invalid;
+    if(found == entries_.end() || found->second.physical) return FailureDisposition::invalid;
     auto result = found->second.admission.failed(input.possibly_submitted);
     entries_.erase(found);
     return result;

@@ -327,6 +327,10 @@ public:
     Unlock unlock;
     return lane_->control_compact(value);
   }
+  auto finalize_catalogue_compact(::pal::native_v1::model::HostNumber input) noexcept {
+    Unlock unlock;
+    return lane_->finalize_catalogue_compact(input);
+  }
   auto complete_compact_replay(::pal::native_v1::model::compact::CompleteReplay value) noexcept {
     Unlock unlock;
     return lane_->complete_compact_replay(value);
