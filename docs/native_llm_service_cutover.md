@@ -950,7 +950,7 @@ capabilities continue to fail strict image admission.
   reproduced the same 2,600 dependency bytes without running Pal.
   The remaining 64-byte loader allocation is reported explicitly.
 
-### Remaining completion audit
+### Pre-seal completion audit (superseded by the following section)
 
 The caller-facing Python facade remains in use by the surrounding
 resident until its integration contract is migrated. In particular, an
@@ -1005,3 +1005,71 @@ independent legacy process comparison on the private candidate, followed
 by the ownership/evidence audit. This is not a release or live activation;
 the surrounding resident integration and its no-Python-import gate
 remain separately scoped.
+
+
+## Bounded LLM service acceptance — host ABI 116
+
+The service domain owner's acceptance boundary is the typed model-host
+Portal lane, not the whole resident's Python-import boundary.
+
+| Requirement | Evidence |
+| --- | --- |
+| Native selection/settings and endpoint-generation lifecycle | Selection service, endpoint configuration, effort batch and model switch parity; durable transactional and stale-ID fault fixtures. |
+| Native request/history/budget admission | Catalogue preparation and switch advice receipts, exact retained IR, initial count and budget seal tests, strict route tests. Provider I/O is not authorized by Python metadata. |
+| Native logical generation and compact | FF owner programs, exact call/carrier and terminal admission, physical join, bounded retry, recovery and usage accounting fixtures. |
+| Provider protocol compatibility | Four shape SDK/reference, independent public-recording and actual shape-image corpus tests; frozen independent Python wire oracle. |
+| Existing caller contract | Private portable/native operator dogfood and separate legacy-process CLI/model/think/restart matrices; strict native provider path asserts it does not enter the portable SDK. |
+| Engineering constraints | Exception-disabled model host and binding build, typed Portal values and immutable retained pins, same-owner FF lane and Lease-backed stream state; generated Jacquard model registry conformance and actual TLC. Existing caller-side presentation/cancellation plumbing and owner-local implementation callbacks are not claims of an all-repository reference-free build. |
+
+Final evidence on business commit `c74712e7`:
+
+- **2,408 tests passed with no reported skips** across the expanded local
+  LLM module set (78 test files, including all four provider protocol
+  shapes, SDK/reference recordings, cache, request admission, model
+  selection, subscription fixtures, retry, compaction, output recovery
+  and the independent frozen legacy wire oracle). The exact file list
+  and pytest log are in the local build artifacts
+  `generation-budget-module-files.txt` and `generation-budget-module.log`.
+  Focused tests: 148 passed. Contract mypy: 120 source files. Native
+  budget-book, usage-ledger and host-delay CTests: 3 passed.
+- Full native model registry checker: **343/343** reports passed
+  (83 safety checks, 260 expected mutant counterexamples), including
+  generator conformance and the new exact budget/count-join guard model.
+- Both private operator variants passed. Separate frozen legacy
+  `278746586f47da59a16db6e36b60e8378a3792bf` vs native candidate process
+  tests passed CLI/think/restart and four-shape model-switch/restart,
+  including opaque Unicode user text and retained history. These were
+  run with synthetic loopback providers, isolated runtime homes and no
+  real provider credentials. The native candidate was the private build
+  overlay, not a clean release checkout. A byte comparison of 370
+  tracked LLM/model/host/include/binding/build files found only
+  documentation differences and unrelated private execution-file
+  isolation differences; LLM business sources and model binding
+  contracts matched the tested candidate.
+- Standalone native host Valgrind: three success/cancel/accepted-failure
+  cases passed with zero definite/indirect/possible loss and zero
+  reported errors. The four new direct budget cases passed under
+  Memcheck, with no reported invalid memory access, 240 definite bytes
+  in pydantic_core and 1,216 possible bytes in pydantic_core/rpds
+  (zero indirect; unsuppressed Valgrind exit 99). The independently
+  reproduced import-only baseline above explains the 240 definite
+  dependency bytes. The real private native operator test also passed
+  under final unsuppressed Memcheck (100.40 seconds, exit 99):
+  304 definite bytes (240 pydantic_core and 64 glibc resize_scopes),
+  zero indirect and 1,216 possible dependency bytes, with no reported
+  invalid read/write/free or uninitialised-value error. The 64-byte
+  loader allocation remains separately reported, not proven harmless.
+  The earlier real private fixture tool-round Memcheck remains recorded
+  above. No whole-process zero-leak claim is made.
+
+This closes the bounded domain-owner milestone: the strict catalogue
+facade delegates admission and provider lifecycle authority through the
+native model host, rather than reconstructing its own provider route
+or trusting its own budget verdict. The portable implementation remains
+an explicit legacy oracle. The surrounding application still imports
+the Python LLMRuntime facade for endpoint snapshots, caller-side
+presentation/effect adaptation and integration; deleting that import
+belongs to the broader resident owner handoff, not this module's
+acceptance. No production package, live service, main branch or remote
+repository was changed. No speedup estimate is claimed without a
+separate benchmark and release build.
