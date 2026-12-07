@@ -82,6 +82,52 @@ struct HostPublicMetadataDeclaration {
   // No field in this descriptor grants provider or replay admission.
   std::optional<ir::Json> presentation;
 };
+struct MountInput {
+  std::string image, endpoint_id, model_id, base_url, shape, scope, options, ca;
+  std::vector<http::Header> headers;
+  bool direct = false;
+  std::string assembly_image, strategy_image;
+  bool operator==(MountInput const&) const = default;
+};
+// A pin owns configuration values only, not endpoint publication or send authority.
+class MountPin {
+  friend class MountRequest;
+  std::shared_ptr<const MountInput> value_;
+
+public:
+  explicit MountPin(MountInput value) : value_(std::make_shared<const MountInput>(std::move(value))) {}
+  bool valid() const noexcept { return bool(value_); }
+  // Synchronous owner-local view, never retained.
+  MountInput const& spec() const noexcept { return *value_; }
+};
+class MountRequest {
+  std::variant<MountInput, MountPin> value_;
+
+public:
+  MountRequest() = default;
+  MountRequest(MountInput input) : value_(std::move(input)) {}
+  MountRequest(MountPin pin) : value_(std::move(pin)) {}
+  bool valid() const noexcept {
+    auto* pin = std::get_if<MountPin>(&value_);
+    return !pin || pin->valid();
+  }
+  // Local implementation borrow, never returned across the owner boundary.
+  MountInput const& spec() const noexcept {
+    if(auto* input = std::get_if<MountInput>(&value_)) return *input;
+    return std::get<MountPin>(value_).spec();
+  }
+  std::string_view endpoint() const noexcept { return valid() ? std::string_view(spec().endpoint_id) : std::string_view{}; }
+  std::string_view model() const noexcept { return valid() ? std::string_view(spec().model_id) : std::string_view{}; }
+  bool matches(MountPin const& old) const noexcept {
+    if(!valid() || !old.valid()) return false;
+    if(auto* pin = std::get_if<MountPin>(&value_); pin && pin->value_ == old.value_) return true;
+    return spec() == old.spec();
+  }
+  MountPin retain() && {
+    if(auto* pin = std::get_if<MountPin>(&value_)) return std::move(*pin);
+    return MountPin(std::move(std::get<MountInput>(value_)));
+  }
+};
 struct HostEndpointFacts {
   std::string endpoint, digest, replay_origin;
   bool stub = false, supports_effort_updates = false, portable_effort_updates = false;
@@ -96,10 +142,13 @@ struct HostEndpointFacts {
   std::optional<HostPublicMetadataDeclaration> public_declaration{};
   std::optional<std::string> public_metadata{};
   std::optional<std::string> public_summary{};
+  // Cold binding is published atomically with this catalogue row.
+  std::optional<MountPin> mount{};
 };
 struct HostCatalogUpdate {
   std::uint64_t expected_generation = 0;
   std::vector<HostEndpointFacts> endpoints;
+  bool require_bound_mounts = false;
 };
 enum class HostCatalogCode { ok, invalid, stale, replay_conflict, busy, effect, closed };
 struct HostCatalogReceipt {
@@ -625,52 +674,6 @@ struct AttemptOpened {
   GenerationEvidence evidence;
 };
 using AttemptNotice = std::variant<AttemptRejected, AttemptOpened>;
-struct MountInput {
-  std::string image, endpoint_id, model_id, base_url, shape, scope, options, ca;
-  std::vector<http::Header> headers;
-  bool direct = false;
-  std::string assembly_image, strategy_image;
-  bool operator==(MountInput const&) const = default;
-};
-// A pin owns configuration values only, not endpoint publication or send authority.
-class MountPin {
-  friend class MountRequest;
-  std::shared_ptr<const MountInput> value_;
-
-public:
-  explicit MountPin(MountInput value) : value_(std::make_shared<const MountInput>(std::move(value))) {}
-  bool valid() const noexcept { return bool(value_); }
-  // Synchronous owner-local view, never retained.
-  MountInput const& spec() const noexcept { return *value_; }
-};
-class MountRequest {
-  std::variant<MountInput, MountPin> value_;
-
-public:
-  MountRequest() = default;
-  MountRequest(MountInput input) : value_(std::move(input)) {}
-  MountRequest(MountPin pin) : value_(std::move(pin)) {}
-  bool valid() const noexcept {
-    auto* pin = std::get_if<MountPin>(&value_);
-    return !pin || pin->valid();
-  }
-  // Local implementation borrow, never returned across the owner boundary.
-  MountInput const& spec() const noexcept {
-    if(auto* input = std::get_if<MountInput>(&value_)) return *input;
-    return std::get<MountPin>(value_).spec();
-  }
-  std::string_view endpoint() const noexcept { return valid() ? std::string_view(spec().endpoint_id) : std::string_view{}; }
-  std::string_view model() const noexcept { return valid() ? std::string_view(spec().model_id) : std::string_view{}; }
-  bool matches(MountPin const& old) const noexcept {
-    if(!valid() || !old.valid()) return false;
-    if(auto* pin = std::get_if<MountPin>(&value_); pin && pin->value_ == old.value_) return true;
-    return spec() == old.spec();
-  }
-  MountPin retain() && {
-    if(auto* pin = std::get_if<MountPin>(&value_)) return std::move(*pin);
-    return MountPin(std::move(std::get<MountInput>(value_)));
-  }
-};
 struct EndpointIds {
   std::vector<std::string> values;
 };
@@ -829,6 +832,19 @@ struct RetainedGenerate {
   GenerationContext context{};
   RetryOptions retry{};
   RecoveryOptions recovery{};
+};
+// Explicit ordinary text path: endpoint configuration belongs to the
+// committed catalogue, not the request producer.
+struct BoundGenerateOpening {
+  budget::GenerateSeed seed;
+  CountProjection projection;
+  std::uint32_t timeout_ms;
+  bool poll;
+};
+struct BoundRetainedGenerate {
+  BoundGenerateOpening opening;
+  std::string response_id;
+  bool stream;
 };
 struct RetainedAux {
   GenerateOpening opening;
@@ -1002,7 +1018,8 @@ using ModelControlInput = std::variant<settings::Configure, HostCatalogueSetting
                                        HostCatalogueEffortCommit, HostCatalogueSwitchQuery, HostSelectionCommit>;
 using ModelControlResult = std::variant<settings::Reply, HostCatalogueSettingsReceipt, HostCatalogueViewReceipt, HostCatalogueEffortReadReceipt,
                                         HostCatalogueEffortReceipt, HostCatalogueSwitchReceipt, HostSelectionReceipt>;
-using ModelAsyncInput = std::variant<HostCataloguePreparation, RetainedGenerate, AsyncObserve, AsyncClose, AsyncCancel, AsyncAccept, ModelControlInput>;
+using ModelAsyncInput =
+    std::variant<HostCataloguePreparation, RetainedGenerate, AsyncObserve, AsyncClose, AsyncCancel, AsyncAccept, ModelControlInput, BoundRetainedGenerate>;
 using ModelAsyncResult = std::variant<HostCataloguePrepared, HostGenerateResult, Observed, CloseResult, CancelResult, ModelControlResult>;
 struct ModelAsyncTicket {
   std::uint64_t owner{};

@@ -284,4 +284,5 @@ values is an owner-record change, not a change in model equality.
 Existing authored-context identity and protocol checks are unchanged.
 The Message layout introduced image ABI 92 / IR SONAME 32 / host SONAME 129.
 The subsequent native model control/retained preparation port requires
-host SONAME 130; the Message and image layouts are unchanged.
+host SONAME 130; the subsequent bound catalogue opening requires host
+SONAME 131. The Message and image layouts are unchanged.

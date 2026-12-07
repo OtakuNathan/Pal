@@ -103,7 +103,6 @@ struct DialogueInput {
   model::HostGenerationPolicyQuery policy;
   model::budget::Surface surface;
   model::budget::Limits limits;
-  model::MountRequest mount;
   std::uint32_t timeout_ms = 30000;
   bool stream = false;
 };

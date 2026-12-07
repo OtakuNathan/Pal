@@ -8,6 +8,47 @@
 #include <set>
 
 namespace pal::native_v1::model {
+// The same cold replay policy used by advice and measurement is the
+// authority for the converter binding. No provider-specific strategy is
+// inferred here. A conflicting authored policy is an explicit refusal.
+inline bool bind_catalogue_replay(ir::Json& options, replay::Policy const& policy) {
+  if(!options.is_object()) return false;
+  std::set<replay::Binding> expected;
+  std::set<std::string, std::less<>> aliases;
+  for(auto const& binding : policy.accepted) {
+    if(binding.shape != policy.target.shape || binding == policy.target) continue;
+    expected.insert(binding);
+    if(binding.model == policy.target.model && policy.aliases.contains(binding.endpoint)) aliases.insert(binding.endpoint);
+  }
+  if(auto existing = options.find("replay_bindings"); existing != options.end()) {
+    if(!existing->is_array()) return false;
+    std::set<replay::Binding> authored;
+    for(auto const& row : *existing) {
+      if(!row.is_array() || row.size() != 3 || !row[0].is_string() || !row[1].is_string() || !row[2].is_string()) return false;
+      authored.insert({row[0].get<std::string>(), row[1].get<std::string>(), row[2].get<std::string>()});
+    }
+    if(authored != expected) return false;
+  }
+  if(auto existing = options.find("replay_aliases"); existing != options.end()) {
+    if(!existing->is_array()) return false;
+    std::set<std::string, std::less<>> authored;
+    for(auto const& item : *existing) {
+      if(!item.is_string()) return false;
+      authored.insert(item.get<std::string>());
+    }
+    if(authored != aliases) return false;
+  }
+  if(expected.empty()) options.erase("replay_bindings");
+  else {
+    auto rows = ir::Json::array();
+    for(auto const& binding : expected) rows.push_back(ir::Json::array({binding.shape, binding.endpoint, binding.model}));
+    options["replay_bindings"] = std::move(rows);
+  }
+  if(aliases.empty()) options.erase("replay_aliases");
+  else options["replay_aliases"] = std::move(aliases);
+  return true;
+}
+
 class EndpointConfigurationService {
   std::uint64_t owner_, generation_ = 0;
   std::map<std::string, HostEndpointFacts, std::less<>> entries_;
@@ -153,6 +194,17 @@ class EndpointConfigurationService {
     if(std::adjacent_find(row.effort_append.begin(), row.effort_append.end(), [](auto const& a, auto const& b) { return a.first == b.first; }) !=
        row.effort_append.end())
       return false;
+    if(row.mount) {
+      if(!row.mount->valid() || !row.replay_policy) return false;
+      auto const& spec = row.mount->spec();
+      auto const& target = row.replay_policy->target;
+      if(spec.endpoint_id != row.endpoint || spec.shape != target.shape || spec.model_id != target.model || spec.scope.empty() || spec.base_url.empty() ||
+         spec.image.empty() || spec.assembly_image.empty() || spec.strategy_image.empty())
+        return false;
+      auto parsed = ir::parse_json(spec.options);
+      auto* options = std::get_if<ir::Json>(&parsed);
+      if(!options || !bind_catalogue_replay(*options, *row.replay_policy)) return false;
+    }
     return freeze_public_metadata(row);
   }
 
@@ -223,6 +275,10 @@ public:
   }
   [[nodiscard]] bool matches(replay::CatalogBinding binding) const noexcept {
     return binding.owner == owner_ && matches(std::move(binding.endpoint), std::move(binding.digest), binding.generation);
+  }
+  [[nodiscard]] std::optional<MountPin> bound_mount(replay::CatalogBinding binding) const noexcept {
+    if(!matches(binding)) return {};
+    return entries_.find(binding.endpoint)->second.mount;
   }
   [[nodiscard]] HostCatalogueRouteReceipt select_route(HostCatalogueRouteQuery query, std::optional<std::string> active) const {
     if(generation_ != query.generation) return {HostCatalogCode::stale};
@@ -345,7 +401,7 @@ public:
       return candidate;
     }
     for(auto& row : input.endpoints) {
-      if(!normalize(row) || candidate.entries.contains(row.endpoint)) {
+      if((input.require_bound_mounts && !row.mount) || !normalize(row) || candidate.entries.contains(row.endpoint)) {
         receipt.code = HostCatalogCode::invalid;
         receipt.refused = std::move(row.endpoint);
         return candidate;

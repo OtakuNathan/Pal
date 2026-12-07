@@ -42,7 +42,7 @@ m::MountInput mount(std::string image, std::string url) {
           (root / "pal_model_common_strategies.so").string()};
 }
 const std::string digest(64, 'a');
-std::uint64_t configure(b::DialogueOwner& owner) {
+std::uint64_t configure(b::DialogueOwner& owner, m::MountInput config) {
   m::HostEndpointFacts endpoint{"endpoint", digest, "fixture-origin"};
   endpoint.replay_policy = m::replay::Policy{{"openai_completion", "endpoint", "offline"},
                                              endpoint.replay_origin,
@@ -59,11 +59,14 @@ std::uint64_t configure(b::DialogueOwner& owner) {
   endpoint.budget_rules = m::HostBudgetRules{4096, 4096, 4096, 4096, false};
   endpoint.supports_vision = false;
   endpoint.recovery_rules = m::HostRecoveryRules{false, 0, 0, 0};
+  auto missing = take<m::HostCatalogReceipt>(owner.configure({0, {endpoint}}));
+  check(missing.code == m::HostCatalogCode::invalid && missing.generation == 0 && missing.refused == "endpoint");
+  endpoint.mount.emplace(std::move(config));
   auto configured = take<m::HostCatalogReceipt>(owner.configure({0, {std::move(endpoint)}}));
   check(configured.code == m::HostCatalogCode::ok);
   return configured.generation;
 }
-b::DialogueInput input(b::DialogueOwner& owner, m::MountInput config, std::uint64_t generation, std::string id, std::string text, bool stream) {
+b::DialogueInput input(b::DialogueOwner& owner, std::uint64_t generation, std::string id, std::string text, bool stream) {
   auto observed = take<pr::EpochObservation>(owner.epoch());
   auto body = observed.cold() ? std::optional<std::string>{"native fixed prompt"} : std::nullopt;
   std::vector<pr::EpochContribution> contributions{
@@ -84,7 +87,6 @@ b::DialogueInput input(b::DialogueOwner& owner, m::MountInput config, std::uint6
           std::move(policy),
           {std::move(surface), "offline", "pal:resident", "", ""},
           {0, 0, 0, 16, 0, 0, false, false, false, true},
-          std::move(config),
           3000,
           stream};
 }
@@ -238,11 +240,23 @@ m::HostEndpointFacts facts(std::string id, std::string model, std::string shape,
   endpoint.recovery_rules = m::HostRecoveryRules{false, 0, 0, 0};
   return endpoint;
 }
-std::uint64_t configure_controls(b::DialogueOwner& owner) {
-  auto result = take<m::HostCatalogReceipt>(owner.configure(
-      {0,
-       {facts("endpoint-a", "offline-a", "anthropic_messages", 'a', "fixture-a"), facts("endpoint-b", "offline-b", "openai_completion", 'b', "fixture-bc"),
-        facts("endpoint-c", "offline-b", "openai_completion", 'c', "fixture-bc")}}));
+m::HostCatalogUpdate control_catalog(m::MountInput config, std::uint64_t generation) {
+  std::vector<m::HostEndpointFacts> rows{facts("endpoint-a", "offline-a", "anthropic_messages", 'a', "fixture-a"),
+                                         facts("endpoint-b", "offline-b", "openai_completion", 'b', "fixture-bc"),
+                                         facts("endpoint-c", "offline-b", "openai_completion", 'c', "fixture-bc")};
+  for(auto& row : rows) {
+    auto source = config;
+    auto const& target = row.replay_policy->target;
+    source.endpoint_id = target.endpoint;
+    source.model_id = target.model;
+    source.shape = target.shape;
+    if(target.shape == "anthropic_messages") source.image = (std::filesystem::path(config.image).parent_path() / "pal_model_anthropic_messages.so").string();
+    row.mount.emplace(std::move(source));
+  }
+  return {generation, std::move(rows)};
+}
+std::uint64_t configure_controls(b::DialogueOwner& owner, m::MountInput config) {
+  auto result = take<m::HostCatalogReceipt>(owner.configure(control_catalog(std::move(config), 0)));
   check(result.code == m::HostCatalogCode::ok);
   return result.generation;
 }
@@ -250,10 +264,8 @@ template <class R, class Input> R control(Consumer& consumer, b::DialogueOwner& 
   auto result = take<b::DialogueControlReceipt>(consumer.finish(owner, owner.control(b::DialogueControlInput(std::move(input)))));
   return take<R>(std::move(result.value));
 }
-b::DialogueInput bound_input(b::DialogueOwner& owner, m::MountInput config, std::uint64_t generation, char endpoint, std::string id, std::string text) {
-  config.endpoint_id = std::string("endpoint-") + endpoint;
-  config.model_id = endpoint == 'a' ? "offline-a" : "offline-b";
-  auto result = input(owner, std::move(config), generation, std::move(id), std::move(text), false);
+b::DialogueInput bound_input(b::DialogueOwner& owner, std::uint64_t generation, char endpoint, std::string id, std::string text) {
+  auto result = input(owner, generation, std::move(id), std::move(text), false);
   result.policy.endpoint = std::string("endpoint-") + endpoint;
   result.policy.digest = std::string(64, endpoint);
   result.surface.model_hint = endpoint == 'a' ? "offline-a" : "offline-b";
@@ -304,6 +316,7 @@ void selected(Consumer& consumer, b::DialogueOwner& owner, b::DialogueTicket tic
 }
 void controls(std::string directory, m::MountInput config) {
   Consumer consumer;
+  config.headers.push_back({"X-Fixture-Binding", "first"});
   auto db = directory + "/settings.sqlite";
   database_statement(db,
                      "CREATE TABLE pal_runtime_settings(setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL, updated_at TEXT NOT NULL);"
@@ -315,11 +328,11 @@ void controls(std::string directory, m::MountInput config) {
     check(key.failure.ok() && key.key);
     b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
     check(!take<b::DialogueStarted>(consumer.finish(owner, owner.start())).restored);
-    auto generation = configure_controls(owner);
+    auto generation = configure_controls(owner, config);
     auto missing = control<m::settings::Reply>(consumer, owner, m::settings::Configure{directory + "/absent.sqlite"});
     check(!missing && !std::filesystem::exists(directory + "/absent.sqlite"));
     check(bool(control<m::settings::Reply>(consumer, owner, m::settings::Configure{db})));
-    auto unobserved = owner.begin(bound_input(owner, config, generation, 'a', "unobserved", "not a request"));
+    auto unobserved = owner.begin(bound_input(owner, generation, 'a', "unobserved", "not a request"));
     check(take<b::DialogueFault>(std::move(unobserved)).code == b::DialogueCode::settings_unobserved);
     auto captured = control<m::HostCatalogueSettingsReceipt>(consumer, owner, m::HostCatalogueSettingsQuery{generation, false, std::string(when)});
     check(captured.code == m::HostCatalogCode::ok && captured.setting.storage && captured.setting.view && captured.setting.view->active == "endpoint-a" &&
@@ -334,7 +347,7 @@ void controls(std::string directory, m::MountInput config) {
     auto effort = control<m::HostCatalogueEffortReceipt>(consumer, owner, m::HostCatalogueEffortCommit{generation, {}, "high", std::string(when)});
     check(effort.code == m::HostCatalogCode::ok && effort.endpoint == "endpoint-b" && effort.setting.storage &&
           effort.setting.storage.extent == m::settings::Extent::committed && setting(db, "think_level:endpoint-b") == "high");
-    successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(bound_input(owner, config, generation, 'b', "first", "first question")))), 1,
+    successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(bound_input(owner, generation, 'b', "first", "first question")))), 1,
                "private first answer");
     auto incompatible = advice(consumer, owner, config, generation, 'a', "off", false);
     check(take<b::DialogueFault>(owner.control(b::DialogueConfirmSelection{incompatible.ticket, std::string(when)})).code == b::DialogueCode::advice_required);
@@ -345,15 +358,22 @@ void controls(std::string directory, m::MountInput config) {
     check(take<b::DialogueFault>(owner.control(b::DialogueConfirmSelection{stale.ticket, std::string(when)})).code == b::DialogueCode::advice_required);
     auto compatible = advice(consumer, owner, config, generation, 'c', "low", true);
     selected(consumer, owner, compatible.ticket, "endpoint-c", "low");
-    auto wrong_route = take<b::DialogueTurn>(consumer.finish(owner, owner.begin(bound_input(owner, config, generation, 'b', "wrong-route", "wrong route"))));
+    auto wrong_route = take<b::DialogueTurn>(consumer.finish(owner, owner.begin(bound_input(owner, generation, 'b', "wrong-route", "wrong route"))));
     rejected(std::move(wrong_route), 2, false, m::Extent::not_submitted);
-    auto conflicting = config;
-    conflicting.options = R"({"replay_bindings":[]})";
-    auto wrong_options =
-        take<b::DialogueTurn>(consumer.finish(owner, owner.begin(bound_input(owner, conflicting, generation, 'c', "wrong-options", "wrong options"))));
-    check(wrong_options.failure && std::get<m::MountReply>(wrong_options.failure->evidence).status.code == m::RegistryCode::bind_refused);
-    rejected(std::move(wrong_options), 3, false, m::Extent::not_submitted);
-    successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(bound_input(owner, config, generation, 'c', "second", "second question")))), 4,
+    auto candidate = control_catalog(config, generation);
+    auto wrong_mount = candidate.endpoints.back().mount->spec();
+    wrong_mount.options = R"({"replay_bindings":[]})";
+    candidate.endpoints.back().mount.emplace(std::move(wrong_mount));
+    auto wrong_options = take<m::HostCatalogReceipt>(owner.configure(std::move(candidate)));
+    check(wrong_options.code == m::HostCatalogCode::invalid && wrong_options.generation == generation && wrong_options.refused == "endpoint-c");
+    config.headers.back().value = "second";
+    auto refreshed_catalogue = take<m::HostCatalogReceipt>(owner.configure(control_catalog(config, generation)));
+    check(refreshed_catalogue.code == m::HostCatalogCode::ok && refreshed_catalogue.generation == generation + 1 && refreshed_catalogue.before == 3 &&
+          refreshed_catalogue.count == 3);
+    generation = refreshed_catalogue.generation;
+    auto observed = control<m::HostCatalogueSettingsReceipt>(consumer, owner, m::HostCatalogueSettingsQuery{generation, false, std::string(when)});
+    check(observed.code == m::HostCatalogCode::ok && observed.setting.view && observed.setting.view->active == "endpoint-c");
+    successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(bound_input(owner, generation, 'c', "second", "second question")))), 3,
                "private second answer");
     // An independent settings writer wins after advice. Actual selection
     // CAS must refuse the stale observation without an orphan effort write.
@@ -362,7 +382,7 @@ void controls(std::string directory, m::MountInput config) {
     auto refused = control<m::HostSelectionReceipt>(consumer, owner, b::DialogueConfirmSelection{conflict.ticket, std::string(when)});
     check(refused.code == m::HostSelectionCode::conflict && !refused.settings_committed && setting(db, "active_llm_endpoint_id") == "endpoint-a" &&
           setting(db, "think_level:endpoint-b") == "high");
-    check(take<b::DialogueFault>(owner.begin(bound_input(owner, config, generation, 'c', "refresh-required", "not a request"))).code ==
+    check(take<b::DialogueFault>(owner.begin(bound_input(owner, generation, 'c', "refresh-required", "not a request"))).code ==
           b::DialogueCode::settings_unobserved);
     auto refreshed = control<m::HostCatalogueSettingsReceipt>(consumer, owner, m::HostCatalogueSettingsQuery{generation, false, std::string(when)});
     check(refreshed.code == m::HostCatalogCode::ok && refreshed.setting.view && refreshed.setting.view->active == "endpoint-c" &&
@@ -376,19 +396,19 @@ void controls(std::string directory, m::MountInput config) {
     check(key.failure.ok() && key.key);
     b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
     auto startup = take<b::DialogueStarted>(consumer.finish(owner, owner.start()));
-    check(startup.restored && startup.sequence == 4);
-    auto generation = configure_controls(owner);
+    check(startup.restored && startup.sequence == 3);
+    auto generation = configure_controls(owner, config);
     check(bool(control<m::settings::Reply>(consumer, owner, m::settings::Configure{db})));
     auto captured = control<m::HostCatalogueSettingsReceipt>(consumer, owner, m::HostCatalogueSettingsQuery{generation, false, std::string(when)});
     check(captured.code == m::HostCatalogCode::ok && captured.setting.view && captured.setting.view->active == "endpoint-c" &&
           captured.setting.view->effort == "low");
-    successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(bound_input(owner, config, generation, 'c', "third", "third question")))), 5,
+    successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(bound_input(owner, generation, 'c', "third", "third question")))), 4,
                "private third answer");
     check(owner.close().closed);
   }
   check(setting(db, "active_llm_endpoint_id") == "endpoint-c" && setting(db, "think_level:endpoint-c") == "low");
   auto final = b::read_cold_restore(directory, descriptors());
-  check(final.code == b::ColdRestoreCode::prepared && final.sequence == 5 && final.memory && final.memory->records->index().keys.size() == 5);
+  check(final.code == b::ColdRestoreCode::prepared && final.sequence == 4 && final.memory && final.memory->records->index().keys.size() == 4);
 }
 int main(int argc, char** argv) {
   bool active_fixture = argc == 2 && std::string_view(argv[1]) == "--active-restore";
@@ -425,10 +445,9 @@ int main(int argc, char** argv) {
     check(key.failure.ok() && key.key);
     b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
     check(take<b::DialogueStarted>(consumer.finish(owner, owner.start())).sequence == 0);
-    auto generation = configure(owner);
+    auto generation = configure(owner, mount(argv[1], argv[2]));
     private_head(directory, false);
-    auto value =
-        take<b::DialogueTurn>(consumer.finish(owner, owner.begin(input(owner, mount(argv[1], argv[2]), generation, "first", "first question", false))));
+    auto value = take<b::DialogueTurn>(consumer.finish(owner, owner.begin(input(owner, generation, "first", "first question", false))));
     check(value.memory_closed && value.response && value.joined && !value.failure && !value.cleanup && !value.checkpoint && value.persistence &&
           std::get<p::Failure>(value.persistence->evidence).code == p::Code::stale &&
           std::get<p::Failure>(value.persistence->evidence).extent == p::Extent::not_applied);
@@ -453,28 +472,25 @@ int main(int argc, char** argv) {
     other.join();
     auto started = take<b::DialogueStarted>(consumer.finish(owner, start));
     check(!started.restored && started.sequence == 0);
-    auto generation = configure(owner);
-    auto config = mount(argv[1], argv[2]);
+    auto generation = configure(owner, mount(argv[1], argv[2]));
     if(failures) {
-      auto bad = input(owner, config, generation, "stale", "stale catalogue", false);
+      auto bad = input(owner, generation, "stale", "stale catalogue", false);
       bad.policy.digest = std::string(64, 'b');
       rejected(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(std::move(bad)))), ++sequence, false, m::Extent::not_submitted);
-      auto cancel = take<b::DialogueWait>(owner.begin(input(owner, config, generation, "cancel-before", "cancel before", false)));
+      auto cancel = take<b::DialogueWait>(owner.begin(input(owner, generation, "cancel-before", "cancel before", false)));
       check(!owner.stop(cancel.ticket));
       rejected(take<b::DialogueTurn>(consumer.finish(owner, cancel)), ++sequence, true, m::Extent::not_submitted);
-      auto failed = take<b::DialogueTurn>(consumer.finish(owner, owner.begin(input(owner, config, generation, "provider-fail", "provider failure", false))));
+      auto failed = take<b::DialogueTurn>(consumer.finish(owner, owner.begin(input(owner, generation, "provider-fail", "provider failure", false))));
       check(failed.failure && std::holds_alternative<m::Failure>(failed.failure->evidence) &&
             std::get<m::Failure>(failed.failure->evidence).kind == m::FailureKind::provider);
       rejected(std::move(failed), ++sequence, false, m::Extent::submitted);
-      auto unsupported =
-          take<b::DialogueTurn>(consumer.finish(owner, owner.begin(input(owner, config, generation, "unsupported", "unsupported response", false))));
+      auto unsupported = take<b::DialogueTurn>(consumer.finish(owner, owner.begin(input(owner, generation, "unsupported", "unsupported response", false))));
       rejected(std::move(unsupported), ++sequence, false, m::Extent::submitted);
-      auto stop =
-          take<b::DialogueTurn>(consumer.finish(owner, owner.begin(input(owner, config, generation, "cancel-after", "cancel after", false)), nullptr, true));
+      auto stop = take<b::DialogueTurn>(consumer.finish(owner, owner.begin(input(owner, generation, "cancel-after", "cancel after", false)), nullptr, true));
       rejected(std::move(stop), ++sequence, true, m::Extent::submitted);
     }
-    auto outdated = input(owner, config, generation, "old-epoch", "must not be sent", stream);
-    auto first = take<b::DialogueWait>(owner.begin(input(owner, config, generation, "first", "first question", stream)));
+    auto outdated = input(owner, generation, "old-epoch", "must not be sent", stream);
+    auto first = take<b::DialogueWait>(owner.begin(input(owner, generation, "first", "first question", stream)));
     check(first.ticket.operation == b::DialogueOperation::prepare);
     auto clarified = take<b::DialogueClarified>(
         owner.clarify(first.ticket, {{"clarification-one", "private clarification", "2026-12-07T00:00:01+00:00"}}, "2026-12-07T00:00:01+00:00"));
@@ -487,7 +503,7 @@ int main(int argc, char** argv) {
     // observation rather than pretending a warm pin changed.
     if(failures) outdated.epoch.preamble = {};
     check(take<b::DialogueFault>(owner.begin(std::move(outdated))).code == b::DialogueCode::stale);
-    auto duplicate = take<b::DialogueTurn>(consumer.finish(owner, owner.begin(input(owner, config, generation, "first", "duplicate", stream))));
+    auto duplicate = take<b::DialogueTurn>(consumer.finish(owner, owner.begin(input(owner, generation, "first", "duplicate", stream))));
     check(duplicate.failure && !duplicate.memory_closed && !duplicate.checkpoint && duplicate.extent == m::Extent::not_submitted);
     check(owner.close().closed && owner.close().closed);
   }
@@ -497,10 +513,9 @@ int main(int argc, char** argv) {
     b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
     auto started = take<b::DialogueStarted>(consumer.finish(owner, owner.start()));
     check(started.restored && started.sequence == sequence && !take<pr::EpochObservation>(owner.epoch()).cold());
-    auto generation = configure(owner);
-    successful(
-        take<b::DialogueTurn>(consumer.finish(owner, owner.begin(input(owner, mount(argv[1], argv[2]), generation, "second", "second question", stream)))),
-        ++sequence, "private second answer");
+    auto generation = configure(owner, mount(argv[1], argv[2]));
+    successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(input(owner, generation, "second", "second question", stream)))), ++sequence,
+               "private second answer");
     check(owner.close().closed);
   }
   auto final = b::read_cold_restore(directory, descriptors());

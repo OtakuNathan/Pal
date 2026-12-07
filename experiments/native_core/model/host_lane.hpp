@@ -444,46 +444,6 @@ class ModelHostState {
     if(!a || !b) return !a && !b;
     return a->owner == b->owner && a->generation == b->generation && a->endpoint == b->endpoint && a->digest == b->digest;
   }
-  // The same cold replay policy used by advice and measurement is the
-  // authority for the converter binding. No provider-specific strategy is
-  // inferred here. A conflicting authored policy is an explicit refusal.
-  static bool bind_catalogue_replay(ir::Json& options, replay::Policy const& policy) {
-    if(!options.is_object()) return false;
-    std::set<replay::Binding> expected;
-    std::set<std::string, std::less<>> aliases;
-    for(auto const& binding : policy.accepted) {
-      if(binding.shape != policy.target.shape || binding == policy.target) continue;
-      expected.insert(binding);
-      if(binding.model == policy.target.model && policy.aliases.contains(binding.endpoint)) aliases.insert(binding.endpoint);
-    }
-    if(auto existing = options.find("replay_bindings"); existing != options.end()) {
-      if(!existing->is_array()) return false;
-      std::set<replay::Binding> authored;
-      for(auto const& row : *existing) {
-        if(!row.is_array() || row.size() != 3 || !row[0].is_string() || !row[1].is_string() || !row[2].is_string()) return false;
-        authored.insert({row[0].get<std::string>(), row[1].get<std::string>(), row[2].get<std::string>()});
-      }
-      if(authored != expected) return false;
-    }
-    if(auto existing = options.find("replay_aliases"); existing != options.end()) {
-      if(!existing->is_array()) return false;
-      std::set<std::string, std::less<>> authored;
-      for(auto const& item : *existing) {
-        if(!item.is_string()) return false;
-        authored.insert(item.get<std::string>());
-      }
-      if(authored != aliases) return false;
-    }
-    if(expected.empty()) options.erase("replay_bindings");
-    else {
-      auto rows = ir::Json::array();
-      for(auto const& binding : expected) rows.push_back(ir::Json::array({binding.shape, binding.endpoint, binding.model}));
-      options["replay_bindings"] = std::move(rows);
-    }
-    if(aliases.empty()) options.erase("replay_aliases");
-    else options["replay_aliases"] = std::move(aliases);
-    return true;
-  }
   uv_loop_t& loop_; // owner-local libuv lifetime, no caller borrow
   Executor& ff_;
   settings::Store settings_;
@@ -1039,6 +999,10 @@ public:
   }
   settings::Reply apply_settings(settings::Command value) noexcept { return settings_.apply(std::move(value)); }
   settings::SelectionReceipt selection_settings(settings::SelectionCommand value) noexcept { return selection_.apply(settings_, std::move(value)); }
+  [[nodiscard]] std::optional<MountPin> bound_mount(replay::CatalogBinding binding) const noexcept {
+    if(pending_catalog_) return {};
+    return endpoint_configuration_.bound_mount(std::move(binding));
+  }
   endpoints::Inventory read_endpoint_catalog(endpoints::Query value) noexcept { return settings_.catalog(value); }
   endpoints::RevisionInventory read_endpoint_catalog_revision(endpoints::RevisionQuery value) noexcept { return settings_.catalog_revision(std::move(value)); }
 
@@ -1207,6 +1171,10 @@ public:
     auto const& spec = request.spec();
     if(spec.scope.empty() || spec.endpoint_id.empty() || spec.model_id.empty() || spec.shape.empty()) return {{RegistryCode::invalid_identity}};
     if(catalog && (!catalog_current(catalog, spec.endpoint_id))) return {{RegistryCode::bind_refused}};
+    if(catalog) {
+      auto committed = endpoint_configuration_.bound_mount(*catalog);
+      if(committed && !request.matches(*committed)) return {{RegistryCode::bind_refused}};
+    }
     struct Known {
       bool same, full;
     };
@@ -3324,6 +3292,10 @@ public:
                 generate_retained_on_lane(*state_, std::move(value), [producer](HostGenerateResult result) noexcept {
                   producer.complete(ModelAsyncResult(std::in_place_type<HostGenerateResult>, std::move(result)));
                 });
+              else if constexpr(std::is_same_v<Input, BoundRetainedGenerate>)
+                generate_bound_on_lane(*state_, std::move(value), [producer](HostGenerateResult result) noexcept {
+                  producer.complete(ModelAsyncResult(std::in_place_type<HostGenerateResult>, std::move(result)));
+                });
               else if constexpr(std::is_same_v<Input, AsyncObserve>)
                 state_->next_observed(
                     value.stream,
@@ -4075,6 +4047,24 @@ private:
     }
     project_measured_on_lane<HostGenerateResult>(state, std::move(value.opening.seed.right), std::move(value.opening.projection), std::move(input),
                                                  start_retained_generation, std::move(done));
+  }
+
+  template <class Done> static void generate_bound_on_lane(ModelHostState& state, BoundRetainedGenerate value, Done done) {
+    auto& opening = value.opening;
+    if(!opening.seed.catalog || opening.seed.catalog->endpoint != opening.seed.endpoint) {
+      done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "missing committed endpoint binding")));
+      return;
+    }
+    auto mount = state.bound_mount(*opening.seed.catalog);
+    if(!mount) {
+      done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "committed endpoint binding unavailable")));
+      return;
+    }
+    generate_retained_on_lane(state,
+                              {{std::move(opening.seed), std::move(opening.projection), MountRequest(std::move(*mount)), {}, opening.timeout_ms, opening.poll},
+                               std::move(value.response_id),
+                               value.stream},
+                              std::move(done));
   }
 
 public:

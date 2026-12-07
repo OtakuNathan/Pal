@@ -248,14 +248,13 @@ class DialogueOwner::Impl {
       // user input has changed R; no provider generation was submitted.
       return schedule_measure();
     }
-    auto bound = memory_->write([&](ColdMemory& state) {
-      return turn.projection->bind(*state.records, std::move(value), std::move(turn.input.mount), turn.input.timeout_ms, turn.input.stream);
-    });
+    auto bound = memory_->write(
+        [&](ColdMemory& state) { return turn.projection->bind_catalogue(*state.records, std::move(value), turn.input.timeout_ms, turn.input.stream); });
     if(auto* error = std::get_if<h::TableOutcome>(&bound)) return fail_before_stream(history_fault(*error));
     if(auto* error = std::get_if<m::Failure>(&bound)) return fail_before_stream(model_fault(std::move(*error)));
     if(auto* refusal = std::get_if<m::HostCataloguePrepared>(&bound)) return fail_before_stream(fault(DialogueCode::model, std::move(*refusal)));
-    auto operation = model_operation<E::Open>(DialogueOperation::open,
-                                              m::RetainedGenerate{std::get<m::GenerateOpening>(std::move(bound)), turn.input.response_id, turn.input.stream});
+    auto operation = model_operation<E::Open>(
+        DialogueOperation::open, m::BoundRetainedGenerate{std::get<m::BoundGenerateOpening>(std::move(bound)), turn.input.response_id, turn.input.stream});
     if(auto* error = std::get_if<DialogueFault>(&operation)) {
       if(pending_) return fault(DialogueCode::invariant);
       return fail_before_stream(std::move(*error));
@@ -402,6 +401,9 @@ public:
   std::variant<m::HostCatalogReceipt, DialogueFault> configure(m::HostCatalogUpdate input) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(phase_.state() != S::Ready || pending_) return fault(DialogueCode::busy);
+    // The independent owner only accepts fully bound catalogue entries.
+    // A turn cannot supply or replace its endpoint configuration.
+    input.require_bound_mounts = true;
     advice_.reset();
     auto receipt = model_->configure_catalog(std::move(input));
     if(settings_bound_) settings_observed_ = false;

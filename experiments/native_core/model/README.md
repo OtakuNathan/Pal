@@ -62,8 +62,9 @@ variant for actual settings/configuration, effort, read-only catalogue
 switch assessment and confirmed selection. These operations share the
 same implementation and physical receipt contract as the existing
 compatibility entry points. A retained catalogue preparation may require
-the admitted active route. The host SONAME is 130 (control and retained
-preparation layout change); image/IR ABI is unchanged.
+the admitted active route. The host SONAME 130 introduced control and retained preparation layout
+changes. SONAME 131 adds the cold catalogue source and bound retained
+opening; image/IR ABI is unchanged.
 
 For a catalogue-bound mount, the exact catalogue owner/generation/digest
 and immutable mount source identify an idempotent binding. The host
@@ -73,6 +74,17 @@ switch advice. Conflicting authored replay options refuse before mount
 publication or submission. Identical warm mounts reuse the existing
 generation, rather than decoding the cold configuration again. Legacy
 explicit mounts without a catalogue retain their existing contract.
+
+An independent catalogue consumer requires a bound immutable mount source
+per entry. The candidate checks source endpoint/model/shape, structural
+fields and replay options before committing the catalogue. Native
+ordinary retained generation carries only the measured seed and projection;
+the exact current catalogue pin supplies its mount on the Model lane.
+External explicit mount requests carrying the same catalogue identity
+must match that source. This shares the ordinary retained generation
+path and existing lazy SO publication rather than creating a second
+transport/shape entry. Actual image admission is still the registry's
+responsibility. The old explicit unbound fixture/edge contracts remain.
 
 The remaining outer model and resident startup/turn composition is
 still separate migration work. A successful native port fixture is

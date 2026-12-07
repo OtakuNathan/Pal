@@ -133,7 +133,7 @@ unresolved active history require their actual enclosing owner contracts
 and are explicitly refused by this composition.
 
 The resident-affine embedding supplies explicit authored text,
-contribution values, catalogue policy/binding and timeout. The owner
+contribution values, catalogue policy identity and timeout. The owner
 opens History, compiles or reuses its committed prompt epoch, captures a
 native retained projection and submits the actual FF model preparation.
 Its generated `DialoguePhase` relation owns the lifecycle. The sole
@@ -202,3 +202,30 @@ a fresh settings capture. No automatic compact or resend occurs.
 This is the typed domain owner, not a production slash-command parser or
 channel registration. Those consumers still need the production graph
 integration. Existing provider access rules remain unchanged.
+
+
+### Cold catalogue binding ownership
+
+Independent Dialogue configuration requires a complete mount source for
+each catalogue entry. The source is an immutable configuration pin,
+not a service or send permit. Candidate preparation checks the exact
+endpoint/model/shape, required cold descriptor fields and replay
+options against the committed catalogue contract before publication.
+An invalid candidate cannot replace the generation. The existing shape
+registry still validates and loads the actual SO composition when mounted;
+no startup success is inferred from a descriptor alone.
+
+Ordinary `DialogueInput` carries no mount source, URL, headers or shape
+image path. After the retained History receipt is validated,
+`BoundRetainedGenerate` looks up the exact catalogue
+owner/generation/endpoint/digest on the Model lane and opens through
+the same actual retained-generation implementation. An unavailable or
+stale binding refuses before submission. Existing explicit mount calls
+with a catalogue-bound source must match that immutable configuration.
+Hot catalogue replacement retires old generation lookups; an exact
+immutable detached source remains only a value, not current authority.
+
+The source is still supplied as a trusted cold declaration by the
+embedding configuration composition. Native decoding of all persisted
+endpoint policy declarations and access/selection binding is further
+work, as is full production startup.

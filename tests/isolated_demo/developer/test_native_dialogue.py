@@ -19,11 +19,13 @@ def test_native_dialogue_owner(mode):
     if not driver.exists():
         pytest.skip("independent dialogue owner not built")
     seen = []
+    bindings = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             seen.append((self.path, body))
+            bindings.append(self.headers.get("X-Fixture-Binding"))
             number = len(seen)
             status = 200
             answer = ("private first answer" if number == 1 else "private second answer")
@@ -86,12 +88,14 @@ def test_native_dialogue_owner(mode):
             return [(message["role"], text(message)) for message in body["messages"]]
 
         if mode == "controls":
+            assert bindings == ["first", "second", "second"]
             assert [body.get("reasoning_effort") for _, body in seen] == ["high", "low", "low"]
             first, second, third = [rows(body) for _, body in seen]
             assert first == [("system", "<identity>\nnative fixed prompt\n</identity>"), ("user", "first question")]
             assert second[:len(first)] == first
             assert second[len(first)] == ("assistant", "private first answer")
-            assert all(text in second[-1][1] for text in ("wrong route", "wrong options", "second question"))
+            assert all(text in second[-1][1] for text in ("wrong route", "second question"))
+            assert "wrong options" not in str(second)
             assert third[:len(second)] == second
             assert third[len(second):] == [("assistant", "private second answer"), ("user", "third question")]
             if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":

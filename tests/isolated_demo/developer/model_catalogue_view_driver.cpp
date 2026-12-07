@@ -33,8 +33,12 @@ int main() {
                                                 {"capabilities_wire", opaque},
                                                 {"thinking_levels", ir::Json::array()},
                                                 {"default_thinking_level", nullptr},
-                                                {"direct_projection", true}, {"display_name", "Example"}, {"provider", "fixture"},
-      {"priority", "-3"}, {"enabled", true}, {"transport", "http"}};
+                                                {"direct_projection", true},
+                                                {"display_name", "Example"},
+                                                {"provider", "fixture"},
+                                                {"priority", "-3"},
+                                                {"enabled", true},
+                                                {"transport", "http"}};
   auto pending = owner.prepare({0, {b, a}});
   if(owner.cache_snapshot({0}).snapshot != "{}") return 8;
   auto empty = owner.catalogue_view({0}, "a");
@@ -49,8 +53,9 @@ int main() {
   auto summary = ir::parse_json(*view.entries[1].public_summary);
   if(std::holds_alternative<ir::Error>(summary)) return 25;
   auto public_list = std::get<ir::Json>(std::move(summary));
-  if(public_list["display_name"] != "Example" || public_list["priority"] != "-3" ||
-     public_list.contains("capabilities_wire") || public_list.contains("base_url") || public_list.contains("credential_ref")) return 26;
+  if(public_list["display_name"] != "Example" || public_list["priority"] != "-3" || public_list.contains("capabilities_wire") ||
+     public_list.contains("base_url") || public_list.contains("credential_ref"))
+    return 26;
   auto cache = owner.cache_snapshot({1});
   auto parsed = ir::parse_json(cache.snapshot);
   if(cache.code != m::HostCatalogCode::ok || cache.generation != 1 || std::holds_alternative<ir::Error>(parsed)) return 9;
@@ -109,4 +114,41 @@ int main() {
   b.cache_declaration.reset();
   b.public_declaration.reset();
   if(owner.commit(owner.prepare({2, {b}})).code != m::HostCatalogCode::ok || owner.cache_snapshot({3}).code != m::HostCatalogCode::invalid) return 15;
+  m::EndpointConfigurationService bindings(9);
+  auto row = endpoint("bound", "fixture-shape", "model");
+  row.replay_policy->accepted.insert(row.replay_policy->target);
+  row.replay_policy->accepted.insert({"fixture-shape", "other", "model"});
+  m::MountInput source{"shape.so", "bound", "model", "https://fixture.invalid", "fixture-shape", "scope", "{}", "", {}, true, "assembly.so", "strategy.so"};
+  if(bindings.prepare({0, {row}, true}).receipt.code != m::HostCatalogCode::invalid) return 26;
+  auto wrong_mount = source;
+  wrong_mount.model_id = "other";
+  row.mount.emplace(std::move(wrong_mount));
+  if(bindings.prepare({0, {row}, true}).receipt.code != m::HostCatalogCode::invalid) return 27;
+  auto invalid_options = source;
+  invalid_options.options = "[]";
+  row.mount.emplace(std::move(invalid_options));
+  if(bindings.prepare({0, {row}, true}).receipt.code != m::HostCatalogCode::invalid) return 28;
+  auto conflict = source;
+  conflict.options = R"({"replay_bindings":[]})";
+  row.mount.emplace(std::move(conflict));
+  if(bindings.prepare({0, {row}, true}).receipt.code != m::HostCatalogCode::invalid) return 29;
+  row.mount.emplace(source);
+  auto prepared = bindings.prepare({0, {row}, true});
+  m::replay::CatalogBinding first{9, 1, row.endpoint, row.digest};
+  if(prepared.receipt.code != m::HostCatalogCode::ok || bindings.bound_mount(first)) return 30;
+  if(bindings.commit(std::move(prepared)).code != m::HostCatalogCode::ok) return 31;
+  auto bound = bindings.bound_mount(first);
+  if(!bound || !m::MountRequest(source).matches(*bound) || bindings.bound_mount({8, 1, row.endpoint, row.digest}) ||
+     bindings.bound_mount({9, 1, row.endpoint, "unrelated"}))
+    return 32;
+  auto replaced = source;
+  replaced.headers.push_back({"X-Fixture", "new"});
+  row.mount.emplace(replaced);
+  auto replacement = bindings.prepare({1, {row}, true});
+  if(!bindings.bound_mount(first) || !m::MountRequest(source).matches(*bindings.bound_mount(first))) return 33;
+  if(bindings.commit(std::move(replacement)).code != m::HostCatalogCode::ok || bindings.bound_mount(first)) return 34;
+  auto next_binding = bindings.bound_mount({9, 2, row.endpoint, row.digest});
+  if(!next_binding || !m::MountRequest(replaced).matches(*next_binding) || m::MountRequest(source).matches(*next_binding)) return 35;
+  if(!m::MountRequest(source).matches(*bound)) return 36; // detached immutable source is not republished
+  if(bindings.commit(bindings.prepare({2, {}, true})).code != m::HostCatalogCode::ok || bindings.bound_mount({9, 3, row.endpoint, row.digest})) return 37;
 }

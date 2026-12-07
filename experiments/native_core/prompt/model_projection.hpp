@@ -52,9 +52,8 @@ public:
   // A local budget is ready for the ordinary generation path only.
   // Return the original model receipt unchanged for count/compact/refusal
   // so the enclosing owner cannot mistake it for an admitted opening.
-  using Binding = std::variant<model::GenerateOpening, history::TableOutcome, model::HostCataloguePrepared, model::Failure>;
-  [[nodiscard]] Binding bind(history::TurnTable& table, model::HostCataloguePrepared receipt, model::MountRequest mount, std::uint32_t timeout,
-                             bool poll) const {
+  using BoundBinding = std::variant<model::BoundGenerateOpening, history::TableOutcome, model::HostCataloguePrepared, model::Failure>;
+  [[nodiscard]] BoundBinding bind_catalogue(history::TurnTable& table, model::HostCataloguePrepared receipt, std::uint32_t timeout, bool poll) const {
     auto observed = current(table);
     if(!observed) return observed;
     if(receipt.admission.code != model::HostCatalogCode::ok || !receipt.admission.storage ||
@@ -66,10 +65,22 @@ public:
     auto seed = std::move(*receipt.prepared->input);
     auto const& policy = preparation_.policy;
     if(!seed.right || !seed.catalog || seed.catalog->generation != policy.generation || seed.catalog->digest != policy.digest ||
-       seed.catalog->endpoint != policy.endpoint || seed.endpoint != policy.endpoint || seed.active_input != projection_.right ||
-       mount.endpoint() != policy.endpoint || !timeout)
+       seed.catalog->endpoint != policy.endpoint || seed.endpoint != policy.endpoint || seed.active_input != projection_.right || !timeout)
       return model::host_failure(model::FailureKind::invalid_request, model::Extent::not_submitted, "retained prompt receipt binding changed");
-    return model::GenerateOpening{std::move(seed), layout(), std::move(mount), {}, timeout, poll};
+    return model::BoundGenerateOpening{std::move(seed), layout(), timeout, poll};
+  }
+  using Binding = std::variant<model::GenerateOpening, history::TableOutcome, model::HostCataloguePrepared, model::Failure>;
+  [[nodiscard]] Binding bind(history::TurnTable& table, model::HostCataloguePrepared receipt, model::MountRequest mount, std::uint32_t timeout,
+                             bool poll) const {
+    return std::visit(
+        [&](auto value) -> Binding {
+          if constexpr(std::is_same_v<decltype(value), model::BoundGenerateOpening>) {
+            if(mount.endpoint() != value.seed.endpoint)
+              return model::host_failure(model::FailureKind::invalid_request, model::Extent::not_submitted, "retained prompt receipt binding changed");
+            return model::GenerateOpening{std::move(value.seed), std::move(value.projection), std::move(mount), {}, value.timeout_ms, value.poll};
+          } else return value;
+        },
+        bind_catalogue(table, std::move(receipt), timeout, poll));
   }
   [[nodiscard]] model::CountProjection layout() const {
     model::CountProjection layout{0, "[]", projection_.stable};
