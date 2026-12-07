@@ -3998,3 +3998,29 @@ bounded TLC models, 9 expected mutants. Unsuppressed Memcheck zero loss
 and access errors. Model host SONAME 130. These are actual domain
 transactions, not yet production control registration or a complete
 independent runtime. No live activation.
+
+## 2026-12-07 — Cold catalogue mount ownership
+
+Implementation 66a520ca. Independent Dialogue now requires complete cold
+mount source declarations in its catalogue candidate. The actual Model
+ConfigurationService validates endpoint/model/shape identities, structural
+source fields and replay options before committing. The new ordinary
+retained opening carries no MountRequest; the actual Model FF lane
+resolves an immutable source by its exact owner/generation/digest and
+passes it through the existing retained generation and SO registry.
+Explicit catalogue-bound mount requests must also match the committed
+source. No parallel implementation or transport path.
+
+The updated private control fixture proves conflicting cold options
+refuse without writing a failed dialogue record; committed catalogue
+replacement uses the new header on the next actual provider request
+and on authenticated restart. Independent candidate tests cover absent
+source, mismatched model, invalid options, conflicting replay policy,
+uncommitted candidate, wrong owner/digest, replacement and removal.
+Rich focused 89 pytest, 5 CTest; independent 10 focused pytest and
+4 CTest. Memcheck zero lost bytes/access errors. No new state machine
+or change to the previously verified generated relation. Host SONAME
+131. Cold deployment still supplies declarations and actual SO admission
+occurs through existing lazy registry binding. Native persisted policy
+decoding, access descriptor ownership and production Resident wiring
+remain open. No live activation.

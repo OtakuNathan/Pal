@@ -8580,3 +8580,33 @@ SONAME 129 (additive native port symbols).
   rich extension SHA256
   90fd9bef81dacf2286487cdcafcf84a721d42157ba82b74c9785ec2325601021.
   No whole-resident or production activation claim.
+
+### 2026-12-07 — Bound cold endpoint source (66a520ca)
+
+- Actual independent dialogue tests 5/5, selected prompt/model host
+  5 pytest (33 deselected), CTest 4/4. Rich focused 43 driver and
+  46 edge/strict/catalogue/settings/history-admission pytest passed
+  (89 total, no skips), CTest 5/5. The edge extension links host
+  SONAME 131; shape and IR ABIs unchanged.
+- Candidate-level tests verify mandatory bound source, exact model
+  identity, object options and replay agreement, owner/digest
+  refusal, pre-commit invisibility, generation replacement and
+  removal. Actual private dialogue control sequence mounts from the
+  native catalogue without accepting a per-turn source; an invalid
+  cold configuration leaves the current generation intact and creates
+  no user history record. A valid replacement advances the generation,
+  sends the new fixture header on the second request, and preserves
+  correct history and selected effort on authenticated restart.
+  The synthetic provider observes exactly three requests and source
+  headers first/second/second; no tool surface.
+- Reuses existing generated DialoguePhase and catalogue publication
+  topology; the previous 3-model TLC and 9-mutant verification is
+  unchanged. Structural and effect guards are tested separately.
+- Unsuppressed controls/restart Memcheck 42,514 allocations, 42,510
+  frees, 5,691,761 bytes allocated; zero definite/indirect/possible
+  lost bytes and zero access errors; 656 bytes still reachable.
+  Driver SHA256
+  b4c19859fd680b8f8cc970932b1406667fb65d12c83d3764d6642f5c1159f49e;
+  rich extension SHA256
+  8a542ea726017a47be85bb77466f86919c5bb5244ff622d0cce3d80a2b5835d3.
+  No complete production startup or activation claim.
