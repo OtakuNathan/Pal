@@ -442,3 +442,24 @@ preferences, vision filtering, ignored fallback flags, facade readback
 drift, catalogue generation refresh, model switch and native count/compact
 preparation. Native exception-disabled budget driver and mypy 120 files
 passed. No new state machine or deployment.
+
+### Native final budget admission verdict
+
+The constexpr budget plan now produces detached final admission advice for
+local measurement; a pending provider count retains its original generation
+target and reserved-output basis in the count seed and produces the advice
+only when settled. The owner computes the compact verdict with the complete
+wide conservative estimate, including optional-count failure evidence.
+Required count failure or cancellation remains a refusal. The compound
+catalogue facade requires this native final verdict, uses it in preflight,
+and uses the native generation compact advice without re-deriving the
+physical/target limit in Python. The historical difference between the
+verified preflight target and the unadjusted generation advice is preserved
+for portable behavior parity.
+
+Host SONAME 103. Focused 107 passed, no skips; additional 98 passed,
+8 intended Responses-only skips (some overlapping). Actual strict
+generation fixture checks synchronous and streamed compact-required
+results, preflight and reserved output against portable behavior while
+fencing Python target recomputation and provider I/O. Exception-disabled
+budget driver and mypy 120 files passed. No new state machine or deployment.

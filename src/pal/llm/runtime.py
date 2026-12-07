@@ -1883,7 +1883,8 @@ class LLMRuntime:
             active_model=prepared.endpoint.model_id,
             fallback_chain=[],
             target_input_budget=prepared.target_input_budget,
-            reserved_output_tokens=prepared.request.policy.max_output_tokens,
+            reserved_output_tokens=(prepared.native_budget_advice.reserved_output if prepared.native_budget_advice is not None
+                                    else prepared.request.policy.max_output_tokens),
             breakdown={
                 **(prepared.budget_details or {}),
                 "estimated_input_tokens": prepared.estimated_input_tokens,
@@ -2091,7 +2092,7 @@ class LLMRuntime:
                     continue
             effective = prepared.request
             if prepared.compact_required:
-                return self._compact_required_result(endpoint, effective)
+                return self._compact_required_result(endpoint, effective, prepared=prepared)
             if _is_stub_endpoint(endpoint):
                 response = _text_response("stub response", LLMFinishReason.STUB)
                 return self._success(endpoint, response)
@@ -2379,7 +2380,7 @@ class LLMRuntime:
                     continue
             effective = prepared.request
             if prepared.compact_required:
-                result = self._compact_required_result(endpoint, effective)
+                result = self._compact_required_result(endpoint, effective, prepared=prepared)
                 yield LLMResponseUpdate(result.response, delta_kind=LLMResponseDeltaKind.STATE, completion=result)
                 return
             if _is_stub_endpoint(endpoint):
@@ -3730,6 +3731,7 @@ class LLMRuntime:
             estimate = growth + baseline
             native = request_has_native_window(request)
             uncertain = request_has_image_input(delta)
+        admission = plan.advice if measured_override is not None and plan is not None else None
         if plan is not None:
             physical, target, action, premium = plan.physical, plan.target, plan.action, plan.premium
         else:
@@ -3755,6 +3757,8 @@ class LLMRuntime:
                 count = yield from self._count_native_program(endpoint, request, control=control,
                                                                poll_native=poll_native, budget_plan=plan)
                 estimate, target, premium = count.input_tokens, count.target, count.premium
+                if measured_override is not None:
+                    admission = count.advice
                 if count.count_failure is not None:
                     failure = count.count_failure
                     details.update(budget_source="local_after_count_failure",
@@ -3792,9 +3796,12 @@ class LLMRuntime:
             premium, target = True, physical
         if premium:
             details["premium_compact"] = True
+        if measured_override is not None and (admission is None or admission.reserved_output != request.policy.max_output_tokens):
+            raise LLMRequestPreparationError("native catalogue omitted its final generation budget advice")
         return PreparedLLMRequest(endpoint, request, estimate, target, details,
                                   measured.usage_prefix if host is not None else None,
-                                  measured.generation_input if host is not None else None)
+                                  measured.generation_input if host is not None else None,
+                                  native_budget_advice=admission)
 
     def _enabled_endpoints(self, request: LLMRequestIR | None) -> list[LLMEndpointModel]:
         metadata = dict(request.metadata) if request is not None else {}
@@ -3921,12 +3928,15 @@ class LLMRuntime:
                   self._route_standard_input(endpoint))
         return min((limit for limit in limits if limit), default=0)
 
-    def _compact_required_result(self, endpoint: LLMEndpointModel, request: LLMRequestIR) -> LLMGenerationResult:
+    def _compact_required_result(self, endpoint: LLMEndpointModel, request: LLMRequestIR, *,
+                                 prepared: PreparedLLMRequest | None = None) -> LLMGenerationResult:
         response = _text_response("Context compaction is required before LLM invocation.", LLMFinishReason.COMPACT_REQUIRED)
+        advice = prepared.native_budget_advice if prepared is not None else None
         return LLMGenerationResult(
             response=response,
-            target_input_budget=self._target_input_budget(LLMEndpointSpec.from_value(endpoint), request.policy.max_output_tokens),
-            reserved_output_tokens=request.policy.max_output_tokens,
+            target_input_budget=(advice.generation_target if advice is not None
+                                 else self._target_input_budget(LLMEndpointSpec.from_value(endpoint), request.policy.max_output_tokens)),
+            reserved_output_tokens=advice.reserved_output if advice is not None else request.policy.max_output_tokens,
             preferred_endpoint_id=endpoint.endpoint_id,
             preferred_model_id=endpoint.model_id,
         )

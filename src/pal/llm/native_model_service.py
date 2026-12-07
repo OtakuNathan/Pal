@@ -26,7 +26,7 @@ from pal.llm.native_usage import UsageCommand, UsageReceipt
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.output_recovery import RecoveryPolicyInput, OutputRecoverySettings
 from pal.llm.ir import ContentPartIR, LLMMessageIR, LLMRequestIR, LLMResponseIR, LLMResponseDeltaKind, NativePresentationUpdate, NativeFrozenPreamble, NativeProjectedMessages, NativeCompactBatch, NativeCompactOutput, NativeCompactPayload, NativeCompactPrefix, NativeSealedCompactMarker, NativeHistoryBatch, NativeHistoryFacts, NativeHistoryProjection, NativePreviewReceipt, NativeReplayPayload, NativeReplayReceipt, NativeCallLocator, NativeIndexedTerminalReceipt, NativeTerminalParts, NativeTerminalPartsReceipt, NativeRightMessages, ReplayEnvelope, WireShape
-from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix
+from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix, NativeBudgetAdvice
 from pal.llm.serde import message_from_payload, semantic_message_to_payload, part_from_payload, request_from_payload, semantic_request_envelope, response_from_native_facts, response_from_payload
 from pal.llm.transport_contracts import LLMTransportError
 from pal.llm.response_evidence import NativeProviderEvidence
@@ -248,6 +248,7 @@ class NativeBudgetPlan:
     premium: bool
     terms: object | None = field(repr=False)
     source: weakref.ReferenceType[LLMRequestIR] | None = field(default=None, repr=False, compare=False)
+    advice: NativeBudgetAdvice | None = field(default=None, repr=False, compare=False)
 
 
 class NativeBudgetDecision(NamedTuple):
@@ -567,6 +568,7 @@ class NativeBudgetCounted(NativeCounted):
     target: int
     premium: bool
     count_failure: NativeFailure | None = None
+    advice: NativeBudgetAdvice | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -981,7 +983,9 @@ SwitchAdviceFacts = tuple[str, str, bool, bool, bool, bool, int, int, int]
 SwitchAssessmentValue = tuple[BudgetValue, BudgetValue, SwitchAdviceFacts]
 SwitchAssessmentReceipt = tuple[int, str, int, tuple[bool, bool, int, int], int, int]
 
-BudgetPlanValue = tuple[BudgetReceiptValue, int, int, int, bool, object | None]
+BudgetAdviceValue = tuple[bool, int, int]
+BudgetPlanValue = (tuple[BudgetReceiptValue, int, int, int, bool, object | None]
+                   | tuple[BudgetReceiptValue, int, int, int, bool, object | None, BudgetAdviceValue | None])
 MountValue = tuple[str, str, str, str, str, str, str, str, tuple[tuple[str, str], ...], bool, str, str]
 MountWireValue = MountValue | MountPinValue
 
@@ -2123,11 +2127,21 @@ class NativeModelHost:
             raise NativeBudgetError(BudgetCode.INVALID, "native compact preparation omitted its attempt")
         return decision, guard, prepared
 
+    @staticmethod
+    def _budget_advice(value: Any) -> NativeBudgetAdvice | None:
+        if value is None:
+            return None
+        if (type(value) is not tuple or len(value) != 3 or type(value[0]) is not bool
+                or any(type(n) is not int or n < 0 for n in value[1:])):
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native budget admission advice")
+        return NativeBudgetAdvice(*value)
+
     def catalogue_budget_receipt(self, endpoint: str, scope: str, boundary: NativeBoundaryValue,
                                  request: LLMRequestIR, value: PreparedBudgetValue, *,
                                  retain_usage: bool, retain_generate: bool) -> NativeBudgetReceipt:
         (planned, usage), seed = value
-        measured, physical, target, count, premium, terms = planned
+        measured, physical, target, count, premium, terms = planned[:6]
+        advice = self._budget_advice(planned[6]) if len(planned) == 7 else None
         # Reject the typed measurement before interpreting any successful input.
         if measured[0] != BudgetCode.OK:
             return self._budget_receipt(measured)
@@ -2135,12 +2149,13 @@ class NativeModelHost:
         if (usage is not None) != need_usage or (seed is not None) != retain_generate:
             raise NativeBudgetError(BudgetCode.INVALID, "native catalogue preparation omitted or added retained input")
         action = BudgetCountAction(count)
-        if (action is BudgetCountAction.LOCAL) != (terms is None):
+        if ((action is BudgetCountAction.LOCAL) != (terms is None)
+                or (action is BudgetCountAction.LOCAL) != (advice is not None)):
             raise NativeBudgetError(BudgetCode.INVALID, "inconsistent native catalogue count plan")
         prefix = NativeUsagePrefix(weakref.ref(request), (endpoint, scope), usage) if usage is not None else None
         generation = NativeGenerationInput(weakref.ref(request), endpoint, seed) if seed is not None else None
         source = weakref.ref(request) if terms is not None else None
-        return self._budget_receipt(measured, NativeBudgetPlan(physical, target, action, premium, terms, source), prefix, generation)
+        return self._budget_receipt(measured, NativeBudgetPlan(physical, target, action, premium, terms, source, advice), prefix, generation)
 
     def measure_budget(self, endpoint: str, scope: str, boundary: NativeBoundaryValue, request: LLMRequestIR,
                        *, replay_policy: ReplayGuard | None = None, limits: BudgetLimits | None = None,
@@ -2196,12 +2211,13 @@ class NativeModelHost:
             if handle is None:
                 raise NativeBudgetError(BudgetCode.INVALID, "native budget omitted its usage prefix")
             prefix = NativeUsagePrefix(weakref.ref(request), (endpoint, scope), handle)
-        measured, physical, target, count, premium, terms = planned
+        measured, physical, target, count, premium, terms = planned[:6]
+        advice = self._budget_advice(planned[6]) if len(planned) == 7 else None
         action = BudgetCountAction(count)
         if (action is BudgetCountAction.LOCAL) != (terms is None):
             raise NativeBudgetError(BudgetCode.INVALID, "inconsistent native budget count plan")
         source = weakref.ref(request) if self.retains_count_input and terms is not None else None
-        return self._budget_receipt(measured, NativeBudgetPlan(physical, target, action, premium, terms, source), prefix, generation)
+        return self._budget_receipt(measured, NativeBudgetPlan(physical, target, action, premium, terms, source, advice), prefix, generation)
 
     def settle_budget(self, plan: NativeBudgetPlan, count: int | None) -> NativeBudgetDecision:
         if plan.terms is None or self._settle_count is None:
@@ -2634,14 +2650,15 @@ class NativeModelHost:
             raise LLMTransportError("invalid native budget count receipt")
         if len(value) == 3:  # Test-only older native ABI.
             return NativeBudgetCounted(*value)
-        if len(value) != 5:
+        if len(value) not in (5, 6):
             raise LLMTransportError("invalid native budget count receipt")
-        estimate, target, premium, high, failure = value
+        estimate, target, premium, high, failure = value[:5]
+        advice = NativeModelHost._budget_advice(value[5]) if len(value) == 6 else None
         if (any(type(n) is not int or n < 0 for n in (estimate, target, high)) or type(premium) is not bool
                 or high and failure is None):
             raise LLMTransportError("invalid native budget count settlement")
         return NativeBudgetCounted((high << 64) | estimate, target, premium,
-                                   _failure(failure) if failure is not None else None)
+                                   _failure(failure) if failure is not None else None, advice)
 
     def open_retained_count(self, request: LLMRequestIR, plan: NativeBudgetPlan, config: EndpointConfiguration, *,
                             timeout_ms: int, poll: bool, left: NativeLeftToken | None, skip: int, preamble: str,

@@ -86,6 +86,13 @@ class NativeGenerationInput:
     handle: object = field(repr=False)
 
 
+@dataclass(frozen=True, slots=True)
+class NativeBudgetAdvice:
+    compact_required: bool
+    generation_target: int
+    reserved_output: int
+
+
 @dataclass(frozen=True)
 class PreparedLLMRequest:
     endpoint: LLMEndpointSpec
@@ -98,9 +105,12 @@ class PreparedLLMRequest:
 
     switch_history_incompatible: bool = field(default=False, kw_only=True)
     native_replay_guard: NativeReplayGuard | None = field(default=None, repr=False, compare=False, kw_only=True)
+    native_budget_advice: NativeBudgetAdvice | None = field(default=None, repr=False, compare=False, kw_only=True)
 
     @property
     def compact_required(self) -> bool:
+        if self.native_budget_advice is not None:
+            return self.native_budget_advice.compact_required
         return (
             self.target_input_budget > 0
             and self.estimated_input_tokens > self.target_input_budget

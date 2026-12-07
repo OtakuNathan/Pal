@@ -399,3 +399,48 @@ def test_catalogue_compact_preparation_matches_portable(native_module, tmp_path,
         server.shutdown()
         server.server_close()
         worker.join(2)
+
+
+def test_catalogue_generation_compact_verdict_is_native(native_module, tmp_path, monkeypatch):
+    import asyncio
+    from pal.llm.contracts import LLMPreflightRequest, collect_generation
+    from pal.llm.ir import LLMFinishReason
+    from tests.test_model_switch import Settings
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("native generation recomputed its compact verdict or submitted provider bytes")
+
+    host = NativeModelHost(native_module)
+    host.configure_secrets(tmp_path)
+    settings = NativeRuntimeSettingsRepository(host, prepare_database(tmp_path / "settings.sqlite"))
+    settings.set_active_llm_endpoint_id("a")
+    source = endpoint("a", model="fixture-model", wire_shape="openai_completion",
+                      context_window=128, max_output_tokens=128, supports_streaming=False)
+    invoker = ShapeEndpointInvoker(
+        transport=DirectEndpointTransport(credential_resolver=forbidden), native_model_host=host,
+        native_model_auto=True, native_model_required=True, native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    native = LLMRuntime(EndpointResolver(endpoints=(source,)), settings, endpoint_invoker=invoker,
+                        config=RuntimeConfig(runtime_root=tmp_path))
+    oracle = LLMRuntime(EndpointResolver(endpoints=(source,)), Settings("a"),
+                        endpoint_invoker=ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden)))
+    request = LLMRequestIR((LLMMessageIR(MessageRole.USER, (TextPartIR("bounded input " * 400),), message_id="u"),),
+                           (), GenerationPolicyIR(128))
+    try:
+        prepared = native._compile_request(source, request)
+        assert prepared.native_budget_advice is not None
+        assert prepared.native_budget_advice.compact_required
+        assert prepared.native_budget_advice.reserved_output == 128
+        expected = oracle._generate_response(request)
+        assert expected.response.finish_reason is LLMFinishReason.COMPACT_REQUIRED
+        monkeypatch.setattr(native, "_target_input_budget", forbidden)
+        for actual in (native._generate_response(request), asyncio.run(collect_generation(native.generate(request)))):
+            assert actual.response.finish_reason is expected.response.finish_reason
+            assert actual.target_input_budget == expected.target_input_budget
+            assert actual.reserved_output_tokens == expected.reserved_output_tokens
+        left = oracle._preflight_response(LLMPreflightRequest(request))
+        right = native._preflight_response(LLMPreflightRequest(request))
+        assert (right.status, right.target_input_budget, right.reserved_output_tokens) == (
+            left.status, left.target_input_budget, left.reserved_output_tokens)
+    finally:
+        native.close()
+        oracle.close()

@@ -10,6 +10,9 @@ inline Decision priced(Tokens estimate, Tokens target, Tokens threshold, Tokens 
   bool premium = threshold && estimate > threshold;
   return {Code::ok, estimate, premium ? physical : target, premium};
 }
+inline Admission admit(AdmissionBasis basis, Tokens estimate, Tokens target, unsigned estimate_high = 0) noexcept {
+  return {target != 0 && (estimate_high != 0 || estimate > target), basis};
+}
 struct MeasuredBudget {
   Reply measured;
   Limits limits;
@@ -29,6 +32,10 @@ inline Planned choose_count(BoundedBudget bounded) noexcept {
   auto [input, margin, physical, target] = bounded;
   auto [measured, limits] = input;
   auto threshold = limits.compact ? limits.standard : 0;
+  // Generation's compact advice has historically exposed the unadjusted
+  // target while preflight uses the verified count or conservative bound.
+  // Retain both values on the same native policy receipt.
+  AdmissionBasis admission{target, limits.reserved_output};
   auto floor = std::max<Tokens>(1, remaining(target, margin));
   auto gap = remaining(floor, measured.estimate);
   // Compare 3 * growth >= gap without overflowing the token domain.
@@ -36,11 +43,11 @@ inline Planned choose_count(BoundedBudget bounded) noexcept {
   bool required = measured.native_window && !measured.matched;
   if(limits.verify && limits.counter && (near || required || measured.uncertain))
     return {measured, Plan{physical, target, false, required ? CountAction::required : CountAction::probe,
-                           CountTerms{physical, target, threshold, margin, measured.estimate, measured.growth, measured.uncertain, required}}};
+                           CountTerms{physical, target, threshold, margin, measured.estimate, measured.growth, measured.uncertain, required, admission}}};
   if(limits.verify && !limits.counter && limits.standard && (!physical || limits.standard <= physical))
     target = std::min(target, std::max<Tokens>(1, remaining(limits.standard, margin)));
   auto result = priced(measured.estimate, target, threshold, physical);
-  return {measured, Plan{physical, result.target, result.premium}};
+  return {measured, Plan{physical, result.target, result.premium, CountAction::local, {}, admit(admission, result.estimate, result.target)}};
 }
 inline constexpr auto preflight_policy = flux_foundry::make_blueprint<MeasuredBudget, Reply>() | flux_foundry::transform(&bind_limits) |
                                          flux_foundry::transform(&choose_count) | flux_foundry::end();
@@ -58,7 +65,7 @@ template <class Done> void plan_budget(Reply measured, Limits limits, Done done)
 }
 inline CountSettlement settle_provider_count(CountTerms terms, Tokens count) noexcept {
   auto decision = priced(count, terms.target, terms.premium_threshold, terms.physical);
-  return {count, decision.target, decision.premium};
+  return {count, decision.target, decision.premium, 0, {}, admit(terms.admission, count, decision.target)};
 }
 inline Decision settle_budget(CountResult result) noexcept {
   auto t = result.terms;
@@ -82,7 +89,8 @@ inline std::variant<CountSettlement, Failure> settle_count_failure(CountTerms te
   if(terms.required || failure.kind == FailureKind::closed) return failure;
   auto decision = settle_budget({terms, {}});
   if(decision.code != Code::ok) return failure;
-  return CountSettlement{decision.estimate, decision.target, decision.premium, decision.estimate_high, std::move(failure)};
+  return CountSettlement{decision.estimate,      decision.target,    decision.premium,
+                         decision.estimate_high, std::move(failure), admit(terms.admission, decision.estimate, decision.target, decision.estimate_high)};
 }
 
 }

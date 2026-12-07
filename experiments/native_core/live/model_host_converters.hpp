@@ -1182,12 +1182,18 @@ template <> struct py_backend::converter<::pal::native_v1::model::OwnedSuccessor
   }
 };
 namespace model_host_py_detail {
+inline PyObject* admission_value(std::optional<m::budget::Admission> value) {
+  if(!value) return Py_NewRef(Py_None);
+  return history_py_detail::checked(
+      Py_BuildValue("(ONN)", value->compact_required ? Py_True : Py_False, number(value->basis.generation_target), number(value->basis.reserved_output)));
+}
 inline PyObject* planned_value(py_backend::context_t& ctx, m::budget::Planned const& value, PyObject* pending) {
   auto const& p = value.policy;
   py_backend::object_ref terms(pending, py_backend::ref_policy::owned);
   if(!terms.get()) return nullptr;
-  return history_py_detail::checked(Py_BuildValue("(NNNiNN)", py_backend::converter<m::budget::Reply>::to(ctx, value.measured), number(p.physical),
-                                                  number(p.target), static_cast<int>(p.count), PyBool_FromLong(p.premium), terms.release()));
+  return history_py_detail::checked(Py_BuildValue("(NNNiNNN)", py_backend::converter<m::budget::Reply>::to(ctx, value.measured), number(p.physical),
+                                                  number(p.target), static_cast<int>(p.count), PyBool_FromLong(p.premium), terms.release(),
+                                                  admission_value(p.admission)));
 }
 }
 template <> struct py_backend::converter<::pal::native_v1::model::budget::Planned> {
@@ -2082,8 +2088,8 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::CountS
   static PyObject* to(context_t& ctx, ::pal::native_v1::model::budget::CountSettlement value) {
     using namespace model_host_py_detail;
     auto error = value.count_failure ? failure(ctx, *value.count_failure) : Py_NewRef(Py_None);
-    return history_py_detail::checked(
-        Py_BuildValue("(NNOIN)", number(value.input_tokens), number(value.target), value.premium ? Py_True : Py_False, value.estimate_high, error));
+    return history_py_detail::checked(Py_BuildValue("(NNOINN)", number(value.input_tokens), number(value.target), value.premium ? Py_True : Py_False,
+                                                    value.estimate_high, error, admission_value(value.admission)));
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::HostBudgetOpening> {

@@ -294,15 +294,24 @@ struct PlanningInput {
   Limits limits;
 };
 enum class CountAction { local, probe, required };
+struct AdmissionBasis {
+  Tokens generation_target{}, reserved_output{};
+};
+struct Admission {
+  bool compact_required;
+  AdmissionBasis basis;
+};
 struct CountTerms {
   Tokens physical, target, premium_threshold, margin, estimate, growth;
   bool uncertain, required;
+  AdmissionBasis admission{};
 };
 struct Plan {
   Tokens physical{}, target{};
   bool premium{};
   CountAction count = CountAction::local;
   std::optional<CountTerms> terms{};
+  std::optional<Admission> admission{};
 };
 struct Planned {
   Reply measured;
@@ -313,6 +322,7 @@ struct CountSettlement {
   bool premium;
   unsigned estimate_high = 0;
   std::optional<Failure> count_failure;
+  std::optional<Admission> admission{};
 };
 struct SourcePrice {
   Tokens standard;
