@@ -3,10 +3,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import Any, Mapping, Protocol, cast
+from typing import Any, Iterable, Mapping, Protocol, cast
 
 from pal.memory.contracts import CompactionReceipt
-from pal.memory.persistence.journal_wire import _pack_native
+from pal.memory.persistence.contracts import MemoryMetadataRecord, MemoryMetadataWrite
+from pal.memory.persistence.journal_wire import _pack_native, _unpack_native
 
 
 class MetadataCode(IntEnum):
@@ -22,14 +23,13 @@ class MetadataCode(IntEnum):
     INVALID_LEGACY_PROJECTION = 9
 
 
-CompactionRecord = tuple[str, str, int, int, str, str, str, int,
-                         tuple[str, ...], tuple[str, ...], str, str]
-MetadataReceipt = tuple[int, str, int, tuple[str, ...], tuple[CompactionRecord, ...]]
+MetadataReceipt = tuple[int, str, int, tuple[str, ...], tuple[MemoryMetadataRecord, ...]]
 
 
 class MetadataModule(Protocol):
     def decode_memory_checkpoint_metadata(self, value: bytes) -> MetadataReceipt: ...
     def decode_retired_memory_checkpoint_metadata(self, value: bytes) -> MetadataReceipt: ...
+    def encode_memory_checkpoint_metadata(self, query: MemoryMetadataWrite) -> tuple[int, bytes]: ...
 
 
 @dataclass(frozen=True)
@@ -63,11 +63,13 @@ class NativeMemoryCheckpointMetadata:
     def __init__(self, module: object, *, retire_legacy_projection: bool = False) -> None:
         symbol = ("decode_retired_memory_checkpoint_metadata" if retire_legacy_projection
                   else "decode_memory_checkpoint_metadata")
-        if not callable(getattr(module, symbol, None)):
+        if (not callable(getattr(module, symbol, None))
+                or not callable(getattr(module, "encode_memory_checkpoint_metadata", None))):
             raise RuntimeError("native memory checkpoint metadata contract unavailable")
         native = cast(MetadataModule, module)
         self._decode = (native.decode_retired_memory_checkpoint_metadata if retire_legacy_projection
                         else native.decode_memory_checkpoint_metadata)
+        self._encode = native.encode_memory_checkpoint_metadata
         self._retires_legacy_projection = retire_legacy_projection
         self._fields = frozenset(("context_epoch", "compaction_receipts", "background_handoff_ids"))
         if retire_legacy_projection:
@@ -106,3 +108,22 @@ class NativeMemoryCheckpointMetadata:
             raise ValueError("memory runtime snapshot metadata is invalid")
         return MemoryCheckpointFacts(epoch, {row[0]: CompactionReceipt(*row) for row in rows},
                                      frozenset(background))
+
+
+    @staticmethod
+    def write_query(epoch: int, background: Iterable[str],
+                    receipts: Iterable[CompactionReceipt]) -> MemoryMetadataWrite:
+        # The DTO carries the existing values, not a second schema mapping.
+        return (epoch, tuple(background), tuple(
+            (row.op_id, row.status, row.epoch_before, row.epoch_after, row.summary_source_id,
+             row.source_stamp, row.successor_turn_id, row.successor_revision, row.removed_turn_ids,
+             row.removed_result_refs, row.cleanup_status, row.created_at) for row in receipts))
+
+    def encode_payload(self, query: MemoryMetadataWrite) -> dict[str, Any]:
+        code, packed = self._encode(query)
+        if code != 0:
+            raise ValueError(f"native memory checkpoint metadata encoding refused ({code})")
+        value = _unpack_native(packed)
+        if not isinstance(value, dict):
+            raise ValueError("native memory checkpoint metadata returned an invalid payload")
+        return {key: value[key] for key in ("context_epoch", "background_handoff_ids", "compaction_receipts")}

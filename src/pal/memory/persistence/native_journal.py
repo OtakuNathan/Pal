@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Callable, Protocol, cast
 
 from pal.foundation.encryption import _load_or_create_runtime_master_key, _read_runtime_master_key
-from pal.memory.persistence.contracts import EMPTY_HISTORY_CURSOR, HistoryCursor, NativeHistoryCapture
+from pal.memory.persistence.contracts import EMPTY_HISTORY_CURSOR, HistoryCursor, NativeHistoryCapture, MemoryMetadataWrite
 from pal.memory.persistence.journal_fence import HEAD_NAME, entry_exists, journal_fence, mapped_present
 from pal.memory.persistence.journal_wire import JournalCode, MappedJournalError, WriteExtent, _pack_native, _unpack_native
 
@@ -21,6 +21,7 @@ class BlockingBinding(Protocol):
     def save(self, snapshot: bytes, rebase: bool) -> Receipt: ...
     def reset(self, snapshot: bytes) -> Receipt: ...
     def save_history(self, shell: bytes, capture: bytes, rebase: bool) -> Receipt: ...
+    def save_history_metadata(self, shell: bytes, capture: bytes, metadata: MemoryMetadataWrite, rebase: bool) -> Receipt: ...
 
 
 class AsyncBinding(Protocol):
@@ -29,6 +30,7 @@ class AsyncBinding(Protocol):
     def submit_read(self) -> AdmissionReceipt: ...
     def submit_save(self, snapshot: bytes, rebase: bool) -> AdmissionReceipt: ...
     def submit_history(self, shell: bytes, capture: bytes, rebase: bool) -> AdmissionReceipt: ...
+    def submit_history_metadata(self, shell: bytes, capture: bytes, metadata: MemoryMetadataWrite, rebase: bool) -> AdmissionReceipt: ...
     def submit_reset(self, snapshot: bytes) -> AdmissionReceipt: ...
     def take(self, ticket: int) -> CompletionReceipt: ...
     def close_async(self) -> Receipt: ...
@@ -38,6 +40,7 @@ class NativeJournalModule(Protocol):
     PERSISTENCE_V2_ENABLED: int
     PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED: int
     HISTORY_CHECKPOINT_DELTA_ENABLED: int
+    PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED: int
     PERSISTENCE_ASYNC_ENABLED: int
     def ResidentJournal(self, root: str, key: bytes, read_only: bool) -> BlockingBinding: ...
     def AsyncResidentJournal(self, root: str, key: bytes, read_only: bool) -> AsyncBinding: ...
@@ -63,6 +66,8 @@ class NativeMappedJournalStore:
                 raise RuntimeError("native persistence requires a history delta-enabled extension") from exc
             if history_enabled != 1:
                 raise RuntimeError("native persistence requires a history delta-enabled extension")
+            if getattr(module, "PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 0) != 1:
+                raise RuntimeError("native persistence requires typed memory checkpoint metadata")
         if async_mode:
             try:
                 async_enabled = module.PERSISTENCE_ASYNC_ENABLED
@@ -211,8 +216,11 @@ class NativeMappedJournalStore:
     def save_history(self, shell: dict[str, Any], capture: NativeHistoryCapture, *, rebase: bool = False) -> bool:
         binding = self._require_blocking()
         self._history_cursor = EMPTY_HISTORY_CURSOR
-        changed, _ = self._receipt(binding.save_history(
-            _pack_native(shell), capture.payload, rebase))
+        packed = _pack_native(shell)
+        metadata = capture.memory_metadata
+        receipt = (binding.save_history(packed, capture.payload, rebase) if metadata is None
+                   else binding.save_history_metadata(packed, capture.payload, metadata, rebase))
+        changed, _ = self._receipt(receipt)
         self._history_cursor = capture.cursor
         return changed
 
@@ -247,7 +255,11 @@ class NativeMappedJournalStore:
     async def save_history_async(self, shell: dict[str, Any], capture: NativeHistoryCapture, *, rebase: bool = False) -> bool:
         self._history_cursor = EMPTY_HISTORY_CURSOR
         packed = _pack_native(shell)
-        changed, _ = await self._submit(lambda binding: binding.submit_history(packed, capture.payload, rebase))
+        metadata = capture.memory_metadata
+        if metadata is None:
+            changed, _ = await self._submit(lambda binding: binding.submit_history(packed, capture.payload, rebase))
+        else:
+            changed, _ = await self._submit(lambda binding: binding.submit_history_metadata(packed, capture.payload, metadata, rebase))
         self._history_cursor = capture.cursor
         return changed
 

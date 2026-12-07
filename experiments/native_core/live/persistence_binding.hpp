@@ -47,11 +47,18 @@ public:
     Unlock unlock;
     return lane_ ? lane_->save_history(std::move(shell), std::move(history), rebase) : Reply{{Code::invalid}};
   }
+  Reply save_history_metadata(Packed shell, Packed history, ::pal::native_v1::persistence::memory_metadata::WriteQuery metadata, bool rebase) noexcept {
+    Unlock unlock;
+    return lane_ ? lane_->save_history_metadata(std::move(shell), std::move(history), std::move(metadata), rebase) : Reply{{Code::invalid}};
+  }
   int wake_fd() const noexcept { return lane_ ? lane_->wake_fd() : -1; }
   Admission submit_read() noexcept { return lane_ ? lane_->submit_read() : Admission{{Code::invalid}}; }
   Admission submit_save(Packed value, bool rebase) noexcept { return lane_ ? lane_->submit_save(std::move(value), rebase) : Admission{{Code::invalid}}; }
   Admission submit_history(Packed shell, Packed history, bool rebase) noexcept {
     return lane_ ? lane_->submit_history(std::move(shell), std::move(history), rebase) : Admission{{Code::invalid}};
+  }
+  Admission submit_history_metadata(Packed shell, Packed history, ::pal::native_v1::persistence::memory_metadata::WriteQuery metadata, bool rebase) noexcept {
+    return lane_ ? lane_->submit_history_metadata(std::move(shell), std::move(history), std::move(metadata), rebase) : Admission{{Code::invalid}};
   }
   Admission submit_reset(Packed value) noexcept { return lane_ ? lane_->submit_reset(std::move(value)) : Admission{{Code::invalid}}; }
   Taken take(Number ticket) noexcept {

@@ -38,4 +38,15 @@ struct Receipt {
   std::vector<CompactionRecord> receipts;
 };
 [[nodiscard]] Receipt decode(Query query) noexcept;
+struct WriteQuery {
+  std::uint64_t context_epoch{};
+  std::vector<std::string> background_ids;
+  std::vector<CompactionRecord> receipts;
+};
+enum class EncodeCode { ok, invalid, overflow };
+struct Encoded {
+  EncodeCode code = EncodeCode::ok;
+  std::vector<unsigned char> bytes;
+};
+[[nodiscard]] Encoded encode(WriteQuery query) noexcept;
 }

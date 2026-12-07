@@ -14,7 +14,7 @@ from pal.llm.serde import message_from_payload, message_to_payload
 from pal.llm.replay_acceptance import is_legacy_uncommitted_reasoning
 from pal.memory.contracts import CompactionReceipt, L2Entry
 from pal.memory.native_checkpoint_metadata import NativeMemoryCheckpointMetadata
-from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture, NativeArchiveRows, NativeArchiveCapture
+from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture, NativeArchiveRows, NativeArchiveCapture, MemoryMetadataWrite
 from pal.memory.persistence.journal_wire import unpack_complete_history
 from pal.memory.service import MemoryService
 from pal.memory.turn_ir import L1TurnIR, L1TurnState, L1TurnStore, _repair_replay, retain_assistant_drafts
@@ -244,7 +244,10 @@ class MemoryRuntimeStatePort:
 
     def snapshot_native_history(self, prior: HistoryCursor) -> tuple[Mapping[str, Any], NativeHistoryCapture]:
         capture = self.service.l1_store.turns.checkpoint_native(prior)
-        return self._snapshot_shell([]), capture
+        metadata = self._native_metadata_query()
+        if metadata is not None:
+            capture = replace(capture, memory_metadata=metadata)
+        return self._snapshot_shell([], detached_metadata=metadata is not None), capture
 
     def snapshot_native_archive_state(self, prior: HistoryCursor) -> tuple[Mapping[str, Any], NativeArchiveCapture]:
         capture = self.service.l1_store.turns.capture_native_archive(prior, identities_only=True)
@@ -252,9 +255,19 @@ class MemoryRuntimeStatePort:
             raise RuntimeError("native archive checkpoint requires the native L1 owner")
         # The existing journal consumes its revision-bound history directly.
         # Archive reconciliation uses detached rows/index from that capture.
-        return self._snapshot_shell([]), capture
+        metadata = self._native_metadata_query()
+        if metadata is not None:
+            capture = replace(capture, history=replace(capture.history, memory_metadata=metadata))
+        return self._snapshot_shell([], detached_metadata=metadata is not None), capture
 
-    def _snapshot_shell(self, turns: list[dict[str, Any]]) -> Mapping[str, Any]:
+    def _native_metadata_query(self) -> MemoryMetadataWrite | None:
+        if self.native_checkpoint_metadata is None:
+            return None
+        return self.native_checkpoint_metadata.write_query(
+            int(self.service.context_epoch or 0), self.service.background_handoff_ids,
+            self.service.compaction_receipts.values())
+
+    def _snapshot_shell(self, turns: list[dict[str, Any]], *, detached_metadata: bool = False) -> Mapping[str, Any]:
         store = self.service.l2_store
         projection = {} if store is None else {
             "l2_entries": [_entry_to_payload(entry) for entry in store.items.values()],
@@ -270,16 +283,26 @@ class MemoryRuntimeStatePort:
                 for key, state in store.heat_registry.items()
             },
         }
+        if detached_metadata:
+            metadata = {}
+        elif self.native_checkpoint_metadata is not None:
+            query = self._native_metadata_query()
+            assert query is not None
+            metadata = self.native_checkpoint_metadata.encode_payload(query)
+        else:
+            metadata = {
+                "context_epoch": int(self.service.context_epoch or 0),
+                "background_handoff_ids": sorted(self.service.background_handoff_ids),
+                "compaction_receipts": {
+                    receipt.op_id: _receipt_to_payload(receipt)
+                    for receipt in self.service.compaction_receipts.values()
+                },
+            }
         return {
             "l1_turns": turns,
             **projection,
             **({"role_recall_refs": dict(self.service.role_recall_refs)} if self.service.role_recall_refs is not None else {}),
-            "context_epoch": int(self.service.context_epoch or 0),
-            "background_handoff_ids": sorted(self.service.background_handoff_ids),
-            "compaction_receipts": {
-                receipt.op_id: _receipt_to_payload(receipt)
-                for receipt in self.service.compaction_receipts.values()
-            },
+            **metadata,
             # H02: the two-segment authority travels with the turns — without
             # it a restored process would see every turn uncut and lose the
             # incarnation/left-generation chain the projections rebase on.

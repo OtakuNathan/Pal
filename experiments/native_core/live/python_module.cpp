@@ -146,6 +146,11 @@ decode_retired_memory_checkpoint_metadata(::pal::native_v1::persistence::memory_
   value.projection = ::pal::native_v1::persistence::memory_metadata::Projection::retired;
   return ::pal::native_v1::persistence::memory_metadata::decode(std::move(value));
 }
+inline ::pal::native_v1::persistence::memory_metadata::Encoded
+encode_memory_checkpoint_metadata(::pal::native_v1::persistence::memory_metadata::WriteQuery value) {
+  WithoutGil unlock;
+  return ::pal::native_v1::persistence::memory_metadata::encode(std::move(value));
+}
 inline ::pal::native_v1::persistence::archive::Receipt plan_archive_reconciliation(::pal::native_v1::persistence::archive::Query value) {
   WithoutGil unlock;
   return ::pal::native_v1::persistence::archive::plan(std::move(value));
@@ -872,6 +877,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::export_validate_resident_header(*state->context, module, portal::pal_live::validate_resident_header);
     portal::export_decode_memory_checkpoint_metadata(*state->context, module, portal::pal_live::decode_memory_checkpoint_metadata);
     portal::export_decode_retired_memory_checkpoint_metadata(*state->context, module, portal::pal_live::decode_retired_memory_checkpoint_metadata);
+    portal::export_encode_memory_checkpoint_metadata(*state->context, module, portal::pal_live::encode_memory_checkpoint_metadata);
     portal::export_plan_archive_reconciliation(*state->context, module, portal::pal_live::plan_archive_reconciliation);
     portal::export_admit_archive_batch(*state->context, module, portal::pal_live::admit_archive_batch);
     portal::export_plan_authenticated_archive_reconciliation(*state->context, module, portal::pal_live::plan_authenticated_archive_reconciliation);
@@ -951,6 +957,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "PERSISTENCE_V2_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_ASYNC_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "IDENTITY_PROJECTION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "IDENTITY_REPOSITORY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "RUNTIME_CONFIG_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "RESIDENT_MANIFEST_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "REPLY_STREAM_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "FROZEN_MODEL_TOOLS_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_NOEXCEPT_ENABLED", model_noexcept) != 0 ||

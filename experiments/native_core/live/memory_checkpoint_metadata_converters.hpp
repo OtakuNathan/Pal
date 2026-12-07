@@ -34,4 +34,39 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::memory_m
                                                     static_cast<unsigned long long>(value.context_epoch), strings_to(ctx, value.background_ids), records));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::persistence::memory_metadata::WriteQuery> {
+  static optional<::pal::native_v1::persistence::memory_metadata::WriteQuery> from(context_t& ctx, PyObject* value) {
+    using namespace ::pal::native_v1::persistence::memory_metadata;
+    using namespace catalog_py_detail;
+    if(!tuple(value, 3)) return {};
+    auto epoch = history_py_detail::integer(PyTuple_GET_ITEM(value, 0));
+    auto ids = strings(ctx, PyTuple_GET_ITEM(value, 1));
+    auto* rows = PyTuple_GET_ITEM(value, 2);
+    if(!epoch || !ids || !PyTuple_CheckExact(rows)) return {};
+    WriteQuery query{*epoch, std::move(*ids), {}};
+    query.receipts.reserve(PyTuple_GET_SIZE(rows));
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(rows); ++i) {
+      auto* row = PyTuple_GET_ITEM(rows, i);
+      if(!tuple(row, 12)) return {};
+      auto op = text(ctx, PyTuple_GET_ITEM(row, 0)), status = text(ctx, PyTuple_GET_ITEM(row, 1));
+      auto before = history_py_detail::integer(PyTuple_GET_ITEM(row, 2)), after = history_py_detail::integer(PyTuple_GET_ITEM(row, 3));
+      auto summary = text(ctx, PyTuple_GET_ITEM(row, 4)), stamp = text(ctx, PyTuple_GET_ITEM(row, 5)), successor = text(ctx, PyTuple_GET_ITEM(row, 6));
+      auto revision = history_py_detail::integer(PyTuple_GET_ITEM(row, 7));
+      auto turns = strings(ctx, PyTuple_GET_ITEM(row, 8)), refs = strings(ctx, PyTuple_GET_ITEM(row, 9));
+      auto cleanup = text(ctx, PyTuple_GET_ITEM(row, 10)), created = text(ctx, PyTuple_GET_ITEM(row, 11));
+      if(!op || !status || !before || !after || !summary || !stamp || !successor || !revision || !turns || !refs || !cleanup || !created) return {};
+      query.receipts.push_back({std::move(*op), std::move(*status), *before, *after, std::move(*summary), std::move(*stamp), std::move(*successor), *revision,
+                                std::move(*turns), std::move(*refs), std::move(*cleanup), std::move(*created)});
+    }
+    return optional<WriteQuery>(std::move(query));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::persistence::memory_metadata::Encoded> {
+  static PyObject* to(context_t&, ::pal::native_v1::persistence::memory_metadata::Encoded value) {
+    return history_py_detail::checked(
+        Py_BuildValue("(iN)", static_cast<int>(value.code),
+                      history_py_detail::checked(PyBytes_FromStringAndSize(reinterpret_cast<char const*>(value.bytes.data()), value.bytes.size()))));
+  }
+};
+
 }

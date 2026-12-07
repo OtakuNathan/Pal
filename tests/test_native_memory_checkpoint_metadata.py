@@ -163,3 +163,97 @@ def test_retired_native_projection_cannot_bind_a_real_l2_or_role_owner(native_mo
     for service in (MemoryService(), MemoryService(l2_store=None, role_recall_refs={})):
         with pytest.raises(ValueError, match="without L2 or a role ledger"):
             MemoryRuntimeStatePort(service, native_checkpoint_metadata=native)
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+@pytest.mark.parametrize("archive", [False, True])
+def test_typed_memory_metadata_written_directly_on_journal_lane(native_module, table_factory, tmp_path, monkeypatch, async_mode, archive):
+    import asyncio
+    from types import SimpleNamespace
+    from pal.core.runtime_state import RuntimeSnapshotCoordinator, RuntimeSnapshotIdentity
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.contracts import CompactionReceipt
+    from pal.memory.turn_ir import L1TurnIR, L1TurnState
+    from pal.memory.persistence.native_journal import NativeMappedJournalStore
+    from pal.memory.persistence.mapped_journal import MappedJournalStore
+    from pal.memory.persistence.journal_wire import MappedJournalError
+
+    service = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)), l2_store=None)
+    service.l1_store.turns.append(L1TurnIR(
+        "history", (LLMMessageIR(MessageRole.USER, (TextPartIR("text"),), message_id="u"),), L1TurnState.SETTLED))
+    service.history_root.owner_state()
+    service.context_epoch = 7
+    service.background_handoff_ids = {"z", "a", "中文"}
+    service.compaction_receipts = {"op": CompactionReceipt(
+        "op", "installed", 5, 7, "summary", "source", "successor", 2, ("old",), ("snapshot",), "pending", "time")}
+    portable = MemoryRuntimeStatePort(service)
+    codec = NativeMemoryCheckpointMetadata(native_module, retire_legacy_projection=True)
+    port = MemoryRuntimeStatePort(service, native_checkpoint_metadata=codec)
+    expected = portable.snapshot_state()
+    assert port.snapshot_state() == expected
+    registry = SimpleNamespace(modules={"memory": SimpleNamespace(runtime_state_port=port)})
+    coordinator = RuntimeSnapshotCoordinator(registry)
+    identity = RuntimeSnapshotIdentity("pal:resident", "pal:resident", "resident_compact", 1, 1, "spec")
+    store = NativeMappedJournalStore(tmp_path, native_module, history_delta=True, async_mode=async_mode)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("native journal write materialized the Python memory metadata dictionary")
+    monkeypatch.setattr(codec, "encode_payload", forbidden)
+    monkeypatch.setattr("pal.memory.runtime_state._receipt_to_payload", forbidden)
+    async def capture_once():
+        if archive:
+            shell, capture = await coordinator.snapshot_native_archive(identity, store.history_cursor)
+            return shell, capture.history
+        return await coordinator.snapshot_native_history(identity, store.history_cursor)
+    async def save(shell, capture, *, rebase=False):
+        if async_mode:
+            return await store.save_history_async(shell, capture, rebase=rebase)
+        return store.save_history(shell, capture, rebase=rebase)
+    async def run():
+        shell, capture = await capture_once()
+        memory = shell["modules"]["memory"]["payload"]
+        assert not set(memory).intersection({"context_epoch", "background_handoff_ids", "compaction_receipts"})
+        assert capture.memory_metadata is not None
+        assert await save(shell, capture)
+        assert MappedJournalStore(tmp_path, read_only=True).read()["modules"]["memory"]["payload"] == expected
+        # A metadata-only change is persisted without materializing history.
+        service.context_epoch = 8
+        service.background_handoff_ids.add("new")
+        shell, capture = await capture_once()
+        assert msgpack.unpackb(capture.payload, raw=False)["changed"] == []
+        assert await save(shell, capture)
+        actual = MappedJournalStore(tmp_path, read_only=True).read()["modules"]["memory"]["payload"]
+        assert actual == {**expected, "context_epoch": 8,
+                          "background_handoff_ids": sorted(service.background_handoff_ids)}
+        before = store.sequence
+        shell, capture = await capture_once()
+        assert not await save(shell, capture)
+        assert store.sequence == before
+        shell, capture = await capture_once()
+        assert await save(shell, capture, rebase=True)
+        assert store.sequence == before + 1
+        assert MappedJournalStore(tmp_path, read_only=True).read()["modules"]["memory"]["payload"] == actual
+        before = store.sequence
+        shell, capture = await capture_once()
+        shell["modules"]["memory"]["payload"]["context_epoch"] = 99
+        with pytest.raises(MappedJournalError, match="invalid"):
+            await save(shell, capture)
+        assert store.sequence == before
+        assert MappedJournalStore(tmp_path, read_only=True).read()["modules"]["memory"]["payload"] == actual
+    try:
+        asyncio.run(run())
+    finally:
+        store.close()
+
+
+def test_native_memory_metadata_writer_preserves_payload_values(native_module):
+    from pal.memory.contracts import CompactionReceipt
+    from pal.memory.runtime_state import _receipt_to_payload
+
+    first = CompactionReceipt("z", "state", 2, 3, "", "stamp", "next", 0,
+                              ("中文", "a\0b"), (), "pending", "time")
+    second = CompactionReceipt("a", "state", 2, 3, "", "stamp", "next", 2**64 - 1, (), (), "ok", "")
+    writer = NativeMemoryCheckpointMetadata(native_module)
+    payload = writer.encode_payload(writer.write_query(7, ["z", "中文", "a"], [first, second]))
+    assert payload == {"context_epoch": 7, "background_handoff_ids": sorted(["z", "中文", "a"]),
+                       "compaction_receipts": {row.op_id: _receipt_to_payload(row) for row in (first, second)}}

@@ -748,6 +748,10 @@ BEGIN_CALLABLE_GROUP(decode_retired_memory_checkpoint_metadata)
     DECL_CALLABLE(::pal::native_v1::persistence::memory_metadata::Receipt, ::pal::native_v1::persistence::memory_metadata::Query)
 END_CALLABLE_GROUP
 
+BEGIN_CALLABLE_GROUP(encode_memory_checkpoint_metadata)
+    DECL_CALLABLE(::pal::native_v1::persistence::memory_metadata::Encoded, ::pal::native_v1::persistence::memory_metadata::WriteQuery)
+END_CALLABLE_GROUP
+
 BEGIN_CALLABLE_GROUP(plan_archive_reconciliation)
     DECL_CALLABLE(::pal::native_v1::persistence::archive::Receipt, ::pal::native_v1::persistence::archive::Query)
 END_CALLABLE_GROUP
@@ -942,6 +946,9 @@ BEGIN_CLASS(pal_live, ResidentJournal)
     BEGIN_MEMBER_CALLABLE_GROUP(save_history)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply, ::pal::native_v1::persistence::PackedValue, ::pal::native_v1::persistence::PackedValue, bool)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(save_history_metadata)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply, ::pal::native_v1::persistence::PackedValue, ::pal::native_v1::persistence::PackedValue, ::pal::native_v1::persistence::memory_metadata::WriteQuery, bool)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(save)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply, ::pal::native_v1::persistence::PackedValue, bool)
     END_MEMBER_CALLABLE_GROUP
@@ -963,6 +970,9 @@ BEGIN_CLASS(pal_live, AsyncResidentJournal)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(submit_history)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission, ::pal::native_v1::persistence::PackedValue, ::pal::native_v1::persistence::PackedValue, bool)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(submit_history_metadata)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission, ::pal::native_v1::persistence::PackedValue, ::pal::native_v1::persistence::PackedValue, ::pal::native_v1::persistence::memory_metadata::WriteQuery, bool)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(submit_reset)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission, ::pal::native_v1::persistence::PackedValue)

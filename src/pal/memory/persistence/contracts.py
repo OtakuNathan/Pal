@@ -89,6 +89,10 @@ HistoryCursor = tuple[int, tuple[tuple[str, int], ...]]
 EMPTY_HISTORY_CURSOR: HistoryCursor = (0, ())
 
 
+MemoryMetadataRecord = tuple[str, str, int, int, str, str, str, int, tuple[str, ...], tuple[str, ...], str, str]
+MemoryMetadataWrite = tuple[int, tuple[str, ...], tuple[MemoryMetadataRecord, ...]]
+
+
 @dataclass(frozen=True)
 class NativeHistoryCapture:
     # Detached values. The cursor is an export hint; only the storage lane
@@ -96,6 +100,9 @@ class NativeHistoryCapture:
     cursor: HistoryCursor
     payload: bytes
     references: tuple[ResultSnapshotRef, ...]
+    # Detached, typed facts for the journal to encode at its owner lane.
+    # No duplicate Python checkpoint metadata dictionary is needed.
+    memory_metadata: MemoryMetadataWrite | None = None
 
 
 @dataclass(frozen=True)

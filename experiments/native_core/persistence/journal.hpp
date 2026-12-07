@@ -1,6 +1,7 @@
 #pragma once
 #include "io.hpp"
 #include "history_patch.hpp"
+#include "memory_checkpoint_value.hpp"
 #define SM_DEF "journal_phase.inc"
 #include "jacquard/machine.hpp"
 
@@ -166,11 +167,12 @@ public:
       history_ = {};
     });
   }
-  [[nodiscard]] Reply save_history(PackedValue shell, PackedValue capture, bool rebase) {
+  [[nodiscard]] Reply save_history(PackedValue shell, PackedValue capture, bool rebase, std::optional<memory_metadata::WriteQuery> metadata = {}) {
     if(read_only_ || phase_.state() == JournalMachine::State::Closed) return reply({Code::unavailable});
     if(phase_.state() == JournalMachine::State::Faulted) return reply(fault_);
     auto raw = decode_value(std::move(shell.bytes));
     if(!raw.failure.ok()) return reply(raw.failure);
+    if(metadata && !memory_metadata::attach_payload(raw.value, std::move(*metadata))) return reply({Code::invalid});
     auto candidate = index_snapshot(std::move(raw.value));
     if(!candidate.failure.ok()) return reply(candidate.failure);
     auto exported = decode_value(std::move(capture.bytes));

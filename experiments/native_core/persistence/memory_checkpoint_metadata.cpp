@@ -1,6 +1,6 @@
 #include "pal_native/memory_checkpoint_metadata.hpp"
 #include "pal_native/text_trim.hpp"
-#include "values.hpp"
+#include "memory_checkpoint_value.hpp"
 #include <array>
 #include <algorithm>
 #if defined(PAL_NATIVE_REQUIRE_MANIFEST_NOEXCEPT) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
@@ -181,4 +181,11 @@ Receipt decode(Query query) noexcept {
   }
   return out;
 }
+Encoded encode(WriteQuery query) noexcept {
+  auto value = make_payload(std::move(query));
+  auto packed = encode_value(value);
+  if(!packed.failure.ok()) return {packed.failure.code == persistence::Code::overflow ? EncodeCode::overflow : EncodeCode::invalid, {}};
+  return {EncodeCode::ok, std::move(packed.value)};
+}
+
 }

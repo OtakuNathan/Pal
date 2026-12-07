@@ -129,6 +129,11 @@ public:
       return journal.save_history(std::move(shell), std::move(history), rebase);
     });
   }
+  [[nodiscard]] Reply save_history_metadata(PackedValue shell, PackedValue history, memory_metadata::WriteQuery metadata, bool rebase) noexcept {
+    return dispatch([shell = std::move(shell), history = std::move(history), metadata = std::move(metadata), rebase](Journal& journal) mutable {
+      return journal.save_history(std::move(shell), std::move(history), rebase, std::move(metadata));
+    });
+  }
   [[nodiscard]] Reply reset(PackedValue value) noexcept {
     return dispatch([value = std::move(value)](Journal& journal) mutable { return journal.reset(std::move(value)); });
   }
@@ -141,6 +146,11 @@ public:
   [[nodiscard]] Admission submit_history(PackedValue shell, PackedValue history, bool rebase) noexcept {
     return submit([shell = std::move(shell), history = std::move(history), rebase](Journal& journal) mutable {
       return journal.save_history(std::move(shell), std::move(history), rebase);
+    });
+  }
+  [[nodiscard]] Admission submit_history_metadata(PackedValue shell, PackedValue history, memory_metadata::WriteQuery metadata, bool rebase) noexcept {
+    return submit([shell = std::move(shell), history = std::move(history), metadata = std::move(metadata), rebase](Journal& journal) mutable {
+      return journal.save_history(std::move(shell), std::move(history), rebase, std::move(metadata));
     });
   }
   [[nodiscard]] Admission submit_reset(PackedValue value) noexcept {

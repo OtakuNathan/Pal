@@ -95,6 +95,13 @@ int main() {
                                         "\x80";
   auto legacy = meta::decode({{invalid_projection, invalid_projection + sizeof(invalid_projection) - 1}, meta::Projection::retired});
   if(legacy.code != meta::Code::invalid_legacy_projection || legacy.field != "l2_entries") return 17;
+  meta::CompactionRecord durable{"op", "installed", 1, 2, "summary", "source", "turn", 3, {"old"}, {"snapshot"}, "pending", "time"};
+  auto written = meta::encode({9, {"z", "a"}, {durable}});
+  if(written.code != meta::EncodeCode::ok || written.bytes.empty()) return 31;
+  auto readback = meta::decode({std::move(written.bytes)});
+  if(readback.code != meta::Code::ok || readback.context_epoch != 9 || readback.background_ids != std::vector<std::string>{"a", "z"} ||
+     readback.receipts.size() != 1 || readback.receipts[0].op_id != "op" || readback.receipts[0].removed_result_refs != std::vector<std::string>{"snapshot"})
+    return 32;
   namespace archive = pal::native_v1::persistence::archive;
   archive::Query archive_query{"current",
                                {{"current", "live"}},
