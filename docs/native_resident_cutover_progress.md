@@ -1616,3 +1616,40 @@ file-helper changes remain excluded.
 
 Stage 4 still lacks direct native memory restore/install ownership and
 independent composition. No whole-stage gate, remote CI or activation.
+
+## 2026-12-07 — Summary archive references on the owner track
+
+Implementation 2129db85. For the already-recognized text-summary and
+native-window record forms, native import moves conversation_history
+onto the conversation owner record. Its compact operation identity
+is a typed annotation, with the remaining archive fields and
+noncanonical legacy values retained losslessly for durable export.
+Semantic request encoding does not see the archive reference;
+the passive archive projection reads the typed operation identity.
+Malformed archive facts still degrade only archive reconciliation,
+not the recovery checkpoint. Unclassified summary/message metadata
+continues to use its previous admission rules; no new semantic or
+execution privileges are introduced.
+
+IR SONAME 29 / model ABI 88. Exact isolated integration 9b1114c8 on
+28132588; rebuilt the native extension, native host, IR, all four
+shape images, assembly images and relevant exception-disabled drivers
+in build/native-cutover-channel-record. Native extension dependencies
+resolve libpal_native_ir.so.29 and libpal_native_model_host.so.88 there.
+The isolated source excludes concurrent file-helper work.
+- 98 focused IR, archive/frozen archive and four-shape L/R projection
+  cases passed without skips: typed text/native-window owner roundtrip
+  including absent/null/legacy shapes, no semantic reference leakage,
+  unclassified input unchanged, byte-identical model wire with/without
+  the archive reference, and independent malformed archive refusal.
+- 291 SDK and independent offline protocol corpus cases passed.
+- Five shape CTests passed; Valgrind Memcheck passed all four actual
+  shape DSO load/use/unload tests with error-exitcode enabled and
+  definite/indirect loss checked.
+- ABI mismatch suite 2/2 using the older control image root for
+  incompatible admission; isolated mypy 116 sources clean.
+
+This is one identified owner-only field cut, not retirement of all
+message metadata migration debt or completion of stage 1. No new state
+topology, full-stage gate, remote CI or activation. Development source
+remains in compact format per the user's instruction.
