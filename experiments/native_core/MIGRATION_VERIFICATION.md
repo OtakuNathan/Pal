@@ -8483,3 +8483,32 @@ SONAME 129 (additive native port symbols).
   Driver SHA256 312fc8190368d43149d95751e55b5eef22b883db4587a2426ffc07e4048289dd;
   rich extension 4a777e3e77c25d82685a51180730bb65770039a80a616a750139f3025f0aed06.
   This is not whole-resident acceptance or production activation.
+
+### 2026-12-07 — Native fixed prompt epoch (3118f38c)
+
+- Rich targeted pytest 303 passed, no skips: native table, layout,
+  fragment registry, frozen preamble, prompt lifecycle/infrastructure,
+  repository guidance, cold history/span, independent JSON/SSE restart.
+  Rich CTest 5/5; independent CTest 2/2 and selected five model/consumer
+  tests passed. Independent legacy renderer subprocess for both JSON/SSE
+  verified exact system/developer instruction markup before shape merge,
+  using pinned checkout 27874658.
+- New native epoch library participates in the actual independent
+  model/history/checkpoint composition. No hand-authored prompt metadata
+  or CPython business owner. Cold abort does not pin; warm system/persona
+  body omission, stable pin reuse with changed dynamic guidance,
+  explicit runtime reminder placement, ordinary promotion preserving
+  epoch, and changed compact-generation observation refusing stale
+  preparation. Invalid author/UTF-8 inputs typed refused. The cut
+  generation exercise is a detached authority test, not physical compact.
+- Generated HistoryCutTxn and TurnPublication relation conformance
+  checked. Three actual TLC models and five expected mutants;
+  PromptEpochSafety cross-owner companion rejects missing epoch guard,
+  missing active revision guard and warm thaw. Bounded invariants,
+  not a proof of arbitrary C++ guards or physical history.
+- Independent stream restart Memcheck: 27,898 allocs, 27,894 frees, 2,567,967 bytes allocated.
+  Zero definite/indirect/possible lost bytes or access errors;
+  528 bytes still reachable in four caches, unsuppressed.
+  Driver SHA256 7786d1e28e8bdba15687d14985719a3448399b1700bf4678777d99af749f7c42;
+  rich extension 0ab304122cb909c469225715e99229e45ed24a148a5d72ee4406cd1c20b0685c.
+  No whole-resident activation or acceptance claim.

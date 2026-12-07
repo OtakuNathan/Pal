@@ -3900,3 +3900,35 @@ Focused rich regressions 353 passed, rich CTest 5/5; independent focused
 five bounded companion models, fifteen expected mutants. Native SSE
 restart Memcheck zero loss/access errors. No change to external tool or
 plugin authority, no live activation.
+
+## 2026-12-07 — Native prompt epoch composition
+
+Implementation 3118f38c. The actual exception-disabled
+pal_native_prompt_owner library now composes Layout, L1 surface,
+native render and History prompt plan from typed authored contributions.
+It derives the epoch from the committed CutAuthority incarnation and
+left generation, and obtains the table preamble identity without a
+compatibility JSON read. Cold preparation transfers a sealed message
+batch directly to the existing native prompt publication plan; warm
+preparation needs no fixed system/persona bodies. Changed developer
+guidance advances native R context, not the fixed prompt. Runtime
+reminder placement is an explicit input from the bound strategy.
+The existing result-protection and table publication contracts remain
+authoritative; revalidate the exact cut/record observation before commit.
+
+The independent real Model/History/Memory consumer now uses this actual
+library instead of fixture-authored prompt metadata. Cold abort, warm
+reuse, changed guidance, deferred persona, unchanged epoch on promotion,
+stale candidate on cut generation change and explicit reminder placement
+passed. The cut-generation fixture exercises detached cut authority,
+not physical compact installation. Both JSON and SSE encrypted restart
+sequences match the fixed instruction bytes from an independent pinned
+legacy renderer subprocess.
+
+303 rich focused pytest passed, rich CTest 5/5; independent selected
+5 pytest, CTest 2/2, and separate legacy comparison for both JSON/SSE.
+Generated Cut/TurnPublication conformance, three bounded TLC models and
+five expected mutants. Memcheck zero lost bytes/access errors.
+Existing repository guidance tests passed; plugin callback collection,
+full native TurnProgram/compact integration and final runtime graph
+remain open. No live activation or external authority change.
