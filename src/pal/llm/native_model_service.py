@@ -1178,6 +1178,24 @@ class NativeBindingPolicy:
     def supports_effort_updates(self) -> bool:
         return bool(self.effort_append_from)
 
+    def instruction_facts(self, shape: WireShape | str) -> dict[str, bool]:
+        """Project the selected assembly's effective codec flags, not model presets."""
+        def flag(name: str) -> bool:
+            value = self.wire_options.get(name, False)
+            if type(value) is not bool:
+                raise LLMTransportError(f"invalid native instruction policy receipt: {name}")
+            return value
+
+        instructions = flag("instructions")
+        responses = shape == WireShape.OPENAI_RESPONSE
+        return {
+            "supports_request_instructions": instructions,
+            "supports_response_instructions": responses and instructions,
+            "supports_suffix_instructions": responses and instructions and flag("instructions_are_suffix"),
+            "supports_turn_scoped_instructions": shape == WireShape.ANTHROPIC_MESSAGES and flag("turn_scoped_instructions"),
+            "supports_interaction_instructions": shape == WireShape.GEMINI_INTERACTIONS and instructions,
+        }
+
 
 CacheLifetimeCommand = tuple[str, str, str, str, str, str, str, tuple[str, ...], int | None, bool]
 CacheLifetimeValue = tuple[int, int, int, int, KeepaliveTermsValue | None]

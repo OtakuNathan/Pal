@@ -25,6 +25,12 @@ Owns:
 Projection sessions are process-local derived state. Recovery restores L1,
 including native replay envelopes, then rebuilds the projection.
 
+Strict native model metadata derives instruction support and effort
+transition facts from the selected assembly's existing immutable binding
+policy, not a second model-name/URL preset table in Python. The facade
+maps the effective codec flags to the public metadata fields; the
+portable profile retains its independent reference implementation.
+
 The strict native resident reads its enabled endpoint catalogue on the
 existing native model SQLite owner lane. The typed column contract is
 `endpoint_catalog_fields.def`; SQL selection, row decoding and Portal

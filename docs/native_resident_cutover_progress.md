@@ -3421,3 +3421,15 @@ Bunshin runtime builder. No full resident acceptance, performance
 claim, release, push or activation. Next ownership work must address
 the actual service/composition boundary, not treat further passive
 micro-optimizations as the remaining plan's completion.
+
+
+## 2026-12-07 — Bound assembly instruction metadata
+
+The strict model facade now reads existing native SO instruction flags
+and effort facts in one binding-policy lookup, instead of reconstructing
+the public instruction capabilities from Python model-name/URL rules.
+400 focused policy, binding, switch, cache and frozen-preamble pytest
+passed against the matched assembly build; the strict metadata test
+forbids portable preset and credential access. No ABI/transport or
+execution behavior change. See `native_llm_service_cutover.md` for
+precise evidence and remaining Stage 2 gates.

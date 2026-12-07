@@ -2,7 +2,8 @@
 import pytest
 
 from pal.llm.cache_capabilities import (supports_effort_updates,supports_request_instructions,
-    supports_suffix_instructions,supports_turn_scoped_instructions)
+    supports_suffix_instructions,supports_turn_scoped_instructions,
+    supports_response_instructions,supports_interaction_instructions)
 from pal.llm.cache_policy import (CacheProfileError,binding_affinity,binding_marker,binding_economic,
     native_cache_affinity,native_generation_marker_policy,native_anthropic_policy,resolve_mode,resolve_dialect,resolve_profile)
 from pal.llm.ir import WireShape
@@ -55,6 +56,13 @@ def test_native_binding_policy_parity(native_module,provider,model,shape,url,cac
         assert binding_economic(value)==economic
         options=value.wire_options
         assert options["instructions"]==supports_request_instructions(shape,model,url,caps)
+        assert value.instruction_facts(shape) == {
+            "supports_request_instructions": supports_request_instructions(shape,model,url,caps),
+            "supports_response_instructions": supports_response_instructions(shape,caps),
+            "supports_suffix_instructions": supports_suffix_instructions(shape,model,url),
+            "supports_turn_scoped_instructions": supports_turn_scoped_instructions(shape,model,url,caps),
+            "supports_interaction_instructions": supports_interaction_instructions(shape,model,url,caps),
+        }
         assert options["send_temperature"]==request_parameter_declared(context,"temperature")
         if shape=="openai_response":
             assert options["instructions_are_suffix"]==supports_suffix_instructions(shape,model,url)
@@ -276,3 +284,75 @@ def test_strict_endpoint_policy_is_owned_by_selected_image(native_module):
             query("chatgpt_assembly", **{**subscription, "credential_ref": "wrong:fixture"})
     finally:
         host.close()
+
+
+@pytest.mark.parametrize("provider,model,shape,url", [
+    ("openai", "gpt-6.2-sol", "openai_response", "https://api.openai.com/v1"),
+    ("openai", "gpt-6.1-terra", "openai_completion", "https://api.openai.com/v1"),
+    ("anthropic", "claude-opus-5-5", "anthropic_messages", "https://api.anthropic.com"),
+    ("openrouter", "anthropic/claude-opus-5.5", "anthropic_messages", "https://openrouter.ai/api"),
+    ("google", "gemini-3", "gemini_interactions", "https://generativelanguage.googleapis.com"),
+])
+@pytest.mark.parametrize("mode", ["auto", "chronological", "turn_scoped", "interaction"])
+def test_instruction_metadata_comes_from_bound_native_flags(native_module, provider, model, shape, url, mode):
+    host = NativeModelHost(native_module)
+    caps = {"request_instruction_mode": mode}
+    try:
+        policy = host.binding_policy("default_assembly", provider=provider, model=model, shape=shape,
+                                     url=url, capabilities=caps, minimum=1024, threshold=1024)
+        assert policy.instruction_facts(shape) == {
+            "supports_request_instructions": supports_request_instructions(shape, model, url, caps),
+            "supports_response_instructions": supports_response_instructions(shape, caps),
+            "supports_suffix_instructions": mode != "chronological" and supports_suffix_instructions(shape, model, url),
+            "supports_turn_scoped_instructions": supports_turn_scoped_instructions(shape, model, url, caps),
+            "supports_interaction_instructions": supports_interaction_instructions(shape, model, url, caps),
+        }
+    finally:
+        host.close()
+
+
+def test_strict_metadata_uses_native_policy_without_python_model_presets(native_module, monkeypatch, tmp_path):
+    from dataclasses import replace
+    from pal.llm import cache_capabilities
+    from pal.llm.endpoint import ShapeEndpointInvoker
+    from pal.llm.native_model_invocation import NativeProjectionBridge
+    from pal.llm.runtime import EndpointResolver, LLMRuntime
+    from pal.llm.transport import DirectEndpointTransport
+    from pal.llm.transport_contracts import LLMTransportError
+    from tests.test_model_switch import Settings, endpoint
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("read-only strict metadata entered portable model policy or credential access")
+
+    host = NativeModelHost(native_module)
+    host.configure_secrets(tmp_path)
+    spec = endpoint("policy", "gpt-6.2-sol", base_url="https://api.openai.com/v1",
+                    capabilities_blob={"prompt_cache": {"enabled": False}})
+    invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden),
+        native_model_host=host, native_model_auto=True, native_model_required=True,
+        native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    runtime = LLMRuntime(EndpointResolver(endpoints=(spec,)), Settings(active="policy"), endpoint_invoker=invoker)
+    try:
+        admitted = invoker.model_binding_policy(spec, {}, require_hook=False)
+        expected = admitted.instruction_facts(spec.wire_shape)
+        for name in expected:
+            monkeypatch.setattr(cache_capabilities, name, forbidden)
+        monkeypatch.setattr(cache_capabilities, "supports_effort_updates", forbidden)
+        metadata = runtime.metadata(preferred_endpoint_id="policy").to_payload()
+        assert {name: metadata[name] for name in expected} == expected
+        assert metadata["supports_effort_updates"] == admitted.supports_effort_updates
+        assert metadata["effort_append_from"] == dict(admitted.effort_append_from)
+
+        # A descriptor supplied by a different assembly remains the source
+        # of truth, even for a known model name. No request is submitted.
+        changed = replace(admitted, wire_options={**admitted.wire_options, "instructions": False})
+        monkeypatch.setattr(invoker, "model_binding_policy", lambda *a, **kw: changed)
+        metadata = runtime.metadata(preferred_endpoint_id="policy").to_payload()
+        assert not metadata["supports_request_instructions"]
+        assert not metadata["supports_suffix_instructions"]
+        malformed = replace(admitted, wire_options={"instructions": "true"})
+        monkeypatch.setattr(invoker, "model_binding_policy", lambda *a, **kw: malformed)
+        with pytest.raises(LLMTransportError, match="invalid native instruction policy receipt"):
+            runtime.metadata(preferred_endpoint_id="policy")
+    finally:
+        runtime.close()

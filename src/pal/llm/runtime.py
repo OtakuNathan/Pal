@@ -2126,15 +2126,29 @@ class LLMRuntime:
                 "thinking_levels": [],
                 "default_thinking_level": None,
             }
-        from pal.llm.cache_capabilities import supports_request_instructions, supports_response_instructions, supports_suffix_instructions, supports_turn_scoped_instructions, supports_interaction_instructions
+        if self._native_model_required() and not _is_stub_endpoint(endpoint):
+            # The same selected assembly that admits the codec options is
+            # authoritative for the public prompt capability facts.
+            assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
+            policy = self.endpoint_invoker.model_binding_policy(endpoint, {}, require_hook=False)
+            policy_facts: dict[str, Any] = {
+                "supports_effort_updates": policy.supports_effort_updates,
+                "effort_append_from": dict(policy.effort_append_from),
+                **policy.instruction_facts(endpoint.wire_shape),
+            }
+        else:
+            from pal.llm.cache_capabilities import supports_request_instructions, supports_response_instructions, supports_suffix_instructions, supports_turn_scoped_instructions, supports_interaction_instructions
+            policy_facts = {
+                **self._effort_policy_facts(endpoint),
+                "supports_request_instructions": supports_request_instructions(endpoint.wire_shape, endpoint.model_id, endpoint.base_url, endpoint.capabilities_blob),
+                "supports_response_instructions": supports_response_instructions(endpoint.wire_shape, endpoint.capabilities_blob),
+                "supports_suffix_instructions": endpoint.capabilities_blob.get("request_instruction_mode") != "chronological" and supports_suffix_instructions(endpoint.wire_shape, endpoint.model_id, endpoint.base_url),
+                "supports_turn_scoped_instructions": supports_turn_scoped_instructions(endpoint.wire_shape, endpoint.model_id, endpoint.base_url, endpoint.capabilities_blob),
+                "supports_interaction_instructions": supports_interaction_instructions(endpoint.wire_shape, endpoint.model_id, endpoint.base_url, endpoint.capabilities_blob),
+            }
         return {
             "route_origin": native_origin(endpoint),
-            **self._effort_policy_facts(endpoint),
-            "supports_request_instructions": supports_request_instructions(endpoint.wire_shape, endpoint.model_id, endpoint.base_url, endpoint.capabilities_blob),
-            "supports_response_instructions": supports_response_instructions(endpoint.wire_shape, endpoint.capabilities_blob),
-            "supports_suffix_instructions": endpoint.capabilities_blob.get("request_instruction_mode") != "chronological" and supports_suffix_instructions(endpoint.wire_shape, endpoint.model_id, endpoint.base_url),
-            "supports_turn_scoped_instructions": supports_turn_scoped_instructions(endpoint.wire_shape, endpoint.model_id, endpoint.base_url, endpoint.capabilities_blob),
-            "supports_interaction_instructions": supports_interaction_instructions(endpoint.wire_shape, endpoint.model_id, endpoint.base_url, endpoint.capabilities_blob),
+            **policy_facts,
             "endpoint_id": endpoint.endpoint_id,
             "model_id": endpoint.model_id,
             "wire_shape": endpoint.wire_shape,
