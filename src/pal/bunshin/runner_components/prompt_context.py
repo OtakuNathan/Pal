@@ -42,6 +42,7 @@ class PromptContext:
         return {
             "identity": str(profile.get("identity_fragment") or ""),
             "behavior": str(profile.get("behavior_fragment") or ""),
+            "profile_group": self.pack.profile_group,
             "instruction": instruction,
             "acceptance_criteria": acceptance,
             "continuity": dict(self.pack.continuity),

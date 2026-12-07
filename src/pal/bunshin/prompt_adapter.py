@@ -20,6 +20,7 @@ from pal.shared import (
     BunshinInvocationPack,
 )
 from pal.shared.payloads import extract_text_from_payload
+from pal.shared.repository_guidance import REPOSITORY_WORK_GUIDANCE
 from pal.shared.tool_routing import (
     TOOL_EFFICIENCY_DEVELOPER_GUIDANCE,
     TOOL_EXECUTION_SYSTEM_POLICY,
@@ -138,10 +139,13 @@ class BunshinPromptFragmentProvider(PromptFragmentProvider):
                     "runtime_context_kind": "role_state",
                 },
             )
+        execution_rules = _render_execution_rules(scaffold)
+        if scaffold.get("profile_group") == "software_engineering":
+            execution_rules += "\n\n" + REPOSITORY_WORK_GUIDANCE
         add(
             "operating_guidance",
             "Execution Rules",
-            _render_execution_rules(scaffold),
+            execution_rules,
             60,
             metadata={"prompt_target": "developer"},
         )

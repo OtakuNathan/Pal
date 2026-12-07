@@ -2952,3 +2952,41 @@ driver has zero errors and zero definite/indirect/possible loss with
 range/outbox facades (120 source files clean). No new lifecycle state
 machine, optimization benchmark, remote CI or activation. The broader
 archive coordinator and cold history restore owner remain incomplete.
+
+## 2026-12-07 — Shared repository-working guidance and original-plan re-audit
+
+Static developer guidance now uses a common repository-working text for
+Pal and the software_engineering Bunshin profiles (architect, reviewer,
+coder and verifier). The contribution reads the canonical profile group
+from the bound invocation pack; it does not rewrite profile definitions
+or previously serialized profiles, increase tool permissions, or change
+the fixed tool surface. The existing static operating-guidance fragment
+contains it once, with read-only scope and higher-priority permissions
+preserved. This is a prompt contribution change, not a native Prompt
+Owner handoff.
+
+Focused static prompt and architecture-skeleton tests: 4 passed;
+existing software profile contract tests: 3 passed. The private native
+prompt overlay (host ABI 123) passed 86 prompt/layout/context regressions
+without skips, and contract mypy passed 120 source files. No C++ rebuild,
+new state machine or live activation.
+
+Re-audit against the original plan, not the narrower ABI 116 model
+domain milestone:
+
+| Stage | Status and outstanding completion gate |
+| --- | --- |
+| 0 | Partial: fixed independent legacy baseline and a Python-free static resident owner build exist; production native executable and standalone service graph do not. |
+| 1 | Partial: request metadata removed from semantic C++ request, typed owner records and strategy controls, frozen projection work and four-shape regressions exist; cold history import still reconstructs Python L1TurnIR and the original owner-boundary gate is not fully closed. |
+| 2 | Partial, substantial domain acceptance: native catalogue, logical Generation/Compact, budget and strategy, model/effort transaction and query receipts through ABI 123. Bootstrap still constructs LLMRuntime, and NativeRouteAdmission/_admit remain in the source; no proof of the specified Python-import-free service graph. |
+| 3 | Partial: resident lifecycle reducer and native prompt/layout/history primitives exist; native_host.py still builds AgentTurnRuntime and NativeRoundEffects, with PromptCompiler and TurnExecutor dependencies. |
+| 4 | Partial: native startup configuration, identity, checkpoint transaction, history and archive operations have module acceptance; bootstrap still constructs MemoryService and cold restore materializes Python L1TurnIR. |
+| 5 | Open: existing native registry/control/channel components are not evidence of sole resident ownership. The prior architecture boundary audit has an unresolved import-cycle failure, not a passing aggregate gate. |
+| 6 | Open: runner_components/runtime_build.py still constructs LLMRuntime and agent_runtime.py still uses AgentTurnRuntime. main.py still enters asyncio.run and Python runtime_app composes the resident. No independent production composition without Python business owners. |
+
+Module-level protocol corpus, TLC, independent legacy process comparisons,
+private operator results and Memcheck evidence are recorded above and in
+native_llm_service_cutover.md. They do not establish a complete release
+gate, especially whole-process memory acceptance, all CI batches against
+one final artifact, or independent startup without Python. The original
+exit condition remains open. No release, push or runtime change.

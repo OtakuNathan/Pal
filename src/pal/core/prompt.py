@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from pal.shared import PromptAssemblyContext, PromptFragment, PromptFragmentProvider
+from pal.shared.repository_guidance import REPOSITORY_WORK_GUIDANCE
 from pal.shared.tool_routing import (
     TOOL_EFFICIENCY_DEVELOPER_GUIDANCE,
     TOOL_EXECUTION_SYSTEM_POLICY,
@@ -94,7 +95,8 @@ class MinimalOperatingRulesPromptFragmentProvider(PromptFragmentProvider):
                     "report checks omitted under the user's requested scope.\n- Do not claim shell, file, browser, or tool"
                     " access is unavailable merely because built-in model tools are unavailable; Pal capabilities are the"
                     " execution path. Check the current tool surface and use `run_shell` when it is available for shell "
-                    "commands."
+                    "commands.\n\n"
+                    + REPOSITORY_WORK_GUIDANCE
                 ),
                 priority=90,
                 metadata={"prompt_target": "developer"},
