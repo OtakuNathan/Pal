@@ -338,3 +338,29 @@ retirement still requires a positive proof.
 The old date adapter still supplies day grouping for this cold operation,
 preserving its legacy timezone interpretation. Ordinary incremental
 calendar publication does not run this check or introduce a dedup scan.
+
+### Current-format reconciliation owner
+
+The v11 archive outbox contract consumes one immutable checkpoint fact
+inventory and current range capability. The owner authenticates and
+classifies the complete pending inventory before effects, preserves the
+existing planned-task priority, and processes the current calendar
+records itself: exact-digest retirement, checkpoint-bound promotion,
+FF range task completion, and final retirement. Late current-format
+records use native calendar date resolution and the native membership
+proof; no row bodies or date-adapter calls cross Python. A failed
+membership or physical receipt stops the operation and retains the
+unretired record. The compound result distinguishes the stage that
+stopped the inventory and joins all calendar task receipts already
+observed. Its top-level status is the inventory/failed-effect receipt,
+not a claim of an atomic multi-file transaction or automatic rollback.
+
+The explicit pre-calendar on-disk formats retain their existing
+cold migration adapter. The owner yields only the next older record
+when an older plan must run, and the caller must complete that record
+before requesting the remaining inventory. This is a versioned storage
+boundary, not a native error fallback. The current schema never enters
+that adapter. The Python caller still supplies the admitted checkpoint
+facts, joins detached diagnostics and offloads the synchronous archive
+service. A standalone FF storage-lane coordinator and retirement of
+the explicit older schema converter remain migration work.

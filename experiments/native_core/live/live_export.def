@@ -830,6 +830,9 @@ BEGIN_CLASS(pal_live, ArchiveOutbox)
     BEGIN_MEMBER_CALLABLE_GROUP(classify)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::PlanReceipt, ::pal::native_v1::persistence::archive_outbox::Checkpoint)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(reconcile_current)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::ReconcileReceipt, ::pal::native_v1::persistence::archive_outbox::ReconcileQuery)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(promote)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::RevisionReceipt, ::pal::native_v1::persistence::archive_outbox::Promotion)
     END_MEMBER_CALLABLE_GROUP

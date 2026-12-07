@@ -3063,3 +3063,44 @@ parser caches. No new state topology, performance optimization,
 external tool execution, runtime activation or remote CI.
 Original stages 1 and 4 have advanced, but whole-resident exit
 conditions remain open.
+
+## 2026-12-07 — Native current-format archive reconciliation owner
+
+The archive ledger now binds `ARCHIVE_OUTBOX_ENABLED=11`. Its new
+ordered reconciliation operation consumes the complete acknowledged
+checkpoint facts, rejects any invalid authenticated record before
+effects, joins the existing ordered plan, and performs exact
+retirement, checkpoint-bound promotion and the existing FF calendar
+task in one native call. The late current-format case resolves dates
+from the authenticated record and uses the existing native membership
+reader; missing coverage or invalid data retains the record.
+Native refuses an overlap or missing declared range capability and
+does not switch language on refusal. The facade only consumes detached
+calendar receipts/diagnostics, or explicitly handles the next older
+on-disk record before re-entering the native remaining inventory.
+Already joined effects are not claimed to roll back if a later
+record fails. No new persistent state machine or change to the
+durable schema, cryptographic authorization or execution behavior.
+
+Native binding and exception-disabled storage driver rebuilt on the
+private overlay. 79 distinct focused pytest cases passed, including
+the 77-case archive outbox/range/plan/calendar, portable archive
+transaction and cold history suite, plus two new mixed-format
+ordering and invalid-inventory tests. The current-only integration
+test fences the old Python classify/promote/complete/retire/date
+adapter/body conversion methods and proves one native reconciliation
+call for a two-task inventory. Previous cursor-failure fixtures
+now induce the same real filesystem fault before that call; the
+promotion-before-calendar test uses a missing layout receipt rather
+than a now-inaccessible mock method. All three native archive CTests
+passed, including standalone current reconciliation and positive/
+negative late coverage. The unchanged Jacquard admission relation
+conforms to its generated TLA+ relation; actual TLC 8/8 cases
+(3 positive, 5 expected counterexamples). Contract mypy 120 files.
+Valgrind standalone storage driver: zero errors and zero
+definite/indirect/possible loss, 52,056 reachable bytes.
+
+The older archive schema converter and synchronous storage offload
+still exist; this is the current-format coordinator handoff, not the
+full independent Memory/Resident composition. No optimization
+benchmark, activation, push, external tool execution or remote CI.

@@ -216,5 +216,27 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::archive_
     return history_py_detail::checked(Py_BuildValue("(NN)", converter<Receipt>::to(ctx, value.receipt), entries.release()));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::persistence::archive_outbox::ReconcileQuery> {
+  using Value = ::pal::native_v1::persistence::archive_outbox::ReconcileQuery;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    if(!PyTuple_CheckExact(raw) || PyTuple_GET_SIZE(raw) != 2 || !PyBool_Check(PyTuple_GET_ITEM(raw, 1))) return {};
+    auto checkpoint = converter<::pal::native_v1::persistence::archive_outbox::Checkpoint>::from(ctx, PyTuple_GET_ITEM(raw, 0));
+    if(!checkpoint) return {};
+    return Value{std::move(*checkpoint), PyTuple_GET_ITEM(raw, 1) == Py_True};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::persistence::archive_outbox::ReconcileReceipt> {
+  using Value = ::pal::native_v1::persistence::archive_outbox::ReconcileReceipt;
+  static PyObject* to(context_t& ctx, Value value) {
+    using namespace ::pal::native_v1::persistence::archive_outbox;
+    using Membership = ::pal::native_v1::persistence::archive_range::MembershipReceipt;
+    py_backend::object_ref joined(history_py_detail::checked(PyTuple_New(value.joined.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < value.joined.size(); ++i)
+      PyTuple_SET_ITEM(joined.get(), i, history_py_detail::checked(converter<DailyReceipt>::to(ctx, std::move(value.joined[i]))));
+    return history_py_detail::checked(Py_BuildValue("(iNNNN)", static_cast<int>(value.stage), converter<Receipt>::to(ctx, value.receipt), joined.release(),
+                                                    converter<PlanReceipt>::to(ctx, std::move(value.legacy)),
+                                                    converter<Membership>::to(ctx, std::move(value.membership))));
+  }
+};
 
 }

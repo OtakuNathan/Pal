@@ -347,5 +347,40 @@ int main() {
   bad_layout.replace(op_pos, std::string("\"operation_id\":\"stage\"").size(), "\"operation_id\":\"bad-layout\"");
   check(staged.stage({"bad-layout", std::move(bad_layout), 125, true}).code == Code::invalid);
   check(inventory(stage_fixture.root).names.size() == 2);
+  {
+    Fixture reconcile;
+    Owner ledger(reconcile.root, std::vector<unsigned char>(32, 0));
+    check(fs::create_directories(fs::path(reconcile.root) / "data/core", ec) || !ec);
+    {
+      std::ofstream layout(fs::path(reconcile.root) / "data/core/history-layout.json");
+      layout << R"({"schema_version":1,"phase":"done"})";
+    }
+    auto authored = [](std::string operation, std::string identity) {
+      nlohmann::ordered_json row = {{"type", "message"},
+                                    {"conversation_id", "inc"},
+                                    {"message_id", std::move(identity)},
+                                    {"timestamp", "2000-01-01T12:00:00+00:00"},
+                                    {"text", "historical record"}};
+      return nlohmann::ordered_json{{"kind", "compact"},
+                                    {"operation_id", std::move(operation)},
+                                    {"source_incarnation", "inc"},
+                                    {"timezone", "UTC"},
+                                    {"records", nlohmann::ordered_json::array({std::move(row)})}}
+          .dump();
+    };
+    check(ledger.stage({"a", authored("a", "one"), 123, true}).extent == Extent::committed);
+    check(ledger.stage({"b", authored("b", "two"), 123, true}).extent == Extent::committed);
+    auto joined = ledger.reconcile_current({{"inc", {}, {"a", "b"}}, true});
+    check(joined.stage == ReconcileStage::complete && joined.joined.size() == 2 && joined.legacy.entries.empty());
+    for(auto const& entry : joined.joined) check(entry.receipt.stage == TaskStage::complete);
+    check(ledger.read_all().records.empty());
+    // A delayed staged source requires a positive archived identity proof.
+    check(ledger.stage({"late", authored("late", "one"), 123, true}).extent == Extent::committed);
+    check(ledger.reconcile_current({{"next", {}, {}}, true}).stage == ReconcileStage::complete);
+    check(ledger.read_all().records.empty());
+    check(ledger.stage({"missing", authored("missing", "absent"), 123, true}).extent == Extent::committed);
+    auto refused = ledger.reconcile_current({{"next", {}, {}}, true});
+    check(refused.stage == ReconcileStage::membership && !refused.membership.covered && ledger.read_all().records.size() == 1);
+  }
   return 0;
 }

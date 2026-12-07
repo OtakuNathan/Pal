@@ -14,8 +14,8 @@ from pal.memory.persistence.contracts import NativeCheckpointShell
 from pal.memory.persistence.conversation import ConversationTextJournal, records_from_memory_payload
 from pal.memory.persistence.migration import migrate_history
 from pal.memory.persistence.native_archive_plan import ArchiveDecision, ArchiveDisposition, NativeArchivePlanner, RecordKey
-from pal.memory.persistence.native_archive_range import NativeArchiveBatchWriter
-from pal.memory.persistence.native_archive_outbox import NativeArchiveOutbox, OutboxMode, OutboxState, TaskStage
+from pal.memory.persistence.native_archive_range import NativeArchiveBatchWriter, accept_membership
+from pal.memory.persistence.native_archive_outbox import NativeArchiveOutbox, OutboxMode, OutboxState, TaskStage, ReconcileStage, DailyReceipt, PendingArchive, Checkpoint
 
 
 def _sync_directory(path: Path) -> None:
@@ -289,66 +289,83 @@ class HistoryArchiveStore:
                 self.writer.last_bytes = writer.last_bytes
                 self._retire(path)
 
+    def _accept_calendar(self, daily: DailyReceipt) -> None:
+        assert self._outbox is not None and self._range_writer is not None
+        (raw_stage, receipt, ranges), proofs = daily
+        stage = TaskStage(raw_stage)
+        if stage in (TaskStage.BOUNDARY, TaskStage.VALIDATION, TaskStage.PUBLISH, TaskStage.RETIRE, TaskStage.COMPLETE):
+            self._range_writer.accept_calendar_receipt(self.writer, proofs, ranges)
+        if stage in (TaskStage.BOUNDARY, TaskStage.VALIDATION, TaskStage.PUBLISH):
+            raise ValueError("native archive task failure returned a successful range receipt")
+        self._outbox._check(receipt, committed=True)
+        if stage is not TaskStage.COMPLETE:
+            raise ValueError("native archive task failure returned a successful outbox receipt")
+
     def _reconcile_native(self, incarnation: str, live: set[RecordKey], compact_ids: frozenset[Any]) -> None:
         assert self._outbox is not None
         checkpoint = self._outbox.checkpoint(incarnation, live, compact_ids)
-        entries = self._outbox.classify(checkpoint)
-        if self._range_writer is None and any(entry.mode is not OutboxMode.LEGACY for entry in entries):
-            raise ValueError("unsupported archive range publication contract")
-        for entry in entries:
-            digest = entry.digest
-            if entry.disposition is ArchiveDisposition.RETIRE_COVERED:
-                self._outbox.retire_expected(entry.name, digest)
+        while True:
+            result = self._outbox.reconcile_current(checkpoint, ranges=self._range_writer is not None)
+            for daily in result.joined:
+                self._accept_calendar(daily)
+            stage = result.stage
+            if stage is ReconcileStage.COMPLETE:
+                self._outbox._check(result.receipt)
+                return
+            if stage is ReconcileStage.LEGACY:
+                self._outbox._check(result.receipt)
+                assert result.legacy is not None
+                self._reconcile_legacy_entry(result.legacy, checkpoint, live)
+                # An explicitly old durable record was retired. The native
+                # owner now classifies the remaining inventory again.
                 continue
-            if entry.disposition is ArchiveDisposition.OVERLAP:
+            if stage is ReconcileStage.OVERLAP:
                 raise ValueError("committed history archive still overlaps working dialogue")
-            batch = entry.cold_payload
-            # Calendar tasks own their timezone natively. Only explicit
-            # legacy/cancellation bodies require Python's date adapter.
-            writer = self.writer
-            if batch is not None and entry.timezone != str(writer.timezone):
-                writer = ConversationTextJournal(self.root, entry.timezone)
-            if entry.disposition is ArchiveDisposition.VERIFY_PUBLISHED:
-                assert batch is not None
-                if not self._outbox.contains_published(writer, batch["records"]):
+            if stage is ReconcileStage.RANGE_CONTRACT:
+                raise ValueError("unsupported archive range publication contract")
+            if stage is ReconcileStage.MEMBERSHIP:
+                if not accept_membership(result.membership):
                     raise ValueError("history archive ownership cannot be established")
-                self._outbox.retire_expected(entry.name, digest)
-                continue
-            if entry.state is OutboxState.PREPARED:
-                # Native authenticates and rechecks the checkpoint facts;
-                # its durable state receipt precedes fallible calendar work.
-                digest = self._outbox.promote(entry.name, digest, checkpoint)
-                if batch is not None:
-                    batch["state"] = "committed"
-            elif entry.mode is OutboxMode.LEGACY:
-                self._sync_outbox()
-            if entry.mode is OutboxMode.CALENDAR:
-                assert self._range_writer is not None
-                (raw_stage, receipt, ranges), proofs = self._outbox.complete_calendar(entry.operation, digest)
-                stage = TaskStage(raw_stage)
-                if stage in (TaskStage.BOUNDARY, TaskStage.VALIDATION, TaskStage.PUBLISH, TaskStage.RETIRE, TaskStage.COMPLETE):
-                    self._range_writer.accept_calendar_receipt(writer, proofs, ranges)
-                if stage in (TaskStage.BOUNDARY, TaskStage.VALIDATION, TaskStage.PUBLISH):
-                    raise ValueError("native archive task failure returned a successful range receipt")
-                self._outbox._check(receipt, committed=True)
-                if stage is not TaskStage.COMPLETE:
-                    raise ValueError("native archive task failure returned a successful outbox receipt")
+                raise ValueError("native archive membership refusal returned success")
+            if stage is ReconcileStage.CALENDAR:
+                raise ValueError("native archive reconciliation returned a successful failed calendar receipt")
+            self._outbox._check(result.receipt, committed=stage in (ReconcileStage.PROMOTION, ReconcileStage.RETIRE))
+            raise ValueError("native archive reconciliation refusal returned success")
+
+    def _reconcile_legacy_entry(self, entry: PendingArchive, checkpoint: Checkpoint, live: set[RecordKey]) -> None:
+        """Retained explicit on-disk migration for pre-calendar archive schemas."""
+        assert self._outbox is not None and entry.mode is not OutboxMode.CALENDAR
+        digest, batch = entry.digest, entry.cold_payload
+        assert batch is not None
+        writer = self.writer
+        if entry.timezone != str(writer.timezone):
+            writer = ConversationTextJournal(self.root, entry.timezone)
+        if entry.disposition is ArchiveDisposition.VERIFY_PUBLISHED:
+            if not self._outbox.contains_published(writer, batch["records"]):
+                raise ValueError("history archive ownership cannot be established")
+            self._outbox.retire_expected(entry.name, digest)
+            return
+        if entry.disposition is not ArchiveDisposition.PUBLISH:
+            raise ValueError("invalid native legacy publication disposition")
+        if entry.state is OutboxState.PREPARED:
+            digest = self._outbox.promote(entry.name, digest, checkpoint)
+            batch["state"] = "committed"
+        elif entry.mode is OutboxMode.LEGACY:
+            self._sync_outbox()
+        if entry.mode is OutboxMode.RANGES:
+            assert self._range_writer is not None
+            if not entry.planned:
+                batch["range_plan"] = self._range_writer.prepare(writer, batch)
+                raw = self._write(batch)
+                assert raw is not None
+                digest = hashlib.sha256(raw).hexdigest()
             else:
-                assert batch is not None
-                if entry.mode is OutboxMode.RANGES:
-                    assert self._range_writer is not None
-                    if not entry.planned:
-                        batch["range_plan"] = self._range_writer.prepare(writer, batch)
-                        raw = self._write(batch)
-                        assert raw is not None
-                        digest = hashlib.sha256(raw).hexdigest()
-                    else:
-                        self._sync_outbox()
-                    self._range_writer.publish(writer, batch, batch["range_plan"])
-                else:
-                    migrate_history(self.root, writer, live, batch["records"])
-                    writer.sync_rows(batch["records"])
-                self._outbox.retire_expected(entry.name, digest)
-            self.writer.clear_cache()
-            self.writer.path = writer.path
-            self.writer.last_bytes = writer.last_bytes
+                self._sync_outbox()
+            self._range_writer.publish(writer, batch, batch["range_plan"])
+        else:
+            migrate_history(self.root, writer, live, batch["records"])
+            writer.sync_rows(batch["records"])
+        self._outbox.retire_expected(entry.name, digest)
+        self.writer.clear_cache()
+        self.writer.path = writer.path
+        self.writer.last_bytes = writer.last_bytes

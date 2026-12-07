@@ -64,7 +64,11 @@ def contains_published_rows(module: MembershipModule, root: Path, writer: Conver
         if any(type(value) is not str for value in key):
             raise ValueError("invalid archive membership identity")
         days.setdefault(writer.record_path(dict(row)).stem, []).append(key)
-    receipt, covered = module.verify_archive_membership((str(root), tuple((day, tuple(keys)) for day, keys in days.items())))
+    return accept_membership(module.verify_archive_membership((str(root), tuple((day, tuple(keys)) for day, keys in days.items()))))
+
+
+def accept_membership(value: tuple[Receipt, bool]) -> bool:
+    receipt, covered = value
     raw_code, raw_extent, system, written, _ = receipt
     code, extent = RangeCode(raw_code), RangeExtent(raw_extent)
     if code is RangeCode.INVALID:

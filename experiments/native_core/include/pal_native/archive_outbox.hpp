@@ -106,6 +106,21 @@ struct PlanReceipt {
   Receipt receipt;
   std::vector<Pending> entries;
 };
+// Ordered reconciliation owns the current durable calendar schema. A
+// legacy-format publication is an explicit cold migration boundary, not
+// a retry or language fallback after an error.
+struct ReconcileQuery {
+  Checkpoint checkpoint;
+  bool ranges{};
+};
+enum class ReconcileStage { complete, admission, overlap, membership, promotion, calendar, retire, legacy, range_contract };
+struct ReconcileReceipt {
+  ReconcileStage stage{};
+  Receipt receipt;
+  std::vector<DailyReceipt> joined;
+  PlanReceipt legacy;
+  archive_range::MembershipReceipt membership;
+};
 struct ExpectedRecord {
   std::string name, digest;
 };
@@ -143,6 +158,7 @@ public:
   [[nodiscard]] Receipt stage_prepared(PreparedStage value) const noexcept;
   [[nodiscard]] Receipt set_reset_target(ResetTarget value) const noexcept;
   [[nodiscard]] PlanReceipt classify(Checkpoint value) const noexcept;
+  [[nodiscard]] ReconcileReceipt reconcile_current(ReconcileQuery value) const noexcept;
   [[nodiscard]] RevisionReceipt promote(Promotion value) const noexcept;
   [[nodiscard]] Receipt retire_expected(ExpectedRecord value) const noexcept;
   [[nodiscard]] TaskReceipt complete(Task value) const noexcept;

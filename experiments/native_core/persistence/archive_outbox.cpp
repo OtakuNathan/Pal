@@ -7,6 +7,7 @@
 #include "pal_native/static_flow.hpp"
 #include <lease/lease.hpp>
 #include <set>
+#include <map>
 #define SM_DEF "archive_admission.inc"
 #include "jacquard/machine.hpp"
 #if defined(PAL_NATIVE_REQUIRE_MANIFEST_NOEXCEPT) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
@@ -853,6 +854,94 @@ PlanReceipt Owner::classify(Checkpoint value) const noexcept {
        decision.disposition == archive::Disposition::verify_published)
       entry.cold_payload = std::move(inventory.records[decision.index].plaintext);
     result.entries.push_back(std::move(entry));
+  }
+  return result;
+}
+namespace {
+using CoverageResult = std::variant<archive_range::MembershipReceipt, Receipt>;
+CoverageResult verify_calendar_coverage(std::string root, std::string timezone, std::string raw) noexcept {
+  fern::Cleansed body(std::move(raw));
+  auto fields = task_fields(body.value, true);
+  if(!fields || !fields->records) return Receipt{Code::invalid};
+  archive_calendar::Query query{std::move(timezone), {}};
+  query.timestamps.reserve(fields->records->size());
+  for(auto row : *fields->records) query.timestamps.push_back(text_field(body.value, row.timestamp));
+  auto dates = archive_calendar::resolve(std::move(query));
+  if(dates.code != archive_calendar::Code::ok)
+    return Receipt{dates.code == archive_calendar::Code::invalid_zone ? Code::invalid_timezone : Code::calendar_range};
+  if(dates.days.size() != fields->records->size()) return Receipt{Code::invalid};
+  std::map<std::string, std::vector<archive_range::RecordKey>, std::less<>> groups;
+  for(std::size_t i = 0; i < dates.days.size(); ++i) {
+    auto row = (*fields->records)[i];
+    auto source = text_field(body.value, row.source), identity = text_field(body.value, row.identity);
+    if(!source || !identity) return Receipt{Code::invalid};
+    groups[std::move(dates.days[i])].emplace_back(std::move(*source), std::move(*identity));
+  }
+  archive_range::MembershipQuery membership{std::move(root), {}};
+  membership.days.reserve(groups.size());
+  for(auto& [day, keys] : groups) membership.days.push_back({day, std::move(keys)});
+  return archive_range::verify_membership(std::move(membership));
+}
+struct PendingGuard {
+  std::vector<Pending> records;
+  ~PendingGuard() {
+    for(auto& entry : records)
+      if(entry.cold_payload) OPENSSL_cleanse(entry.cold_payload->data(), entry.cold_payload->size());
+  }
+};
+bool committed(Receipt receipt) noexcept { return receipt.code == Code::ok && receipt.extent == Extent::committed && !receipt.system && !receipt.cleanup; }
+}
+ReconcileReceipt Owner::reconcile_current(ReconcileQuery value) const noexcept {
+  auto plan = classify(value.checkpoint);
+  if(plan.receipt.code != Code::ok) return {ReconcileStage::admission, plan.receipt};
+  PendingGuard entries{std::move(plan.entries)};
+  if(!value.ranges && std::ranges::any_of(entries.records, [](auto const& entry) { return entry.mode != Mode::legacy; }))
+    return {ReconcileStage::range_contract, {Code::invalid}};
+  ReconcileReceipt result;
+  auto refuse = [&](ReconcileStage stage, Receipt error = {}) {
+    result.stage = stage;
+    result.receipt = error;
+    return std::move(result);
+  };
+  for(auto& entry : entries.records) {
+    if(entry.disposition == archive::Disposition::retire_covered) {
+      auto receipt = retire_expected({entry.name, entry.digest});
+      if(!committed(receipt)) return refuse(ReconcileStage::retire, receipt);
+      continue;
+    }
+    if(entry.disposition == archive::Disposition::overlap) return refuse(ReconcileStage::overlap, {Code::invalid});
+    if(entry.mode != Mode::calendar) {
+      // Do not run a current-schema task ahead of an existing older plan.
+      // Only the exact next legacy task crosses the cold conversion edge.
+      result.legacy.entries.push_back(std::move(entry));
+      return refuse(ReconcileStage::legacy);
+    }
+    if(entry.disposition == archive::Disposition::verify_published) {
+      if(!entry.cold_payload) return refuse(ReconcileStage::admission, {Code::invalid});
+      auto coverage = verify_calendar_coverage(root_, entry.timezone, std::move(*entry.cold_payload));
+      if(auto* error = std::get_if<Receipt>(&coverage)) return refuse(ReconcileStage::admission, *error);
+      auto receipt = std::get<archive_range::MembershipReceipt>(std::move(coverage));
+      if(receipt.receipt.code != archive_range::Code::ok || !receipt.covered || receipt.receipt.extent != archive_range::Extent::not_applied ||
+         receipt.receipt.system || receipt.receipt.written) {
+        result.membership = std::move(receipt);
+        return refuse(ReconcileStage::membership);
+      }
+      auto retired = retire_expected({entry.name, entry.digest});
+      if(!committed(retired)) return refuse(ReconcileStage::retire, retired);
+      continue;
+    }
+    if(entry.disposition != archive::Disposition::publish) return refuse(ReconcileStage::admission, {Code::invalid});
+    if(entry.state == archive::State::prepared) {
+      auto now = archive_calendar::now();
+      if(!now) return refuse(ReconcileStage::promotion, {Code::unavailable});
+      auto promoted = promote({{entry.name, entry.digest}, value.checkpoint, now->epoch_seconds});
+      if(!committed(promoted.receipt)) return refuse(ReconcileStage::promotion, promoted.receipt);
+      entry.digest = std::move(promoted.digest);
+    }
+    auto daily = complete_calendar({entry.operation, entry.digest});
+    bool completed = daily.receipt.stage == TaskStage::complete && committed(daily.receipt.outbox);
+    result.joined.push_back(std::move(daily));
+    if(!completed) return refuse(ReconcileStage::calendar);
   }
   return result;
 }

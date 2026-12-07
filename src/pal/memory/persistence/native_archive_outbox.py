@@ -10,7 +10,7 @@ from typing import Any, Iterable, Mapping, Protocol, cast
 
 
 
-from pal.memory.persistence.native_archive_range import BatchReceipt, Proof, MembershipModule, contains_published_rows
+from pal.memory.persistence.native_archive_range import BatchReceipt, Proof, MembershipModule, Receipt as RangeReceipt, contains_published_rows
 from pal.memory.persistence.conversation import ConversationTextJournal
 from pal.memory.persistence.native_archive_plan import ArchiveDisposition, RecordKey
 
@@ -48,6 +48,18 @@ class TaskStage(IntEnum):
     CALENDAR = 7
 
 
+class ReconcileStage(IntEnum):
+    COMPLETE = 0
+    ADMISSION = 1
+    OVERLAP = 2
+    MEMBERSHIP = 3
+    PROMOTION = 4
+    CALENDAR = 5
+    RETIRE = 6
+    LEGACY = 7
+    RANGE_CONTRACT = 8
+
+
 class OutboxState(IntEnum):
     PREPARED = 0
     COMMITTED = 1
@@ -81,6 +93,19 @@ Receipt = tuple[int, int, int, int]
 ReadReceipt = tuple[Receipt, tuple[tuple[str, bytes], ...]]
 TaskReceipt = tuple[int, Receipt, BatchReceipt]
 DailyReceipt = tuple[TaskReceipt, tuple[Proof, ...]]
+MembershipReceipt = tuple[RangeReceipt, bool]
+PlanReceipt = tuple[Receipt, tuple[PendingValue, ...]]
+ReconcileReceipt = tuple[int, Receipt, tuple[DailyReceipt, ...], PlanReceipt, MembershipReceipt]
+
+
+@dataclass(frozen=True)
+class Reconciliation:
+    stage: ReconcileStage
+    receipt: Receipt
+    joined: tuple[DailyReceipt, ...]
+    legacy: PendingArchive | None
+    membership: MembershipReceipt
+
 
 
 class OutboxBinding(Protocol):
@@ -92,6 +117,7 @@ class OutboxBinding(Protocol):
     def stage_prepared(self, value: tuple[object, bool]) -> Receipt: ...
     def set_reset_target(self, value: tuple[str, str, int]) -> Receipt: ...
     def classify(self, value: Checkpoint) -> tuple[Receipt, tuple[PendingValue, ...]]: ...
+    def reconcile_current(self, value: tuple[Checkpoint, bool]) -> ReconcileReceipt: ...
     def promote(self, value: tuple[ExpectedRecord, Checkpoint, int]) -> tuple[Receipt, str]: ...
     def retire_expected(self, value: ExpectedRecord) -> Receipt: ...
     def complete_calendar(self, value: tuple[str, str]) -> DailyReceipt: ...
@@ -121,7 +147,7 @@ class OutboxIOError(OSError):
 
 class NativeArchiveOutbox:
     def __init__(self, root: Path, module: object) -> None:
-        if (getattr(module, "ARCHIVE_OUTBOX_ENABLED", 0) != 10
+        if (getattr(module, "ARCHIVE_OUTBOX_ENABLED", 0) != 11
                 or getattr(module, "ARCHIVE_MEMBERSHIP_ENABLED", 0) != 1
                 or any(not callable(getattr(module, name, None)) for name in (
                     "ArchiveOutbox", "archive_outbox_inventory", "archive_outbox_exists",
@@ -227,7 +253,10 @@ class NativeArchiveOutbox:
     def classify(self, checkpoint: Checkpoint) -> tuple[PendingArchive, ...]:
         if self._binding is None and not self.inventory():
             return ()
-        receipt, rows = self._bind(write=False).classify(checkpoint)
+        return self._pending(self._bind(write=False).classify(checkpoint))
+
+    def _pending(self, plan: PlanReceipt) -> tuple[PendingArchive, ...]:
+        receipt, rows = plan
         self._check(receipt)
         entries = []
         seen: set[str] = set()
@@ -242,6 +271,20 @@ class NativeArchiveOutbox:
             entries.append(PendingArchive(name, operation, zone, digest, state, mode, planned, disposition,
                                           self._decode(payload) if payload is not None else None))
         return tuple(entries)
+
+    def reconcile_current(self, checkpoint: Checkpoint, *, ranges: bool) -> Reconciliation:
+        if self._binding is None and not self.inventory():
+            return Reconciliation(ReconcileStage.COMPLETE, (0, 0, 0, 0), (), None,
+                                  ((0, 0, 0, 0, (None, "", False)), False))
+        raw_stage, receipt, joined, pending, membership = self._bind(write=False).reconcile_current((checkpoint, ranges))
+        stage = ReconcileStage(raw_stage)
+        entries = self._pending(pending)
+        if (stage is ReconcileStage.LEGACY) != (len(entries) == 1) or len(entries) > 1:
+            raise ValueError("invalid native archive legacy boundary receipt")
+        legacy = entries[0] if entries else None
+        if legacy is not None and legacy.mode is OutboxMode.CALENDAR:
+            raise ValueError("native calendar task cannot cross the legacy boundary")
+        return Reconciliation(stage, receipt, joined, legacy, membership)
 
     def contains_published(self, writer: ConversationTextJournal, rows: Iterable[Mapping[str, Any]]) -> bool:
         return contains_published_rows(self._module, self.root, writer, rows)

@@ -141,12 +141,10 @@ def test_native_outbox_is_the_actual_archive_task_storage_after_cut(tmp_path, na
     assert owner._read(owner._path("new"))["range_task_version"] == 1
     cursor = owner._range_writer._cursor("2000-01-02")
     cursor.unlink(missing_ok=True)
-    original_complete = owner._outbox.complete_calendar
+    # The complete native reconciliation now owns promotion and the calendar
+    # task in one call. Inject the same physical cursor failure before it.
+    cursor.mkdir(parents=True)
     with monkeypatch.context() as patch:
-        def fail_cursor(*args):
-            cursor.mkdir(parents=True)
-            return original_complete(*args)
-        patch.setattr(owner._outbox, "complete_calendar", fail_cursor)
         patch.setattr(owner, "_write", forbidden)
         patch.setattr(owner._outbox, "_decode", forbidden)
         patch.setattr(owner._outbox, "read_inventory", forbidden)
@@ -232,15 +230,11 @@ def test_native_calendar_plan_writes_portable_header_and_opaque_rows_without_ree
     def forbidden(*args):
         pytest.fail("native task reentered Python plan, header or digest authoring")
     cursor = owner._range_writer._cursor("2000-01-03")
-    original_complete = owner._outbox.complete_calendar
-    def fail_cursor(*args):
-        cursor.mkdir(parents=True)
-        return original_complete(*args)
+    cursor.mkdir(parents=True)
     with monkeypatch.context() as patch:
         patch.setattr(native_archive_range, "_encode", forbidden)
         patch.setattr(native_archive_range, "_digest", forbidden)
         patch.setattr(owner._range_writer, "_content", forbidden)
-        patch.setattr(owner._outbox, "complete_calendar", fail_cursor)
         with pytest.raises(OSError, match="archive batch cursor"):
             reconcile(owner, "multiday")
     task = owner._read(owner._path("multiday"))
@@ -308,13 +302,16 @@ def test_native_promotion_durably_binds_checkpoint_before_calendar_and_rejoins_w
         owner._outbox.promote(entry.name, entry.digest, ("current", (("current", "second"),), ("promotion",)))
     assert owner._outbox.read_inventory()[0][2] == expected
 
-    def fail_calendar(*args):
-        raise OSError("calendar boundary unavailable")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(owner._outbox, "complete_calendar", fail_calendar)
-        with pytest.raises(OSError, match="calendar boundary unavailable"):
+    # Actual native boundary refusal after promotion: a missing layout
+    # authority cannot be repaired implicitly by the calendar task.
+    layout = tmp_path / "data" / "core" / "history-layout.json"
+    layout_bytes = layout.read_bytes()
+    layout.unlink()
+    try:
+        with pytest.raises(OutboxDataError):
             reconcile(owner, "promotion")
+    finally:
+        layout.write_bytes(layout_bytes)
     raw = owner._outbox.read_inventory()[0][2]
     assert raw == expected.replace(b'"state":"prepared"', b'"state":"committed"', 1)
     with pytest.raises(OutboxIOError) as stale:
@@ -475,6 +472,9 @@ def test_native_late_archive_proof_does_not_materialize_daily_history(tmp_path, 
 
     monkeypatch.setattr(ConversationTextJournal, "_load", forbidden)
     monkeypatch.setattr(ConversationTextJournal, "contains_rows", forbidden)
+    monkeypatch.setattr(ConversationTextJournal, "record_path", forbidden)
+    monkeypatch.setattr(owner._outbox, "contains_published", forbidden)
+    monkeypatch.setattr(owner._outbox, "retire_expected", forbidden)
     owner.reconcile(next_snapshot, live_rows=[], compact_ids=frozenset())
     assert owner.pending_count() == 0
     assert path.read_bytes() == original
@@ -529,3 +529,72 @@ def test_native_membership_matches_portable_selected_days_and_respects_writer_fe
         assert error.value.code is RangeCode.BUSY
     finally:
         os.close(fd)
+
+
+def test_current_inventory_is_reconciled_in_one_native_call(tmp_path, native_module, monkeypatch):
+    owner = store(tmp_path, native_module)
+    owner.stage(batch("initial", "current", ["first"]))
+    reconcile(owner, "initial")
+    for op, identity in (("one", "record-one"), ("two", "record-two")):
+        owner.stage(batch(op, "current", [identity]))
+    before = owner._outbox.reconcile_current
+    calls = []
+
+    def joined(*args, **kwargs):
+        calls.append(1)
+        return before(*args, **kwargs)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("current archive reconciliation reentered a Python task decision or body converter")
+
+    monkeypatch.setattr(owner._outbox, "reconcile_current", joined)
+    for method in ("classify", "promote", "complete_calendar", "contains_published", "retire_expected", "_decode"):
+        monkeypatch.setattr(owner._outbox, method, forbidden)
+    monkeypatch.setattr(owner, "_reconcile_legacy_entry", forbidden)
+    reconcile(owner, "one", "two")
+    assert calls == [1]
+    assert owner.pending_count() == 0
+    assert owner.writer.contains_rows(batch("fixture", "current", ["record-one", "record-two"])["records"])
+
+
+def test_current_reconciliation_preserves_order_of_existing_legacy_plan(tmp_path, native_module, monkeypatch):
+    owner = store(tmp_path, native_module)
+    owner.stage(batch("initial", "current", ["first"]))
+    reconcile(owner, "initial")
+    legacy = batch("legacy", "current", ["second"], state="committed")
+    legacy["range_version"] = 1
+    legacy["range_plan"] = owner._range_writer.prepare(owner.writer, legacy)
+    owner._outbox.write(legacy)
+    owner.stage(batch("current", "current", ["third"]))
+    original = owner._reconcile_legacy_entry
+    seen = []
+
+    def legacy_only(entry, *args):
+        seen.append(entry.operation)
+        assert entry.mode is OutboxMode.RANGES
+        return original(entry, *args)
+
+    monkeypatch.setattr(owner, "_reconcile_legacy_entry", legacy_only)
+    reconcile(owner, "current")
+    assert seen == ["legacy"]
+    assert owner.pending_count() == 0
+    path = owner.writer.directory / "2000-01-01.jsonl"
+    records = [json.loads(line) for line in path.read_bytes().splitlines()]
+    assert [row["message_id"] for row in records if row["type"] == "message"] == ["first", "second", "third"]
+
+
+def test_current_inventory_refuses_invalid_record_before_any_promotion(tmp_path, native_module):
+    owner = store(tmp_path, native_module)
+    owner.stage(batch("initial", "current", ["first"]))
+    reconcile(owner, "initial")
+    owner.stage(batch("valid", "current", ["second"]))
+    before = owner._path("valid").read_bytes()
+    path = owner.writer.directory / "2000-01-01.jsonl"
+    old_rows = path.read_bytes()
+    invalid = directory(tmp_path) / filename("invalid")
+    invalid.write_bytes(b"invalid encrypted record")
+    with pytest.raises(OutboxDataError):
+        reconcile(owner, "valid")
+    assert owner._path("valid").read_bytes() == before
+    assert path.read_bytes() == old_rows
+    assert invalid.read_bytes() == b"invalid encrypted record"
