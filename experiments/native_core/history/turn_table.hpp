@@ -2452,6 +2452,34 @@ public:
     if(auto* failure = std::get_if<TableOutcome>(&captured)) return {*failure};
     return {{}, {std::make_shared<FrozenSpanProof const>(std::move(std::get<FrozenSpanProof>(captured))), owner_, std::move(stamp)}};
   }
+  // Native-only compact captures rely on the exact sealed range proof and
+  // the cut owner's value, not the compatibility digest of JSON spellings.
+  // The same validate_frozen_span and publication fence consume this pin.
+  [[nodiscard]] TableFrozenSource capture_owned_compact_source(OwnerStamp stamp) const {
+    if(stamp.incarnation.empty() || stamp.cut_id.empty()) return {{TableCode::invalid, "compact cut identity missing"}};
+    const auto key = "native-cut:" + stamp.incarnation + ":" + std::to_string(stamp.generation) + ":" + std::to_string(stamp.revision) + ":" + stamp.cut_id;
+    BorrowedTurnTokens detached;
+    auto captured = freeze_prefix({stamp.whole, stamp.intra}, key, &detached);
+    if(auto* failure = std::get_if<TableOutcome>(&captured)) return {*failure};
+    auto proof = std::get<FrozenSpanProof>(std::move(captured));
+    auto& references = proof.compact_reference_messages.emplace();
+    bool summary_only = true;
+    for(std::size_t position = 0; position < proof.turns.size(); ++position) {
+      auto const& turn = proof.turns[position];
+      if(!turn.messages.size()) summary_only = false;
+      for(std::size_t i = 0; i < turn.messages.size(); ++i) {
+        auto const& message = turn.messages.at(i);
+        if(message.semantic_kind != "runtime_context_summary") summary_only = false;
+        if(message.metadata.contains("result_snapshots") || message.metadata.contains("_pal_result_state") ||
+           std::any_of(message.parts.begin(), message.parts.end(), [](auto const& part) {
+             auto* result = std::get_if<ir::ToolResult>(&part);
+             return result && !result->snapshot_refs.empty();
+           }))
+          references.push_back({position, i});
+      }
+    }
+    return {{}, {std::make_shared<FrozenSpanProof const>(std::move(proof)), owner_, key}, summary_only};
+  }
   [[nodiscard]] TableMixedSource capture_mixed_source(SubmissionPosition cut, std::string suffix, BorrowedTurnTokens const& borrowed,
                                                       StampPrintable printable) const {
     auto captured = freeze_prefix(cut, suffix, &borrowed, printable != nullptr);
@@ -2523,6 +2551,22 @@ public:
         if(!submission_detail::frozen_message_equal(visible_at(*it, n), frozen.messages.at(n))) return {{}, false};
     }
     return {{}, true};
+  }
+  [[nodiscard]] TableSuccess validate_owned_compact_span(FrozenSpanPin pin, OwnerStamp stamp) const {
+    auto key = "native-cut:" + stamp.incarnation + ":" + std::to_string(stamp.generation) + ":" + std::to_string(stamp.revision) + ":" + stamp.cut_id;
+    auto matched = validate_frozen_span(pin, {stamp.whole, stamp.intra}, key);
+    if(!matched.outcome || !matched.seen) return matched;
+    auto it = current_.records.cbegin();
+    for(auto const& frozen : pin.value->turns) {
+      // Archive visibility and compact exclusions are sourced from the
+      // record header as well as the sealed semantic messages.
+      auto revision = it->draft ? it->draft->revision : it->turn.revision;
+      if(!frozen.header || frozen.header->borrowed_token || frozen.header->state != it->turn.state || frozen.header->revision != revision ||
+         !submission_detail::frozen_json_equal(frozen.header->metadata, it->turn.metadata))
+        return {{}, false};
+      ++it;
+    }
+    return matched;
   }
   [[nodiscard]] TableBoundaryRead read_boundary(std::string const& id, TableNumber token, TableNumber count, bool prefix) const {
     auto key = lookup(id);

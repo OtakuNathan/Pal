@@ -108,14 +108,34 @@ public:
     return std::move(out);
   }
 };
+// The resident already owns the fixed preamble. It is passed directly as
+// a sealed batch, not serialized by a facade or selected from legacy
+// metadata on each compact request.
+template <class CheckWindow>
+inline FrozenCompactInput project_owned_frozen_compact(FrozenSpanPin pin, ir::MessageBatch preamble, bool require_full_cut, CheckWindow check_window) {
+  if(!pin.value || !preamble) return {{TableCode::invalid, "missing native compact source or preamble"}};
+  auto count = preamble->size();
+  for(auto const& turn : pin.value->turns) {
+    if(!turn.header) return {{TableCode::invalid, "compact source header unavailable"}};
+    if(turn.messages.size() > std::numeric_limits<std::size_t>::max() - count) return {{TableCode::exhausted, "compact source size overflow"}};
+    count += turn.messages.size();
+  }
+  CompactInputBuilder builder;
+  builder.reserve(count);
+  for(std::size_t i = 0; i < preamble->size(); ++i)
+    if(auto status = builder.append(preamble, i); !status) return {status};
+  for(auto const& turn : pin.value->turns)
+    if(auto status = builder.append_turn(turn.header->metadata, turn.messages, CompactSide::source, check_window); !status) return {status};
+  auto out = std::move(builder).finish();
+  if(out.outcome && require_full_cut && out.ids.size() != count) return {{TableCode::unsupported, "semantic compact requires complete frozen source"}};
+  return out;
+}
 template <class CheckWindow>
 inline FrozenCompactInput project_frozen_compact(FrozenSpanPin pin, std::string fallback_stable, bool require_full_cut, CheckWindow check_window) {
   if(!pin.value) return {{TableCode::invalid, "missing frozen compact source"}};
   ir::Json const* stable = nullptr;
-  std::size_t count = 0;
   for(auto const& turn : pin.value->turns) {
     if(!turn.header) return {{TableCode::invalid, "compact source header unavailable"}};
-    count += turn.messages.size();
     auto const& meta = turn.header->metadata;
     auto context = meta.find("prompt_context_state");
     if(context == meta.end()) continue;
@@ -132,17 +152,7 @@ inline FrozenCompactInput project_frozen_compact(FrozenSpanPin pin, std::string 
   }
   auto decoded = ir::decode_messages(*stable);
   if(std::holds_alternative<ir::Error>(decoded)) return {{TableCode::unsupported, "compact preamble requires compatibility decoding"}};
-  auto preamble = std::get<ir::MessageBatch>(std::move(decoded));
-  count += preamble->size();
-  CompactInputBuilder builder;
-  builder.reserve(count);
-  for(std::size_t i = 0; i < preamble->size(); ++i)
-    if(auto status = builder.append(preamble, i); !status) return {status};
-  for(auto const& turn : pin.value->turns)
-    if(auto status = builder.append_turn(turn.header->metadata, turn.messages, CompactSide::source, check_window); !status) return {status};
-  auto out = std::move(builder).finish();
-  if(out.outcome && require_full_cut && out.ids.size() != count) return {{TableCode::unsupported, "semantic compact requires complete frozen source"}};
-  return out;
+  return project_owned_frozen_compact(std::move(pin), std::get<ir::MessageBatch>(std::move(decoded)), require_full_cut, check_window);
 }
 struct CompactSuccessorPin {
   std::shared_ptr<const FrozenCompactInput> value;
@@ -152,12 +162,9 @@ struct TableCompactSuccessor {
   CompactSuccessorPin pin{};
 };
 template <class CheckWindow>
-inline TableCompactSuccessor project_compact_successor(TurnTable const& table, FrozenSpanPin const& pin, std::string stable, CheckWindow check_window) {
-  auto parsed = ir::parse_json(stable);
-  if(auto* e = std::get_if<ir::Error>(&parsed)) return {table_error(*e)};
-  auto decoded = ir::decode_messages(std::move(std::get<ir::Json>(parsed)));
-  if(auto* e = std::get_if<ir::Error>(&decoded)) return {table_error(*e)};
-  auto preamble = std::get<ir::MessageBatch>(std::move(decoded));
+inline TableCompactSuccessor project_owned_compact_successor(TurnTable const& table, FrozenSpanPin const& pin, ir::MessageBatch preamble,
+                                                             CheckWindow check_window) {
+  if(!preamble) return {{TableCode::invalid, "missing native compact successor preamble"}};
   CompactInputBuilder builder;
   for(std::size_t i = 0; i < preamble->size(); ++i)
     if(auto status = builder.append(preamble, i); !status) return {status};
@@ -167,6 +174,14 @@ inline TableCompactSuccessor project_compact_successor(TurnTable const& table, F
   auto input = std::move(builder).finish();
   if(!input.outcome) return {input.outcome};
   return {{}, {std::make_shared<const FrozenCompactInput>(std::move(input))}};
+}
+template <class CheckWindow>
+inline TableCompactSuccessor project_compact_successor(TurnTable const& table, FrozenSpanPin const& pin, std::string stable, CheckWindow check_window) {
+  auto parsed = ir::parse_json(stable);
+  if(auto* e = std::get_if<ir::Error>(&parsed)) return {table_error(*e)};
+  auto decoded = ir::decode_messages(std::move(std::get<ir::Json>(parsed)));
+  if(auto* e = std::get_if<ir::Error>(&decoded)) return {table_error(*e)};
+  return project_owned_compact_successor(table, pin, std::get<ir::MessageBatch>(std::move(decoded)), check_window);
 }
 using CompactJsonRead = lease::access::shared_access<ir::Json const>;
 using CompactPrefixRef = std::optional<CompactJsonRead>;

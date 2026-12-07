@@ -434,6 +434,14 @@ public:
     if(auto* error = std::get_if<pr::EpochFailure>(&value)) return fault(DialogueCode::prompt, *error);
     return std::get<pr::EpochObservation>(std::move(value));
   }
+  std::variant<pr::CompactProjection, DialogueFault> capture_compact() {
+    if(!on_owner()) return fault(DialogueCode::wrong_owner);
+    if(phase_.state() != S::Ready || pending_ || turn_) return fault(DialogueCode::busy);
+    auto captured = memory_->read([](ColdMemory const& state) { return pr::capture_compact_projection(*state.records, *state.cut); });
+    if(auto* failure = std::get_if<h::TableOutcome>(&captured)) return history_fault(*failure);
+    if(auto* failure = std::get_if<pr::EpochFailure>(&captured)) return fault(DialogueCode::prompt, *failure);
+    return std::get<pr::CompactProjection>(std::move(captured));
+  }
   DialogueStep begin(DialogueInput input) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(phase_.state() != S::Ready || pending_ || turn_) return fault(DialogueCode::busy);
@@ -741,6 +749,7 @@ std::variant<m::CloseResult, DialogueFault> DialogueOwner::configure_secret_stor
   return impl_->configure_secret_store(std::move(input));
 }
 std::variant<pr::EpochObservation, DialogueFault> DialogueOwner::epoch() { return impl_->epoch(); }
+std::variant<pr::CompactProjection, DialogueFault> DialogueOwner::capture_compact() { return impl_->capture_compact(); }
 DialogueStep DialogueOwner::begin(DialogueInput input) { return impl_->begin(std::move(input)); }
 DialogueStep DialogueOwner::control(DialogueControlInput input) { return impl_->control(std::move(input)); }
 DialogueStep DialogueOwner::advance(DialogueTicket ticket) { return impl_->advance(ticket); }

@@ -1,6 +1,7 @@
 #pragma once
 #include "memory_checkpoint.hpp"
 #include "../prompt/epoch.hpp"
+#include "../prompt/compact_projection.hpp"
 #include "pal_native/model_host_values.hpp"
 
 namespace pal::native_v1::bootstrap {
@@ -137,6 +138,7 @@ public:
   [[nodiscard]] std::variant<model::CloseResult, DialogueFault> configure_secret_store(security::SecretStoreSetup);
   [[nodiscard]] std::variant<prompt::EpochObservation, DialogueFault> epoch();
   [[nodiscard]] DialogueStep begin(DialogueInput);
+  [[nodiscard]] std::variant<prompt::CompactProjection, DialogueFault> capture_compact();
   // This separate explicit user entry cannot be reached through model
   // output. The existing native host executes the actual settings CAS.
   [[nodiscard]] DialogueStep control(DialogueControlInput);

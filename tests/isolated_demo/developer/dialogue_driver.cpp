@@ -430,6 +430,14 @@ void persisted_dialogue(std::string directory, std::string db, std::string image
     b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
     auto started = take<b::DialogueStarted>(consumer.finish(owner, owner.start()));
     check(started.restored == bool(round) && started.sequence == round);
+    if(!round) {
+      auto empty = take<b::DialogueFault>(owner.capture_compact());
+      check(empty.code == b::DialogueCode::history);
+    } else {
+      auto restored = take<pr::CompactProjection>(owner.capture_compact());
+      check(restored.stamp.whole == 1 && restored.source.ids.size() == 3 && restored.successor.value && restored.successor.value->ids.size() == 1);
+    }
+
     check(std::holds_alternative<m::Joined>(take<m::CloseResult>(owner.configure_secret_store({directory, "fixture", "fixture-host"}))));
     check(bool(control<m::settings::Reply>(consumer, owner, m::settings::Configure{db})));
     auto committed = take<m::HostCatalogReceipt>(take<m::HostPersistedCatalogueReceipt>(owner.configure_persisted({0, query})));
@@ -448,6 +456,20 @@ void persisted_dialogue(std::string directory, std::string db, std::string image
     request.policy.digest = binding.binding->digest;
     successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(std::move(request)))), round + 1,
                round ? "private second answer" : "private first answer");
+    // This actual native owner exposes its stable preamble and frozen
+    // left as sealed ranges. No Python DTO, JSON spelling or provider
+    // request is needed to obtain the compact source.
+    auto compact = take<pr::CompactProjection>(owner.capture_compact());
+    check(compact.stamp.whole == round + 1 && compact.stamp.intra == 0 && compact.source.ids.size() == 1 + 2 * (round + 1) && compact.source.leading == 1 &&
+          compact.source.raw && compact.source.wire && compact.source_pin.value && compact.source_pin.value->turns.size() == round + 1 &&
+          compact.successor.value && compact.successor.value->ids.size() == 1);
+    auto const& first = compact.source_pin.value->turns.front().messages.base->locate(0).batch;
+    check(compact.source.raw->slices().size() >= 2 && compact.source.raw->slices()[1].messages().front().parts.data() == first->front().parts.data() &&
+          compact.source.raw->slices()[0].identity().matches(compact.successor.value->raw->slices()[0]));
+    auto repeated = take<pr::CompactProjection>(owner.capture_compact());
+    check(repeated.source.ids == compact.source.ids && repeated.stamp == compact.stamp &&
+          repeated.source.raw->slices()[0].identity().matches(compact.source.raw->slices()[0]));
+
     if(!round) {
       auto target = control<m::HostCatalogueBindingReceipt>(consumer, owner, m::HostCatalogueRouteQuery{1, "mirror-offline", false});
       check(target.code == m::HostCatalogCode::ok && target.binding);
@@ -462,6 +484,43 @@ void persisted_dialogue(std::string directory, std::string db, std::string image
   }
   auto saved = b::read_cold_restore(directory, descriptors());
   check(saved.code == b::ColdRestoreCode::prepared && saved.sequence == 2 && saved.memory && saved.memory->records->index().keys.size() == 2);
+  // A private restored table with a cold cut at the first whole record
+  // exercises L/R separation; the real restored cut remains untouched.
+  auto current = saved.memory->cut->read();
+  check(current.status == h::Status::ok && current.stamp && current.stamp->whole == 2);
+  auto partial = *current.stamp;
+  partial.whole = 1;
+  partial.cut_id = "fixture-left-only";
+  h::CutAuthority cut(partial);
+  auto left = take<pr::CompactProjection>(pr::capture_compact_projection(*saved.memory->records, cut));
+  check(left.source.ids.size() == 3 && left.successor.value && left.successor.value->ids.size() == 3 && left.source.ids[1] == "first-user" &&
+        left.source.ids[2] == "first-assistant" && left.successor.value->ids[1] == "second-user" && left.successor.value->ids[2] == "second-assistant");
+  check(!pr::validate_compact_source(*saved.memory->records, cut, left));
+  auto token = saved.memory->records->lookup("first");
+  check(bool(token.outcome));
+  auto row = saved.memory->records->read("first", token.token);
+  check(bool(row.outcome));
+  auto metadata_edit = take<ir::Json>(ir::parse_json(row.payload));
+  metadata_edit["metadata"]["compact-fixture-edit"] = true;
+  metadata_edit["revision"] = metadata_edit["revision"].get<std::uint64_t>() + 1;
+  auto changed = saved.memory->records->prepare(h::TableChange::replace, {{metadata_edit.dump()}});
+  check(bool(changed.outcome) && bool(saved.memory->records->publish(changed.ticket)));
+  auto message_only = saved.memory->records->validate_frozen_span(left.source_pin, {partial.whole, partial.intra}, left.source_pin.stamp);
+  auto complete = saved.memory->records->validate_owned_compact_span(left.source_pin, partial);
+  check(bool(message_only.outcome) && message_only.seen && bool(complete.outcome) && !complete.seen);
+  auto stale_header = pr::validate_compact_source(*saved.memory->records, cut, left);
+  check(stale_header && stale_header->code == h::TableCode::stale);
+  left = take<pr::CompactProjection>(pr::capture_compact_projection(*saved.memory->records, cut));
+  check(!pr::validate_compact_source(*saved.memory->records, cut, left));
+
+  auto next = partial;
+  next.cut_id = "fixture-left-promoted";
+  ++next.revision;
+  next.whole = 2;
+  auto promote = cut.prepare(h::Change::promote, partial, next);
+  check(promote.status == h::Status::ok && cut.publish(promote.ticket).status == h::Status::ok);
+  auto stale = pr::validate_compact_source(*saved.memory->records, cut, left);
+  check(stale && stale->code == h::TableCode::stale);
 }
 int main(int argc, char** argv) {
   bool active_fixture = argc == 2 && std::string_view(argv[1]) == "--active-restore";
