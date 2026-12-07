@@ -1497,3 +1497,44 @@ file-helper changes are excluded from this integration image.
 Python still authors prompt fragments and the enclosing canonical request;
 the direct native Prompt Owner and the remaining stage gates are open.
 No new lifecycle state topology, full-stage gate, remote CI or activation.
+
+## 2026-12-07 — Native write ownership for detached memory checkpoint metadata
+
+Implementation c4843255. The native metadata codec now has a symmetric
+typed writer for epoch, background identity values and already-published
+compaction receipt records. The normal native history and archive
+checkpoint captures carry these owning values, not a second dictionary
+serialized into the Python shell. Portal moves the value DTO to the
+existing FF storage lane. That lane constructs the corresponding memory
+payload once, before its existing snapshot admission/index/delta/commit
+flow. A shell containing the same fields is explicitly refused before
+publication. The ordinary legacy packed-shell API remains available for
+the independent portable data path. Cold detached snapshot export reuses
+the same native writer and converts its bounded encoded result for the
+external mapping contract. No disk format, archive reconciliation,
+compaction decisions, recovery execution or state topology changed.
+
+Exact isolated integration 6637f5b4 on 055a7429; native extension and
+exception-disabled standalone resident manifest driver rebuilt. Parallel
+file-helper changes remain excluded from this image.
+- 116 focused pytest cases passed, no skips, covering native metadata
+  export parity including unsigned limits and embedded NUL, actual
+  synchronous/asynchronous encrypted journal saves with both normal
+  and archive capture, metadata-only delta, unchanged no-op, rebase,
+  duplicate-owner refusal without durable publication, old portable
+  reader parity, and existing native profile/journal/archive regressions.
+  The new journal fixtures prohibit Python metadata dictionary assembly
+  and cold export on the native write path.
+- Standalone manifest CTest 1/1; Memcheck 0 errors, 0 live blocks.
+- Isolated mypy 116 sources clean.
+- Seven paired trials of real warm unchanged native journal checkpoints
+  (no physical write, one dialogue record): with 100 synthetic receipt
+  rows, packed-Python / typed-native median per call 0.8343/0.8089 ms;
+  1,000 rows, 9.0944/9.3586 ms. This is a data ownership cut, not an
+  overall performance win. The native path avoids the Python metadata
+  map serialization but retains typed conversion and the journal's
+  existing complete shell comparison.
+
+Stage 4 remains incomplete, including native memory restore/install
+ownership and independent resident composition. No whole-stage gate,
+remote CI or activation.

@@ -18,7 +18,12 @@ service (`PERSISTENCE_ASYNC_ENABLED=1`); its owner loop submits owning
 values to FF and joins the exact ticket through a descriptor wake and FF
 SPSC completion queue, without a Python worker thread. The three-argument
 blocking `ResidentJournal` service remains available for private/offline
-synchronous callers. An exclusive read/write directory-inode flock is
+synchronous callers. Native history checkpoints also carry the detached
+typed memory metadata values (epoch, background IDs and durable receipt
+rows) to the same storage lane. The codec writes those fields directly
+into the snapshot before the existing index/delta machinery; the packed
+shell must not also contain those fields. The on-disk schema and
+commit protocol are unchanged. An exclusive read/write directory-inode flock is
 shared by the current v1 and v2 writers. Readers hold the shared fence until
 encrypted mapping, decoding and value reconstruction join. No naked native
 history references or Lease tokens cross the storage lane.
