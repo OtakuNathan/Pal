@@ -1300,9 +1300,17 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableSummary
                                                     static_cast<unsigned long long>(value.value.token)));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::SummaryPresentation> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::SummaryPresentation const& value) {
+    return history_py_detail::checked(Py_BuildValue("(iNNNNNNN)", static_cast<int>(value.outcome.code), table_py_detail::diagnostic(ctx, value.outcome),
+                                                    converter<std::string>::to(ctx, value.source_id), converter<std::string>::to(ctx, value.rendered),
+                                                    converter<std::string>::to(ctx, value.standalone), converter<std::string>::to(ctx, value.metadata),
+                                                    converter<std::string>::to(ctx, value.anchor), converter<std::string>::to(ctx, value.replay)));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::TableColdPrepared> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableColdPrepared const& r) {
-    py_backend::object_ref out(history_py_detail::checked(PyTuple_New(8)), py_backend::ref_policy::owned);
+    py_backend::object_ref out(history_py_detail::checked(PyTuple_New(7)), py_backend::ref_policy::owned);
     PyTuple_SET_ITEM(out.get(), 0, history_py_detail::checked(PyLong_FromLong(static_cast<int>(r.outcome.code))));
     PyTuple_SET_ITEM(out.get(), 1, table_py_detail::diagnostic(ctx, r.outcome));
     PyTuple_SET_ITEM(out.get(), 2, table_py_detail::number(r.ticket.value));
@@ -1312,8 +1320,9 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableColdPre
       PyTuple_SET_ITEM(ids.get(), i, history_py_detail::checked(converter<std::string>::to(ctx, r.conversation_turns[i])));
     PyTuple_SET_ITEM(out.get(), 4, ids.release());
     PyTuple_SET_ITEM(out.get(), 5, history_py_detail::checked(converter<std::string>::to(ctx, r.summary_turn)));
-    PyTuple_SET_ITEM(out.get(), 6, history_py_detail::checked(converter<std::string>::to(ctx, r.summary_message)));
-    PyTuple_SET_ITEM(out.get(), 7, history_py_detail::checked(converter<std::string>::to(ctx, r.summary_metadata)));
+    PyTuple_SET_ITEM(
+        out.get(), 6,
+        history_py_detail::checked(r.summary ? converter<::pal::native_v1::history::SummaryPresentation>::to(ctx, *r.summary) : Py_NewRef(Py_None)));
     return out.release();
   }
 };

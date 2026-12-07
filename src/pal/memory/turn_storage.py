@@ -19,6 +19,7 @@ from pal.shared.tool_protocol import ToolCallIR, ToolContextMessageIR, ToolResul
 from pal.shared.result_snapshot import NativeHistoryReferenceFacts, NativeHistoryReplacementFacts
 
 if TYPE_CHECKING:
+    from pal.memory.continuity import Continuity
     from pal.memory.history_owner import StampTuple
     from pal.memory.turn_ir import L1TurnIR
 
@@ -72,8 +73,7 @@ class NativeColdRestore:
     reservation: TurnReservation
     conversation_turns: frozenset[str]
     summary_turn: str
-    summary_message: LLMMessageIR | None
-    summary_metadata: Mapping[str, Any]
+    summary: Continuity | None
     stamp: StampTuple | None = None
 
 
@@ -238,6 +238,7 @@ class TurnTable(Protocol):
     def checkpoint_reset_archive(self, request: tuple[str, str, str]) -> NativeResetArchiveCapture | None: ...
     def id_range(self, start: int, stop: int | None) -> tuple[int, tuple[str, ...]]: ...
     def summary_identity(self) -> tuple[str, str, int] | None: ...
+    def summary_presentation(self, identity: tuple[str, str, int]) -> Continuity | None: ...
     def ids(self) -> tuple[str, ...]: ...
     def read_boundary(self, turn_id: str, count: int, *, prefix: bool) -> L1TurnIR | None: ...
     def identity_at(self, position: int) -> str | None: ...
@@ -503,6 +504,9 @@ class PythonTurnTable:
         return len(self._records), tuple(turn.turn_id for turn in self._records[start:stop])
 
     def summary_identity(self) -> tuple[str, str, int] | None:
+        return None
+
+    def summary_presentation(self, identity: tuple[str, str, int]) -> Continuity | None:
         return None
 
     def ids(self) -> tuple[str, ...]:

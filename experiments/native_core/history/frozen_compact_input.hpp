@@ -24,19 +24,9 @@ template <class CheckWindow> inline std::variant<ir::Message, TableOutcome> comp
     value.role = ir::Role::assistant;
     value.replay = seed.replay;
   } else {
-    std::string text;
-    for(auto const& part : seed.parts) {
-      if(auto* p = std::get_if<ir::Text>(&part)) text += p->text;
-      else if(auto* r = std::get_if<ir::ToolResult>(&part)) text += r->content;
-      else if(std::holds_alternative<ir::ArtifactRef>(part)) return TableOutcome{TableCode::unsupported, "compact seed requires artifact exposure"};
-    }
-    auto [start, size] = utf8::trim_extent(text);
-    text.erase(start + size);
-    text.erase(0, start);
-    if(!text.starts_with("<conversation_summary") && !text.starts_with("<compact_context"))
-      text = "<conversation_summary>\n" + text + "\n</conversation_summary>";
-    text += "\n\n";
-    value.parts.emplace_back(ir::Text{std::move(text)});
+    for(auto const& part : seed.parts)
+      if(std::holds_alternative<ir::ArtifactRef>(part)) return TableOutcome{TableCode::unsupported, "compact seed requires artifact exposure"};
+    value.parts.emplace_back(ir::Text{continuity_reference_text(summary_rendered_text(seed))});
     value.controls.cache_boundary = ir::CacheBoundary::continuity_start;
   }
   return value;

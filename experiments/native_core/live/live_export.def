@@ -352,6 +352,9 @@ BEGIN_CLASS(pal_live, HistoryTable)
     BEGIN_MEMBER_CALLABLE_GROUP(summary_identity)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableSummaryIdentity)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read_summary)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::SummaryPresentation, std::string, std::string, ::pal::native_v1::history::TableNumber)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(index)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableIndex)
     END_MEMBER_CALLABLE_GROUP

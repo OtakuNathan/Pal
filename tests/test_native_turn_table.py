@@ -3187,8 +3187,10 @@ def test_native_summary_identity_is_published_by_table_not_python_view(table_fac
         assert store.continuity is original
         prepared.publish()
     assert store._records.summary_identity()[:2] == ("first", "s3")
-    assert store.continuity.source_id == "s3"
-    assert store.continuity.entry.summary == "updated"
+    with monkeypatch.context() as patch:
+        patch.setattr(store._records, "get", forbidden)
+        assert store.continuity.source_id == "s3"
+        assert store.continuity.entry.summary == "updated"
     with store._records.prepare(TurnChange.REPLACE_ALL, (second, changed)) as prepared:
         assert store.summary_turn_id == "first"
         prepared.publish()
@@ -3196,3 +3198,28 @@ def test_native_summary_identity_is_published_by_table_not_python_view(table_fac
     assert store.continuity.source_id == "s2"
     store.replace_all(())
     assert not store.summary_turn_id and store.continuity is None
+
+
+@pytest.mark.parametrize("body", ["  中文摘要　", "<conversation_summary>old</conversation_summary>", "<compact_context>old</compact_context>"])
+def test_native_summary_presentation_matches_portable_record_without_decoding_turn(table_factory, monkeypatch, body):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.continuity import Continuity
+    from pal.memory.turn_ir import L1TurnState
+    from pal.memory.turn_storage import TurnChange
+
+    message = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR(body),), message_id="summary",
+        semantic_kind="runtime_context_summary", metadata={
+            "summary": {"summary": ["legacy", True], "search_text": {"key": 42}},
+            "provider_response_metadata": {"diagnostic": "local"},
+        })
+    original = L1TurnIR("seed", (message,), L1TurnState.SETTLED,
+                       metadata={"continuity_anchor": {"old": 3}})
+    expected = Continuity.from_message(message, original.metadata)
+    store = L1TurnStore(table_factory=table_factory)
+    with store._records.prepare(TurnChange.APPEND, (original,)) as prepared:
+        prepared.publish()
+    def forbidden(*args, **kwargs):
+        pytest.fail("native summary view materialized the full turn")
+    monkeypatch.setattr(store._records, "get", forbidden)
+    assert store.continuity == expected
+    assert "provider_response_metadata" not in store.continuity.entry.payload

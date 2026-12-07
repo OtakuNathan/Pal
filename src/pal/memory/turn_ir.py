@@ -463,8 +463,7 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
 
     def _publish_cold_candidate(self, result: NativeColdRestore) -> tuple[frozenset[str], StampTuple | None]:
         with result.reservation:
-            continuity = (Continuity.from_message(result.summary_message, result.summary_metadata)
-                          if result.summary_message is not None else None)
+            continuity = result.summary
             result.reservation.publish()
         self._remember_summary(result.summary_turn, continuity)
         self._invalidate_view()
@@ -569,10 +568,7 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
         if not source_id:
             self._continuity_view, self._continuity_view_key = None, identity
             return None
-        turn = self._records.get(turn_id)
-        if turn is None:
-            raise L1TurnProtocolError("native summary owner record disappeared")
-        view = self._read_continuity(turn)
+        view = self._records.summary_presentation(identity)
         if view is None or view.source_id != source_id or self._records.summary_identity() != identity:
             raise L1TurnProtocolError("native summary identity changed during presentation")
         self._continuity_view, self._continuity_view_key = view, identity

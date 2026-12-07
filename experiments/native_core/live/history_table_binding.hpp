@@ -126,6 +126,11 @@ public:
   auto summary_identity() const {
     return read_owner([](Table const& table) { return table.summary_identity(); });
   }
+  auto read_summary(std::string turn, std::string source, TableNumber expected) const {
+    return read_owner([turn = std::move(turn), source = std::move(source), expected](Table const& table) mutable {
+      return table.read_summary(std::move(turn), std::move(source), expected);
+    });
+  }
   auto index() const {
     return read_owner([](Table const& table) { return table.index(); });
   }

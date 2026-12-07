@@ -1083,6 +1083,10 @@ void summary_index_publication_contract() {
   check(bool(pending.outcome) && bool(table.publish(pending.ticket)));
   auto selected = table.summary_identity();
   check(bool(selected.outcome) && selected.value.turn_id == "summary-a" && selected.value.source_id == "a");
+  auto display = table.read_summary("summary-a", "a", {selected.value.token});
+  check(bool(display.outcome) && display.rendered == "first" && display.standalone == "<conversation_summary>\nfirst\n</conversation_summary>\n\n" &&
+        display.metadata == "{}");
+
   pending = table.prepare(TableChange::append, {{second}});
   check(bool(pending.outcome) && bool(table.publish(pending.ticket)));
   check(table.summary_identity().value.token == selected.value.token);
@@ -1091,6 +1095,8 @@ void summary_index_publication_contract() {
   check(bool(pending.outcome) && table.summary_identity().value.source_id == "a");
   check(bool(table.publish(pending.ticket)) && table.summary_identity().value.source_id == "a2");
   check(table.summary_identity().value.token != selected.value.token);
+  check(table.read_summary("summary-a", "a", {selected.value.token}).outcome.code == TableCode::stale);
+
   pending = table.prepare(TableChange::replace, {{turn("summary-a", "settled", 2, "not summary")}});
   check(bool(pending.outcome) && bool(table.publish(pending.ticket)));
   check(table.summary_identity().value.turn_id == "summary-a" && table.summary_identity().value.source_id.empty());
@@ -1105,6 +1111,8 @@ void summary_index_publication_contract() {
   TurnTable cold;
   auto restored = cold.prepare_cold_records({{second, first}}, "");
   check(bool(restored.outcome) && restored.summary_turn == "summary-b" && cold.summary_identity().value.turn_id.empty());
+  check(restored.summary && restored.summary->source_id == "b" && restored.summary->rendered == "second");
+
   check(bool(cold.publish(restored.ticket)) && cold.summary_identity().value.source_id == "b");
 }
 void restored_stamp_contract() {

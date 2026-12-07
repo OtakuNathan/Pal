@@ -14,6 +14,7 @@
 #include "interjection.hpp"
 #include "replay_repair_loader.hpp"
 #include "cold_record.hpp"
+#include "summary_presentation.hpp"
 #include <openssl/rand.h>
 #include <array>
 #include <atomic>
@@ -204,7 +205,8 @@ struct TableColdPrepared {
   TableNumber ticket;
   std::vector<std::uint64_t> tokens;
   std::vector<std::string> conversation_turns;
-  std::string summary_turn, summary_message, summary_metadata;
+  std::string summary_turn;
+  std::optional<SummaryPresentation> summary;
 };
 struct TableColdSnapshotPrepared {
   TableColdPrepared records;
@@ -992,12 +994,7 @@ class TurnTable final {
     for(std::size_t i = 0; i < record.turn.messages->size(); ++i) {
       auto const& message = (*record.turn.messages)[i];
       if(message.semantic_kind != "runtime_context_summary") continue;
-      std::string rendered;
-      for(auto const& part : message.parts) {
-        if(auto* text = std::get_if<ir::Text>(&part)) rendered += text->text;
-        else if(auto* value = std::get_if<ir::ToolResult>(&part)) rendered += value->content;
-      }
-      if(text::strip(std::move(rendered)).empty() && !(message.replay && message.replay->payload.contains("_pal_compaction"))) continue;
+      if(summary_rendered_text(message).empty() && !(message.replay && message.replay->payload.contains("_pal_compaction"))) continue;
       result.source_id = message.message_id;
       result.position = i;
       break;
@@ -1449,6 +1446,16 @@ public:
     // a table node. Re-read that exact record only, never the settled range.
     if(record->second->token != result.token) result = summary_in(*record->second);
     return {{}, std::move(result)};
+  }
+  [[nodiscard]] SummaryPresentation read_summary(std::string turn, std::string source, TableNumber expected) const {
+    auto identity = summary_identity();
+    if(!identity.outcome) return {identity.outcome};
+    auto const& value = identity.value;
+    if(value.turn_id != turn || value.source_id.empty() || value.source_id != source || value.token != expected.value)
+      return {{TableCode::stale, "summary identity changed"}};
+    auto record = current_.index.find(turn);
+    if(record == current_.index.end()) return {{TableCode::schema, "missing summary owner record"}};
+    return summary_presentation((*record->second->turn.messages)[value.position], record->second->turn.metadata);
   }
   [[nodiscard]] TableIdRange index_range(RecordRange range) const {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
@@ -3153,15 +3160,8 @@ private:
         auto discarded = abort(prepared.ticket);
         return {discarded ? TableOutcome{TableCode::schema, "missing cold summary record"} : discarded};
       }
-      auto encoded = ir::encode_message((*record->second->turn.messages)[summary.position]);
-      if(auto* error = std::get_if<ir::Error>(&encoded)) {
-        auto failure = table_error(*error);
-        auto discarded = abort(prepared.ticket);
-        return {discarded ? failure : discarded};
-      }
       receipt.summary_turn = summary.turn_id;
-      receipt.summary_message = std::get<ir::Json>(std::move(encoded)).dump();
-      receipt.summary_metadata = record->second->turn.metadata.dump();
+      receipt.summary = summary_presentation((*record->second->turn.messages)[summary.position], record->second->turn.metadata);
     }
     receipt.ticket = prepared.ticket;
     receipt.tokens = std::move(prepared.tokens);

@@ -551,8 +551,8 @@ inspect or change.
 
 ### Detached cold checkpoint record import
 
-`HISTORY_COLD_RECORD_ENABLED=6` binds the native cold-snapshot and
-summary-identity publication contract.
+`HISTORY_COLD_RECORD_ENABLED=7` binds the native cold-snapshot and
+summary-identity/presentation publication contract.
 The normal mapped-journal startup path receives admitted detached
 MessagePack records, Memory ledger and optional saved root from the
 resident manifest (version 7). The Memory module shell is empty. The
@@ -613,7 +613,11 @@ be re-read for direct record revisions.
 
 `L1TurnStore` in the native composition no longer owns a parallel summary
 selection. Its `Continuity` value is a presentation cache keyed by the
-native record identity/token, rebuilt only from the selected record on
-a cache miss. Portable storage retains its original behavior. Existing
-summary/replay compatibility validation is unchanged; full independent
-continuity rendering and the outer Memory service remain integration debt.
+native record identity/token. On a cache miss it reads an exact native
+summary presentation rather than decoding the whole selected turn. Cold
+restore consumes that same typed presentation before publication instead
+of rebuilding an LLMMessageIR. The rendered text and continuity wrapper
+share the native frozen projection's single implementation. Legacy
+metadata display coercion and replay-envelope validation remain unchanged
+at the compatibility DTO edge. Portable storage retains its original
+behavior; the outer Memory service remains integration debt.

@@ -53,7 +53,9 @@ def test_native_cold_history_import_owns_full_candidate_without_constructing_l1(
         patch.setattr(runtime_state, "_turn_from_payload", refuse)
         patch.setattr(runtime_state, "L1TurnIR", refuse)
         patch.setattr(runtime_state, "_prepared_history_root", refuse)
+        from pal.memory import native_turn_storage
         from pal.memory.native_turn_storage import NativeTurnTable
+        patch.setattr(native_turn_storage, "message_from_payload", refuse)
         patch.setattr(NativeTurnTable, "prepare_restored_root", refuse)
         # A version-3 normal cold owner consumes a packed value contract.
         original_call = NativeTurnTable.prepare_cold_records
@@ -116,7 +118,7 @@ def test_missing_cold_record_contract_refuses_native_table_factory():
     from types import SimpleNamespace
     from pal.memory.native_turn_storage import native_turn_table_factory
 
-    for version in (0, 1, 2, 3, 4, 5):
+    for version in (0, 1, 2, 3, 4, 5, 6):
         old = SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1, HISTORY_ROUND_ENABLED=1,
                               HISTORY_COLD_RECORD_ENABLED=version, HistoryTable=lambda _: None)
         with pytest.raises(RuntimeError, match="cold history record contract unavailable"):
@@ -402,3 +404,36 @@ def test_detached_memory_metadata_requires_exact_owner_and_refuses_duplicate_aut
     assert service.metadata_state is state and state.epoch == 3
     port.install_prepared_state(candidate)
     assert service.context_epoch == 7
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_native_summary_presentation_preserves_window_validation(native_module, table_factory, monkeypatch, valid):
+    from pal.llm.ir import ReplayEnvelope, WireShape
+    from pal.memory import native_turn_storage
+
+    marker = {"version": 1, "origin": "0" * 64} if valid else {"version": 1}
+    replay = ReplayEnvelope(WireShape.OPENAI_RESPONSE, "fixture", "model", {
+        "_pal_compaction": marker,
+        "output": [{"type": "compaction", "encrypted_content": "fixture"}],
+    })
+    seed = message_to_payload(LLMMessageIR(MessageRole.ASSISTANT, (), message_id="window",
+        semantic_kind="runtime_context_summary", replay=replay))
+    data = {"l1_turns": [row("seed", seed)], "context_epoch": 1}
+    old = MemoryRuntimeStatePort(MemoryService())
+    native = MemoryRuntimeStatePort(MemoryService(
+        l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)),
+        history_owner_factory=native_history_owner_factory(native_module)))
+    if valid:
+        old_view = old.prepare_restore_state(deepcopy(data)).turns.continuity
+    else:
+        with pytest.raises(ValueError):
+            old.prepare_restore_state(deepcopy(data))
+    def refuse(*args, **kwargs):
+        pytest.fail("native window summary used the general message decoder")
+    monkeypatch.setattr(native_turn_storage, "message_from_payload", refuse)
+    if valid:
+        summary = native.prepare_restore_state(deepcopy(data)).turns.continuity
+        assert summary == old_view and summary.native_window == replay
+    else:
+        with pytest.raises(ValueError):
+            native.prepare_restore_state(deepcopy(data))
