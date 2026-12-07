@@ -7575,3 +7575,53 @@ Evidence: `/var/tmp/pal-user-async-admission.oy9ypb`,
 `/var/tmp/pal-timer-async-admission.wQWm8D`,
 `/var/tmp/pal-live-spsc-mailbox.VIeBK1`, and
 `/var/tmp/pal-final-lockfree-ci.ZOCjkF`.
+
+### Independent cold L1 restoration cost (0a8f483b)
+
+Added `history/benchmark_cold_restore.py` to measure the actual detached
+MemoryRuntimeStatePort prepare/install operation using separate source
+trees and processes, without bootstrap, network, real checkpoints, or
+tool execution. It verifies provenance, the selected native contracts,
+identical input digests and identical persisted common output (only the
+three intentionally retired empty L2 fields are excluded). The explicit
+full export used to establish parity runs **after** all timed and settled
+memory measurements, so a diagnostic export cannot inflate them.
+
+Three sequential alternating pairs used legacy `27874658`, development
+`0a8f483b`, and the isolated passive-owner build
+`build/native-cutover-channel-record` (extension SHA-256
+`f08d48c17e308926d83e4762b5d7f9e30b9592caad89fa5b02188ede3c380e13`).
+96 turns, 1,536 text messages, 8,192 text bytes per message, with an
+explicit saved L/R cut and nonempty background handoff ledger.
+Every input and common output matched all 12,864,401 bytes
+(SHA-256 `102b3dcc058bdd3e1d6d0706d38d1f63181145b4ad4cb1958514758b99f8a0b6`).
+Native did not create any compatibility record views.
+
+| Median | Legacy | Native |
+| --- | ---: | ---: |
+| Prepare/install wall ms | 14.66 | 64.35 |
+| CPU ms | 14.66 | 64.35 |
+| Baseline RSS KiB | 54472 | 67924 |
+| Settled RSS KiB | 67892 | 123176 |
+| Baseline PSS KiB | 37418 | 46399 |
+| Settled PSS KiB | 50838 | 101455 |
+| Settled minus baseline PSS KiB | 13420 | 55056 |
+
+The native cold import at this still-Python edge is **not** a performance
+win: its measured latency is about 4.4x and its additional retained
+process PSS about 4.1x. Those figures include allocator retention and
+are not live-allocation counts. This workload starts with a Python
+decoded value, so the legacy implementation can share immutable input
+strings; the native path must own its separately converted values.
+Do not extrapolate this to warm generation or attribute all retained
+bytes to one data structure without a separate allocation/ownership
+profile. The earlier ABI 44 whole-process result and this cold-only
+regression are compatible observations on different workloads.
+
+TODO after the complete ownership boundary is in place: measure the
+native journal-to-history cold path without intermediate Python
+materialization, profile the raw/semantic records and temporary buffers,
+and rerun this fixture plus paired warm/runtime benchmarks. Keep exact
+saved-cut, draft, and metadata semantics; do not remove validation or
+trade away correctness to improve this measurement. This evidence does
+not close the complete native startup or Memory Owner gate.
