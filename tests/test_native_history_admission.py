@@ -48,6 +48,7 @@ def test_native_history_guard_without_python_message_scan(native_module, tmp_pat
     try:
         monkeypatch.setattr(NativeRouteAdmission, "select", staticmethod(fence))
         monkeypatch.setattr(host, "prepare_replay_guard", fence)
+        monkeypatch.setattr(ShapeEndpointInvoker, "native_history_admission", fence)
         assert runtime.prepare_generation_plan(request) is None
         prepared = runtime._compile_request(source, request, count_native=False)
         assert prepared.estimated_input_tokens > 0

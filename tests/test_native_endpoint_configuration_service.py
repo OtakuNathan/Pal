@@ -61,13 +61,19 @@ def test_catalog_issued_guard_and_retained_inputs_are_generation_bound(native_mo
               (), ("low", "high"), False)
     generation_rules = (4096, 0, None, "low")
     budget_rules = (4096, 0, 1, 1, True)
-    row = (*facts("a"), policy, generation_rules, budget_rules)
+    history = (False, False, False, False, False, False, False, True)
+    row = (*facts("a"), policy, generation_rules, budget_rules, history)
     config = NativeEndpointConfig("a", "model", "http://127.0.0.1:1/v1", "openai_response", "fixture", direct=True)
     try:
         for owner in (host, other):
             assert owner.configure_catalog(0, (row,)).code is NativeCatalogCode.OK
-        guard = host.prepare_catalog_replay_guard("a", "d", 1, check_route=True)
+        guard = host.prepare_catalog_replay_guard("a", "d", 1, check_route=True, check_history=True)
         assert host.measure_budget("a", "", "", request, replay_policy=guard).estimate > 0
+        from dataclasses import replace
+        from pal.llm.native_model_service import NativeHistoryAdmission
+        forged = replace(guard, catalogue_history=False, history=NativeHistoryAdmission(True, True, True, True, True, True, True, True))
+        with pytest.raises((TypeError, ValueError)):
+            host.measure_budget("a", "", "", request, replay_policy=forged)
         with pytest.raises(NativeBudgetError) as cross:
             other.measure_budget("a", "", "", request, replay_policy=guard)
         assert cross.value.code is BudgetCode.STALE_CATALOG
@@ -90,7 +96,7 @@ def test_catalog_issued_guard_and_retained_inputs_are_generation_bound(native_mo
         assert prepared.plan.physical == 3968
         assert prepared.generation_input is not None
         assert prepared.plan is not None and prepared.plan.terms is not None
-        assert host.configure_catalog(1, ((*facts("a", digest="d2"), policy, generation_rules, (8192, 0, 100, 100, True)),)).code is NativeCatalogCode.OK
+        assert host.configure_catalog(1, ((*facts("a", digest="d2"), policy, generation_rules, (8192, 0, 100, 100, True), history),)).code is NativeCatalogCode.OK
         with pytest.raises(NativeBudgetError) as stale:
             host.measure_budget("a", "", "", request, replay_policy=guard)
         assert stale.value.code is BudgetCode.STALE_CATALOG

@@ -351,3 +351,25 @@ budget driver passed. Additional recovery/compact/auxiliary run initially
 had two standalone failures at registry publication from an old auxiliary
 driver; rebuilt that exact driver and reran its full suite: 44 passed,
 8 intended skips (compact is specific to Responses). No deployment.
+
+### Native catalogue history admission pin
+
+At catalogue publication the bound model/image descriptor contributes its
+semantic history-admission facts. The owner-issued replay pin retains the
+facts alongside the endpoint identity and generation. The production
+request compiler selects whether to apply the catalogue history facts,
+rather than rebuilding the capability flags during each request. Native
+Portal conversion refuses attempts to substitute detached history facts
+for a catalogue pin that owns them. Standalone fixtures still accept
+their own detached flags; read-only switch preparation, followed by
+native history and fixed-prompt assessment, remains a separate explicit
+operation.
+
+Host SONAME 99, actual resident and exception-disabled native budget
+driver built. 103 focused tests passed with no skips, including a fence
+against the old per-request Python history-facts builder and refusal of
+substituted flags. Added actual-settings/catalogue coverage to the switch
+advice fixture: both native settings and standalone settings cases pass;
+cross-model replay requires Compact, invalid fixed input fails, and no
+settings are changed or requests submitted. Mypy 120 files clean. No
+deployment and no new state machine.

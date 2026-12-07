@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from pathlib import Path
 import unittest
 from unittest.mock import AsyncMock, patch
+import pytest
 
 from pal.control.contracts import ControlAction, ControlCommandInvocation
 from pal.control import interactions
@@ -916,7 +917,8 @@ def test_native_model_switch_uses_exact_control_history_without_materializing(na
         runtime.close()
 
 
-def test_strict_native_switch_refusal_is_compaction_advice_not_generate_admission(native_module, tmp_path, monkeypatch):
+@pytest.mark.parametrize("catalogue", [False, True])
+def test_strict_native_switch_refusal_is_compaction_advice_not_generate_admission(native_module, tmp_path, monkeypatch, catalogue):
     import pytest
     from pal.core.runtime_config import RuntimeConfig
     from pal.llm.endpoint import ShapeEndpointInvoker
@@ -942,10 +944,19 @@ def test_strict_native_switch_refusal_is_compaction_advice_not_generate_admissio
     invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=fail),
         native_model_host=host, native_model_auto=True, native_model_required=True,
         native_projection_bridge=NativeProjectionBridge(host, direct=True))
-    settings = Settings()
-    runtime = LLMRuntime(EndpointResolver(endpoints=(source, target, other_service)), settings,
+    endpoints = (source, target, other_service)
+    if catalogue:
+        from pal.llm.native_settings import NativeRuntimeSettingsRepository
+        from tests.test_native_model_settings import prepare_database
+        settings = NativeRuntimeSettingsRepository(host, prepare_database(tmp_path / "settings.sqlite"))
+        settings.set_active_llm_endpoint_id("a")
+    else:
+        settings = Settings()
+    runtime = LLMRuntime(EndpointResolver(endpoints=endpoints), settings,
                          config=RuntimeConfig(runtime_root=tmp_path), endpoint_invoker=invoker)
-    initial_selection = settings.active, dict(settings.think)
+    def selection():
+        return settings.get_active_llm_endpoint_id(), tuple(settings.get_think_level(ep.endpoint_id) for ep in endpoints)
+    initial_selection = selection()
     fixed = LLMRequestIR((LLMMessageIR(MessageRole.SYSTEM, (TextPartIR("fixed"),), message_id="fixed"),),
                          (), GenerationPolicyIR(max_output_tokens=100, thinking_level=ThinkingLevel.LOW))
     opaque = reasoning_message()
@@ -965,6 +976,8 @@ def test_strict_native_switch_refusal_is_compaction_advice_not_generate_admissio
         def fence(*args, **kwargs):
             pytest.fail("strict switch advice entered Python compatibility route admission")
         monkeypatch.setattr(NativeRouteAdmission, "select", staticmethod(fence))
+        if catalogue:
+            monkeypatch.setattr(ShapeEndpointInvoker, "native_history_admission", fence)
         monkeypatch.setattr(invoker.transport, "frames", fail)
         monkeypatch.setattr(runtime, "_count_native_program", fail)
         monkeypatch.setattr(runtime, "_count_payload", fail)
@@ -992,7 +1005,7 @@ def test_strict_native_switch_refusal_is_compaction_advice_not_generate_admissio
         invalid_fixed = replace(fixed, messages=(replace(fixed.messages[0], metadata={"preserve_replay_for_output_recovery": True}),))
         with pytest.raises(LLMRequestPreparationError, match="history_features"):
             runtime.model_switch_advice("b", replace(capture((user, opaque)), fixed=invalid_fixed))
-        assert (settings.active, settings.think) == initial_selection
+        assert selection() == initial_selection
     finally:
         runtime.close()
 

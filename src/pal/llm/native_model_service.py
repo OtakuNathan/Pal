@@ -172,6 +172,9 @@ BudgetLimits = NativeBudgetLimits | NativeCatalogueBudgetLimits
 ReplayPinValue = NewType("ReplayPinValue", object)
 ReplayBindings = tuple[tuple[str, str, str], ...]
 ReplayPolicyValue = tuple[str, str, str, str, ReplayBindings, tuple[str, ...], tuple[str, ...], bool]
+HistoryAdmissionValue = tuple[bool, bool, bool, bool, bool, bool, bool, bool]
+
+
 class NativeHistoryAdmission(NamedTuple):
     vision: bool
     scoped: bool
@@ -182,8 +185,12 @@ class NativeHistoryAdmission(NamedTuple):
     manual_budget: bool
     reasoning_context: bool
 
+    def wire(self) -> HistoryAdmissionValue:
+        return (self.vision, self.scoped, self.effort, self.unbound_reasoning, self.private_recovery,
+                self.root_instructions, self.manual_budget, self.reasoning_context)
 
-ReplayGuardWire = str | tuple[ReplayPinValue, bool, bool] | tuple[ReplayPinValue, bool, bool, tuple[bool, bool, bool, bool, bool, bool, bool, bool]]
+
+ReplayGuardWire = str | tuple[ReplayPinValue, bool, bool] | tuple[ReplayPinValue, bool, bool, bool | HistoryAdmissionValue]
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,6 +199,7 @@ class NativeReplayGuard:
     check_route: bool
     check_payload: bool = True
     history: NativeHistoryAdmission | None = None
+    catalogue_history: bool = False
 
 
 ReplayGuard = Mapping[str, Any] | NativeReplayGuard
@@ -373,6 +381,7 @@ CatalogEndpointFacts = (
     | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue]
     | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules]
     | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules, CatalogBudgetRules]
+    | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules, CatalogBudgetRules, HistoryAdmissionValue]
 )
 CatalogReplayQuery = tuple[str, str, int, bool | None]
 CatalogReplayReceipt = tuple[int, ReplayPinValue | None]
@@ -1779,10 +1788,11 @@ class NativeModelHost:
         return decision
 
     def prepare_catalog_replay_guard(self, endpoint: str, digest: str, generation: int, *,
-                                     check_route: bool, effort_updates: bool | None = None) -> NativeReplayGuard:
+                                     check_route: bool, effort_updates: bool | None = None,
+                                     check_history: bool = False) -> NativeReplayGuard:
         code, pin = self._require().catalog_replay_policy((endpoint, digest, generation, effort_updates))
         if code == NativeCatalogCode.OK and pin is not None:
-            return NativeReplayGuard(pin, check_route)
+            return NativeReplayGuard(pin, check_route, catalogue_history=check_history)
         if code in (NativeCatalogCode.STALE, NativeCatalogCode.BUSY):
             raise NativeBudgetError(BudgetCode.STALE_CATALOG, "native endpoint catalogue generation changed")
         raise NativeBudgetError(BudgetCode.INVALID, f"native catalogue replay policy {NativeCatalogCode(code).name.lower()}")
@@ -1824,11 +1834,12 @@ class NativeModelHost:
         if policy is None:
             return ""
         if isinstance(policy, NativeReplayGuard):
+            if policy.catalogue_history:
+                if policy.history is not None:
+                    raise NativeBudgetError(BudgetCode.INVALID, "catalogue history cannot substitute detached facts")
+                return policy.pin, policy.check_route, policy.check_payload, True
             if policy.history is not None:
-                facts = policy.history
-                return policy.pin, policy.check_route, policy.check_payload, (
-                    facts.vision, facts.scoped, facts.effort, facts.unbound_reasoning, facts.private_recovery,
-                    facts.root_instructions, facts.manual_budget, facts.reasoning_context)
+                return policy.pin, policy.check_route, policy.check_payload, policy.history.wire()
             return policy.pin, policy.check_route, policy.check_payload
         return json.dumps(dict(policy), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
@@ -3040,7 +3051,7 @@ class NativeModelHost:
         facts: SwitchAdviceFacts = (source_model or "", target_model, source_model is not None,
                                    handoff, incompatible, budget_compact, target_budget, 0, reserved_output)
         history_value = self._budget_value(endpoint, "", "", history, guard, typed_surface=self.retains_budget_surface)
-        fixed_guard = replace(guard, check_route=False, check_payload=False) if isinstance(guard, NativeReplayGuard) and guard.history is not None else None
+        fixed_guard = replace(guard, check_route=False, check_payload=False) if isinstance(guard, NativeReplayGuard) and (guard.history is not None or guard.catalogue_history) else None
         fixed_value = self._budget_value(endpoint, "", "", fixed, fixed_guard, typed_surface=self.retains_budget_surface)
         code, diagnostic, stage, advice, history_prepared, fixed_prepared = self._require().measure_switch_advice(
             (history_value, fixed_value, facts))

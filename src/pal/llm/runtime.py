@@ -31,7 +31,7 @@ from pal.llm.contracts import (
 from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
-from pal.llm.native_model_invocation import _failure as native_failure_exception, NativeDelay, NativePull, NativeProgramItem, materialize_presentation, join_native_recovery_count, native_binding_policy, NativeRouteReason
+from pal.llm.native_model_invocation import _failure as native_failure_exception, NativeDelay, NativePull, NativeProgramItem, materialize_presentation, join_native_recovery_count, native_binding_policy, native_history_admission, NativeRouteReason
 from pal.llm.native_model_service import NativeSwitchAdviceError, SwitchAssessmentStage, NativeSelectionTransaction, NativeSelectionCode, NativeCatalogReceipt, NativeCatalogCode, CatalogEndpointFacts, NativeHistoryAdmission, CatalogPolicyRequest
 from pal.llm.native_settings import NativeRuntimeSettingsRepository, NativeSettingsError, SettingsCode, SettingsExtent, EffortDeclaration, SelectionReceipt
 from pal.llm.native_endpoint_catalog import NativeLLMEndpointRepository
@@ -346,14 +346,14 @@ class LLMRuntime:
         rows = []
         for endpoint in endpoints:
             stub = _is_stub_endpoint(endpoint)
+            binding = compile_endpoint_codec(LLMEndpointSpec.from_value(endpoint), responses, models, native_only=True)
+            policy = native_binding_policy(host, binding, {}, minimum=invoker.prompt_cache.minimum_prefix_tokens,
+                                           threshold=invoker.prompt_cache.rolling_net_threshold_tokens, require_hook=False)
             if stub:
                 supports = self._effort_policy_facts(endpoint)["supports_effort_updates"]
                 append = ()
                 allowed = None
             else:
-                binding = compile_endpoint_codec(LLMEndpointSpec.from_value(endpoint), responses, models, native_only=True)
-                policy = native_binding_policy(host, binding, {}, minimum=invoker.prompt_cache.minimum_prefix_tokens,
-                                               threshold=invoker.prompt_cache.rolling_net_threshold_tokens, require_hook=False)
                 supports = policy.supports_effort_updates
                 append = tuple(policy.effort_append_from.items())
                 allowed = policy.effort_allowed_levels
@@ -374,7 +374,7 @@ class LLMRuntime:
                             endpoint.context_window or 0, bool(route.counter))
             rows.append((endpoint.endpoint_id,
                 self._endpoint_config_digest(endpoint, adapter_identity=adapters[endpoint.endpoint_id].identity,
-                    replay_bindings=bindings), origin, stub, supports, supports, append, levels, replay_policy, rules, budget_rules))
+                    replay_bindings=bindings), origin, stub, supports, supports, append, levels, replay_policy, rules, budget_rules, native_history_admission(host, binding, policy).wire()))
         return tuple(rows)
 
     @staticmethod
@@ -1700,9 +1700,11 @@ class LLMRuntime:
         if self._native_model_required() and isinstance(self.endpoint_invoker, ShapeEndpointInvoker):
             policy = self.endpoint_invoker.model_binding_policy(endpoint, prepared.request.metadata)
             effort_updates = bool(policy.wire_options.get("effort_updates"))
-            history_admission = self.endpoint_invoker.native_history_admission(endpoint, policy)
+            if self._selection_store() is None:
+                history_admission = self.endpoint_invoker.native_history_admission(endpoint, policy)
         guard = without_replay_payload(self._native_replay_policy(endpoint, bindings, check_replay=True, host=host,
-                                                                 effort_updates=effort_updates, history_admission=history_admission))
+                                                                 effort_updates=effort_updates, history_admission=history_admission,
+                                                                 check_history=self._selection_store() is not None))
         source = self.active_endpoint()
         base = replace(prepared.request, messages=fixed.messages, native_history_projection=None)
         try:
@@ -3162,12 +3164,13 @@ class LLMRuntime:
             native_host = self.endpoint_invoker.native_model_host
         if native_host is not None:
             history_admission = None
-            if self._native_model_required() and selected_binding is not None and switch_advice_host is None:
+            check_history = self._native_model_required() and selected_binding is not None and switch_advice_host is None
+            if check_history and self._selection_store() is None:
                 assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
                 history_admission = self.endpoint_invoker.native_history_admission(endpoint, selected_binding)
             replay_policy = self._native_replay_policy(endpoint, replay_bindings, check_replay=check_replay, host=native_host,
                 effort_updates=bool(selected_binding.wire_options.get("effort_updates")) if selected_binding is not None else None,
-                history_admission=history_admission)
+                history_admission=history_admission, check_history=check_history and self._selection_store() is not None)
             # Original and effective projections have separate authority.
             # Only an identical immutable message tuple can share a guard.
             if check_replay and request.messages is not prepared.messages:
@@ -3431,17 +3434,17 @@ class LLMRuntime:
 
     def _native_replay_policy(self, endpoint, replay_bindings, *, check_replay: bool, host: NativeModelHost | None = None,
                               effort_updates: bool | None = None,
-                              history_admission: NativeHistoryAdmission | None = None) -> ReplayGuard:
+                              history_admission: NativeHistoryAdmission | None = None, check_history: bool = False) -> ReplayGuard:
         if host is not None and host.retains_replay_guard:
             if self._selection_store() is not None:
                 guard = host.prepare_catalog_replay_guard(
                     endpoint.endpoint_id, self._native_boundary_config_digest(endpoint), self.cache_profile_generation,
-                    check_route=check_replay, effort_updates=effort_updates)
+                    check_route=check_replay, effort_updates=effort_updates, check_history=check_history)
             else:
                 guard = host.prepare_replay_guard(endpoint, tuple((shape, ep, model) for shape, ep, model in replay_bindings),
                                                  check_route=check_replay, effort_updates=effort_updates)
             return replace(guard, history=history_admission)
-        if history_admission is not None:
+        if history_admission is not None or check_history:
             raise LLMRequestPreparationError("native history admission owner unavailable")
         from pal.llm.cache_capabilities import supports_effort_updates
         origin = native_origin(endpoint)
