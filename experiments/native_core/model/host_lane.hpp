@@ -39,6 +39,7 @@
 #include "budget_book.hpp"
 #include "budget_policy.hpp"
 #include "compact_attempts.hpp"
+#include "compact_unicode_decimal.hpp"
 #include "count_projection.hpp"
 #include "socket_owner.hpp"
 #include "../security/secret_file_lane.hpp"
@@ -2299,6 +2300,16 @@ public:
       return;
     }
     auto& program = *found->second;
+    if(program.source.seed.opaque_prefix) {
+      auto const& seed = program.source.seed;
+      auto route = seed.catalog ? compact_route(*seed.catalog) : std::nullopt;
+      auto selected = seed.catalog ? select_catalogue_route({seed.catalog->generation, {}, false}) : HostCatalogueRouteReceipt{HostCatalogCode::invalid};
+      if(!route || route->mode != HostCompactMode::opaque_window || selected.code != HostCatalogCode::ok ||
+         selected.endpoint != std::optional<std::string>(seed.endpoint)) {
+        compact_yield(id, host_failure(FailureKind::invalid_request, Extent::unknown, "native opaque compact binding changed"), std::move(done));
+        return;
+      }
+    }
     auto effect = compact_effect(id);
     if(submit && effect != E::submit) {
       compact_yield(id, host_failure(FailureKind::invalid_request, Extent::not_submitted, "unexpected compact submission credit"), std::move(done));
@@ -2385,18 +2396,20 @@ public:
     compact_yield(id, host_failure(FailureKind::invalid_request, Extent::unknown, "native compact program physical effect not joined or refused"),
                   std::move(done));
   }
-  void advance_compact_program(CompactProgramAdvance input, CompactDone done) {
+  void advance_compact_program(CompactProgramAdvance input, CompactDone done, bool native_bound = false) {
     auto id = input.attempt;
     auto found = compact_programs_.find(id.value);
     if(input.start) {
-      if(found != compact_programs_.end() || !input.measured || input.submit || !input.timeout_ms || compact_effect(id) != compact::ProgramEffect::source) {
+      if(found != compact_programs_.end() || !input.measured || input.submit || !input.timeout_ms || native_bound != bool(input.measured->seed.opaque_prefix) ||
+         compact_effect(id) != compact::ProgramEffect::source) {
         done(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid native compact program start"));
         return;
       }
       found =
           compact_programs_.emplace(id.value, std::make_unique<CompactProgram>(CompactProgram{std::move(*input.measured), {}, input.timeout_ms, input.poll}))
               .first;
-    } else if(found == compact_programs_.end() || found->second->busy || input.poll != found->second->poll) {
+    } else if(found == compact_programs_.end() || found->second->busy || input.poll != found->second->poll ||
+              native_bound != bool(found->second->source.seed.opaque_prefix)) {
       done(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid native compact program credit"));
       return;
     } else if(input.measured) {
@@ -2408,6 +2421,38 @@ public:
     }
     found->second->busy = true;
     drive_compact_program(id, input.submit, std::move(done));
+  }
+  void advance_bound_opaque(BoundOpaqueAdvance input, CompactDone done) {
+    auto id = input.attempt;
+    if(!input.start) {
+      advance_compact_program({id, {}, 0, false, input.submit, false}, std::move(done), true);
+      return;
+    }
+    auto opening = std::move(*input.start);
+    auto& seed = opening.seed;
+    auto const& layout = opening.projection;
+    if(!id.value || input.submit || !seed.catalog || seed.semantic_prefix || !seed.opaque_prefix || !seed.right || seed.active_input ||
+       seed.endpoint != seed.catalog->endpoint || layout.detached != seed.opaque_prefix || layout.active || layout.active_input || layout.skip ||
+       !layout.leading.empty() || !layout.preamble.empty() || !opening.timeout_ms || opening.poll || !ir::tool_definitions(seed.right->tools).empty() ||
+       seed.right->policy.tool_choice != "none") {
+      done(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native opaque compact source binding changed"));
+      return;
+    }
+    if(!streams_.read([id, &seed](HostStreams const& streams) { return streams.compacts.matches_native_source(id, seed); })) {
+      done(host_failure(FailureKind::invalid_request, Extent::not_submitted, "opaque compact attempt does not own measured source"));
+      return;
+    }
+    auto mount = bound_mount(*seed.catalog);
+    auto route = compact_route(*seed.catalog);
+    auto selected = select_catalogue_route({seed.catalog->generation, {}, false});
+    if(!mount || !route || route->mode != HostCompactMode::opaque_window || selected.code != HostCatalogCode::ok ||
+       selected.endpoint != std::optional<std::string>(seed.endpoint)) {
+      done(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native opaque compact route unavailable"));
+      return;
+    }
+    auto timeout = opening.timeout_ms;
+    GenerateOpening measured{std::move(seed), std::move(opening.projection), MountRequest(std::move(*mount)), {}, timeout, false};
+    advance_compact_program({id, std::move(measured), timeout, true, false, false}, std::move(done), true);
   }
   template <class Done> void prepare_retained_scored_count(HostAux input, HostCountPolicy terms, ir::RequestRef retained, ir::RequestRef original, Done done) {
     auto call = input.generation_count_call;
@@ -3359,6 +3404,12 @@ public:
                 generate_bound_on_lane(*state_, std::move(value), [producer](HostGenerateResult result) noexcept {
                   producer.complete(ModelAsyncResult(std::in_place_type<HostGenerateResult>, std::move(result)));
                 });
+              else if constexpr(std::is_same_v<Input, BoundOpaqueAdvance>)
+                state_->advance_bound_opaque(std::move(value), [producer](CompactProgramResult result) noexcept {
+                  producer.complete(ModelAsyncResult(std::in_place_type<CompactProgramResult>, std::move(result)));
+                });
+              else if constexpr(std::is_same_v<Input, compact::Finish>)
+                producer.complete(ModelAsyncResult(std::in_place_type<compact::FailureDisposition>, state_->finish_compact(value)));
               else if constexpr(std::is_same_v<Input, AsyncObserve>)
                 state_->next_observed(
                     value.stream,
@@ -3592,8 +3643,9 @@ private:
     auto& request = input.budget.request;
     auto* empty_guard = std::get_if<std::string>(&request.replay_policy);
     auto* profile = std::get_if<budget::BoundaryProfile>(&request.boundary);
-    if((input.semantic_checkpoint && input.policy.persist) || request.key.endpoint != input.policy.endpoint || !input.budget.limits.catalogue_owned ||
-       !empty_guard || !empty_guard->empty() || request.resolved_policy || (request.surface && request.surface->policy.max_output_tokens) ||
+    if(((input.semantic_checkpoint || input.opaque_checkpoint) && input.policy.persist) || (input.semantic_checkpoint && input.opaque_checkpoint) ||
+       request.key.endpoint != input.policy.endpoint || !input.budget.limits.catalogue_owned || !empty_guard || !empty_guard->empty() ||
+       request.resolved_policy || (request.surface && request.surface->policy.max_output_tokens) ||
        (profile && (profile->generation != input.policy.generation || profile->configuration != input.policy.digest)) ||
        (input.compact && (!input.retain_input || input.retain_usage || input.budget.limits.verify)) ||
        (input.generation_call.value &&
@@ -3632,6 +3684,26 @@ private:
       }
       semantic_prefix = request.frozen_input;
     }
+    ir::FrozenInput opaque_prefix;
+    if(input.opaque_checkpoint) {
+      auto const& policy = admission.replay_pin->policy();
+      auto route = policy.catalog ? state.compact_route(*policy.catalog) : std::nullopt;
+      if(!route || route->mode != HostCompactMode::opaque_window || !input.require_active_route || !input.retain_input || input.retain_usage ||
+         !input.check_route || !input.check_history || input.compact || input.generation_call.value || !request.frozen_input || request.active_input ||
+         request.right_batch || request.frozen_tools || !request.stable.empty() || !request.right.empty() || request.preamble != "[]" || !request.surface ||
+         request.surface->policy.tool_choice != "none" || !request.key.scope.starts_with("compact:") ||
+         request.surface->logical_scope_id != request.key.scope || !request.surface->request_instructions.empty() || !request.surface->suffix.empty() ||
+         input.budget.limits.verify || !input.budget.limits.compact || !replay::ordinary_compact_source(request.frozen_input)) {
+        done(HostCataloguePrepared{{HostCatalogCode::invalid}});
+        return;
+      }
+      opaque_prefix = request.frozen_input;
+      // The committed configuration digest includes assembly/strategy
+      // image revisions. It replaces the former Python adapter identity.
+      input.compact.emplace(CatalogueCompactIntent{
+          false, false,
+          compact::MarkerRoute{policy.target.model, policy.origin, "native-assembly.v1:" + policy.catalog->digest, compact::native_decimal_ranges()}});
+    }
     auto resolved = *admission.result.resolved;
     request.replay_policy =
         replay::GuardUse{*admission.replay_pin, input.check_route, true, input.check_history ? admission.replay_pin->policy().history : std::nullopt};
@@ -3648,7 +3720,9 @@ private:
     measure_planned(
         state, std::move(input.budget), input.retain_usage, input.retain_input,
         [&state, call = input.generation_call, admission = std::move(admission), compact = std::move(input.compact),
-         semantic_prefix = std::move(semantic_prefix), done = std::move(done)](budget::PreparedGeneration prepared) mutable {
+         semantic_prefix = std::move(semantic_prefix), opaque_prefix = std::move(opaque_prefix),
+         done = std::move(done)](budget::PreparedGeneration prepared) mutable {
+          if(opaque_prefix && prepared.input) prepared.input->opaque_prefix = std::move(opaque_prefix);
           if(semantic_prefix && prepared.input) {
             prepared.input->semantic_prefix = std::move(semantic_prefix);
             prepared.input->recovery.reset();
@@ -4142,6 +4216,10 @@ private:
     state.generate_retained_with_call(std::move(input), std::move(done), std::move(right));
   };
   template <class Done> static void generate_retained_on_lane(ModelHostState& state, RetainedGenerate value, Done done) {
+    if(value.opening.seed.opaque_prefix) {
+      done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "opaque compact seed is not generation authority")));
+      return;
+    }
     if(value.response_id.empty()) {
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "missing response identity")));
       return;
@@ -4161,6 +4239,10 @@ private:
 
   template <class Done> static void generate_bound_on_lane(ModelHostState& state, BoundRetainedGenerate value, Done done) {
     auto& opening = value.opening;
+    if(opening.seed.opaque_prefix) {
+      done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "opaque compact seed is not generation authority")));
+      return;
+    }
     if(!opening.seed.catalog || opening.seed.catalog->endpoint != opening.seed.endpoint) {
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "missing committed endpoint binding")));
       return;
@@ -4189,6 +4271,8 @@ private:
 
 public:
   HostGenerateResult generate_retained(RetainedGenerate value) noexcept {
+    if(value.opening.seed.opaque_prefix)
+      return host_failure(FailureKind::invalid_request, Extent::not_submitted, "opaque compact seed is not generation authority");
     if(value.response_id.empty()) return host_failure(FailureKind::invalid_request, Extent::not_submitted, "missing response identity");
     auto input = retained_generate_arguments(value);
     return open_measured<HostGenerateResult>(std::move(value.opening), std::move(input), start_retained_generation);

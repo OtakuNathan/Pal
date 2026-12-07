@@ -12,6 +12,7 @@ class Attempts {
     std::string endpoint;
     std::optional<replay::CatalogBinding> catalogue;
     ir::RequestRef::Identity source;
+    ir::FrozenInput opaque_prefix;
     Admission admission;
     std::optional<CountTerms> active;
     std::uint64_t physical = 0; // exact HostStream carrier, cleared only at physical join/refusal
@@ -35,6 +36,7 @@ class Attempts {
     }
     Entry(CompactStart input)
         : endpoint(std::move(input.seed.endpoint)), catalogue(std::move(input.seed.catalog)), source(input.seed.right.identity()),
+          opaque_prefix(input.seed.opaque_prefix),
           admission({input.seed.compact_facts.window}, {input.seed.compact_facts.maximum}, {input.seed.compact_facts.standard}, input.pending, input.tail),
           has_pending(input.pending), route(std::move(input.replay)), base(route ? marker_base(input.seed.right->policy.thinking_level) : std::nullopt) {
       retain_context(input.seed);
@@ -62,6 +64,12 @@ public:
     auto number = next_++;
     entries_.try_emplace(number, std::move(input));
     return AttemptId{number};
+  }
+
+  [[nodiscard]] bool matches_native_source(AttemptId id, budget::GenerateSeed const& seed) const noexcept {
+    auto found = entries_.find(id.value);
+    return found != entries_.end() && seed.opaque_prefix && seed.opaque_prefix == found->second.opaque_prefix && seed.right &&
+           found->second.source.matches(seed.right) && seed.endpoint == found->second.endpoint && same_catalogue(seed.catalog, found->second.catalogue);
   }
 
   ProgramEffect program_effect(AttemptId id) const noexcept {
@@ -92,7 +100,7 @@ public:
        !entry.admission.awaits(stage))
       return stale();
     if(entry.route && (!seed.right->model_hint || *seed.right->model_hint != entry.route->model)) return stale();
-    if(stage == CountStage::source && !entry.source.matches(seed.right)) return stale();
+    if(stage == CountStage::source && (!entry.source.matches(seed.right) || entry.opaque_prefix != seed.opaque_prefix)) return stale();
     if(stage == CountStage::pending) {
       entry.pending.emplace(seed.right.identity());
       entry.retain_context(seed);
@@ -137,7 +145,7 @@ public:
       return {refused};
     bool source = operation == OwnedOp::describe_source;
     if(source) {
-      if(entry.source_described || !entry.source.matches(seed.right)) return {refused};
+      if(entry.source_described || !entry.source.matches(seed.right) || entry.opaque_prefix != seed.opaque_prefix) return {refused};
       entry.source_described = true;
       if(entry.has_pending) {
         if(entry.route) entry.evidence.emplace(std::move(evidence));
@@ -162,7 +170,7 @@ public:
     if(found == entries_.end()) return {Action::refused, 0, "Compact admission received an out-of-order receipt"};
     auto& entry = found->second;
     if(entry.active || entry.submitting || entry.physical || !entry.source_described || seed.endpoint != entry.endpoint ||
-       !same_catalogue(entry.catalogue, seed.catalog) || !entry.source.matches(seed.right))
+       !same_catalogue(entry.catalogue, seed.catalog) || !entry.source.matches(seed.right) || entry.opaque_prefix != seed.opaque_prefix)
       return {Action::refused, 0, "Compact admission received an out-of-order receipt"};
     if(entry.route && !entry.marker.value) return {Action::refused, 0, "native compact marker unavailable"};
     auto step = entry.admission.submission_target();
@@ -180,7 +188,8 @@ public:
     auto& entry = found->second;
     entry.submitting = false;
     if(entry.route) {
-      if(!entry.marker.value || !replay::window_output(proposal.output)) return {{Action::refused, 0, "invalid native compact proposal"}};
+      if(!entry.marker.value || !replay::window_output(proposal.output) || (entry.opaque_prefix && !replay::ordinary_window_output(proposal.output)))
+        return {{Action::refused, 0, "invalid native compact proposal"}};
       entry.output = replay::CompactOutputPin{std::make_shared<const ir::Json>(std::move(proposal.output))};
       if(entry.catalogue) entry.usage = proposal.usage;
     }

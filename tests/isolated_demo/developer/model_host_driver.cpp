@@ -1,5 +1,6 @@
 #include "pal_native/model_host_port.hpp"
 #include "cache_anchor_book.hpp"
+#include "compact_unicode_decimal.hpp"
 #include <filesystem>
 #include <cstdlib>
 #include <iostream>
@@ -82,7 +83,180 @@ ir::Json finish(m::ModelHostPort& host, m::HostNumber id) {
   }
   std::abort();
 }
+int bound_opaque(std::string image, std::string url, std::string expectation, std::string db) {
+  m::ModelHostPort host(4);
+  check(bool(host.status()));
+  NativeConsumer consumer(host);
+  auto digest = std::string(64, 'a');
+  auto origin = std::string(64, 'b');
+  m::HostEndpointFacts endpoint{"endpoint", digest, origin};
+  endpoint.replay_policy = m::replay::Policy{{"openai_response", "endpoint", "offline"},
+                                             endpoint.replay_origin,
+                                             {},
+                                             {},
+                                             {"low"},
+                                             false,
+                                             {},
+                                             m::replay::HistoryAdmission{false, false, false, false, false, false, false, false}};
+  endpoint.replay_policy->accepted.insert(endpoint.replay_policy->target);
+  endpoint.declared_levels = {"low"};
+  endpoint.generation_rules = m::HostGenerationRules{64, {}, std::vector<std::string>{"low"}, "low"};
+  endpoint.budget_rules = m::HostBudgetRules{4096, 4096, 4096, 4096, true};
+  endpoint.supports_vision = false;
+  endpoint.recovery_rules = m::HostRecoveryRules{false, 0, 0, 0};
+  endpoint.compact_route = m::HostCompactRoute{m::HostCompactMode::opaque_window, 2048};
+  auto source = mount(std::move(image), std::move(url));
+  source.shape = "openai_response";
+  source.options = ir::Json{{"compact", true}, {"count_input", true}, {"native_origin", origin}, {"thinking_levels", {"low"}}}.dump();
+  endpoint.access = m::HostAccessSelection{source.assembly_image,
+                                           {source.endpoint_id, source.model_id, source.base_url, source.shape, "local_provider_auth", "http", "", ""}};
+  endpoint.mount.emplace(std::move(source));
+  auto catalogue = host.configure_catalog({0, {endpoint}, true});
+  check(catalogue.code == m::HostCatalogCode::ok && catalogue.generation == 1);
+  check(bool(host.apply_settings(m::settings::Configure{std::move(db)})));
+  auto selected = host.capture_catalogue_settings({1, false, "fixture-time"});
+  check(selected.code == m::HostCatalogCode::ok && selected.setting.view && selected.setting.view->active == "endpoint");
+  auto route = host.read_catalogue_binding({1, {}, false});
+  check(route.code == m::HostCatalogCode::ok && route.binding && route.compact_route && route.compact_route->mode == m::HostCompactMode::opaque_window);
+  ir::Message fixed{ir::Role::system, {ir::Text{"fixed native preamble"}}, "s"};
+  fixed.prompt_region = ir::Region::stable_system;
+  ir::Message user{ir::Role::user, {ir::Text{"ordinary fixture question"}}, "u"};
+  user.prompt_region = ir::Region::settled_history;
+  ir::Message answer{ir::Role::assistant, {ir::Text{"ordinary fixture answer"}}, "a"};
+  answer.prompt_region = ir::Region::settled_history;
+  auto batch = std::get<ir::MessageBatch>(ir::NativeValues::seal_messages({std::move(fixed), std::move(user), std::move(answer)}));
+  auto slice = std::get<ir::MessageSlice>(ir::MessageSlice::select(std::move(batch), 0, 3));
+  auto prefix = std::get<ir::FrozenInput>(ir::NativeValues::seal_input({std::move(slice)}));
+  m::budget::Input input{{"endpoint", "compact:fixture"}, m::budget::BoundaryProfile{1, digest}, "[]", {}, ""};
+  input.frozen_input = prefix;
+  ir::Policy surface;
+  surface.tool_choice = "none";
+  input.surface = m::budget::Surface{std::move(surface), {}, "compact:fixture", "", ""};
+  m::HostGenerationPolicyQuery policy{"endpoint", digest, 1, {64, {}, {}, {}, ir::ThinkingSelection::lowest_supported, {m::policy::Configured::selected, {}}},
+                                      {},         false,  ""};
+  m::HostCataloguePreparation request{policy, {std::move(input), {0, 0, 0, 16, 0, 0, false, false, true, true}}, false, true, true, true};
+  request.require_active_route = true;
+  request.opaque_checkpoint = true;
+  auto wrong = request;
+  wrong.semantic_checkpoint = true;
+  check(consumer.call<m::HostCataloguePrepared>(std::move(wrong)).admission.code == m::HostCatalogCode::invalid);
+  wrong = request;
+  wrong.budget.request.surface->policy.tool_choice = "auto";
+  check(consumer.call<m::HostCataloguePrepared>(std::move(wrong)).admission.code == m::HostCatalogCode::invalid);
+  wrong = request;
+  wrong.budget.request.surface->suffix = "[]";
+  check(consumer.call<m::HostCataloguePrepared>(std::move(wrong)).admission.code == m::HostCatalogCode::invalid);
+  wrong = request;
+  auto forbidden = std::get<ir::MessageBatch>(ir::NativeValues::seal_messages({ir::Message{ir::Role::tool, {ir::Text{"inert fixture tool text"}}, "t"}}));
+  auto forbidden_slice = std::get<ir::MessageSlice>(ir::MessageSlice::select(std::move(forbidden), 0, 1));
+  wrong.budget.request.frozen_input = std::get<ir::FrozenInput>(ir::NativeValues::seal_input({std::move(forbidden_slice)}));
+  check(consumer.call<m::HostCataloguePrepared>(std::move(wrong)).admission.code == m::HostCatalogCode::invalid);
+  auto prepared = consumer.call<m::HostCataloguePrepared>(std::move(request));
+  if(!prepared.prepared || !prepared.prepared->input) {
+    std::cerr << "opaque preparation " << static_cast<int>(prepared.admission.code) << '\n';
+    if(prepared.prepared) std::cerr << prepared.prepared->budget.count.plan.measured.diagnostic << '\n';
+    if(prepared.failure) std::cerr << prepared.failure->diagnostic << '\n';
+  }
+  check(prepared.admission.code == m::HostCatalogCode::ok && prepared.prepared && prepared.prepared->input && prepared.attempt.value);
+  auto id = prepared.attempt;
+  auto seed = std::move(*prepared.prepared->input);
+  check(seed.opaque_prefix == prefix && !seed.semantic_prefix);
+  m::CountProjection projection{0, "", {}};
+  projection.detached = prefix;
+  m::BoundGenerateOpening opening{seed, projection, 3000, false};
+  auto substituted = opening;
+  substituted.projection.detached = {};
+  auto denied = consumer.call<m::CompactProgramResult>(m::BoundOpaqueAdvance{id, std::move(substituted)});
+  check(std::holds_alternative<m::Failure>(denied) && std::get<m::Failure>(denied).extent == m::Extent::not_submitted);
+  // Even substituting both public seed and layout pins is refused:
+  // the real attempt retains its original measured L identity.
+  auto alien_batch = std::get<ir::MessageBatch>(ir::NativeValues::seal_messages({ir::Message{ir::Role::user, {ir::Text{"alien"}}, "alien"}}));
+  auto alien_slice = std::get<ir::MessageSlice>(ir::MessageSlice::select(std::move(alien_batch), 0, 1));
+  auto alien = std::get<ir::FrozenInput>(ir::NativeValues::seal_input({std::move(alien_slice)}));
+  auto forged = opening;
+  forged.seed.opaque_prefix = alien;
+  forged.projection.detached = std::move(alien);
+  auto proof = consumer.call<m::CompactProgramResult>(m::BoundOpaqueAdvance{id, std::move(forged)});
+  check(std::holds_alternative<m::Failure>(proof) && std::get<m::Failure>(proof).extent == m::Extent::not_submitted);
+  auto ordinary = consumer.call<m::HostGenerateResult>(m::BoundRetainedGenerate{opening, "not-generation", false});
+  check(std::holds_alternative<m::Failure>(ordinary) && std::get<m::Failure>(ordinary).extent == m::Extent::not_submitted);
+  auto result = consumer.call<m::CompactProgramResult>(m::BoundOpaqueAdvance{id, std::move(opening)});
+  unsigned count = 0, submissions = 0, joined = 0;
+  bool possibly_submitted = false, failed = false;
+  for(unsigned step = 0; step < 100; ++step) {
+    if(auto* carrier = std::get_if<m::HostOpened>(&result)) {
+      auto stream = carrier->id;
+      auto early = consumer.call<m::CompactProgramResult>(m::BoundOpaqueAdvance{id});
+      check(std::holds_alternative<m::Failure>(early));
+      bool terminal = false;
+      for(unsigned i = 0; i < 1000; ++i) {
+        auto observed = consumer.call<m::Observed>(m::AsyncObserve{stream});
+        if(auto* receipt = std::get_if<m::compact::CountReceipt>(&observed)) {
+          ++count;
+          failed = receipt->step.action == m::compact::Action::refused;
+          terminal = true;
+          break;
+        }
+        if(auto* proposal = std::get_if<m::OwnedCompactProposal>(&observed)) {
+          check(proposal->output.value && proposal->marker.value);
+          terminal = true;
+          break;
+        }
+        auto* observation = std::get_if<m::HostObservation>(&observed);
+        check(observation);
+        if(auto* failure = std::get_if<m::Failure>(&observation->value)) {
+          std::cerr << "opaque receipt failure: " << failure->diagnostic << '\n';
+          failed = true;
+          terminal = true;
+          break;
+        }
+        check(std::holds_alternative<m::Activity>(observation->value));
+      }
+      check(terminal && std::holds_alternative<m::Joined>(consumer.call<m::CloseResult>(m::AsyncClose{stream})));
+      ++joined;
+      if(failed) break;
+      result = consumer.call<m::CompactProgramResult>(m::BoundOpaqueAdvance{id});
+      continue;
+    }
+    if(std::holds_alternative<m::CompactSubmitReady>(result)) {
+      check(!possibly_submitted);
+      possibly_submitted = true;
+      ++submissions;
+      result = consumer.call<m::CompactProgramResult>(m::BoundOpaqueAdvance{id, {}, true});
+      continue;
+    }
+    if(auto* complete = std::get_if<m::compact::CatalogueResult>(&result)) {
+      check(expectation == "success" && joined == 3 && count == 2 && submissions == 1 && complete->tokens == 41 && complete->endpoint == "endpoint" &&
+            complete->model == "offline" && complete->output.value && complete->marker.value);
+      auto const& marker = *complete->marker.value;
+      check(marker.fields["adapter"] == "native-assembly.v1:" + digest && marker.fields["origin"] == origin && marker.fields["input_token_upper_bound"] == 41 &&
+            marker.prefix);
+      std::cout << ir::Json{{"output", *complete->output.value}, {"marker", marker.fields}, {"prefix", *marker.prefix}}.dump();
+      check(bool(host.shutdown()));
+      return 0;
+    }
+    if(auto* failure = std::get_if<m::Failure>(&result)) std::cerr << "opaque program: " << failure->diagnostic << '\n';
+    if(auto* failure = std::get_if<m::compact::Step>(&result)) std::cerr << "opaque step: " << failure->diagnostic << '\n';
+    failed = true;
+    break;
+  }
+  check(failed && expectation != "success");
+  auto disposition = consumer.call<m::compact::FailureDisposition>(m::compact::Finish{id, possibly_submitted});
+  check(disposition != m::compact::FailureDisposition::invalid);
+  if(expectation == "source") check(!possibly_submitted && count == 1 && joined == 1);
+  else if(expectation == "successor") check(possibly_submitted && count == 2 && joined == 3);
+  else if(expectation == "submit" || expectation == "output") check(possibly_submitted && count == 1 && joined == 2);
+  std::cout << ir::Json{{"failed", true}, {"joined", joined}, {"submissions", submissions}}.dump();
+  check(bool(host.shutdown()));
+  return 0;
+}
+
 int main(int argc, char** argv) {
+  if(argc == 2 && std::string_view(argv[1]) == "--compact-decimals") {
+    std::cout << ir::Json(*m::compact::native_decimal_ranges()).dump();
+    return 0;
+  }
+  if(argc == 6 && std::string_view(argv[1]) == "--bound-opaque") return bound_opaque(argv[2], argv[3], argv[4], argv[5]);
   if(argc == 5 && std::string_view(argv[1]) == "--endpoint-policies") {
     m::ModelHostPort host(2);
     check(bool(host.status()));

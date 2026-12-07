@@ -8956,3 +8956,40 @@ SONAME 129 (additive native port symbols).
   e1de4721561204be331b5d906380572ae80920ff3cbf314e393b3381a2227503.
   This acceptance is not opaque-window execution, full production
   graph acceptance, or production activation.
+
+### Catalogue-bound native opaque compact model program
+
+- Model host SONAME 137; image ABI 93/IR 32 unchanged. The native
+  async operation uses the existing CompactAdmission/physical carrier
+  program. Actual selected binding supplies mount, origin and
+  configuration-derived native adapter identity; the attempt retains
+  its original measured L seal and rechecks current binding on every
+  drive. No new state-machine topology or Python runtime input.
+- Independent actual model-port fixture (synthetic bound loopback
+  declaration, real Responses shape/default assembly/common strategy):
+  count/compact/successor-count all physically joined, exact returned
+  output and bound marker, no tools. Wrong mode, source/tool surface,
+  substituted projection and simultaneously substituted seed+projection,
+  auxiliary-as-generation and premature advance refuse. Source count,
+  provider 429, unsolicited historical tool output and successor count
+  failure all have exact joined terminal/finish behavior. No provider
+  request after early refusals; no retry of submitted compact. Cold
+  persisted official-route strategy is separately checked against the
+  pinned legacy oracle. Native Unicode 15.1 Nd table (680 code points)
+  compared against every Unicode scalar in the pinned interpreter.
+- Independent focused pytest 26/26 and selected CTest 6/6. Rebuilt
+  matching rich extension 408 focused model-contract pytest plus all
+  16 existing catalogue/portable compact differential and failure cases;
+  no skips in the selected sets. Actual generated compact admission
+  relation conformance and the compact block of the pinned
+  `check_model_registry.py`: 5 safe TLC models, 18 expected mutants.
+- Unsuppressed Memcheck of success, invalid returned historical
+  tool output and successor count refusal: 10,331 / 7,432 / 10,207
+  allocations; zero definite/indirect/possible loss and zero access
+  errors, 528 reachable bytes per process.
+- Independent driver SHA256
+  84fe817d5759efb01b717e8f94f0060b02a5557cbb33dda91ccd90715c08b7c0;
+  rich extension SHA256
+  a4fea7c270d9489df0d1d73af8bf786635c240b8438df24c257e97e4c62d321a.
+  Native opaque Memory installation and full resident external admission
+  remain outstanding. No production activation.

@@ -604,6 +604,7 @@ struct GenerateSeed {
   // Exact detached semantic compact prefix measured by the actual
   // catalogue lane. Ordinary/opaque legacy openings leave it empty.
   ir::FrozenInput semantic_prefix{};
+  ir::FrozenInput opaque_prefix{};
 };
 struct PrepareGeneration {
   PlanningInput budget;
@@ -992,6 +993,7 @@ struct HostCataloguePreparation {
   // Explicit task/side-turn endpoint requests leave this false.
   bool require_active_route = false;
   bool semantic_checkpoint = false;
+  bool opaque_checkpoint = false;
 };
 struct HostCataloguePrepared {
   HostGenerationPolicyReceipt admission;
@@ -1037,6 +1039,15 @@ struct CompactNeedPending {};
 struct CompactSubmitReady {};
 using CompactProgramResult =
     std::variant<HostOpened, CompactNeedPending, CompactSubmitReady, compact::CatalogueResult, Failure, MountReply, compact::Step, budget::Reply>;
+// The selected catalogue owns the mount, adapter identity and native
+// opaque compact attempt. The caller supplies only the exact retained
+// detached prefix and explicit request-submission credit.
+struct BoundOpaqueAdvance {
+  compact::AttemptId attempt;
+  std::optional<BoundGenerateOpening> start{};
+  bool submit = false;
+};
+
 using HostBudgetOpening = std::variant<HostOpened, budget::CountSettlement, Failure, MountReply, budget::SourceTier, compact::CountReceipt>;
 struct OwnedCompactProposal {
   replay::CompactOutputPin output;
@@ -1091,9 +1102,10 @@ using ModelControlInput =
                  HostCatalogueSwitchQuery, HostSelectionCommit, HostBoundSelectionCommit, HostCatalogueRouteQuery>;
 using ModelControlResult = std::variant<settings::Reply, HostCatalogueSettingsReceipt, HostCatalogueViewReceipt, HostCatalogueEffortReadReceipt,
                                         HostCatalogueEffortReceipt, HostCatalogueSwitchReceipt, HostSelectionReceipt, HostCatalogueBindingReceipt>;
-using ModelAsyncInput =
-    std::variant<HostCataloguePreparation, RetainedGenerate, AsyncObserve, AsyncClose, AsyncCancel, AsyncAccept, ModelControlInput, BoundRetainedGenerate>;
-using ModelAsyncResult = std::variant<HostCataloguePrepared, HostGenerateResult, Observed, CloseResult, CancelResult, ModelControlResult>;
+using ModelAsyncInput = std::variant<HostCataloguePreparation, RetainedGenerate, AsyncObserve, AsyncClose, AsyncCancel, AsyncAccept, ModelControlInput,
+                                     BoundRetainedGenerate, BoundOpaqueAdvance, compact::Finish>;
+using ModelAsyncResult = std::variant<HostCataloguePrepared, HostGenerateResult, Observed, CloseResult, CancelResult, ModelControlResult, CompactProgramResult,
+                                      compact::FailureDisposition>;
 struct ModelAsyncTicket {
   std::uint64_t owner{};
   std::size_t slot{};

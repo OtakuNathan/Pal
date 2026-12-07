@@ -1423,3 +1423,110 @@ def test_standalone_logical_retry_pins_original_model_and_joins_carriers(mode):
         server.shutdown()
         server.server_close()
         worker.join(2)
+
+
+@pytest.mark.parametrize("mode,paths", [
+    ("success", ["input_tokens", "compact", "input_tokens"]),
+    ("source", ["input_tokens"]),
+    ("submit", ["input_tokens", "compact"]),
+    ("output", ["input_tokens", "compact"]),
+    ("successor", ["input_tokens", "compact", "input_tokens"]),
+])
+def test_standalone_bound_opaque_compact_program(mode, paths, tmp_path):
+    import sqlite3
+    root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    if not root:
+        pytest.skip("native model host build not supplied")
+    root = Path(root).resolve()
+    driver = root / "native_model_host_driver"
+    if not driver.exists():
+        pytest.skip("native model host driver not built")
+    db = tmp_path / "settings.sqlite"
+    with sqlite3.connect(db) as connection:
+        connection.executescript("""
+            CREATE TABLE pal_runtime_settings(setting_key TEXT PRIMARY KEY,setting_value TEXT NOT NULL,updated_at TEXT NOT NULL);
+            INSERT INTO pal_runtime_settings VALUES('active_llm_endpoint_id','endpoint','initial');
+            INSERT INTO pal_runtime_settings VALUES('think_level:endpoint','low','initial');
+        """)
+    seen = []
+    output = [
+        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "ordinary fixture question"}]},
+        {"type": "compaction", "id": "cmp_fixture", "encrypted_content": "SYNTHETIC_OPAQUE_" * 10},
+    ]
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append((self.path, body))
+            compact = self.path.endswith("/compact")
+            status = 429 if compact and mode == "submit" else 200
+            if status == 429:
+                payload = {"error": {"code": "fixture_limit", "message": "fixture refusal"}}
+            elif compact:
+                candidate = output + ([{"type": "function_call", "name": "fixture_noop", "call_id": "inert", "arguments": "{}"}] if mode == "output" else [])
+                payload = {"output": candidate, "usage": {"input_tokens": 80, "output_tokens": 41}}
+            else:
+                refuse = mode == "source" or (mode == "successor" and any(p.endswith("/compact") for p, _ in seen))
+                payload = {"object": "response.input_tokens", "input_tokens": 100_000 if refuse else 41}
+            data = json.dumps(payload).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *_):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        command = [str(driver), "--bound-opaque", str(root / "pal_model_openai_response.so"),
+                   f"http://127.0.0.1:{server.server_port}/v1", mode, str(db)]
+        memcheck = os.environ.get("PAL_NATIVE_OPAQUE_MEMCHECK") == "1"
+        if memcheck:
+            command = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--show-leak-kinds=all", *command]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+                                env={**os.environ, "PYTHONHOME": "/pal-fixture-no-python", "PYTHONPATH": "/pal-fixture-no-python"})
+        assert result.returncode == 0, (result.stdout, result.stderr, seen)
+        if memcheck:
+            print(result.stderr)
+        assert [p for p, _ in seen] == ["/v1/responses/" + path for path in paths]
+        assert all(body["model"] == "offline" and not body.get("tools") for _, body in seen)
+        assert "ordinary fixture question" in json.dumps(seen[0][1]) and "ordinary fixture answer" in json.dumps(seen[0][1])
+        if mode == "success":
+            receipt = json.loads(result.stdout)
+            assert receipt["output"] == output
+            assert receipt["marker"]["input_token_upper_bound"] == 41
+            assert "fixed native preamble" in json.dumps(receipt["prefix"])
+            assert "SYNTHETIC_OPAQUE_" in json.dumps(seen[2][1])
+            assert "ordinary fixture answer" not in json.dumps(seen[2][1])
+        else:
+            assert json.loads(result.stdout)["failed"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+
+
+def test_standalone_native_compact_unicode_decimal_table():
+    import unicodedata
+    root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    if not root:
+        pytest.skip("native model host build not supplied")
+    driver = Path(root) / "native_model_host_driver"
+    if not driver.exists():
+        pytest.skip("native model host driver not built")
+    # The native data is explicitly pinned to Unicode 15.1. For other
+    # interpreter versions compare the stable assigned set only.
+    result = subprocess.run([str(driver), "--compact-decimals"], capture_output=True, text=True,
+                            timeout=10, check=True, env={**os.environ, "PYTHONHOME": "/pal-fixture-no-python"})
+    native = {cp for lo, hi in json.loads(result.stdout) for cp in range(lo, hi + 1)}
+    expected = {cp for cp in range(0x110000) if chr(cp).isdecimal()}
+    if unicodedata.unidata_version == "15.1.0":
+        assert native == expected
+    else:
+        assert {cp for cp in native if unicodedata.category(chr(cp)) != "Cn"} <= expected
+        assert {cp for cp in range(128) if chr(cp).isdecimal()} <= native
+    assert len(native) == 680

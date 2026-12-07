@@ -79,10 +79,47 @@ inline bool window_output(ir::Json const& output) {
   }
   return encrypted;
 }
+// The explicit human dialogue composition has no tool or artifact
+// surface. It may retain opaque provider continuity and ordinary text,
+// never a provider-authored historical tool exchange.
+inline bool ordinary_window_output(ir::Json const& output) {
+  if(!window_output(output)) return false;
+  for(auto const& item : output) {
+    auto kind = text(item, "type");
+    if(kind == "compaction" || kind == "reasoning") continue;
+    if(kind != "message") return false;
+    auto role = text(item, "role");
+    if(role != "user" && role != "assistant") return false;
+    auto content = item.find("content");
+    if(content == item.end()) return false;
+    if(content->is_string()) continue;
+    if(!content->is_array()) return false;
+    for(auto const& part : *content) {
+      auto type = text(part, "type");
+      if(type != "input_text" && type != "output_text" && type != "text" && type != "refusal") return false;
+    }
+  }
+  return true;
+}
 inline bool window_schema(ir::Replay const& replay) {
   auto marker = replay.payload.find("_pal_compaction"), output = replay.payload.find("output");
   return replay.shape.value == "openai_response" && marker != replay.payload.end() && marker->is_object() && marker->contains("version") &&
          marker->at("version") == 1 && has_text(*marker, "origin") && output != replay.payload.end() && window_output(*output);
+}
+inline bool ordinary_compact_source(ir::FrozenInput const& prefix) {
+  if(!prefix || !prefix->count) return false;
+  for(auto slice : prefix->slices())
+    for(auto message : slice.messages()) {
+      if(message.role == ir::Role::tool || message.state != ir::State::complete) return false;
+      for(auto const& part : message.parts)
+        if(!std::holds_alternative<ir::Text>(part) && !std::holds_alternative<ir::Reasoning>(part)) return false;
+      if(message.replay && !message.read_replay([](ir::Replay const& value) {
+           if(!value.payload.contains("_pal_compaction")) return true;
+           return window_schema(value) && ordinary_window_output(value.payload["output"]);
+         }))
+        return false;
+    }
+  return true;
 }
 // The shape payload is accepted solely as replay evidence. No historical
 // raw call gets execution authority. Compare its ordered semantic inventory.

@@ -420,3 +420,32 @@ SQLite typed declaration + trusted deployment image inventory
   binding，然后完成普通人类文本、切换 effort/model 和 checkpoint 恢复。这个实际
   私有 fixture 不代表全量生产 Resident / TurnProgram 已上线。扩展启动、完整工具回合、
   Compact 与其余生产迁移仍须按原计划验收。
+
+## Opaque Compact：原生 Model owner 的绑定入口
+
+Model Host SONAME 137，image ABI 93、IR 32 不变。已提交的
+`HostCompactRoute` 决定该模型走 semantic checkpoint 还是 opaque window；
+Resident 不需要识别具体 provider shape，也不提供 URL、凭据或 mount plan。
+
+普通用户文本的独立原生入口使用 `HostCataloguePreparation::opaque_checkpoint`，
+由实际 catalogue 校验当前选择、冻结 L、无工具的 surface 与 compact scope。
+Model owner 从自己的 binding digest 和 replay origin 构造 marker route，
+不用 Python adapter identity 或运行时遍历 CPython Unicode 表。Unicode Nd
+范围固定在 15.1，编译时常量、有独立完整 Unicode 范围对拍。
+
+`BoundOpaqueAdvance` 通过已有 Native Async receipt slot 驱动现有
+Jacquard CompactAdmission program：
+
+- 起始只提供原生 measured seed、原来的 detached L pin 和 timeout；
+  backend mount 从已提交 binding 取得。Attempt 本身重新比对原始 measured
+  request 与不可替换的 L seal。
+- source count、describe、submit credit、opaque proposal、successor count、
+  binding finalize 的顺序由现有 Model program 决定。任何物理 carrier
+  必须 join 后才能推进，不另写一套 Python 或 Resident 状态机。
+- 已提交的 generation/digest/selection 在每次 program drive 检查；
+  提前推进、替换 prefix 或把 auxiliary seed 当 generation 都拒绝。
+  物理失败使用明确的 typed receipt 与 `compact::Finish` 结算。
+- Native 普通文本请求不接收 tool/artifact-bearing source 或模型返回的历史
+  tool exchange；现有 Legacy compaction adapter 的原有 replay 语义独立保留。
+  `CatalogueResult` 是已验证的 opaque output/marker/count 值，不等于
+  Memory 安装许可。下一层仍需独立 archive/checkpoint 安装和恢复事务。

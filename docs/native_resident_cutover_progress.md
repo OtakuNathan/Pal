@@ -4373,3 +4373,35 @@ Local standalone/fixture acceptance is distinct from the production
 entrypoint, which remains unactivated. This stage changes no model
 host/image ABI. The remaining production graph gates and opaque compact
 strategy are not claimed complete.
+
+### Native model-host opaque compact program
+
+The actual native async Model Host now exposes a catalogue-bound ordinary
+text opaque compact request. The selected assembly's committed mode,
+mount, replay origin and configuration/image digest remain model-side
+facts. The new native route retains the exact detached L seal inside the
+measured attempt, not merely a caller-supplied copy of a projection
+descriptor. The marker identity is the bound native assembly digest;
+Unicode 15.1 decimal ranges are a compiled native constant. No CPython
+adapter identity, Unicode scan or provider request assembly is needed.
+
+The bound async advance reuses the existing generated CompactAdmission
+program and physical carrier/receipt ownership. It refuses replaced
+source seals (including simultaneous seed and layout substitution),
+wrong mode, tool-bearing source, nonempty tools, ordinary generation
+with the auxiliary seed, early progression and unsolicited tool
+exchange in the ordinary-text opaque result. On success it joins
+source count, compact request and exact successor count before publishing
+the bound marker/output/count. Source count refusal, submitted provider
+failure, invalid opaque result and successor count refusal each settle
+the actual attempt without silent retries.
+
+The independent local provider fixture binds a synthetic loopback
+catalogue descriptor to the actual Responses shape, default assembly,
+common strategy and FF host. The actual official-route persisted
+catalogue mode is compared separately against the pinned legacy adapter;
+the loopback fixture is not an official provider network test. Legacy
+opaque replay semantics are not replaced by the ordinary-text admission.
+The next outstanding composition is opaque candidate installation into
+the native Memory/Dialogue owner, including real compact/restart replay.
+No production activation.
