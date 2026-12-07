@@ -80,9 +80,19 @@ struct ContextTextResult {
   std::vector<std::string> parts;
 };
 inline std::string trim_render_text(std::string value) {
-  auto [start, size] = utf8::trim_extent(value);
-  value.resize(start + size);
-  value.erase(0, start);
+  // The converter admits UTF-8. Inspect only the edge scalars, not every
+  // scalar of an already-trimmed long authored body.
+  auto begin = utf8::first_nonspace(value);
+  auto end = value.size();
+  while(end > begin) {
+    auto scalar = end - 1;
+    while(scalar > begin && (static_cast<unsigned char>(value[scalar]) & 0xc0) == 0x80) --scalar;
+    auto next = scalar;
+    if(!utf8::consume_whitespace(value, next)) break;
+    end = scalar;
+  }
+  value.resize(end);
+  value.erase(0, begin);
   return value;
 }
 inline std::string attribute_label(std::string value, std::string fallback) {

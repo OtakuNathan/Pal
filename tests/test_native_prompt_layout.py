@@ -183,3 +183,12 @@ def test_native_layout_refuses_old_text_renderer_contract():
     module = SimpleNamespace(PROMPT_LAYOUT_ENABLED=1)
     with pytest.raises(RuntimeError, match="native prompt text render contract unavailable"):
         NativePromptLayout(module)
+
+
+def test_native_render_trim_matches_python_unicode_edge_scalars(layout):
+    from pal.shared.prompt_rendering import render_runtime_reminder
+
+    whitespace = "".join(chr(cp) for cp in range(0x110000) if chr(cp).isspace())
+    for body in (whitespace, whitespace + "𐐀中文🙂" + whitespace,
+                 whitespace + "\0" + whitespace, "𐐀" + whitespace + "🙂", "\ufeff" + whitespace):
+        assert layout.render_reminder(body) == render_runtime_reminder(body)
