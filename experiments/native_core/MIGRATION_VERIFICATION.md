@@ -7625,3 +7625,67 @@ and rerun this fixture plus paired warm/runtime benchmarks. Keep exact
 saved-cut, draft, and metadata semantics; do not remove validation or
 trade away correctness to improve this measurement. This evidence does
 not close the complete native startup or Memory Owner gate.
+
+### Packed cold history value contract (614e0059)
+
+The normal detached history import now requires
+`HISTORY_COLD_RECORD_ENABLED=3`. The Portal converter receives one
+owning MessagePack value (record inventory and optional saved cut).
+The persistence SAX reader has a shared implementation with the
+existing sorted checkpoint decoder and an ordered IR instantiation.
+The text and packed adapters share the cold record/default/repair
+converter and the exact candidate/cut validator; the packed reader
+uses the durable journal's byte, depth and node bounds. No per-record
+JSON serialization is required on the ordinary facade. Explicit
+frozen in-memory containers are converted only when the packer needs
+their value representation. This does not change protected output
+reference ownership, parked continuation admission, or publication
+topology. The remaining Python module DTO and its packing step are
+explicit debt; this is not direct journal-to-table ownership.
+
+Validation, from actual rebuilt passive-owner overlay:
+- 319 focused Python tests passed, including old/foreign image refusal,
+  exact text/packed ordered values and cut, malformed/binary/duplicate/
+  nonfinite input, retry after refusal, foreign-owner rejection,
+  frozen containers, and journal/history/metadata/manifest contracts.
+- 38 of these are independent legacy differential tests against
+  `27874658`, with both native exception-disabled driver input formats.
+  `native_resident_manifest_test` passed.
+- Actual TurnPublication suite: 5 safety configurations passed and all
+  15 expected mutants detected. Generated topology unchanged.
+- Projected overlay domain mypy: 120 selected files passed. Broader
+  architecture checks exposed the existing file-subsystem import cycle.
+  The separate external Memory port fixture had not declared the
+  already-required handoff property; `49e13ce8` corrects that fixture
+  without weakening property admission (10 port-contract tests passed).
+  The file-subsystem cycle remains an open gate.
+- Unsuppressed standalone Memcheck: valid packed record, 0 invalid
+  accesses, 0 definite/indirect/possible bytes lost, 200 bytes still
+  reachable in Lease registry; malformed packed input freed all heap
+  blocks, 0 errors. Not a whole-process leak claim.
+
+Repeated the previous 96-turn/1,536-message cold-only comparison
+after the final build. Source `49e13ce8`, isolated passive-owner overlay
+artifact SHA-256
+`9b056f6c8a904a53239c70bbd38668aaec96f384b3f70bb90ac8a84842094d77`.
+Three sequential alternating pairs with independent `27874658`
+legacy matched identical 12,864,401-byte input/output facts, same
+digest as the preceding experiment.
+
+| Median | Legacy | Native packed |
+| --- | ---: | ---: |
+| Prepare/install wall ms | 14.91 | 53.83 |
+| CPU ms | 14.92 | 53.83 |
+| Baseline RSS KiB | 54432 | 67984 |
+| Settled RSS KiB | 67816 | 111836 |
+| Baseline PSS KiB | 37873 | 47394 |
+| Settled PSS KiB | 51272 | 91406 |
+| Settled minus baseline PSS KiB | 13399 | 44012 |
+
+Relative to the earlier native text-contract result, measured wall time
+decreased about 16% and additional PSS about 20%. The cold path is
+still slower and heavier than legacy, so the earlier TODO (remove the
+intermediate DTO from the actual ownership graph, then measure retained
+allocation and whole-resident effects) remains. No live runtime or
+deployment was touched, and the phase-4/overall cutover gate is not
+closed.
