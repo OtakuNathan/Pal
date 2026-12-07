@@ -66,8 +66,9 @@ the admitted active route. The host SONAME 130 introduced control and retained p
 changes. SONAME 131 adds the cold catalogue source and bound retained
 opening. SONAME 132 binds the selection access source and adds the
 exact bound selection command. SONAME 133 adds typed cold endpoint
-declaration inventory from the actual model SQLite owner. The image and
-existing IR value ABI are unchanged.
+declaration inventory from the actual model SQLite owner. SONAME 134
+adds the compiled native cold policy inventory. The image and existing
+IR value ABI are unchanged.
 
 For a catalogue-bound mount, the exact catalogue owner/generation/digest
 and immutable mount source identify an idempotent binding. The host
@@ -115,6 +116,31 @@ settings write, mount or catalogue publication. Image-specific strategy,
 access, transport/shape constraints and physical budget policy remain
 the actual image/assembly contract. The next composition step consumes
 these declarations to construct the bound native catalogue.
+
+The actual `read_endpoint_policies` port consumes those declarations
+on the Model lane. The cold deployment supplies explicit registered
+shape/assembly/common-strategy artifacts (logical identity, trusted path
+and revision) and endpoint selections; a persisted image declaration
+must agree with its registration. No DB-derived path or implicit
+assembly fallback is used. The actual selected assembly's existing
+strict `describe_binding` and typed descriptor validation produce
+the policy. The loaded image descriptor's identity must equal the
+registered logical assembly identity before construction. Its real route capacity and effort vocabulary are checked
+against the declaration. A missing registration, image ABI/entry
+refusal or invalid policy returns no partial inventory. This read opens
+only the declared trusted assembly descriptor, not an endpoint
+transport or access stream; shape/common-strategy ABI admission still
+takes place at actual composed registry binding.
+
+The durable replay origin uses the legacy exact Python JSON/ASCII/SHA256
+encoding, including the later explicit image replay contract when
+present. The native policy stamp binds the effective typed endpoint
+data, selected artifact identities/revisions and actual descriptor.
+The separate exact declaration stamp detects raw DB changes, including
+opaque discovery and display data, without invalidating semantic policy
+identity. The policy stamp is not yet the final committed catalogue
+stamp: cross-endpoint replay compatibility and complete bound mount/
+access strategy facts still need to be compiled from these records.
 
 The remaining outer model and resident startup/turn composition is
 still separate migration work. A successful native port fixture is

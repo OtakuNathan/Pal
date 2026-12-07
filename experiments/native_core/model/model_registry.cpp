@@ -304,7 +304,7 @@ RegistryStatus Registry::publish_impl(std::filesystem::path assembly, std::files
 }
 namespace {
 template <class Result, class Query, class Describe>
-RegistryValue<Result> describe_assembly(std::filesystem::path image, Query query, Describe describe) noexcept {
+RegistryValue<Result> describe_assembly(std::filesystem::path image, Query query, Describe describe, std::string expected_identity = {}) noexcept {
   std::error_code error;
   if(!image.is_absolute() || !std::filesystem::is_regular_file(image, error)) return {{RegistryCode::invalid_path, error}};
   struct Image {
@@ -321,6 +321,7 @@ RegistryValue<Result> describe_assembly(std::filesystem::path image, Query query
   if(!model || model->version != module_abi || model->size != sizeof(ModelAssemblyV1) || !model->identity || !*model->identity || !model->create ||
      !model->destroy)
     return {{RegistryCode::abi_mismatch}};
+  if(!expected_identity.empty() && expected_identity != model->identity) return {{RegistryCode::invalid_identity}};
   auto owner = std::unique_ptr<ModelAssembler, void (*)(ModelAssembler*) noexcept>(model->create(), model->destroy);
   if(!owner) return {{RegistryCode::bind_refused}};
   return {{}, describe(*owner, std::move(query))};
@@ -381,11 +382,12 @@ RegistryValue<CacheLifetime> Registry::describe_cache(std::filesystem::path imag
   return {{}, std::move(value)};
 }
 
-RegistryValue<BindingPolicy> Registry::describe_binding(std::filesystem::path image, BindingPolicyQuery query) const noexcept {
+RegistryValue<BindingPolicy> Registry::describe_binding(std::filesystem::path image, BindingPolicyQuery query, std::string expected_identity) const noexcept {
   if(!state_->on_owner()) return {{RegistryCode::wrong_owner}};
   if(!state_->data.read([](RegistryData const& d) { return d.phase.state() == RegistryMachine::State::Open; })) return {{RegistryCode::closed}};
   auto result = describe_assembly<BindingPolicy>(
-      std::move(image), std::move(query), [](ModelAssembler const& model, BindingPolicyQuery value) { return model.describe_binding(std::move(value)); });
+      std::move(image), std::move(query), [](ModelAssembler const& model, BindingPolicyQuery value) { return model.describe_binding(std::move(value)); },
+      std::move(expected_identity));
   if(result && result.value.valid && (!result.value.wire_options.is_object() || result.value.mode.empty() || result.value.dialect.empty()))
     return {{RegistryCode::bind_refused}};
   return result;

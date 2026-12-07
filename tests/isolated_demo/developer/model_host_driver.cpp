@@ -83,6 +83,67 @@ ir::Json finish(m::ModelHostPort& host, m::HostNumber id) {
   std::abort();
 }
 int main(int argc, char** argv) {
+  if(argc == 5 && std::string_view(argv[1]) == "--endpoint-policies") {
+    m::ModelHostPort host(2);
+    check(bool(host.status()));
+    auto before = host.read_endpoint_policies({});
+    check(before.code == m::HostEndpointPolicyCode::storage && before.storage == m::settings::Code::unavailable && before.rows.empty());
+    check(bool(host.apply_settings(m::settings::Configure{argv[2]})));
+    auto root = std::filesystem::path(argv[3]);
+    auto mode = std::string_view(argv[4]);
+    auto artifact = [&](std::string name, std::string revision = "fixture-image-v1") {
+      auto path = (root / ("pal_model_" + name + ".so")).string();
+      return m::ColdImageArtifact{std::move(name), std::move(path), std::move(revision)};
+    };
+    m::HostEndpointPolicyQuery query;
+    query.shapes = {artifact("openai_response"), artifact("openai_completion"), artifact("anthropic_messages"), artifact("gemini_interactions")};
+    query.assemblies = {artifact("default_assembly", mode == "revision" ? "fixture-image-v2" : "fixture-image-v1"), artifact("gemini_assembly"),
+                        artifact("deepseek_assembly")};
+    query.strategies = {artifact("common_strategies")};
+    query.selections = {{"fixture-Unicode/模型", "default_assembly", "common_strategies"},
+                        {"openai-gpt-6.2-sol", "default_assembly", "common_strategies"},
+                        {"anthropic-claude-sonnet-5-5", "default_assembly", "common_strategies"},
+                        {"google-gemini-3.1-pro-preview", "gemini_assembly", "common_strategies"}};
+    if(mode == "missing") query.selections.pop_back();
+    if(mode == "conflicting") query.selections[0].assembly = "deepseek_assembly";
+    if(mode == "duplicate") query.shapes.push_back(query.shapes.front());
+    if(mode == "wrong-image") query.assemblies[0].path = query.shapes[0].path;
+    if(mode == "wrong-assembly-name") query.assemblies[0].path = query.assemblies[1].path;
+    auto result = host.read_endpoint_policies(std::move(query));
+    auto out = ir::Json::array();
+    for(auto& row : result.rows) {
+      auto& policy = row.policy.value;
+      auto const& route = policy.route;
+      auto allowed = row.policy.effort_allowed ? ir::Json(*row.policy.effort_allowed) : ir::Json(nullptr);
+      out.push_back({{"endpoint_id", row.declaration.persisted.endpoint_id},
+                     {"origin", row.replay_origin},
+                     {"digest", row.configuration_digest},
+                     {"declaration_digest", row.declaration_digest},
+                     {"assembly", row.assembly.identity},
+                     {"shape", row.shape.identity},
+                     {"strategy", row.strategy.identity},
+                     {"mode", policy.mode},
+                     {"dialect", policy.dialect},
+                     {"affinity", policy.affinity},
+                     {"wire_options", std::move(policy.wire_options)},
+                     {"effort_allowed", std::move(allowed)},
+                     {"effort_append", std::move(row.policy.effort_append)},
+                     {"route",
+                      {{"counter", route.counter},
+                       {"compact", route.compact},
+                       {"window", route.physical_window},
+                       {"max_input", route.max_input},
+                       {"standard", route.standard_input}}}});
+    }
+    std::cout << ir::Json{{"code", static_cast<unsigned>(result.code)},
+                          {"storage", static_cast<unsigned>(result.storage)},
+                          {"image_code", static_cast<unsigned>(result.image_status.code)},
+                          {"refused", result.refused},
+                          {"diagnostic", result.diagnostic},
+                          {"rows", std::move(out)}}
+                     .dump();
+    return 0;
+  }
   if(argc == 4 && std::string_view(argv[1]) == "--endpoint-declarations") {
     m::ModelHostPort host(2);
     check(bool(host.status()));

@@ -286,7 +286,8 @@ The Message layout introduced image ABI 92 / IR SONAME 32 / host SONAME 129.
 The subsequent native model control/retained preparation port requires
 host SONAME 130; the subsequent bound catalogue opening requires host
 SONAME 131 and bound selection control requires SONAME 132. The typed
-cold endpoint declaration port requires host SONAME 133. The Message
+cold endpoint declaration port requires host SONAME 133; compiled
+endpoint policy inventory requires SONAME 134. The Message
 and image layouts are unchanged.
 
 

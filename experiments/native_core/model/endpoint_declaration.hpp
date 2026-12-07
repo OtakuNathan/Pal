@@ -108,6 +108,7 @@ inline std::optional<ir::Json> policy_document(std::string const& encoded) {
 }
 inline std::variant<Declaration, DeclarationField> decode_declaration(Row row) {
   using namespace declarations;
+  if((row.display_name && !ir::valid_utf8(*row.display_name)) || (row.notes && !ir::valid_utf8(*row.notes))) return DeclarationField::identity;
   if(!slug(row.provider) || !exact_nonempty(row.model_id) || row.endpoint_id != row.provider + "-" + row.model_id || !exact_nonempty(row.wire_shape))
     return DeclarationField::identity;
   if(!exact_nonempty(row.base_url) || (row.transport != "http" && row.transport != "websocket")) return DeclarationField::transport;

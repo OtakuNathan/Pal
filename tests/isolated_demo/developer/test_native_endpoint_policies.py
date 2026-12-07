@@ -1,0 +1,135 @@
+"""Cold typed policy compilation from the real legacy database and actual SOs."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+
+import pytest
+
+
+def test_native_endpoint_policy_inventory(tmp_path):
+    image_root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    legacy_root = os.environ.get("PAL_NATIVE_CATALOGUE_LEGACY_ROOT")
+    if not image_root or not legacy_root:
+        pytest.skip("actual native model build and pinned legacy checkout required")
+    image_root, legacy_root = Path(image_root).resolve(), Path(legacy_root).resolve()
+    driver = image_root / "native_model_host_driver"
+    assert driver.exists()
+    db = tmp_path / "policies.sqlite"
+    legacy_program = """
+import json, sys
+from pathlib import Path
+from pal.foundation.persistence import PalV2Database
+from pal.llm.models import LLMEndpointModel, PalRuntimeSettingModel
+from pal.llm.repository import LLMEndpointRepository
+from pal.llm.endpoint_spec import LLMEndpointSpec
+from pal.llm.compaction import native_origin
+from pal.llm.context_budget import counting_shape, physical_window, provider_input_maximum, standard_input_limit
+database = PalV2Database(Path(sys.argv[1]))
+database.initialize((LLMEndpointModel, PalRuntimeSettingModel))
+repo = LLMEndpointRepository()
+def add(provider, model, shape, url, priority, **changes):
+    return repo.upsert(provider=provider, model_id=model, wire_shape=shape, base_url=url, priority=priority,
+        auth_kind="api_key_ref", credential_ref="FIXTURE_NOT_A_SECRET", context_window=100000, max_output_tokens=4096,
+        thinking_levels_blob=["low", "high"], default_thinking_level="low", **changes)
+add("fixture", "Unicode/模型", "openai_completion", "https://fixture.invalid/v1/", 4,
+    capabilities_blob={"catalog_extension": {"wide": 10**400},
+                       "native_model": {"assembly": "default_assembly", "replay_contract": "fixture:1", "options": {}}})
+add("openai", "gpt-6.2-sol", "openai_response", "https://api.openai.com/v1", 1)
+add("anthropic", "claude-sonnet-5-5", "anthropic_messages", "https://api.anthropic.com", 2)
+add("google", "gemini-3.1-pro-preview", "gemini_interactions", "https://generativelanguage.googleapis.com/v1beta", 3,
+    capabilities_blob={"continuation_mode": "auto"})
+rows = []
+for item in repo.list_enabled():
+    spec = LLMEndpointSpec.from_value(item)
+    rows.append({"payload": spec.to_payload(), "origin": native_origin(spec), "route": {
+        "counter": str(counting_shape(spec) or ""), "window": physical_window(spec),
+        "max_input": provider_input_maximum(spec) or 0, "standard": standard_input_limit(spec) or 0}})
+print(json.dumps(rows, ensure_ascii=False))
+database.close()
+"""
+    oracle = subprocess.run([sys.executable, "-c", legacy_program, str(db)], cwd=legacy_root,
+                            env={**os.environ, "PYTHONPATH": f"{legacy_root / 'src'}:{legacy_root}"},
+                            capture_output=True, text=True, timeout=30, check=True)
+    expected = json.loads(oracle.stdout)
+
+    def read(mode="valid", *, memcheck=False):
+        command = [str(driver), "--endpoint-policies", str(db), str(image_root), mode]
+        if memcheck:
+            command = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--show-leak-kinds=all", *command]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=45, stdin=subprocess.DEVNULL,
+                                env={**os.environ, "PYTHONHOME": "/pal-fixture-no-python", "PYTHONPATH": "/pal-fixture-no-python"})
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        if memcheck:
+            print(result.stderr)
+        return json.loads(result.stdout)
+
+    memcheck = os.environ.get("PAL_NATIVE_ENDPOINT_POLICY_MEMCHECK") == "1"
+    actual = read(memcheck=memcheck)
+    assert actual["code"] == 0, actual
+    assert [row["endpoint_id"] for row in actual["rows"]] == [row["payload"]["endpoint_id"] for row in expected]
+    from pal.llm.compaction import native_origin
+    from pal.llm.endpoint_spec import LLMEndpointSpec
+    for native, old in zip(actual["rows"], expected):
+        spec = LLMEndpointSpec.from_value(old["payload"])
+        # The explicit image replay contract is a post-legacy addition.
+        assert native["origin"] == native_origin(spec)
+        if spec.native_model is None:
+            assert native["origin"] == old["origin"]
+        assert len(native["digest"]) == 64
+        assert {key: native["route"][key] for key in old["route"]} == old["route"]
+        assert native["shape"] == spec.wire_shape
+        assert native["assembly"] == ("gemini_assembly" if spec.wire_shape == "gemini_interactions" else "default_assembly")
+        assert native["strategy"] == "common_strategies"
+    assert actual == read()
+    assert actual["rows"][0]["route"]["compact"] == "openai_responses"
+    assert actual["rows"][0]["effort_allowed"] == ["low", "medium", "high", "xhigh", "max"]
+    assert actual["rows"][1]["wire_options"]["effort_updates"] is True
+    assert actual["rows"][2]["wire_options"]["store"] is True
+    revised = read("revision")
+    assert revised["code"] == 0
+    assert [row["origin"] for row in revised["rows"]] == [row["origin"] for row in actual["rows"]]
+    assert [after["digest"] == before["digest"] for after, before in zip(revised["rows"], actual["rows"])] == [False, False, True, False]
+    for mode, code in (("missing", 4), ("conflicting", 3), ("duplicate", 3), ("wrong-image", 5), ("wrong-assembly-name", 5)):
+        rejected = read(mode)
+        assert rejected["code"] == code and rejected["rows"] == [], (mode, rejected)
+        if mode == "wrong-assembly-name":
+            assert rejected["image_code"] == 3
+    with sqlite3.connect(db) as connection:
+        original = connection.execute("SELECT capabilities_blob FROM llm_endpoints WHERE endpoint_id='fixture-Unicode/模型'").fetchone()[0]
+        changed = json.loads(original)
+        changed["catalog_extension"] = {"different": 10**401}
+        connection.execute("UPDATE llm_endpoints SET capabilities_blob=?, notes='new admin note' WHERE endpoint_id='fixture-Unicode/模型'",
+                           (json.dumps(changed),))
+    display_change = read()
+    assert display_change["code"] == 0
+    assert [row["digest"] for row in display_change["rows"]] == [row["digest"] for row in actual["rows"]]
+    assert display_change["rows"][-1]["declaration_digest"] != actual["rows"][-1]["declaration_digest"]
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE llm_endpoints SET thinking_levels_blob='[\"off\"]',default_thinking_level='off' WHERE endpoint_id='openai-gpt-6.2-sol'")
+    disallowed = read()
+    assert (disallowed["code"], disallowed["refused"], disallowed["rows"]) == (6, "openai-gpt-6.2-sol", [])
+    assert "assembly vocabulary" in disallowed["diagnostic"]
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE llm_endpoints SET thinking_levels_blob='[\"low\",\"high\"]',default_thinking_level='low' WHERE endpoint_id='openai-gpt-6.2-sol'")
+        connection.execute("UPDATE llm_endpoints SET max_output_tokens=200000 WHERE endpoint_id='fixture-Unicode/模型'")
+    oversized = read()
+    assert (oversized["code"], oversized["refused"], oversized["rows"]) == (6, "fixture-Unicode/模型", [])
+    assert "physical context" in oversized["diagnostic"]
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE llm_endpoints SET max_output_tokens=4096 WHERE endpoint_id='fixture-Unicode/模型'")
+    # Strict policy was actually evaluated by the selected image rather than
+    # a successful parse of an unknown provider capability.
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE llm_endpoints SET capabilities_blob=? WHERE endpoint_id='fixture-Unicode/模型'",
+                           (json.dumps({"sample_unknown_capability": True}),))
+    rejected = read(memcheck=memcheck)
+    assert (rejected["code"], rejected["refused"], rejected["rows"]) == (6, "fixture-Unicode/模型", [])
+    assert rejected["diagnostic"] == "unsupported native endpoint capability"
+    # This passive operation does not mutate settings or mount a provider.
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM pal_runtime_settings").fetchone()[0] == 0

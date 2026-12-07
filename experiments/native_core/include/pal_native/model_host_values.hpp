@@ -291,6 +291,7 @@ using HostCacheLifetimeReply = RegistryValue<CacheLifetime>;
 struct HostBindingPolicyQuery {
   std::string image;
   BindingPolicyQuery query;
+  std::string expected_image{};
 };
 using HostBindingPolicyReply = RegistryValue<BindingPolicy>;
 // Host-only view of the model image's generic descriptor contract. The
@@ -301,6 +302,37 @@ struct HostTypedBindingPolicyReply {
   std::optional<std::vector<std::string>> effort_allowed;
   std::vector<std::pair<std::string, std::vector<std::string>>> effort_append;
   std::string diagnostic;
+};
+// Trusted deployment registration. Persisted endpoint data contains
+// logical identities only and cannot introduce executable paths.
+struct ColdImageArtifact {
+  std::string identity, path, revision;
+};
+struct ColdEndpointSelection {
+  std::string endpoint, assembly, strategy;
+};
+struct HostEndpointPolicyQuery {
+  endpoints::Query inventory;
+  std::vector<ColdImageArtifact> shapes, assemblies, strategies;
+  std::vector<ColdEndpointSelection> selections;
+  std::uint64_t minimum = 1024, threshold = 1024;
+};
+struct HostEndpointPolicyRecord {
+  endpoints::Declaration declaration;
+  ColdImageArtifact shape, assembly, strategy;
+  std::string replay_origin, declaration_digest, configuration_digest;
+  HostTypedBindingPolicyReply policy;
+};
+enum class HostEndpointPolicyCode { ok, storage, declaration, deployment, missing_image, assembly_refused, policy, digest, closed, busy };
+struct HostEndpointPolicyInventory {
+  HostEndpointPolicyCode code = HostEndpointPolicyCode::ok;
+  settings::Code storage = settings::Code::ok;
+  int sqlite_code = 0;
+  endpoints::DeclarationField field = endpoints::DeclarationField::none;
+  RegistryStatus image_status{};
+  std::string refused, diagnostic;
+  std::vector<HostEndpointPolicyRecord> rows;
+  explicit operator bool() const noexcept { return code == HostEndpointPolicyCode::ok; }
 };
 class RecoveryBinding;
 using RecoveryBindingRef = std::shared_ptr<RecoveryBinding const>;

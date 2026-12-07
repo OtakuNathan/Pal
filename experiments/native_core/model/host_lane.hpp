@@ -4,6 +4,7 @@
 #include "selection_service.hpp"
 #include "endpoint_configuration_service.hpp"
 #include "endpoint_declaration.hpp"
+#include "endpoint_policy_inventory.hpp"
 #include "../control/model_selection_commit.hpp"
 #include "binding_descriptor.hpp"
 #include "usage_ledger.hpp"
@@ -1106,7 +1107,12 @@ public:
   }
   usage::Reply apply_usage(usage::Command value) noexcept { return usage_ledger_.apply(std::move(value)); }
   HostBindingPolicyReply binding_policy(HostBindingPolicyQuery value) noexcept {
-    return registry_.describe_binding(std::move(value.image), std::move(value.query));
+    return registry_.describe_binding(std::move(value.image), std::move(value.query), std::move(value.expected_image));
+  }
+  HostEndpointPolicyInventory read_endpoint_policies(HostEndpointPolicyQuery value) noexcept {
+    auto declarations = read_endpoint_declarations(value.inventory);
+    return compile_endpoint_policies(std::move(declarations), std::move(value),
+                                     [this](HostBindingPolicyQuery query) { return typed_binding_policy(std::move(query)); });
   }
   HostTypedBindingPolicyReply typed_binding_policy(HostBindingPolicyQuery value) noexcept {
     auto shape = value.query.shape;
@@ -3802,6 +3808,11 @@ public:
     return wait<endpoints::DeclarationInventory>([value](ModelHostState& state, auto done) mutable { done(state.read_endpoint_declarations(value)); },
                                                  {settings::Code::unavailable, 0, "native model host closed"},
                                                  {settings::Code::busy, 0, "native model host queue full"});
+  }
+  HostEndpointPolicyInventory read_endpoint_policies(HostEndpointPolicyQuery value) noexcept {
+    return wait<HostEndpointPolicyInventory>(
+        [value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.read_endpoint_policies(std::move(value))); },
+        {HostEndpointPolicyCode::closed}, {HostEndpointPolicyCode::busy});
   }
   endpoints::RevisionInventory read_endpoint_catalog_revision(endpoints::RevisionQuery value) noexcept {
     return wait<endpoints::RevisionInventory>(
