@@ -2252,3 +2252,62 @@ transactions. The fixture checks both delivery formats, repeated hints,
 raw detached rows before finalization, and portable parity with the
 Python preview masker forbidden on the native read path. No production
 activation or full resident acceptance was attempted.
+
+## 2026-12-07 — Native searchable archive redaction and first-occurrence projection
+
+Implementation `96e9de9c`, isolated source `f03aaf83`. The native
+History Owner now finalizes the visible detached rows for both frozen
+archive and complete checkpoint capture. It selects first-occurrence
+identities before constructing their bodies (not historical archive
+dedup), applies snapshot-hint masking and the ordered recognizable-
+credential policy, authors `redacted`, and stably orders canonical
+nonempty timestamp strings. Native index-only reconciliation still
+does not construct or redact a body. The Python archive boundary no
+longer runs credential/snapshot masking or deduplicates native rows;
+its explicit legacy non-string timestamp comparison remains. The
+separate exact encrypted recovery data is not modified. Both receipt
+versions are strictly bound (frozen archive 2, checkpoint archive 7);
+old unmasked receipts refuse at startup.
+
+The new passive text library uses system PCRE2-8, with the regex classes
+generated from the selected build interpreter's exact Unicode
+whitespace/alphanumeric/decimal predicates. This avoids a mismatch
+between e.g. Python Unicode 15.1 and host PCRE2 Unicode 16.0. Quote
+bodies use equivalent possessive repetition, avoiding a frame per
+escaped character. The exception-disabled library returns typed
+pattern/text/limit errors; a masking failure emits no archive rows
+or source bytes in its diagnostic. A nested isolated UTF-16 surrogate
+that cannot be safely represented as UTF-8 is an explicit refusal.
+The same capture retains its recovery payload. This is recognizable-
+credential masking, not a general guarantee that arbitrary text is
+free of private information. No new lifecycle relation or disk format.
+
+- Actual Portal extension and native redaction, turn-table, left-IR
+  drivers rebuilt in build/native-cutover-channel-record. System
+  PCRE2 10.46; new library is linked into selected native payload
+  extension. Standalone differential corpus 3,231 synthetic examples
+  covers ordered credential patterns, Unicode 15/16 boundaries,
+  escaped and recursively encoded diagnostics, malformed quotes,
+  two 100,000-escape strings, and explicit invalid nested scalar
+  refusal. Actual portable oracle parity passed.
+- 262 focused pytest passed without skips, including corpus, archive
+  checkpoint, frozen archive/span, turn table, daily history,
+  transaction, mapped-journal and service-log regressions. The frozen
+  fixture forbids Python masking and checks detached row content;
+  ordering and first duplicate are checked before Python finalization.
+  Isolated mypy: 116 sources clean.
+- Eight selected native CTests passed. Memcheck on exception-disabled
+  native redaction driver (ordinary, header, nested redaction, typed
+  refusal self-test) zero live blocks and zero errors, 250 allocs and
+  250 frees. This is not whole-resident Memcheck.
+- Source distribution built with the available system setuptools;
+  verified it contains the C++ masker, header and build-time Unicode
+  generator. Minimal non-payload live and shapes-only profiles
+  configured without PCRE2 targets/dependency. Native wheel not
+  rebuilt here; PCRE2 development inputs and overrides documented.
+
+Remaining native persistence work includes the archive capture-to-
+staging bridge/DTO and checkpoint/offload orchestration, historical
+non-string timestamp comparison and explicitly marked legacy paths.
+Independent resident composition is still outstanding. No full stage
+acceptance, remote CI, production activation or review snapshot.

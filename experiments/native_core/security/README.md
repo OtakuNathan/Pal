@@ -79,3 +79,27 @@ authenticates the winning file. A losing concurrent creator cannot
 rotate the winner. No key or directory is created by an empty read-only
 inspection. These are resident-domain checks; sidecar-owned checkpoint
 stores and their existing key APIs are not read or migrated here.
+
+
+## Passive searchable archive masking
+
+The detached archive projection applies both historical snapshot-hint
+formats and credential masking in C++, before its Portal row receipt.
+The native readonly copy does not change or redact the encrypted recovery
+source. The policy recognizes the same credential patterns as the
+portable archive, including nested JSON-escaped diagnostics. PCRE2
+patterns are compiled once, with per-call match storage and explicit
+resource limits. The build-time portable Unicode oracle determines
+whitespace, word and digit ranges independently of the system PCRE2
+Unicode version. A pattern/UTF-8/limit refusal returns no partial
+searchable rows or input text in the diagnostic, and checkpoint recovery
+bytes remain independently available. In particular, an unrepresentable
+nested isolated UTF-16 surrogate is refused; no malformed scalar is
+silently serialized. The masking is recognizable-pattern protection,
+not a universal proof that an arbitrary string contains no secret.
+
+The library is built with exceptions disabled on GNU/Clang. The
+portable Python masking code remains the differential oracle for the
+legacy branch. No runtime Python call or new lifecycle state machine
+is required by the native masker. See the dependency README for PCRE2
+build requirements.

@@ -44,3 +44,18 @@ CCTZ loads the system IANA zoneinfo data (normally
 Python's ZoneInfo assumes the same timezone database. Invalid or
 synthetic timezone identifiers refuse instead of silently falling back
 to UTC. No CCTZ input is needed for the independent shapes-only profile.
+
+
+Native history-payload and independent owner builds require PCRE2-8
+development headers/library for the detached archive text masker.
+The tested local version is 10.46; Debian supplies `libpcre2-dev` and
+Homebrew supplies `pcre2`. CMake accepts explicit
+`PAL_NATIVE_PCRE2_INCLUDE_DIR` and `PAL_NATIVE_PCRE2_LIBRARY` paths;
+the native wheel builder forwards these overrides. The library is
+system-provided, not vendored or downloaded. Minimal live builds
+without native history payload, and shapes-only builds, do not require
+it. The build-time generator uses the selected Python >=3.11
+interpreter to emit exact whitespace, alphanumeric and decimal
+character-class ranges for the portable redaction oracle; it requires
+only Python's standard library. Native masking does not initialize
+Python at runtime.

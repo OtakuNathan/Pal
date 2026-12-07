@@ -284,3 +284,17 @@ master-key resolver. Their Portal owners receive the root and mode,
 not key bytes. The existing disk key and encrypted records remain
 compatible with Python; missing key with resident/archival evidence
 refuses, and first-use races rejoin the one atomic hard-link winner.
+
+
+The native frozen archive and same-capture checkpoint row receipts
+(`HISTORY_FROZEN_ARCHIVE_ENABLED=2`,
+`HISTORY_ARCHIVE_CHECKPOINT_ENABLED=7`) now contain preview-masked,
+credential-redacted rows. A first-occurrence identity in a single
+capture is selected before producing its row body; this is not a
+historical archive dedup index. Canonical nonempty string timestamps
+are stably ordered at the native owner, while the historical
+non-string timestamp comparison contract retains its explicit portable
+edge. Old unmasked receipt versions refuse at binding rather than
+shipping raw text to a new fallback redactor. The encrypted checkpoint
+and its reference facts remain unchanged even if the searchable
+projection refuses.

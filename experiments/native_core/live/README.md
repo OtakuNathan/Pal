@@ -44,8 +44,10 @@ python -m pip wheel . --no-deps --no-build-isolation -w <wheel-directory>
 Lease is also required by the minimal resident, where stable owner
 cells bind a single exclusive access lineage. For the optional native
 L1 base-record pilot, also set `PAL_BUILD_NATIVE_HISTORY_PAYLOAD=1`;
-nlohmann-json 3.11+ is required. This builds and packages the core IR library beside the
-Portal extension. At runtime the separate
+nlohmann-json 3.11+ and PCRE2-8 development headers/library are required.
+The selected build interpreter generates the portable oracle's Unicode
+character classes; runtime redaction is native. This builds and packages
+the core IR library beside the Portal extension. At runtime the separate
 `PAL_NATIVE_HISTORY_PAYLOAD_PILOT=1` selects native cut/run and base-record
 and streaming-round authority together; an unavailable declared round
 or payload feature refuses explicitly. See the
