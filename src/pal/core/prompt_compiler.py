@@ -169,16 +169,19 @@ class PromptCompiler:
             else:
                 groups, surface = self._layout.compile_surface(fragments, overlays, freeze_persona=freeze_persona)
         except LayoutError as refusal:
-            # Format the original public validation error only on refusal.
-            if 0 <= refusal.ordinal < len(fragments):
-                fragment = fragments[refusal.ordinal]
-                self._validate_prompt_target(fragment, normalized_section=self._normalize_prompt_section(fragment.section),
-                                             prompt_target=self._prompt_target(fragment))
+            self._format_native_layout_refusal(refusal, fragments)
             raise
         system, developer, user, reminder = groups
         return PromptIR(system_blocks=system, developer_blocks=developer, user_context_blocks=user,
                         runtime_reminder_blocks=reminder, primary_input=self._extract_primary_input_text(context),
                         turn_kind=context.turn_kind), surface
+
+    def _format_native_layout_refusal(self, refusal: LayoutError, fragments: list[PromptFragment]) -> None:
+        # Format the original public validation error only on refusal.
+        if 0 <= refusal.ordinal < len(fragments):
+            fragment = fragments[refusal.ordinal]
+            self._validate_prompt_target(fragment, normalized_section=self._normalize_prompt_section(fragment.section),
+                                         prompt_target=self._prompt_target(fragment))
 
     def build_canonical_prompt(
         self,
@@ -191,42 +194,55 @@ class PromptCompiler:
 
         freeze_persona = bool(assembly_context.metadata.get("prompt_epoch_pinned"))
         native_surface = self._layout is not None and self._layout.supports_surface
-        surface = None
-        if native_surface and assembly_context.turn_kind != "failure":
-            context = self._ensure_memory_pack(assembly_context)
-            prompt_ir, surface = self._native_prompt_ir(context, self.collect_prompt_fragments(context),
-                                                        freeze_persona=freeze_persona)
-        else:
-            prompt_ir = self.build_prompt_ir(assembly_context)
         native_l1 = assembly_context.native_l1_surface
-        if native_l1 and (not native_surface or not assembly_context.metadata.get("active_l1_owns_primary_input")
-                          or prompt_ir.primary_input):
-            raise RuntimeError("native L1 prompt surface requires the admitted input owner")
-        authored_messages = self._compile_prompt_ir_messages(prompt_ir,
-            include_stable=not bool(assembly_context.metadata.get("prompt_epoch_warm")),
-            include_context=not native_l1)
-        messages = self._resolve_artifact_images(
-            self._layout.normalize_messages(authored_messages) if self._layout is not None
-            else normalize_prompt_messages(authored_messages))
-        if native_surface:
+        warm = bool(assembly_context.metadata.get("prompt_epoch_warm"))
+        if native_surface and native_l1 and warm and assembly_context.turn_kind != "failure":
+            # The native history owner already contains the whole semantic
+            # preamble and L/R input. Only actual authored contributions are
+            # needed here, not a discarded Python PromptIR or empty messages.
             assert self._layout is not None
-            if surface is None:
-                # Failure repair authors its own special prompt; the normal
-                # layout already returned both receipts in one invocation.
-                surface = self._layout.plan_surface(prompt_ir, freeze_persona=freeze_persona)
-            candidates, reminder_text = self._native_surface_values(surface)
+            context = self._ensure_memory_pack(assembly_context)
+            fragments = self.collect_prompt_fragments(context)
+            overlays = self._build_runtime_overlay_blocks(context)
+            try:
+                compiled = self._layout.compile_warm_surface(fragments, overlays, freeze_persona=freeze_persona)
+            except LayoutError as refusal:
+                self._format_native_layout_refusal(refusal, fragments)
+                raise
+            if not assembly_context.metadata.get("active_l1_owns_primary_input") or self._extract_primary_input_text(context):
+                raise RuntimeError("native L1 prompt surface requires the admitted input owner")
+            messages: list[dict[str, Any]] = []
+            section_metadata = compiled.metadata()
+            candidates, reminder_text = self._native_surface_values(compiled.surface)
         else:
-            candidates = self._context_candidates(prompt_ir, freeze_persona=freeze_persona)
-            reminder_text = self._render_final_runtime_reminder(prompt_ir.runtime_reminder_blocks)
-        return request_ir_from_prompt(
-            messages=messages,
-            max_output_tokens=max_output_tokens,
-            model_hint=model_hint,
-            temperature=None,
-            metadata={
+            surface = None
+            if native_surface and assembly_context.turn_kind != "failure":
+                context = self._ensure_memory_pack(assembly_context)
+                prompt_ir, surface = self._native_prompt_ir(context, self.collect_prompt_fragments(context),
+                                                            freeze_persona=freeze_persona)
+            else:
+                prompt_ir = self.build_prompt_ir(assembly_context)
+            if native_l1 and (not native_surface or not assembly_context.metadata.get("active_l1_owns_primary_input")
+                              or prompt_ir.primary_input):
+                raise RuntimeError("native L1 prompt surface requires the admitted input owner")
+            authored_messages = self._compile_prompt_ir_messages(prompt_ir,
+                include_stable=not warm, include_context=not native_l1)
+            messages = self._resolve_artifact_images(
+                self._layout.normalize_messages(authored_messages) if self._layout is not None
+                else normalize_prompt_messages(authored_messages))
+            if native_surface:
+                assert self._layout is not None
+                if surface is None:
+                    # Failure repair authors its own special prompt; the normal
+                    # layout already returned both receipts in one invocation.
+                    surface = self._layout.plan_surface(prompt_ir, freeze_persona=freeze_persona)
+                candidates, reminder_text = self._native_surface_values(surface)
+            else:
+                candidates = self._context_candidates(prompt_ir, freeze_persona=freeze_persona)
+                reminder_text = self._render_final_runtime_reminder(prompt_ir.runtime_reminder_blocks)
+            section_metadata = {
                 "fragment_sections": [
-                    block.block_id
-                    for block in (*prompt_ir.system_blocks, *prompt_ir.developer_blocks)
+                    block.block_id for block in (*prompt_ir.system_blocks, *prompt_ir.developer_blocks)
                 ],
                 "system_sections": [block.block_id for block in prompt_ir.system_blocks],
                 "developer_sections": [block.block_id for block in prompt_ir.developer_blocks],
@@ -236,6 +252,14 @@ class PromptCompiler:
                 "history_states": {block.block_id: block.metadata["history_state"]
                                    for block in prompt_ir.runtime_reminder_blocks
                                    if "history_state" in block.metadata},
+            }
+        return request_ir_from_prompt(
+            messages=messages,
+            max_output_tokens=max_output_tokens,
+            model_hint=model_hint,
+            temperature=None,
+            metadata={
+                **section_metadata,
                 "context_candidates": candidates,
                 "runtime_reminder_text": reminder_text,
                 **{

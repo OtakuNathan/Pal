@@ -74,6 +74,11 @@ def test_native_layout_public_validation_matches_portable(layout, section, targe
         with pytest.raises(ValueError) as actual:
             PromptCompiler(context, layout).build_prompt_ir(PromptAssemblyContext())
         assert str(actual.value) == str(expected.value)
+        if layout.supports_surface:
+            with pytest.raises(ValueError) as warm:
+                PromptCompiler(context, layout).build_canonical_prompt(PromptAssemblyContext(
+                    native_l1_surface=True, metadata={"prompt_epoch_warm": True, "active_l1_owns_primary_input": True}))
+            assert str(warm.value) == str(expected.value)
     finally:
         context.execution_runtime.shutdown()
 
@@ -139,7 +144,14 @@ def test_admitted_native_l1_does_not_render_discarded_user_projection(layout, mo
             pytest.fail("native L1 rebuilt recent conversation")
         monkeypatch.setattr(compiler, "_render_user_context_parts", read)
         monkeypatch.setattr(compiler, "_render_l1_context_message", no_recent)
-        actual = compiler.build_canonical_prompt(PromptAssemblyContext(metadata=metadata, native_l1_surface=True))
+        with monkeypatch.context() as scoped:
+            def no_materialization(*args, **kwargs):
+                pytest.fail("warm native L1 recreated the full Python prompt document")
+            scoped.setattr(compiler, "_native_prompt_ir", no_materialization)
+            scoped.setattr(compiler, "_compile_prompt_ir_messages", no_materialization)
+            scoped.setattr(layout, "_decode_layout", no_materialization)
+            scoped.setattr(layout, "normalize_messages", no_materialization)
+            actual = compiler.build_canonical_prompt(PromptAssemblyContext(metadata=metadata, native_l1_surface=True))
         assert actual.metadata == oracle.metadata
         assert reads == ["artifact-ref"] and not actual.messages
         with pytest.raises(RuntimeError, match="admitted input owner"):
@@ -250,3 +262,37 @@ def test_native_user_document_receipt_rejects_foreign_part_and_wrong_extent(layo
         monkeypatch.setattr(layout, "_native", Refusal(result))
         with pytest.raises(RuntimeError, match=diagnostic):
             layout.normalize_messages(messages)
+
+
+@pytest.mark.parametrize("freeze", [False, True])
+def test_warm_native_surface_inventory_matches_complete_layout(layout, freeze, monkeypatch):
+    from pal.shared.prompting import PromptIRBlock
+
+    fragments = [
+        fragment("identity", "system", content="stable"),
+        fragment("persona", "developer", content="persona"),
+        fragment("output_contract", "developer", content="output"),
+        fragment("memory", "user_context", block_id="memory_current_summary", content="old summary"),
+        fragment("memory", "user_context", block_id="l1_recent_context_x", content="old message"),
+        fragment("artifact", "user_context", block_id="ref", content="authored reference"),
+        fragment("runtime", "runtime_reminder", block_id="state", content="state", history_state={"revision": 7}),
+        fragment("runtime", "runtime_reminder", block_id="event", content="new contribution", event_id="e"),
+    ]
+    overlays = [PromptIRBlock("overlay", "Overlay", "text", {"history_state": {"revision": 8}})]
+    groups, surface = layout.compile_surface(fragments, overlays, freeze_persona=freeze)
+    materialized = []
+    original = layout._block_from_placement
+    def make_block(placement, *args):
+        materialized.append(placement[2])
+        return original(placement, *args)
+    monkeypatch.setattr(layout, "_block_from_placement", make_block)
+    warm = layout.compile_warm_surface(fragments, overlays, freeze_persona=freeze)
+    assert warm.surface == surface
+    assert warm.system == tuple(block.block_id for block in groups[0])
+    assert warm.developer == tuple(block.block_id for block in groups[1])
+    assert warm.user == tuple(block.block_id for block in groups[2])
+    assert warm.reminder == tuple(block.block_id for block in groups[3] if "history_state" not in block.metadata)
+    assert warm.history_states == {block.block_id: block.metadata["history_state"]
+                                   for block in groups[3] if "history_state" in block.metadata}
+    assert materialized == [entry.block.block_id for entry in surface]
+    assert not {"identity", "memory_current_summary", "l1_recent_context_x", "state", "overlay"}.intersection(materialized)
