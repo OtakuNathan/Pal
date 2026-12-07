@@ -289,3 +289,33 @@ they were 0.482 and 0.533 ms, with draft-change medians 0.583 and 0.580 ms.
 The direct FF path removes the extra Python scheduling context and gives
 an exact cancellation/closure contract; these small samples do not
 establish a universal latency reduction from the crossing change alone.
+
+### Resident snapshot transaction
+
+`ResidentSnapshotTransaction` owns the ordered capture, restore and
+reset callback transaction. The manifest admits a fixed module inventory;
+each callback request carries action, exact ticket, index and module
+identity. The native transaction joins the matching receipt before
+advancing. Restore cannot install any candidate until every module has
+prepared; finish cannot run until all installs have returned. Reset
+visits the reverse order and accumulates ordinary independent reset
+failures; cancellation stops further dispatch. Failed install/finish
+is explicit, not represented as a rollback of already-applied module
+effects.
+
+The Python boundary holds the actual extension callback/candidate values
+and awaits them. It does not own the native phase, index or reset failure
+continuation decision. The transaction is owner-thread-affine and
+per-operation; existing FF Journal ownership and storage receipts remain
+separate. Its generated Jacquard relation and bounded business safety
+model have an executable conforming checker:
+
+```sh
+python experiments/native_core/spec/check_snapshot_transaction.py \
+  --jacquard /path/to/jacquard --jar /path/to/pinned/tla2tools.jar \
+  --output build/snapshot-transaction-tlc
+```
+
+The checker verifies generated-relation freshness, the topology, the
+receipt/barrier properties, and expected wrong-receipt/early-install
+mutant failures. It does not claim proof of arbitrary module effects.

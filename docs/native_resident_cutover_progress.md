@@ -2710,3 +2710,38 @@ whole-resident startup or full cutover acceptance claimed. No deployment.
 Per revised user priority, optional narrow-profile receipt optimization
 is deferred in the identity README; no performance tuning or benchmark
 was part of this module acceptance.
+
+## 2026-12-07 — Native resident checkpoint transaction coordinator
+
+Implementation `fdaee268`, isolated source `e5c3f758`.
+Selected NativeManifest composition now binds an explicit
+`ResidentSnapshotTransaction` Portal owner
+(`RESIDENT_SNAPSHOT_TRANSACTION_ENABLED=1`). Capture, restore
+prepare/install/finish and reverse reset scheduling no longer have a
+parallel Python phase authority on the native path. The native owner
+issues one exact module/action/index/ticket, joins the matching receipt,
+and decides advancement and reset failure continuation. All candidates
+must prepare before the first install, and all installs must finish
+before deferred links run. A callback's error or cancellation does not
+silently confirm anything. The driver is resident-thread-affine; existing
+FF Journal effects remain on the storage lane. Python holds and awaits
+the module callbacks/candidate DTOs only, preserving the existing
+extension ABI. Already-applied installation failure is not claimed to
+roll back automatically.
+
+Generated Jacquard `snapshot_transaction.inc` topology and
+`ResidentSnapshotTransactionSafety` bounded model both passed actual
+TLC with the pinned jar; generated relation conformance passed.
+The safety model explores 150 distinct states for 0..3 modules,
+with exact-ticket and all-prepared-before-install barriers. Wrong
+receipt and early installation mutants both fail their declared
+invariant as expected. Runtime guard tests separately cover exact
+module/index/receipt, foreign owner, duplicate receipts, empty
+transactions, reset failure aggregation and cancellation.
+
+182 focused pytest passed; four selected native CTests, mypy 117
+sources. Standalone exception-disabled transaction driver Valgrind:
+zero errors and zero live blocks. No performance benchmark or
+optimization added. No independent whole-resident acceptance,
+activation or remote CI. The remaining module-specific cold history
+normalization and independent resident composition are not complete.
