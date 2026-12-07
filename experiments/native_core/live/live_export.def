@@ -1254,6 +1254,9 @@ BEGIN_CLASS(pal_live, ModelHost)
     BEGIN_MEMBER_CALLABLE_GROUP(generation_call)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::GenerationCallReceipt, ::pal::native_v1::model::GenerationCallCommand)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(capture_catalogue_settings)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostCatalogueSettingsReceipt, ::pal::native_v1::model::HostCatalogueSettingsQuery)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(read_catalogue_output)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostCatalogueOutputReceipt, ::pal::native_v1::model::HostCatalogueOutputQuery)
     END_MEMBER_CALLABLE_GROUP

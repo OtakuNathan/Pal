@@ -99,6 +99,16 @@ struct HostCatalogueRouteReceipt {
   HostCatalogCode code = HostCatalogCode::ok;
   std::optional<std::string> endpoint{};
 };
+struct HostCatalogueSettingsQuery {
+  std::uint64_t generation;
+  bool inventory;
+  std::string timestamp;
+};
+struct HostCatalogueSettingsReceipt {
+  HostCatalogCode code = HostCatalogCode::ok;
+  settings::SelectionReceipt setting{};
+  std::vector<std::string> rejected_allowed{};
+};
 struct HostCatalogueOutputQuery {
   std::uint64_t generation;
   std::optional<std::string> preferred;

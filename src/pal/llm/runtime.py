@@ -324,7 +324,8 @@ class LLMRuntime:
         if self._selection_store() is not None:
             assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
             host = self.endpoint_invoker.native_model_host
-            if host is None or not host.owns_terminal_selection or not host.owns_catalogue_effort or not host.owns_catalogue_output:
+            if (host is None or not host.owns_terminal_selection or not host.owns_catalogue_effort
+                    or not host.owns_catalogue_output or not host.owns_catalogue_settings):
                 raise RuntimeError("native terminal model settings owner unavailable")
             if type(self.usage_ledger) is LLMUsageLedger:
                 self.usage_ledger = NativeUsageLedger(host, scope=self.usage_ledger.scope)
@@ -1384,8 +1385,16 @@ class LLMRuntime:
         return dict(levels)
 
     def _capture_native_selection(self, settings: NativeRuntimeSettingsRepository, *, inventory: bool) -> dict[str, str]:
-        entries = tuple(self._effort_declaration(endpoint) for endpoint in self.endpoint_resolver.enabled())
-        return self._accept_selection_receipt(settings.capture_selection(entries, inventory=inventory), entries)
+        code, receipt, allowed = settings.capture_catalogue_settings(self.cache_profile_generation, inventory=inventory)
+        status = NativeCatalogCode(code)
+        if status is NativeCatalogCode.STALE:
+            raise LLMEndpointSpecStaleError("native settings catalogue generation is stale")
+        if status is not NativeCatalogCode.OK:
+            raise LLMRequestPreparationError(f"native catalogue settings {status.name.lower()}")
+        rejected = receipt[2]
+        # Only diagnostic facts for a refused declaration cross back.
+        entries = ((rejected, (), allowed, ""),) if rejected is not None else ()
+        return self._accept_selection_receipt(receipt, entries)
 
     def _publish_native_selection(self, endpoint: str, effort: str, *, endpoint_changed: bool) -> bool:
         settings = self._selection_store()

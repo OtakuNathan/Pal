@@ -888,6 +888,15 @@ public:
     if(pending_catalog_) return {HostCatalogCode::busy};
     return endpoint_configuration_.select_route(std::move(value), selection_.active());
   }
+  HostCatalogueSettingsReceipt capture_catalogue_settings(HostCatalogueSettingsQuery value) noexcept {
+    if(pending_catalog_ || pending_selection_) return {HostCatalogCode::busy};
+    if(value.generation != endpoint_configuration_.generation()) return {HostCatalogCode::stale};
+    auto query = endpoint_configuration_.settings_capture(value.inventory, std::move(value.timestamp));
+    if(!query) return {HostCatalogCode::invalid};
+    auto receipt = selection_.apply(settings_, std::move(*query));
+    auto allowed = receipt.rejected_declaration ? endpoint_configuration_.selection_allowed(*receipt.rejected_declaration) : std::vector<std::string>{};
+    return {HostCatalogCode::ok, std::move(receipt), std::move(allowed)};
+  }
   HostCatalogueOutputReceipt read_catalogue_output(HostCatalogueOutputQuery value) noexcept {
     if(pending_catalog_) return {HostCatalogCode::busy};
     return endpoint_configuration_.output_budget(std::move(value), selection_.active());
@@ -3429,6 +3438,11 @@ public:
   GenerationCallReceipt generation_call(GenerationCallCommand value) noexcept {
     return wait<GenerationCallReceipt>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.generation_call(std::move(value))); },
                                        {GenerationCallCode::closed}, {GenerationCallCode::capacity});
+  }
+  HostCatalogueSettingsReceipt capture_catalogue_settings(HostCatalogueSettingsQuery value) noexcept {
+    return wait<HostCatalogueSettingsReceipt>(
+        [value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.capture_catalogue_settings(std::move(value))); },
+        {HostCatalogCode::closed}, {HostCatalogCode::busy});
   }
   HostCatalogueOutputReceipt read_catalogue_output(HostCatalogueOutputQuery value) noexcept {
     return wait<HostCatalogueOutputReceipt>(

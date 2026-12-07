@@ -48,6 +48,8 @@ SelectionCommand = (tuple[int, tuple[EffortQuery, ...]] | tuple[int, str, str]
                     | tuple[int, str, str, str])
 SelectionView = tuple[str | None, str | None, str]
 SelectionReceipt = tuple[SettingsReceipt, SelectionView | None, str | None, tuple[tuple[str, str], ...]]
+CatalogueSettingsQuery = tuple[int, bool, str]
+CatalogueSettingsReceipt = tuple[int, SelectionReceipt, tuple[str, ...]]
 CatalogueEffortCommit = tuple[int, str | None, str, str]
 CatalogueEffortReceipt = tuple[int, str | None, tuple[str, ...], SelectionReceipt]
 
@@ -62,6 +64,7 @@ class ModelSettingsHost(Protocol):
     def resolve_configured_effort_batch(self, value: tuple[EffortQuery, ...]) -> EffortBatchReceipt: ...
     def apply_settings(self, value: SettingsCommand) -> SettingsReceipt: ...
     def selection_settings(self, value: SelectionCommand) -> SelectionReceipt: ...
+    def capture_catalogue_settings(self, value: CatalogueSettingsQuery) -> CatalogueSettingsReceipt: ...
     def write_catalogue_effort(self, value: CatalogueEffortCommit) -> CatalogueEffortReceipt: ...
 
 
@@ -235,6 +238,11 @@ class NativeRuntimeSettingsRepository:
                 or len(decisions) != len(entries) and (not decisions or decisions[-1][0] == 0)):
             raise NativeSettingsError(SettingsCode.INVALID, sqlite_code, cleanup, extent)
         return decisions
+
+    def capture_catalogue_settings(self, generation: int, *, inventory: bool) -> CatalogueSettingsReceipt:
+        if self._batches.get():
+            raise RuntimeError("selection capture cannot run inside a plugin settings batch")
+        return self._host.capture_catalogue_settings((generation, inventory, utc_now()))
 
     def capture_selection(self, entries: tuple[EffortDeclaration, ...], *, inventory: bool) -> SelectionReceipt:
         if self._batches.get():

@@ -195,6 +195,10 @@ public:
     Unlock unlock;
     return lane_->generation_call(std::move(value));
   }
+  auto capture_catalogue_settings(::pal::native_v1::model::HostCatalogueSettingsQuery value) noexcept {
+    Unlock unlock;
+    return lane_->capture_catalogue_settings(std::move(value));
+  }
   auto read_catalogue_output(::pal::native_v1::model::HostCatalogueOutputQuery value) noexcept {
     Unlock unlock;
     return lane_->read_catalogue_output(std::move(value));

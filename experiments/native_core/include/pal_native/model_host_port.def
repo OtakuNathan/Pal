@@ -82,6 +82,7 @@ PAL_HOST_CALL(selection_settings, settings::SelectionReceipt, settings::Selectio
 PAL_HOST_CALL(configure_catalog, HostCatalogReceipt, HostCatalogUpdate)
 PAL_HOST_CALL(catalog_replay_policy, HostCatalogReplayReceipt, HostCatalogReplayQuery)
 PAL_HOST_CALL(select_catalogue_route, HostCatalogueRouteReceipt, HostCatalogueRouteQuery)
+PAL_HOST_CALL(capture_catalogue_settings, HostCatalogueSettingsReceipt, HostCatalogueSettingsQuery)
 PAL_HOST_CALL(read_catalogue_output, HostCatalogueOutputReceipt, HostCatalogueOutputQuery)
 PAL_HOST_CALL(write_catalogue_effort, HostCatalogueEffortReceipt, HostCatalogueEffortCommit)
 PAL_HOST_CALL(generation_call, GenerationCallReceipt, GenerationCallCommand)

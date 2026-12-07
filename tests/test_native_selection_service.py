@@ -22,7 +22,7 @@ from tests.test_native_model_settings import prepare_database, rows
 
 
 @pytest.mark.parametrize("initial", ["b", "missing", None])
-def test_selection_snapshot_matches_portable_runtime(native_module, tmp_path, initial):
+def test_selection_snapshot_matches_portable_runtime(native_module, tmp_path, initial, monkeypatch):
     def forbidden(*args, **kwargs):
         pytest.fail("settings acceptance unexpectedly performed provider I/O")
 
@@ -47,14 +47,18 @@ def test_selection_snapshot_matches_portable_runtime(native_module, tmp_path, in
             legacy_invoker = ShapeEndpointInvoker(
                 transport=DirectEndpointTransport(credential_resolver=forbidden))
             def catalog():
-                return EndpointResolver(endpoints=(endpoint("a"), endpoint("b"), endpoint("c", supports_vision=False)))
+                return EndpointResolver(endpoints=(endpoint("c", supports_vision=False), endpoint("a"), endpoint("b")))
             legacy = LLMRuntime(catalog(), legacy_settings, endpoint_invoker=legacy_invoker,
                                 config=RuntimeConfig(runtime_root=tmp_path))
             native = LLMRuntime(catalog(), native_settings, endpoint_invoker=native_invoker,
                                 config=RuntimeConfig(runtime_root=tmp_path))
             try:
                 def compare():
-                    left, right = legacy.snapshot_turn_settings(), native.snapshot_turn_settings()
+                    left = legacy.snapshot_turn_settings()
+                    with monkeypatch.context() as patch:
+                        patch.setattr(native, "_effort_declaration", forbidden)
+                        patch.setattr(native_settings, "capture_selection", forbidden)
+                        right = native.snapshot_turn_settings()
                     assert list(left.thinking_levels.items()) == list(right.thinking_levels.items())
                     assert legacy.active_endpoint_id == native.active_endpoint_id
                     assert legacy.think_level == native.think_level
@@ -293,6 +297,7 @@ def test_catalogue_effort_commit_refuses_stale_and_unregistered_levels(native_mo
         assert preparation.code is NativeSelectionCode.OK and preparation.ticket
         busy, _, _, _ = settings.write_catalogue_effort(generation, "a", "high")
         assert busy == NativeCatalogCode.BUSY and rows(path) == before
+        assert settings.capture_catalogue_settings(generation, inventory=True)[0] == NativeCatalogCode.BUSY
         assert host.finish_selection(preparation.ticket, "", 0, abort=True).code is NativeSelectionCode.OK
 
         def forbidden(*args, **kwargs):
@@ -366,3 +371,61 @@ def test_catalogue_output_query_matches_portable_limits_without_facade_route(nat
     finally:
         native.close()
         portable.close()
+
+
+def test_catalogue_settings_capture_owns_order_and_generation(native_module, tmp_path, monkeypatch):
+    path = prepare_database(tmp_path / "native.sqlite")
+    host = NativeModelHost(native_module)
+    host.configure_secrets(tmp_path)
+    settings = NativeRuntimeSettingsRepository(host, path)
+    settings.set_active_llm_endpoint_id("a")
+    sources = (endpoint("b"), endpoint("a"), endpoint("c"))
+    invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=lambda *_: pytest.fail("unexpected provider I/O")),
+        native_model_host=host, native_model_auto=True, native_model_required=True,
+        native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    runtime = LLMRuntime(EndpointResolver(endpoints=sources), settings, endpoint_invoker=invoker,
+                         config=RuntimeConfig(runtime_root=tmp_path))
+    try:
+        generation = runtime.cache_profile_generation
+        assert host.owns_catalogue_settings
+        before = rows(path)
+        assert settings.capture_catalogue_settings(generation + 1, inventory=True)[0] == NativeCatalogCode.STALE
+        assert rows(path) == before
+
+        def forbidden(*args, **kwargs):
+            pytest.fail("catalogue capture rebuilt its declarations in Python")
+
+        monkeypatch.setattr(runtime, "_effort_declaration", forbidden)
+        monkeypatch.setattr(settings, "capture_selection", forbidden)
+        assert tuple(runtime.snapshot_turn_settings().thinking_levels) == ("b", "a", "c")
+        assert runtime.active_endpoint_id == "a"
+        with settings.selection_transaction():
+            with pytest.raises(RuntimeError, match="selection capture cannot run inside a plugin settings batch"):
+                runtime.snapshot_turn_settings()
+        # A coherent configuration replacement publishes the new ordering
+        # together with its new catalogue generation.
+        runtime.endpoint_resolver.endpoints = tuple(reversed(sources))
+        runtime.refresh_llm_endpoints()
+        assert runtime.cache_profile_generation > generation
+        assert tuple(runtime.snapshot_turn_settings().thinking_levels) == ("c", "a", "b")
+        assert settings.capture_catalogue_settings(generation, inventory=True)[0] == NativeCatalogCode.STALE
+        # The actual native declaration refusal carries the exact diagnostic
+        # choices, without re-entering Python's binding policy.
+        facts = runtime._native_catalog_facts(runtime.endpoint_resolver.endpoints, runtime.model_adapters,
+                                             runtime.model_hooks, runtime.provider_response_hooks)
+        invalid = []
+        for row in facts:
+            if row[0] == "b":
+                rules = row[9]
+                row = (*row[:9], (rules[0], rules[1], ("low",), rules[3]), *row[10:])
+            invalid.append(row)
+        publication = host.configure_catalog(runtime.cache_profile_generation, tuple(invalid))
+        assert publication.code is NativeCatalogCode.OK
+        runtime.cache_profile_generation = publication.generation
+        code, refused, allowed = settings.capture_catalogue_settings(publication.generation, inventory=True)
+        assert code == NativeCatalogCode.OK and refused[2] == "b" and allowed == ("low",)
+        with pytest.raises(ValueError, match="endpoint b declares unsupported thinking levels; allowed: low"):
+            runtime.snapshot_turn_settings()
+        assert runtime.active_endpoint_id == "a"
+    finally:
+        runtime.close()

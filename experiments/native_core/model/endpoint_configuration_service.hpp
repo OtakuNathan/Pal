@@ -10,6 +10,7 @@ namespace pal::native_v1::model {
 class EndpointConfigurationService {
   std::uint64_t owner_, generation_ = 0;
   std::map<std::string, HostEndpointFacts, std::less<>> entries_;
+  std::vector<std::string> order_;
   static bool compatible(HostEndpointFacts const& before, HostEndpointFacts const& after) {
     if(before.replay_origin != after.replay_origin) return false;
     if(before.stub || after.stub) {
@@ -41,11 +42,29 @@ public:
   struct Plan {
     HostCatalogReceipt receipt;
     std::map<std::string, HostEndpointFacts, std::less<>> entries;
+    std::vector<std::string> order;
   };
   [[nodiscard]] std::uint64_t generation() const noexcept { return generation_; }
   [[nodiscard]] bool matches(std::string endpoint, std::string digest, std::uint64_t generation) const noexcept {
     auto it = entries_.find(endpoint);
     return generation_ == generation && it != entries_.end() && it->second.digest == digest;
+  }
+  [[nodiscard]] std::optional<settings::SelectionCapture> settings_capture(bool inventory, std::string timestamp) const {
+    if(timestamp.empty()) return {};
+    settings::SelectionCapture result{inventory, {}};
+    result.entries.reserve(order_.size());
+    for(auto const& endpoint : order_) {
+      auto const& row = entries_.find(endpoint)->second;
+      if(!row.generation_rules) return {};
+      auto const& rules = *row.generation_rules;
+      result.entries.push_back({endpoint, rules.declared, rules.allowed, rules.default_level, true, timestamp});
+    }
+    return result;
+  }
+  [[nodiscard]] std::vector<std::string> selection_allowed(std::string endpoint) const {
+    auto found = entries_.find(endpoint);
+    if(found == entries_.end() || !found->second.generation_rules || !found->second.generation_rules->allowed) return {};
+    return *found->second.generation_rules->allowed;
   }
   [[nodiscard]] std::vector<std::string> selection_levels(std::string endpoint) const {
     auto found = entries_.find(endpoint);
@@ -179,6 +198,7 @@ public:
       }
       if(before == entries_.end()) receipt.added.push_back(row.endpoint);
       auto key = row.endpoint;
+      candidate.order.push_back(key);
       candidate.entries.emplace(std::move(key), std::move(row));
     }
     for(auto const& [id, row] : entries_)
@@ -192,6 +212,7 @@ public:
       return std::move(plan.receipt);
     }
     entries_ = std::move(plan.entries);
+    order_ = std::move(plan.order);
     plan.receipt.generation = ++generation_;
     plan.receipt.count = entries_.size();
     return std::move(plan.receipt);

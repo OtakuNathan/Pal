@@ -20,7 +20,7 @@ from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind, NativeRec
 from pal.llm.compaction import native_origin
 from pal.llm.native_message_envelope import NativeMessageEnvelopeError, native_message_shell
 from pal.llm.native_selection_commit import NativeSelectionCommit, compile_switch_advice
-from pal.llm.native_settings import NativeSettingsError, SettingsCode, SettingsExtent, SettingsCommand, SettingsReceipt, EffortQuery, EffortReceipt, EffortBatchReceipt, SelectionCommand, SelectionReceipt, CatalogueEffortCommit, CatalogueEffortReceipt
+from pal.llm.native_settings import NativeSettingsError, SettingsCode, SettingsExtent, SettingsCommand, SettingsReceipt, EffortQuery, EffortReceipt, EffortBatchReceipt, SelectionCommand, SelectionReceipt, CatalogueEffortCommit, CatalogueEffortReceipt, CatalogueSettingsQuery, CatalogueSettingsReceipt
 from pal.llm.native_endpoint_catalog import EndpointCatalogReceipt, EndpointRevisionQuery, EndpointRevisionReceipt
 from pal.llm.native_usage import UsageCommand, UsageReceipt
 from pal.llm.endpoint_spec import LLMEndpointSpec
@@ -1205,6 +1205,7 @@ class NativeModelBinding(Protocol):
     def configure_catalog(self, value: CatalogUpdateValue) -> CatalogReceiptValue: ...
     def catalog_replay_policy(self, value: CatalogReplayQuery) -> CatalogReplayReceipt: ...
     def select_catalogue_route(self, value: CatalogueRouteQuery) -> CatalogueRouteReceipt: ...
+    def capture_catalogue_settings(self, value: CatalogueSettingsQuery) -> CatalogueSettingsReceipt: ...
     def read_catalogue_output(self, value: CatalogueOutputQuery) -> CatalogueOutputReceipt: ...
     def write_catalogue_effort(self, value: CatalogueEffortCommit) -> CatalogueEffortReceipt: ...
     def compile_catalog_policy(self, value: CatalogPolicyQuery) -> CatalogPolicyReceipt: ...
@@ -1699,6 +1700,7 @@ class NativeModelHost:
             and callable(getattr(self._binding, "commit_selection", None)))
         self.owns_catalogue_effort = self.owns_selection_settings and callable(getattr(self._binding, "write_catalogue_effort", None))
         self.owns_catalogue_output = self.owns_selection_settings and callable(getattr(self._binding, "read_catalogue_output", None))
+        self.owns_catalogue_settings = self.owns_selection_settings and callable(getattr(self._binding, "capture_catalogue_settings", None))
         try:
             self.owns_endpoint_configuration = binding_module.MODEL_ENDPOINT_CONFIGURATION_ENABLED == 1
         except AttributeError:
@@ -3450,6 +3452,11 @@ class NativeModelHost:
             raise LLMTransportError("invalid cold endpoint access profile")
         return (str(self._image(assembly)), spec.endpoint_id, spec.model_id, spec.base_url,
                 spec.wire_shape, spec.auth_kind, spec.transport, spec.credential_ref, profile)
+
+    def capture_catalogue_settings(self, value: CatalogueSettingsQuery) -> CatalogueSettingsReceipt:
+        if not self.owns_catalogue_settings:
+            raise LLMTransportError("native catalogue settings capture unavailable")
+        return self._require().capture_catalogue_settings(value)
 
     def read_catalogue_output(self, value: CatalogueOutputQuery) -> CatalogueOutputReceipt:
         if not self.owns_catalogue_output:

@@ -82,7 +82,7 @@ def test_strict_runtime_snapshot_uses_one_batch_without_split_settings_reads(nat
                          config=RuntimeConfig(runtime_root=tmp_path), endpoint_invoker=invoker)
     try:
         original_batch = host.resolve_configured_effort_batch
-        original_selection = host.selection_settings
+        original_selection = host.capture_catalogue_settings
         calls = []
         selections = []
 
@@ -95,7 +95,8 @@ def test_strict_runtime_snapshot_uses_one_batch_without_split_settings_reads(nat
             return original_selection(command)
 
         monkeypatch.setattr(host, "resolve_configured_effort_batch", batch)
-        monkeypatch.setattr(host, "selection_settings", selection)
+        monkeypatch.setattr(host, "capture_catalogue_settings", selection)
+        monkeypatch.setattr(host, "selection_settings", forbidden)
         monkeypatch.setattr(settings, "get_active_llm_endpoint_id", forbidden)
         monkeypatch.setattr(settings, "resolve_model_effort", forbidden)
         monkeypatch.setattr(settings, "get_think_level", forbidden)
@@ -116,8 +117,7 @@ def test_strict_runtime_snapshot_uses_one_batch_without_split_settings_reads(nat
         assert runtime._observed_configured_selection == "c"
         assert calls == [("a", "b", "c")]
         assert len(selections) == 1
-        assert selections[0][0] == 1
-        assert tuple(q[0] for q in selections[0][1]) == ("a", "b", "c")
+        assert selections[0][:2] == (runtime.cache_profile_generation, True)
 
         # A refused later setting never publishes a partial in-memory
         # snapshot. The active model's default repair still precedes it.

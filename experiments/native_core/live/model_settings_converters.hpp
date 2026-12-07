@@ -460,6 +460,37 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueR
     return history_py_detail::checked(Py_BuildValue("(iN)", static_cast<int>(value.code), endpoint));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueSettingsQuery> {
+  using Value = ::pal::native_v1::model::HostCatalogueSettingsQuery;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 3)) return {};
+    auto generation = history_py_detail::integer(PyTuple_GET_ITEM(raw, 0));
+    auto* inventory = PyTuple_GET_ITEM(raw, 1);
+    auto timestamp = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 2));
+    if(!generation || !PyBool_Check(inventory) || !timestamp) return {};
+    return Value{*generation, inventory == Py_True, std::move(*timestamp)};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueSettingsReceipt> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostCatalogueSettingsReceipt value) {
+    auto* levels = PyTuple_New(static_cast<Py_ssize_t>(value.rejected_allowed.size()));
+    if(!levels) return nullptr;
+    for(std::size_t i = 0; i < value.rejected_allowed.size(); ++i) {
+      auto* level = converter<std::string>::to(ctx, std::move(value.rejected_allowed[i]));
+      if(!level) {
+        Py_DECREF(levels);
+        return nullptr;
+      }
+      PyTuple_SET_ITEM(levels, static_cast<Py_ssize_t>(i), level);
+    }
+    auto* setting = converter<::pal::native_v1::model::settings::SelectionReceipt>::to(ctx, std::move(value.setting));
+    if(!setting) {
+      Py_DECREF(levels);
+      return nullptr;
+    }
+    return history_py_detail::checked(Py_BuildValue("(iNN)", static_cast<int>(value.code), setting, levels));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueOutputQuery> {
   using Value = ::pal::native_v1::model::HostCatalogueOutputQuery;
   static optional<Value> from(context_t& ctx, PyObject* raw) {

@@ -1188,3 +1188,37 @@ the private isolated overlay; contract mypy passed 120 files. The
 focused selection/model/strict-catalogue and fallback regressions
 passed 159 tests, no skips; both private operator variants passed.
 The original Stage 2 gate remains open.
+
+## Catalogue-owned selection settings capture (host ABI 120)
+
+The strict catalogue's refresh and selection snapshot now pass a
+`HostCatalogueSettingsQuery` (generation, inventory mode, timestamp),
+not a Python-reconstructed list of effort declarations. Native retains
+the configuration's accepted endpoint order alongside its lookup map
+and publishes both in the same catalogue commit. The model lane builds
+the selection capture from its already bound generation rules, retains
+the existing admitted endpoint vs externally observed setting policy,
+and preserves active-first default repair and atomic effective snapshot
+publication. Stale catalogue or a concurrent selection/configuration
+transaction refuses capture. The returned diagnostics include the exact
+allowed levels for the rejected declaration; they do not trigger a
+Python policy lookup.
+
+The original raw selection capture and effort batch interfaces remain
+explicit standalone settings APIs. Strict runtime refresh and selection
+snapshot no longer call the raw capture or `_effort_declaration`.
+A strict composition without the new command refuses admission. The
+operation adds no state machine or provider effect.
+
+Verification includes nonalphabetic catalogue ordering and replacement,
+stale generation, pending selection, plugin batch refusal, rejected
+declarations, active-first repair after a later invalid SQLite field,
+and independent portable selection snapshots and durable settings
+comparisons. The actual exception-disabled host and binding rebuilt;
+mypy passed 120 files. An old instrumentation test expected one of the
+former raw RPCs; it now asserts exactly one native catalogue command
+and explicitly fences the raw RPC while retaining all semantic and
+failure assertions. The final focused suite passed 151 tests, no
+skips; both private native/portable operator variants passed.
+No full resident completion or live activation
+is claimed.
