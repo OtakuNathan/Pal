@@ -85,15 +85,11 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::archive_
 template <> struct py_backend::converter<::pal::native_v1::persistence::archive_outbox::CalendarTask> {
   using Value = ::pal::native_v1::persistence::archive_outbox::CalendarTask;
   static optional<Value> from(context_t& ctx, PyObject* raw) {
-    if(!catalog_py_detail::tuple(raw, 6)) return {};
+    if(!catalog_py_detail::tuple(raw, 2)) return {};
     auto operation = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 0));
     auto predecessor = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 1));
-    auto recorded = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 2));
-    auto tz = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 3));
-    auto timestamp = history_py_detail::integer(PyTuple_GET_ITEM(raw, 4));
-    auto dates = catalog_py_detail::strings(ctx, PyTuple_GET_ITEM(raw, 5));
-    if(!operation || !predecessor || !recorded || !tz || !timestamp || !dates) return {};
-    return Value{std::move(*operation), std::move(*predecessor), std::move(*recorded), std::move(*tz), *timestamp, std::move(*dates)};
+    if(!operation || !predecessor) return {};
+    return Value{std::move(*operation), std::move(*predecessor)};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::persistence::archive_outbox::DailyReceipt> {
@@ -173,9 +169,6 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::archive_
     object_ref entries(history_py_detail::checked(PyTuple_New(value.entries.size())), ref_policy::owned);
     for(std::size_t i = 0; i < value.entries.size(); ++i) {
       auto& entry = value.entries[i];
-      object_ref stamps(history_py_detail::checked(PyTuple_New(entry.timestamps.size())), ref_policy::owned);
-      for(std::size_t j = 0; j < entry.timestamps.size(); ++j)
-        PyTuple_SET_ITEM(stamps.get(), j, entry.timestamps[j] ? Text::to(ctx, std::move(*entry.timestamps[j])) : Py_NewRef(Py_None));
       auto* payload = Py_NewRef(Py_None);
       if(entry.cold_payload) {
         Py_DECREF(payload);
@@ -183,10 +176,10 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::archive_
         OPENSSL_cleanse(entry.cold_payload->data(), entry.cold_payload->size());
       }
       PyTuple_SET_ITEM(entries.get(), i,
-                       history_py_detail::checked(Py_BuildValue("(NNNNiiOiNN)", Text::to(ctx, std::move(entry.name)), Text::to(ctx, std::move(entry.operation)),
+                       history_py_detail::checked(Py_BuildValue("(NNNNiiOiN)", Text::to(ctx, std::move(entry.name)), Text::to(ctx, std::move(entry.operation)),
                                                                 Text::to(ctx, std::move(entry.timezone)), Text::to(ctx, std::move(entry.digest)),
                                                                 static_cast<int>(entry.state), static_cast<int>(entry.mode), entry.planned ? Py_True : Py_False,
-                                                                static_cast<int>(entry.disposition), stamps.release(), payload)));
+                                                                static_cast<int>(entry.disposition), payload)));
     }
     return history_py_detail::checked(Py_BuildValue("(NN)", converter<Receipt>::to(ctx, value.receipt), entries.release()));
   }

@@ -1,4 +1,5 @@
 #include "pal_native/archive_outbox.hpp"
+#include "pal_native/archive_calendar.hpp"
 #include "io.hpp"
 #include "archive_json.hpp"
 #include "../security/fernet.hpp"
@@ -455,11 +456,7 @@ std::variant<AdmittedRecord, Receipt> admit_record(std::string name, std::string
   pending.planned = fields->plan.has_value();
   admission.rows.emplace();
   admission.rows->reserve(fields->records->size());
-  if(mode == Mode::calendar) pending.timestamps.reserve(fields->records->size());
-  for(auto row : *fields->records) {
-    admission.rows->push_back({"message", text_field(raw, row.identity), text_field(raw, row.source)});
-    if(mode == Mode::calendar) pending.timestamps.push_back(text_field(raw, row.timestamp));
-  }
+  for(auto row : *fields->records) { admission.rows->push_back({"message", text_field(raw, row.identity), text_field(raw, row.source)}); }
   auto checked = archive::admit(std::move(admission));
   if(checked.code == archive::AdmissionCode::hash_unavailable) return Receipt{Code::unavailable};
   if(checked.code != archive::AdmissionCode::ok || !checked.batch) return Receipt{Code::invalid};
@@ -653,9 +650,27 @@ std::variant<TaskBound, TaskReceipt> bind_task(TaskInput value) noexcept {
      state != "\"committed\"")
     return refuse(TaskStage::admission, {Code::invalid});
   if(value.daily) {
-    if(!fields->timezone || Json::parse(field(*fields->timezone), nullptr, false) != value.daily->timezone ||
-       (calendar && (!fields->records || !fields->source || !group_rows(*value.daily, raw.value, *fields->records, field(*fields->source)))))
-      return refuse(TaskStage::admission, {Code::invalid});
+    if(!fields->timezone) return refuse(TaskStage::admission, {Code::invalid});
+    if(calendar) {
+      if(!fields->records || !fields->source) return refuse(TaskStage::admission, {Code::invalid});
+      auto zone = text_field(raw.value, fields->timezone);
+      if(!zone) return refuse(TaskStage::calendar, {Code::invalid_timezone});
+      archive_calendar::Query query{std::move(*zone), {}};
+      query.timestamps.reserve(fields->records->size());
+      for(auto row : *fields->records) query.timestamps.push_back(text_field(raw.value, row.timestamp));
+      value.daily->timezone = query.timezone;
+      auto dates = archive_calendar::resolve(std::move(query));
+      if(dates.code != archive_calendar::Code::ok)
+        return refuse(TaskStage::calendar, {dates.code == archive_calendar::Code::invalid_zone ? Code::invalid_timezone : Code::calendar_range});
+      value.daily->row_days = std::move(dates.days);
+      {
+        std::set<std::string_view> unique;
+        for(auto const& day : *value.daily->row_days) unique.insert(day);
+        value.daily->partitions.reserve(unique.size());
+        for(auto day : unique) value.daily->partitions.push_back({std::string(day), {}, {}});
+      }
+      if(!group_rows(*value.daily, raw.value, *fields->records, field(*fields->source))) return refuse(TaskStage::admission, {Code::invalid});
+    } else if(Json::parse(field(*fields->timezone), nullptr, false) != value.daily->timezone) return refuse(TaskStage::admission, {Code::invalid});
     if(calendar) {
       auto layout = layout_ready(dirs.value.core.get());
       if(auto* error = std::get_if<Receipt>(&layout)) return refuse(TaskStage::admission, *error);
@@ -764,12 +779,10 @@ DailyReceipt Owner::complete_daily(DailyTask value) const noexcept {
 }
 DailyReceipt Owner::complete_calendar(CalendarTask value) const noexcept {
   if(status_.code != Code::ok) return {{TaskStage::admission, status_, {}}, {}};
-  Task task{std::move(value.operation), {}, std::move(value.recorded_at), value.timestamp, {}};
-  DailySource source{std::move(value.timezone), {}, std::move(value.row_days)};
-  std::set<std::string_view> unique;
-  for(auto const& day : *source.row_days) unique.insert(day);
-  source.partitions.reserve(unique.size());
-  for(auto day : unique) source.partitions.push_back({std::string(day), {}, {}});
+  auto now = archive_calendar::now();
+  if(!now) return {{TaskStage::calendar, {Code::unavailable}, {}}, {}};
+  Task task{std::move(value.operation), {}, std::move(now->recorded_at), now->epoch_seconds, {}};
+  DailySource source{{}, {}, std::vector<std::string>{}};
   return run_task({root_, lease::access::make_ro(std::as_const(key_->value)), std::move(task), std::move(source), std::move(value.expected_digest)});
 }
 
@@ -808,7 +821,6 @@ PlanReceipt Owner::classify(Checkpoint value) const noexcept {
     if((entry.mode != Mode::calendar && decision.disposition == archive::Disposition::publish) ||
        decision.disposition == archive::Disposition::verify_published)
       entry.cold_payload = std::move(inventory.records[decision.index].plaintext);
-    if(entry.mode != Mode::calendar || decision.disposition != archive::Disposition::publish) entry.timestamps.clear();
     result.entries.push_back(std::move(entry));
   }
   return result;

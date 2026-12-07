@@ -24,6 +24,10 @@ class NativeResidentBuild(build_ext):
             if not value or not Path(value).is_dir():
                 raise RuntimeError(f"A native wheel requires a local {variable} directory")
             roots[variable] = str(Path(value).resolve())
+        cctz = os.environ.get("PAL_NATIVE_CCTZ_SOURCE_DIR")
+        if not cctz or not Path(cctz).is_dir():
+            raise RuntimeError("A native wheel requires a local PAL_NATIVE_CCTZ_SOURCE_DIR directory")
+        roots["PAL_NATIVE_CCTZ_SOURCE_DIR"] = str(Path(cctz).resolve())
         http_enabled = os.environ.get("PAL_BUILD_NATIVE_HTTP") == "1"
         payload_enabled = os.environ.get("PAL_BUILD_NATIVE_HISTORY_PAYLOAD") == "1"
         optional = {

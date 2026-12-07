@@ -67,6 +67,9 @@ set(PAL_NATIVE_PORTAL_PIN "7ae55b01a82ee6acb0fe97ef1990abd32b1d30e0" CACHE STRIN
     "Portal revision providing the typed in-process Python binding")
 set(PAL_NATIVE_LEASE_PIN "f99738a73fdfef0fcd3684b6e63e746273283345" CACHE STRING
     "Lease revision for scoped native history access")
+set(PAL_NATIVE_CCTZ_PIN "981dc6b192121ebbae8431c26069cadbb86b5930" CACHE STRING
+    "CCTZ v2.4 system IANA calendar conversion")
+set(PAL_NATIVE_CCTZ_SOURCE_DIR "$ENV{PAL_NATIVE_CCTZ_SOURCE_DIR}" CACHE PATH "Local pinned CCTZ source root")
 set(PAL_NATIVE_PAL_REFERENCE_COMMIT "8ad7788cc32a2d95431adbfe3dedd9a1ac89ac00" CACHE STRING
     "Pal reference tree whose Python environment provides the effect implementations")
 
@@ -187,11 +190,34 @@ if(PAL_NATIVE_BUILD_LIVE OR PAL_NATIVE_BUILD_RESIDENT_OWNER)
     target_link_libraries(pal_native_resident_owner PUBLIC pal_native_config)
     find_package(nlohmann_json 3.11 REQUIRED)
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)
-    add_library(pal_native_manifest STATIC persistence/resident_manifest.cpp persistence/memory_checkpoint_metadata.cpp persistence/archive_plan.cpp persistence/archive_range.cpp persistence/archive_outbox.cpp)
+    pal_native_require(PAL_NATIVE_CCTZ_SOURCE_DIR "${PAL_NATIVE_CCTZ_PIN}" "CCTZ")
+    # Exact upstream v2.4 library sources, without its tools/examples/tests.
+    add_library(pal_native_cctz STATIC
+        ${PAL_NATIVE_CCTZ_SOURCE_DIR}/src/civil_time_detail.cc
+        ${PAL_NATIVE_CCTZ_SOURCE_DIR}/src/time_zone_fixed.cc
+        ${PAL_NATIVE_CCTZ_SOURCE_DIR}/src/time_zone_format.cc
+        ${PAL_NATIVE_CCTZ_SOURCE_DIR}/src/time_zone_if.cc
+        ${PAL_NATIVE_CCTZ_SOURCE_DIR}/src/time_zone_impl.cc
+        ${PAL_NATIVE_CCTZ_SOURCE_DIR}/src/time_zone_info.cc
+        ${PAL_NATIVE_CCTZ_SOURCE_DIR}/src/time_zone_libc.cc
+        ${PAL_NATIVE_CCTZ_SOURCE_DIR}/src/time_zone_lookup.cc
+        ${PAL_NATIVE_CCTZ_SOURCE_DIR}/src/time_zone_posix.cc
+        ${PAL_NATIVE_CCTZ_SOURCE_DIR}/src/zone_info_source.cc)
+    target_include_directories(pal_native_cctz PUBLIC ${PAL_NATIVE_CCTZ_SOURCE_DIR}/include)
+    set_target_properties(pal_native_cctz PROPERTIES POSITION_INDEPENDENT_CODE ON
+        CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(pal_native_cctz PRIVATE -fno-exceptions)
+    endif()
+    if(APPLE)
+        find_library(PAL_NATIVE_CCTZ_COREFOUNDATION CoreFoundation REQUIRED)
+        target_link_libraries(pal_native_cctz PUBLIC ${PAL_NATIVE_CCTZ_COREFOUNDATION})
+    endif()
+    add_library(pal_native_manifest STATIC persistence/resident_manifest.cpp persistence/memory_checkpoint_metadata.cpp persistence/archive_plan.cpp persistence/archive_range.cpp persistence/archive_calendar.cpp persistence/archive_outbox.cpp)
     set_target_properties(pal_native_manifest PROPERTIES POSITION_INDEPENDENT_CODE ON)
     target_include_directories(pal_native_manifest PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/persistence ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
-    target_link_libraries(pal_native_manifest PRIVATE OpenSSL::Crypto nlohmann_json::nlohmann_json pthread)
+    target_link_libraries(pal_native_manifest PRIVATE OpenSSL::Crypto nlohmann_json::nlohmann_json pal_native_cctz pthread)
     target_compile_definitions(pal_native_manifest PRIVATE JSON_NOEXCEPTION FLUX_FOUNDRY_NO_EXCEPTION_STRICT=1)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(pal_native_manifest PRIVATE -fno-exceptions)
@@ -219,6 +245,7 @@ if(PAL_NATIVE_BUILD_APP)
     list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/persistence/archive_plan[.]cpp$")
     list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/persistence/archive_range[.]cpp$")
     list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/persistence/archive_outbox[.]cpp$")
+    list(FILTER PAL_NATIVE_MODULE_SOURCES EXCLUDE REGEX "/persistence/archive_calendar[.]cpp$")
     add_executable(pal-native-demo ${PAL_NATIVE_MODULE_SOURCES} demo/main.cpp)
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)
     target_link_libraries(pal-native-demo PRIVATE
@@ -351,6 +378,13 @@ if(PAL_NATIVE_BUILD_TESTS)
             target_compile_definitions(native_archive_range_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
         endif()
         add_test(NAME native_archive_range_test COMMAND native_archive_range_driver)
+        add_executable(native_archive_calendar_driver ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/archive_calendar_driver.cpp)
+        target_link_libraries(native_archive_calendar_driver PRIVATE pal_native_manifest)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(native_archive_calendar_driver PRIVATE -fno-exceptions)
+            target_compile_definitions(native_archive_calendar_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+        endif()
+        add_test(NAME native_archive_calendar_test COMMAND native_archive_calendar_driver)
         add_executable(native_archive_outbox_driver ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/archive_outbox_driver.cpp)
         target_link_libraries(native_archive_outbox_driver PRIVATE pal_native_manifest)
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

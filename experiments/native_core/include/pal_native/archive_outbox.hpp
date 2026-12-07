@@ -9,7 +9,7 @@
 namespace pal::native_v1::persistence::archive_outbox {
 // The local encrypted archive task ledger is independent of execution and
 // model state. Plaintext JSON is an opaque codec value at this boundary.
-enum class Code { ok, missing, invalid, io, busy, authentication, limit, unavailable, stale, conflict };
+enum class Code { ok, missing, invalid, io, busy, authentication, limit, unavailable, stale, conflict, invalid_timezone, calendar_range };
 enum class Extent { not_applied, committed, unknown };
 struct Receipt {
   Code code{};
@@ -63,14 +63,12 @@ struct DailyTask {
   std::uint64_t timestamp{};
   std::vector<DailyPartition> partitions;
 };
-// The calendar adapter contributes only a date per authenticated row.
-// Native derives and validates every required fresh file boundary.
+// The native calendar derives dates and boundaries from authenticated
+// timestamps and timezone; the crossing contains only the record identity.
 struct CalendarTask {
-  std::string operation, expected_digest, recorded_at, timezone;
-  std::uint64_t timestamp{};
-  std::vector<std::string> row_days;
+  std::string operation, expected_digest;
 };
-enum class TaskStage { complete, admission, validation, persist, publish, retire, boundary };
+enum class TaskStage { complete, admission, validation, persist, publish, retire, boundary, calendar };
 struct TaskReceipt {
   TaskStage stage{};
   Receipt outbox;
@@ -92,7 +90,6 @@ struct Pending {
   Mode mode{};
   bool planned{};
   archive::Disposition disposition{};
-  std::vector<std::optional<std::string>> timestamps;
   std::optional<std::string> cold_payload;
 };
 struct PlanReceipt {

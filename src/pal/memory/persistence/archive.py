@@ -291,9 +291,12 @@ class HistoryArchiveStore:
                 continue
             if entry.disposition is ArchiveDisposition.OVERLAP:
                 raise ValueError("committed history archive still overlaps working dialogue")
-            writer = self.writer if entry.timezone == str(self.writer.timezone) else ConversationTextJournal(
-                self.root, entry.timezone)
             batch = entry.cold_payload
+            # Calendar tasks own their timezone natively. Only explicit
+            # legacy/cancellation bodies require Python's date adapter.
+            writer = self.writer
+            if batch is not None and entry.timezone != str(writer.timezone):
+                writer = ConversationTextJournal(self.root, entry.timezone)
             if entry.disposition is ArchiveDisposition.VERIFY_PUBLISHED:
                 assert batch is not None
                 if not writer.contains_rows(batch["records"]):
@@ -310,12 +313,10 @@ class HistoryArchiveStore:
                 self._sync_outbox()
             if entry.mode is OutboxMode.CALENDAR:
                 assert self._range_writer is not None
-                days = self._range_writer.calendar_values(writer, entry.timezone, entry.timestamps)
-                (raw_stage, receipt, ranges), proofs = self._outbox.complete_calendar(
-                    entry.operation, digest, entry.timezone, days)
+                (raw_stage, receipt, ranges), proofs = self._outbox.complete_calendar(entry.operation, digest)
                 stage = TaskStage(raw_stage)
                 if stage in (TaskStage.BOUNDARY, TaskStage.VALIDATION, TaskStage.PUBLISH, TaskStage.RETIRE, TaskStage.COMPLETE):
-                    self._range_writer.accept_calendar_receipt(writer, days, proofs, ranges)
+                    self._range_writer.accept_calendar_receipt(writer, proofs, ranges)
                 if stage in (TaskStage.BOUNDARY, TaskStage.VALIDATION, TaskStage.PUBLISH):
                     raise ValueError("native archive task failure returned a successful range receipt")
                 self._outbox._check(receipt, committed=True)

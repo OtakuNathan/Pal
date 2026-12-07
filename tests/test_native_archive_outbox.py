@@ -312,7 +312,7 @@ def test_native_promotion_durably_binds_checkpoint_before_calendar_and_rejoins_w
         raise OSError("calendar boundary unavailable")
 
     with monkeypatch.context() as patch:
-        patch.setattr(owner._range_writer, "calendar_values", fail_calendar)
+        patch.setattr(owner._outbox, "complete_calendar", fail_calendar)
         with pytest.raises(OSError, match="calendar boundary unavailable"):
             reconcile(owner, "promotion")
     raw = owner._outbox.read_inventory()[0][2]
@@ -347,7 +347,6 @@ def test_authenticated_native_inventory_returns_only_cold_exception_bodies(tmp_p
     entries = {entry.operation: entry for entry in owner._outbox.classify(checkpoint)}
     assert entries["active"].disposition is ArchiveDisposition.RETIRE_COVERED
     assert entries["archive"].disposition is ArchiveDisposition.PUBLISH
-    assert entries["archive"].timestamps == ("2000-01-01T12:00:00+00:00",)
     assert entries["overlap"].disposition is ArchiveDisposition.OVERLAP
     assert entries["orphan"].disposition is ArchiveDisposition.VERIFY_PUBLISHED
     assert entries["orphan"].cold_payload["records"][0]["message_id"] == "late"
@@ -404,6 +403,7 @@ def test_native_calendar_owns_cold_boundary_without_python_history_scan(tmp_path
     def forbidden(*args, **kwargs):
         pytest.fail("native calendar reentered Python file boundary or validation")
 
+    monkeypatch.setattr(ConversationTextJournal, "record_path", forbidden)
     monkeypatch.setattr(owner._range_writer, "_prepare_boundary", forbidden)
     monkeypatch.setattr(owner._range_writer, "_validate_existing", forbidden)
     monkeypatch.setattr(owner._range_writer, "_probe", forbidden)
@@ -427,3 +427,35 @@ def test_native_calendar_owns_cold_boundary_without_python_history_scan(tmp_path
     assert day.read_bytes().startswith(previous)
     records = [json.loads(line) for line in day.read_bytes().splitlines()]
     assert [record["message_id"] for record in records if record["type"] == "message"] == ["old", "new", "later"]
+
+
+
+def test_native_archive_uses_authenticated_timezone_and_exact_day_without_python(tmp_path, native_module, monkeypatch):
+    owner = store(tmp_path, native_module)
+    owner.stage(batch("initial", "current", ["old"]))
+    reconcile(owner, "initial")
+    authored = batch("timezone", "current", ["a", "b", "c"])
+    authored["timezone"] = "America/New_York"
+    for row, stamp in zip(authored["records"], ("2024-07-01T03:59:59Z", "2024-07-01T04:00:00Z", "ambiguous"), strict=True):
+        row["timestamp"] = stamp
+    owner.stage(authored)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("native archive reentered Python date/timezone conversion")
+
+    monkeypatch.setattr(ConversationTextJournal, "record_path", forbidden)
+    monkeypatch.setattr("pal.memory.persistence.conversation.ZoneInfo", forbidden)
+    reconcile(owner, "timezone")
+    assert owner.pending_count() == 0
+    for day, identity in (("2024-06-30", "a"), ("2024-07-01", "b"), ("undated", "c")):
+        records = [json.loads(line) for line in (owner.writer.directory / (day + ".jsonl")).read_bytes().splitlines()]
+        assert records[0]["timezone"] == "America/New_York"
+        assert records[1]["message_id"] == identity
+    bad = batch("bad-zone", "current", ["bad"])
+    bad["timezone"] = "No/Such/Zone"
+    owner.stage(bad)
+    with pytest.raises(OutboxDataError) as error:
+        reconcile(owner, "bad-zone")
+    assert error.value.code is OutboxCode.INVALID_TIMEZONE
+    pending = owner._read(owner._path("bad-zone"))
+    assert pending["state"] == "committed" and "range_plan" not in pending

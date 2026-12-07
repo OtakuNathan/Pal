@@ -190,15 +190,6 @@ class NativeArchiveBatchWriter:
                   "redaction": "recognizable_credentials"}
         return _encode([header, *rows])
 
-    def calendar_values(self, writer: ConversationTextJournal, zone: str,
-                        timestamps: tuple[str | None, ...]) -> tuple[str, ...]:
-        """Only calendar date facts; native owns layout and file boundaries."""
-        if writer.directory != self.root / "data" / "conversation-history":
-            raise ValueError("archive range writer directory mismatch")
-        if zone != str(writer.timezone):
-            raise ValueError("archive range writer timezone mismatch")
-        return tuple(writer.record_path({"timestamp": stamp}).stem for stamp in timestamps)
-
     def prepare(self, writer: ConversationTextJournal, batch: dict) -> dict:
         if not self.layout_ready():
             raise ValueError("archive range publication requires the migrated daily layout")
@@ -245,24 +236,24 @@ class NativeArchiveBatchWriter:
         NativeArchiveBatchWriter._accept_proofs(writer, proofs, result)
 
     @staticmethod
-    def accept_calendar_receipt(writer: ConversationTextJournal, days: tuple[str, ...],
-                                proofs: tuple[Proof, ...], result: BatchReceipt) -> None:
+    def accept_calendar_receipt(writer: ConversationTextJournal, proofs: tuple[Proof, ...], result: BatchReceipt) -> None:
         raw_stage, index, refusal, cleanup, joined = result
-        expected = tuple(sorted(set(days)))
         stage = BatchStage(raw_stage)
         if stage in (BatchStage.VALIDATION, BatchStage.BOUNDARY):
-            if proofs or joined or not 0 <= index < len(expected) or refusal[0] == RangeCode.OK:
+            if proofs or joined or index < 0 or refusal[0] == RangeCode.OK:
                 raise ValueError("invalid native daily archive preparation receipt")
             code, extent, system, written, _ = refusal
             raise ArchiveRangeError(RangeCode(code), RangeExtent(extent), system, written,
                                     stage=stage, index=index, cleanup=cleanup)
-        if len(proofs) != len(expected):
-            raise ValueError("daily archive proof count mismatch")
-        for day, (proof_day, raw, size, digest) in zip(expected, proofs, strict=True):
+        previous = ""
+        for day, raw, size, digest in proofs:
             base = _boundary(raw)
-            if (day != proof_day or not base[2] or type(size) is not int or size <= 0
+            date = (day == "undated" or (len(day) == 10 and day[4] == day[7] == "-"
+                    and all(c in "0123456789" for i, c in enumerate(day) if i not in (4, 7))))
+            if (not date or day <= previous or not base[2] or type(size) is not int or size <= 0
                     or not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest)):
                 raise ValueError("invalid native daily archive proof")
+            previous = day
         NativeArchiveBatchWriter._accept_proofs(writer, proofs, result)
 
     @staticmethod

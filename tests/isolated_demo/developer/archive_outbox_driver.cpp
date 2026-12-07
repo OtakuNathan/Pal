@@ -162,27 +162,28 @@ int main() {
   check(daily_owner.read_all().records.empty());
   Fixture calendar;
   Owner calendar_owner(calendar.root, std::vector<unsigned char>(32, 0));
-  std::string row_a = R"({"conversation_id":"inc","message_id":"a","text":{"huge":1267650600228229401496703205376,"escaped":"a\n\"b"},"type":"message"})";
-  std::string row_b = R"({"conversation_id":"inc","message_id":"b","text":["{[]}",null],"type":"message"})";
-  std::string row_c = R"({"conversation_id":"inc","message_id":"c","text":"last","type":"message"})";
+  std::string row_a =
+      R"({"conversation_id":"inc","message_id":"a","text":{"huge":1267650600228229401496703205376,"escaped":"a\n\"b"},"timestamp":"2002-01-01T12:00:00Z","type":"message"})";
+  std::string row_b = R"({"conversation_id":"inc","message_id":"b","text":["{[]}",null],"timestamp":"2002-01-02T12:00:00Z","type":"message"})";
+  std::string row_c = R"({"conversation_id":"inc","message_id":"c","text":"last","timestamp":"2002-01-01T13:00:00Z","type":"message"})";
   std::string prefix =
       R"({"operation_id":"calendar","state":"committed","source_incarnation":"inc","range_version":1,"range_task_version":1,"timezone":"UTC","records":[)";
   auto calendar_raw = prefix + row_a + "," + row_b + "," + row_c + "]}";
   check(calendar_owner.write({"calendar", calendar_raw, 123}).extent == Extent::committed);
-  CalendarTask calendar_task{"calendar", fingerprint(calendar_raw), "2002-01-03T00:00:00+00:00", "UTC", 124, {"2002-01-01", "2002-01-02", "2002-01-01"}};
+  CalendarTask calendar_task{"calendar", fingerprint(calendar_raw)};
   // A versioned task cannot publish without the actual adopted layout.
   check(calendar_owner.complete_calendar(calendar_task).receipt.stage == TaskStage::admission);
   {
     std::ofstream out(fs::path(calendar.root) / "data/core/history-layout.json");
     out << R"({"schema_version":1,"phase":"done"})";
   }
-  auto short_dates = calendar_task;
-  short_dates.row_days.pop_back();
-  check(calendar_owner.complete_calendar(std::move(short_dates)).receipt.stage == TaskStage::admission);
-  auto invalid_day = calendar_task;
-  invalid_day.row_days[0] = "bad-day";
-  auto invalid_day_receipt = calendar_owner.complete_calendar(std::move(invalid_day));
-  check(invalid_day_receipt.receipt.stage == TaskStage::boundary && invalid_day_receipt.receipt.ranges.refusal.code == range::Code::invalid);
+  auto wrong_calendar_zone = calendar_raw;
+  auto zone_pos = wrong_calendar_zone.find("\"timezone\":\"UTC\"");
+  wrong_calendar_zone.replace(zone_pos, std::string("\"timezone\":\"UTC\"").size(), "\"timezone\":\"No/Such/Zone\"");
+  check(calendar_owner.write({"calendar", wrong_calendar_zone, 123}).extent == Extent::committed);
+  auto zone_refusal = calendar_owner.complete_calendar({"calendar", fingerprint(wrong_calendar_zone)});
+  check(zone_refusal.receipt.stage == TaskStage::calendar && zone_refusal.receipt.outbox.code == Code::invalid_timezone);
+  check(calendar_owner.write({"calendar", calendar_raw, 123}).extent == Extent::committed);
   auto duplicate = prefix + row_a + "," + row_b + "," + row_a + "]}";
   check(calendar_owner.write({"calendar", duplicate, 123}).extent == Extent::committed);
   auto duplicate_task = calendar_task;
@@ -211,7 +212,7 @@ int main() {
   }
   auto empty_raw = prefix + "]}";
   check(calendar_owner.write({"calendar", empty_raw, 123}).extent == Extent::committed);
-  auto empty_task = calendar_owner.complete_calendar({"calendar", fingerprint(empty_raw), "2002-01-04", "UTC", 124, {}});
+  auto empty_task = calendar_owner.complete_calendar({"calendar", fingerprint(empty_raw)});
   check(empty_task.receipt.stage == TaskStage::complete && empty_task.proofs.empty() && calendar_owner.read_all().records.empty());
   Fixture authority;
   Owner authority_owner(authority.root, std::vector<unsigned char>(32, 0));
@@ -224,7 +225,7 @@ int main() {
   check(classified.receipt.code == Code::ok && classified.entries.size() == 1);
   auto descriptor = classified.entries.front();
   check(descriptor.mode == Mode::calendar && descriptor.state == ar::State::prepared && descriptor.disposition == ar::Disposition::publish &&
-        !descriptor.cold_payload && descriptor.timestamps.size() == 1 && descriptor.digest == fingerprint(prepared_raw));
+        !descriptor.cold_payload && descriptor.digest == fingerprint(prepared_raw));
   ExpectedRecord expected{descriptor.name, descriptor.digest};
   check(authority_owner.promote({expected, Checkpoint{"inc", {}, {}}, 124}).receipt.code == Code::invalid);
   check(authority_owner.promote({expected, Checkpoint{"inc", {{"inc", "row"}}, {"auth"}}, 124}).receipt.code == Code::invalid);
@@ -252,7 +253,7 @@ int main() {
     std::ofstream out(fs::path(authority.root) / "data/core/history-layout.json");
     out << R"({"schema_version":1,"phase":"done"})";
   }
-  auto auth_complete = authority_owner.complete_calendar({"auth", promoted.digest, "2003-01-02", "UTC", 124, {"2003-01-01"}});
+  auto auth_complete = authority_owner.complete_calendar({"auth", promoted.digest});
   check(auth_complete.receipt.stage == TaskStage::complete && authority_owner.read_all().records.empty());
   Fixture stage_fixture;
   Owner staged(stage_fixture.root, std::vector<unsigned char>(32, 0));

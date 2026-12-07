@@ -73,6 +73,7 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
+license-files = ["LICENSE", "licenses/CCTZ-LICENSE.txt"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

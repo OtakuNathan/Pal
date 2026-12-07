@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from enum import IntEnum
 import json
 from pathlib import Path
@@ -27,6 +26,8 @@ class OutboxCode(IntEnum):
     UNAVAILABLE = 7
     STALE = 8
     CONFLICT = 9
+    INVALID_TIMEZONE = 10
+    CALENDAR_RANGE = 11
 
 
 class OutboxExtent(IntEnum):
@@ -43,6 +44,7 @@ class TaskStage(IntEnum):
     PUBLISH = 4
     RETIRE = 5
     BOUNDARY = 6
+    CALENDAR = 7
 
 
 class OutboxState(IntEnum):
@@ -58,7 +60,7 @@ class OutboxMode(IntEnum):
 
 Checkpoint = tuple[str, tuple[RecordKey, ...], tuple[str, ...]]
 ExpectedRecord = tuple[str, str]
-PendingValue = tuple[str, str, str, str, int, int, bool, int, tuple[str | None, ...], bytes | None]
+PendingValue = tuple[str, str, str, str, int, int, bool, int, bytes | None]
 
 
 @dataclass(frozen=True)
@@ -71,7 +73,6 @@ class PendingArchive:
     mode: OutboxMode
     planned: bool
     disposition: ArchiveDisposition
-    timestamps: tuple[str | None, ...]
     cold_payload: dict[str, Any] | None
 
 
@@ -91,7 +92,7 @@ class OutboxBinding(Protocol):
     def classify(self, value: Checkpoint) -> tuple[Receipt, tuple[PendingValue, ...]]: ...
     def promote(self, value: tuple[ExpectedRecord, Checkpoint, int]) -> tuple[Receipt, str]: ...
     def retire_expected(self, value: ExpectedRecord) -> Receipt: ...
-    def complete_calendar(self, value: tuple[str, str, str, str, int, tuple[str, ...]]) -> DailyReceipt: ...
+    def complete_calendar(self, value: tuple[str, str]) -> DailyReceipt: ...
 
 
 class OutboxModule(Protocol):
@@ -117,7 +118,7 @@ class OutboxIOError(OSError):
 
 class NativeArchiveOutbox:
     def __init__(self, root: Path, module: object) -> None:
-        if (getattr(module, "ARCHIVE_OUTBOX_ENABLED", 0) != 7
+        if (getattr(module, "ARCHIVE_OUTBOX_ENABLED", 0) != 8
                 or any(not callable(getattr(module, name, None)) for name in (
                     "ArchiveOutbox", "archive_outbox_inventory", "archive_outbox_exists",
                     "archive_outbox_sync", "archive_outbox_retire"))):
@@ -134,7 +135,7 @@ class NativeArchiveOutbox:
             return False
         if code is OutboxCode.MISSING:
             raise FileNotFoundError("native history outbox batch missing")
-        if code in (OutboxCode.INVALID, OutboxCode.AUTHENTICATION, OutboxCode.LIMIT, OutboxCode.CONFLICT):
+        if code in (OutboxCode.INVALID, OutboxCode.AUTHENTICATION, OutboxCode.LIMIT, OutboxCode.CONFLICT, OutboxCode.INVALID_TIMEZONE, OutboxCode.CALENDAR_RANGE):
             raise OutboxDataError(code, extent, system, cleanup)
         if code is not OutboxCode.OK:
             raise OutboxIOError(code, extent, system, cleanup)
@@ -228,16 +229,15 @@ class NativeArchiveOutbox:
         self._check(receipt)
         entries = []
         seen: set[str] = set()
-        for name, operation, zone, digest, raw_state, raw_mode, planned, raw_disposition, timestamps, payload in rows:
+        for name, operation, zone, digest, raw_state, raw_mode, planned, raw_disposition, payload in rows:
             state, mode = OutboxState(raw_state), OutboxMode(raw_mode)
             disposition = ArchiveDisposition(raw_disposition)
             needs_payload = disposition is ArchiveDisposition.VERIFY_PUBLISHED or (
                 disposition is ArchiveDisposition.PUBLISH and mode is not OutboxMode.CALENDAR)
-            if (name in seen or not self._valid_digest(digest) or needs_payload != (payload is not None)
-                    or (timestamps and (mode is not OutboxMode.CALENDAR or disposition is not ArchiveDisposition.PUBLISH))):
+            if name in seen or not self._valid_digest(digest) or needs_payload != (payload is not None):
                 raise ValueError("invalid native outbox reconciliation receipt")
             seen.add(name)
-            entries.append(PendingArchive(name, operation, zone, digest, state, mode, planned, disposition, timestamps,
+            entries.append(PendingArchive(name, operation, zone, digest, state, mode, planned, disposition,
                                           self._decode(payload) if payload is not None else None))
         return tuple(entries)
 
@@ -251,10 +251,8 @@ class NativeArchiveOutbox:
     def retire_expected(self, name: str, digest: str) -> None:
         self._check(self._bind(write=False).retire_expected((name, digest)), committed=True)
 
-    def complete_calendar(self, operation: str, expected: str, zone: str, days: tuple[str, ...]) -> DailyReceipt:
-        now = datetime.now(timezone.utc)
-        return self._bind(write=False).complete_calendar(
-            (operation, expected, now.isoformat(), zone, int(now.timestamp()), days))
+    def complete_calendar(self, operation: str, expected: str) -> DailyReceipt:
+        return self._bind(write=False).complete_calendar((operation, expected))
 
     def synchronize(self) -> None:
         self._check(self._module.archive_outbox_sync(str(self.root)), committed=True)
