@@ -8,7 +8,7 @@ automatic network fetches:
 | Flux Foundry | eedb15cf081ad10570c7ae20da86d9d848deaf67 |
 | Jacquard (smgen) | d5296bb0dff255f929968d741efe7b69e44f3f0c |
 | Portal | 7ae55b01a82ee6acb0fe97ef1990abd32b1d30e0 |
-| Lease (native owner-cell access and frozen IR read authority) | ae70c326c767a299570a26b8e49def6907d7b3a2 |
+| Lease (native owner-cell access and frozen IR read authority) | f99738a73fdfef0fcd3684b6e63e746273283345 |
 | CCTZ v2.4 (system IANA calendar) | 981dc6b192121ebbae8431c26069cadbb86b5930 |
 
 Use clean local source exports. The previous native candidate used a local

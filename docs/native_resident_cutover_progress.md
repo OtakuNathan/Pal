@@ -2862,3 +2862,33 @@ without Python or curl. SO SHA-256 in shape order:
 No new lifecycle relation, no performance tuning, no release or activation.
 The recorded shape acceptance is stronger; the resident cutover gates
 remain open.
+
+## 2026-12-07 — Independent checked shapes-only build
+
+Rebuilt the complete shape-test target from isolated source `3f3888e8`
+in a separate directory with `PAL_NATIVE_SHAPES_ONLY=ON`,
+`PAL_NATIVE_BUILD_TESTS=ON`, Release and `PAL_NATIVE_LEASE_CHECKING=ON`.
+The build graph contains neither resident owner/CPython extension nor
+model host/HTTP/demo targets. Verified actual compiler flags contain
+`-fno-exceptions`, `JSON_NOEXCEPTION`, `-UNDEBUG`, Lease checks and
+C++20. No reused resident image or IR shared library. The clean Portal
+source was exported at its pin rather than using the local dirty
+Python-binding checkout. Compared the used header source exports with
+the corresponding git archives: FF 60, Jacquard 6, Lease 7, Portal 44,
+all zero mismatches. Corrected the stale Lease pin in the dependency
+README to the CMake pin `f99738a7`.
+
+All seven labeled CTests passed, including 291 SDK/independent oracle
+and 110 actual-image recorded cases. Memcheck of each of the four
+separately built images: zero errors and zero definite/indirect/possible
+loss, 5,582 reachable bytes per process. The driver has no dependency
+on Python or curl. The shape-only build's SO SHA-256 values:
+
+- openai_completion: `1ac865b570a4004cdcc0ab8f4edad1b5415de1e34fe3ebc41fdf0da80359199f`
+- anthropic_messages: `2053b4f73e5f091c36089487c44e478bbb68d3d5644ab2018ff7b7b0c11f55cb`
+- openai_response: `99078ad696a972594be8f3e01465e362b81ec2e38192f2474b871fa740898cb9`
+- gemini_interactions: `42a62dac98cff57763236bf6e0723488fc384330ebe0137285862118f2d5e622`
+
+This closes the separately built checked-shape acceptance gap, not the
+independent whole-resident or full migration gate. No performance tuning,
+provider connection, production activation, or change to execution behavior.
