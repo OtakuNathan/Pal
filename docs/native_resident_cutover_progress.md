@@ -1763,3 +1763,45 @@ resolve the new SONAMEs. Parallel file-helper changes remain excluded.
 The recorded text-summary owner separation is not a claim of fully
 retired message metadata or Python owners. No whole-stage gate, remote CI,
 human-format release snapshot or activation.
+
+## 2026-12-07 — Archive batches use receipts, not a historical dedup table
+
+Implementation 2812e430 follows the user's clarification: a failed daily
+archive write is an unfinished task, not an instruction to regenerate or
+re-deduplicate L. After the explicit legacy layout migration, new native
+archive tasks carry a versioned immutable range plan in the existing
+encrypted outbox. Day/offset/file identity, bounded preceding-byte anchor
+and content digest are durable before any native publication. The actual
+redacted records remain the only durable body copy. Native publication
+verifies the already-present exact prefix, appends only the missing
+suffix, and acknowledges only synchronized complete ranges. Earlier
+reappearing receipts can verify their own range without modifying or
+adopting later bytes. Unknown/failed writes leave the same task pending;
+conflicts preserve evidence. A small per-day file-boundary cursor avoids
+old message parsing on warm append across restarts. Its value is a cold
+validation hint, not commit authority. Earlier batches, initial layout
+migration and late-cancelled ownership verification retain explicit cold
+compatibility paths. The existing Python encrypted-outbox orchestration,
+timezone/legacy codec and offloaded archive caller remain migration debt.
+No new native state topology, tool behavior or access authority changed.
+
+Exact isolated integration 46e87461 on 99669f8b; actual extension and
+exception-disabled archive range driver rebuilt in
+build/native-cutover-channel-record. Existing IR 30/model ABI 89 unchanged.
+Parallel file-helper changes remain excluded.
+- 92 focused pytest cases passed without skips (daily archive, old crash
+  transactions, native range receipts, archive planner, checkpoint/archive,
+  and resident manifest). New regressions forbid historical dedup and warm
+  old-day scanning, test partial multiday writes, restart, plan fsync refusal
+  before any write, cursor failure, uncertain retirement, older receipt
+  reappearance with later bytes, and preservation of malformed evidence.
+- Archive range and manifest CTests 2/2. Valgrind Memcheck on the archive
+  range driver: zero errors and zero live blocks. Isolated mypy 116 sources
+  clean.
+- Formal inventory and generated-relation check passed. Actual pinned TLC
+  ran ArchiveRangeReceipt (256 generated / 53 distinct states, no error),
+  and both expected counterexamples: EarlyRetire violates NoLostTask;
+  BlindRetry violates NoDuplicates. This is a bounded two-task/two-day
+  durable receipt model, not proof of arbitrary external filesystem edits.
+
+No whole-stage gate, remote CI, human-format branch or activation.
