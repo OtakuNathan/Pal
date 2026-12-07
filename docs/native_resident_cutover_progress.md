@@ -2745,3 +2745,23 @@ zero errors and zero live blocks. No performance benchmark or
 optimization added. No independent whole-resident acceptance,
 activation or remote CI. The remaining module-specific cold history
 normalization and independent resident composition are not complete.
+
+## 2026-12-07 — Native startup configuration owner
+
+Implementation `a463e621`, isolated source `deb7a99b`.
+Native startup retains one immutable C++ `config::Owner` through the
+`RuntimeConfiguration` Portal facade. The owner holds the exact load
+receipt and all 33 startup values. Python composition obtains one detached
+frozen `RuntimeConfig` DTO; it no longer owns a mutable configuration
+revision or reparses the TOML document in native mode. Existing defaults,
+field diagnostics, and missing/malformed-file policy are preserved.
+Older native binaries without the owner contract fail explicitly.
+Cold startup releases the GIL while loading; no new state machine or
+asynchronous lane is necessary for this synchronous immutable value.
+
+Module acceptance: 61 focused pytest, one native configuration CTest,
+mypy 117 sources; standalone driver Memcheck zero errors and zero live
+blocks. Tests demonstrate detached-copy isolation, stable startup
+revision after disk modification, new-owner reload, and strict native
+owner selection. No local performance tuning, deployment, or full
+resident acceptance.

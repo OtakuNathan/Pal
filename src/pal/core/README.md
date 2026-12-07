@@ -248,3 +248,12 @@ Memory maintenance admission returns an opaque owner token. Sleep publication an
 release require that exact token. Core checks release inside the admission lock;
 a delayed original close or recovery snapshot cannot release a later admission.
 Core owns this coordination identity; Memory still owns publication and sleep policy.
+
+### Startup configuration ownership
+
+Native composition retains a single immutable C++ configuration owner
+for the resident lifetime. The Python `RuntimeConfig` is a detached
+frozen startup value, not a second mutable authority. The owner preserves
+the TOML load receipt, default policy and field diagnostics. A new
+resident reads a new configuration revision; changing the file does
+not mutate an existing owner's values.
