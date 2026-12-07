@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Protocol, TypeAlias
 
 from pal.execution.file_state import FileMetadata
-from pal.execution.native_logical_state import _status
+from pal.execution.file_tool_contracts import _status
 from pal.execution.tool_facade import EffectOutcome, EffectReceipt, RetryDirective, ToolExecutionError
 
 IoRequest: TypeAlias = tuple[bytes, int]

@@ -9,7 +9,7 @@ import tempfile
 from typing import NoReturn, Protocol, TypeAlias
 
 from pal.execution.file_state import FileContentChangedError, _mutation_lock_bucket, file_cache_key
-from pal.execution.native_logical_state import _status
+from pal.execution.file_tool_contracts import _status
 from pal.execution.tool_facade import EffectOutcome, EffectReceipt, RetryDirective, ToolExecutionError
 from pal.shared.diagnostics import exception_reason
 

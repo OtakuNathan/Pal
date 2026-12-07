@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from collections.abc import Callable
-import hashlib
 import json
 import threading
 
@@ -15,13 +14,12 @@ from pal.execution.file_read import FileReadTool, SessionFileVisibilityCache
 from pal.execution.file_edit import FileEditTool
 from pal.execution.file_write import FileWriteTool
 from pal.execution.file_state import SessionFileStateCache
+from pal.execution.file_tool_contracts import (
+    FileRegistryError as FileRegistryError, _fingerprint as _fingerprint,
+    _capability_payload as _capability_payload, _execution_error as _execution_error,
+)
 from pal.execution.session_state import FileDeliveryManifest, InMemoryLogicalExecutionState, LogicalExecutionStateBackend
 from pal.execution.tool_facade import ToolExecutionError
-from pal.shared.diagnostics import exception_reason
-
-
-class FileRegistryError(ValueError):
-    pass
 
 
 @dataclass
@@ -35,10 +33,6 @@ class _Scope:
     live: dict = field(default_factory=dict)
     visible: frozenset[str] | None = None
     closed: bool = False
-
-
-def _fingerprint(value: object) -> str:
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
 def _validate_proof(original, delivered):
@@ -213,24 +207,3 @@ def _invoke_file(backend, scope, visible, action, args):
     except ToolExecutionError as exc:
         return _execution_error(exc)
     return _capability_payload(result)
-
-
-def _execution_error(exc):
-    reason = exception_reason(exc)
-    return {'status': 'error', 'llm_text': reason, 'text': reason,
-        'structured': {'error_code': exc.error_code, **exc.details},
-        'effect_receipt': {'outcome': exc.effect_receipt.outcome,
-            'receipt': exc.effect_receipt.receipt} if exc.effect_receipt else None,
-        'recovery_hint': exc.recovery_hint}
-
-
-def _capability_payload(result):
-    # Both Pal and standalone result types are dataclasses. Receipt is
-    # a facade model only in Pal, so serialize that boundary explicitly.
-    payload = {'status': result.status, 'llm_text': result.llm_text,
-        'text': result.text, 'structured': result.structured,
-        'recovery_hint': result.recovery_hint, 'context_delivery': result.context_delivery}
-    receipt = result.effect_receipt
-    payload['effect_receipt'] = ({'outcome': receipt.outcome, 'receipt': receipt.receipt}
-                                 if receipt else None)
-    return payload

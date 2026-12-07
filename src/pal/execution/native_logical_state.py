@@ -5,8 +5,7 @@ typed values. It never retains an authoritative Python session map.
 """
 from __future__ import annotations
 from dataclasses import dataclass
-from enum import IntEnum
-from typing import Any, Callable, Mapping, Protocol, TypeAlias, TypeVar, cast, TYPE_CHECKING
+from typing import Any, Callable, Mapping, Protocol, TypeVar, cast, TYPE_CHECKING
 from pathlib import Path
 from pal.execution.contracts import CapabilityResult
 if TYPE_CHECKING:
@@ -19,41 +18,30 @@ from pal.execution.session_state import (
     PreparedLogicalRestore, _delivery_result_id, _required, _validate_restore_contexts,
 )
 
-Range: TypeAlias = tuple[int, int]
-Fragment: TypeAlias = tuple[int, int, int, int]
-Span: TypeAlias = tuple[int, int, int, int, int]
-SnapshotValue: TypeAlias = tuple[str, str, int, bool, int, int, bool]
-LeaseValue: TypeAlias = tuple[str, str, str, int, tuple[Range, ...], tuple[Range, ...], tuple[str, ...], bool, bool, str, str, int, tuple[Fragment, ...]]
-SessionValue: TypeAlias = tuple[str, int, int, tuple[tuple[str, int], ...], tuple[tuple[str, SnapshotValue], ...], tuple[tuple[str, LeaseValue], ...], bool]
-StateValue: TypeAlias = tuple[SessionValue, ...]
-DeliveryValue: TypeAlias = tuple[str, str, str, int, tuple[Span, ...], bool, bool, str, str, tuple[Range, ...], tuple[str, ...]]
-ContextValue: TypeAlias = tuple[str, str, int, int]
-BundleValue: TypeAlias = tuple[StateValue, tuple[tuple[str, ContextValue], ...]]
-GrantValue: TypeAlias = tuple[str, str, int, tuple[Range, ...], bool, tuple[Fragment, ...], tuple[str, ...]]
-FileQuery: TypeAlias = tuple[str, str, str]
+from pal.execution.file_tool_contracts import (
+    Range as Range,
+    Fragment as Fragment,
+    Span as Span,
+    SnapshotValue as SnapshotValue,
+    LeaseValue as LeaseValue,
+    SessionValue as SessionValue,
+    StateValue as StateValue,
+    DeliveryValue as DeliveryValue,
+    ContextValue as ContextValue,
+    BundleValue as BundleValue,
+    GrantValue as GrantValue,
+    FileQuery as FileQuery,
+    LogicalCode as LogicalCode,
+    NativeLogicalError as NativeLogicalError,
+    _status as _status,
+    _required_value as _required_value,
+    _optional_value as _optional_value,
+    _accepted as _accepted,
+    _line as _line,
+    _turn as _turn,
+)
+
 T = TypeVar("T")
-
-
-class LogicalCode(IntEnum):
-    OK = 0
-    INVALID = 1
-    RETIRED = 2
-    MISSING = 3
-    OVERFLOW = 4
-    STALE = 5
-    CLOSED = 6
-    FULL = 7
-    ALLOCATION_FAILED = 8
-    INDETERMINATE = 9
-    UNAVAILABLE = 10
-
-
-class NativeLogicalError(RuntimeError):
-    def __init__(self, operation: str, code: LogicalCode) -> None:
-        super().__init__(f"logical execution {operation} refused: {code.name.lower()}")
-        self.operation = operation
-        self.code = code
-
 
 class NativeLogicalBinding(Protocol):
     def logical_create(self) -> tuple[int, int | None]: ...
@@ -88,49 +76,6 @@ class NativeLogicalModule(Protocol):
 class NativeLogicalGate(Protocol):
     @property
     def native_transport(self) -> object: ...
-
-
-def _status(operation: str, code: int, *accepted: LogicalCode) -> LogicalCode:
-    try:
-        status = LogicalCode(code)
-    except ValueError as exc:
-        raise RuntimeError("unknown native logical execution status") from exc
-    if status is not LogicalCode.OK and status not in accepted:
-        raise NativeLogicalError(operation, status)
-    return status
-
-
-def _required_value(operation: str, receipt: tuple[int, T | None]) -> T:
-    code, value = receipt
-    _status(operation, code)
-    if value is None:
-        raise RuntimeError(f"native logical execution {operation} missing receipt")
-    return value
-
-
-def _optional_value(operation: str, receipt: tuple[int, T | None]) -> T | None:
-    code, value = receipt
-    _status(operation, code)
-    return value
-
-
-def _accepted(operation: str, receipt: tuple[int, bool | None], *accepted: LogicalCode) -> None:
-    code, value = receipt
-    status = _status(operation, code, *accepted)
-    if status is LogicalCode.OK and value is not True:
-        raise RuntimeError(f"native logical execution {operation} has no acceptance")
-
-
-def _line(value: int) -> int:
-    if not -(1 << 63) <= value < (1 << 63):
-        raise ValueError("logical file line counter exceeds native signed range")
-    return value
-
-
-def _turn(value: int) -> int:
-    if not 0 <= value < (1 << 64):
-        raise ValueError("logical execution turn counter exceeds native range")
-    return value
 
 
 def _ranges(values: tuple[Range, ...]) -> tuple[Range, ...]:

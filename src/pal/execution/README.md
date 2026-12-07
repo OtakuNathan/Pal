@@ -39,8 +39,14 @@ remove it. L3 providers are owned and selected by Memory rather than registered
 again as Execution infrastructure.
 
 Notes:
+- File registry, logical state, and read/write adapters share passive
+  wire values, status codes, range bounds, fingerprints and result
+  presentation in `file_tool_contracts.py`. These definitions do not
+  access files or invoke an owner; original import names remain aliases.
+  Transport, authorization, execution and effect interpretation remain
+  at their existing owners.
 - Portable and native file-text adapters share the passive input validation,
-  error codes and result construction in `file_edit_contracts.py`. The
+  error codes, batch failure and receipt presentation in `file_edit_contracts.py`. The
   contract does not read files or grant any access; the legacy imports in
   `file_edit.py` remain aliases for compatibility.
 - The native wheel selects the highest declared execution-owner prefix and

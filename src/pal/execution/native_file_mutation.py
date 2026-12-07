@@ -12,7 +12,11 @@ from pal.execution.file_state import file_commit_port, FileContentChangedError, 
 from pal.execution.native_file_commit import NativeFileCommit, CommitRequest, CommitResult
 from pal.execution.native_file_text import Plan, decode_plan, Request as TextRequest, Reply as TextReply, Ranges
 from pal.execution.native_file_io import IoRequest
-from pal.execution.native_logical_state import NativeLogicalError, _status
+from pal.execution.file_tool_contracts import NativeLogicalError, _status, file_write_error_result as _err
+from pal.execution.file_edit_contracts import (
+    validate_edit_input as _validate_edit, edit_error_result as _edit_err,
+    annotate_applied_edit_failure as _applied_failure,
+)
 from pal.execution.tool_facade import EffectOutcome, EffectReceipt, RetryDirective, ToolExecutionError
 from pal.shared import RuntimeStatus
 
@@ -131,13 +135,12 @@ def _annotate_edit_failure(exc: ToolExecutionError, value: MutationReply, edits:
 def _annotate_plan_failure(exc: ToolExecutionError, text: TextReply, covered: Ranges, edits: list[Any] | None) -> None:
     if edits is None:
         return
-    from pal.execution.file_edit import _validate_edit, _err, _applied_failure
     plan = decode_plan(text)
     failures = plan.errors(covered)
     for index, edit in enumerate(edits):
         invalid = _validate_edit(edit)
         if invalid is not None:
-            failures[index] = _err(RuntimeStatus.INVALID, invalid[1], error_code=invalid[0])
+            failures[index] = _edit_err(RuntimeStatus.INVALID, invalid[1], error_code=invalid[0])
     _applied_failure(exc, list(plan.applied), failures)
 
 
@@ -158,7 +161,6 @@ def mutate(binding: NativeMutationBinding, store: int, path: Path, *, session: s
 
 def mutation_request(store: int, path: Path, *, session: str, content: str,
                      edits: list[Any] | None, visible: frozenset[str] | None) -> MutationRequest:
-    from pal.execution.file_edit import _validate_edit
     def field(edit: Any, key: str) -> bytes:
         value = edit.get(key) if isinstance(edit, dict) else None
         return value.encode('utf-8') if isinstance(value, str) else b''
@@ -175,7 +177,6 @@ def mutation_request(store: int, path: Path, *, session: str, content: str,
 
 def present_mutation(path: Path, value: MutationReply, *, edits: list[Any] | None,
                      lock_root: Path, bucket: int, host_error: BaseException | None = None) -> Mutation | CapabilityResult:
-    from pal.execution.file_write import _err
     name = str(path)
     failure, owner_code, created, effect, text, covered, parents, io_stage, io_error = value
     if host_error is not None and not effect[5]:

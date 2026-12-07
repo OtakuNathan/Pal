@@ -14,13 +14,13 @@ import socket
 from typing import Any, Protocol, TypeAlias
 
 from pal.execution.contracts import CapabilityResult
-from pal.execution.file_registry import FileRegistryError, _capability_payload, _execution_error
+from pal.execution.file_tool_contracts import FileRegistryError, _capability_payload, _execution_error
 from pal.execution.file_state import file_commit_port
 from pal.execution.native_file_registry import NativeFileRegistry, BeginValue, SyncValue, retained_failure, _delivery, _policy, _scope
 from pal.execution.native_file_read import ReadRequest, read_request, present_read
 from pal.execution.native_file_mutation import (MutationRequest, HelperPrepared,
     mutation_request, present_mutation, invoke_helper, finish_helper_reply, _before_effect)
-from pal.execution.native_logical_state import DeliveryValue, LogicalCode, NativeLogicalError, _status, _turn
+from pal.execution.file_tool_contracts import DeliveryValue, LogicalCode, NativeLogicalError, _status, _turn
 from pal.execution.tool_facade import ToolExecutionError
 
 Ticket: TypeAlias = tuple[int, int]

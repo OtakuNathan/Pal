@@ -25,6 +25,9 @@ from pal.execution.file_edit_contracts import (
     EDIT_ERROR_MESSAGES as _ERROR_LLMS,
     validate_edit_input as _validate_edit,
     edit_error_result as _err,
+    edit_failure_details as _failure_details,
+    edit_batch_error as _batch_error,
+    annotate_applied_edit_failure as _applied_failure,
 )
 from pal.execution.tool_facade import EffectOutcome, ToolExecutionError
 from pal.execution.file_state import (
@@ -322,32 +325,6 @@ def _overlapping_edits(replacements) -> dict[int, set[int]]:
         heapq.heappush(active, (end, index))
         owners[index] = owners.get(index, 0) + 1
     return conflicts
-
-
-def _failure_details(failures: dict[int, CapabilityResult]) -> list[dict[str, Any]]:
-    return [{**{key: value for key, value in (result.structured or {}).items() if key != "applied_edit_indices"},
-             "edit_index": index, "message": result.llm_text}
-            for index, result in sorted(failures.items())]
-
-
-def _batch_error(file_path: str, failures: dict[int, CapabilityResult]) -> CapabilityResult:
-    first_index = min(failures)
-    first = failures[first_index]
-    details = _failure_details(failures)
-    return _err(first.status, "No edits applied.\n" + json.dumps(details, ensure_ascii=False),
-                **{**dict(first.structured or {}), "file_path": file_path, "edit_index": first_index,
-                   "applied_edit_indices": [], "failed_edits": details})
-
-
-def _applied_failure(exc: ToolExecutionError, applied: list[int], failures: dict[int, CapabilityResult]) -> None:
-    if exc.effect_receipt is not None and exc.effect_receipt.outcome == EffectOutcome.APPLIED:
-        exc.details.update(applied_edit_indices=applied,
-                           failed_edits=_failure_details(failures))
-        exc.public_reason += "\n" + json.dumps({
-            "applied_edit_indices": exc.details["applied_edit_indices"],
-            "failed_edits": [{"edit_index": item["edit_index"], "error_code": item["error_code"]}
-                             for item in exc.details["failed_edits"]],
-        }, separators=(",", ":"))
 
 
 def _plan_exact_edit(content, state, edit):

@@ -10,7 +10,7 @@ from pal.execution.native_file_io import NativeFileIo, NativeIoBinding
 from pal.execution.native_file_read import NativeReadBinding
 from pal.execution.native_file_text import NativeTextBinding
 from pal.execution.native_file_mutation import NativeMutationBinding
-from pal.execution.native_logical_state import _status
+from pal.execution.file_tool_contracts import _status
 
 T = TypeVar('T')
 

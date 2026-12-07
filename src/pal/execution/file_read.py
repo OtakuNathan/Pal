@@ -29,7 +29,12 @@ from pal.execution.file_state import (
     read_utf8_text_exact,
     resolve_file_path,
 )
-from pal.execution.file_tool_contracts import DEFAULT_FILE_READ_LIMIT
+from pal.execution.file_tool_contracts import (
+    DEFAULT_FILE_READ_LIMIT, ERR_FILE_NOT_FOUND as ERR_FILE_NOT_FOUND,
+    ERR_UNSUPPORTED_TEXT_ENCODING as ERR_UNSUPPORTED_TEXT_ENCODING,
+    ERR_INVALID_ARGUMENT as ERR_INVALID_ARGUMENT, FILE_READ_ERROR_MESSAGES as _ERROR_LLMS,
+    file_read_result as _result,
+)
 from pal.execution.session_state import (
     FileDeliveryManifest,
     FileDeliverySpan,
@@ -40,22 +45,6 @@ from pal.shared import RuntimeStatus
 from pal.shared.diagnostics import exception_reason
 
 
-# Error codes
-ERR_FILE_NOT_FOUND = "FILE_NOT_FOUND"
-ERR_UNSUPPORTED_TEXT_ENCODING = "UNSUPPORTED_TEXT_ENCODING"
-ERR_INVALID_ARGUMENT = "INVALID_ARGUMENT"
-
-_ERROR_LLMS: dict[str, str] = {
-    ERR_FILE_NOT_FOUND: "The specified file does not exist.",
-    ERR_UNSUPPORTED_TEXT_ENCODING: (
-        "The file could not be decoded as UTF-8 text. "
-        "Binary files, images, and PDFs are not supported by read_file. "
-        "Use import_artifact with the local path to attach an image or process a document. "
-        "For a channel-delivered artifact, use inspect_artifact_info to inspect its representations; "
-        "inspect image pixels only when the image is already inline and the active model supports vision."
-    ),
-    ERR_INVALID_ARGUMENT: "offset and limit must be positive integers.",
-}
 
 DEFAULT_LIMIT = DEFAULT_FILE_READ_LIMIT
 FILE_UNCHANGED_STUB = (
@@ -597,17 +586,6 @@ def _blocks_cover_full_file(
         merged[-1] = (previous_start, max(previous_end, end))
     # Full view requires one contiguous range with no interior holes.
     return len(merged) == 1 and merged[0][0] <= 1 and merged[0][1] >= total_lines
-
-
-def _result(status: str, text: str, **structured: Any) -> CapabilityResult:
-    delivery = structured.pop("_context_delivery", None)
-    return CapabilityResult(
-        status=status,
-        llm_text=text,
-        text=text,
-        structured=structured,
-        context_delivery=dict(delivery) if isinstance(delivery, dict) else None,
-    )
 
 
 def _prepare_read(args: dict[str, Any]) -> tuple[Path, int, int] | CapabilityResult:

@@ -5,9 +5,9 @@ import json
 from collections.abc import Callable, Mapping
 from typing import Any, Protocol, TypeAlias, TypeVar, cast
 
-from pal.execution.file_registry import FileRegistryError, _fingerprint
+from pal.execution.file_tool_contracts import FileRegistryError, _fingerprint, DeliveryValue, LogicalCode, NativeLogicalError, _line, _status, _turn
 from pal.execution.native_file_operations import NativeFileOperationBinding, NativeFileOperations
-from pal.execution.native_logical_state import DeliveryValue, LogicalCode, NativeLogicalError, NativeLogicalBinding, NativeLogicalState, _line, _status, _turn
+from pal.execution.native_logical_state import NativeLogicalBinding, NativeLogicalState
 from pal.execution.session_state import FileDeliveryManifest
 
 

@@ -29,45 +29,30 @@ from pal.execution.session_state import (
     count_text_lines,
 )
 from pal.shared import RuntimeStatus
-from pal.shared.diagnostics import diagnostic_text, exception_reason
+from pal.shared.diagnostics import exception_reason
+from pal.execution.file_tool_contracts import (
+    MAX_CONTENT_BYTES as MAX_CONTENT_BYTES,
+    ERR_FILE_NOT_FOUND as ERR_FILE_NOT_FOUND,
+    ERR_MISSING_CONTENT as ERR_MISSING_CONTENT,
+    ERR_MISSING_FILE_PATH as ERR_MISSING_FILE_PATH,
+    ERR_NOT_A_FILE as ERR_NOT_A_FILE,
+    ERR_NOT_READ as ERR_NOT_READ,
+    ERR_PARTIAL_READ as ERR_PARTIAL_READ,
+    ERR_PARENT_DIR_NOT_FOUND as ERR_PARENT_DIR_NOT_FOUND,
+    ERR_PARENT_NOT_DIRECTORY as ERR_PARENT_NOT_DIRECTORY,
+    ERR_STALE_FILE as ERR_STALE_FILE,
+    ERR_BINARY_CONTENT as ERR_BINARY_CONTENT,
+    ERR_CONTENT_TOO_LARGE as ERR_CONTENT_TOO_LARGE,
+    ERR_WRITE_FAILED as ERR_WRITE_FAILED,
+    ERR_READ_FAILED as ERR_READ_FAILED,
+    ERR_FILE_CANCELLED as ERR_FILE_CANCELLED,
+    FILE_WRITE_ERROR_MESSAGES as _ERROR_LLMS, file_write_error_result as _err,
+)
 
 
 if TYPE_CHECKING:
     from pal.execution.native_file_text import Plan
 
-MAX_CONTENT_BYTES = 1_000_000
-
-ERR_FILE_NOT_FOUND = "FILE_NOT_FOUND"
-ERR_MISSING_CONTENT = "MISSING_CONTENT"
-ERR_MISSING_FILE_PATH = "MISSING_FILE_PATH"
-ERR_NOT_A_FILE = "NOT_A_FILE"
-ERR_NOT_READ = "NOT_READ"
-ERR_PARTIAL_READ = "PARTIAL_READ"
-ERR_PARENT_DIR_NOT_FOUND = "PARENT_DIR_NOT_FOUND"
-ERR_PARENT_NOT_DIRECTORY = "PARENT_NOT_DIRECTORY"
-ERR_STALE_FILE = "STALE_FILE"
-ERR_BINARY_CONTENT = "BINARY_CONTENT"
-ERR_CONTENT_TOO_LARGE = "CONTENT_TOO_LARGE"
-ERR_WRITE_FAILED = "WRITE_FAILED"
-ERR_READ_FAILED = "READ_FAILED"
-ERR_FILE_CANCELLED = "FILE_CANCELLED"
-
-_ERROR_LLMS: dict[str, str] = {
-    ERR_FILE_CANCELLED: "File mutation cancelled before submission.",
-    ERR_FILE_NOT_FOUND: "The specified file does not exist.",
-    ERR_MISSING_CONTENT: "content is required and must be a string.",
-    ERR_MISSING_FILE_PATH: "file_path is required.",
-    ERR_NOT_A_FILE: "The specified path is not a regular file.",
-    ERR_NOT_READ: "File has not been read yet. Read the complete file first before overwriting it.",
-    ERR_PARTIAL_READ: "Only part of the file was read. Read the complete file before overwriting it.",
-    ERR_PARENT_DIR_NOT_FOUND: "The parent directory does not exist.",
-    ERR_PARENT_NOT_DIRECTORY: "The parent path exists but is not a directory.",
-    ERR_STALE_FILE: "The current file version could not be confirmed against the read snapshot. Read it again before writing.",
-    ERR_BINARY_CONTENT: "Content contains binary data (NUL bytes). Only UTF-8 text is supported.",
-    ERR_CONTENT_TOO_LARGE: f"Content exceeds the maximum allowed size of {MAX_CONTENT_BYTES} bytes.",
-    ERR_WRITE_FAILED: "Failed to write file.",
-    ERR_READ_FAILED: "Could not read the file before writing.",
-}
 
 
 @dataclass
@@ -226,17 +211,6 @@ def _validate_content(content: str) -> CapabilityResult | None:
 def _parent_creation_receipt(parent: Path, attempted: bool) -> EffectReceipt | None:
     return (EffectReceipt(outcome=EffectOutcome.UNKNOWN, receipt={"parent_creation_attempted": str(parent)})
             if attempted else None)
-
-
-def _err(status: str, error_code: str, *, effect_receipt: EffectReceipt | None = None, **structured: Any) -> CapabilityResult:
-    payload: dict[str, Any] = {"error_code": error_code}
-    payload.update(structured)
-    text = _ERROR_LLMS[error_code]
-    if structured.get("details"):
-        text += "\nCause: " + diagnostic_text(structured["details"], limit=None)
-    if structured.get("commit_uncertain"):
-        text += "\nThe replacement may have committed before persistence failed. Read the current file before retrying."
-    return CapabilityResult(status=status, text=text, llm_text=text, structured=payload, effect_receipt=effect_receipt)
 
 
 def _ok(

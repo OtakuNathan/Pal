@@ -7,7 +7,10 @@ from pathlib import Path
 from typing import Protocol, TypeAlias
 
 from pal.execution.contracts import CapabilityResult
-from pal.execution.native_logical_state import LogicalCode, _status
+from pal.execution.file_tool_contracts import (
+    LogicalCode, _status, file_read_result as _result, FILE_READ_ERROR_MESSAGES as _ERROR_LLMS,
+    ERR_FILE_NOT_FOUND, ERR_UNSUPPORTED_TEXT_ENCODING,
+)
 from pal.execution.native_file_io import IoStage
 from pal.execution.session_state import FileDeliveryManifest, FileDeliverySpan
 from pal.shared import RuntimeStatus
@@ -44,7 +47,6 @@ def read_request(store: int, path: Path, *, session: str, offset: int,
 
 
 def present_read(path: Path | str, code: int, value: ReadResult | None) -> CapabilityResult:
-    from pal.execution.file_read import (_result, _ERROR_LLMS, ERR_FILE_NOT_FOUND, ERR_UNSUPPORTED_TEXT_ENCODING)
     file_key = str(path)
     if code in (LogicalCode.STALE, LogicalCode.MISSING, LogicalCode.RETIRED):
         return _result(RuntimeStatus.ERROR, 'The file context changed while reading. Repeat the read in the current context.',
