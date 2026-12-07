@@ -422,3 +422,23 @@ Host SONAME 101. Focused 106 passed, no skips; additional recovery,
 compaction and auxiliary suite 80 passed with 8 intended skips
 (Responses-only compact). Actual native exception-disabled budget driver
 and mypy 120 files passed. No new lifecycle machine or deployment.
+
+### Native single-endpoint route selection
+
+The published native catalogue and committed selection owner now resolve the
+one endpoint for a generation or metadata query, including explicit
+preference and vision eligibility. The selection owner supplies the active
+identity by value; a Python readback field cannot redirect a request.
+A missing preference/active endpoint or image-ineligible endpoint yields
+the same empty selection as the portable oracle. Legacy fallback flags
+remain accepted but cannot introduce an implicit second route. Catalogue
+refresh generations and pending publication are checked on the owner
+lane; a returned endpoint missing from the facade snapshot is a stale
+error, not a silent fallback.
+
+Host SONAME 102. Focused 125 tests passed, no skips, including native
+selection/settings versus independent portable storage, missing/explicit
+preferences, vision filtering, ignored fallback flags, facade readback
+drift, catalogue generation refresh, model switch and native count/compact
+preparation. Native exception-disabled budget driver and mypy 120 files
+passed. No new state machine or deployment.

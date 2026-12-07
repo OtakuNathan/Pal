@@ -47,7 +47,7 @@ def test_selection_snapshot_matches_portable_runtime(native_module, tmp_path, in
             legacy_invoker = ShapeEndpointInvoker(
                 transport=DirectEndpointTransport(credential_resolver=forbidden))
             def catalog():
-                return EndpointResolver(endpoints=(endpoint("a"), endpoint("b"), endpoint("c")))
+                return EndpointResolver(endpoints=(endpoint("a"), endpoint("b"), endpoint("c", supports_vision=False)))
             legacy = LLMRuntime(catalog(), legacy_settings, endpoint_invoker=legacy_invoker,
                                 config=RuntimeConfig(runtime_root=tmp_path))
             native = LLMRuntime(catalog(), native_settings, endpoint_invoker=native_invoker,
@@ -60,7 +60,22 @@ def test_selection_snapshot_matches_portable_runtime(native_module, tmp_path, in
                     assert legacy.think_level == native.think_level
                     assert legacy._observed_configured_selection == native._observed_configured_selection
                     assert rows(legacy_path) == rows(native_path)
+                    for preferred in (None, "a", "b", "c", "missing", " "):
+                        for vision in (False, True):
+                            for fallback in ("enabled", "none"):
+                                query = dict(preferred_endpoint_id=preferred, requires_vision=vision, endpoint_fallback_policy=fallback)
+                                assert [ep.endpoint_id for ep in native._enabled_endpoints_for_preference(**query)] == [
+                                    ep.endpoint_id for ep in legacy._enabled_endpoints_for_preference(**query)]
                 compare()
+                # The facade view is not the route authority.
+                observed = native.active_endpoint_id
+                try:
+                    native.active_endpoint_id = "c"
+                    assert [ep.endpoint_id for ep in native._enabled_endpoints_for_preference()] == [
+                        ep.endpoint_id for ep in legacy._enabled_endpoints_for_preference()]
+                    assert getattr(native.active_endpoint(), "endpoint_id", None) == getattr(legacy.active_endpoint(), "endpoint_id", None)
+                finally:
+                    native.active_endpoint_id = observed
                 for path in (legacy_path, native_path):
                     with sqlite3.connect(path) as db:
                         db.execute("INSERT OR REPLACE INTO pal_runtime_settings VALUES ('active_llm_endpoint_id','c','fixture')")

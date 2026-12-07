@@ -358,7 +358,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogUpd
     for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(entries); ++i) {
       auto* row = PyTuple_GET_ITEM(entries, i);
       if(!catalog_py_detail::tuple(row, 8) && !catalog_py_detail::tuple(row, 9) && !catalog_py_detail::tuple(row, 10) && !catalog_py_detail::tuple(row, 11) &&
-         !catalog_py_detail::tuple(row, 12))
+         !catalog_py_detail::tuple(row, 12) && !catalog_py_detail::tuple(row, 13))
         return {};
       auto endpoint = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(row, 0));
       auto digest = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(row, 1));
@@ -400,14 +400,41 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogUpd
         if(!window || !maximum || !standard || !watermark || !PyBool_Check(counter)) return {};
         facts.budget_rules = HostBudgetRules{*window, *maximum, *standard, *watermark, counter == Py_True};
       }
-      if(PyTuple_GET_SIZE(row) == 12) {
+      if(PyTuple_GET_SIZE(row) >= 12) {
         auto history = model_host_py_detail::read_history_admission(PyTuple_GET_ITEM(row, 11));
         if(!history || !facts.replay_policy) return {};
         facts.replay_policy->history = std::move(history);
       }
+      if(PyTuple_GET_SIZE(row) == 13) {
+        auto* vision = PyTuple_GET_ITEM(row, 12);
+        if(!PyBool_Check(vision)) return {};
+        facts.supports_vision = vision == Py_True;
+      }
       result.endpoints.push_back(std::move(facts));
     }
     return result;
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueRouteQuery> {
+  using Value = ::pal::native_v1::model::HostCatalogueRouteQuery;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 3)) return {};
+    auto generation = history_py_detail::integer(PyTuple_GET_ITEM(raw, 0));
+    auto* image = PyTuple_GET_ITEM(raw, 2);
+    std::optional<std::string> preferred;
+    if(auto* value = PyTuple_GET_ITEM(raw, 1); value != Py_None) {
+      auto endpoint = catalog_py_detail::text(ctx, value);
+      if(!endpoint || endpoint->empty()) return {};
+      preferred = std::move(*endpoint);
+    }
+    if(!generation || !PyBool_Check(image)) return {};
+    return Value{*generation, std::move(preferred), image == Py_True};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueRouteReceipt> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostCatalogueRouteReceipt value) {
+    auto* endpoint = value.endpoint ? converter<std::string>::to(ctx, std::move(*value.endpoint)) : Py_NewRef(Py_None);
+    return history_py_detail::checked(Py_BuildValue("(iN)", static_cast<int>(value.code), endpoint));
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogReplayQuery> {

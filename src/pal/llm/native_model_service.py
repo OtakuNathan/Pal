@@ -382,7 +382,10 @@ CatalogEndpointFacts = (
     | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules]
     | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules, CatalogBudgetRules]
     | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules, CatalogBudgetRules, HistoryAdmissionValue]
+    | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules, CatalogBudgetRules, HistoryAdmissionValue, bool]
 )
+CatalogueRouteQuery = tuple[int, str | None, bool]
+CatalogueRouteReceipt = tuple[int, str | None]
 CatalogReplayQuery = tuple[str, str, int, bool | None]
 CatalogReplayReceipt = tuple[int, ReplayPinValue | None]
 CatalogUpdateValue = tuple[int, tuple[CatalogEndpointFacts, ...]]
@@ -1126,6 +1129,7 @@ class NativeModelBinding(Protocol):
     def selection_settings(self, value: SelectionCommand) -> SelectionReceipt: ...
     def configure_catalog(self, value: CatalogUpdateValue) -> CatalogReceiptValue: ...
     def catalog_replay_policy(self, value: CatalogReplayQuery) -> CatalogReplayReceipt: ...
+    def select_catalogue_route(self, value: CatalogueRouteQuery) -> CatalogueRouteReceipt: ...
     def compile_catalog_policy(self, value: CatalogPolicyQuery) -> CatalogPolicyReceipt: ...
     def prepare_catalogue_request(self, value: CataloguePreparationValue) -> CataloguePreparedValue: ...
     def prepare_selection(self, value: SelectionPrepareValue) -> SelectionTransactionValue: ...
@@ -3159,6 +3163,16 @@ class NativeModelHost:
             raise LLMTransportError("invalid cold endpoint access profile")
         return (str(self._image(assembly)), spec.endpoint_id, spec.model_id, spec.base_url,
                 spec.wire_shape, spec.auth_kind, spec.transport, spec.credential_ref, profile)
+
+    def select_catalogue_route(self, generation: int, preferred: str | None, *, requires_vision: bool) -> str | None:
+        code, endpoint = self._require().select_catalogue_route((generation, preferred, requires_vision))
+        if code in (NativeCatalogCode.STALE, NativeCatalogCode.BUSY):
+            raise NativeBudgetError(BudgetCode.STALE_CATALOG, "native endpoint catalogue generation changed")
+        if code != NativeCatalogCode.OK:
+            raise NativeBudgetError(BudgetCode.INVALID, f"native catalogue route {NativeCatalogCode(code).name.lower()}")
+        if endpoint is not None and (type(endpoint) is not str or not endpoint):
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native catalogue route receipt")
+        return endpoint
 
     def configure_catalog(self, expected_generation: int, entries: tuple[CatalogEndpointFacts, ...]) -> NativeCatalogReceipt:
         if not self.owns_endpoint_configuration:

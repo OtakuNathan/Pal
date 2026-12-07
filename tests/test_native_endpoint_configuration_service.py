@@ -195,6 +195,11 @@ def test_native_refresh_matches_portable_and_preserves_native_selection(native_m
                         assert left[key] == right[key], key
                     assert right["credentials_refreshed"]
                     assert legacy.cache_profile_generation == native.cache_profile_generation == 2
+                    with pytest.raises(NativeBudgetError) as stale_route:
+                        host.select_catalogue_route(1, "a", requires_vision=False)
+                    assert stale_route.value.code is BudgetCode.STALE_CATALOG
+                    assert host.select_catalogue_route(2, "b", requires_vision=False) is None
+                    assert host.select_catalogue_route(2, "c", requires_vision=True) == "c"
                     assert native.snapshot_turn_settings().thinking_levels == legacy.snapshot_turn_settings().thinking_levels
                     with pytest.raises(NativeBudgetError) as stale_policy:
                         host.compile_catalog_policy("a", old_digest, 1, (4096, 3, 0, 0, False, 0, 0),
@@ -220,6 +225,7 @@ def test_native_refresh_matches_portable_and_preserves_native_selection(native_m
                 # catalogue, including the newly added endpoint.
                 native.apply_model_selection("c", "high")
                 assert native.active_endpoint_id == "c"
+                assert host.select_catalogue_route(2, None, requires_vision=False) == "c"
             finally:
                 legacy.close()
                 native.close()

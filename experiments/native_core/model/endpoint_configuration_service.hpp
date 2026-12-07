@@ -50,6 +50,18 @@ public:
   [[nodiscard]] bool matches(replay::CatalogBinding binding) const noexcept {
     return binding.owner == owner_ && matches(std::move(binding.endpoint), std::move(binding.digest), binding.generation);
   }
+  [[nodiscard]] HostCatalogueRouteReceipt select_route(HostCatalogueRouteQuery query, std::optional<std::string> active) const {
+    if(generation_ != query.generation) return {HostCatalogCode::stale};
+    auto selected = query.preferred ? std::move(query.preferred) : std::move(active);
+    if(!selected || selected->empty()) return {};
+    auto it = entries_.find(*selected);
+    if(it == entries_.end()) return {};
+    if(query.requires_vision) {
+      if(!it->second.supports_vision) return {HostCatalogCode::invalid};
+      if(!*it->second.supports_vision) return {};
+    }
+    return {HostCatalogCode::ok, std::move(selected)};
+  }
   [[nodiscard]] HostCatalogReplayReceipt replay_policy(HostCatalogReplayQuery query) const {
     if(!matches(query.endpoint, query.digest, query.generation)) return {HostCatalogCode::stale};
     auto it = entries_.find(query.endpoint);

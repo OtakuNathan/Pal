@@ -374,7 +374,7 @@ class LLMRuntime:
                             endpoint.context_window or 0, bool(route.counter))
             rows.append((endpoint.endpoint_id,
                 self._endpoint_config_digest(endpoint, adapter_identity=adapters[endpoint.endpoint_id].identity,
-                    replay_bindings=bindings), origin, stub, supports, supports, append, levels, replay_policy, rules, budget_rules, native_history_admission(host, binding, policy).wire()))
+                    replay_bindings=bindings), origin, stub, supports, supports, append, levels, replay_policy, rules, budget_rules, native_history_admission(host, binding, policy).wire(), bool(endpoint.supports_vision)))
         return tuple(rows)
 
     @staticmethod
@@ -945,6 +945,9 @@ class LLMRuntime:
             raise
 
     def active_endpoint(self) -> LLMEndpointModel | None:
+        if self._selection_store() is not None:
+            selected = self._enabled_endpoints_for_preference()
+            return selected[0] if selected else None
         return self._endpoint_by_id(self.active_endpoint_id)
 
     @property
@@ -3795,14 +3798,12 @@ class LLMRuntime:
 
     def _enabled_endpoints(self, request: LLMRequestIR | None) -> list[LLMEndpointModel]:
         metadata = dict(request.metadata) if request is not None else {}
-        endpoints = self._enabled_endpoints_for_preference(
+        return self._enabled_endpoints_for_preference(
             preferred_endpoint_id=str(metadata.get("preferred_endpoint_id") or "").strip() or None,
             preferred_endpoint_source=str(metadata.get("preferred_endpoint_source") or "").strip() or None,
             endpoint_fallback_policy=str(metadata.get("endpoint_fallback_policy") or "").strip() or None,
+            requires_vision=request is not None and request_has_image_input(request),
         )
-        if request is not None and request_has_image_input(request):
-            return [endpoint for endpoint in endpoints if bool(endpoint.supports_vision)]
-        return endpoints
 
     def _enabled_endpoints_for_preference(
         self,
@@ -3810,11 +3811,34 @@ class LLMRuntime:
         preferred_endpoint_id: str | None = None,
         preferred_endpoint_source: str | None = None,
         endpoint_fallback_policy: str | None = None,
+        requires_vision: bool = False,
     ) -> list[LLMEndpointModel]:
         # Legacy metadata is accepted but cannot enable endpoint fallback.
+        if self._selection_store() is not None:
+            invoker = self.endpoint_invoker
+            assert isinstance(invoker, ShapeEndpointInvoker)
+            host = invoker.native_model_host
+            if host is None:
+                raise LLMRequestPreparationError("native catalogue route owner unavailable")
+            preferred = str(preferred_endpoint_id).strip() if preferred_endpoint_id else None
+            if preferred == "":
+                return []
+            try:
+                selected = host.select_catalogue_route(
+                    self.cache_profile_generation, preferred, requires_vision=requires_vision)
+            except NativeBudgetError as exc:
+                if exc.code is BudgetCode.STALE_CATALOG:
+                    raise LLMEndpointSpecStaleError(exc.diagnostic) from exc
+                raise LLMRequestPreparationError(exc.diagnostic) from exc
+            if selected is None:
+                return []
+            endpoint = self._endpoint_by_id(selected)
+            if endpoint is None:
+                raise LLMEndpointSpecStaleError("native catalogue endpoint missing from its facade snapshot")
+            return [endpoint]
         selected = str(preferred_endpoint_id or self.active_endpoint_id or "").strip()
         endpoint = self._endpoint_by_id(selected)
-        return [endpoint] if endpoint is not None else []
+        return [endpoint] if endpoint is not None and (not requires_vision or bool(endpoint.supports_vision)) else []
 
     def _effort_declaration(self, endpoint: LLMEndpointModel) -> EffortDeclaration:
         declared = LLMEndpointSpec.from_value(endpoint).thinking_levels_blob

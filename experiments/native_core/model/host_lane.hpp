@@ -763,6 +763,10 @@ public:
   ModelHostState(uv_loop_t& loop, Executor& ff, std::size_t capacity, RecoveryOwnerId owner)
       : loop_(loop), ff_(ff), endpoint_configuration_(owner.value()), delays_(&loop, capacity), socket_pool_(std::make_shared<HostSocketPool>(&loop, capacity)),
         recovery_owner_(owner), streams_(capacity, recovery_owner_), lefts_(capacity * 4), budgets_(256), capacity_(capacity), cache_retirements_(capacity) {}
+  HostCatalogueRouteReceipt select_catalogue_route(HostCatalogueRouteQuery value) noexcept {
+    if(pending_catalog_) return {HostCatalogCode::busy};
+    return endpoint_configuration_.select_route(std::move(value), selection_.active());
+  }
   HostCatalogReplayReceipt catalog_replay_policy(HostCatalogReplayQuery value) noexcept {
     if(pending_catalog_) return {HostCatalogCode::busy};
     return endpoint_configuration_.replay_policy(std::move(value));
@@ -2628,6 +2632,11 @@ public:
     return wait<settings::EffortResolution>(
         [value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.resolve_configured_effort(std::move(value))); },
         {{settings::Code::unavailable}}, {{settings::Code::busy}});
+  }
+  HostCatalogueRouteReceipt select_catalogue_route(HostCatalogueRouteQuery value) noexcept {
+    return wait<HostCatalogueRouteReceipt>(
+        [value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.select_catalogue_route(std::move(value))); },
+        {HostCatalogCode::closed}, {HostCatalogCode::busy});
   }
   HostCatalogReplayReceipt catalog_replay_policy(HostCatalogReplayQuery value) noexcept {
     return wait<HostCatalogReplayReceipt>(

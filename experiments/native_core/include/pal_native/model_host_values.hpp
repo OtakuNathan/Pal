@@ -65,6 +65,7 @@ struct HostEndpointFacts {
   std::optional<replay::Policy> replay_policy{};
   std::optional<HostGenerationRules> generation_rules{};
   std::optional<HostBudgetRules> budget_rules{};
+  std::optional<bool> supports_vision{};
 };
 struct HostCatalogUpdate {
   std::uint64_t expected_generation = 0;
@@ -78,6 +79,15 @@ struct HostCatalogReceipt {
   std::string refused;
   bool keepalive_cleared = false, transports_retired = false;
   std::optional<Failure> failure;
+};
+struct HostCatalogueRouteQuery {
+  std::uint64_t generation;
+  std::optional<std::string> preferred;
+  bool requires_vision;
+};
+struct HostCatalogueRouteReceipt {
+  HostCatalogCode code = HostCatalogCode::ok;
+  std::optional<std::string> endpoint{};
 };
 struct HostCatalogReplayQuery {
   std::string endpoint, digest;
