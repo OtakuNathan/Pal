@@ -1538,3 +1538,42 @@ file-helper changes remain excluded from this image.
 Stage 4 remains incomplete, including native memory restore/install
 ownership and independent resident composition. No whole-stage gate,
 remote CI or activation.
+
+## 2026-12-07 — Exact native endpoint catalogue revisions
+
+Implementation 31a6fb06. The existing native SQLite/FF settings owner
+now retains a single bounded (4 MiB accounting budget) exact typed
+catalogue inventory. It compares all 22 typed storage columns,
+including original raw JSON strings, and assigns monotonically unique
+revision tokens to changed or unretained rows. The additive typed host
+contract returns a complete ordered inventory with raw columns only for
+unacknowledged revisions. An oversized row remains readable without
+persistent retention. The Python facade verifies receipt identity and
+reuses the exact immutable validated endpoint DTO on a hit; it adopts
+its new cache only after the complete candidate validates. SQL read and
+ordering are still performed on every refresh. Unknown extension JSON
+and integer precision, cold validation, external database edits and
+portable administration behavior are unchanged. No changes to
+credentials, provider access, model strategies or request invocation.
+
+Exact isolated integration 9153dfc4 on 6637f5b4. Actual model host SO,
+Portal extension and exception-disabled SQLite settings driver rebuilt.
+Parallel file-helper changes are excluded from the integration image.
+- 14 focused cases passed without skips: catalogue ordering/identity,
+  unchanged warm reads with JSON decoding forbidden, exact raw spelling
+  invalidation, changed row and unchanged sibling identities, SQLite
+  and malformed JSON refusal without partial resolver publication,
+  disable/removal, oversized cache exclusion and duplicate cursor
+  refusal; static configured settings/profile regression.
+- CTest settings driver 1/1; Memcheck 0 errors, 0 live blocks.
+- Isolated mypy 116 sources clean.
+- Seven paired trials on unchanged static inventory (each endpoint
+  contains 40 nested Unicode extension rows), median elapsed ms per
+  actual read with new native host, old raw DTO materialization versus
+  revision receipt: 4 endpoints 0.4086/0.0387; 40 endpoints
+  3.6083/0.1976; 100 endpoints 9.8203/0.6217.
+  This is a cold configuration snapshot refresh, not generation latency.
+
+Static endpoint validation at the cold DTO boundary and the enclosing
+LLMRuntime/Prompt/Turn owners are still migration debt. This does not
+complete stage 2; no full-stage gate, remote CI or activation.

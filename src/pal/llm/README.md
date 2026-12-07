@@ -31,8 +31,11 @@ existing native model SQLite owner lane. The typed column contract is
 conversion use that same schema. Cold JSON extension values retain their
 original precision at the DTO boundary, and the existing validated
 `LLMEndpointSpec` contract is still enforced. The resident resolver
-receives sealed immutable snapshots, not Peewee model objects; refresh
-prepares the entire candidate before publication. CLI/provisioning
+receives sealed immutable snapshots, not Peewee model objects. The native
+owner returns exact ordered row revision receipts; unchanged acknowledged
+rows do not retransmit JSON or reconstruct their sealed DTOs. The bounded
+raw revision cache retains at most the current catalogue inventory; a
+refresh prepares the entire candidate before publication. CLI/provisioning
 edits continue to use the existing administrative database contract.
 
 The strict resident also binds the native usage ledger on the existing
