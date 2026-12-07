@@ -1,6 +1,7 @@
 #pragma once
 #include "pal_native/model_host_values.hpp"
 #include "compact_admission.hpp"
+#include "budget_book.hpp"
 #include "compact_replay.hpp"
 #include "replay_guard.hpp"
 #include <map>
@@ -24,10 +25,18 @@ class Attempts {
     replay::CompactOutputPin output;
     ir::RequestRef successor_base;
     std::optional<Tokens> successor_count;
+    std::optional<std::pair<budget::RetainedBudgetContext, budget::Limits>> successor_context;
+    void retain_context(budget::GenerateSeed const& seed) {
+      if(seed.recovery && seed.recovery->facts && seed.recovery->facts->context)
+        successor_context.emplace(*seed.recovery->facts->context, seed.recovery->limits);
+      else successor_context.reset();
+    }
     Entry(CompactStart input)
         : endpoint(std::move(input.seed.endpoint)), catalogue(std::move(input.seed.catalog)), source(input.seed.right.identity()),
           admission({input.seed.compact_facts.window}, {input.seed.compact_facts.maximum}, {input.seed.compact_facts.standard}, input.pending, input.tail),
-          has_pending(input.pending), route(std::move(input.replay)), base(route ? marker_base(input.seed.right->policy.thinking_level) : std::nullopt) {}
+          has_pending(input.pending), route(std::move(input.replay)), base(route ? marker_base(input.seed.right->policy.thinking_level) : std::nullopt) {
+      retain_context(input.seed);
+    }
   };
   std::map<std::uint64_t, Entry> entries_;
   std::uint64_t next_ = 1;
@@ -65,6 +74,7 @@ public:
     if(stage == CountStage::source && !entry.source.matches(seed.right)) return stale();
     if(stage == CountStage::pending) {
       entry.pending.emplace(seed.right.identity());
+      entry.retain_context(seed);
       auto step = entry.admission.pending({seed.compact_facts.estimate}, {seed.compact_facts.target});
       if(step.action != Action::count_pending) return CountReceipt{step};
     }
@@ -198,6 +208,11 @@ public:
     CountTerms terms{candidate.attempt_, CountStage::successor, target};
     entry.active = terms;
     return terms;
+  }
+  std::optional<std::pair<budget::RetainedBudgetContext, budget::Limits>> successor_context(AttemptId id) const {
+    auto found = entries_.find(id.value);
+    if(found == entries_.end() || !found->second.catalogue || !found->second.admission.awaits(CountStage::successor)) return {};
+    return found->second.successor_context;
   }
   std::optional<replay::CatalogBinding> catalogue(AttemptId id) const {
     auto found = entries_.find(id.value);

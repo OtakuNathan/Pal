@@ -616,3 +616,36 @@ Remaining: native compact still exposes physical count and compact
 carrier observer operations to the application, and retains facade
 preparation/settlement plumbing. This is not the complete LLM service
 cutover and was not activated live.
+
+## Compact successor context is retained, not recompiled
+
+Each catalogue-admitted measurement retains its exact scope, boundary
+selection and replay guard with the existing immutable measurement facts.
+The compact attempt captures the bound budget limits and selects the
+pending measurement's context when pending input is admitted; otherwise
+it retains the source context. The successor opening now needs only the
+attempt identity, native mount plan, timeout and poll mode. The owner
+builds and checks the successor using that context, including exact replay
+route/payload validation and the already admitted token limits. It
+rejects caller-supplied replacement budget/guard facts on catalogue
+attempts. Detached legacy fixtures keep the previous explicit context.
+
+The strict facade no longer calls its Python successor-context compiler
+or falls back to reassembling the successor request after a provider
+compact result. A changed catalogue before the successor count refuses
+the stale operation without submitting a count or repeating a compact.
+The physical count/compact observation and final replay installation
+remain at their existing boundaries. Host ABI 108; no shape ABI change
+or new lifecycle topology.
+
+Verification: actual exception-disabled model host and resident binding
+built; contract mypy passed 120 files. The ten strict catalogue compact
+fixtures passed, fencing the former Python context compiler and checking
+same provider request/replay bytes against the independent portable
+runtime, including native frozen history and a pending request with a
+distinct scope and output budget. Refresh before description, before
+successor count and before final binding all produce explicit refusals.
+The adjacent catalogue, response route, initial budget and output recovery
+suites passed 121 tests; the exception-disabled budget-book CTest passed.
+This is a domain-ownership change, not a throughput optimization. Full
+logical-generation/compact service acceptance remains outstanding.

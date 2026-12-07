@@ -1671,7 +1671,24 @@ public:
     auto terms = std::get<compact::CountTerms>(prepared);
     prepare_scored_count(std::move(input), terms, std::move(std::get<ir::RequestRef>(wire)), std::move(done));
   }
-  template <class Done> void prepare_owned_successor(OwnedSuccessorOpening input, Done done) {
+  template <class Done> void prepare_catalogue_successor(CatalogueSuccessorOpening input, Done done) {
+    auto context = streams_.read([id = input.attempt](HostStreams const& streams) { return streams.compacts.successor_context(id); });
+    if(!context) {
+      done(OwnedSuccessorResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "missing native compact successor context")));
+      return;
+    }
+    auto& [retained, limits] = *context;
+    retained.guard.check_route = retained.guard.check_payload = true;
+    limits.verify = false;
+    prepare_owned_successor({input.attempt, std::move(input.mount), std::move(retained.scope), std::move(retained.boundary), std::move(retained.guard), limits,
+                             input.timeout_ms, input.poll},
+                            std::move(done), true);
+  }
+  template <class Done> void prepare_owned_successor(OwnedSuccessorOpening input, Done done, bool retained_context = false) {
+    if(!retained_context && streams_.read([id = input.attempt](HostStreams const& streams) { return bool(streams.compacts.catalogue(id)); })) {
+      done(OwnedSuccessorResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "catalogue compact requires retained successor context")));
+      return;
+    }
     auto built =
         streams_.read([&input](HostStreams const& streams) { return streams.compacts.successor(input.attempt, input.mount.endpoint(), input.mount.model()); });
     if(auto* failure = std::get_if<Failure>(&built)) {
@@ -3161,6 +3178,12 @@ public:
     return open_stream<HostBudgetOpening>(std::move(args), [seed = std::move(opening.seed), projection = std::move(opening.projection), attempt = input.attempt,
                                                             stage](ModelHostState& state, HostAux args, auto done) mutable {
       state.prepare_compact_count(std::move(args), attempt, stage, std::move(seed), std::move(projection), std::move(done));
+    });
+  }
+  OwnedSuccessorResult open_catalogue_successor(CatalogueSuccessorOpening input) noexcept {
+    if(!input.timeout_ms) return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid native successor preparation");
+    return open_stream<OwnedSuccessorResult>(std::move(input), [](ModelHostState& state, CatalogueSuccessorOpening args, auto done) {
+      state.prepare_catalogue_successor(std::move(args), std::move(done));
     });
   }
   OwnedSuccessorResult open_owned_successor(OwnedSuccessorOpening input) noexcept {

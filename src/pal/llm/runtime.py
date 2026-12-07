@@ -760,8 +760,9 @@ class LLMRuntime:
                         raise LLMRequestPreparationError("Native compact proposal omitted its owned replay pin")
                     base_request = (pending or prepared).request
                     reuse = (self._compact_successor_context(endpoint, next_request if next_request is not None else base_request,
-                              base_request, adapter, pending=next_request is not None) if host.reuses_compact_successor else None)
-                    if reuse is not None:
+                              base_request, adapter, pending=next_request is not None)
+                              if host.reuses_compact_successor and not catalogue_compact else None)
+                    if catalogue_compact or reuse is not None:
                         assert attempt is not None
                         try:
                             successor_receipt = yield from invoker.native_auxiliary_program(

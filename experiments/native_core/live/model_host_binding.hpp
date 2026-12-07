@@ -311,6 +311,10 @@ public:
     Unlock unlock;
     return {lane_->open_owned_compact(std::move(value))};
   }
+  auto open_catalogue_successor(::pal::native_v1::model::CatalogueSuccessorOpening value) noexcept {
+    Unlock unlock;
+    return lane_->open_catalogue_successor(std::move(value));
+  }
   auto open_owned_successor(::pal::native_v1::model::OwnedSuccessorOpening value) noexcept {
     Unlock unlock;
     return lane_->open_owned_successor(std::move(value));

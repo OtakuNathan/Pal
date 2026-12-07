@@ -1198,6 +1198,17 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Planni
     return m::budget::PlanningInput{std::move(*request), *limits};
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::CatalogueSuccessorOpening> {
+  static optional<::pal::native_v1::model::CatalogueSuccessorOpening> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 4) || !PyBool_Check(PyTuple_GET_ITEM(value, 3))) return {};
+    auto id = history_py_detail::integer(PyTuple_GET_ITEM(value, 0));
+    auto mount = converter<m::MountRequest>::from(ctx, PyTuple_GET_ITEM(value, 1));
+    auto timeout = history_py_detail::integer(PyTuple_GET_ITEM(value, 2));
+    if(!id || !*id || !mount || !timeout || !*timeout || *timeout > UINT32_MAX) return {};
+    return m::CatalogueSuccessorOpening{{*id}, std::move(*mount), static_cast<std::uint32_t>(*timeout), PyTuple_GET_ITEM(value, 3) == Py_True};
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::OwnedSuccessorOpening> {
   static optional<::pal::native_v1::model::OwnedSuccessorOpening> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;

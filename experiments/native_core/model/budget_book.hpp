@@ -140,6 +140,11 @@ struct Sequence {
 };
 // Exact cached semantic measurement of one admitted request. Recovery
 // appends only new segment facts and recomputes scoped visibility.
+struct RetainedBudgetContext {
+  std::string scope;
+  BoundarySelection boundary;
+  replay::GuardUse guard;
+};
 struct RecoveryFacts {
   Sequence sequence;
   Size surface;
@@ -147,6 +152,7 @@ struct RecoveryFacts {
   Tokens baseline;
   bool matched, surface_nonempty;
   std::optional<HostRecoveryRules> rules{};
+  std::optional<RetainedBudgetContext> context{};
 };
 inline bool prefix_matches(Sequence const& current, Sequence const& prefix) noexcept {
   if(current.count < prefix.count) return false;
@@ -610,6 +616,11 @@ public:
       history = guard.history;
     }
     if(policy && policy->target.endpoint != key.endpoint) return {Code::invalid, "native replay policy endpoint mismatch"};
+    std::optional<RetainedBudgetContext> context;
+    if(retain_recovery) {
+      if(auto* guard = std::get_if<replay::GuardUse>(&guard_request); guard && guard->pin.policy().catalog)
+        context.emplace(RetainedBudgetContext{key.scope, input.boundary, *guard});
+    }
     auto prepared = prepare(std::move(input), std::move(retained));
     if(auto* error = std::get_if<ir::Error>(&prepared)) return reply_error(*error);
     auto value = std::move(std::get<0>(prepared));
@@ -647,7 +658,7 @@ public:
     if(retain_recovery)
       recovery = std::make_shared<RecoveryFacts const>(RecoveryFacts{value.sequence, std::get<Size>(extra), start, baseline, matched,
                                                                      (!matched && !ir::tool_definitions(value.request->tools).empty()) || !instructions.empty(),
-                                                                     rules});
+                                                                     rules, std::move(context)});
     UsagePrefix prefix;
     if(retain_usage && !boundary_empty(bk.identity)) {
       prefix = std::make_shared<const UsageFacts>(UsageFacts{key, std::move(value.sequence), value.request->tools, value.request->policy.reasoning_context,

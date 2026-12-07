@@ -231,7 +231,7 @@ class NativeCompactSuccessorContext:
     limits: BudgetLimits
 
 
-OwnedSuccessorQuery = tuple[int, NativeCompactSuccessorContext]
+OwnedSuccessorQuery = tuple[int, NativeCompactSuccessorContext | None]
 
 
 class BudgetCountAction(IntEnum):
@@ -1187,6 +1187,7 @@ class NativeModelBinding(Protocol):
     def describe_owned_compact_pair(self, value: tuple[OpeningValue, OpeningValue | None, int]) -> Tagged: ...
     def open_owned_compact(self, value: tuple[OpeningValue, int, int]) -> Tagged: ...
     def open_compact_count(self, value: tuple[OpeningValue, int, int]) -> Tagged: ...
+    def open_catalogue_successor(self, value: tuple[int, MountWireValue, int, bool]) -> Tagged: ...
     def open_owned_successor(self, value: tuple[int, MountWireValue, tuple[str, NativeBoundaryValue, ReplayGuardWire, BudgetLimits], int, bool]) -> Tagged: ...
     def control_compact(self, value: tuple[int, int, bool]) -> CompactStep: ...
     def complete_compact_replay(self, value: tuple[int, bool | None]) -> Tagged: ...
@@ -2766,15 +2767,20 @@ class NativeModelHost:
             raise LLMTransportError("native compact marker omitted its pin")
         return NativeSealedCompactMarker(handle, endpoint, model, self._read_compact_marker_fields, self._read_compact_marker_prefix)
 
-    def open_owned_successor(self, attempt: int, context: NativeCompactSuccessorContext,
+    def open_owned_successor(self, attempt: int, context: NativeCompactSuccessorContext | None,
                              config: EndpointConfiguration, *, timeout_ms: int, poll: bool) -> NativeStreamReceipt | NativeCompactCount:
-        if not self.reuses_compact_successor or context.limits.verify or not 0 < timeout_ms <= 0xFFFFFFFF:
+        if not self.reuses_compact_successor or not 0 < timeout_ms <= 0xFFFFFFFF:
             raise NativeBudgetError(BudgetCode.INVALID, "invalid native successor preparation")
-        if any(type(n) is not int or not 0 <= n < 2**64 for n in (context.limits[:1] if isinstance(context.limits, NativeCatalogueBudgetLimits) else context.limits[:6])):
-            raise NativeBudgetError(BudgetCode.LIMIT, "native budget limit outside token range")
-        guard = self._guard_value(context.guard)
-        tagged = self._require().open_owned_successor((attempt, self._mount_value(config),
-            (context.scope, context.boundary, guard, context.limits), timeout_ms, poll))
+        if context is None:
+            tagged = self._require().open_catalogue_successor((attempt, self._mount_value(config), timeout_ms, poll))
+        else:
+            if context.limits.verify:
+                raise NativeBudgetError(BudgetCode.INVALID, "invalid native successor preparation")
+            if any(type(n) is not int or not 0 <= n < 2**64 for n in (context.limits[:1] if isinstance(context.limits, NativeCatalogueBudgetLimits) else context.limits[:6])):
+                raise NativeBudgetError(BudgetCode.LIMIT, "native budget limit outside token range")
+            guard = self._guard_value(context.guard)
+            tagged = self._require().open_owned_successor((attempt, self._mount_value(config),
+                (context.scope, context.boundary, guard, context.limits), timeout_ms, poll))
         if tagged[0] == 10:
             self._budget_receipt(tagged[1])
             raise LLMTransportError("invalid native successor budget refusal")

@@ -761,6 +761,12 @@ struct CompactCountOpening {
   compact::AttemptId attempt;
   compact::CountStage stage;
 };
+struct CatalogueSuccessorOpening {
+  compact::AttemptId attempt;
+  MountRequest mount;
+  std::uint32_t timeout_ms;
+  bool poll;
+};
 struct OwnedSuccessorOpening {
   compact::AttemptId attempt;
   MountRequest mount;

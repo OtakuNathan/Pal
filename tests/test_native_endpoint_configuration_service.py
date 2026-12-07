@@ -322,7 +322,7 @@ def test_catalog_policy_matches_portable_runtime(native_module, tmp_path, monkey
 
 
 @pytest.mark.parametrize("with_pending", [False, True])
-@pytest.mark.parametrize("refresh_at,projected", [(None, False), (None, True), ("description", False), ("final", False)])
+@pytest.mark.parametrize("refresh_at,projected", [(None, False), (None, True), ("description", False), ("successor", False), ("final", False)])
 def test_catalogue_compact_preparation_matches_portable(native_module, tmp_path, monkeypatch, with_pending, refresh_at, projected):
     import asyncio
     import json
@@ -378,7 +378,8 @@ def test_catalogue_compact_preparation_matches_portable(native_module, tmp_path,
     user = LLMMessageIR(MessageRole.USER, (TextPartIR("remember 47"),), message_id="u", prompt_region=PromptRegionIR.SETTLED_HISTORY)
     answer = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("noted"),), message_id="a", prompt_region=PromptRegionIR.SETTLED_HISTORY)
     request = LLMRequestIR((prompt, user, answer), (), GenerationPolicyIR(128), logical_scope_id="compact")
-    pending = replace(request, messages=(prompt, LLMMessageIR(MessageRole.USER, (TextPartIR("next"),), message_id="next"))) if with_pending else None
+    pending = replace(request, messages=(prompt, LLMMessageIR(MessageRole.USER, (TextPartIR("next"),), message_id="next")),
+                      logical_scope_id="compact-next", policy=GenerationPolicyIR(256)) if with_pending else None
     try:
         expected = asyncio.run(oracle.acompact_native(request, next_request=pending))
         if projected:
@@ -396,6 +397,16 @@ def test_catalogue_compact_preparation_matches_portable(native_module, tmp_path,
         monkeypatch.setattr(host, "measure_budget", forbidden)
         monkeypatch.setattr(invoker, "encode_request", forbidden)
         monkeypatch.setattr(invoker, "invoke_operation", forbidden)
+        monkeypatch.setattr(native, "_compact_successor_context", forbidden)
+        open_successor = host.open_owned_successor
+        successor_calls = []
+        def retained_successor(attempt, context, config, **kwargs):
+            assert context is None, "catalogue successor must use admitted native facts"
+            successor_calls.append(attempt)
+            if refresh_at == "successor":
+                native.refresh_llm_endpoints()
+            return open_successor(attempt, context, config, **kwargs)
+        monkeypatch.setattr(host, "open_owned_successor", retained_successor)
         from pal.llm.native_model_service import NativeAuxKind
         auxiliary = invoker.native_auxiliary_program
         def observed_auxiliary(*args, **kwargs):
@@ -424,6 +435,14 @@ def test_catalogue_compact_preparation_matches_portable(native_module, tmp_path,
             assert not completions
             assert not any(path.endswith("/compact") for path, _ in seen)
             return
+        if refresh_at == "successor":
+            from pal.llm.transport_contracts import LLMEndpointSpecStaleError
+            with pytest.raises(LLMEndpointSpecStaleError):
+                asyncio.run(native.acompact_native(request, next_request=pending))
+            assert len(successor_calls) == 1 and not completions
+            assert sum(path.endswith("/compact") for path, _ in seen) == 1
+            assert not seen[-1][0].endswith("/input_tokens"), "no stale successor submitted"
+            return
         if refresh_at == "final":
             with pytest.raises(LLMRequestPreparationError, match="adapter changed"):
                 asyncio.run(native.acompact_native(request, next_request=pending))
@@ -431,7 +450,7 @@ def test_catalogue_compact_preparation_matches_portable(native_module, tmp_path,
             assert sum(path.endswith("/compact") for path, _ in seen) == 1
             return
         actual = asyncio.run(native.acompact_native(request, next_request=pending))
-        assert len(completions) == 1
+        assert len(completions) == 1 and successor_calls == completions
         assert actual[1] == expected[1]
         actual_payload, expected_payload = thaw_json(actual[0].payload), thaw_json(expected[0].payload)
         # Adapter identity binds each independent implementation to its own
