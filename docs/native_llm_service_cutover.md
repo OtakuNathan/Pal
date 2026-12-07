@@ -298,3 +298,32 @@ are still migration targets; this is not a whole-service cutover.
 Additional focused regression: 195 passed, no skips, covering native compact
 checkpoint/install/restriction/policy, output recovery, effort settings,
 Gemini continuation, DeepSeek hook and Anthropic keepalive host.
+
+### Catalogue-owned generation strategy compilation
+
+The native catalogue now captures the output ceiling, default reasoning
+context, declared and image-allowed effort vocabulary, and default effort
+when configuration is published. The production compiler consumes only
+endpoint identity/digest/generation and a detached authored policy/turn
+selection. The host FF lane compiles the effective strategy against its
+own catalogue and resolves the configured effort through its own settings
+store when an explicit/turn-snapshot value is absent. Default repair remains
+ordered exactly as in the portable path, with storage extent kept in the
+receipt. Read-only advice does not persist; an explicit staged plugin
+settings transaction contributes its staged selection without opening a
+hidden independent commit. Recovery's previously authorized output ceiling
+is a distinct input, not a modified endpoint identity.
+
+The old raw standalone policy compiler remains an independent fixture
+surface, not a production fallback. Four-shape portable/native differential
+tests fence the former Python compiler, effort read and declaration query,
+cover configured/explicit/lowest effort, invalid snapshots, manual budgets,
+reasoning context, authorized ceilings, default repair, staged settings, and
+generation refresh. Native catalogue rejects a stale generation before
+compilation. No new lifecycle machine; existing FF owner dispatch.
+
+Host SONAME 97; actual resident and exception-disabled budget driver built.
+Focused 97 passed, additional 362 passed (some overlapping), no skips;
+budget driver and mypy 120 source files passed. The Python facade still
+assembles request-level cache snapshots, invokes budget/count and
+orchestrates the final preparation; those remain migration scope.

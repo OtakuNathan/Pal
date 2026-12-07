@@ -1,5 +1,6 @@
 #pragma once
 #include "pal_native/model_host_values.hpp"
+#include "request_policy.hpp"
 #include <algorithm>
 #include <limits>
 #include <map>
@@ -18,6 +19,7 @@ class EndpointConfigurationService {
   }
   static bool normalize(HostEndpointFacts& row) {
     if(row.endpoint.empty() || row.digest.empty() || row.replay_origin.empty()) return false;
+    if(row.generation_rules) row.generation_rules->declared = row.declared_levels;
     std::sort(row.declared_levels.begin(), row.declared_levels.end());
     row.declared_levels.erase(std::unique(row.declared_levels.begin(), row.declared_levels.end()), row.declared_levels.end());
     if(row.replay_policy) {
@@ -55,6 +57,46 @@ public:
     auto policy = *it->second.replay_policy;
     policy.catalog.emplace(replay::CatalogBinding{owner_, generation_, std::move(query.endpoint), std::move(query.digest)});
     return {HostCatalogCode::ok, replay::PolicyPin(std::move(policy))};
+  }
+  template <class Resolve> [[nodiscard]] HostGenerationPolicyReceipt compile_policy(HostGenerationPolicyQuery query, Resolve resolve) const {
+    if(!matches(query.endpoint, query.digest, query.generation)) return {HostCatalogCode::stale};
+    auto const& row = entries_.find(query.endpoint)->second;
+    if(!row.generation_rules || !row.replay_policy) return {HostCatalogCode::invalid};
+    auto facts = *row.generation_rules;
+    auto const& shape = row.replay_policy->target.shape;
+    constexpr std::string_view vocabulary[] = {"off", "minimal", "low", "medium", "high", "xhigh", "max"};
+    auto level_index = [&vocabulary](std::string_view level) -> std::optional<ir::Thinking> {
+      auto it = std::ranges::find(vocabulary, level);
+      if(it == std::end(vocabulary)) return {};
+      return static_cast<ir::Thinking>(it - std::begin(vocabulary));
+    };
+    std::uint8_t mask = 0;
+    for(auto const& level : facts.declared) {
+      auto index = level_index(level);
+      if(!index || (facts.allowed && std::ranges::find(*facts.allowed, level) == facts.allowed->end())) return {HostCatalogCode::invalid};
+      mask |= static_cast<std::uint8_t>(1u << static_cast<unsigned>(*index));
+    }
+    auto request = std::move(query.request);
+    policy::Input input{
+        {mask, query.authorized_output_ceiling.value_or(facts.output_limit), shape == "anthropic_messages", shape == "openai_response", facts.default_context},
+        request.output,
+        request.level,
+        request.budget,
+        request.context,
+        request.selection,
+        request.configured};
+    auto result = policy::compile_retained(input);
+    settings::Reply storage;
+    if(result.decision.code == policy::Code::configured_level_required) {
+      auto setting = resolve(settings::EffortQuery{std::move(query.endpoint), std::move(facts.declared), std::move(facts.allowed),
+                                                   std::move(facts.default_level), query.persist, std::move(query.timestamp)});
+      if(!setting.storage) return {HostCatalogCode::ok, std::move(setting.storage)};
+      if(!setting.declaration_valid) return {HostCatalogCode::invalid};
+      storage = std::move(setting.storage);
+      input.configured = {policy::Configured::selected, setting.effective ? level_index(*setting.effective) : std::nullopt};
+      result = policy::compile_retained(std::move(input));
+    }
+    return {HostCatalogCode::ok, std::move(storage), std::move(result)};
   }
   [[nodiscard]] Plan prepare(HostCatalogUpdate input) const {
     Plan candidate{{HostCatalogCode::ok, generation_, entries_.size(), entries_.size()}};

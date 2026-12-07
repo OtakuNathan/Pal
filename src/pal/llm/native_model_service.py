@@ -20,7 +20,7 @@ from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind, NativeRec
 from pal.llm.compaction import native_origin
 from pal.llm.native_message_envelope import NativeMessageEnvelopeError, native_message_shell
 from pal.llm.native_selection_commit import NativeSelectionCommit, compile_switch_advice
-from pal.llm.native_settings import SettingsCommand, SettingsReceipt, EffortQuery, EffortReceipt, EffortBatchReceipt, SelectionCommand, SelectionReceipt
+from pal.llm.native_settings import NativeSettingsError, SettingsCode, SettingsExtent, SettingsCommand, SettingsReceipt, EffortQuery, EffortReceipt, EffortBatchReceipt, SelectionCommand, SelectionReceipt
 from pal.llm.native_endpoint_catalog import EndpointCatalogReceipt, EndpointRevisionQuery, EndpointRevisionReceipt
 from pal.llm.native_usage import UsageCommand, UsageReceipt
 from pal.llm.endpoint_spec import LLMEndpointSpec
@@ -357,9 +357,11 @@ class NativeCatalogCode(IntEnum):
     CLOSED = 6
 
 
+CatalogGenerationRules = tuple[int, int, tuple[str, ...] | None, str]
 CatalogEndpointFacts = (
     tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...]]
     | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue]
+    | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules]
 )
 CatalogReplayQuery = tuple[str, str, int, bool | None]
 CatalogReplayReceipt = tuple[int, ReplayPinValue | None]
@@ -1104,6 +1106,7 @@ class NativeModelBinding(Protocol):
     def selection_settings(self, value: SelectionCommand) -> SelectionReceipt: ...
     def configure_catalog(self, value: CatalogUpdateValue) -> CatalogReceiptValue: ...
     def catalog_replay_policy(self, value: CatalogReplayQuery) -> CatalogReplayReceipt: ...
+    def compile_catalog_policy(self, value: CatalogPolicyQuery) -> CatalogPolicyReceipt: ...
     def prepare_selection(self, value: SelectionPrepareValue) -> SelectionTransactionValue: ...
     def finish_selection(self, value: SelectionFinishValue) -> SelectionTransactionValue: ...
     def read_endpoint_catalog(self, enabled_only: bool) -> EndpointCatalogReceipt: ...
@@ -1188,6 +1191,9 @@ class RequestPolicyCode(IntEnum):
 RequestPolicyValue = tuple[int, int, bool, bool, int, int, int, int, int, bool, int, int]
 RequestPolicyDecision = tuple[int, int, int, int, int]
 RetainedPolicyDecision = tuple[int, int, int, int, int, object | None]
+CatalogPolicyRequest = tuple[int, int, int, int, bool, int, int]
+CatalogPolicyQuery = tuple[str, str, int, CatalogPolicyRequest, int | None, bool, str]
+CatalogPolicyReceipt = tuple[int, SettingsReceipt, RetainedPolicyDecision]
 EffortSettingInput = tuple[tuple[str, ...], tuple[str, ...] | None, str, str]
 EffortSettingDecision = tuple[int, str | None, bool]
 
@@ -1745,6 +1751,21 @@ class NativeModelHost:
             self._endpoint_plans.pop(next(iter(self._endpoint_plans)))
         self._endpoint_plans[config.endpoint_id] = _EndpointPlanCache(generation, credential, bindings, plan, cache_affinity)
         return plan
+
+    def compile_catalog_policy(self, endpoint: str, digest: str, generation: int, request: CatalogPolicyRequest, *,
+                               authorized_output_ceiling: int | None, persist: bool) -> RetainedPolicyDecision:
+        code, storage, decision = self._require().compile_catalog_policy(
+            (endpoint, digest, generation, request, authorized_output_ceiling, persist, utc_now() if persist else ""))
+        if code in (NativeCatalogCode.STALE, NativeCatalogCode.BUSY):
+            raise NativeBudgetError(BudgetCode.STALE_CATALOG, "native endpoint catalogue generation changed")
+        if code != NativeCatalogCode.OK:
+            raise NativeBudgetError(BudgetCode.INVALID, f"native catalogue generation policy {NativeCatalogCode(code).name.lower()}")
+        status, sqlite_code, cleanup, extent, _ = storage
+        if status != SettingsCode.OK:
+            raise NativeSettingsError(SettingsCode(status), sqlite_code, cleanup, SettingsExtent(extent))
+        if extent != SettingsExtent.NOT_APPLIED and (not persist or extent != SettingsExtent.COMMITTED):
+            raise NativeSettingsError(SettingsCode.INVALID, sqlite_code, cleanup, SettingsExtent(extent))
+        return decision
 
     def prepare_catalog_replay_guard(self, endpoint: str, digest: str, generation: int, *,
                                      check_route: bool, effort_updates: bool | None = None) -> NativeReplayGuard:

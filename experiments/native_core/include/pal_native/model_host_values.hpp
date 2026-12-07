@@ -10,6 +10,7 @@
 #include "pal_native/compact_request.hpp"
 #include "pal_native/model_registry_status.hpp"
 #include "pal_native/replay_policy_values.hpp"
+#include "pal_native/request_policy_values.hpp"
 #include "pal_native/switch_advice.hpp"
 #include "pal_native/model_settings_values.hpp"
 #include "pal_native/endpoint_catalog_values.hpp"
@@ -45,12 +46,20 @@ struct HostSelectionReceipt {
   settings::SelectionReceipt setting;
   std::optional<Failure> failure;
 };
+struct HostGenerationRules {
+  std::uint64_t output_limit;
+  std::optional<ir::ReasoningContext> default_context;
+  std::optional<std::vector<std::string>> allowed;
+  std::string default_level;
+  std::vector<std::string> declared{};
+};
 struct HostEndpointFacts {
   std::string endpoint, digest, replay_origin;
   bool stub = false, supports_effort_updates = false, portable_effort_updates = false;
   std::vector<std::pair<std::string, std::vector<std::string>>> effort_append;
   std::vector<std::string> declared_levels;
   std::optional<replay::Policy> replay_policy{};
+  std::optional<HostGenerationRules> generation_rules{};
 };
 struct HostCatalogUpdate {
   std::uint64_t expected_generation = 0;
@@ -73,6 +82,19 @@ struct HostCatalogReplayQuery {
 struct HostCatalogReplayReceipt {
   HostCatalogCode code = HostCatalogCode::ok;
   std::optional<replay::PolicyPin> pin;
+};
+struct HostGenerationPolicyQuery {
+  std::string endpoint, digest;
+  std::uint64_t generation;
+  policy::Request request;
+  std::optional<std::uint64_t> authorized_output_ceiling;
+  bool persist;
+  std::string timestamp;
+};
+struct HostGenerationPolicyReceipt {
+  HostCatalogCode code = HostCatalogCode::ok;
+  settings::Reply storage{};
+  policy::RetainedDecision result{{policy::Code::invalid_limits}, {}};
 };
 struct HostCacheLifetimeQuery {
   std::string image;

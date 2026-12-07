@@ -767,6 +767,11 @@ public:
     if(pending_catalog_) return {HostCatalogCode::busy};
     return endpoint_configuration_.replay_policy(std::move(value));
   }
+  HostGenerationPolicyReceipt compile_catalog_policy(HostGenerationPolicyQuery value) noexcept {
+    if(pending_catalog_) return {HostCatalogCode::busy};
+    return endpoint_configuration_.compile_policy(std::move(value),
+                                                  [this](settings::EffortQuery query) { return settings::resolve_effort(settings_, std::move(query)); });
+  }
   bool catalog_current(std::optional<replay::CatalogBinding> value, std::string_view endpoint) const noexcept {
     return !value || (!pending_catalog_ && value->endpoint == endpoint && endpoint_configuration_.matches(std::move(*value)));
   }
@@ -2550,6 +2555,11 @@ public:
   HostCatalogReplayReceipt catalog_replay_policy(HostCatalogReplayQuery value) noexcept {
     return wait<HostCatalogReplayReceipt>(
         [value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.catalog_replay_policy(std::move(value))); },
+        {HostCatalogCode::closed}, {HostCatalogCode::busy});
+  }
+  HostGenerationPolicyReceipt compile_catalog_policy(HostGenerationPolicyQuery value) noexcept {
+    return wait<HostGenerationPolicyReceipt>(
+        [value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.compile_catalog_policy(std::move(value))); },
         {HostCatalogCode::closed}, {HostCatalogCode::busy});
   }
   HostCatalogReceipt configure_catalog(HostCatalogUpdate value) noexcept {

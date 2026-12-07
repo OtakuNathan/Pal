@@ -180,6 +180,10 @@ public:
     Unlock unlock;
     return lane_->resolve_configured_effort(std::move(value));
   }
+  auto compile_catalog_policy(::pal::native_v1::model::HostGenerationPolicyQuery value) noexcept {
+    Unlock unlock;
+    return lane_->compile_catalog_policy(std::move(value));
+  }
   auto catalog_replay_policy(::pal::native_v1::model::HostCatalogReplayQuery value) noexcept {
     Unlock unlock;
     return lane_->catalog_replay_policy(std::move(value));

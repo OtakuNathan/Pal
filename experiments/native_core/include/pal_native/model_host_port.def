@@ -72,6 +72,7 @@ PAL_HOST_CALL(resolve_configured_effort_batch, settings::EffortBatchResolution, 
 PAL_HOST_CALL(selection_settings, settings::SelectionReceipt, settings::SelectionCommand)
 PAL_HOST_CALL(configure_catalog, HostCatalogReceipt, HostCatalogUpdate)
 PAL_HOST_CALL(catalog_replay_policy, HostCatalogReplayReceipt, HostCatalogReplayQuery)
+PAL_HOST_CALL(compile_catalog_policy, HostGenerationPolicyReceipt, HostGenerationPolicyQuery)
 PAL_HOST_CALL(prepare_selection, HostSelectionReceipt, HostSelectionPrepare)
 PAL_HOST_CALL(finish_selection, HostSelectionReceipt, HostSelectionFinish)
 

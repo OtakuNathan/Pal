@@ -149,6 +149,10 @@ class NativeRuntimeSettingsRepository:
         finally:
             self._batches.reset(token)
 
+    @property
+    def has_staged_settings(self) -> bool:
+        return bool(self._batches.get())
+
     def get_active_llm_endpoint_id(self) -> str | None:
         value = (self._read("active_llm_endpoint_id", SettingsKind.ACTIVE, "") or "").strip()
         return value or None

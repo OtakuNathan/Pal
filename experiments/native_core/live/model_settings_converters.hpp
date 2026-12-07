@@ -223,6 +223,75 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostSelectionR
                                                     converter<settings::SelectionReceipt>::to(ctx, std::move(value.setting)), failure));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::HostGenerationRules> {
+  using Value = ::pal::native_v1::model::HostGenerationRules;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    using namespace ::pal::native_v1;
+    if(!catalog_py_detail::tuple(raw, 4)) return {};
+    auto cap = history_py_detail::integer(PyTuple_GET_ITEM(raw, 0));
+    auto context = history_py_detail::integer(PyTuple_GET_ITEM(raw, 1));
+    std::optional<std::vector<std::string>> allowed;
+    if(auto* value = PyTuple_GET_ITEM(raw, 2); value != Py_None) {
+      auto parsed = catalog_py_detail::strings(ctx, value);
+      if(!parsed) return {};
+      allowed = std::move(*parsed);
+    }
+    auto fallback = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 3));
+    if(!cap || !context || *context > 3 || !fallback) return {};
+    return Value{*cap, *context ? std::optional(static_cast<ir::ReasoningContext>(*context - 1)) : std::nullopt, std::move(allowed), std::move(*fallback)};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::policy::Request> {
+  using Value = ::pal::native_v1::model::policy::Request;
+  static optional<Value> from(context_t&, PyObject* raw) {
+    namespace p = ::pal::native_v1::model::policy;
+    namespace ir = ::pal::native_v1::ir;
+    if(!catalog_py_detail::tuple(raw, 7)) return {};
+    auto read = [raw](Py_ssize_t index) { return history_py_detail::integer(PyTuple_GET_ITEM(raw, index)); };
+    auto output = read(0), level = read(1), budget = read(2), context = read(3), status = read(5), configured = read(6);
+    auto* lowest = PyTuple_GET_ITEM(raw, 4);
+    if(!output || !level || *level > 7 || !budget || !context || *context > 3 || !status || *status > 2 || !configured || *configured > 7 ||
+       !PyBool_Check(lowest))
+      return {};
+    auto enum_level = [](std::uint64_t number) -> std::optional<ir::Thinking> {
+      return number ? std::optional(static_cast<ir::Thinking>(number - 1)) : std::nullopt;
+    };
+    return Value{*output,
+                 enum_level(*level),
+                 *budget ? std::optional(*budget) : std::nullopt,
+                 *context ? std::optional(static_cast<ir::ReasoningContext>(*context - 1)) : std::nullopt,
+                 lowest == Py_True ? ir::ThinkingSelection::lowest_supported : ir::ThinkingSelection::configured,
+                 {static_cast<p::Configured>(*status), enum_level(*configured)}};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostGenerationPolicyQuery> {
+  using Value = ::pal::native_v1::model::HostGenerationPolicyQuery;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    using namespace ::pal::native_v1::model;
+    if(!catalog_py_detail::tuple(raw, 7)) return {};
+    auto endpoint = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 0));
+    auto digest = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 1));
+    auto generation = history_py_detail::integer(PyTuple_GET_ITEM(raw, 2));
+    auto request = converter<policy::Request>::from(ctx, PyTuple_GET_ITEM(raw, 3));
+    std::optional<std::uint64_t> ceiling;
+    if(auto* value = PyTuple_GET_ITEM(raw, 4); value != Py_None) {
+      auto parsed = history_py_detail::integer(value);
+      if(!parsed || !*parsed) return {};
+      ceiling = *parsed;
+    }
+    auto* persist = PyTuple_GET_ITEM(raw, 5);
+    auto timestamp = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 6));
+    if(!endpoint || !digest || !generation || !request || !PyBool_Check(persist) || !timestamp) return {};
+    return Value{std::move(*endpoint), std::move(*digest), *generation, std::move(*request), ceiling, persist == Py_True, std::move(*timestamp)};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostGenerationPolicyReceipt> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostGenerationPolicyReceipt value) {
+    using namespace ::pal::native_v1::model;
+    return history_py_detail::checked(Py_BuildValue("(iNN)", static_cast<int>(value.code), converter<settings::Reply>::to(ctx, std::move(value.storage)),
+                                                    converter<policy::RetainedDecision>::to(ctx, std::move(value.result))));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogUpdate> {
   using Value = ::pal::native_v1::model::HostCatalogUpdate;
   static optional<Value> from(context_t& ctx, PyObject* raw) {
@@ -234,7 +303,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogUpd
     Value result{*generation};
     for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(entries); ++i) {
       auto* row = PyTuple_GET_ITEM(entries, i);
-      if(!catalog_py_detail::tuple(row, 8) && !catalog_py_detail::tuple(row, 9)) return {};
+      if(!catalog_py_detail::tuple(row, 8) && !catalog_py_detail::tuple(row, 9) && !catalog_py_detail::tuple(row, 10)) return {};
       auto endpoint = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(row, 0));
       auto digest = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(row, 1));
       auto origin = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(row, 2));
@@ -256,10 +325,15 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogUpd
         if(!target || !sources) return {};
         facts.effort_append.emplace_back(std::move(*target), std::move(*sources));
       }
-      if(PyTuple_GET_SIZE(row) == 9) {
+      if(PyTuple_GET_SIZE(row) >= 9) {
         auto policy = converter<replay::Policy>::from(ctx, PyTuple_GET_ITEM(row, 8));
         if(!policy) return {};
         facts.replay_policy = std::move(*policy);
+      }
+      if(PyTuple_GET_SIZE(row) == 10) {
+        auto rules = converter<HostGenerationRules>::from(ctx, PyTuple_GET_ITEM(row, 9));
+        if(!rules) return {};
+        facts.generation_rules = std::move(*rules);
       }
       result.endpoints.push_back(std::move(facts));
     }

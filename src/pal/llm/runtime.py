@@ -32,7 +32,7 @@ from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import _failure as native_failure_exception, NativeDelay, NativePull, NativeProgramItem, materialize_presentation, join_native_recovery_count, native_binding_policy, NativeRouteReason
-from pal.llm.native_model_service import NativeSwitchAdviceError, SwitchAssessmentStage, NativeSelectionTransaction, NativeSelectionCode, NativeCatalogReceipt, NativeCatalogCode, CatalogEndpointFacts, NativeHistoryAdmission
+from pal.llm.native_model_service import NativeSwitchAdviceError, SwitchAssessmentStage, NativeSelectionTransaction, NativeSelectionCode, NativeCatalogReceipt, NativeCatalogCode, CatalogEndpointFacts, NativeHistoryAdmission, CatalogPolicyRequest
 from pal.llm.native_settings import NativeRuntimeSettingsRepository, NativeSettingsError, SettingsCode, SettingsExtent, EffortDeclaration, SelectionReceipt
 from pal.llm.native_endpoint_catalog import NativeLLMEndpointRepository
 from pal.llm.native_model_service import RecoveryAction, NativeRecoveryBudgetReceipt, NativeStreamReceipt, NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeRoutePolicy, NativeModelMountError, NativePollError, SubmissionExtent
@@ -349,12 +349,14 @@ class LLMRuntime:
             if stub:
                 supports = self._effort_policy_facts(endpoint)["supports_effort_updates"]
                 append = ()
+                allowed = None
             else:
                 binding = compile_endpoint_codec(LLMEndpointSpec.from_value(endpoint), responses, models, native_only=True)
                 policy = native_binding_policy(host, binding, {}, minimum=invoker.prompt_cache.minimum_prefix_tokens,
                                                threshold=invoker.prompt_cache.rolling_net_threshold_tokens, require_hook=False)
                 supports = policy.supports_effort_updates
                 append = tuple(policy.effort_append_from.items())
+                allowed = policy.effort_allowed_levels
             bindings = compatible_replay_bindings(endpoint, endpoints)
             origin = native_origin(endpoint)
             levels = tuple(endpoint.thinking_levels_blob or ())
@@ -362,9 +364,12 @@ class LLMRuntime:
                             if fingerprint == origin)
             replay_policy = (endpoint.wire_shape, endpoint.endpoint_id, endpoint.model_id, origin,
                              tuple((shape, ep, model) for shape, ep, model in bindings), aliases, levels, supports)
+            rules = (min(endpoint.max_output_tokens or 0, (1 << 64) - 1),
+                     _POLICY_CONTEXTS.index(endpoint.capabilities_blob.get("reasoning_context")),
+                     allowed, str(endpoint.default_thinking_level or ""))
             rows.append((endpoint.endpoint_id,
                 self._endpoint_config_digest(endpoint, adapter_identity=adapters[endpoint.endpoint_id].identity,
-                    replay_bindings=bindings), origin, stub, supports, supports, append, levels, replay_policy))
+                    replay_bindings=bindings), origin, stub, supports, supports, append, levels, replay_policy, rules))
         return tuple(rows)
 
     @staticmethod
@@ -3125,9 +3130,8 @@ class LLMRuntime:
                 from pal.llm.cache_capabilities import supports_request_instructions
                 if not supports_request_instructions(endpoint.wire_shape,endpoint.model_id,endpoint.base_url,endpoint.capabilities_blob):
                     raise LLMRequestPreparationError("Endpoint does not support request-scoped instructions")
-        policy_endpoint = (replace(endpoint, max_output_tokens=authorized_output_ceiling)
-                           if authorized_output_ceiling is not None else endpoint)
-        policy = self._compile_generation_policy(policy_endpoint, hooked.policy, request, check_replay=check_replay)
+        policy = self._compile_generation_policy(endpoint, hooked.policy, request, check_replay=check_replay,
+                                                 authorized_output_ceiling=authorized_output_ceiling)
         replay_bindings = compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints)
         prepared = replace(hooked, policy=policy, model_hint=endpoint.model_id, metadata={
             **dict(hooked.metadata), REPLAY_BINDINGS_KEY: replay_bindings,
@@ -3208,9 +3212,16 @@ class LLMRuntime:
 
     def _compile_generation_policy(
         self, endpoint: LLMEndpointSpec, policy: GenerationPolicyIR, request: LLMRequestIR, *, check_replay: bool,
+        authorized_output_ceiling: int | None = None,
     ) -> GenerationPolicyIR:
         invoker = self.endpoint_invoker
         host = invoker.native_model_host if isinstance(invoker, ShapeEndpointInvoker) and invoker.native_direct_projection else None
+        settings = self._selection_store()
+        if settings is not None and host is not None:
+            return self._compile_catalog_generation_policy(endpoint, policy, request, host, settings, check_replay=check_replay,
+                                                           authorized_output_ceiling=authorized_output_ceiling)
+        if authorized_output_ceiling is not None:
+            endpoint = replace(endpoint, max_output_tokens=authorized_output_ceiling)
         compiler = host.compile_policy if host is not None else None
         if compiler is not None:
             return self._compile_native_generation_policy(endpoint, policy, request, compiler, check_replay=check_replay)
@@ -3266,12 +3277,9 @@ class LLMRuntime:
             thinking_selection="configured",
         )
 
-    def _compile_native_generation_policy(
-        self, endpoint: LLMEndpointSpec, policy: GenerationPolicyIR, request: LLMRequestIR,
-        compiler: Callable[[RequestPolicyValue], RequestPolicyDecision | RetainedPolicyDecision], *, check_replay: bool,
-    ) -> GenerationPolicyIR:
+    @staticmethod
+    def _policy_request_fields(endpoint: LLMEndpointSpec, policy: GenerationPolicyIR, request: LLMRequestIR) -> tuple[CatalogPolicyRequest, Any]:
         levels, contexts = _POLICY_LEVELS, _POLICY_CONTEXTS
-        self._thinking_levels(endpoint)
         turn_levels = request.metadata.get("think_levels")
         snapshot = isinstance(turn_levels, Mapping) and endpoint.endpoint_id in turn_levels
         effective = turn_levels[endpoint.endpoint_id] if snapshot else None
@@ -3284,19 +3292,54 @@ class LLMRuntime:
                 status = 2
                 selected = levels.index(effective)
         ceiling = (1 << 64) - 1
+        return (min(policy.max_output_tokens, ceiling), levels.index(policy.thinking_level),
+                min(policy.thinking_budget_tokens or 0, ceiling), contexts.index(policy.reasoning_context),
+                policy.thinking_selection == "lowest_supported", status, selected), effective
+
+    def _compile_catalog_generation_policy(
+        self, endpoint: LLMEndpointSpec, policy: GenerationPolicyIR, request: LLMRequestIR,
+        host: NativeModelHost, settings: NativeRuntimeSettingsRepository, *, check_replay: bool,
+        authorized_output_ceiling: int | None,
+    ) -> GenerationPolicyIR:
+        fields, effective = self._policy_request_fields(endpoint, policy, request)
+        # A plugin's explicit staged settings transaction is a distinct owner.
+        # It must contribute its staged selection, never commit a hidden repair.
+        if settings.has_staged_settings and fields[-2] == 0 and fields[1] == 0 and not fields[4]:
+            effective = self._effective_thinking_level(endpoint, persist=check_replay)
+            fields = (*fields[:-2], 2, _POLICY_LEVELS.index(effective))
+        try:
+            decision = host.compile_catalog_policy(
+                endpoint.endpoint_id, self._native_boundary_config_digest(endpoint), self.cache_profile_generation,
+                fields, authorized_output_ceiling=authorized_output_ceiling, persist=check_replay)
+        except NativeBudgetError as exc:
+            if exc.code is BudgetCode.STALE_CATALOG:
+                raise LLMEndpointSpecStaleError(exc.diagnostic) from exc
+            raise LLMRequestPreparationError(exc.diagnostic) from exc
+        return self._decode_policy_decision(endpoint, policy, decision, effective)
+
+    def _compile_native_generation_policy(
+        self, endpoint: LLMEndpointSpec, policy: GenerationPolicyIR, request: LLMRequestIR,
+        compiler: Callable[[RequestPolicyValue], RequestPolicyDecision | RetainedPolicyDecision], *, check_replay: bool,
+    ) -> GenerationPolicyIR:
+        self._thinking_levels(endpoint)
+        fields, effective = self._policy_request_fields(endpoint, policy, request)
+        ceiling = (1 << 64) - 1
         inputs: RequestPolicyValue = (
             endpoint.thinking_mask, min(endpoint.max_output_tokens or 0, ceiling),
             endpoint.wire_shape == WireShape.ANTHROPIC_MESSAGES.value,
             endpoint.wire_shape == WireShape.OPENAI_RESPONSE.value,
-            contexts.index(endpoint.capabilities_blob.get("reasoning_context")),
-            min(policy.max_output_tokens, ceiling), levels.index(policy.thinking_level),
-            min(policy.thinking_budget_tokens or 0, ceiling), contexts.index(policy.reasoning_context),
-            policy.thinking_selection == "lowest_supported", status, selected,
+            _POLICY_CONTEXTS.index(endpoint.capabilities_blob.get("reasoning_context")), *fields,
         )
         decision = compiler(inputs)
         if decision[0] == RequestPolicyCode.CONFIGURED_LEVEL_REQUIRED:
             effective = self._effective_thinking_level(endpoint, persist=check_replay)
-            decision = compiler((*inputs[:-2], 2, levels.index(effective)))
+            decision = compiler((*inputs[:-2], 2, _POLICY_LEVELS.index(effective)))
+        return self._decode_policy_decision(endpoint, policy, decision, effective)
+
+    @staticmethod
+    def _decode_policy_decision(endpoint: LLMEndpointSpec, policy: GenerationPolicyIR,
+                                decision: RequestPolicyDecision | RetainedPolicyDecision, effective: Any) -> GenerationPolicyIR:
+        levels, contexts = _POLICY_LEVELS, _POLICY_CONTEXTS
         code, output, level, budget, context = decision[:5]
         if code == RequestPolicyCode.OK:
             effective_policy = replace(policy, max_output_tokens=output, thinking_level=levels[level],

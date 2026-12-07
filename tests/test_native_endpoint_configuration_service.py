@@ -8,14 +8,15 @@ from pal.core.runtime_config import RuntimeConfig
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.models import PalRuntimeSettingModel
 from pal.llm.native_model_invocation import NativeProjectionBridge
-from pal.llm.ir import GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, TextPartIR
+from pal.llm.ir import GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, TextPartIR, ThinkingLevel
+from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.native_model_service import (
     BudgetCode, NativeBudgetError, NativeBudgetLimits, NativeCatalogCode, NativeEndpointConfig,
     NativeModelError, NativeModelHost, SubmissionExtent,
 )
 from pal.llm.native_settings import NativeRuntimeSettingsRepository
 from pal.llm.repository import RuntimeSettingRepository
-from pal.llm.runtime import EndpointResolver, LLMRuntime
+from pal.llm.runtime import EndpointResolver, LLMRuntime, LLMRequestPreparationError
 from pal.llm.transport import DirectEndpointTransport
 from tests.test_model_switch import endpoint
 from tests.test_native_live_bridge import native_module  # noqa: F401
@@ -133,6 +134,9 @@ def test_native_refresh_matches_portable_and_preserves_native_selection(native_m
             native = LLMRuntime(EndpointResolver(repository=native_repo), native_settings, endpoint_invoker=native_invoker,
                                 config=RuntimeConfig(runtime_root=tmp_path))
             try:
+                old_spec = native.active_endpoint()
+                assert old_spec is not None
+                old_digest = native._native_boundary_config_digest(old_spec)
                 with monkeypatch.context() as guard:
                     guard.setattr(native_invoker, "refresh_credentials", forbidden)
                     guard.setattr(native_invoker, "prepare_endpoints", forbidden)
@@ -148,6 +152,13 @@ def test_native_refresh_matches_portable_and_preserves_native_selection(native_m
                     assert right["credentials_refreshed"]
                     assert legacy.cache_profile_generation == native.cache_profile_generation == 2
                     assert native.snapshot_turn_settings().thinking_levels == legacy.snapshot_turn_settings().thinking_levels
+                    with pytest.raises(NativeBudgetError) as stale_policy:
+                        host.compile_catalog_policy("a", old_digest, 1, (4096, 3, 0, 0, False, 0, 0),
+                                                    authorized_output_ceiling=None, persist=False)
+                    assert stale_policy.value.code is BudgetCode.STALE_CATALOG
+                    current = native.active_endpoint()
+                    request = LLMRequestIR((), (), GenerationPolicyIR(4096))
+                    assert native._compile_generation_policy(current, request.policy, request, check_replay=False).max_output_tokens == 2048
                     for repo in (legacy_repo, native_repo):
                         repo.values = (endpoint("a", model="different-model"), endpoint("c"))
                     for runtime in (legacy, native):
@@ -165,6 +176,94 @@ def test_native_refresh_matches_portable_and_preserves_native_selection(native_m
                 # catalogue, including the newly added endpoint.
                 native.apply_model_selection("c", "high")
                 assert native.active_endpoint_id == "c"
+            finally:
+                legacy.close()
+                native.close()
+    finally:
+        host.close()
+
+
+@pytest.mark.parametrize("shape,provider,url", [
+    ("openai_response", "openai", "https://api.openai.com/v1"),
+    ("openai_completion", "openai", "https://api.openai.com/v1"),
+    ("anthropic_messages", "anthropic", "https://api.anthropic.com"),
+    ("gemini_interactions", "google", "https://generativelanguage.googleapis.com/v1beta"),
+])
+def test_catalog_policy_matches_portable_runtime(native_module, tmp_path, monkeypatch, shape, provider, url):
+    from dataclasses import replace
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("catalogue request policy entered a former Python policy or provider path")
+
+    legacy_path = prepare_database(tmp_path / "legacy.sqlite")
+    native_path = prepare_database(tmp_path / "native.sqlite")
+    host = NativeModelHost(native_module)
+    host.configure_secrets(tmp_path)
+    database = SqliteDatabase(legacy_path)
+    try:
+        native_settings = NativeRuntimeSettingsRepository(host, native_path)
+        with database.bind_ctx([PalRuntimeSettingModel]), database.connection_context():
+            legacy_settings = RuntimeSettingRepository()
+            for settings in (legacy_settings, native_settings):
+                settings.set_active_llm_endpoint_id("a")
+            capability = {"prompt_cache": {"enabled": False}}
+            if shape == "openai_response":
+                capability["reasoning_context"] = "current_turn"
+            source = endpoint("a", model="fixture-model", wire_shape=shape, provider=provider, base_url=url,
+                              capabilities_blob=capability, max_output_tokens=4096)
+            native_invoker = ShapeEndpointInvoker(
+                transport=DirectEndpointTransport(credential_resolver=forbidden),
+                native_model_host=host, native_model_auto=True, native_model_required=True,
+                native_projection_bridge=NativeProjectionBridge(host, direct=True))
+            legacy = LLMRuntime(EndpointResolver(endpoints=(source,)), legacy_settings,
+                                endpoint_invoker=ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden)),
+                                config=RuntimeConfig(runtime_root=tmp_path))
+            native = LLMRuntime(EndpointResolver(endpoints=(source,)), native_settings, endpoint_invoker=native_invoker,
+                                config=RuntimeConfig(runtime_root=tmp_path))
+            spec = LLMEndpointSpec.from_value(source)
+            base = LLMRequestIR((LLMMessageIR(MessageRole.USER, (TextPartIR("hello"),), message_id="hello"),),
+                                (), GenerationPolicyIR(8000))
+            try:
+                cases = [
+                    (base.policy, {}, None),
+                    (base.policy, {"think_levels": {"a": "high"}}, None),
+                    (base.policy, {"think_levels": {"a": "off"}}, None),
+                    (base.policy, {"think_levels": {"a": None}}, None),
+                    (replace(base.policy, thinking_selection="lowest_supported"), {}, None),
+                    (replace(base.policy, thinking_level=ThinkingLevel.HIGH), {}, 6000),
+                    (replace(base.policy, thinking_level=ThinkingLevel.MAX), {}, None),
+                    (replace(base.policy, thinking_budget_tokens=1500), {}, None),
+                    (replace(base.policy, thinking_budget_tokens=4096), {}, None),
+                    (replace(base.policy, reasoning_context="all_turns"), {}, None),
+                ]
+                with monkeypatch.context() as fence:
+                    fence.setattr(native, "_compile_native_generation_policy", forbidden)
+                    fence.setattr(native, "_effective_thinking_level", forbidden)
+                    fence.setattr(native, "_thinking_levels", forbidden)
+                    for persist in (False, True):
+                        for policy, metadata, override in cases:
+                            for settings in (legacy_settings, native_settings):
+                                settings.set_think_level("a", "invalid")
+                            request = replace(base, policy=policy, metadata=metadata)
+                            try:
+                                expected = legacy._compile_generation_policy(spec, policy, request, check_replay=persist,
+                                                                               authorized_output_ceiling=override)
+                            except LLMRequestPreparationError as exc:
+                                with pytest.raises(LLMRequestPreparationError) as refused:
+                                    native._compile_generation_policy(spec, policy, request, check_replay=persist,
+                                                                      authorized_output_ceiling=override)
+                                assert str(exc) == str(refused.value)
+                            else:
+                                actual = native._compile_generation_policy(spec, policy, request, check_replay=persist,
+                                                                           authorized_output_ceiling=override)
+                                assert actual == expected
+                                assert actual.native_policy_pin is not None
+                            assert native_settings.get_think_level("a") == legacy_settings.get_think_level("a")
+                with native_settings.selection_transaction():
+                    native_settings.set_think_level("a", "high")
+                    actual = native._compile_generation_policy(spec, base.policy, base, check_replay=True)
+                    assert actual.thinking_level is ThinkingLevel.HIGH
+                assert native_settings.get_think_level("a") == "high"
             finally:
                 legacy.close()
                 native.close()
