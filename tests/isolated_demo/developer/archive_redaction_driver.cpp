@@ -10,6 +10,11 @@
 int main(int argc, char** argv) {
   using namespace pal::native_v1::security;
   if(argc == 2 && std::string_view(argv[1]) == "--self-test") {
+    auto service = redact_service_log("Authorization: Bearer fixture-token ?api_key=fixture");
+    auto invalid = redact_service_log(std::string(1, char(0xff)));
+    if(service != ArchiveRedaction{std::string("Authorization: Bearer <redacted> ?api_key=<redacted>")} ||
+       invalid != ArchiveRedaction{ArchiveRedactionFailure::invalid_text})
+      return 1;
     auto ordinary = redact_archive_text("ordinary 中文");
     auto header = redact_archive_text("Authorization: Bearer fixture");
     auto escaped = redact_archive_text(R"rx("example\npassword=fixture\nnext")rx");

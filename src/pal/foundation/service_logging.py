@@ -8,7 +8,7 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Protocol, cast
 
 from pal.foundation.log_paths import pal_log_path
 
@@ -114,38 +114,77 @@ def current_service_log_sink_description() -> str:
     return sink
 
 
-def configure_process_logging(*, component: str = "pal", level: int = logging.INFO) -> None:
+class _ServiceLogModule(Protocol):
+    SERVICE_LOG_REDACTION_ENABLED: int
+    def redact_service_log(self, text: str) -> tuple[int, str | None]: ...
+
+
+class NativeServiceLogRedactor:
+    """An explicitly bound native policy; refusal never publishes raw input."""
+
+    def __init__(self, module: object) -> None:
+        native = cast(_ServiceLogModule, module)
+        if (getattr(native, "SERVICE_LOG_REDACTION_ENABLED", 0) != 1
+                or not callable(getattr(native, "redact_service_log", None))):
+            raise RuntimeError("native service log redaction contract unavailable")
+        self._redact = native.redact_service_log
+
+    def __call__(self, value: object) -> str:
+        try:
+            code, result = self._redact(str(value or ""))
+        except Exception:
+            # A Python logging handler's error path can print the original
+            # LogRecord. Publish only a static refusal even on conversion failure.
+            return "[service log redaction refused: boundary]"
+        if type(code) is int and code == 0 and isinstance(result, str):
+            return result
+        if type(code) is int and code in (1, 2, 3) and result is None:
+            return f"[service log redaction refused: code={code}]"
+        return "[service log redaction refused: invalid receipt]"
+
+
+def configure_process_logging(*, component: str = "pal", level: int = logging.INFO,
+                              redactor: Callable[[object], str] | None = None) -> None:
+    policy = redact_service_log_text if redactor is None else redactor
     sink = str(os.environ.get(PAL_SERVICE_LOG_SINK_ENV) or "").strip() or _default_sink_for_platform()
     tag = _safe_log_tag(os.environ.get(PAL_SERVICE_LOG_TAG_ENV) or component)
     if sink == SERVICE_LOG_SINK_MACOS_UNIFIED and platform.system().lower() == "darwin":
-        _configure_macos_unified_logging(tag=tag, level=level)
+        _configure_macos_unified_logging(tag=tag, level=level, redactor=policy)
         return
     logging.basicConfig(level=level, format=_LOG_FORMAT, stream=sys.stderr, force=True)
-    _install_redacting_formatters()
+    _install_redacting_formatters(policy)
 
 
-def _configure_macos_unified_logging(*, tag: str, level: int) -> None:
+def _configure_macos_unified_logging(*, tag: str, level: int, redactor: Callable[[object], str]) -> None:
     try:
         import syslog
     except Exception:
         logging.basicConfig(level=level, format=_LOG_FORMAT, stream=sys.stderr, force=True)
-        _install_redacting_formatters()
+        _install_redacting_formatters(redactor)
         return
-    stdout = _SyslogTextStream(syslog_module=syslog, tag=tag, priority=syslog.LOG_INFO)
-    stderr = _SyslogTextStream(syslog_module=syslog, tag=tag, priority=syslog.LOG_ERR)
+    stdout = _SyslogTextStream(syslog_module=syslog, tag=tag, priority=syslog.LOG_INFO, redactor=redactor)
+    stderr = _SyslogTextStream(syslog_module=syslog, tag=tag, priority=syslog.LOG_ERR, redactor=redactor)
     sys.stdout = stdout
     sys.stderr = stderr
     logging.basicConfig(level=level, format=_LOG_FORMAT, stream=stderr, force=True)
-    _install_redacting_formatters()
+    _install_redacting_formatters(redactor)
 
 
 class _RedactingFormatter(logging.Formatter):
+    def __init__(self, fmt: str, *, redactor: Callable[[object], str] | None = None) -> None:
+        super().__init__(fmt)
+        self._redactor = redact_service_log_text if redactor is None else redactor
+
     def format(self, record: logging.LogRecord) -> str:
-        return redact_service_log_text(super().format(record))
+        try:
+            return self._redactor(super().format(record))
+        except Exception:
+            # Handler.handleError would print the original record and args.
+            return "[service log formatting refused]"
 
 
-def _install_redacting_formatters() -> None:
-    formatter = _RedactingFormatter(_LOG_FORMAT)
+def _install_redacting_formatters(redactor: Callable[[object], str]) -> None:
+    formatter = _RedactingFormatter(_LOG_FORMAT, redactor=redactor)
     for handler in logging.getLogger().handlers:
         handler.setFormatter(formatter)
 
@@ -159,10 +198,11 @@ def redact_service_log_text(value: object) -> str:
 
 
 class _SyslogTextStream(io.TextIOBase):
-    def __init__(self, *, syslog_module: Any, tag: str, priority: int) -> None:
+    def __init__(self, *, syslog_module: Any, tag: str, priority: int, redactor: Callable[[object], str]) -> None:
         self._syslog = syslog_module
         self._tag = _safe_log_tag(tag)
         self._priority = priority
+        self._redactor = redactor
         self._buffer = ""
         try:
             self._syslog.openlog(self._tag)
@@ -195,7 +235,7 @@ class _SyslogTextStream(io.TextIOBase):
         self._emit(line)
 
     def _emit(self, line: str) -> None:
-        text = redact_service_log_text(line.strip())
+        text = self._redactor(line.strip())
         if not text:
             return
         try:

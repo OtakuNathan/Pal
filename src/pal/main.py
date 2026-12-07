@@ -132,7 +132,11 @@ async def _run_resident(args: argparse.Namespace, native_core: bool) -> int:
         print(f"No configured Pal runtime found at {args.runtime_root}. "
               f"{RUNTIME_ROOT_HINT} Run pal setup for a new installation.", file=sys.stderr)
         return 2
-    configure_process_logging(component="pal")
+    from pal.foundation.service_logging import NativeServiceLogRedactor
+    from pal.core.native_backend import load_native_extension
+
+    redactor = NativeServiceLogRedactor(load_native_extension()) if native_core else None
+    configure_process_logging(component="pal", redactor=redactor)
     from pal.packages.process import runtime_lease
     from pal.llm.schema import LLMEndpointSchemaError
     with runtime_lease(args.runtime_root):

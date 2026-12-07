@@ -125,8 +125,8 @@ endif()
 
 # Searchable history masking is a passive owner operation; the native
 # shapes-only profile has no dependency on these rules or PCRE2.
-if(PAL_NATIVE_BUILD_RESIDENT_OWNER OR
-   (PAL_NATIVE_BUILD_IR AND (PAL_NATIVE_BUILD_APP OR PAL_NATIVE_BUILD_LIVE OR PAL_NATIVE_BUILD_TESTS)))
+if(PAL_NATIVE_BUILD_RESIDENT_OWNER OR PAL_NATIVE_BUILD_LIVE OR
+   (PAL_NATIVE_BUILD_IR AND (PAL_NATIVE_BUILD_APP OR PAL_NATIVE_BUILD_TESTS)))
     find_package(nlohmann_json 3.11 REQUIRED)
     find_path(PAL_NATIVE_PCRE2_INCLUDE_DIR NAMES pcre2.h REQUIRED)
     find_library(PAL_NATIVE_PCRE2_LIBRARY NAMES pcre2-8 REQUIRED)

@@ -14,6 +14,7 @@
 #include "../identity/projection.hpp"
 #include "identity_repository_binding.hpp"
 #include "pal_native/runtime_config.hpp"
+#include "../security/archive_redaction.hpp"
 #include "pal_native/resident_manifest.hpp"
 #include "../persistence/snapshot_transaction.hpp"
 #include "pal_native/memory_checkpoint_metadata.hpp"
@@ -269,6 +270,10 @@ plan_authenticated_archive_reconciliation(::pal::native_v1::persistence::archive
   WithoutGil unlock;
   return ::pal::native_v1::persistence::archive::admit_and_plan(std::move(value));
 }
+inline ::pal::native_v1::security::ArchiveRedaction redact_service_log(std::string text) {
+  WithoutGil unlock;
+  return ::pal::native_v1::security::redact_service_log(std::move(text));
+}
 inline ::pal::native_v1::config::LoadReceipt load_runtime_config(std::string path) {
   WithoutGil unlock;
   return ::pal::native_v1::config::load_runtime_config(std::move(path));
@@ -437,6 +442,7 @@ template <> struct py_backend::converter<pal_live::SessionPlacement> {
 #include "identity_projection_converters.hpp"
 #include "identity_repository_converters.hpp"
 #include "runtime_config_converters.hpp"
+#include "service_log_converters.hpp"
 #include "resident_manifest_converters.hpp"
 #include "memory_checkpoint_metadata_converters.hpp"
 #include "archive_plan_converters.hpp"
@@ -990,6 +996,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::ReplyStream::register_all(*state->context, module);
     portal::exports::IdentityRepository::register_all(*state->context, module);
     portal::exports::ResidentIdentity::register_all(*state->context, module);
+    portal::export_redact_service_log(*state->context, module, portal::pal_live::redact_service_log);
     portal::export_load_runtime_config(*state->context, module, portal::pal_live::load_runtime_config);
     portal::exports::RuntimeConfiguration::register_all(*state->context, module);
     portal::exports::ResidentManifest::register_all(*state->context, module);
@@ -1090,7 +1097,8 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "PERSISTENCE_V2_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_NATIVE_MASTER_KEY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_ASYNC_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "IDENTITY_PROJECTION_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "IDENTITY_REPOSITORY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "RESIDENT_IDENTITY_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "RUNTIME_CONFIG_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "RUNTIME_CONFIG_OWNER_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "SERVICE_LOG_REDACTION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "RUNTIME_CONFIG_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "RUNTIME_CONFIG_OWNER_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_RECOVERY_VIEW_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_SHELL_ENABLED", 1) != 0 ||

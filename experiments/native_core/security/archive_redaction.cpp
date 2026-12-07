@@ -165,14 +165,21 @@ ArchiveRedaction diagnostic_mask(std::string text, unsigned depth) {
 }
 }
 
-ArchiveRedaction redact_archive_text(std::string text) {
-  auto diagnostic = diagnostic_mask(std::move(text), 0);
-  if(auto* failure = std::get_if<Failure>(&diagnostic)) return *failure;
-  Masker mask{std::move(std::get<std::string>(diagnostic))};
+ArchiveRedaction redact_service_log(std::string text) {
+  Masker mask{std::move(text)};
   if(auto error = mask.replace(Rule::telegram_url, "<redacted>")) return *error;
   if(auto error = mask.replace(Rule::telegram_token, "bot<redacted>", false)) return *error;
   if(auto error = mask.replace(Rule::service_bearer, "<redacted>")) return *error;
   if(auto error = mask.replace(Rule::query, "<redacted>")) return *error;
+  return std::move(mask.text);
+}
+
+ArchiveRedaction redact_archive_text(std::string text) {
+  auto diagnostic = diagnostic_mask(std::move(text), 0);
+  if(auto* failure = std::get_if<Failure>(&diagnostic)) return *failure;
+  auto service = redact_service_log(std::move(std::get<std::string>(diagnostic)));
+  if(auto* failure = std::get_if<Failure>(&service)) return *failure;
+  Masker mask{std::move(std::get<std::string>(service))};
   if(auto error = mask.replace(Rule::pem, "[redacted private key]", false)) return *error;
   if(auto error = mask.replace(Rule::token, "[redacted credential]", false)) return *error;
   if(auto error = mask.replace(Rule::header, "[redacted]")) return *error;
