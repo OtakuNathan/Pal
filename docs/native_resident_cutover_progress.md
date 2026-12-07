@@ -2547,3 +2547,50 @@ modes, and verify that a pin survives replacement and destruction of
 its history owner. Standalone journal Memcheck: zero errors, zero
 definite/indirect/possible loss, 200 reachable bytes. No full stage
 acceptance, remote CI, push or production activation.
+
+## 2026-12-07 — Bounded checkpoint row streaming and typed cursor envelope
+
+Implementation `71ffe285`, isolated build source `e50dcdd4`.
+History checkpoint capture no longer builds a JSON array of all changed
+turn bodies. The owner derives the changed count and selection from the
+same indexed token facts, writes the exact fixed cursor envelope directly
+into a bounded native buffer, and uses the established IR/MessagePack
+library encoder on one changed row at a time. Unchanged bodies are not
+read. The sink refuses a write before its requested capacity would exceed
+the 256 MiB transfer bound; no partial receipt is published on failure.
+Reference cache ownership, complete/delta cursor semantics and bytes
+remain identical. Reset recovery's explicit cold reader uses the same
+bounded writer. Its independent counting proof is unchanged.
+
+The exception-disabled standalone driver compares complete, same,
+changed, appended, removed, foreign-table and active-draft captures to
+the prior whole-DOM encoder, byte for byte. It also exercises exact bound
+and one-byte-short rejection, array lengths 0/1/15/16/65535/65536,
+MessagePack string and unsigned integer size classes, UTF-8, NUL and
+maximum 64-bit tokens. No new state machine or on-disk schema.
+
+Actual extension and driver rebuilt; 307 focused pytest passed without
+skips; eight native CTests passed. Standalone turn-table Memcheck:
+zero errors and zero definite/indirect/possible loss, 4,424 reachable
+bytes. No full stage acceptance, production activation or remote CI.
+
+Matched local benchmark, five alternating fresh processes per version
+and case, 96 turns of 256 KiB text each (24 MiB). Old vs final new
+capture, measuring before explicit diagnostic byte materialization:
+
+| Case | Old median ms | New median ms | Old / new payload bytes |
+| --- | ---: | ---: | ---: |
+| Complete | 17.9325 | 9.8061 | 25,186,769 / 25,186,769 |
+| One changed turn | 0.1993 | 0.1383 | 264,299 / 264,299 |
+| No changed turn | 0.1199 | 0.0518 | 1,947 / 1,947 |
+
+Full capture median additional current RSS 49.38 -> 25.34 MiB,
+additional VmHWM 57.09 -> 32.82 MiB. The earlier row-stream-only
+version regressed warm capture slightly; the fixed typed envelope
+removed that regression. Reproduction
+`experiments/native_core/history/benchmark_checkpoint_capture.py`,
+raw data `build/native-cutover-channel-record/checkpoint-stream-typed-benchmark.jsonl`.
+Old binary copy removed. These are synthetic native capture measurements,
+not end-to-end resident or model throughput claims.
+
+General checkpoint coordinator and cold restore ownership still remain.

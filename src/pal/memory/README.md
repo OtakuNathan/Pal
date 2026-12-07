@@ -351,3 +351,9 @@ storage command rather than round-tripping through Python bytes.
 Only explicit cold portable restore or diagnostics materialize the
 payload as bytes. Retrying a capture and durable cursor acknowledgement
 retain their existing semantics; the on-disk format is unchanged.
+
+Native checkpoint capture streams changed records into a bounded
+MessagePack buffer, with the fixed cursor envelope authored from typed
+index facts directly. The old canonical per-row encoder and exact
+cursor semantics remain; no complete changed-record DOM is constructed.
+The same bounded writer is used for explicit cold reset recovery.
