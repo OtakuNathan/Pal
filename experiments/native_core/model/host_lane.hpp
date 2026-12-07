@@ -78,6 +78,10 @@ struct HostStreamAccess {
   bool poll = false;
   HostNumber heartbeat_token{}; // one-time first-pull authority
 };
+struct LogicalJoinReceipt {
+  HostNumber root{}, count{};
+  std::optional<budget::Admission> admission{};
+};
 struct RecoveryCountBinding {
   RecoveryBindingRef binding;
   std::uint64_t ticket;
@@ -100,7 +104,9 @@ class HostStreams {
     std::optional<budget::RecoverySeed> recovery_seed;
     std::optional<LeftAccess> recovery_left, capture_left;
     std::optional<RecoveryCountBinding> recovery_count;
-    HostNumber heartbeat_token{}, generation_call{};
+    HostNumber heartbeat_token{}, generation_call{}, generation_count_call{};
+    std::optional<budget::Admission> generation_count_admission{};
+    bool generation_count_seen = false;
     bool host_anchor_only = false;
     std::optional<anchor::Candidate> anchor_candidate;
     std::optional<anchor::Attempt> anchor_attempt;
@@ -149,7 +155,8 @@ public:
                                     HostNumber heartbeat_token = {}, std::string recovery_endpoint = {}, std::optional<Generate> origin = {},
                                     std::optional<RecoveryPermit> continuation = {}, std::optional<budget::RecoverySeed> recovery_seed = {},
                                     std::optional<RecoveryCountBinding> recovery_count = {}, std::optional<LeftAccess> recovery_left = {},
-                                    std::optional<LeftAccess> capture_left = {}, std::optional<anchor::Candidate> candidate = {}) {
+                                    std::optional<LeftAccess> capture_left = {}, std::optional<anchor::Candidate> candidate = {},
+                                    HostNumber generation_count_call = {}) {
     if(!service || !next_ || entries_.size() >= capacity_) return {};
     auto number = next_++;
     auto compact_effect = submission;
@@ -167,6 +174,7 @@ public:
     where->second.recovery_origin = std::move(origin);
     where->second.recovery_attempt = std::move(continuation);
     where->second.generation_call = {recovery_seed && recovery_seed->facts ? recovery_seed->facts->generation_call : 0};
+    where->second.generation_count_call = generation_count_call;
     where->second.recovery_seed = std::move(recovery_seed);
     where->second.recovery_count = std::move(recovery_count);
     where->second.recovery_left = std::move(recovery_left);
@@ -268,8 +276,17 @@ public:
       return HostObservation(std::move(value));
     }
     if(auto* terms = std::get_if<HostCountPolicy>(&found->second.payload)) {
-      if(auto* count = std::get_if<Counted>(&value)) return settle_count<Observed>(*terms, count->input_tokens, Extent::submitted);
-      if(auto* failure = std::get_if<Failure>(&value)) return settle_failed_count<Observed>(*terms, std::move(*failure));
+      if(found->second.generation_count_call.value && !std::holds_alternative<Activity>(value)) {
+        if(found->second.generation_count_seen) return invalid("native generation count terminal already observed");
+        found->second.generation_count_seen = true;
+      }
+      auto remember = [&entry = found->second](Observed result) -> Observed {
+        if(entry.generation_count_call.value)
+          if(auto* settled = std::get_if<budget::CountSettlement>(&result)) entry.generation_count_admission = settled->admission;
+        return result;
+      };
+      if(auto* count = std::get_if<Counted>(&value)) return remember(settle_count<Observed>(*terms, count->input_tokens, Extent::submitted));
+      if(auto* failure = std::get_if<Failure>(&value)) return remember(settle_failed_count<Observed>(*terms, std::move(*failure)));
       if(std::holds_alternative<Activity>(value) || std::holds_alternative<Cancelled>(value)) return HostObservation(std::move(value));
       return invalid("unexpected observation for budget count");
     }
@@ -371,7 +388,7 @@ public:
     if(found == entries_.end() || !found->second.phase.dispatch<HostStreamMachine::Event::CloseFailed>())
       host_invariant("native model stream close failure invariant");
   }
-  HostNumber join(HostNumber number, bool accepted = false) noexcept {
+  LogicalJoinReceipt join(HostNumber number, bool accepted = false) noexcept {
     auto found = entries_.find(number.value);
     if(found == entries_.end() || !found->second.phase.dispatch<HostStreamMachine::Event::Join>()) host_invariant("native model stream join invariant");
     if(accepted && found->second.anchor_attempt && found->second.anchor_read)
@@ -382,7 +399,7 @@ public:
     if(auto& count = found->second.recovery_count; count && !count->binding->budget_joined(count->ticket))
       host_invariant("native recovery count physical join lost ticket");
     if(auto id = found->second.compact_effect(); id && !compacts.join_physical(*id, number.value)) host_invariant("native compact carrier join ticket changed");
-    auto call = found->second.generation_call;
+    auto call = LogicalJoinReceipt{found->second.generation_call, found->second.generation_count_call, found->second.generation_count_admission};
     entries_.erase(found);
     return call;
   }
@@ -483,6 +500,30 @@ class ModelHostState {
     auto* exact = std::get_if<HostNumber>(&found->second.root_effect);
     if(!exact || exact->value != carrier.value) host_invariant("native generation carrier join changed identity");
     found->second.root_effect = std::monostate{};
+  }
+  void join_generation_effect(LogicalJoinReceipt receipt, HostNumber number) noexcept {
+    join_generation_carrier(receipt.root, number);
+    if(!receipt.count.value) return;
+    auto found = generation_calls_.find(receipt.count.value);
+    if(found == generation_calls_.end() || !found->second.budget.busy() || found->second.budget.carrier.value != number.value)
+      host_invariant("native generation count join changed identity");
+    auto& gate = found->second.budget;
+    gate.carrier = {};
+    if(!gate.verdict(receipt.admission)) host_invariant("native generation count join omitted verdict");
+  }
+  void settle_generation_count_opening(HostNumber call, HostBudgetOpening const& result) noexcept {
+    if(!call.value) return;
+    auto found = generation_calls_.find(call.value);
+    if(found == generation_calls_.end() || !found->second.budget.busy() || found->second.budget.carrier.value)
+      host_invariant("native generation count opening credit changed");
+    auto& gate = found->second.budget;
+    if(auto* opened = std::get_if<HostOpened>(&result)) {
+      if(!opened->id.value) host_invariant("native count omitted carrier");
+      gate.carrier = opened->id;
+      return;
+    }
+    auto* settled = std::get_if<budget::CountSettlement>(&result);
+    if(!gate.verdict(settled ? settled->admission : std::nullopt)) host_invariant("native generation count opening refused verdict");
   }
   void release_generation_recovery(HostNumber call, HostNumber recovery) noexcept {
     if(!call.value) return;
@@ -872,9 +913,23 @@ public:
     auto found = generation_calls_.find(id.value);
     return found != generation_calls_.end() && found->second.preparing() && found->second.endpoint == endpoint && found->second.generation == generation;
   }
-  bool claim_generation_call(HostNumber id, std::string_view endpoint, std::uint64_t generation) noexcept {
+  bool can_prepare_generation_call(HostNumber id, std::string_view endpoint, std::uint64_t generation) const noexcept {
+    return admit_generation_call(id, endpoint, generation) && generation_calls_.find(id.value)->second.budget.unprepared();
+  }
+  bool seal_generation_budget(HostNumber id, budget::PreparedGeneration const& prepared) noexcept {
+    if(!id.value || !prepared.budget.count.plan.measured) return true;
+    auto found = generation_calls_.find(id.value);
+    if(found == generation_calls_.end() || !prepared.input || !prepared.input->recovery || !prepared.input->recovery->facts) return false;
+    auto const& policy = prepared.budget.count.plan.policy;
+    auto const& seed = *prepared.input;
+    if(!seed.catalog || !can_prepare_generation_call(id, seed.endpoint, seed.catalog->generation) || seed.recovery->facts->generation_call != id.value)
+      return false;
+    return found->second.budget.prepare(seed.right, seed.recovery->facts, bool(policy.terms), policy.admission);
+  }
+  bool claim_generation_call(HostNumber id, std::string_view endpoint, std::uint64_t generation, budget::RecoveryFactsRef exact) noexcept {
     if(!admit_generation_call(id, endpoint, generation)) return false;
     auto& call = generation_calls_.find(id.value)->second;
+    if(!call.budget.ready(std::move(exact))) return false;
     if(!call.phase.dispatch<generation_call::Machine::Event::Start>()) return false;
     call.root_effect = generation_call::OpeningCredit{};
     return true;
@@ -918,6 +973,7 @@ public:
                 if(route.code != HostCatalogCode::ok || !route.endpoint || *route.endpoint != call.endpoint) return {Code::stale};
                 if(!call.phase.template dispatch<Event::Reopen>()) return {Code::invalid};
                 call.generation = value.generation;
+                call.budget = generation_call::BudgetGate{};
                 return {Code::ok, Action::admitted, value.id, call.endpoint};
               } else {
                 if(call.busy()) return {Code::busy};
@@ -1632,7 +1688,8 @@ public:
   }
   template <class Done> void generate_retained_with_call(HostGenerate input, Done done, ir::RequestRef right) {
     auto call = HostNumber{input.recovery_budget && input.recovery_budget->facts ? input.recovery_budget->facts->generation_call : 0};
-    if(call.value && (!input.recovery.capture || !input.catalog || !claim_generation_call(call, input.input.endpoint, input.catalog->generation))) {
+    if(call.value && (!input.recovery.capture || !input.catalog ||
+                      !claim_generation_call(call, input.input.endpoint, input.catalog->generation, input.recovery_budget->facts))) {
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native generation call admission changed")));
       return;
     }
@@ -2214,6 +2271,18 @@ public:
     found->second->busy = true;
     drive_compact_program(id, input.submit, std::move(done));
   }
+  template <class Done> void prepare_retained_scored_count(HostAux input, HostCountPolicy terms, ir::RequestRef retained, ir::RequestRef original, Done done) {
+    auto call = input.generation_count_call;
+    if(call.value && (!input.catalog || !admit_generation_call(call, input.input.endpoint, input.catalog->generation) ||
+                      !generation_calls_.find(call.value)->second.budget.claim_count(std::move(original)))) {
+      done(HostBudgetOpening(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native generation count admission changed")));
+      return;
+    }
+    prepare_scored_count(std::move(input), terms, std::move(retained), [this, call, done = std::move(done)](HostBudgetOpening result) mutable {
+      settle_generation_count_opening(call, result);
+      done(std::move(result));
+    });
+  }
   template <class Done> void prepare_scored_count(HostAux input, HostCountPolicy terms, ir::RequestRef retained, Done done) {
     prepare_aux(
         std::move(input),
@@ -2284,8 +2353,9 @@ public:
              });
       return;
     }
-    auto number = streams_.write(
-        [service, poll = input.poll, terms, submission](HostStreams& streams) mutable { return streams.prepare(std::move(service), poll, terms, submission); });
+    auto number = streams_.write([service, poll = input.poll, terms, submission, count = input.generation_count_call](HostStreams& streams) mutable {
+      return streams.prepare(std::move(service), poll, terms, submission, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, count);
+    });
     if(!number) {
       done(HostAuxResult(host_failure(FailureKind::unavailable)));
       return;
@@ -2566,7 +2636,7 @@ public:
       slot->attempt.request_cancel();
       slot->attempt.retire(true);
       retries_.erase(number.value);
-      join_generation_carrier(streams_.write([number](HostStreams& streams) { return streams.join(number); }), number);
+      join_generation_effect(streams_.write([number](HostStreams& streams) { return streams.join(number); }), number);
       done(CloseResult(Joined{}));
       return;
     }
@@ -2590,7 +2660,7 @@ public:
                  slot->attempt.retire(true);
                  retries_.erase(number.value);
                }
-               join_generation_carrier(
+               join_generation_effect(
                    streams_.write([number, disposition](HostStreams& streams) { return streams.join(number, disposition == GenerationDisposition::accept); }),
                    number);
                if(joined->carrier) {
@@ -3134,8 +3204,8 @@ public:
              request.resolved_policy || (request.surface && request.surface->policy.max_output_tokens) ||
              (profile && (profile->generation != input.policy.generation || profile->configuration != input.policy.digest)) ||
              (input.compact && (!input.retain_input || input.retain_usage || input.budget.limits.verify)) ||
-             (input.generation_call.value &&
-              (!input.retain_input || input.compact || !state.admit_generation_call(input.generation_call, input.policy.endpoint, input.policy.generation)))) {
+             (input.generation_call.value && (!input.retain_input || input.compact ||
+                                              !state.can_prepare_generation_call(input.generation_call, input.policy.endpoint, input.policy.generation)))) {
             done(HostCataloguePrepared{{HostCatalogCode::invalid}});
             return;
           }
@@ -3160,20 +3230,28 @@ public:
             target.thinking_selection = resolved.thinking_selection;
             target.reasoning_context = resolved.reasoning_context;
           } else request.resolved_policy = resolved;
-          measure_planned(state, std::move(input.budget), input.retain_usage, input.retain_input,
-                          [&state, admission = std::move(admission), compact = std::move(input.compact),
-                           done = std::move(done)](budget::PreparedGeneration prepared) mutable {
-                            if(compact && prepared.input) {
-                              auto started = state.begin_compact({*prepared.input, compact->pending, compact->tail, std::move(compact->replay)});
-                              if(auto* failure = std::get_if<Failure>(&started)) {
-                                done(HostCataloguePrepared{std::move(admission), {}, {0}, std::move(*failure)});
-                                return;
-                              }
-                              done(HostCataloguePrepared{std::move(admission), std::move(prepared), std::get<compact::AttemptId>(started)});
-                              return;
-                            }
-                            done(HostCataloguePrepared{std::move(admission), std::move(prepared)});
-                          });
+          measure_planned(
+              state, std::move(input.budget), input.retain_usage, input.retain_input,
+              [&state, call = input.generation_call, admission = std::move(admission), compact = std::move(input.compact),
+               done = std::move(done)](budget::PreparedGeneration prepared) mutable {
+                if(call.value && !state.seal_generation_budget(call, prepared)) {
+                  done(HostCataloguePrepared{std::move(admission),
+                                             {},
+                                             {0},
+                                             host_failure(FailureKind::invalid_request, Extent::not_submitted, "native generation measurement seal refused")});
+                  return;
+                }
+                if(compact && prepared.input) {
+                  auto started = state.begin_compact({*prepared.input, compact->pending, compact->tail, std::move(compact->replay)});
+                  if(auto* failure = std::get_if<Failure>(&started)) {
+                    done(HostCataloguePrepared{std::move(admission), {}, {0}, std::move(*failure)});
+                    return;
+                  }
+                  done(HostCataloguePrepared{std::move(admission), std::move(prepared), std::get<compact::AttemptId>(started)});
+                  return;
+                }
+                done(HostCataloguePrepared{std::move(admission), std::move(prepared)});
+              });
         },
         {{HostCatalogCode::closed}}, {{HostCatalogCode::busy}});
   }
@@ -3227,8 +3305,8 @@ private:
                                  measured.catalog});
       std::optional<budget::CountSeed> seed;
       if(plan.policy.terms)
-        seed.emplace(
-            budget::CountSeed{std::move(measured.endpoint), std::move(measured.right), *plan.policy.terms, measured.active_input, std::move(measured.catalog)});
+        seed.emplace(budget::CountSeed{std::move(measured.endpoint), std::move(measured.right), *plan.policy.terms, measured.active_input,
+                                       std::move(measured.catalog), measured.recovery ? measured.recovery->generation_call : 0});
       done(budget::PreparedGeneration{{{std::move(plan), std::move(seed)}, std::move(measured.usage)}, std::move(generation)});
     });
   }
@@ -3661,12 +3739,14 @@ private:
                  input.poll,
                  std::move(input.left),
                  std::move(input.seed.catalog)};
+    if constexpr(requires { input.seed.generation_call; }) args.generation_count_call = {input.seed.generation_call};
     return open_count(std::move(args), terms, std::move(input.seed.right), std::move(input.projection));
   }
 
   HostBudgetOpening open_count(HostAux request, HostCountPolicy terms, ir::RequestRef retained = {}, CountProjection projection = {}) noexcept {
     return open_stream<HostBudgetOpening>(std::move(request), [terms, retained = std::move(retained),
                                                                projection = std::move(projection)](ModelHostState& state, HostAux args, auto done) mutable {
+      auto original = retained;
       if(retained) {
         auto wire = project_measured_input(std::move(retained), std::move(projection));
         if(auto* failure = std::get_if<Failure>(&wire)) {
@@ -3675,7 +3755,7 @@ private:
         }
         retained = std::move(std::get<ir::RequestRef>(wire));
       }
-      state.prepare_scored_count(std::move(args), terms, std::move(retained), std::move(done));
+      state.prepare_retained_scored_count(std::move(args), terms, std::move(retained), std::move(original), std::move(done));
     });
   }
 

@@ -804,3 +804,122 @@ def test_catalogue_terminal_usage_matches_portable(native_module, tmp_path, monk
         native.close()
         oracle.close()
         fixture.close()
+
+
+@pytest.mark.parametrize("count_mode", ["local_over", "provider_fits", "provider_over", "provider_unobserved"])
+def test_native_generation_budget_seal_rejects_unadmitted_retained_seed(native_module, count_mode):
+    """A caller cannot cross the budget gate even with an authentic native seed."""
+    from dataclasses import replace
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import json
+    import threading
+    from pal.llm.native_model_service import GenerationCallCode, NativeBudgetCounted, NativeComplete, NativeFailure
+
+    sent = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            sent.append(self.path)
+            if self.path.endswith("/input_tokens"):
+                value = {"input_tokens": 9000 if count_mode == "provider_over" else 1}
+            else:
+                value = {"id": "fixture", "model": "model", "status": "completed",
+                         "output": [{"type": "message", "role": "assistant",
+                                     "content": [{"type": "output_text", "text": "ok"}]}],
+                         "usage": {"input_tokens": 41, "output_tokens": 1}}
+            data = json.dumps(value).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    host = NativeModelHost(native_module)
+    config = NativeEndpointConfig("a", "model", f"http://127.0.0.1:{server.server_port}/v1",
+                                  "openai_response", "fixture", options={"count_input": True}, direct=True)
+    local = count_mode == "local_over"
+    request = LLMRequestIR((LLMMessageIR(MessageRole.USER,
+                           (TextPartIR("bounded input " * 4000 if local else "hello"),), message_id="u"),),
+                           (), GenerationPolicyIR(128))
+    policy = ("openai_response", "a", "model", "origin", (("openai_response", "a", "model"),),
+              (), ("low", "high"), False)
+    row = (*facts("a"), policy, (4096, 0, None, "low"), (4096, 0, 1, 1, True),
+           (False, False, False, False, False, False, False, True))
+    try:
+        assert host.configure_catalog(0, (row,)).code is NativeCatalogCode.OK
+        call = host.generation_call((0, 1, "a", False, True))
+        assert call.code is GenerationCallCode.OK
+        decision, guard, raw = host.prepare_catalogue_request(
+            "a", "d", 1, "", "", request, (128, 3, 0, 0, False, 0, 0),
+            NativeCatalogueBudgetLimits(0, not local, False), authorized_output_ceiling=None,
+            persist=False, check_route=True, check_history=True, effort_updates=False,
+            retain_usage=False, retain_generate=True, compact_preparation=None, generation_call=call.identity)
+        assert guard is not None and raw is not None
+        effective = replace(request, policy=GenerationPolicyIR(128, thinking_level=ThinkingLevel.LOW))
+        budget = host.catalogue_budget_receipt("a", "", "", effective, raw, retain_usage=False, retain_generate=True)
+        assert budget.generation_input is not None and budget.plan is not None
+
+        def submit():
+            return host.generate("a", effective, "fixture", stream=False, timeout_ms=3000,
+                                 config=config, generation_input=budget.generation_input,
+                                 retain_recovery_binding=True)
+
+        def refuses():
+            with pytest.raises(NativeModelError) as failure:
+                unexpected = submit()
+                host.close_stream(unexpected.stream_id)
+            assert failure.value.failure.extent is SubmissionExtent.NOT_SUBMITTED
+            assert failure.value.failure.diagnostic == "native generation call admission changed"
+
+        if not local:
+            assert budget.plan.terms is not None
+        refuses()
+        assert not sent
+        if local:
+            assert budget.plan.advice is not None and budget.plan.advice.compact_required
+        else:
+            opened = host.open_retained_count(effective, budget.plan, config, timeout_ms=3000, poll=False,
+                                              left=None, skip=0, preamble="", leading=(), active=None)
+            assert not isinstance(opened, NativeBudgetCounted)
+            assert host.generation_call((3, call.identity)).code is GenerationCallCode.BUSY
+            refuses()
+            if count_mode != "provider_unobserved":
+                for _ in range(20):
+                    counted = host.next(opened.stream_id)
+                    if isinstance(counted, NativeBudgetCounted):
+                        break
+                assert isinstance(counted, NativeBudgetCounted)
+                assert counted.advice is not None
+                assert counted.advice.compact_required == (count_mode == "provider_over")
+                refuses()  # A result is not a physical join.
+            host.close_stream(opened.stream_id)
+            if count_mode == "provider_fits":
+                generation = submit()
+                try:
+                    for _ in range(20):
+                        result = host.next(generation.stream_id)
+                        if isinstance(result, (NativeComplete, NativeFailure)):
+                            break
+                    assert isinstance(result, NativeComplete)
+                finally:
+                    host.close_stream(generation.stream_id)
+                pin = result.response.native_generation_terminal
+                assert pin is not None
+                pin.release()
+                assert sent == ["/v1/responses/input_tokens", "/v1/responses"]
+            else:
+                refuses()
+                assert all(path.endswith("/input_tokens") for path in sent)
+        assert host.generation_call((3, call.identity)).code is GenerationCallCode.OK
+    finally:
+        host.close()
+        server.shutdown()
+        server.server_close()
+        worker.join(2)

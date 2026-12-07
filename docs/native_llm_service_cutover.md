@@ -962,3 +962,46 @@ catalogue identities rather than consuming that budget seal. This is an
 ownership correctness gate, not a microbenchmark. The broader resident
 plan's no-Python-LLMRuntime-import gate remains unproved. Do not mark the
 full LLM Service migration or release qualification complete yet.
+
+## Initial budget authority joins the native generation call
+
+The ordinary catalogue Generation owner now seals its own measured input
+and the original immutable recovery facts. A local policy verdict is
+terminal admission, while a provider-count plan leaves the call unready.
+The retained count ticket carries the logical call identity; only that
+call's original measured request can claim its single count opening.
+A provider count observation alone does not grant generation authority.
+The exact physical stream join publishes the native count verdict; an
+unobserved count or a missing required verdict cannot authorize generation.
+An immediate native conservative count settlement uses the same gate
+without inventing a physical carrier. Retirement/failure settlement is
+busy while the count opening/physical carrier is outstanding.
+
+Generation admission consumes the ready gate together with the exact
+immutable recovery facts and the existing route/catalogue checks. Compact
+required and refused are not generation-authorizing terminals; a
+permitted fresh catalogue generation resets the gate only after the
+existing native refresh transition. Unbound preflight probes and the
+compaction-source count API retain their separate contracts. No Python
+wire change is required; the native capsules carry the count identity.
+Host ABI 116; unchanged shape ABI.
+
+The count gate is defined in `generation_budget_phase.inc` (Jacquard).
+The accompanying bounded product model separates the opening, observed
+verdict and physical join, and checks seed identity, admission, exact
+join and retirement. Actual TLC passed both generated topology and
+product with six expected guard-removal counterexamples. Runtime
+payload/physical identity checks remain C++ obligations, covered by
+direct retained-seed tests with a synthetic loopback provider, including
+local compact required, count pending, observed-but-unjoined count,
+count fit after join, over-budget count, and unobserved count close.
+All four new cases passed. The focused module set passed 148 tests
+without skips, mypy passed all 120 contract files, and the budget-book,
+usage-ledger and host-delay CTests passed. The actual private operator
+test passed both native and portable variants with the new gate.
+
+The remaining acceptance work is the final expanded module suite and
+independent legacy process comparison on the private candidate, followed
+by the ownership/evidence audit. This is not a release or live activation;
+the surrounding resident integration and its no-Python-import gate
+remain separately scoped.

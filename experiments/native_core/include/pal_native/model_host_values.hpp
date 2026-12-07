@@ -362,6 +362,7 @@ struct CountSeed {
   CountTerms terms;
   ir::ActiveInput active_input{};
   std::optional<replay::CatalogBinding> catalog{};
+  std::uint64_t generation_call = 0;
 };
 struct CountPlan {
   Planned plan;
@@ -687,6 +688,7 @@ struct HostAux {
   bool poll = false;
   std::optional<LeftAccess> left;
   std::optional<replay::CatalogBinding> catalog{};
+  HostNumber generation_count_call{};
 };
 using HostAuxResult = std::variant<HostOpened, Counted, Failure, MountReply, CompactionEvidence, compact::Step>;
 struct HostBudgetCount {

@@ -134,6 +134,34 @@ def main() -> int:
             "--check", "--terminals", '{"Closed"}')
         check(call_phase, call_phase.stem)
         check(call_safety, call_safety.stem, extra_support=call_phase)
+        budget_phase = SPEC / "ModelGenerationBudgetPhase.tla"
+        budget_safety = SPEC / "ModelGenerationBudgetSafety.tla"
+        budget_emitter = work / budget_phase.stem
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="generation_budget_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", budget_emitter)
+        run(sys.executable, tool, "generate", "--emitter", budget_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Ready", "Compact", "Refused"}')
+        check(budget_phase, budget_phase.stem)
+        check(budget_safety, budget_safety.stem, extra_support=budget_phase)
+        budget_mutants = (
+            ("generation_budget_unadmitted", r'/\ ~sent /\ state="Ready"', r'/\ ~sent', "AdmittedOnly"),
+            ("generation_budget_foreign_seed", r"/\ usedSeed'=seed", "", "ExactSeed"),
+            ("generation_budget_foreign_count", r"/\ countedSeed'=seed", "", "ExactSeed"),
+            ("generation_budget_foreign_join", r"/\ joinReceipt'=1", "", "PhysicalJoin"),
+            ("generation_budget_retire_counting", r'/\ state # "Counting"', "", "NoRetiredCount"),
+            ("generation_budget_missing_verdict", r"""/\ event'=IF observed="none" THEN "Refuse" ELSE observed""", r"/\ event'=" + '"Fits"', "CountVerdict"),
+        )
+        for name, before, after, invariant in budget_mutants:
+            path = work / name
+            path.mkdir()
+            source = budget_safety.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / budget_safety.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=budget_phase)
         carrier_safety = SPEC / "ModelGenerationCallCarrierSafety.tla"
         check(carrier_safety, carrier_safety.stem, extra_support=call_phase)
         carrier_mutants = (
