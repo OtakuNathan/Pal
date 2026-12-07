@@ -531,8 +531,9 @@ def test_native_archive_rows_have_canonical_order_before_python(table_factory, u
     assert raw == conversation_records(turns)
 
 
+@pytest.mark.parametrize("async_mode", [False, True])
 def test_native_reset_archive_stages_exact_capture_before_clearing_history(
-    native_module, table_factory, tmp_path, monkeypatch,
+    native_module, table_factory, tmp_path, monkeypatch, async_mode,
 ):
     import json
     from pal.memory.persistence.checkpoint import atomic_json
@@ -561,11 +562,12 @@ def test_native_reset_archive_stages_exact_capture_before_clearing_history(
     owned = []
     references = SimpleNamespace(new_owner=object, own=lambda _, values: owned.append(tuple(values)), release=lambda *_: None)
     context = SimpleNamespace(require_port=lambda _: memory, execution_runtime=SimpleNamespace(result_snapshots=references))
-    journal = NativeMappedJournalStore(tmp_path, native_module)
+    journal = NativeMappedJournalStore(tmp_path, native_module, async_mode=async_mode)
     outbox = NativeArchiveOutbox(tmp_path, native_module)
     atomic_json(tmp_path / "data/core/history-layout.json", {"schema_version": 1, "phase": "done"})
     owner = ResidentHistory(tmp_path, context, [], coordinator=coordinator, spec_hash=lambda: "spec",
-                            journal_store=journal, archive_planner=NativeArchivePlanner(native_module),
+                            journal_store=journal, native_async_store=journal if async_mode else None,
+                            archive_planner=NativeArchivePlanner(native_module),
                             archive_range_writer=NativeArchiveBatchWriter(tmp_path, native_module), archive_outbox=outbox)
     def forbidden(*args, **kwargs):
         pytest.fail("native reset materialized or reconstructed searchable archive rows")
@@ -589,7 +591,12 @@ def test_native_reset_archive_stages_exact_capture_before_clearing_history(
             patch.setattr("pal.memory.persistence.owner.materialize_reset_recovery", forbidden)
             patch.setattr("pal.memory.persistence.contracts.NativeResetRecovery.read", forbidden)
             with monkeypatch.context() as fail:
-                fail.setattr(owner.archives, "stage_prepared", lambda _: (_ for _ in ()).throw(OSError("stage refused")))
+                if async_mode:
+                    async def refuse(*args):
+                        raise OSError("stage refused")
+                    fail.setattr(owner.archives, "stage_prepared_async", refuse)
+                else:
+                    fail.setattr(owner.archives, "stage_prepared", lambda _: (_ for _ in ()).throw(OSError("stage refused")))
                 with pytest.raises(OSError, match="stage refused"):
                     asyncio.run(owner.reset_async())
             with monkeypatch.context() as oracle:
@@ -603,7 +610,21 @@ def test_native_reset_archive_stages_exact_capture_before_clearing_history(
                 actual_stage(prepared)
                 name, = outbox.inventory()
                 staged.append(outbox.read(name))
-            patch.setattr(owner.archives, "stage_prepared", stage)
+            if async_mode:
+                actual_async_stage = owner.archives.stage_prepared_async
+                async def stage_async(lane, prepared):
+                    assert not isinstance(prepared, (str, bytes, list, tuple, dict))
+                    await actual_async_stage(lane, prepared)
+                    name, = outbox.inventory()
+                    staged.append(outbox.read(name))
+                patch.setattr(owner.archives, "stage_prepared_async", stage_async)
+                patch.setattr(owner.archives, "stage_prepared", forbidden)
+                patch.setattr(owner.archives, "set_reset_target", forbidden)
+                patch.setattr(owner.archives, "pending_count", forbidden)
+                patch.setattr(owner.archives, "reconcile", forbidden)
+                patch.setattr(asyncio, "to_thread", forbidden)
+            else:
+                patch.setattr(owner.archives, "stage_prepared", stage)
             reset = coordinator.reset
             async def reset_after_receipt(reason):
                 assert len(staged) == 1

@@ -230,9 +230,13 @@ class NativeArchiveOutbox:
 
         return payload
 
-    def stage(self, batch: dict[str, Any], *, ranges: bool) -> None:
+    @staticmethod
+    def stage_command(batch: dict[str, Any], *, ranges: bool) -> tuple[str, bytes, int, bool]:
         payload = json.dumps(batch, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        self._check(self._bind(write=True).stage((batch["operation_id"], payload, int(time.time()), ranges)), committed=True)
+        return batch["operation_id"], payload, int(time.time()), ranges
+
+    def stage(self, batch: dict[str, Any], *, ranges: bool) -> None:
+        self._check(self._bind(write=True).stage(self.stage_command(batch, ranges=ranges)), committed=True)
 
     def stage_prepared(self, prepared: object, *, ranges: bool) -> None:
         self._check(self._bind(write=True).stage_prepared((prepared, ranges)), committed=True)

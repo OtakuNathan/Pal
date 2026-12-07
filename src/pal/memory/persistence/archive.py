@@ -7,12 +7,13 @@ import json
 import os
 from pathlib import Path
 import threading
+import time
 from typing import Any, Sequence, Awaitable, Callable
 
 from pal.foundation.encryption import EncryptedJsonEnvelopeCodec
 from pal.memory.persistence.checkpoint import atomic_json
 from pal.memory.persistence.journal_wire import JournalCode, MappedJournalError
-from pal.memory.persistence.contracts import NativeCheckpointShell, ArchiveLaneJoin
+from pal.memory.persistence.contracts import NativeCheckpointShell, ArchiveLaneJoin, ArchiveWriteJoin, AsyncResidentJournalPort
 from pal.memory.persistence.conversation import ConversationTextJournal, records_from_memory_payload
 from pal.memory.persistence.migration import migrate_history
 from pal.memory.persistence.native_archive_plan import ArchiveDecision, ArchiveDisposition, NativeArchivePlanner, RecordKey
@@ -158,6 +159,44 @@ class HistoryArchiveStore:
             if self._outbox is None:
                 raise RuntimeError("native archive preparation has no native outbox owner")
             self._outbox.stage_prepared(prepared, ranges=self._range_writer is not None)
+
+    @staticmethod
+    def _join_transport(code: int, system: int, cancelled: bool) -> None:
+        if code != JournalCode.OK:
+            raise MappedJournalError(JournalCode(code), system=system)
+        if cancelled:
+            raise asyncio.CancelledError
+
+    def _accept_archive_write(self, result: ArchiveWriteJoin) -> None:
+        if self._outbox is None:
+            raise RuntimeError("archive lane requires its native outbox contract")
+        self._outbox._check(result.receipt, committed=True)
+        self._join_transport(result.transport_code, result.system, result.cancelled)
+
+    async def stage_async(self, lane: AsyncResidentJournalPort, batch: dict) -> None:
+        if self._outbox is None:
+            raise RuntimeError("archive lane requires its native outbox contract")
+        command = self._outbox.stage_command(batch, ranges=self._range_writer is not None)
+        self._accept_archive_write(await lane.stage_archive_async(command))
+
+    async def stage_prepared_async(self, lane: AsyncResidentJournalPort, prepared: object) -> None:
+        if self._outbox is None:
+            raise RuntimeError("native archive preparation has no native outbox owner")
+        self._accept_archive_write(await lane.stage_archive_prepared_async((prepared, self._range_writer is not None)))
+
+    async def set_reset_target_async(self, lane: AsyncResidentJournalPort, operation: str, target: str) -> None:
+        if self._outbox is None:
+            raise RuntimeError("archive lane requires its native outbox contract")
+        self._accept_archive_write(await lane.target_archive_async((operation, target, int(time.time()))))
+
+    async def pending_count_async(self, lane: AsyncResidentJournalPort) -> int:
+        if self._outbox is None:
+            raise RuntimeError("archive lane requires its native outbox contract")
+        joined = await lane.inventory_archive_async()
+        receipt, names = joined.receipt
+        self._outbox._check(receipt)
+        self._join_transport(joined.transport_code, joined.system, joined.cancelled)
+        return len(names)
 
     def set_reset_target(self, operation_id: str, incarnation: str) -> None:
         with self._lock:
@@ -358,10 +397,7 @@ class HistoryArchiveStore:
         while True:
             joined = await send(checkpoint, self._range_writer is not None)
             entry = self._accept_reconciliation(self._outbox.decode_reconciliation(joined.receipt))
-            if joined.transport_code != JournalCode.OK:
-                raise MappedJournalError(JournalCode(joined.transport_code), system=joined.system)
-            if joined.cancelled:
-                raise asyncio.CancelledError
+            self._join_transport(joined.transport_code, joined.system, joined.cancelled)
             if entry is None:
                 return
             # Only an explicitly older durable record crosses this cold

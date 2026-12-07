@@ -365,10 +365,12 @@ facts, joins detached diagnostics and offloads the synchronous archive
 service. A standalone FF storage-lane coordinator and retirement of
 the explicit older schema converter remain migration work.
 
-### Asynchronous archive reconciliation on the existing storage lane
+### Asynchronous archive operations on the existing storage lane
 
-`PERSISTENCE_ARCHIVE_LANE_ENABLED=1` adds the typed archive reconcile
-command to the same FF/libuv producer that owns the journal. It does
+`PERSISTENCE_ARCHIVE_LANE_ENABLED=2` binds the typed archive reconciliation,
+authored/prepared staging, reset-target and inventory commands on the
+same FF/libuv producer that owns the journal. The archive completion
+channel carries an explicitly tagged reconcile/write/inventory value. It does
 not create a second permanent thread. The archive ledger/key owner is
 created lazily on that producer after a nonempty inventory and destroyed
 there when the lane joins. A read-only lane refuses archive mutation.
@@ -391,11 +393,16 @@ job. The explicit older-record conversion can still use the cold worker
 adapter and joins it before proceeding. The already acknowledged archive
 facts cross as owning values, not leases or Python callbacks.
 
-Native staging/reset-target publication still uses its existing synchronous
-outbox adapter. The reconciler does not hold a Python lock over an async
-storage join: the archive inventory and exact authenticated revision
-receipts fence every effect. Late staged records not in the captured
-inventory remain pending; a changed or contended record refuses rather
-than silently publishing or retiring. The resident checkpoint writer still
-serializes archive reconciliation requests. This does not yet replace
-the whole Python memory composition or synchronous legacy adapter.
+The current resident stages immutable native archive capsules through
+an explicit asynchronous CompactionCommitHooks contract. A stage receipt
+must join before the memory owner installs the compact candidate; reset
+also joins staging and the target association before its existing
+checkpoint commit. All four current-format archive operations now use
+the single storage lane, including pending inventory. Read-only inventory
+does not bind or provision archive key material; a read-only lane refuses
+mutations. The Python facade serializes the resident writer and compact
+staging submissions using the existing resident writer boundary, without
+holding a threading lock across an async storage join. The synchronous
+API remains for explicit offline readers and pre-calendar migration,
+and inspection remains a cold diagnostic. The full independent
+MemoryService/Resident composition is not yet complete.

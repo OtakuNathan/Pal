@@ -190,3 +190,64 @@ def test_native_archive_lane_required_at_composition(tmp_path, native_module):
                 archive_planner=owner._planner, archive_range_writer=owner._range_writer, archive_outbox=owner._outbox)
     finally:
         journal.close()
+
+
+def test_archive_stage_cancel_retains_exact_durable_preparation(tmp_path, native_module, monkeypatch):
+    async def scenario():
+        journal = NativeMappedJournalStore(tmp_path, native_module, async_mode=True)
+        owner = archive_store(tmp_path, native_module)
+        ready_layout(tmp_path)
+        authored = batch("staged", "current", ["archived"])
+        try:
+            loop = asyncio.get_running_loop()
+            add_reader = loop.add_reader
+            deferred = []
+            with monkeypatch.context() as patch:
+                patch.setattr(asyncio, "to_thread", forbid)
+                patch.setattr(owner._outbox, "stage", forbid)
+                patch.setattr(loop, "add_reader", lambda fd, cb: deferred.append((fd, cb)))
+                stage = asyncio.create_task(owner.stage_async(journal, authored))
+                await asyncio.sleep(0)
+                assert len(deferred) == 1 and not stage.done()
+                stage.cancel()
+                await asyncio.sleep(0)
+                stage.cancel()
+                await asyncio.sleep(0)
+                assert not stage.done()
+                add_reader(*deferred[0])
+                with pytest.raises(asyncio.CancelledError):
+                    await stage
+            assert await owner.pending_count_async(journal) == 1
+            name, = owner._outbox.inventory()
+            stored = owner._outbox.read(name)
+            assert stored["state"] == "prepared" and stored["records"] == authored["records"]
+            assert not list(owner.writer.directory.glob("*.jsonl"))
+            ciphertext = (owner.directory / name).read_bytes()
+            await owner.stage_async(journal, authored)
+            assert (owner.directory / name).read_bytes() == ciphertext
+        finally:
+            journal.close()
+    asyncio.run(scenario())
+
+
+def test_read_only_archive_inventory_is_explicit_and_never_mutates(tmp_path, native_module):
+    async def scenario():
+        writer = NativeMappedJournalStore(tmp_path, native_module, async_mode=True)
+        owner = archive_store(tmp_path, native_module)
+        ready_layout(tmp_path)
+        try:
+            await owner.stage_async(writer, batch("one", "current", ["archived"]))
+        finally:
+            writer.close()
+        reader = NativeMappedJournalStore(tmp_path, native_module, read_only=True, async_mode=True)
+        try:
+            assert await owner.pending_count_async(reader) == 1
+            with pytest.raises(MappedJournalError) as denied:
+                await owner.stage_async(reader, batch("two", "current", ["other"]))
+            assert denied.value.code is JournalCode.UNAVAILABLE
+            with pytest.raises(MappedJournalError):
+                await owner.set_reset_target_async(reader, "one", "replacement")
+            assert await owner.pending_count_async(reader) == 1
+        finally:
+            reader.close()
+    asyncio.run(scenario())

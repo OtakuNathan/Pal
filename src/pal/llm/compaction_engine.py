@@ -199,6 +199,9 @@ class CompactionCommitHooks(Protocol):
     def stage(self) -> None:
         ...
 
+    async def stage_async(self) -> None:
+        ...
+
 @dataclass(frozen=True)
 class CompactionRunResult:
     status: str

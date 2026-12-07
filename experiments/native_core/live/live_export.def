@@ -1129,6 +1129,18 @@ BEGIN_CLASS(pal_live, AsyncResidentJournal)
     BEGIN_MEMBER_CALLABLE_GROUP(submit_archive)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission, ::pal::native_v1::persistence::archive_outbox::ReconcileQuery)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(submit_archive_stage)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission, ::pal::native_v1::persistence::archive_outbox::Stage)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(submit_archive_prepared)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission, ::pal::native_v1::persistence::archive_outbox::PreparedStage)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(submit_archive_target)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission, ::pal::native_v1::persistence::archive_outbox::ResetTarget)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(submit_archive_inventory)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(take_archive)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::ArchiveTaken, ::pal::native_v1::persistence::JournalNumber)
     END_MEMBER_CALLABLE_GROUP

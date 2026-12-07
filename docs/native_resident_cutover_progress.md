@@ -3142,3 +3142,45 @@ and complete MemoryService/Resident composition remain open. This is
 actual removal of the Python worker from the selected current-format
 archive reconciliation, not a claim that all persistence or stages 1/4
 are complete.
+
+## 2026-12-07 — Archive staging, reset target and inventory join the storage lane
+
+`PERSISTENCE_ARCHIVE_LANE_ENABLED=2` adds the remaining current-format
+archive commands to the existing FF storage producer. One archive slot
+carries an explicitly tagged reconcile/write/inventory result; both
+journal and archive still share single-flight admission, generated slot
+topology and paired close. The native ledger/key is producer-owned for
+all current-format archive effects. A failed binding is not retained.
+Read-only inventory neither creates an archive owner nor authorizes
+a mutation; native write admission refuses read-only lanes.
+
+The resident now selects its archive lane at composition. The compact
+archive reference supplies an explicit async staging hook with its
+immutable native capsule; the memory install waits for the actual
+durable stage receipt before advancing the cut. Native reset uses the
+same lane for inventory, staging, target association, journal commit and
+archive reconciliation. Existing resident writer serialization also
+joins a prior checkpoint before compact staging can submit; cancellation
+does not lose a durable stage. The sync archive facade is retained for
+explicit offline/cold older-format operations and inspection, not an
+ordinary current-format failure fallback.
+
+169 distinct focused pytest cases passed (168 storage/frozen archive
+cases plus the portable compact failure regression). Actual native
+compact failure preserves L/R and the same capsule can be staged
+successfully before install. Actual native async reset fixture fences
+synchronous stage/target/inventory/reconcile and Python worker calls.
+Repeated cancellation of an actual archive stage joins the durable
+prepared record without publishing it; exact re-stage is unchanged.
+Read-only inventory and stage/target refusal pass. Rebuilt actual native
+binding and exception-disabled driver; two CTests passed. The existing
+generated slot and composition check ran actual TLC 18/18 reports (6
+safety, 12 expected mutants). Contract mypy 120 files and standalone
+journal driver Memcheck zero errors/definite/indirect/possible loss,
+200 reachable bytes.
+
+This closes the ordinary current-format archive I/O ownership seam,
+not the entire Memory/Checkpoint service or original resident cutover.
+The explicit older on-disk converter and Python resident writer/
+MemoryService composition are still present. No benchmark, activation,
+push or remote CI.

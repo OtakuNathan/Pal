@@ -1,6 +1,7 @@
 """Daily append-only searchable dialogue and compact references, without leases."""
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import hashlib
@@ -9,7 +10,7 @@ import os
 from pathlib import Path
 import re
 import threading
-from typing import Callable, Iterable
+from typing import Awaitable, Callable, Iterable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pal.memory.compaction_candidate import CompactArchiveReference
@@ -337,10 +338,12 @@ class ConversationHistoryReference(_ConversationReference):
 
     records: tuple[dict, ...]
     stage_batch: Callable[[dict], None]
+    async_stage_batch: Callable[[dict], Awaitable[None]] | None = field(default=None, repr=False)
 
     @classmethod
     def prepare(cls, writer: ConversationTextJournal, snapshot: LeftSnapshot,
-                incarnation: str, stage_batch: Callable[[dict], None]) -> ConversationHistoryReference:
+                incarnation: str, stage_batch: Callable[[dict], None],
+                async_stage_batch: Callable[[dict], Awaitable[None]] | None = None) -> ConversationHistoryReference:
         records = [{**row, "conversation_id": incarnation, "archive_op_id": snapshot.run_id}
                    for row in history_records(snapshot)]
         paths = tuple(sorted({writer.record_path(record) for record in records}))
@@ -360,12 +363,15 @@ class ConversationHistoryReference(_ConversationReference):
                   "conversation_end": max(times, key=datetime.fromisoformat) if times else None,
                   "timestamps_missing": len(records) - len(times),
                   "record_count": len(records), "timezone": str(writer.timezone), "ranges": ranges}
-        return cls(writer, paths, header, tuple(records), stage_batch)
+        return cls(writer, paths, header, tuple(records), stage_batch, async_stage_batch)
 
     @classmethod
     def prepare_native(cls, writer: ConversationTextJournal, snapshot: LeftSnapshot,
                        incarnation: str, stage_batch: Callable[[dict], None],
-                       stage_prepared: Callable[[object], None]) -> ConversationHistoryReference | NativeConversationHistoryReference:
+                       stage_prepared: Callable[[object], None],
+                       async_stage_batch: Callable[[dict], Awaitable[None]] | None = None,
+                       async_stage_prepared: Callable[[object], Awaitable[None]] | None = None,
+                       ) -> ConversationHistoryReference | NativeConversationHistoryReference:
         source = snapshot.native_source
         if source is None or source.prepare_archive_reference is None:
             raise RuntimeError("native frozen archive preparation unavailable")
@@ -374,16 +380,24 @@ class ConversationHistoryReference(_ConversationReference):
         if result is None:
             # Explicit historical non-string timestamp comparison contract.
             # An ordinary native failure is raised, not routed here.
-            return cls.prepare(writer, snapshot, incarnation, stage_batch)
+            return cls.prepare(writer, snapshot, incarnation, stage_batch, async_stage_batch)
         header, prepared = result
         paths = tuple(Path(item["path"]) for item in header["ranges"])
-        return NativeConversationHistoryReference(writer, paths, header, prepared, stage_prepared)
+        return NativeConversationHistoryReference(writer, paths, header, prepared, stage_prepared, async_stage_prepared)
+
+    def _authored_batch(self) -> dict:
+        return {"operation_id": self.header["compact_op_id"], "kind": "compact",
+                "source_incarnation": self.header["conversation_id"], "source_stamp": self.header["source_stamp"],
+                "timezone": self.header["timezone"], "records": list(self.records)}
 
     def stage(self) -> None:
-        self.stage_batch({"operation_id": self.header["compact_op_id"], "kind": "compact",
-                          "source_incarnation": self.header["conversation_id"],
-                          "source_stamp": self.header["source_stamp"],
-                          "timezone": self.header["timezone"], "records": list(self.records)})
+        self.stage_batch(self._authored_batch())
+
+    async def stage_async(self) -> None:
+        if self.async_stage_batch is None:
+            await asyncio.to_thread(self.stage)
+        else:
+            await self.async_stage_batch(self._authored_batch())
 
 
 @dataclass(frozen=True)
@@ -392,6 +406,13 @@ class NativeConversationHistoryReference(_ConversationReference):
 
     prepared: object = field(repr=False)
     stage_prepared: Callable[[object], None] = field(repr=False)
+    async_stage_prepared: Callable[[object], Awaitable[None]] | None = field(default=None, repr=False)
 
     def stage(self) -> None:
         self.stage_prepared(self.prepared)
+
+    async def stage_async(self) -> None:
+        if self.async_stage_prepared is None:
+            await asyncio.to_thread(self.stage)
+        else:
+            await self.async_stage_prepared(self.prepared)

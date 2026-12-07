@@ -262,7 +262,7 @@ class NativeResidentJournalPort(ResidentJournalPort, Protocol):
 
 
 if TYPE_CHECKING:
-    from pal.memory.persistence.native_archive_outbox import Checkpoint, ReconcileReceipt
+    from pal.memory.persistence.native_archive_outbox import Checkpoint, ReconcileReceipt, Receipt as OutboxReceipt
 
 
 @dataclass(frozen=True)
@@ -273,9 +273,29 @@ class ArchiveLaneJoin:
     cancelled: bool
 
 
+@dataclass(frozen=True)
+class ArchiveWriteJoin:
+    receipt: OutboxReceipt
+    transport_code: int
+    system: int
+    cancelled: bool
+
+
+@dataclass(frozen=True)
+class ArchiveInventoryJoin:
+    receipt: tuple[OutboxReceipt, tuple[str, ...]]
+    transport_code: int
+    system: int
+    cancelled: bool
+
+
 class AsyncResidentJournalPort(NativeResidentJournalPort, Protocol):
     archive_lane_enabled: bool
     async def reconcile_archive_async(self, checkpoint: Checkpoint, ranges: bool) -> ArchiveLaneJoin: ...
+    async def stage_archive_async(self, command: tuple[str, bytes, int, bool]) -> ArchiveWriteJoin: ...
+    async def stage_archive_prepared_async(self, command: tuple[object, bool]) -> ArchiveWriteJoin: ...
+    async def target_archive_async(self, command: tuple[str, str, int]) -> ArchiveWriteJoin: ...
+    async def inventory_archive_async(self) -> ArchiveInventoryJoin: ...
     async def read_async(self) -> dict[str, Any] | None: ...
     async def read_recovery_async(self) -> dict[str, Any] | None: ...
     async def save_async(self, snapshot: dict[str, Any], *, rebase: bool = False) -> bool: ...

@@ -89,6 +89,16 @@ public:
   Admission submit_archive(::pal::native_v1::persistence::archive_outbox::ReconcileQuery query) noexcept {
     return lane_ ? lane_->submit_archive(std::move(query)) : Admission{initial_failure_};
   }
+  Admission submit_archive_stage(::pal::native_v1::persistence::archive_outbox::Stage query) noexcept {
+    return lane_ ? lane_->submit_archive_stage(std::move(query)) : Admission{initial_failure_};
+  }
+  Admission submit_archive_prepared(::pal::native_v1::persistence::archive_outbox::PreparedStage query) noexcept {
+    return lane_ ? lane_->submit_archive_prepared(std::move(query)) : Admission{initial_failure_};
+  }
+  Admission submit_archive_target(::pal::native_v1::persistence::archive_outbox::ResetTarget query) noexcept {
+    return lane_ ? lane_->submit_archive_target(std::move(query)) : Admission{initial_failure_};
+  }
+  Admission submit_archive_inventory() noexcept { return lane_ ? lane_->submit_archive_inventory() : Admission{initial_failure_}; }
   ::pal::native_v1::persistence::ArchiveTaken take_archive(Number ticket) noexcept {
     Unlock unlock;
     return lane_ ? lane_->take_archive(ticket) : ::pal::native_v1::persistence::ArchiveTaken{initial_failure_};

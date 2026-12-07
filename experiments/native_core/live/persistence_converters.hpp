@@ -120,7 +120,9 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::ArchiveT
   static PyObject* to(context_t& ctx, Value value) {
     return history_py_detail::checked(
         Py_BuildValue("(iiON)", static_cast<int>(value.transport.code), value.transport.system, value.ready ? Py_True : Py_False,
-                      converter<::pal::native_v1::persistence::archive_outbox::ReconcileReceipt>::to(ctx, std::move(value.reply))));
+                      history_py_detail::checked(Py_BuildValue(
+                          "(iN)", static_cast<int>(value.reply.index()),
+                          std::visit([&](auto item) { return converter<std::decay_t<decltype(item)>>::to(ctx, std::move(item)); }, std::move(value.reply))))));
   }
 };
 }

@@ -696,7 +696,7 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
             return RuntimeError("compaction ticket cancelled")
         if commit_hooks is not None:
             import asyncio
-            staged = asyncio.create_task(asyncio.to_thread(commit_hooks.stage))
+            staged = asyncio.create_task(commit_hooks.stage_async())
             try:
                 await asyncio.shield(staged)
             except asyncio.CancelledError:

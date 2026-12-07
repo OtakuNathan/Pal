@@ -242,7 +242,14 @@ int main() {
     pollfd archive_descriptor{lane.archive_wake_fd(), POLLIN, 0};
     check(::poll(&archive_descriptor, 1, 5000) == 1);
     auto archived = lane.take_archive(archive.ticket);
-    check(archived.transport.ok() && archived.ready && archived.reply.stage == archive_outbox::ReconcileStage::complete);
+    check(archived.transport.ok() && archived.ready && std::holds_alternative<archive_outbox::ReconcileReceipt>(archived.reply));
+    check(std::get<archive_outbox::ReconcileReceipt>(archived.reply).stage == archive_outbox::ReconcileStage::complete);
+    auto inventory = lane.submit_archive_inventory();
+    check(inventory.failure.ok());
+    check(::poll(&archive_descriptor, 1, 5000) == 1);
+    auto listed = lane.take_archive(inventory.ticket);
+    check(listed.transport.ok() && listed.ready && std::holds_alternative<archive_outbox::Inventory>(listed.reply));
+    check(std::get<archive_outbox::Inventory>(listed.reply).names.empty());
     check(lane.take_archive(archive.ticket).transport.code == Code::stale);
     auto again = lane.submit_read();
     check(again.failure.ok() && join(again.ticket).sequence == 10);

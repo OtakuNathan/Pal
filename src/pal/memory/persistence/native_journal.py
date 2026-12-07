@@ -3,19 +3,21 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from typing import Any, Callable, Protocol, TypeVar, TYPE_CHECKING, cast
+from typing import Any, Callable, Protocol, TypeVar, TYPE_CHECKING, Literal, cast
 
-from pal.memory.persistence.contracts import EMPTY_HISTORY_CURSOR, HistoryCursor, NativeHistoryCapture, MemoryMetadataWrite, NativeCheckpointShell, ArchiveLaneJoin
+from pal.memory.persistence.contracts import EMPTY_HISTORY_CURSOR, HistoryCursor, NativeHistoryCapture, MemoryMetadataWrite, NativeCheckpointShell, ArchiveLaneJoin, ArchiveWriteJoin, ArchiveInventoryJoin
 from pal.memory.persistence.journal_fence import HEAD_NAME
 from pal.memory.persistence.journal_wire import JournalCode, MappedJournalError, WriteExtent, _pack_native, _unpack_native
 
 if TYPE_CHECKING:
-    from pal.memory.persistence.native_archive_outbox import Checkpoint, ReconcileReceipt
+    from pal.memory.persistence.native_archive_outbox import Checkpoint, ReconcileReceipt, Receipt as OutboxReceipt
 
 Receipt = tuple[int, int, int, int, int, int, str, bool, bytes]
 AdmissionReceipt = tuple[int, int, int]
 CompletionReceipt = tuple[int, int, bool, Receipt]
-ArchiveCompletionReceipt = tuple[int, int, bool, "ReconcileReceipt"]
+ArchiveValue = (tuple[Literal[0], "ReconcileReceipt"] | tuple[Literal[1], "OutboxReceipt"]
+                | tuple[Literal[2], tuple["OutboxReceipt", tuple[str, ...]]])
+ArchiveCompletionReceipt = tuple[int, int, bool, ArchiveValue]
 _Reply = TypeVar("_Reply")
 HistoryShellWire = tuple[str, str, str, int, int, str, tuple[tuple[str, str, bytes], ...]]
 
@@ -54,6 +56,10 @@ class AsyncBinding(Protocol):
     def take(self, ticket: int) -> CompletionReceipt: ...
     def archive_wake_fd(self) -> int: ...
     def submit_archive(self, value: tuple[Checkpoint, bool]) -> AdmissionReceipt: ...
+    def submit_archive_stage(self, command: tuple[str, bytes, int, bool]) -> AdmissionReceipt: ...
+    def submit_archive_prepared(self, command: tuple[object, bool]) -> AdmissionReceipt: ...
+    def submit_archive_target(self, command: tuple[str, str, int]) -> AdmissionReceipt: ...
+    def submit_archive_inventory(self) -> AdmissionReceipt: ...
     def take_archive(self, ticket: int) -> ArchiveCompletionReceipt: ...
     def close_async(self) -> Receipt: ...
 
@@ -76,7 +82,7 @@ class NativeMappedJournalStore:
     def __init__(self, root: Path, module: object, *, read_only: bool = False, history_delta: bool = False, async_mode: bool = False) -> None:
         self.root = root.resolve()
         self.read_only = read_only
-        self.archive_lane_enabled = bool(async_mode and getattr(module, "PERSISTENCE_ARCHIVE_LANE_ENABLED", 0) == 1)
+        self.archive_lane_enabled = bool(async_mode and getattr(module, "PERSISTENCE_ARCHIVE_LANE_ENABLED", 0) == 2)
         module = cast(NativeJournalModule, module)
         try:
             enabled = module.PERSISTENCE_V2_ENABLED
@@ -222,15 +228,40 @@ class NativeMappedJournalStore:
             raise asyncio.CancelledError
         return value
 
-    async def reconcile_archive_async(self, checkpoint: Checkpoint, ranges: bool) -> ArchiveLaneJoin:
-        if not self.archive_lane_enabled or self.read_only:
+    async def _archive_join(self, send: Callable[[AsyncBinding], AdmissionReceipt], *, write: bool = True) -> tuple[
+        ArchiveValue, JournalCode, int, bool,
+    ]:
+        if not self.archive_lane_enabled or (write and self.read_only):
             raise MappedJournalError(JournalCode.UNAVAILABLE)
         binding = self._require_async()
-        receipt, transport, system, cancelled = await self._join(
-            binding.archive_wake_fd(), lambda: binding.submit_archive((checkpoint, ranges)), binding.take_archive)
-        # Do not discard the actual completed receipts on a wake failure or
-        # cancellation. The archive consumer joins them before propagating it.
-        return ArchiveLaneJoin(receipt, int(transport), system, cancelled)
+        return await self._join(binding.archive_wake_fd(), lambda: send(binding), binding.take_archive)
+
+    async def reconcile_archive_async(self, checkpoint: Checkpoint, ranges: bool) -> ArchiveLaneJoin:
+        reply, transport, system, cancelled = await self._archive_join(lambda binding: binding.submit_archive((checkpoint, ranges)))
+        if reply[0] != 0:
+            raise RuntimeError("native storage lane joined a foreign archive receipt type")
+        return ArchiveLaneJoin(reply[1], int(transport), system, cancelled)
+
+    async def _archive_write(self, send: Callable[[AsyncBinding], AdmissionReceipt]) -> ArchiveWriteJoin:
+        reply, transport, system, cancelled = await self._archive_join(send)
+        if reply[0] != 1:
+            raise RuntimeError("native storage lane joined a foreign archive write receipt")
+        return ArchiveWriteJoin(reply[1], int(transport), system, cancelled)
+
+    async def stage_archive_async(self, command: tuple[str, bytes, int, bool]) -> ArchiveWriteJoin:
+        return await self._archive_write(lambda binding: binding.submit_archive_stage(command))
+
+    async def stage_archive_prepared_async(self, command: tuple[object, bool]) -> ArchiveWriteJoin:
+        return await self._archive_write(lambda binding: binding.submit_archive_prepared(command))
+
+    async def target_archive_async(self, command: tuple[str, str, int]) -> ArchiveWriteJoin:
+        return await self._archive_write(lambda binding: binding.submit_archive_target(command))
+
+    async def inventory_archive_async(self) -> ArchiveInventoryJoin:
+        reply, transport, system, cancelled = await self._archive_join(lambda binding: binding.submit_archive_inventory(), write=False)
+        if reply[0] != 2:
+            raise RuntimeError("native storage lane joined a foreign archive inventory receipt")
+        return ArchiveInventoryJoin(reply[1], int(transport), system, cancelled)
 
     @property
     def path(self) -> Path:

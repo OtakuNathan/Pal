@@ -181,7 +181,7 @@ def test_native_archive_reference_stages_opaque_batch_with_exact_portable_parity
     # Use the actual resident façade's selected preparation branch.
     owner = SimpleNamespace(
         context=SimpleNamespace(require_port=lambda _: SimpleNamespace(history_root=root)),
-        text_store=writer, archives=archive_store,
+        text_store=writer, archives=archive_store, _archive_lane=None,
     )
 
     def forbidden(*args, **kwargs):
@@ -262,3 +262,72 @@ def test_native_archive_reference_explicit_legacy_comparison_and_stale_stamp(nat
     assert len(staged) == 1
     with pytest.raises(Exception, match="archive source stamp changed"):
         source.prepare_archive_reference((snapshot.run_id, "incarnation", "wrong", "UTC", str(writer.directory)))
+
+
+def test_native_compact_install_joins_archive_stage_on_existing_storage_lane(
+    native_root, native_module, tmp_path, monkeypatch,
+):
+    import asyncio
+    from types import SimpleNamespace
+    from pal.llm.compaction_engine import CompactionClockKind
+    from pal.memory.contracts import L2Entry
+    from pal.memory.persistence.native_journal import NativeMappedJournalStore
+    from pal.memory.persistence.owner import ResidentHistory
+    from pal.memory.service import InMemoryL1Store, MemoryService
+    from tests.test_native_archive_outbox import store as archive_store
+    from tests.test_native_archive_lane import ready_layout
+
+    root = native_root()
+    root.store.append(L1TurnIR("closed", (msg(MessageRole.USER, "u", "old dialogue",
+        semantic_kind="user_request", metadata={"conversation_timestamp": STAMP}),), L1TurnState.SETTLED))
+    root.promote()
+    memory = MemoryService(l1_store=InMemoryL1Store(root.store))
+    memory._history_root = root
+    left = memory.begin_left_compaction("stage-on-lane", reason="fixture")
+    snapshot = memory.capture_compaction(left, target_input_budget=4096, reserved_output_tokens=256,
+        clock_kind=CompactionClockKind.USER_TURN, clock_value=1)
+    journal = NativeMappedJournalStore(tmp_path, native_module, async_mode=True)
+    archive = archive_store(tmp_path, native_module)
+    ready_layout(tmp_path)
+    context = SimpleNamespace(require_port=lambda _: memory,
+        execution_runtime=SimpleNamespace(result_snapshots=SimpleNamespace(new_owner=object)))
+    resident = ResidentHistory(tmp_path, context, [], coordinator=SimpleNamespace(), spec_hash=lambda: "spec",
+        journal_store=journal, native_history_store=journal, native_async_store=journal,
+        archive_planner=archive._planner, archive_range_writer=archive._range_writer, archive_outbox=archive._outbox)
+    reference = resident.prepare_history_reference(left)
+    assert reference.prepared is not None
+    summary = reference.decorate(L2Entry(entry_id="summary", kind="summary", scope="session",
+        title="summary", summary="retained summary", rendered="retained summary"))
+
+    def forbid(*args, **kwargs):
+        pytest.fail("native compact archive reentered Python disk worker or synchronous stage")
+
+    async def run():
+        with monkeypatch.context() as patch:
+            patch.setattr(asyncio, "to_thread", forbid)
+            patch.setattr(resident.archives, "stage_prepared", forbid)
+            patch.setattr(archive._outbox, "stage_prepared", forbid)
+            blocked = resident.archives._path(left.run_id)
+            blocked.mkdir(parents=True)
+            original = memory.l1_store.turns.turns
+            failed = await memory.install_compaction(snapshot, summary_entry=summary, commit_hooks=reference)
+            assert isinstance(failed, Exception)
+            assert memory.l1_store.turns.turns == original
+            blocked.rmdir()
+            compact = memory.compact_left
+            def after_stage(run_id, candidate, **kwargs):
+                name, = archive._outbox.inventory()
+                staged = archive._outbox.read(name)
+                assert staged["operation_id"] == run_id and staged["state"] == "prepared"
+                assert memory.l1_store.turns.turns == original
+                return compact(run_id, candidate, **kwargs)
+            patch.setattr(memory, "compact_left", after_stage)
+            installed = await memory.install_compaction(snapshot, summary_entry=summary, commit_hooks=reference)
+            assert not isinstance(installed, Exception)
+            assert installed.metadata["status"] == "committed"
+            assert await resident.archives.pending_count_async(journal) == 1
+
+    try:
+        asyncio.run(run())
+    finally:
+        journal.close()

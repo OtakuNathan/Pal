@@ -13,7 +13,8 @@
 #include <semaphore>
 
 namespace pal::native_v1::persistence {
-using ArchiveTaken = TypedTaken<archive_outbox::ReconcileReceipt>;
+using ArchiveValue = std::variant<archive_outbox::ReconcileReceipt, archive_outbox::Receipt, archive_outbox::Inventory>;
+using ArchiveTaken = TypedTaken<ArchiveValue>;
 // Dedicated FF storage lane: disk fsync and mmap replay cannot stall the
 // resident or execution owner. All journal values and the scoped Lease
 // authority live on this single consumer. Producer holds only a receipt.
@@ -30,7 +31,7 @@ class Lane {
   const bool archive_allowed_;
   std::optional<Start> start_;
   std::unique_ptr<AsyncTransport> async_;
-  std::unique_ptr<TypedAsyncTransport<archive_outbox::ReconcileReceipt>> archive_async_;
+  std::unique_ptr<TypedAsyncTransport<ArchiveValue>> archive_async_;
   // Created and destroyed only on the storage producer lane, on demand.
   std::unique_ptr<archive_outbox::Owner> archive_owner_;
 
@@ -111,7 +112,7 @@ public:
       async_ = std::make_unique<AsyncTransport>();
       init_ = async_->status();
       if(!init_.ok()) return;
-      archive_async_ = std::make_unique<TypedAsyncTransport<archive_outbox::ReconcileReceipt>>();
+      archive_async_ = std::make_unique<TypedAsyncTransport<ArchiveValue>>();
       init_ = archive_async_->status();
       if(!init_.ok()) return;
       init_ = {Code::unavailable};
@@ -175,32 +176,69 @@ public:
   }
   [[nodiscard]] int wake_fd() const noexcept { return async_ && init_.ok() ? async_->fd() : -1; }
   [[nodiscard]] Taken take(JournalNumber ticket) noexcept { return async_ && init_.ok() ? async_->take(ticket) : Taken{{Code::unavailable}}; }
-  [[nodiscard]] Admission submit_archive(archive_outbox::ReconcileQuery query) noexcept {
+
+private:
+  // Producers only: bind the durable ledger once, retaining no failed key
+  // admission. Stage may create a pristine ledger; target/reconcile may not.
+  archive_outbox::Receipt bind_archive(bool write) noexcept {
+    if(archive_owner_) return archive_owner_->status();
+    auto candidate = std::make_unique<archive_outbox::Owner>(archive_root_, write);
+    auto status = candidate->status();
+    if(status.code == archive_outbox::Code::ok) archive_owner_ = std::move(candidate);
+    return status;
+  }
+  template <class F> Admission submit_archive_effect(F fn, bool mutates = true) noexcept {
     if(!init_.ok()) return {init_};
-    if(!archive_allowed_ || !async_ || !archive_async_) return {{Code::unavailable}};
+    if((mutates && !archive_allowed_) || !async_ || !archive_async_) return {{Code::unavailable}};
     auto journal_idle = async_->preview();
     if(!journal_idle.failure.ok()) return journal_idle;
     auto admission = archive_async_->preview();
     if(!admission.failure.ok()) return admission;
     auto ticket = admission.ticket;
-    Task task{[this, ticket, input = std::move(query)]() mutable noexcept {
-      archive_outbox::ReconcileReceipt result;
-      if(!archive_owner_) {
-        auto found = archive_outbox::inventory(archive_root_);
-        if(found.receipt.code != archive_outbox::Code::ok) result = {archive_outbox::ReconcileStage::admission, found.receipt};
-        else if(!found.names.empty()) {
-          auto candidate = std::make_unique<archive_outbox::Owner>(archive_root_, false);
-          auto status = candidate->status();
-          if(status.code != archive_outbox::Code::ok) result = {archive_outbox::ReconcileStage::admission, status};
-          else archive_owner_ = std::move(candidate);
-        }
-      }
-      if(archive_owner_) result = archive_owner_->reconcile_current(std::move(input));
-      archive_async_->complete(ticket, std::move(result));
-    }};
+    Task task{[this, ticket, fn = std::move(fn)]() mutable noexcept { archive_async_->complete(ticket, ArchiveValue(fn())); }};
     if(executor_->try_dispatch_batch(&task, 1) != 1) return {{Code::busy}};
     if(!archive_async_->admit(ticket)) std::terminate();
     return admission;
+  }
+
+public:
+  [[nodiscard]] Admission submit_archive(archive_outbox::ReconcileQuery query) noexcept {
+    return submit_archive_effect([this, input = std::move(query)]() mutable -> archive_outbox::ReconcileReceipt {
+      if(!archive_owner_) {
+        auto found = archive_outbox::inventory(archive_root_);
+        if(found.receipt.code != archive_outbox::Code::ok) return {archive_outbox::ReconcileStage::admission, found.receipt};
+        if(found.names.empty()) return {};
+        auto status = bind_archive(false);
+        if(status.code != archive_outbox::Code::ok) return {archive_outbox::ReconcileStage::admission, status};
+      }
+      return archive_owner_->reconcile_current(std::move(input));
+    });
+  }
+  [[nodiscard]] Admission submit_archive_stage(archive_outbox::Stage command) noexcept {
+    return submit_archive_effect([this, value = std::move(command)]() mutable {
+      auto status = bind_archive(true);
+      return status.code == archive_outbox::Code::ok ? archive_owner_->stage(std::move(value)) : status;
+    });
+  }
+  [[nodiscard]] Admission submit_archive_prepared(archive_outbox::PreparedStage command) noexcept {
+    return submit_archive_effect([this, value = std::move(command)]() mutable {
+      auto status = bind_archive(true);
+      return status.code == archive_outbox::Code::ok ? archive_owner_->stage_prepared(std::move(value)) : status;
+    });
+  }
+  [[nodiscard]] Admission submit_archive_target(archive_outbox::ResetTarget command) noexcept {
+    return submit_archive_effect([this, value = std::move(command)]() mutable -> archive_outbox::Receipt {
+      if(!archive_owner_) {
+        auto found = archive_outbox::inventory(archive_root_);
+        if(found.receipt.code != archive_outbox::Code::ok) return found.receipt;
+        if(found.names.empty()) return {archive_outbox::Code::missing};
+      }
+      auto status = bind_archive(false);
+      return status.code == archive_outbox::Code::ok ? archive_owner_->set_reset_target(std::move(value)) : status;
+    });
+  }
+  [[nodiscard]] Admission submit_archive_inventory() noexcept {
+    return submit_archive_effect([this] { return archive_outbox::inventory(archive_root_); }, false);
   }
   [[nodiscard]] int archive_wake_fd() const noexcept { return archive_async_ && init_.ok() ? archive_async_->fd() : -1; }
   [[nodiscard]] ArchiveTaken take_archive(JournalNumber ticket) noexcept {

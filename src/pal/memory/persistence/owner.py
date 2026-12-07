@@ -64,6 +64,7 @@ class ResidentHistory:
         self.native_async_store = native_async_store
         if native_async_store is not None and archive_outbox is not None and not native_async_store.archive_lane_enabled:
             raise RuntimeError("native persistence requires the archive storage lane contract")
+        self._archive_lane = native_async_store if archive_outbox is not None else None
         self.text_store = ConversationTextJournal(root, timezone_name)
         self.archives = HistoryArchiveStore(root, self.text_store, planner=archive_planner, range_writer=archive_range_writer, outbox=archive_outbox)
         self.archive_error = ""
@@ -279,7 +280,7 @@ class ResidentHistory:
     async def _publish_pending(self, snapshot: dict | NativeCheckpointShell, *, archive: NativeArchiveRows | None = None,
                                native_incarnation: str | None = None) -> bool:
         try:
-            native_lane = self.native_async_store if self.archives.native_preparation else None
+            native_lane = self._archive_lane
             if native_lane is not None:
                 if archive is None:
                     await self.archives.reconcile_async(snapshot, send=native_lane.reconcile_archive_async)
@@ -319,11 +320,49 @@ class ResidentHistory:
             await task
             raise
 
+    # These four adapters run inside the resident writer's existing
+    # serialized transaction. The chosen storage owner is frozen at
+    # composition; no native failure falls back to a Python worker.
+    async def _pending_archive_count(self) -> int:
+        if self._archive_lane is not None:
+            return await self.archives.pending_count_async(self._archive_lane)
+        return self.archives.pending_count()
+
+    async def _stage_archive_batch(self, batch: dict) -> None:
+        if self._archive_lane is not None:
+            await self.archives.stage_async(self._archive_lane, batch)
+        else:
+            await asyncio.to_thread(self.archives.stage, batch)
+
+    async def _stage_archive_prepared(self, prepared: object) -> None:
+        if self._archive_lane is not None:
+            await self.archives.stage_prepared_async(self._archive_lane, prepared)
+        else:
+            await asyncio.to_thread(self.archives.stage_prepared, prepared)
+
+    async def _archive_target(self, operation: str, incarnation: str) -> None:
+        if self._archive_lane is not None:
+            await self.archives.set_reset_target_async(self._archive_lane, operation, incarnation)
+        else:
+            await asyncio.to_thread(self.archives.set_reset_target, operation, incarnation)
+
+    # Compact staging enters from the memory owner, not the checkpoint
+    # transaction; join any prior storage task before admitting its stage.
+    async def _stage_compact_batch(self, batch: dict) -> None:
+        self._bind_writer_loop()
+        async with self.lock:
+            await self._stage_archive_batch(batch)
+
+    async def _stage_compact_prepared(self, prepared: object) -> None:
+        self._bind_writer_loop()
+        async with self.lock:
+            await self._stage_archive_prepared(prepared)
+
     async def _reconcile(self) -> bool:
         async with self.lock:
             if self.context.require_port(MEMORY).history_root.active_run is not None:
                 return False  # A live producer still owns its prepared batch.
-            if not self.archives.pending_count():
+            if not await self._pending_archive_count():
                 return not self.restore_failed
             saved = await self._checkpoint_locked("archive_reconcile", rebase=False)
             return saved and not self.archive_error
@@ -339,7 +378,7 @@ class ResidentHistory:
 
     async def _reset(self) -> None:
         async with self.lock:
-            if self.archives.pending_count():
+            if await self._pending_archive_count():
                 saved = await self._checkpoint_locked("archive_reconcile", rebase=False)
                 if not saved or self.archive_error:
                     raise OSError("pending dialogue archive could not be reconciled before reset")
@@ -365,14 +404,14 @@ class ResidentHistory:
                 incarnation = payload["history_root"]["incarnation"]
                 prepared = prepared_reset.archive.require_stage() if prepared_reset is not None else None
                 if prepared is not None:
-                    await asyncio.to_thread(self.archives.stage_prepared, prepared)
+                    await self._stage_archive_prepared(prepared)
                 else:
                     if prepared_reset is not None:
                         assert prepared_reset.archive.legacy_rows is not None
                         rows = finalize_native_archive_rows(prepared_reset.archive.legacy_rows)
                     else:
                         rows = records_from_memory_payload(payload) if archive_rows is None else finalize_native_archive_rows(archive_rows.require_rows())
-                    await asyncio.to_thread(self.archives.stage, {
+                    await self._stage_archive_batch({
                         "operation_id": operation_id, "kind": "reset", "source_incarnation": incarnation,
                         "timezone": str(self.text_store.timezone),
                         "records": [{**row, "conversation_id": incarnation, "archive_op_id": operation_id} for row in rows],
@@ -380,8 +419,8 @@ class ResidentHistory:
                 reset_started = True
                 await coordinator.reset("soft_reset")
                 empty = await self._capture("reset")
-                await asyncio.to_thread(self.archives.set_reset_target, operation_id,
-                                       empty["modules"]["memory"]["payload"]["history_root"]["incarnation"])
+                await self._archive_target(operation_id,
+                                           empty["modules"]["memory"]["payload"]["history_root"]["incarnation"])
                 # Reset is an explicit new recovery generation and may retire
                 # a corrupt old journal. Ordinary saves never overwrite it.
                 if not self.restore_failed:
@@ -435,8 +474,11 @@ class ResidentHistory:
         incarnation = memory.history_root.owner_state()["incarnation"]
         if self.archives.native_preparation and snapshot.native_source is not None:
             return ConversationHistoryReference.prepare_native(
-                self.text_store, snapshot, incarnation, self.archives.stage, self.archives.stage_prepared)
-        return ConversationHistoryReference.prepare(self.text_store, snapshot, incarnation, self.archives.stage)
+                self.text_store, snapshot, incarnation, self.archives.stage, self.archives.stage_prepared,
+                self._stage_compact_batch if self._archive_lane is not None else None,
+                self._stage_compact_prepared if self._archive_lane is not None else None)
+        return ConversationHistoryReference.prepare(self.text_store, snapshot, incarnation, self.archives.stage,
+                self._stage_compact_batch if self._archive_lane is not None else None)
 
     def _failed(self, operation: str, error: Exception) -> None:
         self.status = "degraded"
