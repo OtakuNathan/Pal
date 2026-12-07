@@ -342,3 +342,12 @@ Cold read emits the same complete checkpoint bytes into a reserved
 buffer, without constructing a full intermediate checkpoint DOM.
 The 256 MiB transfer limit and portable cold recovery semantics
 are unchanged.
+
+Native history checkpoint payloads use an opaque immutable Portal
+capsule (`HISTORY_CHECKPOINT_PIN_ENABLED=1`). Ordinary and archive
+checkpoint receipts retain the native pin with cursor/reference facts;
+journal admission copies that immutable value into an owning native
+storage command rather than round-tripping through Python bytes.
+Only explicit cold portable restore or diagnostics materialize the
+payload as bytes. Retrying a capture and durable cursor acknowledgement
+retain their existing semantics; the on-disk format is unchanged.

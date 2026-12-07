@@ -2521,3 +2521,29 @@ Native recovery import/rollback normalization, general checkpoint
 coordinator/offload ownership and independent resident composition
 remain. No full stage acceptance, remote CI, push or production
 activation.
+
+## 2026-12-07 — Native checkpoint payload ownership across journal admission
+
+Implementation `fa706b4d`, isolated build source `57ef5d42`.
+An ordinary native history capture now transfers the packed native
+value into an opaque immutable Portal capsule. The Python receipt
+holds that capsule and small cursor/reference facts, not a Python
+copy of the MessagePack payload. Both blocking and asynchronous
+journal admission convert the pin to an owning native command value,
+then move it into the existing storage lane. There is one native
+payload copy at admission so the original remains valid for retry;
+this is not a zero-copy claim. Explicit cold portable reads continue
+to produce bytes, and explicit legacy packed values retain validation.
+The durable encoding, cursor acknowledgement, failure semantics and
+record bounds are unchanged. Native profile and history-delta journal
+binding require `HISTORY_CHECKPOINT_PIN_ENABLED=1`. No new state machine.
+
+Rebuilt the actual extension and the exception-disabled resident
+journal driver (including its typed metadata codec dependency).
+307 focused pytest passed without skips; eight selected native CTests
+passed; mypy checked 116 sources cleanly. Tests forbid cold payload
+reads on ordinary and archive saves, in both blocking and async
+modes, and verify that a pin survives replacement and destruction of
+its history owner. Standalone journal Memcheck: zero errors, zero
+definite/indirect/possible loss, 200 reachable bytes. No full stage
+acceptance, remote CI, push or production activation.
