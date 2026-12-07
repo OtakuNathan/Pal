@@ -9,7 +9,7 @@
 namespace pal::native_v1::persistence::archive_outbox {
 // The local encrypted archive task ledger is independent of execution and
 // model state. Plaintext JSON is an opaque codec value at this boundary.
-enum class Code { ok, missing, invalid, io, busy, authentication, limit, unavailable, stale };
+enum class Code { ok, missing, invalid, io, busy, authentication, limit, unavailable, stale, conflict };
 enum class Extent { not_applied, committed, unknown };
 struct Receipt {
   Code code{};
@@ -32,6 +32,17 @@ struct ReadReceipt {
 };
 struct Write {
   std::string operation, plaintext;
+  std::uint64_t timestamp{};
+};
+// Staging owns the prepared state and all publication version fields.
+// The input is canonical authored JSON, not a storage/envelope record.
+struct Stage {
+  std::string operation, authored;
+  std::uint64_t timestamp{};
+  bool ranges{};
+};
+struct ResetTarget {
+  std::string operation, target;
   std::uint64_t timestamp{};
 };
 // A versioned native task binds the exact authenticated predecessor and
@@ -125,6 +136,8 @@ public:
   [[nodiscard]] ReadReceipt read(std::string name) const noexcept;
   [[nodiscard]] ReadReceipt read_all() const noexcept;
   [[nodiscard]] Receipt write(Write value) const noexcept;
+  [[nodiscard]] Receipt stage(Stage value) const noexcept;
+  [[nodiscard]] Receipt set_reset_target(ResetTarget value) const noexcept;
   [[nodiscard]] PlanReceipt classify(Checkpoint value) const noexcept;
   [[nodiscard]] RevisionReceipt promote(Promotion value) const noexcept;
   [[nodiscard]] Receipt retire_expected(ExpectedRecord value) const noexcept;

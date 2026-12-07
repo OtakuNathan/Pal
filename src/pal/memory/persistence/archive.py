@@ -126,31 +126,31 @@ class HistoryArchiveStore:
 
     def stage(self, batch: dict) -> None:
         with self._lock:
+            if self._outbox is not None:
+                self._outbox.stage(batch, ranges=self._range_writer is not None)
+                return
             path = self._path(batch["operation_id"])
             if any(key in batch for key in ("range_version", "range_plan", "range_task_version")):
                 raise ValueError("archive stage cannot supply publication authority")
             prepared = {**batch, "state": "prepared"}
-            present = self._outbox.exists(path.name) if self._outbox is not None else path.exists()
-            if present:
+            if path.exists():
                 previous = self._read(path)
-                # Publication facts are assigned only by the outbox owner.
                 authored = {key: value for key, value in previous.items() if key not in {"range_version", "range_plan", "range_task_version"}}
                 if {**authored, "state": "prepared"} != prepared:
                     raise ValueError("history archive operation already has a different batch")
-                if self._outbox is not None or previous.get("range_version") == 1:
+                if previous.get("range_version") == 1:
                     self._sync_outbox()
                 return
-            # The first legacy layout migration still incorporates its batch
-            # in the staged directory. Only batches staged after that cold
-            # transition use the new immutable range contract.
+            # Explicit pre-native/legacy range writer.
             if self._range_writer is not None and self._range_writer.layout_ready():
                 prepared["range_version"] = 1
-                if self._outbox is not None:
-                    prepared["range_task_version"] = 1
             self._write(prepared)
 
     def set_reset_target(self, operation_id: str, incarnation: str) -> None:
         with self._lock:
+            if self._outbox is not None:
+                self._outbox.set_reset_target(operation_id, incarnation)
+                return
             batch = self._read(self._path(operation_id))
             if batch["kind"] != "reset" or not incarnation or incarnation == batch["source_incarnation"]:
                 raise ValueError("invalid reset archive target")

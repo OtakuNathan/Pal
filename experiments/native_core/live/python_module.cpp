@@ -186,6 +186,14 @@ public:
     WithoutGil unlock;
     return owner_->write(std::move(value));
   }
+  Receipt stage(::pal::native_v1::persistence::archive_outbox::Stage value) const noexcept {
+    WithoutGil unlock;
+    return owner_->stage(std::move(value));
+  }
+  Receipt set_reset_target(::pal::native_v1::persistence::archive_outbox::ResetTarget value) const noexcept {
+    WithoutGil unlock;
+    return owner_->set_reset_target(std::move(value));
+  }
   ::pal::native_v1::persistence::archive_outbox::PlanReceipt classify(::pal::native_v1::persistence::archive_outbox::Checkpoint value) const noexcept {
     WithoutGil unlock;
     return owner_->classify(std::move(value));
@@ -1051,7 +1059,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "IDENTITY_PROJECTION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "IDENTITY_REPOSITORY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "RUNTIME_CONFIG_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 2) != 0 ||
-       PyModule_AddIntConstant(object, "ARCHIVE_OUTBOX_ENABLED", 5) != 0 || PyModule_AddIntConstant(object, "ARCHIVE_RANGE_ENABLED", 2) != 0 ||
+       PyModule_AddIntConstant(object, "ARCHIVE_OUTBOX_ENABLED", 6) != 0 || PyModule_AddIntConstant(object, "ARCHIVE_RANGE_ENABLED", 2) != 0 ||
        PyModule_AddIntConstant(object, "RESIDENT_MANIFEST_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "REPLY_STREAM_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "FROZEN_MODEL_TOOLS_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_NOEXCEPT_ENABLED", model_noexcept) != 0 ||

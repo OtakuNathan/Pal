@@ -21,6 +21,30 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::archive_
     return Value{std::move(*operation), std::string(PyBytes_AS_STRING(value), static_cast<std::size_t>(PyBytes_GET_SIZE(value))), *timestamp};
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::persistence::archive_outbox::Stage> {
+  using Value = ::pal::native_v1::persistence::archive_outbox::Stage;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 4)) return {};
+    auto operation = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 0));
+    auto* bytes = PyTuple_GET_ITEM(raw, 1);
+    auto timestamp = history_py_detail::integer(PyTuple_GET_ITEM(raw, 2));
+    auto* ranges = PyTuple_GET_ITEM(raw, 3);
+    if(!operation || !PyBytes_CheckExact(bytes) || !timestamp || !PyBool_Check(ranges)) return {};
+    return Value{std::move(*operation), std::string(PyBytes_AS_STRING(bytes), static_cast<std::size_t>(PyBytes_GET_SIZE(bytes))), *timestamp,
+                 ranges == Py_True};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::persistence::archive_outbox::ResetTarget> {
+  using Value = ::pal::native_v1::persistence::archive_outbox::ResetTarget;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 3)) return {};
+    auto operation = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 0));
+    auto target = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 1));
+    auto timestamp = history_py_detail::integer(PyTuple_GET_ITEM(raw, 2));
+    if(!operation || !target || !timestamp) return {};
+    return Value{std::move(*operation), std::move(*target), *timestamp};
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::persistence::archive_outbox::Receipt> {
   using Value = ::pal::native_v1::persistence::archive_outbox::Receipt;
   static PyObject* to(context_t&, Value value) {

@@ -177,15 +177,22 @@ def test_repeated_native_stage_rejoins_even_pre_range_task(tmp_path, native_modu
     authored = batch("first", "current", ["a"])
     owner.stage(authored)
     assert "range_version" not in owner._read(owner._path("first"))
-    calls = []
-    original = owner._outbox.synchronize
-    def joined():
-        calls.append(True)
-        original()
-    monkeypatch.setattr(owner._outbox, "synchronize", joined)
+    ciphertext = owner._path("first").read_bytes()
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("native repeated stage reentered Python read/write/sync")
+
+    monkeypatch.setattr(owner._outbox, "read", forbidden)
+    monkeypatch.setattr(owner._outbox, "write", forbidden)
+    monkeypatch.setattr(owner._outbox, "synchronize", forbidden)
+    monkeypatch.setattr(owner._range_writer, "layout_ready", forbidden)
     owner.stage(authored)
-    assert calls == [True]
+    assert owner._path("first").read_bytes() == ciphertext
     assert owner.pending_count() == 1
+    with pytest.raises(OutboxDataError) as conflict:
+        owner.stage(batch("first", "current", ["different"]))
+    assert conflict.value.code is OutboxCode.CONFLICT
+    assert owner._path("first").read_bytes() == ciphertext
 
 
 def test_existing_range_task_without_new_marker_keeps_explicit_legacy_path(tmp_path, native_module, monkeypatch):
@@ -342,3 +349,43 @@ def test_authenticated_native_inventory_returns_only_cold_exception_bodies(tmp_p
     assert entries["orphan"].disposition is ArchiveDisposition.VERIFY_PUBLISHED
     assert entries["orphan"].cold_payload["records"][0]["message_id"] == "late"
     assert all(entry.cold_payload is None for name, entry in entries.items() if name != "orphan")
+
+
+
+def test_native_stage_and_reset_target_own_durable_fields(tmp_path, native_module, monkeypatch):
+    owner = store(tmp_path, native_module)
+    owner.stage(batch("layout", "current", ["old"]))
+    reconcile(owner, "layout")
+    authored = batch("reset", "current", ["row"], kind="reset")
+    authored["records"][0]["opaque"] = {"huge": 2**10000, "nested": ["\n", '"']}
+    original_read = owner._outbox.read_inventory
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("native stage or reset target reentered old Python authority")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, "_write", forbidden)
+        patch.setattr(owner, "_read", forbidden)
+        patch.setattr(owner._range_writer, "layout_ready", forbidden)
+        owner.stage(authored)
+        raw = original_read()[0][2]
+        assert b'"range_task_version":1' in raw and b'"state":"prepared"' in raw
+        owner.stage(authored)
+        assert original_read()[0][2] == raw
+        owner.set_reset_target("reset", "new")
+        revised = original_read()[0][2]
+        assert revised == raw.replace(b'"target_incarnation":null', b'"target_incarnation":"new"', 1)
+        owner.set_reset_target("reset", "new")
+        assert original_read()[0][2] == revised
+        with pytest.raises(OutboxDataError):
+            owner.set_reset_target("reset", "current")
+        with pytest.raises(OutboxDataError):
+            owner.stage({**authored, "range_version": 1})
+    checkpoint = owner._outbox.checkpoint("new", set(), frozenset())
+    (entry,) = owner._outbox.classify(checkpoint)
+    assert entry.disposition is ArchiveDisposition.PUBLISH
+    owner._outbox.promote(entry.name, entry.digest, checkpoint)
+    with pytest.raises(OutboxDataError) as conflict:
+        owner.set_reset_target("reset", "another")
+    assert conflict.value.code is OutboxCode.CONFLICT
+    owner.set_reset_target("reset", "new")

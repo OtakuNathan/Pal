@@ -776,6 +776,12 @@
       "invariant": "NoStalePromotion"
     },
     {
+      "config": "spec/memory/ArchiveAdmissionSkipTargetFence.cfg",
+      "module": "spec/memory/ArchiveAdmissionSafety.tla",
+      "kind": "negative",
+      "invariant": "CommittedTargetStable"
+    },
+    {
       "config": "spec/memory/ArchiveRangeReceipt.cfg",
       "module": "spec/memory/ArchiveRangeReceipt.tla",
       "kind": "positive"

@@ -785,6 +785,12 @@ BEGIN_CLASS(pal_live, ArchiveOutbox)
     BEGIN_MEMBER_CALLABLE_GROUP(write)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::Receipt, ::pal::native_v1::persistence::archive_outbox::Write)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(stage)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::Receipt, ::pal::native_v1::persistence::archive_outbox::Stage)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(set_reset_target)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::Receipt, ::pal::native_v1::persistence::archive_outbox::ResetTarget)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(classify)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::PlanReceipt, ::pal::native_v1::persistence::archive_outbox::Checkpoint)
     END_MEMBER_CALLABLE_GROUP

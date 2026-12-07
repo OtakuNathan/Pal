@@ -237,12 +237,16 @@ struct RowSpan {
   Span source;
   std::optional<Span> timestamp;
 };
+struct MemberSpan {
+  Span name, value;
+};
 struct TaskFields {
   std::optional<Span> operation, state, version, range_version, plan, timezone, source, kind, target;
   std::optional<std::vector<RowSpan>> records;
+  std::vector<MemberSpan> authored;
   std::size_t end{};
 };
-std::optional<TaskFields> task_fields(std::string_view value, bool collect_rows = false) noexcept {
+std::optional<TaskFields> task_fields(std::string_view value, bool collect_rows = false, bool collect_authored = false) noexcept {
   std::size_t i = 0;
   auto space = [&] {
     while(i < value.size() && (value[i] == ' ' || value[i] == '\n' || value[i] == '\r' || value[i] == '\t')) ++i;
@@ -380,6 +384,7 @@ std::optional<TaskFields> task_fields(std::string_view value, bool collect_rows 
     auto key = i;
     if(!string_end()) return {};
     auto name = value.substr(key, i - key);
+    auto key_end = i;
     space();
     if(i == value.size() || value[i++] != ':') return {};
     space();
@@ -406,6 +411,8 @@ std::optional<TaskFields> task_fields(std::string_view value, bool collect_rows 
         }
     } else if(!value_end()) return {};
     Span span{first, i};
+    if(collect_authored && name != "\"state\"" && name != "\"range_version\"" && name != "\"range_task_version\"" && name != "\"range_plan\"")
+      result.authored.push_back({{key, key_end}, span});
     auto set = [&](std::optional<Span>& dest) {
       if(dest) return false;
       dest = span;
@@ -430,7 +437,14 @@ std::optional<TaskFields> task_fields(std::string_view value, bool collect_rows 
     if(value[i] != '}') return {};
     result.end = i++;
     space();
-    return i == value.size() ? std::optional<TaskFields>(std::move(result)) : std::nullopt;
+    if(i != value.size()) return {};
+    if(collect_authored) {
+      auto key = [&](MemberSpan member) { return value.substr(member.name.first, member.name.last - member.name.first); };
+      std::ranges::sort(result.authored, {}, key);
+      for(std::size_t n = 1; n < result.authored.size(); ++n)
+        if(key(result.authored[n - 1]) == key(result.authored[n])) return {};
+    }
+    return result;
   }
 }
 std::string_view field_view(std::string_view raw, Span span) noexcept { return raw.substr(span.first, span.last - span.first); }
@@ -444,6 +458,35 @@ std::optional<std::string> digest_record(std::string_view raw) noexcept {
   auto hashed = sha256(std::span(reinterpret_cast<unsigned char const*>(raw.data()), raw.size()));
   if(!hashed.failure.ok()) return {};
   return hex(hashed.value);
+}
+// Compare canonical authored fields without reserializing dialogue or
+// comparing ledger-owned publication state. Both codecs sort object keys.
+bool same_authored(std::string_view left, std::vector<MemberSpan> const& left_fields, std::string_view right,
+                   std::vector<MemberSpan> const& right_fields) noexcept {
+  if(left_fields.size() != right_fields.size()) return false;
+  for(std::size_t i = 0; i < left_fields.size(); ++i) {
+    if(field_view(left, left_fields[i].name) != field_view(right, right_fields[i].name) ||
+       field_view(left, left_fields[i].value) != field_view(right, right_fields[i].value))
+      return false;
+  }
+  return true;
+}
+std::variant<bool, Receipt> layout_ready(int core) noexcept {
+  Descriptor marker(::openat(core, "history-layout.json", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+  if(!marker.valid()) {
+    if(errno == ENOENT) return false;
+    return io();
+  }
+  auto info = fingerprint(marker.get(), 0);
+  if(!info.failure.ok()) return failure(info.failure);
+  if(!info.value.size) return Receipt{Code::invalid};
+  // The layout marker is a small generated owner record, not a document.
+  if(info.value.size > 1024 * 1024) return Receipt{Code::limit};
+  Bytes bytes(info.value.size);
+  if(!read_all(marker.get(), bytes)) return io();
+  auto parsed = Json::parse(bytes, nullptr, false);
+  if(parsed.is_discarded()) return Receipt{Code::invalid};
+  return parsed.is_object() && parsed.contains("schema_version") && parsed["schema_version"] == 1 && parsed.contains("phase") && parsed["phase"] == "done";
 }
 // Map the persisted owner state onto the generated Jacquard relation.
 using AdmissionPhase = jacquard::ArchiveAdmissionPhase;
@@ -459,9 +502,13 @@ struct AdmittedRecord {
   archive::Batch batch;
   Pending pending;
   Span state;
+  std::optional<Span> target;
+  std::size_t end{};
+  std::vector<MemberSpan> authored;
 };
-std::variant<AdmittedRecord, Receipt> admit_record(std::string name, std::string_view raw, std::optional<std::string> digest = {}) noexcept {
-  auto fields = task_fields(raw, true);
+std::variant<AdmittedRecord, Receipt> admit_record(std::string name, std::string_view raw, std::optional<std::string> digest = {},
+                                                   bool collect_authored = false) noexcept {
+  auto fields = task_fields(raw, true, collect_authored);
   if(!fields || !fields->records || !fields->state) return Receipt{Code::invalid};
   archive::AdmissionQuery admission;
   admission.filename = name;
@@ -502,7 +549,7 @@ std::variant<AdmittedRecord, Receipt> admit_record(std::string name, std::string
   if(checked.code != archive::AdmissionCode::ok || !checked.batch) return Receipt{Code::invalid};
   pending.operation = checked.batch->operation_id;
   pending.state = checked.batch->state;
-  return AdmittedRecord{std::move(*checked.batch), std::move(pending), *fields->state};
+  return AdmittedRecord{std::move(*checked.batch), std::move(pending), *fields->state, fields->target, fields->end, std::move(fields->authored)};
 }
 struct InventoryGuard {
   std::vector<Record> records;
@@ -882,6 +929,77 @@ Receipt Owner::retire_expected(ExpectedRecord value) const noexcept {
   if(!digest) return {Code::unavailable};
   if(*digest != value.digest) return {Code::stale};
   return retire_opened(opened.value, std::move(value.name));
+}
+
+Receipt Owner::stage(Stage value) const noexcept {
+  fern::Cleansed authored(std::move(value.authored));
+  if(status_.code != Code::ok) return status_;
+  auto fields = task_fields(authored.value, false, true);
+  if(!fields || fields->version || fields->range_version || fields->plan ||
+     text_field(authored.value, fields->operation) != std::optional<std::string>(value.operation))
+    return {Code::invalid};
+  auto hashed = digest_record(value.operation);
+  if(!hashed) return {Code::unavailable};
+  auto name = *hashed + ".json";
+  auto opened = directory(root_, true, true);
+  if(!opened.failure.ok()) return failure(opened.failure);
+  auto key = lease::access::make_ro(std::as_const(key_->value));
+  auto previous = key.read([name, dir = opened.value.outbox.get()](fern::Key const& value) mutable { return read_opened(dir, std::move(name), value); });
+  if(previous.receipt.code == Code::ok) {
+    fern::Cleansed raw(std::move(previous.records.front().plaintext));
+    auto existing = admit_record(name, raw.value, {}, true);
+    if(auto* error = std::get_if<Receipt>(&existing)) return *error;
+    if(!same_authored(raw.value, std::get<AdmittedRecord>(existing).authored, authored.value, fields->authored)) return {Code::conflict};
+    // A prior uncertain rename receipt is not acknowledged by equality
+    // alone; join the actual directory synchronization before returning.
+    return synchronize_opened(opened.value);
+  }
+  if(previous.receipt.code != Code::missing) return previous.receipt;
+  std::string extra;
+  if(!fields->state) extra = ",\"state\":\"prepared\"";
+  if(value.ranges) {
+    auto ready = layout_ready(opened.value.core.get());
+    if(auto* error = std::get_if<Receipt>(&ready)) return *error;
+    if(std::get<bool>(ready)) extra += ",\"range_version\":1,\"range_task_version\":1";
+  }
+  authored.value.insert(fields->end, extra);
+  if(fields->state) authored.value.replace(fields->state->first, fields->state->last - fields->state->first, "\"prepared\"");
+  auto admitted = admit_record(name, authored.value);
+  if(auto* error = std::get_if<Receipt>(&admitted)) return *error;
+  auto sealed = key.read([payload = std::move(authored.value), timestamp = value.timestamp](fern::Key const& value) mutable {
+    return value.seal(std::move(payload), timestamp, fern::max_wire_plaintext);
+  });
+  if(auto* error = std::get_if<fern::Failure>(&sealed)) return crypto_failure(*error);
+  return write_opened(opened.value, std::move(name), std::move(std::get<std::string>(sealed)));
+}
+Receipt Owner::set_reset_target(ResetTarget value) const noexcept {
+  if(status_.code != Code::ok) return status_;
+  if(value.target.empty() || !valid_utf8(value.target)) return {Code::invalid};
+  auto hashed = digest_record(value.operation);
+  if(!hashed) return {Code::unavailable};
+  auto name = *hashed + ".json";
+  auto opened = directory(root_, true, false);
+  if(!opened.failure.ok()) return failure(opened.failure);
+  auto key = lease::access::make_ro(std::as_const(key_->value));
+  auto previous = key.read([name, dir = opened.value.outbox.get()](fern::Key const& value) mutable { return read_opened(dir, std::move(name), value); });
+  if(previous.receipt.code != Code::ok) return previous.receipt;
+  fern::Cleansed raw(std::move(previous.records.front().plaintext));
+  auto checked = admit_record(name, raw.value);
+  if(auto* error = std::get_if<Receipt>(&checked)) return *error;
+  auto admitted = std::move(std::get<AdmittedRecord>(checked));
+  if(admitted.batch.kind != archive::Kind::reset || value.target == admitted.batch.source) return {Code::invalid};
+  if(admitted.batch.target == value.target) return synchronize_opened(opened.value);
+  // Only a prepared reset can acquire a different successor. Committed
+  // publication authority cannot be retargeted after checkpoint admission.
+  if(admitted.batch.state != archive::State::prepared) return {Code::conflict};
+  auto target = Json(std::move(value.target)).dump();
+  if(admitted.target) raw.value.replace(admitted.target->first, admitted.target->last - admitted.target->first, target);
+  else raw.value.insert(admitted.end, ",\"target_incarnation\":" + target);
+  auto sealed = key.read([payload = std::move(raw.value), timestamp = value.timestamp](fern::Key const& value) mutable {
+    return value.seal(std::move(payload), timestamp, fern::max_wire_plaintext);
+  });
+  if(auto* error = std::get_if<fern::Failure>(&sealed)) return crypto_failure(*error);
+  return write_opened(opened.value, std::move(name), std::move(std::get<std::string>(sealed)));
 }
 
 }

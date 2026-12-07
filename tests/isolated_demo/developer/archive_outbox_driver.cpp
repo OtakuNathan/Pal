@@ -1,5 +1,6 @@
 #include "pal_native/archive_outbox.hpp"
 #include <cstdlib>
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -251,5 +252,58 @@ int main() {
   auto auth_base = range::probe({authority.root, "2003-01-01"}).boundary;
   auto auth_complete = authority_owner.complete_calendar({"auth", promoted.digest, "2003-01-02", "UTC", 124, {"2003-01-01"}, {{"2003-01-01", auth_base}}});
   check(auth_complete.receipt.stage == TaskStage::complete && authority_owner.read_all().records.empty());
+  Fixture stage_fixture;
+  Owner staged(stage_fixture.root, std::vector<unsigned char>(32, 0));
+  std::string authored_stage =
+      R"({"kind":"compact","operation_id":"stage","source_incarnation":"inc","timezone":"UTC","records":[{"type":"message","conversation_id":"inc","message_id":"row","opaque":{"integer":1267650600228229401496703205376}}]})";
+  check(staged.stage({"stage", authored_stage, 123, true}).extent == Extent::committed);
+  auto stored_stage = staged.read_all().records.front();
+  check(stored_stage.plaintext == authored_stage.substr(0, authored_stage.size() - 1) + ",\"state\":\"prepared\"}");
+  auto marker = fs::path(stage_fixture.root) / "data/core/history-layout.json";
+  {
+    std::ofstream out(marker);
+    out << R"({"schema_version":1,"phase":"done"})";
+  }
+  check(staged.stage({"stage", authored_stage, 124, true}).extent == Extent::committed);
+  check(staged.read(stored_stage.name).records.front().plaintext == stored_stage.plaintext);
+  auto changed_stage = authored_stage;
+  auto message_pos = changed_stage.find("\"message_id\":\"row\"");
+  changed_stage.replace(message_pos, std::string("\"message_id\":\"row\"").size(), "\"message_id\":\"different\"");
+  check(staged.stage({"stage", std::move(changed_stage), 124, true}).code == Code::conflict);
+  std::string reset_stage =
+      R"({"kind":"reset","operation_id":"reset","source_incarnation":"inc","timezone":"UTC","target_incarnation":null,"records":[{"type":"message","conversation_id":"inc","message_id":"reset-row","opaque":"unchanged"}]})";
+  check(staged.stage({"reset", reset_stage, 123, true}).extent == Extent::committed);
+  auto staged_plan = staged.classify(Checkpoint{"inc", {}, {}});
+  auto reset_entry = std::ranges::find(staged_plan.entries, std::string("reset"), &Pending::operation);
+  check(reset_entry != staged_plan.entries.end() && reset_entry->mode == Mode::calendar);
+  auto reset_name = reset_entry->name;
+  auto reset_raw = staged.read(reset_name).records.front().plaintext;
+  check(reset_raw.find("\"range_task_version\":1") != std::string::npos);
+  check(staged.set_reset_target({"reset", "inc", 124}).code == Code::invalid);
+  check(staged.set_reset_target({"reset", "next", 124}).extent == Extent::committed);
+  auto expected_reset = reset_raw;
+  auto target_pos = expected_reset.find("\"target_incarnation\":null");
+  expected_reset.replace(target_pos, std::string("\"target_incarnation\":null").size(), "\"target_incarnation\":\"next\"");
+  check(staged.read(reset_name).records.front().plaintext == expected_reset);
+  check(staged.set_reset_target({"reset", "next", 125}).extent == Extent::committed);
+  check(staged.read(reset_name).records.front().plaintext == expected_reset);
+  auto target_plan = staged.classify(Checkpoint{"next", {}, {}});
+  auto target_entry = std::ranges::find(target_plan.entries, std::string("reset"), &Pending::operation);
+  check(target_entry != target_plan.entries.end() && target_entry->disposition == ar::Disposition::publish);
+  auto reset_commit = staged.promote({{reset_name, target_entry->digest}, {"next", {}, {}}, 125});
+  check(reset_commit.receipt.extent == Extent::committed);
+  check(staged.set_reset_target({"reset", "wrong", 126}).code == Code::conflict);
+  check(staged.set_reset_target({"reset", "next", 126}).extent == Extent::committed);
+  auto forged = authored_stage.substr(0, authored_stage.size() - 1) + ",\"range_plan\":null}";
+  check(staged.stage({"stage", std::move(forged), 125, true}).code == Code::invalid);
+  {
+    std::ofstream out(marker);
+    out << "{";
+  }
+  auto bad_layout = authored_stage;
+  auto op_pos = bad_layout.find("\"operation_id\":\"stage\"");
+  bad_layout.replace(op_pos, std::string("\"operation_id\":\"stage\"").size(), "\"operation_id\":\"bad-layout\"");
+  check(staged.stage({"bad-layout", std::move(bad_layout), 125, true}).code == Code::invalid);
+  check(inventory(stage_fixture.root).names.size() == 2);
   return 0;
 }

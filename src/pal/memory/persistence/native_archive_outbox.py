@@ -26,6 +26,7 @@ class OutboxCode(IntEnum):
     LIMIT = 6
     UNAVAILABLE = 7
     STALE = 8
+    CONFLICT = 9
 
 
 class OutboxExtent(IntEnum):
@@ -84,6 +85,8 @@ class OutboxBinding(Protocol):
     def read(self, name: str) -> ReadReceipt: ...
     def read_all(self) -> ReadReceipt: ...
     def write(self, value: tuple[str, bytes, int]) -> Receipt: ...
+    def stage(self, value: tuple[str, bytes, int, bool]) -> Receipt: ...
+    def set_reset_target(self, value: tuple[str, str, int]) -> Receipt: ...
     def classify(self, value: Checkpoint) -> tuple[Receipt, tuple[PendingValue, ...]]: ...
     def promote(self, value: tuple[ExpectedRecord, Checkpoint, int]) -> tuple[Receipt, str]: ...
     def retire_expected(self, value: ExpectedRecord) -> Receipt: ...
@@ -113,7 +116,7 @@ class OutboxIOError(OSError):
 
 class NativeArchiveOutbox:
     def __init__(self, root: Path, module: object) -> None:
-        if (getattr(module, "ARCHIVE_OUTBOX_ENABLED", 0) != 5
+        if (getattr(module, "ARCHIVE_OUTBOX_ENABLED", 0) != 6
                 or any(not callable(getattr(module, name, None)) for name in (
                     "ArchiveOutbox", "archive_outbox_inventory", "archive_outbox_exists",
                     "archive_outbox_sync", "archive_outbox_retire"))):
@@ -130,7 +133,7 @@ class NativeArchiveOutbox:
             return False
         if code is OutboxCode.MISSING:
             raise FileNotFoundError("native history outbox batch missing")
-        if code in (OutboxCode.INVALID, OutboxCode.AUTHENTICATION, OutboxCode.LIMIT):
+        if code in (OutboxCode.INVALID, OutboxCode.AUTHENTICATION, OutboxCode.LIMIT, OutboxCode.CONFLICT):
             raise OutboxDataError(code, extent, system, cleanup)
         if code is not OutboxCode.OK:
             raise OutboxIOError(code, extent, system, cleanup)
@@ -199,6 +202,15 @@ class NativeArchiveOutbox:
         self._check(self._bind(write=True).write((batch["operation_id"], payload, int(time.time()))), committed=True)
 
         return payload
+
+    def stage(self, batch: dict[str, Any], *, ranges: bool) -> None:
+        payload = json.dumps(batch, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self._check(self._bind(write=True).stage((batch["operation_id"], payload, int(time.time()), ranges)), committed=True)
+
+    def set_reset_target(self, operation: str, target: str) -> None:
+        if self._binding is None and not self.inventory():
+            raise FileNotFoundError("native history outbox batch missing")
+        self._check(self._bind(write=False).set_reset_target((operation, target, int(time.time()))), committed=True)
 
     @staticmethod
     def checkpoint(incarnation: str, live: set[RecordKey], compact_ids: frozenset[Any]) -> Checkpoint:
