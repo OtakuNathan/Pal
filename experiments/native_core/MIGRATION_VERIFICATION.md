@@ -8073,3 +8073,49 @@ generated lifecycle topology change.
 Actual extension SHA-256
 `2ad5623f3a5c3be15dc6b347435e039c6af32691418618fd29f813e8b0fc0fa5`.
 No live activation, full resident completion or new TLC claim.
+
+### Complete committed public model presentation (290d2131, model host ABI 127)
+
+`MODEL_CATALOGUE_METADATA_ENABLED=2` joins the complete public metadata
+presentation to the existing committed model policy receipt. The cold
+spec adapter provides display limits, modality lists, stream/tool/vision
+flags, ordered thinking levels, and the opaque already validated open
+capability document. The native candidate checks the typed presentation
+shape and its consistency with declared effort and vision facts. Display
+limits use exact decimal spelling; the opaque capability JSON is kept
+lossless rather than converting large values to native floating point.
+The detached Python presentation adapter decodes the document but does
+not resolve the endpoint, re-evaluate provider strategy, or derive actual
+admission. The existing replay guard and all provider operation behavior
+are unchanged. Legacy explicit low-level declarations cannot provide
+a complete public metadata receipt.
+
+- **391 focused tests passed**: native selection, binding policy,
+  effort batch and endpoint configuration service. The new receipt
+  test forbids resolver and strategy reads, native-direct
+  recomputation and output-limit calculation after publication.
+  A removed or mutated presentation DTO cannot change committed
+  metadata. Invalid candidate facts are refused without publication.
+  A catalogue refresh publishes the changed facts together with its
+  new generation; the old generation refuses. The added refresh
+  assertion passed in a separate focused rerun.
+- Independent legacy 27874658 compares public metadata for selected,
+  explicit, and absent routes. An open catalogue value of 2^1200
+  survives exactly (no numeric narrowing); intentional native
+  projection/explicit effort-relation fields are accounted separately.
+- **320 strict-native and independent SDK shape tests passed**.
+- Exception-disabled standalone catalogue CTest passed, covering
+  typed presentation mismatch and opaque large numeric lexemes.
+  Unsuppressed Memcheck: 0 definite/indirect/possible loss,
+  0 errors, 200 bytes retained by the existing Lease JSON reader.
+- Projected contract mypy: 120 source files passed. No formal topology
+  change.
+
+Actual extension links `libpal_native_model_host.so.127`.
+Host SHA-256
+`6a029166aab92dba3a49ce0d44595014d461f3473f56f08a2ab8304fb00a8d6c`;
+extension SHA-256
+`4986e1cb13107ed1e8cf68efeecfff55ad9fa9ea954997a90e7db4ba63b4d4fc`.
+This closes the read-only public model metadata join, not the whole
+native model invocation/turn owner. No live activation or performance
+claim.

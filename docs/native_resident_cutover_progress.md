@@ -3595,3 +3595,15 @@ wire parity, two CTests and zero-loss standalone Memcheck passed
 (d2645524; exact build in MIGRATION_VERIFICATION.md). The outer
 checkpoint coordinator, actual standalone full-turn graph and
 remaining stage gates are still open.
+
+## 2026-12-07 — Complete committed public model metadata
+
+Model-host ABI 127 now publishes the complete public metadata display
+with its bound instruction/effort/replay facts. A metadata read no
+longer consults the Python endpoint resolver or derives policy.
+Open catalogue JSON and configured limits remain lossless; actual
+provider/replay admission is unchanged. 391 focused tests, 320 shape
+corpus tests, independent pinned legacy parity and native CTest/
+Memcheck passed; generation replacement verified in a focused rerun
+(290d2131). The full high-level native Model Service owner/cutover gate
+is still open.
