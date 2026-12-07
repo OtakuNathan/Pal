@@ -1577,3 +1577,42 @@ Parallel file-helper changes are excluded from the integration image.
 Static endpoint validation at the cold DTO boundary and the enclosing
 LLMRuntime/Prompt/Turn owners are still migration debt. This does not
 complete stage 2; no full-stage gate, remote CI or activation.
+
+## 2026-12-07 — Direct native history-root checkpoint facts
+
+Implementation e5b30882. The v2 typed memory-metadata write contract
+now includes the complete existing history-root checkpoint stamp and
+optional diagnostic-only abandoned-run value. Native history owners
+return their already available typed stamp directly, without first
+constructing a Python HistoryOwnerState/CutPosition or root dictionary.
+A genuinely unattached root remains null. Resident capture attaches the
+lazy root once and no longer reads a second disposable owner-state map.
+Native journal writes construct all four metadata fields on the existing
+FF lane, before the same snapshot index/delta/commit operation. Archive
+reconciliation consumes the same incarnation from the acknowledged
+capture when the native shell omits the root map; conflicting root
+sources refuse explicitly. The cold external mapping and portable disk
+schema are unchanged. No restore, compact, execution or state-machine
+decisions changed.
+
+Exact isolated integration 28132588 on 9153dfc4; actual native extension
+and standalone exception-disabled manifest driver rebuilt. Parallel
+file-helper changes remain excluded.
+- 152 focused native metadata, archive, journal, native history-cut and
+  profile tests passed without skips; an additional 37 resident history
+  and runtime-state regressions passed. The native journal tests forbid
+  owner-state dictionary and Python native-stamp materialization, cover
+  null/attached roots, unsigned fields, abandoned diagnostic roundtrip,
+  both archive/nonarchive and blocking/async paths, unchanged no-op,
+  rebase and conflicting shell root refusal without publication. The
+  actual ResidentHistory archive fixture now covers typed and portable
+  metadata paths and verifies the persisted payload against the portable
+  reader, including reconciliation with the same incarnation.
+- Standalone manifest CTest 1/1; Memcheck 0 errors, 0 live blocks.
+- Isolated Mypy 116 sources clean. The architecture import check remains
+  blocked by the already recorded unrelated file_edit -> native_file_text
+  -> file_edit cycle (3 other checks passed); no clean architecture-suite
+  claim. The new checkpoint type reference adds no runtime import edge.
+
+Stage 4 still lacks direct native memory restore/install ownership and
+independent composition. No whole-stage gate, remote CI or activation.

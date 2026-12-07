@@ -19,8 +19,11 @@ values to FF and joins the exact ticket through a descriptor wake and FF
 SPSC completion queue, without a Python worker thread. The three-argument
 blocking `ResidentJournal` service remains available for private/offline
 synchronous callers. Native history checkpoints also carry the detached
-typed memory metadata values (epoch, background IDs and durable receipt
-rows) to the same storage lane. The codec writes those fields directly
+typed memory metadata values (epoch, background IDs, durable receipt
+rows and the history-root checkpoint stamp) to the same storage lane.
+The stamp retains cut position, incarnation, generation and the existing
+diagnostic-only abandoned-run value. Archive reconciliation uses that
+same acknowledged incarnation instead of a separate Python root map. The codec writes those fields directly
 into the snapshot before the existing index/delta machinery; the packed
 shell must not also contain those fields. The on-disk schema and
 commit protocol are unchanged. An exclusive read/write directory-inode flock is
