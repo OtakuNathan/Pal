@@ -1881,3 +1881,41 @@ operations. It still handles cold JSON values, batch state coordination,
 partition preparation and the existing offloaded archive worker. This is
 not the final independent FF archive owner or completion of stage 4.
 No whole-stage gate, remote CI, human-format snapshot or activation.
+
+## 2026-12-07 — Native archive task receipt pipeline
+
+Implementation 151b64d5; exact isolated integration a0412f56 on eefaa055.
+New batches staged after daily layout adoption carry range_task_version=1.
+The selected archive owner exposes a typed Portal complete operation
+(ARCHIVE_OUTBOX_ENABLED=2), binding the exact authenticated predecessor
+and an ordered range value; a prepared batch, stale predecessor or
+changed persisted plan is refused. Admission still belongs to the
+checkpoint coordinator. A move-only validated range batch avoids a second
+native digest pass. The native owner attaches only its typed plan to the
+raw record, preserving opaque historical value spelling. A constexpr
+synchronous FF pipeline persists/synchronizes that plan, publishes and
+joins all exact range/cursor receipts, then retires the ledger entry,
+holding one outbox fence. Failure returns the typed stage, extent and
+range evidence without converting an incomplete task into a success.
+This pipeline runs on the existing offloaded archive caller, not a new
+blocking waiter or an independently scheduled archive lane.
+
+- Rebuilt actual Portal extension and native archive drivers in
+  build/native-cutover-channel-record. Exact isolated focused pytest:
+  104 passed, no skips; includes existing unmarked range task
+  compatibility, native cursor failure with retained opaque data,
+  successful restart with zero duplicate append and no Python plan
+  persistence/retirement calls.
+- Five selected CTests passed. The standalone task driver exercises
+  prepared/stale refusal, validation before persistence, changed plan
+  refusal and a real second-date cursor failure followed by exact
+  two-date recovery. Valgrind reported zero memory errors, zero definite,
+  indirect or possible loss, 200 bytes still reachable.
+- Isolated mypy: 116 sources clean. Reran the existing ArchiveRangeReceipt
+  TLC positive and EarlyRetire/BlindRetry expected counterexamples; all
+  passed their declared expectations. The durable task topology is
+  unchanged; this is not a new model or a proof of arbitrary I/O guards.
+
+Python still partitions records and coordinates checkpoint admission,
+legacy work and offload. No whole-stage gate, remote CI, human-format
+snapshot, or activation; independent resident remains unfinished.

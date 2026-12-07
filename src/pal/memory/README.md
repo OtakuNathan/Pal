@@ -213,3 +213,14 @@ unchanged sealed bases are never rehashed, and a replaced intra-turn base
 compares exactly its selected prefix. Capture selects only L records and
 retires both payload and proof on completion/reset. The portable stamp
 also includes instruction scope.
+
+After daily history layout adoption, new native archive batches use the
+versioned archive task contract. Only a durably committed outbox
+predecessor is admitted. Native binds its authenticated bytes, validates
+ordered date partitions, durably binds the immutable range plan, joins
+publication/cursor receipts and retires the task in one constexpr FF
+pipeline under the outbox directory fence. Failed publication leaves the
+same task pending; rejoining its recorded byte ranges does not scan or
+deduplicate historical messages. Existing pre-task ledger records retain
+their explicit compatibility path. The Python adapter still prepares
+date partitions and carries the checkpoint admission receipt.
