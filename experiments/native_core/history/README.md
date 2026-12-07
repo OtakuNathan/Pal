@@ -551,7 +551,7 @@ inspect or change.
 
 ### Detached cold checkpoint record import
 
-`HISTORY_COLD_RECORD_ENABLED=1` binds the native cold-record contract.
+`HISTORY_COLD_RECORD_ENABLED=2` binds the native cold-snapshot contract.
 Ordinary checkpoint restoration sends owning serialized turn values to the
 fresh private table; it does not construct Python L1TurnIR objects or
 re-encode them after normalization. The native decoder applies explicit
@@ -568,10 +568,15 @@ publication relation. A failed inventory has no partial receipt, and
 publication requires a detached empty candidate. It furnishes the tracked
 conversation identities and the first summary message/metadata, so the
 compatibility Continuity view can be constructed without reading back
-the full history. Persisted root preparation and root install retain
-their existing independent stamp checks. The explicit authenticated parked
-cursor import is unchanged and remains separate; the new ordinary record
-converter never admits continuation authority.
+the full history. Ordinary cold snapshot preparation joins the saved
+root to the exact pending native record inventory in the same command.
+The owner compares the original frozen prefix against that candidate,
+produces the repaired or unchanged cut stamp, and discards the pending
+table on a root refusal. A successful receipt contains the exact ticket
+and detached stamp; the native cut owner is still prepared separately
+before live service publication. The explicit authenticated parked cursor
+import is unchanged and remains separate; the ordinary decoder never
+admits continuation authority.
 
 The no-exception detached driver and Python differential suite
 `test_native_cold_history_record.py` compare against the existing

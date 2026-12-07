@@ -349,9 +349,10 @@ class MemoryRuntimeStatePort:
         # native converter. The separately authenticated parked-cursor
         # contract is unchanged; never infer that authorization from data.
         turns = self.service.l1_store.turns.new_like()
-        native_conversation = (turns.restore_cold_records(original_turns)
-                               if _expected_pending.get() is None else None)
-        if native_conversation is not None:
+        native_snapshot = (turns.restore_cold_snapshot(original_turns, value.get("history_root"))
+                           if _expected_pending.get() is None else None)
+        if native_snapshot is not None:
+            native_conversation, _ = native_snapshot
             conversation_turns = set(native_conversation)
         else:
             restored_turns: list[L1TurnIR] = []
@@ -373,7 +374,11 @@ class MemoryRuntimeStatePort:
         else:
             entries, top_of_mind_refs, heat, role_refs = _portable_checkpoint_projection(
                 value, keep_role_refs=self.service.role_recall_refs is not None)
-        stamp = _prepared_history_root(value.get("history_root"), turns, original_turns=original_turns)
+        if native_snapshot is None:
+            stamp = _prepared_history_root(value.get("history_root"), turns, original_turns=original_turns)
+        else:
+            native_stamp = native_snapshot[1]
+            stamp = _detached_root_stamp(native_stamp) if native_stamp is not None else None
         root = HistoryRoot(store=turns, owner_factory=self.service.history_owner_factory)
         if stamp is not None:
             incarnation, cut, left_generation = stamp
@@ -418,6 +423,11 @@ class MemoryRuntimeStatePort:
         self.service.soft_reset()
 
 
+def _detached_root_stamp(native: tuple[str, str, int, int, int, int]) -> tuple[str, dict[str, int | str], int]:
+    identity, restored_cut, whole, intra, revision, generation = native
+    return identity, {"turn_count": whole, "intra_messages": intra, "revision": revision, "cut_id": restored_cut}, generation
+
+
 def _prepared_history_root(
     raw: Any, turns: L1TurnStore, *, original_turns: list[Mapping[str, Any]],
 ) -> tuple[str, dict[str, int | str], int] | None:
@@ -433,8 +443,7 @@ def _prepared_history_root(
         return None
     native = turns.prepare_restored_root(original_turns, raw)
     if native is not None:
-        identity, restored_cut, whole, intra, revision, generation = native
-        return identity, {"turn_count": whole, "intra_messages": intra, "revision": revision, "cut_id": restored_cut}, generation
+        return _detached_root_stamp(native)
     if not isinstance(raw, Mapping):
         raise ValueError("memory runtime snapshot history_root is invalid")
     value = dict(raw)

@@ -541,6 +541,9 @@ BEGIN_CLASS(pal_live, HistoryTable)
     BEGIN_MEMBER_CALLABLE_GROUP(prepare_cold_records)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableColdPrepared, ::pal::native_v1::history::TurnInputs, std::string)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(prepare_cold_snapshot)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableColdSnapshotPrepared, ::pal::native_v1::history::TurnInputs, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(publish)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableOutcome, ::pal::native_v1::history::TableNumber)
     END_MEMBER_CALLABLE_GROUP

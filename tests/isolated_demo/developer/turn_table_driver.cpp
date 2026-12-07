@@ -1061,6 +1061,17 @@ void restored_stamp_contract() {
   auto exhausted = table.prepare_restored_stamp({{old}}, stamp);
   check(exhausted.outcome.code == TableCode::exhausted && !exhausted.stamp);
   check(table.index().keys == keys);
+
+  TurnTable detached;
+  auto tail = turn("right", "settled", 2, "tail");
+  auto rejected = detached.prepare_cold_snapshot({{original, tail}}, "", root.dump());
+  check(rejected.records.outcome.code == TableCode::schema && !rejected.records.ticket.value && !rejected.stamp);
+  check(detached.index().keys.empty());
+  root["cut"]["revision"] = 5;
+  auto joined = detached.prepare_cold_snapshot({{original, tail}}, "", root.dump());
+  check(bool(joined.records.outcome) && joined.stamp && joined.stamp->whole == 1 && joined.stamp->cut_id == "cut");
+  check(detached.index().keys.empty());
+  check(bool(detached.publish(joined.records.ticket)) && detached.index().keys.size() == 2);
 }
 void checkpoint_streaming_parity() {
   CheckpointCursor cursor{7, {{"turn", 1}}};

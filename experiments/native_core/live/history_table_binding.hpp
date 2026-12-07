@@ -395,6 +395,11 @@ public:
       return table.prepare_cold_records(std::move(inputs), std::move(repair_root));
     });
   }
+  auto prepare_cold_snapshot(TurnInputs inputs, std::string repair_root, std::string root_payload) {
+    return write_owner([inputs = std::move(inputs), repair_root = std::move(repair_root), root_payload = std::move(root_payload)](Table& table) mutable {
+      return table.prepare_cold_snapshot(std::move(inputs), std::move(repair_root), std::move(root_payload));
+    });
+  }
   auto publish(TableNumber ticket) noexcept {
     return write_owner([ticket](Table& table) { return table.publish(ticket); });
   }

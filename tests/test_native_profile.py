@@ -13,6 +13,7 @@ def module(**overrides):
         "HISTORY_PAYLOAD_ENABLED", "HISTORY_ROUND_ENABLED", "HISTORY_CHECKPOINT_DELTA_ENABLED", "HISTORY_CHECKPOINT_PIN_ENABLED", "HISTORY_RESTORE_ROOT_ENABLED", "HISTORY_COLD_RECORD_ENABLED",
         "PERSISTENCE_V2_ENABLED", "PERSISTENCE_NATIVE_MASTER_KEY_ENABLED", "PERSISTENCE_ASYNC_ENABLED", "PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED", "PERSISTENCE_RECOVERY_VIEW_ENABLED", "PERSISTENCE_TYPED_SHELL_ENABLED",
     )})
+    values["HISTORY_COLD_RECORD_ENABLED"] = 2
     return SimpleNamespace(**(values | overrides))
 
 
@@ -91,3 +92,8 @@ def test_old_journal_cannot_bind_native_typed_shell(tmp_path):
     assert not profile.persistence and profile.persistence_reason == "native_journal_unavailable"
     with pytest.raises(RuntimeError, match="typed snapshot shell"):
         NativeMappedJournalStore(tmp_path, old, history_delta=True)
+
+
+def test_old_cold_record_image_does_not_admit_joined_snapshot_contract(tmp_path):
+    profile = select_native_profile(module(HISTORY_COLD_RECORD_ENABLED=1), tmp_path, {})
+    assert profile.history_cut and not profile.history_payload

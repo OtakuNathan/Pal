@@ -52,6 +52,9 @@ def test_native_cold_history_import_owns_full_candidate_without_constructing_l1(
     with monkeypatch.context() as patch:
         patch.setattr(runtime_state, "_turn_from_payload", refuse)
         patch.setattr(runtime_state, "L1TurnIR", refuse)
+        patch.setattr(runtime_state, "_prepared_history_root", refuse)
+        from pal.memory.native_turn_storage import NativeTurnTable
+        patch.setattr(NativeTurnTable, "prepare_restored_root", refuse)
         prepared = port.prepare_restore_state(deepcopy(payload))
         assert not prepared.turns._records._views
         assert service.l1_store.turns is not prepared.turns
@@ -98,9 +101,11 @@ def test_missing_cold_record_contract_refuses_native_table_factory():
     from types import SimpleNamespace
     from pal.memory.native_turn_storage import native_turn_table_factory
 
-    old = SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1, HISTORY_ROUND_ENABLED=1, HistoryTable=lambda _: None)
-    with pytest.raises(RuntimeError, match="cold history record contract unavailable"):
-        native_turn_table_factory(old)
+    for version in (0, 1):
+        old = SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1, HISTORY_ROUND_ENABLED=1,
+                              HISTORY_COLD_RECORD_ENABLED=version, HistoryTable=lambda _: None)
+        with pytest.raises(RuntimeError, match="cold history record contract unavailable"):
+            native_turn_table_factory(old)
 
 
 @pytest.mark.parametrize("saved_cut", [False, True])
@@ -160,3 +165,28 @@ def test_cold_restore_prepares_cut_and_metadata_before_live_publication(
     assert service._conversation_times == {}
     if saved_cut:
         assert service.history_root.owner_state() == candidate["history_root"]
+
+
+def test_joined_cold_snapshot_refusal_discards_exact_candidate(table_factory):
+    import json
+
+    store = L1TurnStore(table_factory=table_factory)
+    native = store._records._native
+    records = [row("left", message("left", "frozen")), row("right", message("right", "tail"))]
+    payloads = tuple(json.dumps(item) for item in records)
+    root = {"incarnation": "before", "left_generation": 7, "abandoned_run": None,
+            "cut": {"turn_count": 3, "intra_messages": 0, "revision": 2, "cut_id": "saved"}}
+    result, stamp = native.prepare_cold_snapshot(payloads, "", json.dumps(root))
+    assert result[0] != 0 and result[2] == 0 and stamp is None
+    assert not result[3] and not result[4] and not any(result[5:])
+    assert not store.turns
+
+    # The refusal retired the pending reservation: the same detached owner
+    # can prepare a valid exact snapshot without restarting or clearing it.
+    root["cut"]["turn_count"] = 1
+    result, stamp = native.prepare_cold_snapshot(payloads, "", json.dumps(root))
+    assert result[0] == 0 and result[2] > 0
+    assert stamp == ("before", "saved", 1, 0, 2, 7)
+    assert not store.turns
+    assert native.publish(result[2])[0] == 0
+    assert [turn.turn_id for turn in store.turns] == ["left", "right"]

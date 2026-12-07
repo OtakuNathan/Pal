@@ -196,6 +196,10 @@ struct TableColdPrepared {
   std::vector<std::string> conversation_turns;
   std::string summary_turn, summary_message, summary_metadata;
 };
+struct TableColdSnapshotPrepared {
+  TableColdPrepared records;
+  std::optional<OwnerStamp> stamp;
+};
 struct RegisteredOpening {
   RegisteredBody body;
   bool track_source;
@@ -2428,14 +2432,17 @@ public:
   // records, using the legacy payload equality contract. This is a cold
   // read: the caller sends the saved records once and receives scalar
   // cut facts. No restored message or table state escapes the owner.
-  [[nodiscard]] TableRestoreComparison compare_restored_cut(TurnInputs original, TableNumber whole, TableNumber intra) const {
-    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
-    auto total = current_.records.size();
+private:
+  // A synchronous, non-escaping view of either the current table or its
+  // detached candidate; no borrow survives the receipt.
+  [[nodiscard]] TableRestoreComparison compare_restored_data(Data const& data, TurnInputs original, TableNumber whole, TableNumber intra,
+                                                             bool full_inventory) const {
+    auto total = data.records.size();
     if(whole.value > total || (intra.value && whole.value == total)) return {{TableCode::invalid, "restored cut exceeds history"}};
     auto frozen_count = whole.value + bool(intra.value);
-    if(original.payloads.size() != frozen_count) return {{TableCode::invalid, "restored source extent changed"}};
+    if(original.payloads.size() != (full_inventory ? total : frozen_count)) return {{TableCode::invalid, "restored source extent changed"}};
     TableRestoreComparison result{{}, intra.value, false};
-    auto record = current_.records.begin();
+    auto record = data.records.begin();
     for(std::size_t position = 0; position < frozen_count; ++position, ++record) {
       auto parsed = ir::parse_json(original.payloads[position]);
       if(auto* error = std::get_if<ir::Error>(&parsed)) return {table_error(*error)};
@@ -2470,13 +2477,12 @@ public:
   // Produce the complete detached owner stamp before the caller installs
   // any restored state. Generation exhaustion or identity creation failure
   // cannot leave a partially installed root.
-  [[nodiscard]] TableRestoreStamp prepare_restored_stamp(TurnInputs original, OwnerStamp stamp) const {
-    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+  [[nodiscard]] TableRestoreStamp prepare_restored_stamp_data(Data const& data, TurnInputs original, OwnerStamp stamp, bool full_inventory) const {
     auto identity = [](std::string_view value) {
       return value.find_first_not_of(" \t\r\n\v\f") != value.npos && value.find('\0') == value.npos && ir::valid_utf8(value);
     };
     if(!identity(stamp.incarnation) || !identity(stamp.cut_id)) return {{TableCode::schema, "invalid restored owner identity"}};
-    auto compared = compare_restored_cut(std::move(original), {stamp.whole}, {stamp.intra});
+    auto compared = compare_restored_data(data, std::move(original), {stamp.whole}, {stamp.intra}, full_inventory);
     if(!compared.outcome) return {compared.outcome};
     stamp.intra = compared.intra;
     if(compared.changed_left) {
@@ -2495,8 +2501,7 @@ public:
   // Cold legacy root import; normalized string representations from the
   // compatibility edge are values only. Shape, extent and generation
   // decisions belong to the same native owner as the prepared stamp.
-  [[nodiscard]] TableRestoreStamp prepare_restored_root(TurnInputs original, std::string payload) const {
-    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+  [[nodiscard]] TableRestoreStamp prepare_restored_root_data(Data const& data, TurnInputs original, std::string payload, bool full_inventory) const {
     auto parsed = ir::parse_json(payload);
     if(auto* error = std::get_if<ir::Error>(&parsed)) return {table_error(*error)};
     auto root = std::get<ir::Json>(std::move(parsed));
@@ -2531,7 +2536,22 @@ public:
       if(run_id == abandoned->end() || !run_id->is_string() || run_id->get_ref<std::string const&>().empty())
         return invalid("memory runtime snapshot history_root abandoned_run is invalid");
     }
-    return prepare_restored_stamp(std::move(original), {incarnation->get<std::string>(), cut_id->get<std::string>(), *whole, *intra, *revision, *generation});
+    return prepare_restored_stamp_data(data, std::move(original),
+                                       {incarnation->get<std::string>(), cut_id->get<std::string>(), *whole, *intra, *revision, *generation}, full_inventory);
+  }
+
+public:
+  [[nodiscard]] TableRestoreComparison compare_restored_cut(TurnInputs original, TableNumber whole, TableNumber intra) const {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    return compare_restored_data(current_, std::move(original), whole, intra, false);
+  }
+  [[nodiscard]] TableRestoreStamp prepare_restored_stamp(TurnInputs original, OwnerStamp stamp) const {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    return prepare_restored_stamp_data(current_, std::move(original), std::move(stamp), false);
+  }
+  [[nodiscard]] TableRestoreStamp prepare_restored_root(TurnInputs original, std::string payload) const {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    return prepare_restored_root_data(current_, std::move(original), std::move(payload), false);
   }
   // The table owner exclusively refreshes derived reference caches. Only
   // detached values survive this call; no borrowed record crosses the lane.
@@ -3046,12 +3066,13 @@ public:
   // Only a fresh detached table may import a cold snapshot. No live turn or
   // continuation is installed by this operation. Reuse the existing exact
   // table prepare/publish transaction and its generated publication relation.
-  [[nodiscard]] TableColdPrepared prepare_cold_records(TurnInputs inputs, std::string repair_root) {
+private:
+  [[nodiscard]] TableColdPrepared prepare_cold_values(TurnInputs const& inputs, std::string repair_root) {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign cold history owner"}};
     if(!current_.records.empty() || !pending_.empty()) return {{TableCode::invalid, "cold history candidate is not empty"}};
     TableColdPrepared receipt{};
     auto prepared = prepare_values(TableChange::replace_all, inputs.payloads.size(), [&](std::size_t i) -> TurnResult {
-      auto decoded = cold_record::decode(std::move(inputs.payloads[i]), repair_root);
+      auto decoded = cold_record::decode(inputs.payloads[i], repair_root);
       if(auto* error = std::get_if<TableOutcome>(&decoded)) return *error;
       auto row = std::get<cold_record::Record>(std::move(decoded));
       auto tracking = row.metadata.find("conversation_tracking");
@@ -3083,6 +3104,26 @@ public:
     receipt.ticket = prepared.ticket;
     receipt.tokens = std::move(prepared.tokens);
     return receipt;
+  }
+
+public:
+  [[nodiscard]] TableColdPrepared prepare_cold_records(TurnInputs inputs, std::string repair_root) {
+    return prepare_cold_values(inputs, std::move(repair_root));
+  }
+  // Ordinary recovery joins the saved cut to the exact pending record
+  // inventory. A refusal discards that candidate before it can publish.
+  [[nodiscard]] TableColdSnapshotPrepared prepare_cold_snapshot(TurnInputs inputs, std::string repair_root, std::string root_payload) {
+    auto prepared = prepare_cold_values(inputs, std::move(repair_root));
+    if(!prepared.outcome || root_payload.empty()) return {std::move(prepared), {}};
+    auto candidate = pending_.find(prepared.ticket.value);
+    if(candidate == pending_.end()) return {{{TableCode::wrong_ticket, "cold history candidate missing"}}, {}};
+    auto stamp = prepare_restored_root_data(candidate->second.data, std::move(inputs), std::move(root_payload), true);
+    if(!stamp.outcome || !stamp.stamp) {
+      auto discarded = abort(prepared.ticket);
+      if(!discarded) return {{discarded}, {}};
+      return {{stamp.outcome ? TableOutcome{TableCode::invalid, "cold history stamp missing"} : stamp.outcome}, {}};
+    }
+    return {std::move(prepared), std::move(stamp.stamp)};
   }
 
 private:

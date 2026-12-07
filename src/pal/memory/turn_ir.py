@@ -443,10 +443,14 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
         return L1TurnStore(turns, table_factory=self._table_factory)
 
     def restore_cold_records(self, original: list[Mapping[str, Any]]) -> frozenset[str] | None:
+        restored = self.restore_cold_snapshot(original, None)
+        return restored[0] if restored is not None else None
+
+    def restore_cold_snapshot(self, original: list[Mapping[str, Any]], raw_root: Any) -> tuple[frozenset[str], StampTuple | None] | None:
         """Only a private, empty candidate can import detached history records."""
         if self._records.ids() or self._change_listeners or self._change_validators or self._reference_hooks or self._replacement_reference_hooks:
             raise L1TurnProtocolError("cold history import requires a detached empty candidate")
-        result = self._records.prepare_cold_records(original)
+        result = self._records.prepare_cold_records(original, raw_root)
         if result is None:
             return None
         with result.reservation:
@@ -455,7 +459,7 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
             result.reservation.publish()
         self._summary_turn_id, self.continuity = result.summary_turn, continuity
         self._invalidate_view()
-        return result.conversation_turns
+        return result.conversation_turns, result.stamp
 
     def add_change_listener(self, listener, *, validate=None,
                             validate_references: ReferenceCallback | None = None,

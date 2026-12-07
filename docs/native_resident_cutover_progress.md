@@ -3433,3 +3433,34 @@ passed against the matched assembly build; the strict metadata test
 forbids portable preset and credential access. No ABI/transport or
 execution behavior change. See `native_llm_service_cutover.md` for
 precise evidence and remaining Stage 2 gates.
+
+
+## 2026-12-07 — One detached native cold snapshot preparation
+
+`HISTORY_COLD_RECORD_ENABLED=2` joins persisted root validation to the
+exact pending table candidate. The ordinary memory restore sends the
+record inventory and root once to the native table. The existing root
+decoder compares the saved frozen prefix against candidate records
+rather than a separately published table; an invalid root discards
+the exact pending reservation and returns neither ticket nor stamp.
+The facade consumes the typed cut stamp and the existing detached
+conversation/summary values. Explicit missing-root migration and the
+separately authenticated parked-cursor compatibility path retain their
+specific contracts. The cut owner itself is prepared before live
+publication as before. No new lifecycle relation or authority granted
+to restored continuation data.
+
+Actual Portal extension and exception-disabled turn-table/cold-record
+drivers rebuilt. 135 focused pytest passed without skips; fixtures
+fence the former Python record importer and separate root preparation,
+test frozen prefix repairs and root refusal, and prove that a rejected
+native root allows a new exact reservation on the same detached owner.
+Both native CTests passed. Independent legacy source 27874658 compared
+ordinary cold L/R repair, epoch and saved cut in a separate process:
+exact match. Contract mypy on the projected build source: 120 files
+clean; authoritative checkout still has the documented unrelated
+execution typing failures. Actual generated relation/TLC checks:
+24 reports pass (7 safety, 17 expected mutants). Turn-table driver
+Memcheck zero errors and zero definite/indirect/possible loss;
+4,424 reachable bytes. Existing publication topology reused; no live
+activation, push or full memory-service cutover claim.

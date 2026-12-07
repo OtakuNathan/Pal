@@ -93,7 +93,7 @@ inline bool legacy_unsigned_draft(ir::Message const& msg) {
   return unsigned_thinking;
 }
 
-inline Result decode(std::string payload, std::string repair_root) {
+inline Result decode(std::string_view payload, std::string repair_root) {
   auto parsed = ir::parse_json(payload);
   if(auto* error = std::get_if<ir::Error>(&parsed)) return invalid_ir(*error);
   auto row = std::get<ir::Json>(std::move(parsed));

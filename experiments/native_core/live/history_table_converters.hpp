@@ -1291,6 +1291,13 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableColdPre
     return out.release();
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::TableColdSnapshotPrepared> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableColdSnapshotPrepared const& value) {
+    using namespace ::pal::native_v1::history;
+    auto* stamp = value.stamp ? converter<OwnerStamp>::to(ctx, *value.stamp) : Py_NewRef(Py_None);
+    return history_py_detail::checked(Py_BuildValue("(NN)", converter<TableColdPrepared>::to(ctx, value.records), stamp));
+  }
+};
 namespace table_py_detail {
 inline PyObject* reference_row(py_backend::context_t& ctx, ToolReferencePin const& pin) {
   auto const& refs = pin.value;

@@ -244,6 +244,8 @@ class NativeTableBinding(Protocol):
     def stream_assistant(self, turn_id: str, payload: str) -> tuple[int, str, int]: ...
     def prepare(self, kind: int, payloads: tuple[str, ...]) -> tuple[int, str, int, tuple[int, ...]]: ...
     def prepare_cold_records(self, payloads: tuple[str, ...], repair_root: str) -> tuple[int, str, int, tuple[int, ...], tuple[str, ...], str, str, str]: ...
+    def prepare_cold_snapshot(self, payloads: tuple[str, ...], repair_root: str, root: str) -> tuple[
+        tuple[int, str, int, tuple[int, ...], tuple[str, ...], str, str, str], StampTuple | None]: ...
     def publish(self, ticket: int) -> tuple[int, str]: ...
     def abort(self, ticket: int) -> tuple[int, str]: ...
 
@@ -1156,24 +1158,33 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         _check("restored cut extent", code, diagnostic)
         return total, count
 
-    def prepare_restored_root(self, original: list[Mapping[str, Any]], raw: Any) -> StampTuple:
-        # Preserve the legacy string coercion at the language boundary;
-        # native validates the complete root and owns all stamp decisions.
+    @staticmethod
+    def _cold_root_value(raw: Any) -> Any:
+        # Legacy identity coercion is value conversion only. The native
+        # candidate owner decides whether the root and saved extent are valid.
         payload = thaw_json(raw)
-        frozen = 0
         if isinstance(payload, dict):
             if "incarnation" in payload:
                 payload["incarnation"] = str(payload["incarnation"] or "").strip()
             cut = payload.get("cut")
-            if isinstance(cut, dict):
-                if "cut_id" in cut:
-                    cut["cut_id"] = str(cut["cut_id"] or "").strip()
-                whole, intra = cut.get("turn_count"), cut.get("intra_messages")
-                if type(whole) is int and type(intra) is int and whole >= 0 and intra >= 0:
-                    frozen = whole + bool(intra)
+            if isinstance(cut, dict) and "cut_id" in cut:
+                cut["cut_id"] = str(cut["cut_id"] or "").strip()
             abandoned = payload.get("abandoned_run")
             if isinstance(abandoned, dict) and "run_id" in abandoned:
                 abandoned["run_id"] = str(abandoned["run_id"] or "").strip()
+        return payload
+
+    def prepare_restored_root(self, original: list[Mapping[str, Any]], raw: Any) -> StampTuple:
+        # The explicitly separate cold compatibility reader still supplies
+        # just the requested saved prefix.
+        payload = self._cold_root_value(raw)
+        frozen = 0
+        if isinstance(payload, dict):
+            cut = payload.get("cut")
+            if isinstance(cut, dict):
+                whole, intra = cut.get("turn_count"), cut.get("intra_messages")
+                if type(whole) is int and type(intra) is int and whole >= 0 and intra >= 0:
+                    frozen = whole + bool(intra)
         payloads = tuple(json.dumps(thaw_json(record), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
                          for record in original[:frozen])
         code, diagnostic, restored = self._native.prepare_restored_root(
@@ -1746,10 +1757,12 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         turn = self.get(turn_id)
         return next((m for m in turn.messages if m.message_id == message_id), None) if turn else None
 
-    def prepare_cold_records(self, original: list[Mapping[str, Any]]) -> NativeColdRestore:
-        reply = self._native.prepare_cold_records(tuple(
+    def prepare_cold_records(self, original: list[Mapping[str, Any]], raw_root: Any = None) -> NativeColdRestore:
+        root_wire = ("" if raw_root is None else json.dumps(
+            self._cold_root_value(raw_root), ensure_ascii=False, allow_nan=False, separators=(",", ":")))
+        reply, stamp = self._native.prepare_cold_snapshot(tuple(
             json.dumps(thaw_json(row), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-            for row in original), self._replay_repair_root)
+            for row in original), self._replay_repair_root, root_wire)
         code, diagnostic, ticket, tokens, conversation, summary_turn, summary_message, summary_metadata = reply
         if code in (TableCode.SCHEMA, TableCode.INVALID, TableCode.SYNTAX, TableCode.DUPLICATE):
             raise ValueError(diagnostic)
@@ -1757,6 +1770,8 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         try:
             if ticket <= 0 or len(tokens) != len(original) or any(token <= 0 for token in tokens):
                 raise L1TurnProtocolError("invalid native cold history receipt")
+            if (stamp is None) != (raw_root is None):
+                raise L1TurnProtocolError("native cold history stamp receipt is incomplete")
             if len(set(conversation)) != len(conversation):
                 raise L1TurnProtocolError("invalid native conversation identity receipt")
             if bool(summary_turn) != bool(summary_message) or bool(summary_turn) != bool(summary_metadata):
@@ -1768,7 +1783,7 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
             return NativeColdRestore(TurnReservation(
                 lambda: _check("publish cold history", *self._native.publish(ticket)),
                 lambda: _check("abort cold history", *self._native.abort(ticket))),
-                frozenset(conversation), summary_turn, message, metadata)
+                frozenset(conversation), summary_turn, message, metadata, stamp)
         except BaseException:
             _check("abort cold history", *self._native.abort(ticket))
             raise
@@ -1816,7 +1831,7 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         raise RuntimeError("native L1 pilot requires a payload-enabled native extension with round ownership") from exc
     if enabled != 1 or not callable(constructor):
         raise RuntimeError("native L1 pilot requires a payload-enabled native extension with round ownership")
-    if getattr(binding, "HISTORY_COLD_RECORD_ENABLED", 0) != 1:
+    if getattr(binding, "HISTORY_COLD_RECORD_ENABLED", 0) != 2:
         raise RuntimeError("native cold history record contract unavailable")
     archive_version = getattr(binding, "HISTORY_ARCHIVE_CHECKPOINT_ENABLED", 0)
     if archive_version != 7:
