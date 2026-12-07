@@ -1274,6 +1274,23 @@ template <> struct py_backend::converter<::pal::native_v1::history::TablePrepare
     return out.release();
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::TableColdPrepared> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableColdPrepared const& r) {
+    py_backend::object_ref out(history_py_detail::checked(PyTuple_New(8)), py_backend::ref_policy::owned);
+    PyTuple_SET_ITEM(out.get(), 0, history_py_detail::checked(PyLong_FromLong(static_cast<int>(r.outcome.code))));
+    PyTuple_SET_ITEM(out.get(), 1, table_py_detail::diagnostic(ctx, r.outcome));
+    PyTuple_SET_ITEM(out.get(), 2, table_py_detail::number(r.ticket.value));
+    PyTuple_SET_ITEM(out.get(), 3, table_py_detail::tokens(r.tokens));
+    py_backend::object_ref ids(history_py_detail::checked(PyTuple_New(r.conversation_turns.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < r.conversation_turns.size(); ++i)
+      PyTuple_SET_ITEM(ids.get(), i, history_py_detail::checked(converter<std::string>::to(ctx, r.conversation_turns[i])));
+    PyTuple_SET_ITEM(out.get(), 4, ids.release());
+    PyTuple_SET_ITEM(out.get(), 5, history_py_detail::checked(converter<std::string>::to(ctx, r.summary_turn)));
+    PyTuple_SET_ITEM(out.get(), 6, history_py_detail::checked(converter<std::string>::to(ctx, r.summary_message)));
+    PyTuple_SET_ITEM(out.get(), 7, history_py_detail::checked(converter<std::string>::to(ctx, r.summary_metadata)));
+    return out.release();
+  }
+};
 namespace table_py_detail {
 inline PyObject* reference_row(py_backend::context_t& ctx, ToolReferencePin const& pin) {
   auto const& refs = pin.value;

@@ -339,30 +339,32 @@ class MemoryRuntimeStatePort:
             background_ids = facts.background_handoff_ids
         else:
             context_epoch, receipts, background_ids = _portable_checkpoint_metadata(value)
-        restored_turns: list[L1TurnIR] = []
-        turn_ids: set[str] = set()
-        conversation_turns: set[str] = set()
-        # Absent history is an explicit legacy default. A present malformed
-        # container is not an empty history: refusing it must precede any
-        # candidate publication, otherwise recovery can discard the old L1.
         original_turns = value.get("l1_turns", [])
         if not isinstance(original_turns, list):
             raise ValueError("memory runtime snapshot l1_turns must be a list")
-        for raw in original_turns:
-            if not isinstance(raw, Mapping):
-                raise ValueError("memory runtime snapshot contains an invalid L1 turn")
-            turn = _turn_from_payload(dict(raw))
-            if not turn.turn_id or turn.turn_id in turn_ids:
-                raise ValueError(
-                    "memory runtime snapshot contains a duplicate/empty L1 turn"
-                )
-            turn_ids.add(turn.turn_id)
-            restored_turns.append(turn)
-            if turn.metadata.get("conversation_tracking"):
-                conversation_turns.add(turn.turn_id)
-        # The candidate has no listeners and is private until install.
-        # Publish its complete validated inventory in one table transaction.
-        turns = self.service.l1_store.turns.new_like(restored_turns)
+        if any(not isinstance(raw, Mapping) for raw in original_turns):
+            raise ValueError("memory runtime snapshot contains an invalid L1 turn")
+        # Only the ordinary detached recovery record import uses the new
+        # native converter. The separately authenticated parked-cursor
+        # contract is unchanged; never infer that authorization from data.
+        turns = self.service.l1_store.turns.new_like()
+        native_conversation = (turns.restore_cold_records(original_turns)
+                               if _expected_pending.get() is None else None)
+        if native_conversation is not None:
+            conversation_turns = set(native_conversation)
+        else:
+            restored_turns: list[L1TurnIR] = []
+            turn_ids: set[str] = set()
+            conversation_turns = set()
+            for raw in original_turns:
+                turn = _turn_from_payload(dict(raw))
+                if not turn.turn_id or turn.turn_id in turn_ids:
+                    raise ValueError("memory runtime snapshot contains a duplicate/empty L1 turn")
+                turn_ids.add(turn.turn_id)
+                restored_turns.append(turn)
+                if turn.metadata.get("conversation_tracking"):
+                    conversation_turns.add(turn.turn_id)
+            turns.replace_all(restored_turns)
         if self.native_checkpoint_metadata is not None and self.native_checkpoint_metadata.retires_legacy_projection:
             # The native checkpoint codec already checked the retired
             # projection. The resident has no L2 or role ledger to install.

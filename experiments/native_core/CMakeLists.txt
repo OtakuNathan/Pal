@@ -902,6 +902,12 @@ if(PAL_NATIVE_BUILD_IR)
             target_include_directories(native_subscription_access_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/model/assembly/chatgpt)
             target_link_libraries(native_subscription_access_driver PRIVATE pal_native_ir pal_native_model_compile_mode OpenSSL::Crypto)
         endif()
+        if(PAL_NATIVE_MODEL_NOEXCEPT)
+            add_executable(native_cold_history_record_driver
+                ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/cold_history_record_driver.cpp)
+            target_include_directories(native_cold_history_record_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/history)
+            target_link_libraries(native_cold_history_record_driver PRIVATE pal_native_ir pal_native_model_compile_mode ${CMAKE_DL_LIBS})
+        endif()
         if(PAL_NATIVE_JACQUARD_INCLUDE_DIR AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
             add_executable(native_turn_table_noexcept_driver ${PAL_NATIVE_IR_SOURCES}
                 ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/turn_table_driver.cpp)
@@ -1163,6 +1169,18 @@ if(PAL_NATIVE_BUILD_IR)
     if(TARGET native_turn_table_noexcept_driver)
         add_dependencies(native_turn_table_noexcept_driver pal_model_openai_completion pal_model_anthropic_messages pal_model_openai_response pal_model_gemini_interactions)
         add_test(NAME native_history_shape_repair_test COMMAND native_turn_table_noexcept_driver --repair-root $<TARGET_FILE_DIR:pal_model_openai_completion>)
+    endif()
+    if(TARGET native_cold_history_record_driver)
+        add_dependencies(native_cold_history_record_driver pal_model_openai_completion pal_model_anthropic_messages pal_model_openai_response pal_model_gemini_interactions)
+        if(PAL_NATIVE_SHAPE_PYTEST_EXECUTABLE)
+            get_filename_component(cold_repo_root "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+            add_test(NAME native_cold_history_record_test
+                COMMAND ${CMAKE_COMMAND} -E env "PAL_NATIVE_MODEL_BUILD=$<TARGET_FILE_DIR:native_cold_history_record_driver>"
+                    "PYTHONPATH=${cold_repo_root}/src:${cold_repo_root}" "PYTHONNOUSERSITE=1" "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1"
+                    "${PAL_NATIVE_SHAPE_PYTEST_EXECUTABLE}" -m pytest -q
+                    "${cold_repo_root}/tests/isolated_demo/developer/test_native_cold_history_record.py")
+            set_tests_properties(native_cold_history_record_test PROPERTIES LABELS native-history TIMEOUT 120 WORKING_DIRECTORY "${cold_repo_root}")
+        endif()
     endif()
 endif()
 

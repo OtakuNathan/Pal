@@ -390,6 +390,11 @@ public:
       return table.prepare(static_cast<::pal::native_v1::history::TableChange>(kind), std::move(inputs));
     });
   }
+  auto prepare_cold_records(TurnInputs inputs, std::string repair_root) {
+    return write_owner([inputs = std::move(inputs), repair_root = std::move(repair_root)](Table& table) mutable {
+      return table.prepare_cold_records(std::move(inputs), std::move(repair_root));
+    });
+  }
   auto publish(TableNumber ticket) noexcept {
     return write_owner([ticket](Table& table) { return table.publish(ticket); });
   }

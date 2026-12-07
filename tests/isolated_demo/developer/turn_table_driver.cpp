@@ -488,8 +488,11 @@ void frozen_span_contract() {
   check(std::get<ir::Json>(wire_json).at("metadata") == ir::Json{{"committed_items", ir::Json::array()}});
   auto rebuilt = project_frozen_compact(marked.pin, "[]", true, pal::native_v1::model::replay::window_schema);
   check(bool(rebuilt.outcome) && model_range.identity().matches(rebuilt.wire->slices().front()));
-  auto unknown = ir::Json{{"future_policy", true}, {"conversation_timestamp", 1}};
-  check(ir::MetadataView(unknown, ir::MetadataSelection::model).materialize() == ir::Json{{"future_policy", true}});
+  auto unknown = ir::Json{{"future_policy", true}, {"conversation_timestamp", 1}, {"committed_items", ir::Json::array()}};
+  // The record retains arbitrary owner data, but a model view cannot grant
+  // wire authority to an untyped future annotation (eb3418be).
+  check(ir::MetadataView(unknown, ir::MetadataSelection::all).materialize() == unknown);
+  check(ir::MetadataView(unknown, ir::MetadataSelection::model).materialize() == ir::Json{{"committed_items", ir::Json::array()}});
   check(project_frozen_compact({}, "[]", true, pal::native_v1::model::replay::window_schema).outcome.code == TableCode::invalid);
 }
 

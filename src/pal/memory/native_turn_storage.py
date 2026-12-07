@@ -22,7 +22,7 @@ from pal.llm.ir import NativeFrozenPreamble, LLMMessageIR, MessageRole, NativeAs
 from pal.llm.native_message_envelope import MessageBodyPins, NativeMessageEnvelopeError, native_message_shell
 from pal.llm.serde import message_from_payload, message_to_payload, part_from_payload, part_to_payload
 from pal.memory.turn_ir import L1TurnIR, L1TurnState, left_message_digest
-from pal.memory.turn_storage import apply_tool_success_hint, ConversationKeys, portable_conversation_membership, ContextAppend, ContextAppendKind, InterjectionAppend, boundary_slice, L1TurnProtocolError, NativeContextReceipt, NativeCompactMutation, NativePromptPlanReceipt, PromptPlanRequest, NativeRecordReceipt, NativeRecordPublication, RecordAction, RecordDiscard, ConversationReply, CloseRecord, NativeToolMutation, NativeToolPublication, TurnChange, TurnReservation, TurnTableFactory, successful_tools, preamble_data
+from pal.memory.turn_storage import apply_tool_success_hint, ConversationKeys, portable_conversation_membership, ContextAppend, ContextAppendKind, InterjectionAppend, boundary_slice, L1TurnProtocolError, NativeContextReceipt, NativeColdRestore, NativeCompactMutation, NativePromptPlanReceipt, PromptPlanRequest, NativeRecordReceipt, NativeRecordPublication, RecordAction, RecordDiscard, ConversationReply, CloseRecord, NativeToolMutation, NativeToolPublication, TurnChange, TurnReservation, TurnTableFactory, successful_tools, preamble_data
 from pal.shared.json_values import thaw_json
 from pal.shared.result_snapshot import NativeHistoryReplacementFacts, NativeHistoryReferenceFacts, ResultSnapshotRef, turn_snapshot_refs
 from pal.shared.tool_protocol import EffectOutcome, ToolContextMessageIR, ToolResultIR, ToolSuccessHint
@@ -243,6 +243,7 @@ class NativeTableBinding(Protocol):
     def stream_response(self, turn_id: str, pin: object, provisional: bool, timestamp: str) -> tuple[int, str, int]: ...
     def stream_assistant(self, turn_id: str, payload: str) -> tuple[int, str, int]: ...
     def prepare(self, kind: int, payloads: tuple[str, ...]) -> tuple[int, str, int, tuple[int, ...]]: ...
+    def prepare_cold_records(self, payloads: tuple[str, ...], repair_root: str) -> tuple[int, str, int, tuple[int, ...], tuple[str, ...], str, str, str]: ...
     def publish(self, ticket: int) -> tuple[int, str]: ...
     def abort(self, ticket: int) -> tuple[int, str]: ...
 
@@ -1745,6 +1746,33 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         turn = self.get(turn_id)
         return next((m for m in turn.messages if m.message_id == message_id), None) if turn else None
 
+    def prepare_cold_records(self, original: list[Mapping[str, Any]]) -> NativeColdRestore:
+        reply = self._native.prepare_cold_records(tuple(
+            json.dumps(thaw_json(row), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+            for row in original), self._replay_repair_root)
+        code, diagnostic, ticket, tokens, conversation, summary_turn, summary_message, summary_metadata = reply
+        if code in (TableCode.SCHEMA, TableCode.INVALID, TableCode.SYNTAX, TableCode.DUPLICATE):
+            raise ValueError(diagnostic)
+        _check("prepare cold history", code, diagnostic)
+        try:
+            if ticket <= 0 or len(tokens) != len(original) or any(token <= 0 for token in tokens):
+                raise L1TurnProtocolError("invalid native cold history receipt")
+            if len(set(conversation)) != len(conversation):
+                raise L1TurnProtocolError("invalid native conversation identity receipt")
+            if bool(summary_turn) != bool(summary_message) or bool(summary_turn) != bool(summary_metadata):
+                raise L1TurnProtocolError("incomplete native cold summary receipt")
+            message = message_from_payload(json.loads(summary_message)) if summary_turn else None
+            metadata = json.loads(summary_metadata) if summary_turn else {}
+            if not isinstance(metadata, dict):
+                raise L1TurnProtocolError("invalid native cold summary metadata")
+            return NativeColdRestore(TurnReservation(
+                lambda: _check("publish cold history", *self._native.publish(ticket)),
+                lambda: _check("abort cold history", *self._native.abort(ticket))),
+                frozenset(conversation), summary_turn, message, metadata)
+        except BaseException:
+            _check("abort cold history", *self._native.abort(ticket))
+            raise
+
     def prepare(self, kind: TurnChange, turns: tuple[L1TurnIR, ...]) -> TurnReservation:
         code, diagnostic, ticket, tokens = self._native.prepare(
             int(kind), tuple(_encode(turn) for turn in turns)
@@ -1788,6 +1816,8 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         raise RuntimeError("native L1 pilot requires a payload-enabled native extension with round ownership") from exc
     if enabled != 1 or not callable(constructor):
         raise RuntimeError("native L1 pilot requires a payload-enabled native extension with round ownership")
+    if getattr(binding, "HISTORY_COLD_RECORD_ENABLED", 0) != 1:
+        raise RuntimeError("native cold history record contract unavailable")
     archive_version = getattr(binding, "HISTORY_ARCHIVE_CHECKPOINT_ENABLED", 0)
     if archive_version != 7:
         raise RuntimeError("unsupported native archive checkpoint receipt version")

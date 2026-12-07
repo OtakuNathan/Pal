@@ -68,6 +68,15 @@ class TurnReservation:
 
 
 @dataclass(frozen=True, slots=True)
+class NativeColdRestore:
+    reservation: TurnReservation
+    conversation_turns: frozenset[str]
+    summary_turn: str
+    summary_message: LLMMessageIR | None
+    summary_metadata: Mapping[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
 class NativeCompactMutation:
     reservation: TurnReservation
     facts: NativeHistoryReplacementFacts
@@ -221,6 +230,7 @@ class TurnTable(Protocol):
     def round_safety(self, turn_id: str) -> RoundSafetyEvidence: ...
     def restored_cut_extent(self, position: int, include_boundary: bool) -> tuple[int, int]: ...
     def prepare_restored_root(self, original: list[Mapping[str, Any]], raw: Any) -> StampTuple | None: ...
+    def prepare_cold_records(self, original: list[Mapping[str, Any]]) -> NativeColdRestore | None: ...
     def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture | None: ...
     def checkpoint_archive(self, prior: HistoryCursor, identities_only: bool) -> NativeArchiveCapture | None: ...
     def checkpoint_reset_archive(self, request: tuple[str, str, str]) -> NativeResetArchiveCapture | None: ...
@@ -467,6 +477,9 @@ class PythonTurnTable:
         total = len(self._records)
         count = len(self._records[position].messages) if include_boundary and position < total else 0
         return total, count
+
+    def prepare_cold_records(self, original: list[Mapping[str, Any]]) -> NativeColdRestore | None:
+        return None  # explicit portable history composition
 
     def prepare_restored_root(self, original: list[Mapping[str, Any]], raw: Any) -> StampTuple | None:
         return None

@@ -13,6 +13,7 @@
 #include "frozen_text_stamp.hpp"
 #include "interjection.hpp"
 #include "replay_repair_loader.hpp"
+#include "cold_record.hpp"
 #include <openssl/rand.h>
 #include <array>
 #include <atomic>
@@ -187,6 +188,13 @@ struct TablePrepared {
   TableOutcome outcome;
   TableNumber ticket;
   std::vector<std::uint64_t> tokens;
+};
+struct TableColdPrepared {
+  TableOutcome outcome;
+  TableNumber ticket;
+  std::vector<std::uint64_t> tokens;
+  std::vector<std::string> conversation_turns;
+  std::string summary_turn, summary_message, summary_metadata;
 };
 struct RegisteredOpening {
   RegisteredBody body;
@@ -3033,6 +3041,48 @@ public:
   }
   [[nodiscard]] TablePrepared prepare(TableChange kind, TurnInputs inputs) {
     return prepare_values(kind, inputs.payloads.size(), [&](std::size_t i) { return decode_turn(inputs.payloads[i]); });
+  }
+
+  // Only a fresh detached table may import a cold snapshot. No live turn or
+  // continuation is installed by this operation. Reuse the existing exact
+  // table prepare/publish transaction and its generated publication relation.
+  [[nodiscard]] TableColdPrepared prepare_cold_records(TurnInputs inputs, std::string repair_root) {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign cold history owner"}};
+    if(!current_.records.empty() || !pending_.empty()) return {{TableCode::invalid, "cold history candidate is not empty"}};
+    TableColdPrepared receipt{};
+    auto prepared = prepare_values(TableChange::replace_all, inputs.payloads.size(), [&](std::size_t i) -> TurnResult {
+      auto decoded = cold_record::decode(std::move(inputs.payloads[i]), repair_root);
+      if(auto* error = std::get_if<TableOutcome>(&decoded)) return *error;
+      auto row = std::get<cold_record::Record>(std::move(decoded));
+      auto tracking = row.metadata.find("conversation_tracking");
+      if(tracking != row.metadata.end() && visibility::truthy(*tracking)) receipt.conversation_turns.push_back(row.id);
+      if(receipt.summary_turn.empty()) {
+        for(auto const& message : *row.messages) {
+          if(message.semantic_kind != "runtime_context_summary") continue;
+          std::string rendered;
+          for(auto const& part : message.parts) {
+            if(auto* text = std::get_if<ir::Text>(&part)) rendered += text->text;
+            else if(auto* result = std::get_if<ir::ToolResult>(&part)) rendered += result->content;
+          }
+          if(text::strip(std::move(rendered)).empty() && !(message.replay && message.replay->payload.contains("_pal_compaction"))) continue;
+          auto value = ir::encode_message(message);
+          if(auto* error = std::get_if<ir::Error>(&value)) return table_error(*error);
+          receipt.summary_turn = row.id;
+          receipt.summary_message = std::get<ir::Json>(std::move(value)).dump();
+          receipt.summary_metadata = row.metadata.dump();
+          break;
+        }
+      }
+      auto state = row.state == "active"        ? TurnState::active
+                   : row.state == "settled"     ? TurnState::settled
+                   : row.state == "interrupted" ? TurnState::interrupted
+                                                : TurnState::aborted;
+      return validate_turn({std::move(row.id), state, row.revision, std::move(row.metadata), std::move(row.messages)});
+    });
+    if(!prepared.outcome) return {prepared.outcome};
+    receipt.ticket = prepared.ticket;
+    receipt.tokens = std::move(prepared.tokens);
+    return receipt;
   }
 
 private:

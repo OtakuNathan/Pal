@@ -3011,3 +3011,55 @@ history visibility pytest cases passed on the private ABI 123 overlay
 refuse the malformed container and preserve the prior nonempty history.
 No state topology or activation change. Original stages 1 and 4 remain
 open.
+
+## 2026-12-07 — Native ordinary cold history record owner
+
+The ordinary detached checkpoint path now binds
+`HISTORY_COLD_RECORD_ENABLED=1`. Native History decodes raw serialized
+records, applies explicit absent-field legacy defaults, separates
+unfinished draft evidence, retains accepted body and owner records, and
+normalizes historical unmatched observation records without inventing
+outcomes. Existing per-shape replay-repair images handle changed provider
+records; no provider connection or operation submission is involved.
+Malformed present fields (including nonarrays and negative revisions) and
+duplicate identities refuse explicitly rather than receiving permissive
+scalar coercion. The narrowly identified old unsigned reasoning-only
+interruption artifact is handled in the historical converter, not by
+the live model policy.
+
+Native table preparation now directly constructs the complete private
+candidate using the existing replace-all transaction. Its receipt contains
+conversation identities and the sole compatibility summary message, not
+the complete historical body. The Python memory restore adapter no longer
+runs `_turn_from_payload`, constructs L1TurnIR or serializes those DTOs
+on this ordinary native route. The test fences both old construction
+paths and verifies snapshot equality with the portable owner, exact
+summary facts and unchanged live state on refusal. The separately
+authenticated parked-cursor import contract is unchanged; this change
+does not grant continuation or execution authority. The remaining
+Python MemoryService composition, Continuity compatibility DTO, parked
+cursor path and overall resident graph are still open.
+
+Actual checked exception-disabled driver and private native binding
+rebuilt. 113 distinct focused pytest cases passed across the passive
+cold-record, memory metadata/owner, history visibility, profile,
+restore/preamble/continuity and archive contract selections (one
+bootstrap check deliberately deselected). The detached record suite
+also passed all 19 cases against independent legacy commit
+`278746586f47da59a16db6e36b60e8378a3792bf` in a separate process.
+Three CTests passed (turn table, shape repair, new cold record gate).
+The turn-table driver initially exposed an older stale annotation
+assertion: commit eb3418be had already removed arbitrary future
+metadata from model authority; the record-retention and trusted-field
+assertion now matches that existing contract. No production metadata
+policy was changed to make the test pass.
+
+The unchanged Jacquard publication topology was checked with the
+pinned TLC jar and matching emitter: 20 reports passed (5 safety,
+15 expected mutants), including generated relation conformance.
+Contract mypy passed 120 files. Detached text-record Memcheck: zero
+errors/definite/indirect/possible loss, 200 reachable bytes in IR
+parser caches. No new state topology, performance optimization,
+external tool execution, runtime activation or remote CI.
+Original stages 1 and 4 have advanced, but whole-resident exit
+conditions remain open.
