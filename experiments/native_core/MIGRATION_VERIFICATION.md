@@ -7759,3 +7759,49 @@ from allocator retention, remains integration/performance debt.
 The wire workload cannot be compared directly to the prior DTO-only
 wall/CPU sample. No production activation, full-resident cutover or
 whole-resident memory/performance claim is made.
+
+### Committed model catalogue inspection (1434124f, model host ABI 124)
+
+The passive model catalogue view is now a native model-owner-lane
+contract, `MODEL_CATALOGUE_VIEW_ENABLED=1`. It returns the committed
+generation, selected and effective identities, and exact ordered
+endpoint/model/shape identities. Pending catalogue/selection publication
+and stale generation refuse explicitly. The Python inspection adapter
+joins the existing endpoint presentation DTOs to those identities; it
+no longer independently resolves the active model or orders the native
+catalogue. A missing/mismatched presentation identity is an error,
+not an empty inventory. The older portable composition retains its
+independent resolver. No refresh, settings mutation, endpoint activation,
+provider I/O or tool permission is performed by the view. No state
+transition topology changed.
+
+Actual passive-owner overlay evidence:
+- Rebuilt extension links `libpal_native_model_host.so.124`, rather than
+  the preceding ABI. Extension SHA-256
+  `4419dba96834f32588d8a1775e62219855b75cf82c77bfa73e24bfc726574e3a`;
+  host image SHA-256
+  `11766ef2005273df076928ed576f936a7af7a4588e190edb64c2137828ebb62e`.
+- 98 model selection, settings, inspection, usage and existing contract
+  regression tests passed. One unrelated preexisting navigation-doc
+  assertion failed: `src/pal/execution/README.md:45` contains the retired
+  `file_edit` spelling, present in the unchanged HEAD file. This broader
+  gate is therefore not claimed green.
+- Independent legacy process at `27874658` matches the emitted endpoint
+  metadata, selection and labels in all three initial-selection cases
+  (current, missing, and none), using identical synthetic endpoint data.
+  Native tests poison Python resolver methods and its local scalar
+  selection, verify a single committed catalogue read, unchanged
+  SQLite state, and refusal when a presentation identity is absent.
+- 320 strict-native and independent four-shape protocol/SDK cases passed
+  using the rebuilt host boundary. No remote provider credentials or
+  external endpoint calls were used by the passive catalogue tests.
+- New standalone exception-disabled catalogue driver passed CTest,
+  exercising committed versus pending values, stale reads, invalid
+  candidate, retired selection and empty selection. Unsuppressed
+  Memcheck freed all 19 allocations, zero errors.
+- Projected overlay domain mypy: 120 source files passed. No existing
+  formal transition relation was altered.
+
+This removes the duplicate passive catalogue decision, not the entire
+Python LLMRuntime owner. Channel/presentation conversion is retained.
+The independent resident graph and remaining phase gates are still open.
