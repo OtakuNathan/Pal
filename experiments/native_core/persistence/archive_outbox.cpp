@@ -229,7 +229,7 @@ struct Span {
   std::size_t first{}, last{};
 };
 struct TaskFields {
-  std::optional<Span> operation, state, version, range_version, plan;
+  std::optional<Span> operation, state, version, range_version, plan, timezone;
   std::size_t end{};
 };
 std::optional<TaskFields> task_fields(std::string_view value) noexcept {
@@ -296,6 +296,7 @@ std::optional<TaskFields> task_fields(std::string_view value) noexcept {
     if(name == "\"range_task_version\"" && !set(result.version)) return {};
     if(name == "\"range_version\"" && !set(result.range_version)) return {};
     if(name == "\"range_plan\"" && !set(result.plan)) return {};
+    if(name == "\"timezone\"" && !set(result.timezone)) return {};
     space();
     if(i == value.size()) return {};
     if(value[i] == ',') {
@@ -309,22 +310,89 @@ std::optional<TaskFields> task_fields(std::string_view value) noexcept {
     return i == value.size() ? std::optional<TaskFields>(std::move(result)) : std::nullopt;
   }
 }
-std::optional<std::string> plan_json(Task const& value) noexcept {
-  if(value.recorded_at.empty() || !valid_utf8(value.recorded_at)) return {};
+std::optional<std::string> plan_json(std::string recorded_at, std::vector<archive_range::Proof> const& proofs) noexcept {
+  if(recorded_at.empty() || !valid_utf8(recorded_at)) return {};
   auto ranges = Json::array();
-  for(auto const& part : value.partitions) {
+  for(auto const& part : proofs) {
     if(!valid_utf8(part.day) || !valid_utf8(part.digest) || !valid_utf8(part.base.anchor)) return {};
     Json stamp = nullptr;
     if(part.base.stamp) {
       auto s = *part.base.stamp;
       stamp = Json::array({s.device, s.inode, s.size, s.mseconds, s.mnano, s.cseconds, s.cnano});
     }
-    ranges.push_back({{"day", part.day},
-                      {"base", Json::array({std::move(stamp), part.base.anchor, part.base.complete})},
-                      {"size", part.content.size()},
-                      {"digest", part.digest}});
+    ranges.push_back(
+        {{"day", part.day}, {"base", Json::array({std::move(stamp), part.base.anchor, part.base.complete})}, {"size", part.size}, {"digest", part.digest}});
   }
-  return Json{{"recorded_at", value.recorded_at}, {"ranges", std::move(ranges)}}.dump();
+  return Json{{"recorded_at", std::move(recorded_at)}, {"ranges", std::move(ranges)}}.dump();
+}
+struct DailySource {
+  std::string timezone;
+  std::vector<DailyPartition> partitions;
+};
+std::optional<archive_range::Boundary> decode_plan_base(Json const& raw) noexcept {
+  if(!raw.is_array() || raw.size() != 3 || !raw[1].is_string() || !raw[2].is_boolean()) return {};
+  archive_range::Boundary base{{}, raw[1].get<std::string>(), raw[2].get<bool>()};
+  auto const& stamp = raw[0];
+  if(stamp.is_null()) return base;
+  if(!stamp.is_array() || stamp.size() != 7) return {};
+  // This schema is written only by C++ (canonical integer fields).
+  for(std::size_t i = 0; i < 3; ++i)
+    if(!stamp[i].is_number_unsigned()) return {};
+  for(std::size_t i = 3; i < 7; ++i)
+    if(!stamp[i].is_number_integer() ||
+       (stamp[i].is_number_unsigned() && stamp[i].get<std::uint64_t>() > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())))
+      return {};
+  auto mn = stamp[4].get<std::int64_t>(), cn = stamp[6].get<std::int64_t>();
+  if(mn < 0 || mn >= 1000000000 || cn < 0 || cn >= 1000000000) return {};
+  base.stamp = archive_range::Stamp{stamp[0].get<std::uint64_t>(),
+                                    stamp[1].get<std::uint64_t>(),
+                                    stamp[2].get<std::uint64_t>(),
+                                    stamp[3].get<std::int64_t>(),
+                                    mn,
+                                    stamp[5].get<std::int64_t>(),
+                                    cn};
+  return base;
+}
+// Rebuild range bytes from the original canonical rows. A retry consumes
+// the persisted plan, never a new date boundary or wall-clock value.
+bool resolve_daily(Task& task, DailySource source, std::optional<std::string_view> prior) noexcept {
+  if(source.timezone.empty() || !valid_utf8(source.timezone)) return false;
+  Json saved;
+  if(prior) {
+    saved = Json::parse(*prior, nullptr, false);
+    if(!saved.is_object() || saved.size() != 2 || !saved.contains("recorded_at") || !saved["recorded_at"].is_string() || !saved.contains("ranges") ||
+       !saved["ranges"].is_array() || saved["ranges"].size() != source.partitions.size())
+      return false;
+    task.recorded_at = saved["recorded_at"].get<std::string>();
+  }
+  if(task.recorded_at.empty() || !valid_utf8(task.recorded_at)) return false;
+  task.partitions.reserve(source.partitions.size());
+  for(std::size_t i = 0; i < source.partitions.size(); ++i) {
+    auto part = std::move(source.partitions[i]);
+    if(!valid_utf8(part.day) || part.rows.empty() || part.rows.back() != '\n') return false;
+    if(prior) {
+      if(part.fresh_base) return false;
+      auto const& entry = saved["ranges"][i];
+      if(!entry.is_object() || entry.size() != 4 || !entry.contains("day") || entry["day"] != part.day || !entry.contains("base")) return false;
+      part.fresh_base = decode_plan_base(entry["base"]);
+    }
+    if(!part.fresh_base || !part.fresh_base->complete) return false;
+    auto base = std::move(*part.fresh_base);
+    if(!base.stamp || !base.stamp->size) {
+      auto header = Json{{"type", "header"},
+                         {"schema_version", 2},
+                         {"kind", "daily_dialogue"},
+                         {"date", part.day},
+                         {"timezone", source.timezone},
+                         {"recorded_at", task.recorded_at},
+                         {"redaction", "recognizable_credentials"}}
+                        .dump();
+      header += '\n';
+      part.rows.insert(0, header);
+    }
+    task.partitions.push_back({std::move(part.day), std::move(base), {}, std::move(part.rows)});
+  }
+  return true;
 }
 namespace ff = flux_foundry;
 using KeyRead = decltype(lease::access::make_ro(std::declval<fern::Key const&>()));
@@ -332,12 +400,14 @@ struct TaskInput {
   std::string root;
   KeyRead key;
   Task task;
+  std::optional<DailySource> daily;
 };
 struct TaskBound {
   Directory dirs;
   std::string name;
   std::optional<std::string> token;
   archive_range::ValidatedBatch batch;
+  std::vector<archive_range::Proof> proofs;
 };
 struct TaskPrepared {
   Directory dirs;
@@ -365,9 +435,7 @@ std::variant<TaskBound, TaskReceipt> bind_task(TaskInput value) noexcept {
   fern::Cleansed raw(std::move(existing.records.front().plaintext));
   if(raw.value != expected.value) return refuse(TaskStage::admission, {Code::stale});
   auto fields = task_fields(raw.value);
-  auto plan = plan_json(value.task);
-  if(!fields || !fields->operation || !fields->state || !fields->version || !fields->range_version || !plan)
-    return refuse(TaskStage::admission, {Code::invalid});
+  if(!fields || !fields->operation || !fields->state || !fields->version || !fields->range_version) return refuse(TaskStage::admission, {Code::invalid});
   auto field = [&](Span span) { return std::string_view(raw.value).substr(span.first, span.last - span.first); };
   auto operation = Json::parse(field(*fields->operation), nullptr, false);
   auto state = field(*fields->state);
@@ -375,8 +443,17 @@ std::variant<TaskBound, TaskReceipt> bind_task(TaskInput value) noexcept {
   if(!operation.is_string() || operation != value.task.operation || field(*fields->version) != "1" || field(*fields->range_version) != "1" ||
      state != "\"committed\"")
     return refuse(TaskStage::admission, {Code::invalid});
-  auto validated = archive_range::validate_batch({std::move(value.root), std::move(value.task.partitions)});
+  if(value.daily) {
+    if(!fields->timezone || Json::parse(field(*fields->timezone), nullptr, false) != value.daily->timezone ||
+       !resolve_daily(value.task, std::move(*value.daily), fields->plan ? std::optional(field(*fields->plan)) : std::nullopt))
+      return refuse(TaskStage::admission, {Code::invalid});
+  }
+  auto batch = archive_range::PublishBatch{std::move(value.root), std::move(value.task.partitions)};
+  auto validated = value.daily ? archive_range::author_batch(std::move(batch)) : archive_range::validate_batch(std::move(batch));
   if(auto* error = std::get_if<archive_range::BatchReceipt>(&validated)) return TaskReceipt{TaskStage::validation, {Code::invalid}, std::move(*error)};
+  auto proofs = std::get<archive_range::ValidatedBatch>(validated).proofs();
+  auto plan = plan_json(std::move(value.task.recorded_at), proofs);
+  if(!plan) return refuse(TaskStage::admission, {Code::invalid});
   std::optional<std::string> token;
   if(fields->plan) {
     if(field(*fields->plan) != *plan) return refuse(TaskStage::admission, {Code::invalid});
@@ -390,7 +467,7 @@ std::variant<TaskBound, TaskReceipt> bind_task(TaskInput value) noexcept {
     if(auto* error = std::get_if<fern::Failure>(&sealed)) return refuse(TaskStage::persist, crypto_failure(*error));
     token.emplace(std::move(std::get<std::string>(sealed)));
   }
-  return TaskBound{std::move(dirs.value), std::move(name), std::move(token), std::move(std::get<archive_range::ValidatedBatch>(validated))};
+  return TaskBound{std::move(dirs.value), std::move(name), std::move(token), std::move(std::get<archive_range::ValidatedBatch>(validated)), std::move(proofs)};
 }
 FlowResult<TaskPrepared> persist_task(FlowResult<TaskBound>&& input) noexcept {
   auto value = std::move(input).value();
@@ -430,16 +507,29 @@ struct Receiver {
   }
 };
 }
-TaskReceipt Owner::complete(Task value) const noexcept {
-  if(status_.code != Code::ok) return {TaskStage::admission, status_, {}};
-  auto bound = bind_task(TaskInput{root_, lease::access::make_ro(std::as_const(key_->value)), std::move(value)});
-  if(auto* error = std::get_if<TaskReceipt>(&bound)) return std::move(*error);
+namespace {
+DailyReceipt run_task(TaskInput input) noexcept {
+  auto bound = bind_task(std::move(input));
+  if(auto* error = std::get_if<TaskReceipt>(&bound)) return {std::move(*error), {}};
+  auto value = std::move(std::get<TaskBound>(bound));
+  auto proofs = std::move(value.proofs);
   TaskReceipt output{TaskStage::admission, {Code::unavailable}, {}};
   {
     auto access = lease::access::make_rw(output);
     auto runner = ff::make_fast_runner_view(task_flow, Receiver{&access});
-    runner(std::move(std::get<TaskBound>(bound)));
+    runner(std::move(value));
   }
-  return output;
+  return {std::move(output), std::move(proofs)};
+}
+}
+TaskReceipt Owner::complete(Task value) const noexcept {
+  if(status_.code != Code::ok) return {TaskStage::admission, status_, {}};
+  return run_task({root_, lease::access::make_ro(std::as_const(key_->value)), std::move(value), {}}).receipt;
+}
+DailyReceipt Owner::complete_daily(DailyTask value) const noexcept {
+  if(status_.code != Code::ok) return {{TaskStage::admission, status_, {}}, {}};
+  Task task{std::move(value.operation), std::move(value.expected), std::move(value.recorded_at), value.timestamp, {}};
+  return run_task(
+      {root_, lease::access::make_ro(std::as_const(key_->value)), std::move(task), DailySource{std::move(value.timezone), std::move(value.partitions)}});
 }
 }

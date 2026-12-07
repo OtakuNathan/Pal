@@ -72,4 +72,56 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::archive_
   }
 };
 
+template <> struct py_backend::converter<::pal::native_v1::persistence::archive_outbox::DailyTask> {
+  using Value = ::pal::native_v1::persistence::archive_outbox::DailyTask;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    using ::pal::native_v1::persistence::archive_range::Boundary;
+    if(!catalog_py_detail::tuple(raw, 6)) return {};
+    auto operation = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 0));
+    auto* predecessor = PyTuple_GET_ITEM(raw, 1);
+    auto recorded = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 2));
+    auto tz = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 3));
+    auto timestamp = history_py_detail::integer(PyTuple_GET_ITEM(raw, 4));
+    auto* parts = PyTuple_GET_ITEM(raw, 5);
+    if(!operation || !PyBytes_CheckExact(predecessor) || !recorded || !tz || !timestamp || !PyTuple_CheckExact(parts)) return {};
+    Value out{std::move(*operation),
+              std::string(PyBytes_AS_STRING(predecessor), static_cast<std::size_t>(PyBytes_GET_SIZE(predecessor))),
+              std::move(*recorded),
+              std::move(*tz),
+              *timestamp,
+              {}};
+    out.partitions.reserve(PyTuple_GET_SIZE(parts));
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(parts); ++i) {
+      auto* raw_part = PyTuple_GET_ITEM(parts, i);
+      if(!catalog_py_detail::tuple(raw_part, 3)) return {};
+      auto day = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw_part, 0));
+      auto* base = PyTuple_GET_ITEM(raw_part, 1);
+      auto* body = PyTuple_GET_ITEM(raw_part, 2);
+      if(!day || !PyBytes_CheckExact(body)) return {};
+      std::optional<Boundary> fresh;
+      if(base != Py_None) {
+        fresh = archive_range_py_detail::boundary(ctx, base);
+        if(!fresh) return {};
+      }
+      out.partitions.push_back({std::move(*day), std::move(fresh), std::string(PyBytes_AS_STRING(body), static_cast<std::size_t>(PyBytes_GET_SIZE(body)))});
+    }
+    return out;
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::persistence::archive_outbox::DailyReceipt> {
+  using Value = ::pal::native_v1::persistence::archive_outbox::DailyReceipt;
+  static PyObject* to(context_t& ctx, Value value) {
+    using Receipt = ::pal::native_v1::persistence::archive_outbox::TaskReceipt;
+    object_ref proofs(history_py_detail::checked(PyTuple_New(value.proofs.size())), ref_policy::owned);
+    for(std::size_t i = 0; i < value.proofs.size(); ++i) {
+      auto& part = value.proofs[i];
+      PyTuple_SET_ITEM(proofs.get(), i,
+                       history_py_detail::checked(Py_BuildValue(
+                           "(NNKN)", converter<std::string>::to(ctx, std::move(part.day)), archive_range_py_detail::boundary_to(ctx, std::move(part.base)),
+                           static_cast<unsigned long long>(part.size), converter<std::string>::to(ctx, std::move(part.digest)))));
+    }
+    return history_py_detail::checked(Py_BuildValue("(NN)", converter<Receipt>::to(ctx, std::move(value.receipt)), proofs.release()));
+  }
+};
+
 }

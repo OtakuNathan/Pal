@@ -1,6 +1,7 @@
 """Cold JSON value adapter for the native encrypted archive task ledger."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from enum import IntEnum
 import json
 from pathlib import Path
@@ -10,7 +11,7 @@ from typing import Any, Protocol, cast
 from pal.foundation.encryption import _load_or_create_runtime_master_key, _read_runtime_master_key
 
 
-from pal.memory.persistence.native_archive_range import BatchReceipt, Partition
+from pal.memory.persistence.native_archive_range import BatchReceipt, DailyPartition, Partition, Proof
 
 
 class OutboxCode(IntEnum):
@@ -43,6 +44,7 @@ class TaskStage(IntEnum):
 Receipt = tuple[int, int, int, int]
 ReadReceipt = tuple[Receipt, tuple[tuple[str, bytes], ...]]
 TaskReceipt = tuple[int, Receipt, BatchReceipt]
+DailyReceipt = tuple[TaskReceipt, tuple[Proof, ...]]
 
 
 class OutboxBinding(Protocol):
@@ -51,6 +53,7 @@ class OutboxBinding(Protocol):
     def read_all(self) -> ReadReceipt: ...
     def write(self, value: tuple[str, bytes, int]) -> Receipt: ...
     def complete(self, value: tuple[str, bytes, str, int, tuple[Partition, ...]]) -> TaskReceipt: ...
+    def complete_daily(self, value: tuple[str, bytes, str, str, int, tuple[DailyPartition, ...]]) -> DailyReceipt: ...
 
 
 class OutboxModule(Protocol):
@@ -76,7 +79,7 @@ class OutboxIOError(OSError):
 
 class NativeArchiveOutbox:
     def __init__(self, root: Path, module: object) -> None:
-        if (getattr(module, "ARCHIVE_OUTBOX_ENABLED", 0) != 2
+        if (getattr(module, "ARCHIVE_OUTBOX_ENABLED", 0) != 3
                 or any(not callable(getattr(module, name, None)) for name in (
                     "ArchiveOutbox", "archive_outbox_inventory", "archive_outbox_exists",
                     "archive_outbox_sync", "archive_outbox_retire"))):
@@ -166,6 +169,11 @@ class NativeArchiveOutbox:
     def complete(self, operation: str, expected: bytes, recorded_at: str,
                  commands: tuple[Partition, ...]) -> TaskReceipt:
         return self._bind(write=False).complete((operation, expected, recorded_at, int(time.time()), commands))
+
+    def complete_daily(self, operation: str, expected: bytes, zone: str,
+                       commands: tuple[DailyPartition, ...]) -> DailyReceipt:
+        now = datetime.now(timezone.utc)
+        return self._bind(write=False).complete_daily((operation, expected, now.isoformat(), zone, int(now.timestamp()), commands))
 
     def synchronize(self) -> None:
         self._check(self._module.archive_outbox_sync(str(self.root)), committed=True)

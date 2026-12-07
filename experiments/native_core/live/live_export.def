@@ -788,6 +788,9 @@ BEGIN_CLASS(pal_live, ArchiveOutbox)
     BEGIN_MEMBER_CALLABLE_GROUP(complete)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::TaskReceipt, ::pal::native_v1::persistence::archive_outbox::Task)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(complete_daily)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::DailyReceipt, ::pal::native_v1::persistence::archive_outbox::DailyTask)
+    END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
 BEGIN_CALLABLE_GROUP(archive_outbox_inventory)

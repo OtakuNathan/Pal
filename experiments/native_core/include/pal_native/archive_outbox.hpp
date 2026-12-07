@@ -40,11 +40,26 @@ struct Task {
   std::uint64_t timestamp{};
   std::vector<archive_range::Partition> partitions;
 };
+// The caller only supplies calendar grouping and canonical row bytes.
+struct DailyPartition {
+  std::string day;
+  std::optional<archive_range::Boundary> fresh_base;
+  std::string rows;
+};
+struct DailyTask {
+  std::string operation, expected, recorded_at, timezone;
+  std::uint64_t timestamp{};
+  std::vector<DailyPartition> partitions;
+};
 enum class TaskStage { complete, admission, validation, persist, publish, retire };
 struct TaskReceipt {
   TaskStage stage{};
   Receipt outbox;
   archive_range::BatchReceipt ranges;
+};
+struct DailyReceipt {
+  TaskReceipt receipt;
+  std::vector<archive_range::Proof> proofs;
 };
 [[nodiscard]] Inventory inventory(std::string root) noexcept;
 [[nodiscard]] Receipt exists(NameQuery value) noexcept;
@@ -67,5 +82,6 @@ public:
   [[nodiscard]] ReadReceipt read_all() const noexcept;
   [[nodiscard]] Receipt write(Write value) const noexcept;
   [[nodiscard]] TaskReceipt complete(Task value) const noexcept;
+  [[nodiscard]] DailyReceipt complete_daily(DailyTask value) const noexcept;
 };
 }

@@ -135,10 +135,12 @@ def test_native_outbox_is_the_actual_archive_task_storage_after_cut(tmp_path, na
     authored = batch("new", "current", ["new"])
     authored["opaque"] = {"huge": 2**100, "text": 'escaped " quote'}
     owner.stage(authored)
+    monkeypatch.setattr(owner._range_writer, "prepare", forbidden)
+    monkeypatch.setattr(owner._range_writer, "commands", forbidden)
     assert owner._read(owner._path("new"))["range_task_version"] == 1
     cursor = owner._range_writer._cursor("2000-01-01")
     cursor.unlink(missing_ok=True)
-    original_complete = owner._outbox.complete
+    original_complete = owner._outbox.complete_daily
     original_write = owner._write
     def checked_write(value):
         assert "range_plan" not in value
@@ -147,7 +149,7 @@ def test_native_outbox_is_the_actual_archive_task_storage_after_cut(tmp_path, na
         def fail_cursor(*args):
             cursor.mkdir(parents=True)
             return original_complete(*args)
-        patch.setattr(owner._outbox, "complete", fail_cursor)
+        patch.setattr(owner._outbox, "complete_daily", fail_cursor)
         patch.setattr(owner, "_write", checked_write)
         patch.setattr(owner, "_retire", forbidden)
         with pytest.raises(OSError, match="archive batch cursor"):
@@ -161,6 +163,9 @@ def test_native_outbox_is_the_actual_archive_task_storage_after_cut(tmp_path, na
     reopened = store(tmp_path, native_module)
     monkeypatch.setattr(reopened, "_write", forbidden)
     monkeypatch.setattr(reopened, "_retire", forbidden)
+    monkeypatch.setattr(reopened._range_writer, "prepare", forbidden)
+    monkeypatch.setattr(reopened._range_writer, "commands", forbidden)
+    monkeypatch.setattr(reopened._range_writer, "_prepare_boundary", forbidden)
     reconcile(reopened, "new")
     assert reopened.pending_count() == 0 and reopened.writer.last_bytes == 0 and path.read_bytes() == before
 
@@ -193,7 +198,61 @@ def test_existing_range_task_without_new_marker_keeps_explicit_legacy_path(tmp_p
     def forbidden(*args):
         pytest.fail("legacy range task was reinterpreted as a native task")
 
-    monkeypatch.setattr(owner._outbox, "complete", forbidden)
+    monkeypatch.setattr(owner._outbox, "complete_daily", forbidden)
     reconcile(owner, "legacy-range")
     assert owner.pending_count() == 0
     assert owner.writer.contains_rows(legacy["records"])
+
+
+
+def test_native_daily_plan_writes_portable_header_and_opaque_rows_once(tmp_path, native_module, monkeypatch):
+    owner = store(tmp_path, native_module)
+    owner.stage(batch("initial", "current", ["first"]))
+    reconcile(owner, "initial")
+    authored = batch("multiday", "current", ["one", "two", "three"])
+    for row, stamp in zip(authored["records"], ("2000-01-02T12:00:00+00:00",
+                                                "2000-01-03T12:00:00+00:00", None), strict=True):
+        row["timestamp"] = stamp
+        row["opaque"] = {"integer": 2**100, "unicode": "中文🙂"}
+    owner.stage(authored)
+    from pal.memory.persistence import native_archive_range
+    original_encode = native_archive_range._encode
+    encoded = []
+    def counted(rows):
+        encoded.append(len(rows))
+        return original_encode(rows)
+    def forbidden(*args):
+        pytest.fail("native task reentered Python plan, header or digest authoring")
+    cursor = owner._range_writer._cursor("2000-01-03")
+    original_complete = owner._outbox.complete_daily
+    def fail_cursor(*args):
+        cursor.mkdir(parents=True)
+        return original_complete(*args)
+    with monkeypatch.context() as patch:
+        patch.setattr(native_archive_range, "_encode", counted)
+        patch.setattr(native_archive_range, "_digest", forbidden)
+        patch.setattr(owner._range_writer, "_content", forbidden)
+        patch.setattr(owner._outbox, "complete_daily", fail_cursor)
+        with pytest.raises(OSError, match="archive batch cursor"):
+            reconcile(owner, "multiday")
+    assert encoded == [1, 1, 1]
+    task = owner._read(owner._path("multiday"))
+    plan = task["range_plan"]
+    partitions = owner._range_writer._partitions(owner.writer, task)
+    expected = {}
+    for partition in plan["ranges"]:
+        day = partition["day"]
+        base = native_archive_range._boundary(partition["base"])
+        content = owner._range_writer._content(owner.writer, day, partitions[day], base, plan["recorded_at"])
+        assert partition["digest"] == hashlib.sha256(content).hexdigest() and partition["size"] == len(content)
+        expected[day] = content
+    cursor.rmdir()
+    reopened = store(tmp_path, native_module)
+    with monkeypatch.context() as patch:
+        patch.setattr(reopened._range_writer, "_prepare_boundary", forbidden)
+        patch.setattr(reopened._range_writer, "_content", forbidden)
+        patch.setattr(native_archive_range, "_digest", forbidden)
+        reconcile(reopened, "multiday")
+    assert reopened.pending_count() == 0
+    for day, content in expected.items():
+        assert (reopened.writer.directory / (day + ".jsonl")).read_bytes() == content

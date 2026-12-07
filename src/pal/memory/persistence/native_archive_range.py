@@ -39,6 +39,8 @@ Stamp = tuple[int, int, int, int, int, int, int]
 Boundary = tuple[Stamp | None, str, bool]
 Receipt = tuple[int, int, int, int, Boundary]
 Partition = tuple[str, Boundary, str, bytes]
+DailyPartition = tuple[str, Boundary | None, bytes]
+Proof = tuple[str, Boundary, int, str]
 BatchReceipt = tuple[int, int, Receipt, int, tuple[Receipt, ...]]
 
 
@@ -187,6 +189,14 @@ class NativeArchiveBatchWriter:
                   "redaction": "recognizable_credentials"}
         return _encode([header, *rows])
 
+    def daily_values(self, writer: ConversationTextJournal, batch: dict) -> tuple[DailyPartition, ...]:
+        """Calendar/opaque JSON codec only; native authors the durable plan."""
+        if not self.layout_ready():
+            raise ValueError("archive range publication requires the migrated daily layout")
+        retry = "range_plan" in batch
+        return tuple((day, None if retry else self._prepare_boundary(writer, day), _encode(rows))
+                     for day, rows in self._partitions(writer, batch).items())
+
     def prepare(self, writer: ConversationTextJournal, batch: dict) -> dict:
         if not self.layout_ready():
             raise ValueError("archive range publication requires the migrated daily layout")
@@ -229,25 +239,51 @@ class NativeArchiveBatchWriter:
 
     @staticmethod
     def accept_receipt(writer: ConversationTextJournal, commands: tuple[Partition, ...], result: BatchReceipt) -> None:
+        proofs = tuple((day, base, len(content), digest) for day, base, digest, content in commands)
+        NativeArchiveBatchWriter._accept_proofs(writer, proofs, result)
+
+    @staticmethod
+    def accept_daily_receipt(writer: ConversationTextJournal, commands: tuple[DailyPartition, ...],
+                             proofs: tuple[Proof, ...], result: BatchReceipt) -> None:
+        raw_stage, index, refusal, cleanup, joined = result
+        if raw_stage == BatchStage.VALIDATION:
+            if proofs or joined or not 0 <= index < len(commands) or refusal[0] == RangeCode.OK:
+                raise ValueError("invalid native daily archive validation receipt")
+            code, extent, system, written, _ = refusal
+            raise ArchiveRangeError(RangeCode(code), RangeExtent(extent), system, written,
+                                    stage=BatchStage.VALIDATION, index=index, cleanup=cleanup)
+        if len(proofs) != len(commands):
+            raise ValueError("daily archive proof count mismatch")
+        for (day, fresh, rows), (proof_day, raw, size, digest) in zip(commands, proofs, strict=True):
+            base = _boundary(raw)
+            existing = base[0] is not None and base[0][2] > 0
+            if (day != proof_day or not base[2] or (fresh is not None and fresh != base)
+                    or (size != len(rows) if existing else size <= len(rows))
+                    or not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest)):
+                raise ValueError("invalid native daily archive proof")
+        NativeArchiveBatchWriter._accept_proofs(writer, proofs, result)
+
+    @staticmethod
+    def _accept_proofs(writer: ConversationTextJournal, proofs: tuple[Proof, ...], result: BatchReceipt) -> None:
         writer.last_bytes = 0
         raw_stage, index, refusal, cleanup, joined = result
         stage = BatchStage(raw_stage)
         if stage is BatchStage.COMPLETE:
-            valid = index == len(commands) == len(joined) and refusal[0] == RangeCode.OK and not cleanup
+            valid = index == len(proofs) == len(joined) and refusal[0] == RangeCode.OK and not cleanup
         elif stage is BatchStage.VALIDATION:
-            valid = 0 <= index < len(commands) and not joined and refusal[0] != RangeCode.OK
+            valid = 0 <= index < len(proofs) and not joined and refusal[0] != RangeCode.OK
         elif stage is BatchStage.DIRECTORY:
-            valid = bool(commands) and index == 0 and not joined and refusal[0] != RangeCode.OK
+            valid = bool(proofs) and index == 0 and not joined and refusal[0] != RangeCode.OK
         else:
-            valid = 0 <= index < len(commands) and index == len(joined) and refusal[0] != RangeCode.OK
+            valid = 0 <= index < len(proofs) and index == len(joined) and refusal[0] != RangeCode.OK
         if not valid:
             raise ValueError("invalid archive batch receipt")
-        for (day, base, _, content), receipt in zip(commands[:len(joined)], joined, strict=True):
+        for (day, base, size, _), receipt in zip(proofs[:len(joined)], joined, strict=True):
             code, extent, _, written, raw = receipt
             boundary = _boundary(raw)
-            end = (base[0][2] if base[0] is not None else 0) + len(content)
+            end = (base[0][2] if base[0] is not None else 0) + size
             if (code != RangeCode.OK or extent != RangeExtent.COMMITTED or boundary[0] is None or boundary[0][2] < end
-                    or not 0 <= written <= len(content)
+                    or not 0 <= written <= size
                     or (written and boundary[0][2] != end)
                     or (boundary[0][2] == end and not boundary[2])):
                 raise ValueError("invalid archive publication receipt")

@@ -87,15 +87,17 @@ Receipt probe_opened(int dir, std::string day) noexcept {
   return current_boundary(file.get());
 }
 
-Receipt validate_partition(Partition const& value) noexcept {
-  if(!valid_day(value.day) || !value.base.complete || !valid_digest(value.base.anchor) || !valid_digest(value.digest) || value.content.empty() ||
+Receipt validate_partition(Partition& value, bool author = false) noexcept {
+  if(!valid_day(value.day) || !value.base.complete || !valid_digest(value.base.anchor) || (!author && !valid_digest(value.digest)) || value.content.empty() ||
      value.content.back() != '\n')
     return refused(Code::invalid);
   auto start = value.base.stamp ? value.base.stamp->size : 0;
   if(start > offset_limit || value.content.size() > offset_limit - start) return refused(Code::invalid);
   auto hashed = sha256(std::span(reinterpret_cast<unsigned char const*>(value.content.data()), value.content.size()));
   if(!hashed.failure.ok()) return refused(Code::digest_unavailable);
-  if(hex(hashed.value) != value.digest) return refused(Code::invalid);
+  auto digest = hex(hashed.value);
+  if(author) value.digest = std::move(digest);
+  else if(digest != value.digest) return refused(Code::invalid);
   if(!start) {
     auto empty = boundary(-1, {}, 0);
     if(empty.code != Code::ok) return empty;
@@ -261,12 +263,28 @@ Receipt publish(Publish value) noexcept {
   if(!opened.failure.ok()) return failure(opened.failure);
   return publish_opened(opened.value.get(), std::move(partition));
 }
-std::variant<ValidatedBatch, BatchReceipt> validate_batch(PublishBatch value) noexcept {
+std::vector<Proof> ValidatedBatch::proofs() const {
+  std::vector<Proof> out;
+  out.reserve(value_.partitions.size());
+  for(auto const& part : value_.partitions) out.push_back({part.day, part.base, part.content.size(), part.digest});
+  return out;
+}
+namespace {
+std::optional<BatchReceipt> check_batch(PublishBatch& value, bool author) noexcept {
   for(std::size_t i = 0; i < value.partitions.size(); ++i) {
-    auto checked = validate_partition(value.partitions[i]);
+    auto checked = validate_partition(value.partitions[i], author);
     if(checked.code != Code::ok) return BatchReceipt{BatchStage::validation, i, std::move(checked), {}, 0};
     if(i && value.partitions[i - 1].day >= value.partitions[i].day) return BatchReceipt{BatchStage::validation, i, refused(Code::invalid), {}, 0};
   }
+  return {};
+}
+}
+std::variant<ValidatedBatch, BatchReceipt> validate_batch(PublishBatch value) noexcept {
+  if(auto error = check_batch(value, false)) return std::move(*error);
+  return ValidatedBatch(std::move(value));
+}
+std::variant<ValidatedBatch, BatchReceipt> author_batch(PublishBatch value) noexcept {
+  if(auto error = check_batch(value, true)) return std::move(*error);
   return ValidatedBatch(std::move(value));
 }
 BatchReceipt publish_batch(PublishBatch value) noexcept {

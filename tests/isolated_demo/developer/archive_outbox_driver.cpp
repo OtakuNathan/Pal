@@ -119,5 +119,34 @@ int main() {
     std::string content{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
     check(content == (day == std::string_view("2000-01-01") ? "first\n" : "second\n"));
   }
+  Fixture daily;
+  Owner daily_owner(daily.root, std::vector<unsigned char>(32, 0));
+  std::string daily_raw = R"({"operation_id":"daily","state":"committed","range_version":1,"range_task_version":1,"timezone":"UTC"})";
+  check(daily_owner.write({"daily", daily_raw, 123}).extent == Extent::committed);
+  auto day_base = range::probe({daily.root, "2001-01-01"}).boundary;
+  DailyTask date_task{"daily", daily_raw, "2001-01-02T00:00:00+00:00", "UTC", 124, {{"2001-01-01", day_base, "{\"text\":\"hello\"}\n"}}};
+  auto wrong_zone = date_task;
+  wrong_zone.timezone = "Europe/Paris";
+  check(daily_owner.complete_daily(std::move(wrong_zone)).receipt.stage == TaskStage::admission);
+  auto cursor = fs::path(daily.root) / "data/core/history-archive-cursors/2001-01-01.json";
+  check(fs::create_directories(cursor, ec) && !ec);
+  auto failed = daily_owner.complete_daily(date_task);
+  check(failed.receipt.stage == TaskStage::publish && failed.proofs.size() == 1 && failed.proofs[0].base == day_base);
+  date_task.expected = daily_owner.read_all().records.front().plaintext;
+  date_task.recorded_at = "2001-01-04T00:00:00+00:00";
+  date_task.partitions.front().fresh_base.reset();
+  auto changed_body = date_task;
+  changed_body.partitions.front().rows = "{\"text\":\"different\"}\n";
+  check(daily_owner.complete_daily(std::move(changed_body)).receipt.stage == TaskStage::admission);
+  check(fs::remove(cursor, ec) && !ec);
+  auto done = daily_owner.complete_daily(std::move(date_task));
+  check(done.receipt.stage == TaskStage::complete && done.proofs.size() == 1 && done.proofs[0].digest == failed.proofs[0].digest &&
+        done.receipt.ranges.joined[0].written == 0);
+  std::ifstream daily_file(fs::path(daily.root) / "data/conversation-history/2001-01-01.jsonl");
+  std::string daily_content{std::istreambuf_iterator<char>(daily_file), std::istreambuf_iterator<char>()};
+  check(daily_content ==
+        "{\"date\":\"2001-01-01\",\"kind\":\"daily_dialogue\",\"recorded_at\":\"2001-01-02T00:00:00+00:00\",\"redaction\":\"recognizable_credentials\","
+        "\"schema_version\":2,\"timezone\":\"UTC\",\"type\":\"header\"}\n{\"text\":\"hello\"}\n");
+  check(daily_owner.read_all().records.empty());
   return 0;
 }

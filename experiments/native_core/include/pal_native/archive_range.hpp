@@ -44,6 +44,12 @@ struct Partition {
   Boundary base;
   std::string digest, content;
 };
+struct Proof {
+  std::string day;
+  Boundary base;
+  std::uint64_t size{};
+  std::string digest;
+};
 struct PublishBatch {
   std::string root;
   std::vector<Partition> partitions;
@@ -66,6 +72,7 @@ class ValidatedBatch {
   PublishBatch value_;
   explicit ValidatedBatch(PublishBatch value) noexcept : value_(std::move(value)) {}
   friend std::variant<ValidatedBatch, BatchReceipt> validate_batch(PublishBatch value) noexcept;
+  friend std::variant<ValidatedBatch, BatchReceipt> author_batch(PublishBatch value) noexcept;
   friend BatchReceipt publish_validated(ValidatedBatch value) noexcept;
 
 public:
@@ -73,9 +80,12 @@ public:
   ValidatedBatch& operator=(ValidatedBatch const&) = delete;
   ValidatedBatch(ValidatedBatch&&) noexcept = default;
   ValidatedBatch& operator=(ValidatedBatch&&) noexcept = default;
+  [[nodiscard]] std::vector<Proof> proofs() const;
   [[nodiscard]] std::size_t size() const noexcept { return value_.partitions.size(); }
 };
 [[nodiscard]] std::variant<ValidatedBatch, BatchReceipt> validate_batch(PublishBatch value) noexcept;
+// Derive every digest once from owner-authored bytes before publication.
+[[nodiscard]] std::variant<ValidatedBatch, BatchReceipt> author_batch(PublishBatch value) noexcept;
 [[nodiscard]] BatchReceipt publish_validated(ValidatedBatch value) noexcept;
 [[nodiscard]] CursorProbe probe_cursor(Probe value) noexcept;
 [[nodiscard]] BatchReceipt publish_batch(PublishBatch value) noexcept;
