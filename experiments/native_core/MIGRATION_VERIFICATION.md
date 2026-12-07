@@ -8817,3 +8817,37 @@ SONAME 129 (additive native port symbols).
   Driver SHA256
   939324894aeccc14f5f183d4ec723030943e5ae0b4737de566319b1f314c8ca0.
   Staging is not installation or reconciliation, and no live activation.
+
+### 2026-12-07 — Native text compact install and continuity (bd5b0768)
+
+- Actual MemoryCheckpoint staged archive receipt retained by the owner;
+  exact source, ready run, candidate digest and no-reference closed
+  graph verified. Typed seed and unchanged R use the same Table
+  compact publication implementation, generated cut/run commit and
+  prepared metadata owner. In-memory and durable result distinct.
+- Native ordinary Model/Prompt composition now includes the existing
+  cached continuity seal (also switch advice). Actual post-compact
+  restart initially omitted the summary, exposing the old Python
+  contribution dependency. Rebuilt native integration sends summary
+  exactly once, no old full text, and preserves selected endpoint/effort.
+  The completion wire coalesces adjacent user messages; semantic L/R
+  remain separate. Direct typed partial-cut table fixture retains R token.
+- Private persisted dialogue supplies a validated text document directly,
+  not a model compact generation: missing archive, malformed/changed
+  candidate refusals; real durable install sequence 3; restored summary
+  metadata and archive identity, compatible switch advice, third ordinary
+  request and durable sequence 4. 9 pytest (7 dialogue + 2 Prompt/Model)
+  and 9 CTest. No model image ABI or host SONAME changes.
+- Actual TLC native compact run suite 4 safe models and 7 expected
+  mutants. CompactInstallDurability composes generated run, table, cut
+  and archive/journal slot relations, tests archive-before-install,
+  exact-source, atomic memory publication, durable-after-install and
+  storage exclusion. Mutants demonstrate missing stage/source/durable
+  guards cause counterexamples. It does not prove runtime payload or
+  physical I/O; actual private integration checks those separately.
+- Unsuppressed Memcheck actual persisted compact/install/restart/resume:
+  57,432 allocs, 57,416 frees, 7,626,918 bytes allocated; zero definite/
+  indirect/possible loss or access errors, 3,788 reachable. Driver SHA256
+  dcdad1477b6fb3ebbce76f8f97cc7256028262472d9882b61eb63979adc01240.
+  Compact model dispatch, opaque window install, checkpoint failure
+  orchestration and archive reconciliation remain separate gates.

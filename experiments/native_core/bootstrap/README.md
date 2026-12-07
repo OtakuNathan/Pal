@@ -337,3 +337,31 @@ not an install permit; the later resident transaction must revalidate its
 current run and source. Staging does not alter the history, checkpoint or
 daily archive publication. Install and checkpoint-bound reconciliation
 remain separate required composition steps.
+
+The Memory owner now supports installation of a validated ordinary-text
+compact candidate using the existing continuity document validator. Its
+digest binds the specific validated candidate to the READY run. The owner
+retains its own successful archive stage evidence; a caller cannot supply
+a substitute stage receipt to install. It verifies current cut, source
+proof and candidate again, refuses result/artifact reference-bearing or
+active graphs, prepares the native typed seed and unchanged physical R,
+prepares the metadata ledger and reserves the cut. Table and generated
+run/cut publication and metadata swap occur in one non-awaiting owner
+section. In-memory installation, partial invariant failure and actual
+checkpoint admission/join remain different facts. The caller must fence
+generation until the durable save receipt is joined.
+
+Native Prompt generation and read-only switch advice explicitly include
+the existing cached L-owned continuity projection exactly once, after
+the fixed preamble and before R. This closes the omission previously
+hidden by the Python summary contribution. Ordinary settled projection
+still excludes the summary record itself, and existing legacy seed
+projection behavior remains unchanged. No provider-specific strategy is
+implemented in the common Prompt owner.
+
+The private fixture supplies a valid text checkpoint document directly,
+stages the real archive, installs/joins the real encrypted checkpoint,
+restarts and performs another actual ordinary model request containing
+only the one compacted continuity seed and the new user message.
+Provider generation of the compact candidate, native opaque compact
+install and checkpoint-bound archive reconciliation are not yet composed.
