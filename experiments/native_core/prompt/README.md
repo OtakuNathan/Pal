@@ -8,7 +8,10 @@ identities/titles, empty protocol fragments, and stable ordering of the four
 prompt regions. System/developer grouping, default-instruction wrappers,
 and XML section rendering are also native owning-value operations. The
 versioned text-render contract now also owns user-context text placement,
-reminder markup, attribute-label normalization and Unicode edge trimming.
+reminder markup, attribute-label normalization, Unicode edge trimming and
+coalescing adjacent user documents. The v2 normalization receipt describes
+exact consecutive group extents and opaque non-text part ordinals; no
+other role payload is passed to the normalizer.
 Python still supplies authored plugin bodies, alias text projection, artifact
 resolution, opaque non-text parts, and debug views. Native refusal is not retried
 as a Python plan; the existing public validation message is constructed on the

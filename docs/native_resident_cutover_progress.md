@@ -1462,3 +1462,38 @@ changed lines of shared integration files match the development commit.
   win or total-turn measurement. Direct C++ composition remains open.
 
 No new state topology, whole-stage acceptance, remote CI or activation.
+
+## 2026-12-07 — Native passive user document normalization
+
+Implementation f5528560. Normal prompt document assembly no longer uses
+the Python adjacent-user merge decision when the native layout is selected.
+The v2 text-render contract consumes by-value user text and opaque part
+ordinals, returns contiguous source group extents and either merged text
+or ordered detached parts. Non-user roles are opaque barriers. The
+authoring facade retains original non-user payloads and converts the
+opaque part ordinals back to original detached dict copies, checking
+receipt extent and part provenance. The existing Unicode whitespace,
+historical blank-string truthiness, mixed-part ordering and first-row
+metadata semantics are preserved. There is no per-document language
+fallback. No tool protocol, transport, privilege or execution change.
+
+Exact isolated integration 055a7429 on 79938631; actual extension and
+standalone exception-disabled prompt layout driver rebuilt. Parallel
+file-helper changes are excluded from this integration image.
+- 72 focused pytest cases passed without skips, including 395 deterministic
+  individual document combinations (mixed text and opaque parts, blank
+  text, Unicode, non-user barriers, empty input and a 500-part run),
+  rejection of foreign part and incomplete receipt, old contract refusal,
+  and native prompt wire/text parity with portable formatter/normalizer
+  calls forbidden.
+- Standalone CTest 1/1; Valgrind 0 errors and 0 live blocks.
+- Isolated mypy 116 sources clean.
+- Seven interleaved synthetic trials including the Portal edge: four
+  one-part documents, 10,000 calls, portable/native 19.116/32.864 ms;
+  500 one-part documents, 100 calls, 748.383/31.880 ms. Large adjacent
+  part runs avoid the portable repeated full-list copies; small
+  inputs still have crossing cost. Neither measures whole-turn latency.
+
+Python still authors prompt fragments and the enclosing canonical request;
+the direct native Prompt Owner and the remaining stage gates are open.
+No new lifecycle state topology, full-stage gate, remote CI or activation.
