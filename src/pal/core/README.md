@@ -47,6 +47,8 @@ Exposes:
 - `EventDispatcher`
 - event and handler registries
 - `PromptFragmentRegistry`
+  Native bootstrap binds its resident-affine contribution identity owner;
+  the Python adapter retains the actual provider callback objects only.
 - `AgentTurnRuntime`
 - `CoreControlRuntime` through the typed `CORE_CONTROL` port
 - `TimerScopePort` and `TimerHandlePort` for owned, cancellable timer events

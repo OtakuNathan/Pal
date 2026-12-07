@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from pal.core.main_context import MainContext
     from pal.core.event_source_registry import EventSourceRegistry
     from pal.core.event_handler_registry import EventHandlerRegistry
-    from pal.core.prompt_fragment_registry import PromptFragmentRegistry
+    from pal.core.prompt_fragment_registry import PromptFragmentRegistryPort
 
 T = TypeVar("T")
 R = TypeVar("R")
@@ -64,7 +64,7 @@ class _StagedEventHandlers(_StagedRegistry["EventHandlerRegistry"]):
         return self._real.handlers
 
 
-class _StagedPromptFragments(_StagedRegistry["PromptFragmentRegistry"]):
+class _StagedPromptFragments(_StagedRegistry["PromptFragmentRegistryPort"]):
     def register(self, provider) -> None:
         if self._scope.published:
             self._real.register(provider)

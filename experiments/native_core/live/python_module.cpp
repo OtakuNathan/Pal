@@ -23,6 +23,7 @@
 #include "pal_native/archive_outbox.hpp"
 #include "pal_native/reply_stream.hpp"
 #include "../prompt/layout.hpp"
+#include "../prompt/fragment_registry.hpp"
 #include "../prompt/render.hpp"
 #include "../prompt/user_text.hpp"
 #include "../prompt/surface.hpp"
@@ -91,6 +92,48 @@ public:
 class ResidentSnapshotTransaction : public ::pal::native_v1::persistence::snapshot_transaction::Transaction {
 public:
   using ::pal::native_v1::persistence::snapshot_transaction::Transaction::Transaction;
+};
+class PromptFragmentRegistry {
+  using Value = ::pal::native_v1::prompt::fragments::SerializedAdapterRegistry;
+  using Mutation = ::pal::native_v1::prompt::fragments::MutationReceipt;
+  using View = ::pal::native_v1::prompt::fragments::View;
+  using Code = ::pal::native_v1::prompt::fragments::Code;
+  // Existing plugin teardown runs on a Python worker after quiescence.
+  // All adapter commands keep the owning interpreter's GIL; an explicitly
+  // shared Lease expresses the cross-thread access mode. No native lane,
+  // escaping borrow, or asynchronous callback may touch this value.
+  const std::int64_t interpreter_ = PyInterpreterState_GetID(PyThreadState_GetInterpreter(PyThreadState_Get()));
+  Value value_;
+  lease::access::exclusive_access<Value, lease::access::shared> access_;
+  bool caller() const noexcept {
+#ifdef Py_GIL_DISABLED
+    return false;
+#else
+    return PyGILState_Check() && PyInterpreterState_GetID(PyThreadState_GetInterpreter(PyThreadState_Get())) == interpreter_;
+#endif
+  }
+
+public:
+  explicit PromptFragmentRegistry(unsigned version) : value_(version), access_(lease::access::make_rw<lease::access::shared>(value_)) {}
+  Mutation insert(std::string provider, std::string module) noexcept {
+    if(!caller()) return {Code::wrong_owner};
+    return access_.write([provider = std::move(provider), module = std::move(module)](Value& value) mutable {
+      return value.insert(std::move(provider), std::move(module));
+    });
+  }
+  Mutation remove(std::string provider) noexcept {
+    if(!caller()) return {Code::wrong_owner};
+    return access_.write([provider = std::move(provider)](Value& value) mutable { return value.remove(std::move(provider)); });
+  }
+  Mutation remove_module(std::string module) noexcept {
+    if(!caller()) return {Code::wrong_owner};
+    return access_.write([module = std::move(module)](Value& value) mutable { return value.remove_module(std::move(module)); });
+  }
+  View read() const noexcept {
+    if(!caller()) return {Code::wrong_owner};
+    auto access = access_.borrow_ro();
+    return access.read([](Value const& value) { return value.read(); });
+  }
 };
 class PromptLayout {
   const ::pal::native_v1::prompt::Layout layout_;
@@ -474,6 +517,7 @@ template <> struct py_backend::converter<pal_live::SessionPlacement> {
 #include "ingress_converters.hpp"
 #include "notice_value_converters.hpp"
 #include "prompt_layout_converters.hpp"
+#include "prompt_fragment_registry_converters.hpp"
 #include "identity_projection_converters.hpp"
 #include "identity_repository_converters.hpp"
 #include "runtime_config_converters.hpp"
@@ -1027,6 +1071,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::RoundResource::register_all(*state->context, module);
     portal::exports::TurnStagnation::register_all(*state->context, module);
     portal::exports::PromptLayout::register_all(*state->context, module);
+    portal::exports::PromptFragmentRegistry::register_all(*state->context, module);
     portal::exports::IdentityProjection::register_all(*state->context, module);
     portal::exports::ReplyStream::register_all(*state->context, module);
     portal::exports::IdentityRepository::register_all(*state->context, module);
@@ -1308,10 +1353,10 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "EXECUTION_CATALOG_PRESENTATION_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "TURN_STAGNATION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "TURN_STAGNATION_AUTHORED_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "TURN_STAGNATION_ACCEPTED_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "FROZEN_TOOL_SURFACE_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PROMPT_LAYOUT_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "PROMPT_SURFACE_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PROMPT_TEXT_RENDER_ENABLED", 2) != 0 ||
-       PyModule_AddIntConstant(object, "EXECUTION_RANK_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_LOGICAL_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "EXECUTION_FILE_REGISTRY_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "PROMPT_FRAGMENT_REGISTRY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "FROZEN_TOOL_SURFACE_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "PROMPT_LAYOUT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PROMPT_SURFACE_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "PROMPT_TEXT_RENDER_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "EXECUTION_RANK_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "EXECUTION_LOGICAL_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_FILE_REGISTRY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_FILE_REGISTRY_SCOPE_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_FILE_COMMIT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_FILE_IO_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_FILE_READ_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_FILE_TEXT_ENABLED", 1) != 0 ||

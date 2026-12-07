@@ -940,6 +940,23 @@ BEGIN_CLASS(pal_live, ResidentIdentity)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+// Passive prompt contribution identity registry.
+BEGIN_CLASS(pal_live, PromptFragmentRegistry)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(insert)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::prompt::fragments::MutationReceipt, std::string, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(remove)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::prompt::fragments::MutationReceipt, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(remove_module)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::prompt::fragments::MutationReceipt, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::prompt::fragments::View)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 // Stateless prompt fragment placement and ordering.
 BEGIN_CLASS(pal_live, PromptLayout)
     DECL_CONSTRUCTOR(unsigned)

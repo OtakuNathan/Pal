@@ -2,6 +2,7 @@
 #include "render.hpp"
 #include "user_text.hpp"
 #include "surface.hpp"
+#include "fragment_registry.hpp"
 #if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && defined(__cpp_exceptions)
 #error Prompt layout must compile without exceptions
 #endif
@@ -67,4 +68,21 @@ int main() {
     return 15;
   auto parts = std::get<UserTextParts>(*normalized.groups[0].merged);
   if(parts.size() != 2 || std::get<std::string>(parts[0]) != "  中文\n\nbody  " || std::get<std::size_t>(parts[1]) != 3) return 16;
+  using RegistryCode = fragments::Code;
+  fragments::Registry registry(1);
+  if(registry.insert("a", "m").code != RegistryCode::ok || registry.insert("b", "n").code != RegistryCode::ok ||
+     registry.insert("c", "m").code != RegistryCode::ok) return 17;
+  auto duplicate = registry.insert("a", "other");
+  if(duplicate.code != RegistryCode::duplicate || duplicate.owner != "m") return 18;
+  auto view = registry.read();
+  if(view.code != RegistryCode::ok || view.entries.size() != 3 || view.entries[0].provider != "a" ||
+     view.entries[1].provider != "b" || view.entries[2].provider != "c") return 19;
+  if(registry.remove("b").removed != std::vector<std::string>{"b"} || registry.read().modules.size() != 2) return 20;
+  if(registry.insert("b", "n").code != RegistryCode::ok || registry.remove_module("m").removed != std::vector<std::string>({"a", "c"})) return 21;
+  if(registry.remove_module("missing").removed.size() || registry.read().entries.size() != 1) return 22;
+  if(fragments::Registry(2).read().code != RegistryCode::invalid_version) return 23;
+  bool refused = false;
+  std::thread foreign([&] { refused = registry.insert("foreign", "n").code == RegistryCode::wrong_owner; });
+  foreign.join();
+  if(!refused || registry.read().entries.size() != 1 || registry.read().entries[0].provider != "b") return 24;
 }

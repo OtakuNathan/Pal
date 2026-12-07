@@ -50,3 +50,25 @@ configuration and supplies the candidate values when the new epoch is needed.
 Explicit unmarked legacy context and the old date-pin compatibility path are
 retained. This does not yet remove all Python fragment collection, rendering,
 full-history compatibility views, or provider-specific request policy.
+
+
+### Contribution identities
+
+Native Resident bootstrap binds `PROMPT_FRAGMENT_REGISTRY_ENABLED=1`.
+The passive owner stores contribution provider/module identities and their
+registration order, refuses collisions, and withdraws exact providers by
+identity or module. The callback facade preserves idempotent registration of
+the same Python provider object. Ordering comes from one committed native
+view rather than the callback dictionary. The derived public module inventory
+preserves the portable empty-bucket convention. Callback execution and
+fragment contribution content remain the responsibility of the existing
+plugin adapter; this registry grants no new tool or lifecycle authority.
+The portable profile uses its original registry. The standalone native owner is resident-affine, with typed refusal
+for foreign threads and ABI versions. The existing Python plugin host
+drains its quiescent lifecycle on a Python worker; the Portal adapter
+therefore uses an explicitly shared Lease and the owning interpreter's
+GIL for serialized passive value access. It acquires no additional lock,
+does not release the GIL during access, and rejects a foreign interpreter
+or a free-threaded adapter build. No native owner thread or asynchronous
+callback touches the adapter value. This preserves the existing lifecycle
+serialization contract until that outer owner itself is migrated.
