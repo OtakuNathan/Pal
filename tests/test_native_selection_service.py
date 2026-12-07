@@ -491,3 +491,112 @@ def test_catalogue_effort_read_separates_status_from_explicit_inventory_repair(n
     finally:
         runtime.close()
         portable.close()
+
+
+@pytest.mark.parametrize("initial", ["a", "missing", None])
+def test_passive_native_catalogue_view_owns_order_and_selection(native_module, tmp_path, monkeypatch, initial):
+    from pal.llm.capabilities import LLMIntrospectionProvider
+    from pal.llm.native_model_service import NativeBudgetError, BudgetCode
+    from pal.llm.transport_contracts import LLMEndpointSpecStaleError
+    from pal.shared import IntrospectionCall
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("passive catalogue inspection invoked or recomputed an endpoint")
+
+    path = prepare_database(tmp_path / "settings.sqlite")
+    host = NativeModelHost(native_module)
+    host.configure_secrets(tmp_path)
+    settings = NativeRuntimeSettingsRepository(host, path)
+    if initial is not None:
+        settings.set_active_llm_endpoint_id(initial)
+    sources = (endpoint("b"), endpoint("a"), endpoint("c"))
+    invoker = ShapeEndpointInvoker(
+        transport=DirectEndpointTransport(credential_resolver=forbidden),
+        native_model_host=host, native_model_auto=True, native_model_required=True,
+        native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    runtime = LLMRuntime(EndpointResolver(endpoints=sources), settings, endpoint_invoker=invoker,
+                         config=RuntimeConfig(runtime_root=tmp_path))
+    try:
+        assert host.owns_catalogue_view
+        generation = runtime.cache_profile_generation
+        original = host.read_catalogue_view(generation)
+        selected, effective = original.selected, original.effective
+        assert [entry[0] for entry in original.entries] == ["b", "a", "c"]
+        assert selected == runtime.active_endpoint_id
+        assert effective == (selected if selected in {"a", "b", "c"} else None)
+        before = rows(path)
+        with pytest.raises(NativeBudgetError) as error:
+            host.read_catalogue_view(generation + 1)
+        assert error.value.code is BudgetCode.STALE_CATALOG
+
+        # Facade order and stale scalar selection cannot become native facts.
+        runtime.endpoint_resolver.endpoints = tuple(reversed(sources))
+        runtime.active_endpoint_id = "foreign-facade"
+        monkeypatch.setattr(runtime.endpoint_resolver, "enabled", forbidden)
+        monkeypatch.setattr(runtime.endpoint_resolver, "primary", forbidden)
+        monkeypatch.setattr(runtime, "refresh_runtime_settings", forbidden)
+        monkeypatch.setattr(runtime, "refresh_llm_endpoints", forbidden)
+        calls = 0
+        read = host.read_catalogue_view
+
+        def count(value):
+            nonlocal calls
+            calls += 1
+            return read(value)
+
+        monkeypatch.setattr(host, "read_catalogue_view", count)
+        provider = LLMIntrospectionProvider(runtime)
+        report = provider.inspect(IntrospectionCall(name="inspect_llm")).structured
+        assert calls == 1
+        assert report["configured_active_endpoint_id"] == selected
+        assert report["effective_primary_endpoint_id"] == effective
+        assert [row["endpoint_id"] for row in report["endpoints"]] == ["b", "a", "c"]
+        assert all(row["label"] == row["endpoint_id"] + (" (active)" if row["endpoint_id"] == effective else "")
+                   for row in report["endpoints"])
+        assert rows(path) == before
+
+        # Independent legacy-process oracle when the pinned worktree is
+        # supplied. Compare public model facts, not process-lifetime usage.
+        import os
+        if legacy_root := os.environ.get("PAL_NATIVE_CATALOGUE_LEGACY_ROOT"):
+            import json
+            import subprocess
+            import sys
+            from pathlib import Path
+            legacy = Path(legacy_root).resolve()
+            program = """
+import json, sys
+from pathlib import Path
+from pal.llm import capabilities
+from pal.llm.endpoint_spec import LLMEndpointSpec
+from pal.llm.runtime import LLMRuntime, EndpointResolver
+from pal.shared import IntrospectionCall
+from tests.test_llm_usage import _Settings
+assert Path(capabilities.__file__).resolve().is_relative_to(Path(sys.argv[1]) / "src")
+value = json.load(sys.stdin)
+runtime = LLMRuntime(EndpointResolver(endpoints=tuple(LLMEndpointSpec.from_value(row) for row in value["endpoints"])),
+                     _Settings(active_endpoint_id=value["initial"], think_level="low"))
+try:
+    report = capabilities.LLMIntrospectionProvider(runtime).inspect(IntrospectionCall(name="inspect_llm")).structured
+    for row in report["endpoints"]:
+        row.pop("usage", None)
+    print(json.dumps({key: report[key] for key in ("configured_active_endpoint_id", "effective_primary_endpoint_id", "endpoints")}))
+finally:
+    runtime.close()
+"""
+            oracle = subprocess.run([sys.executable, "-c", program, str(legacy)],
+                cwd=legacy, env={**os.environ, "PYTHONPATH": os.pathsep.join((str(legacy / "src"), str(legacy)))},
+                input=json.dumps({"initial": initial, "endpoints": [LLMEndpointSpec.from_value(item).to_payload() for item in sources]}),
+                text=True, capture_output=True, timeout=10, check=True)
+            facts = {key: report[key] for key in ("configured_active_endpoint_id", "effective_primary_endpoint_id", "endpoints")}
+            facts["endpoints"] = [{key: value for key, value in item.items() if key != "usage"} for item in report["endpoints"]]
+            assert json.loads(json.dumps(facts)) == json.loads(oracle.stdout)
+
+        # The missing presentation row is a refused view, never an empty or
+        # substituted catalogue.
+        runtime.endpoint_resolver.endpoints = sources[:1]
+        with pytest.raises(LLMEndpointSpecStaleError, match="presentation"):
+            runtime.catalogue_snapshot()
+    finally:
+        runtime.close()
+        host.close()

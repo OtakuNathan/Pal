@@ -44,6 +44,15 @@ raw revision cache retains at most the current catalogue inventory; a
 refresh prepares the entire candidate before publication. CLI/provisioning
 edits continue to use the existing administrative database contract.
 
+Passive LLM inspection reads one committed catalogue receipt from the
+model owner lane (`MODEL_CATALOGUE_VIEW_ENABLED=1`, model-host ABI 124).
+It supplies the exact generation, selected/effective identity and ordered
+endpoint/model/shape identities. A pending publication or stale generation
+is an explicit refusal. The Python presentation facade joins the already
+validated endpoint DTOs to that receipt; it does not resolve the active
+model or order the native inventory independently. Status reads do not
+refresh settings, activate endpoints, or perform provider I/O.
+
 The strict resident also binds the native usage ledger on the existing
 model FF lane. Successful logical requests, separate provider attempts,
 failed requests and keepalive attempts contribute typed accounting

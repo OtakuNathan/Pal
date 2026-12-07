@@ -116,6 +116,19 @@ public:
     }
     return {HostCatalogCode::ok, std::move(selected)};
   }
+  [[nodiscard]] HostCatalogueViewReceipt catalogue_view(HostCatalogueViewQuery query, std::optional<std::string> active) const {
+    if(query.generation != generation_) return {HostCatalogCode::stale};
+    HostCatalogueViewReceipt result{HostCatalogCode::ok, generation_, std::move(active)};
+    if(result.selected && entries_.contains(*result.selected)) result.effective = result.selected;
+    result.entries.reserve(order_.size());
+    for(auto const& endpoint : order_) {
+      auto found = entries_.find(endpoint);
+      if(found == entries_.end() || !found->second.replay_policy) return {HostCatalogCode::invalid};
+      auto const& target = found->second.replay_policy->target;
+      result.entries.push_back({endpoint, target.model, target.shape});
+    }
+    return result;
+  }
   [[nodiscard]] HostCatalogueOutputReceipt output_budget(HostCatalogueOutputQuery query, std::optional<std::string> active) const {
     auto route = select_route({query.generation, std::move(query.preferred), false}, std::move(active));
     if(route.code != HostCatalogCode::ok) return {route.code};

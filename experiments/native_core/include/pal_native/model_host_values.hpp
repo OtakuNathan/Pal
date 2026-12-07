@@ -99,6 +99,20 @@ struct HostCatalogueRouteReceipt {
   HostCatalogCode code = HostCatalogCode::ok;
   std::optional<std::string> endpoint{};
 };
+// Passive committed catalogue view. No settings refresh, endpoint activation
+// or provider operation is performed by this query.
+struct HostCatalogueViewQuery {
+  std::uint64_t generation;
+};
+struct HostCatalogueViewEntry {
+  std::string endpoint, model, shape;
+};
+struct HostCatalogueViewReceipt {
+  HostCatalogCode code = HostCatalogCode::ok;
+  std::uint64_t generation = 0;
+  std::optional<std::string> selected, effective;
+  std::vector<HostCatalogueViewEntry> entries;
+};
 struct HostCatalogueSettingsQuery {
   std::uint64_t generation;
   bool inventory;

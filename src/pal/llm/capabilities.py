@@ -12,7 +12,8 @@ from pal.control.presentation import markdown_status_block, markdown_status_fiel
 from pal.core.module_registry import MODULE_TIER_CORE_FOUNDATION, ModuleHandle
 from pal.llm.models import LLMEndpointModel
 from pal.llm.contracts import LLM_RUNTIME
-from pal.llm.runtime import LLMRuntime
+from pal.llm.runtime import LLMRuntime, LLMModelCatalogueSnapshot
+from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.shared import (
     INTROSPECTION_NAMESPACE,
     IntrospectionCall,
@@ -118,8 +119,8 @@ class LLMIntrospectionProvider:
                         "root_effort": root, "pending": status.get("current") != pin["effective"]}
         return status
 
-    def iter_endpoints(self) -> list[LLMEndpointModel]:
-        return list(self.runtime.endpoint_resolver.enabled())
+    def iter_endpoints(self) -> list[LLMEndpointModel | LLMEndpointSpec]:
+        return list(self.runtime.catalogue_snapshot().endpoints)
 
     @capability_action(
         namespace=INTROSPECTION_NAMESPACE,
@@ -146,11 +147,11 @@ class LLMIntrospectionProvider:
     )
     def inspect(self, call: IntrospectionCall) -> IntrospectionResult:
         _ = call
-        endpoints = self.iter_endpoints()
-        active = self.runtime.endpoint_resolver.primary(preferred_endpoint_id=self.runtime.active_endpoint_id)
-        active_id = active.endpoint_id if active is not None else None
+        catalogue = self.runtime.catalogue_snapshot()
+        endpoints = catalogue.endpoints
+        active_id = catalogue.effective
         payload = inspection_snapshot({
-            "configured_active_endpoint_id": self.runtime.active_endpoint_id,
+            "configured_active_endpoint_id": catalogue.selected,
             "effective_primary_endpoint_id": active_id,
             "endpoint_count": len(endpoints),
             "endpoints": [
@@ -163,7 +164,7 @@ class LLMIntrospectionProvider:
                 key: value for key, value in self._thinking_snapshot().items()
                 if key in {"available", "current", "requested", "applied", "root_effort", "pending"}
             },
-            "usage": lambda: llm_status_payload(self)["usage"],
+            "usage": lambda: llm_status_payload(self, catalogue=catalogue)["usage"],
         })
         usage = payload["usage"]
         if usage.get("status") == "unavailable":
@@ -214,13 +215,14 @@ class LLMIntrospectionProvider:
 
     def active(self, call: IntrospectionCall) -> IntrospectionResult:
         _ = call
-        snapshot = inspect_llm(self)
+        catalogue = self.runtime.catalogue_snapshot()
+        snapshot = inspect_llm(self, catalogue=catalogue)
         payload = inspection_snapshot({**snapshot.__dict__,
-            "configured_active_endpoint_id": self.runtime.active_endpoint_id,
+            "configured_active_endpoint_id": catalogue.selected,
             "effective_primary_endpoint_id": snapshot.endpoint_id,
         }, sections={
             "thinking": lambda: self.runtime.thinking_status(),
-            "usage": lambda: {key: value for key, value in llm_status_payload(self)["usage"].items() if key != "by_endpoint"},
+            "usage": lambda: {key: value for key, value in llm_status_payload(self, catalogue=catalogue)["usage"].items() if key != "by_endpoint"},
         })
         return IntrospectionResult(
             status=RuntimeStatus.OK,
@@ -237,7 +239,8 @@ class LLMIntrospectionProvider:
                 text="name is required",
                 llm_text="name is required",
             )
-        endpoint = self._find_endpoint(endpoint_id)
+        catalogue = self.runtime.catalogue_snapshot()
+        endpoint = catalogue.endpoint(endpoint_id)
         if endpoint is None:
             return IntrospectionResult(
                 status=RuntimeStatus.NOT_FOUND,
@@ -247,12 +250,12 @@ class LLMIntrospectionProvider:
             )
         snapshot = _model_snapshot(endpoint)
         def endpoint_usage():
-            rows = llm_status_payload(self)["usage"].get("by_endpoint", ())
+            rows = llm_status_payload(self, catalogue=catalogue)["usage"].get("by_endpoint", ())
             return next(({"scope": "resident_process", **row} for row in rows if row.get("endpoint_id") == endpoint_id),
                         {"scope": "resident_process", "status": "not_recorded", "reason": "no_recorded_usage"})
         payload = inspection_snapshot({**snapshot.__dict__,
-            "configured_active": endpoint_id == self.runtime.active_endpoint_id,
-            "active": endpoint_id == inspect_llm(self).endpoint_id}, sections={"usage": endpoint_usage})
+            "configured_active": endpoint_id == catalogue.selected,
+            "active": endpoint_id == catalogue.effective}, sections={"usage": endpoint_usage})
         return IntrospectionResult(
             status=RuntimeStatus.OK,
             text="llm model metadata",
@@ -324,15 +327,6 @@ class LLMIntrospectionProvider:
             "active_model": payload["active_model"],
         }
 
-    def _find_endpoint(self, endpoint_id: str) -> LLMEndpointModel | None:
-        return next(
-            (
-                endpoint
-                for endpoint in self.iter_endpoints()
-                if endpoint.endpoint_id == endpoint_id
-            ),
-            None,
-        )
 
 
 def _usage_summary(usage: dict[str, Any]) -> dict[str, Any]:
@@ -349,7 +343,7 @@ def _usage_summary(usage: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-def _model_snapshot(endpoint: LLMEndpointModel) -> LLMModelSnapshot:
+def _model_snapshot(endpoint: LLMEndpointModel | LLMEndpointSpec) -> LLMModelSnapshot:
     return LLMModelSnapshot(
         model_id=endpoint.model_id,
         endpoint_id=endpoint.endpoint_id,
@@ -369,12 +363,14 @@ def _model_snapshot(endpoint: LLMEndpointModel) -> LLMModelSnapshot:
     )
 
 
-def inspect_llm(provider: LLMIntrospectionProvider) -> LLMActiveModelSnapshot:
-    active = provider.runtime.endpoint_resolver.primary(preferred_endpoint_id=provider.runtime.active_endpoint_id)
+def inspect_llm(provider: LLMIntrospectionProvider, *, catalogue: LLMModelCatalogueSnapshot | None = None) -> LLMActiveModelSnapshot:
+    if catalogue is None:
+        catalogue = provider.runtime.catalogue_snapshot()
+    active = catalogue.endpoint(catalogue.effective)
     if active is None:
         return LLMActiveModelSnapshot(
             has_active_model=False,
-            active_endpoint_id=provider.runtime.active_endpoint_id,
+            active_endpoint_id=catalogue.selected,
             model_id=None,
             endpoint_id=None,
             display_name=None,
@@ -412,8 +408,8 @@ def inspect_llm(provider: LLMIntrospectionProvider) -> LLMActiveModelSnapshot:
     )
 
 
-def llm_status_payload(provider: LLMIntrospectionProvider) -> dict[str, Any]:
-    active = inspect_llm(provider).__dict__
+def llm_status_payload(provider: LLMIntrospectionProvider, *, catalogue: LLMModelCatalogueSnapshot | None = None) -> dict[str, Any]:
+    active = inspect_llm(provider, catalogue=catalogue).__dict__
     snapshot = getattr(provider.runtime, "usage_snapshot", None)
     usage = snapshot() if callable(snapshot) else {
         "scope": "resident_process",

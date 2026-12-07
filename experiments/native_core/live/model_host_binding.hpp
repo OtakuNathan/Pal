@@ -215,6 +215,10 @@ public:
     Unlock unlock;
     return lane_->select_catalogue_route(std::move(value));
   }
+  auto read_catalogue_view(::pal::native_v1::model::HostCatalogueViewQuery value) noexcept {
+    Unlock unlock;
+    return lane_->read_catalogue_view(value);
+  }
   auto catalog_replay_policy(::pal::native_v1::model::HostCatalogReplayQuery value) noexcept {
     Unlock unlock;
     return lane_->catalog_replay_policy(std::move(value));

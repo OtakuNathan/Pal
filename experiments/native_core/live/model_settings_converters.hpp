@@ -492,6 +492,35 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueR
     return history_py_detail::checked(Py_BuildValue("(iN)", static_cast<int>(value.code), endpoint));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueViewQuery> {
+  using Value = ::pal::native_v1::model::HostCatalogueViewQuery;
+  static optional<Value> from(context_t&, PyObject* raw) {
+    auto generation = history_py_detail::integer(raw);
+    if(!generation) return {};
+    return Value{*generation};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueViewReceipt> {
+  using Value = ::pal::native_v1::model::HostCatalogueViewReceipt;
+  static PyObject* to(context_t& ctx, Value value) {
+    auto* rows = PyTuple_New(value.entries.size());
+    if(!rows) return nullptr;
+    for(std::size_t i = 0; i < value.entries.size(); ++i) {
+      auto& row = value.entries[i];
+      auto* item = Py_BuildValue("(NNN)", converter<std::string>::to(ctx, std::move(row.endpoint)),
+                                converter<std::string>::to(ctx, std::move(row.model)), converter<std::string>::to(ctx, std::move(row.shape)));
+      if(!item) {
+        Py_DECREF(rows);
+        return nullptr;
+      }
+      PyTuple_SET_ITEM(rows, i, item);
+    }
+    return history_py_detail::checked(Py_BuildValue("(iKNNN)", static_cast<int>(value.code),
+        static_cast<unsigned long long>(value.generation),
+        value.selected ? converter<std::string>::to(ctx, std::move(*value.selected)) : Py_NewRef(Py_None),
+        value.effective ? converter<std::string>::to(ctx, std::move(*value.effective)) : Py_NewRef(Py_None), rows));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueSettingsQuery> {
   using Value = ::pal::native_v1::model::HostCatalogueSettingsQuery;
   static optional<Value> from(context_t& ctx, PyObject* raw) {

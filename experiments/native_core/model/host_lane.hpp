@@ -888,6 +888,10 @@ public:
     if(pending_catalog_) return {HostCatalogCode::busy};
     return endpoint_configuration_.select_route(std::move(value), selection_.active());
   }
+  HostCatalogueViewReceipt read_catalogue_view(HostCatalogueViewQuery value) noexcept {
+    if(pending_catalog_ || pending_selection_) return {HostCatalogCode::busy};
+    return endpoint_configuration_.catalogue_view(value, selection_.active());
+  }
   std::optional<std::string> active_catalogue_model() const { return endpoint_configuration_.model_identity(selection_.active()); }
   HostCatalogueSettingsReceipt capture_catalogue_settings(HostCatalogueSettingsQuery value) noexcept {
     if(pending_catalog_ || pending_selection_) return {HostCatalogCode::busy};
@@ -3616,6 +3620,11 @@ public:
   HostCatalogueRouteReceipt select_catalogue_route(HostCatalogueRouteQuery value) noexcept {
     return wait<HostCatalogueRouteReceipt>(
         [value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.select_catalogue_route(std::move(value))); },
+        {HostCatalogCode::closed}, {HostCatalogCode::busy});
+  }
+  HostCatalogueViewReceipt read_catalogue_view(HostCatalogueViewQuery value) noexcept {
+    return wait<HostCatalogueViewReceipt>(
+        [value](ModelHostState& state, auto done) { done(state.read_catalogue_view(value)); },
         {HostCatalogCode::closed}, {HostCatalogCode::busy});
   }
   GenerationCallReceipt generation_call(GenerationCallCommand value) noexcept {

@@ -225,6 +225,16 @@ class EndpointResolver:
         return next((item for item in self.endpoints if item.endpoint_id == preferred_endpoint_id), None)
 
 
+@dataclass(frozen=True, slots=True)
+class LLMModelCatalogueSnapshot:
+    selected: str | None
+    effective: str | None
+    endpoints: tuple[LLMEndpointModel | LLMEndpointSpec, ...]
+
+    def endpoint(self, identity: str | None) -> LLMEndpointModel | LLMEndpointSpec | None:
+        return next((item for item in self.endpoints if item.endpoint_id == identity), None)
+
+
 _CALL_FACTS: ContextVar[dict[str, Any] | None] = ContextVar("llm_call_facts", default=None)
 
 @dataclass(frozen=True, slots=True)
@@ -326,7 +336,7 @@ class LLMRuntime:
             host = self.endpoint_invoker.native_model_host
             if (host is None or not host.owns_terminal_selection or not host.owns_catalogue_effort
                     or not host.owns_catalogue_output or not host.owns_catalogue_settings or not host.owns_catalogue_switch
-                    or not host.owns_catalogue_effort_read):
+                    or not host.owns_catalogue_effort_read or not host.owns_catalogue_view):
                 raise RuntimeError("native terminal model settings owner unavailable")
             if type(self.usage_ledger) is LLMUsageLedger:
                 self.usage_ledger = NativeUsageLedger(host, scope=self.usage_ledger.scope)
@@ -1016,6 +1026,40 @@ class LLMRuntime:
             task.add_done_callback(self._detached_stream_tasks.discard)
             task.add_done_callback(lambda done: done.exception() if not done.cancelled() else None)
             raise
+
+    def catalogue_snapshot(self) -> LLMModelCatalogueSnapshot:
+        """Passive committed selection and ordered catalogue, never a refresh."""
+        if self._selection_store() is not None:
+            invoker = self.endpoint_invoker
+            assert isinstance(invoker, ShapeEndpointInvoker)
+            host = invoker.native_model_host
+            if host is None:
+                raise LLMRequestPreparationError("native committed catalogue owner unavailable")
+            try:
+                view = host.read_catalogue_view(self.cache_profile_generation)
+            except NativeBudgetError as exc:
+                if exc.code is BudgetCode.STALE_CATALOG:
+                    raise LLMEndpointSpecStaleError(exc.diagnostic) from exc
+                raise LLMRequestPreparationError(exc.diagnostic) from exc
+            # The existing immutable endpoint DTOs supply presentation fields,
+            # not selection or order. Join the exact committed identities.
+            values = self.endpoint_resolver.endpoints
+            presented = {item.endpoint_id: item for item in values}
+            if len(presented) != len(values):
+                raise LLMEndpointSpecStaleError("duplicate native catalogue presentation identity")
+            endpoints = []
+            for identity, model, shape in view.entries:
+                endpoint = presented.pop(identity, None)
+                if endpoint is None or endpoint.model_id != model or endpoint.wire_shape != shape:
+                    raise LLMEndpointSpecStaleError("native catalogue identity differs from its presentation values")
+                endpoints.append(endpoint)
+            if presented:
+                raise LLMEndpointSpecStaleError("native catalogue omitted a presentation identity")
+            return LLMModelCatalogueSnapshot(view.selected, view.effective, tuple(endpoints))
+        selected = self.active_endpoint_id
+        primary = self.endpoint_resolver.primary(preferred_endpoint_id=selected)
+        return LLMModelCatalogueSnapshot(selected, primary.endpoint_id if primary is not None else None,
+                                         tuple(self.endpoint_resolver.enabled()))
 
     def active_endpoint(self) -> LLMEndpointModel | None:
         if self._selection_store() is not None:

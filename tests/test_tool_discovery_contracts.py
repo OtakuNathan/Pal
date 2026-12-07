@@ -334,12 +334,13 @@ def test_inventory_is_compact_but_exact_schema_remains_available(runtime):
 def test_model_list_contains_selection_capabilities_without_credentials():
     from types import SimpleNamespace
     from pal.llm.capabilities import LLMIntrospectionProvider
+    from pal.llm.runtime import LLMModelCatalogueSnapshot
     from pal.shared import IntrospectionCall
     endpoints = [SimpleNamespace(endpoint_id=name, model_id=name, provider='test',
         transport='http', supports_vision=vision, supports_tools=True, context_window=64000, api_key='SECRET')
         for name, vision in [('text', False), ('vision', True)]]
     runtime = SimpleNamespace(active_endpoint_id='text',
-        endpoint_resolver=SimpleNamespace(enabled=lambda: endpoints, primary=lambda **kwargs: endpoints[0]),
+        catalogue_snapshot=lambda: LLMModelCatalogueSnapshot("text", "text", tuple(endpoints)),
         thinking_status=lambda: {'available': False, 'current': None},
         usage_snapshot=lambda: {'scope': 'resident_process', 'by_endpoint': []})
     result = LLMIntrospectionProvider(runtime).inspect(IntrospectionCall(name='inspect_llm'))

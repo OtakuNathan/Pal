@@ -424,6 +424,17 @@ CatalogEndpointFacts = (
 )
 CatalogueRouteQuery = tuple[int, str | None, bool]
 CatalogueRouteReceipt = tuple[int, str | None]
+CatalogueViewEntry = tuple[str, str, str]
+CatalogueViewReceipt = tuple[int, int, str | None, str | None, tuple[CatalogueViewEntry, ...]]
+
+
+@dataclass(frozen=True, slots=True)
+class NativeCatalogueView:
+    generation: int
+    selected: str | None
+    effective: str | None
+    entries: tuple[CatalogueViewEntry, ...]
+
 CatalogueOutputQuery = tuple[int, str | None, int | None, int]
 CatalogueOutputReceipt = tuple[int, int | None, int]
 CatalogReplayQuery = tuple[str, str, int, bool | None]
@@ -1223,6 +1234,7 @@ class NativeModelBinding(Protocol):
     def configure_catalog(self, value: CatalogUpdateValue) -> CatalogReceiptValue: ...
     def catalog_replay_policy(self, value: CatalogReplayQuery) -> CatalogReplayReceipt: ...
     def select_catalogue_route(self, value: CatalogueRouteQuery) -> CatalogueRouteReceipt: ...
+    def read_catalogue_view(self, generation: int) -> CatalogueViewReceipt: ...
     def capture_catalogue_settings(self, value: CatalogueSettingsQuery) -> CatalogueSettingsReceipt: ...
     def read_catalogue_output(self, value: CatalogueOutputQuery) -> CatalogueOutputReceipt: ...
     def read_catalogue_effort(self, value: CatalogueEffortRead) -> CatalogueEffortReadReceipt: ...
@@ -1374,6 +1386,7 @@ class NativeModelModule(Protocol):
     MODEL_ENDPOINT_CONFIGURATION_ENABLED: int
     MODEL_SETTINGS_STORE_ENABLED: int
     MODEL_ENDPOINT_CATALOG_ENABLED: int
+    MODEL_CATALOGUE_VIEW_ENABLED: int
     MODEL_ENDPOINT_CATALOG_REVISION_ENABLED: int
     MODEL_USAGE_LEDGER_ENABLED: int
     MODEL_SWITCH_ASSESSMENT_ENABLED: int
@@ -1724,6 +1737,8 @@ class NativeModelHost:
         self.owns_catalogue_effort_read = self.owns_selection_settings and callable(getattr(self._binding, "read_catalogue_effort", None))
         self.owns_catalogue_output = self.owns_selection_settings and callable(getattr(self._binding, "read_catalogue_output", None))
         self.owns_catalogue_settings = self.owns_selection_settings and callable(getattr(self._binding, "capture_catalogue_settings", None))
+        self.owns_catalogue_view = (getattr(binding_module, "MODEL_CATALOGUE_VIEW_ENABLED", 0) == 1
+                                    and callable(getattr(self._binding, "read_catalogue_view", None)))
         self.owns_catalogue_switch = self.owns_selection_settings and callable(getattr(self._binding, "assess_catalogue_switch", None))
         try:
             self.owns_endpoint_configuration = binding_module.MODEL_ENDPOINT_CONFIGURATION_ENABLED == 1
@@ -3534,6 +3549,25 @@ class NativeModelHost:
         if endpoint is not None and (type(endpoint) is not str or not endpoint):
             raise NativeBudgetError(BudgetCode.INVALID, "invalid native catalogue route receipt")
         return endpoint
+
+    def read_catalogue_view(self, generation: int) -> NativeCatalogueView:
+        if not self.owns_catalogue_view:
+            raise LLMTransportError("native committed catalogue view unavailable")
+        code, observed, selected, effective, entries = self._require().read_catalogue_view(generation)
+        status = NativeCatalogCode(code)
+        if status in (NativeCatalogCode.STALE, NativeCatalogCode.BUSY):
+            raise NativeBudgetError(BudgetCode.STALE_CATALOG, f"native catalogue view {status.name.lower()}")
+        if status is not NativeCatalogCode.OK:
+            raise NativeBudgetError(BudgetCode.INVALID, f"native catalogue view {status.name.lower()}")
+        if any(type(entry) is not tuple or len(entry) != 3
+               or any(type(item) is not str or not item for item in entry) for entry in entries):
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native catalogue entry")
+        identities = {entry[0] for entry in entries}
+        if (observed != generation or len(identities) != len(entries)
+                or any(value is not None and (type(value) is not str or not value) for value in (selected, effective))
+                or effective != (selected if selected in identities else None)):
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native committed catalogue view")
+        return NativeCatalogueView(observed, selected, effective, entries)
 
     def configure_catalog(self, expected_generation: int, entries: tuple[CatalogEndpointFacts, ...]) -> NativeCatalogReceipt:
         if not self.owns_endpoint_configuration:
