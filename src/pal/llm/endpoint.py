@@ -246,19 +246,44 @@ class ShapeEndpointInvoker:
                 raise self._native_required_error("model selection transaction")
             return prepare_native_selection(host, self._binding(endpoint), observed, level, digest, generation)
 
+    def discard_native_keepalive_observation(self) -> None:
+        with self._binding_lock:
+            self._keepalive_generation += 1
+            if not isinstance(self.keepalive, NativeCacheKeepalive):
+                raise RuntimeError("native selection requires native cache keepalive ownership")
+            self.keepalive.discard_native_observation()
+
+    def observe_native_catalog(self, endpoints: Iterable[LLMEndpointModel], models: ModelHookRegistry,
+                               responses: ProviderResponseHookRegistry) -> bool:
+        # The native catalog transaction has already retired native transports
+        # and removed native endpoint owners. Only the Python fence is rebuilt.
+        with self._binding_lock:
+            host = self.native_model_host
+            if host is None or not isinstance(self.transport, DirectEndpointTransport) or not self.transport.native_only:
+                raise RuntimeError("native catalogue observer unavailable")
+            endpoints = tuple(endpoints)
+            self.model_hooks = models
+            self.response_hooks = responses.native_only()
+            self._codecs.clear()
+            self.transport.configure_model_hooks(models)
+            self.transport.configure_response_hooks(self.response_hooks)
+            refreshed = self.transport.refresh_credentials()
+            host.clear_endpoint_plans()
+            self.transport.prepare_endpoints(endpoints)
+            if self.native_projection_bridge is not None:
+                self.native_projection_bridge.retain_endpoints(tuple(str(endpoint.endpoint_id) for endpoint in endpoints))
+            return refreshed
+
     def observe_native_selection(self, *, keepalive_cleared: bool, transport_retired: bool, endpoint_id: str) -> None:
         with self._binding_lock:
             if keepalive_cleared:
-                self._keepalive_generation += 1
-                if not isinstance(self.keepalive, NativeCacheKeepalive):
-                    raise RuntimeError("native selection requires native cache keepalive ownership")
-                self.keepalive.discard_native_observation()
+                self.discard_native_keepalive_observation()
             if transport_retired:
                 # Observer/legacy injected transport cleanup only. The model
                 # lane has already retired the actual image transports.
-                activate = getattr(self.transport, "activate_endpoint", None)
-                if callable(activate):
-                    activate(endpoint_id)
+                if not isinstance(self.transport, DirectEndpointTransport):
+                    raise RuntimeError("native selection observer requires cold endpoint transport")
+                self.transport.activate_endpoint(endpoint_id)
 
     def resume_subscription(self, endpoint: LLMEndpointModel) -> None:
         """Legacy explicit user-action spelling; not used by the control plane."""

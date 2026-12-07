@@ -32,7 +32,7 @@ from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import _failure as native_failure_exception, NativeDelay, NativePull, NativeProgramItem, materialize_presentation, join_native_recovery_count, native_binding_policy, NativeRouteReason
-from pal.llm.native_model_service import NativeSwitchAdviceError, SwitchAssessmentStage, NativeSelectionTransaction, NativeSelectionCode
+from pal.llm.native_model_service import NativeSwitchAdviceError, SwitchAssessmentStage, NativeSelectionTransaction, NativeSelectionCode, NativeCatalogReceipt, NativeCatalogCode, CatalogEndpointFacts
 from pal.llm.native_settings import NativeRuntimeSettingsRepository, NativeSettingsError, SettingsCode, SettingsExtent, EffortDeclaration, SelectionReceipt
 from pal.llm.native_endpoint_catalog import NativeLLMEndpointRepository
 from pal.llm.native_model_service import RecoveryAction, NativeRecoveryBudgetReceipt, NativeStreamReceipt, NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeRoutePolicy, NativeModelMountError, NativePollError, SubmissionExtent
@@ -178,13 +178,15 @@ class EndpointResolver:
         else:
             self.refresh()
 
-    def refresh(self) -> tuple[LLMEndpointModel | LLMEndpointSpec, ...]:
+    def candidate(self) -> tuple[LLMEndpointModel | LLMEndpointSpec, ...]:
         candidate = tuple(self.repository.list_enabled()) if self.repository is not None else self.endpoints
-        # Prepare the entire new inventory before publishing it. A refused
-        # row cannot leave a partially refreshed resolver.
         for endpoint in candidate:
             LLMEndpointSpec.from_value(endpoint)
-        self.endpoints = candidate
+        return candidate
+
+    def refresh(self) -> tuple[LLMEndpointModel | LLMEndpointSpec, ...]:
+        # Prepare the entire new inventory before publishing it.
+        self.endpoints = self.candidate()
         return self.endpoints
 
     def _validate(self) -> None:
@@ -324,7 +326,50 @@ class LLMRuntime:
             1,
             int(getattr(self.config, "llm_endpoint_retry_attempts", self.endpoint_retry_attempts) or 1),
         )
+        if self._selection_store() is not None:
+            assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
+            host = self.endpoint_invoker.native_model_host
+            if host is None:
+                raise RuntimeError("native endpoint configuration service unavailable")
+            receipt = host.configure_catalog(0, self._native_catalog_facts(
+                self.endpoint_resolver.endpoints, self.model_adapters, self.model_hooks, self.provider_response_hooks))
+            self._require_catalog_receipt(receipt)
+            self.cache_profile_generation = receipt.generation
         self.refresh_runtime_settings()
+
+    def _native_catalog_facts(self, endpoints, adapters, models, responses) -> tuple[CatalogEndpointFacts, ...]:
+        invoker = self.endpoint_invoker
+        assert isinstance(invoker, ShapeEndpointInvoker)
+        host = invoker.native_model_host
+        if host is None:
+            raise RuntimeError("native endpoint configuration service unavailable")
+        rows = []
+        for endpoint in endpoints:
+            stub = _is_stub_endpoint(endpoint)
+            if stub:
+                supports = self._effort_policy_facts(endpoint)["supports_effort_updates"]
+                append = ()
+            else:
+                binding = compile_endpoint_codec(LLMEndpointSpec.from_value(endpoint), responses, models, native_only=True)
+                policy = native_binding_policy(host, binding, {}, minimum=invoker.prompt_cache.minimum_prefix_tokens,
+                                               threshold=invoker.prompt_cache.rolling_net_threshold_tokens)
+                supports = policy.supports_effort_updates
+                append = tuple(policy.effort_append_from.items())
+            rows.append((endpoint.endpoint_id,
+                self._endpoint_config_digest(endpoint, adapter_identity=adapters[endpoint.endpoint_id].identity,
+                    replay_bindings=compatible_replay_bindings(endpoint, endpoints)),
+                native_origin(endpoint), stub, supports, supports, append, tuple(endpoint.thinking_levels_blob or ())))
+        return tuple(rows)
+
+    @staticmethod
+    def _require_catalog_receipt(receipt: NativeCatalogReceipt) -> None:
+        if receipt.code is NativeCatalogCode.OK:
+            return
+        if receipt.code is NativeCatalogCode.REPLAY_CONFLICT:
+            raise ValueError("Replay-affecting endpoint changes require an offline replacement after history handoff")
+        if receipt.failure is not None:
+            raise NativeModelError(receipt.failure)
+        raise RuntimeError(f"native endpoint configuration {receipt.code.name.lower()}")
 
     def _bind_model_adapters(self, endpoints, models, responses) -> dict[str, BoundModelAdapter]:
         if not self._native_model_required():
@@ -1282,14 +1327,51 @@ class LLMRuntime:
                 activate(endpoint.endpoint_id)
 
     def refresh_llm_endpoints(self) -> dict[str, Any]:
+        runtime_root = Path(getattr(self.config, "runtime_root", None) or ".")
         invoker = self.endpoint_invoker
         if self._selection_store() is not None and isinstance(invoker, ShapeEndpointInvoker):
             with invoker.selection_observer_scope():
-                return self._refresh_llm_endpoints()
-        return self._refresh_llm_endpoints()
+                return self._refresh_native_catalog(invoker, runtime_root)
+        return self._refresh_llm_endpoints(runtime_root)
 
-    def _refresh_llm_endpoints(self) -> dict[str, Any]:
-        runtime_root = Path(getattr(self.config, "runtime_root", None) or ".")
+    def _refresh_native_catalog(self, invoker: ShapeEndpointInvoker, runtime_root: Path) -> dict[str, Any]:
+        host = invoker.native_model_host
+        if host is None:
+            raise RuntimeError("native endpoint configuration service unavailable")
+        models = ModelHookRegistry.load(runtime_root, native_only=True)
+        responses = ProviderResponseHookRegistry.load(runtime_root, defaults=self._response_hook_defaults, native_only=True)
+        candidate = self.endpoint_resolver.candidate()
+        adapters = self._bind_model_adapters(candidate, models, responses)
+        receipt = host.configure_catalog(self.cache_profile_generation,
+                                         self._native_catalog_facts(candidate, adapters, models, responses))
+        if receipt.keepalive_cleared:
+            invoker.discard_native_keepalive_observation()
+        self._require_catalog_receipt(receipt)
+        self.endpoint_resolver.endpoints = candidate
+        self.model_hooks = models
+        self.model_adapters = adapters
+        self.provider_response_hooks = responses
+        self.cache_profile_generation = receipt.generation
+        self._native_token_counts.clear()
+        self._usage_boundaries.clear()
+        self._native_boundary_configs.clear()
+        refreshed = invoker.observe_native_catalog(candidate, models, responses)
+        self.refresh_runtime_settings()
+        primary = self.active_endpoint()
+        return {
+            "before_count": receipt.before, "enabled_count": receipt.count,
+            "added_endpoint_ids": list(receipt.added), "removed_endpoint_ids": list(receipt.removed),
+            "configured_active_endpoint_id": self._observed_configured_selection,
+            "active_endpoint_id": self.active_endpoint_id,
+            "primary_endpoint_id": primary.endpoint_id if primary else None,
+            "primary_model_id": primary.model_id if primary else None,
+            "model_hook_count": len(models.hooks),
+            "provider_response_hook_count": len(responses.hooks),
+            "endpoint_response_hook_count": len(responses.endpoint_hooks),
+            "credentials_refreshed": refreshed,
+        }
+
+    def _refresh_llm_endpoints(self, runtime_root: Path) -> dict[str, Any]:
         native_only = self._native_policy_owner()
         model_hooks = ModelHookRegistry.load(runtime_root, native_only=native_only)
         response_hooks = ProviderResponseHookRegistry.load(
@@ -1439,8 +1521,9 @@ class LLMRuntime:
                     think_level, self._endpoint_config_digest(endpoint), self.cache_profile_generation)
         ticket = receipt.ticket
         try:
-            invoker.observe_native_selection(keepalive_cleared=receipt.keepalive_cleared,
-                transport_retired=receipt.transport_retired, endpoint_id=target)
+            if receipt.keepalive_cleared or receipt.transport_retired:
+                invoker.observe_native_selection(keepalive_cleared=receipt.keepalive_cleared,
+                    transport_retired=receipt.transport_retired, endpoint_id=target)
             self._require_selection_transaction(receipt)
             if not ticket or not receipt.access_settled or not receipt.transport_retired:
                 raise RuntimeError("native model selection preparation receipt incomplete")

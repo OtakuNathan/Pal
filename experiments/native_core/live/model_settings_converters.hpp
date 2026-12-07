@@ -223,4 +223,58 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostSelectionR
                                                     converter<settings::SelectionReceipt>::to(ctx, std::move(value.setting)), failure));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogUpdate> {
+  using Value = ::pal::native_v1::model::HostCatalogUpdate;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    using namespace ::pal::native_v1::model;
+    if(!catalog_py_detail::tuple(raw, 2)) return {};
+    auto generation = history_py_detail::integer(PyTuple_GET_ITEM(raw, 0));
+    auto* entries = PyTuple_GET_ITEM(raw, 1);
+    if(!generation || !PyTuple_CheckExact(entries)) return {};
+    Value result{*generation};
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(entries); ++i) {
+      auto* row = PyTuple_GET_ITEM(entries, i);
+      if(!catalog_py_detail::tuple(row, 8)) return {};
+      auto endpoint = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(row, 0));
+      auto digest = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(row, 1));
+      auto origin = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(row, 2));
+      auto* stub = PyTuple_GET_ITEM(row, 3);
+      auto* updates = PyTuple_GET_ITEM(row, 4);
+      auto* portable = PyTuple_GET_ITEM(row, 5);
+      auto* relation = PyTuple_GET_ITEM(row, 6);
+      auto levels = catalog_py_detail::strings(ctx, PyTuple_GET_ITEM(row, 7));
+      if(!endpoint || !digest || !origin || !PyBool_Check(stub) || !PyBool_Check(updates) || !PyBool_Check(portable) || !PyTuple_CheckExact(relation) ||
+         !levels)
+        return {};
+      HostEndpointFacts facts{std::move(*endpoint), std::move(*digest), std::move(*origin), stub == Py_True, updates == Py_True, portable == Py_True, {},
+                              std::move(*levels)};
+      for(Py_ssize_t j = 0; j < PyTuple_GET_SIZE(relation); ++j) {
+        auto* edge = PyTuple_GET_ITEM(relation, j);
+        if(!catalog_py_detail::tuple(edge, 2)) return {};
+        auto target = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(edge, 0));
+        auto sources = catalog_py_detail::strings(ctx, PyTuple_GET_ITEM(edge, 1));
+        if(!target || !sources) return {};
+        facts.effort_append.emplace_back(std::move(*target), std::move(*sources));
+      }
+      result.endpoints.push_back(std::move(facts));
+    }
+    return result;
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogReceipt> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostCatalogReceipt value) {
+    auto strings = [&](std::vector<std::string> items) {
+      py_backend::object_ref rows(history_py_detail::checked(PyTuple_New(items.size())), py_backend::ref_policy::owned);
+      for(std::size_t i = 0; i < items.size(); ++i)
+        PyTuple_SET_ITEM(rows.get(), i, history_py_detail::checked(converter<std::string>::to(ctx, std::move(items[i]))));
+      return rows.release();
+    };
+    auto* failure = value.failure ? model_host_py_detail::failure(ctx, *value.failure) : Py_NewRef(Py_None);
+    return history_py_detail::checked(Py_BuildValue("(iKKKNNNOON)", static_cast<int>(value.code), static_cast<unsigned long long>(value.generation),
+                                                    static_cast<unsigned long long>(value.before), static_cast<unsigned long long>(value.count),
+                                                    strings(std::move(value.added)), strings(std::move(value.removed)),
+                                                    converter<std::string>::to(ctx, std::move(value.refused)), value.keepalive_cleared ? Py_True : Py_False,
+                                                    value.transports_retired ? Py_True : Py_False, failure));
+  }
+};
 }

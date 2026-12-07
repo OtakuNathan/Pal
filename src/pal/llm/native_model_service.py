@@ -332,6 +332,41 @@ class NativeFailure:
     access: NativeAccessEvidence | None = None
 
 
+class NativeCatalogCode(IntEnum):
+    OK = 0
+    INVALID = 1
+    STALE = 2
+    REPLAY_CONFLICT = 3
+    BUSY = 4
+    EFFECT = 5
+    CLOSED = 6
+
+
+CatalogEndpointFacts = tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...]]
+CatalogUpdateValue = tuple[int, tuple[CatalogEndpointFacts, ...]]
+CatalogReceiptValue = tuple[int, int, int, int, tuple[str, ...], tuple[str, ...], str, bool, bool, tuple[Any, ...] | None]
+
+
+@dataclass(frozen=True, slots=True)
+class NativeCatalogReceipt:
+    code: NativeCatalogCode
+    generation: int
+    before: int
+    count: int
+    added: tuple[str, ...]
+    removed: tuple[str, ...]
+    refused: str
+    keepalive_cleared: bool
+    transports_retired: bool
+    failure: NativeFailure | None
+
+    @classmethod
+    def from_value(cls, value: CatalogReceiptValue) -> NativeCatalogReceipt:
+        code, generation, before, count, added, removed, refused, cleared, retired, failure = value
+        return cls(NativeCatalogCode(code), generation, before, count, added, removed, refused,
+                   cleared, retired, _failure(failure) if failure is not None else None)
+
+
 class NativeSelectionCode(IntEnum):
     OK = 0
     BUSY = 1
@@ -1046,6 +1081,7 @@ class NativeModelBinding(Protocol):
     def resolve_configured_effort_batch(self, value: tuple[EffortQuery, ...]) -> EffortBatchReceipt: ...
     def apply_settings(self, value: SettingsCommand) -> SettingsReceipt: ...
     def selection_settings(self, value: SelectionCommand) -> SelectionReceipt: ...
+    def configure_catalog(self, value: CatalogUpdateValue) -> CatalogReceiptValue: ...
     def prepare_selection(self, value: SelectionPrepareValue) -> SelectionTransactionValue: ...
     def finish_selection(self, value: SelectionFinishValue) -> SelectionTransactionValue: ...
     def read_endpoint_catalog(self, enabled_only: bool) -> EndpointCatalogReceipt: ...
@@ -1167,6 +1203,9 @@ class NativeCompactAdmission(Protocol):
 
 
 class NativeModelModule(Protocol):
+    MODEL_SELECTION_SETTINGS_ENABLED: int
+    MODEL_SELECTION_TRANSACTION_ENABLED: int
+    MODEL_ENDPOINT_CONFIGURATION_ENABLED: int
     MODEL_SETTINGS_STORE_ENABLED: int
     MODEL_ENDPOINT_CATALOG_ENABLED: int
     MODEL_ENDPOINT_CATALOG_REVISION_ENABLED: int
@@ -1483,8 +1522,18 @@ class NativeModelHost:
         self.owns_settings_store = getattr(binding_module, "MODEL_SETTINGS_STORE_ENABLED", 0) == 1
         self.owns_effort_resolution = getattr(binding_module, "MODEL_EFFORT_SETTINGS_OWNER_ENABLED", 0) == 1
         self.owns_effort_batch = getattr(binding_module, "MODEL_EFFORT_SETTINGS_BATCH_ENABLED", 0) == 1
-        self.owns_selection_settings = getattr(binding_module, "MODEL_SELECTION_SETTINGS_ENABLED", 0) == 1
-        self.owns_selection_transaction = getattr(binding_module, "MODEL_SELECTION_TRANSACTION_ENABLED", 0) == 1
+        try:
+            self.owns_selection_settings = binding_module.MODEL_SELECTION_SETTINGS_ENABLED == 1
+        except AttributeError:
+            self.owns_selection_settings = False
+        try:
+            self.owns_selection_transaction = binding_module.MODEL_SELECTION_TRANSACTION_ENABLED == 1
+        except AttributeError:
+            self.owns_selection_transaction = False
+        try:
+            self.owns_endpoint_configuration = binding_module.MODEL_ENDPOINT_CONFIGURATION_ENABLED == 1
+        except AttributeError:
+            self.owns_endpoint_configuration = False
         self.owns_endpoint_catalog = getattr(binding_module, "MODEL_ENDPOINT_CATALOG_ENABLED", 0) == 1
         self.owns_endpoint_catalog_revision = getattr(binding_module, "MODEL_ENDPOINT_CATALOG_REVISION_ENABLED", 0) == 1
         self.owns_usage_ledger = getattr(binding_module, "MODEL_USAGE_LEDGER_ENABLED", 0) == 1
@@ -2943,6 +2992,11 @@ class NativeModelHost:
             raise LLMTransportError("invalid cold endpoint access profile")
         return (str(self._image(assembly)), spec.endpoint_id, spec.model_id, spec.base_url,
                 spec.wire_shape, spec.auth_kind, spec.transport, spec.credential_ref, profile)
+
+    def configure_catalog(self, expected_generation: int, entries: tuple[CatalogEndpointFacts, ...]) -> NativeCatalogReceipt:
+        if not self.owns_endpoint_configuration:
+            raise LLMTransportError("native endpoint configuration service unavailable")
+        return NativeCatalogReceipt.from_value(self._require().configure_catalog((expected_generation, entries)))
 
     def prepare_selection(self, assembly: str, spec: LLMEndpointSpec, observed: str | None,
                           level: str, digest: str, generation: int) -> NativeSelectionTransaction:

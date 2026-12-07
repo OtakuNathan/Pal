@@ -11,7 +11,7 @@ from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.models import PalRuntimeSettingModel
 from pal.llm.native_model_invocation import NativeProjectionBridge
-from pal.llm.native_model_service import NativeModelHost, NativeSelectionCode
+from pal.llm.native_model_service import NativeModelHost, NativeSelectionCode, NativeCatalogCode
 from pal.llm.native_settings import NativeRuntimeSettingsRepository, SettingsCode, SettingsExtent
 from pal.llm.repository import RuntimeSettingRepository
 from pal.llm.runtime import LLMRuntime, EndpointResolver
@@ -124,6 +124,9 @@ def test_native_selection_transaction_pins_effects_until_authorized_commit(nativ
         entries = tuple((key, ("low", "high"), ("low", "high"), "low") for key in ("a", "b"))
         settings.capture_selection(entries, inventory=True)
         spec = LLMEndpointSpec.from_value(endpoint("b"))
+        catalogue = tuple((key, "fixture", "origin", False, False, False, (), ("low", "high")) for key in ("a", "b"))
+        initial = host.configure_catalog(0, catalogue)
+        assert initial.code is NativeCatalogCode.OK and initial.generation == 1
         assert host.owns_selection_transaction
         # Exercise the real native economic owner without any provider I/O.
         from time import monotonic
@@ -153,6 +156,7 @@ def test_native_selection_transaction_pins_effects_until_authorized_commit(nativ
         assert not prepared.settings_committed and not prepared.published
         assert rows(path)["active_llm_endpoint_id"] == "a"
         assert prepare().code is NativeSelectionCode.BUSY
+        assert host.configure_catalog(1, catalogue).code is NativeCatalogCode.BUSY
         assert host.finish_selection(prepared.ticket + 1, "fixture", 1).code is NativeSelectionCode.INVALID
         wrong_generation = host.finish_selection(prepared.ticket, "fixture", 2)
         assert wrong_generation.code is NativeSelectionCode.CONFLICT and wrong_generation.transport_retired

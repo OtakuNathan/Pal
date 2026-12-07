@@ -186,7 +186,8 @@ def test_native_model_image_replay_contract_fences_changes():
         compile_endpoint_codec(old)
 
 
-def test_native_declared_strategy_image_hot_refresh_without_core_restart(native_module, monkeypatch, tmp_path):
+@pytest.mark.parametrize("native_settings", [False, True])
+def test_native_declared_strategy_image_hot_refresh_without_core_restart(native_module, monkeypatch, tmp_path, native_settings):
     import json
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -246,14 +247,22 @@ def test_native_declared_strategy_image_hot_refresh_without_core_restart(native_
     invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=lambda _: pytest.fail("portable credential")),
         native_model_host=host, native_model_auto=True, native_model_required=True,
         native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    if native_settings:
+        from pal.llm.native_settings import NativeRuntimeSettingsRepository
+        from tests.test_native_model_settings import prepare_database
+        settings = NativeRuntimeSettingsRepository(host, prepare_database(tmp_path / "catalog.sqlite"))
+        settings.set_active_llm_endpoint_id("manifest")
+    else:
+        settings = Settings(active="manifest")
     runtime = LLMRuntime(endpoint_resolver=EndpointResolver(repository=repo),
-        settings_repository=Settings(active="manifest"), endpoint_invoker=invoker)
+        settings_repository=settings, endpoint_invoker=invoker)
     request = LLMRequestIR(marker_messages(), (), GenerationPolicyIR(128), logical_scope_id="manifest-scope")
     try:
         first = asyncio.run(collect_generation(runtime.generate(request)))
         assert first.response.text == "ok"
         repo.current = spec("fixture_strategy")
         runtime.refresh_llm_endpoints()
+        assert runtime.cache_profile_generation == 2
         second = asyncio.run(collect_generation(runtime.generate(request)))
         assert second.response.text == "ok"
         assert len(seen) == 2

@@ -131,6 +131,7 @@ def test_native_runtime_selection_uses_actual_sqlite_owner(native_module, tmp_pa
         # A facade-side configuration change after native preparation cannot
         # authorize the retired candidate's stale generation.
         original_observe = invoker.observe_native_selection
+        admitted_generation = runtime.cache_profile_generation
 
         def change_generation(**kwargs):
             original_observe(**kwargs)
@@ -141,6 +142,9 @@ def test_native_runtime_selection_uses_actual_sqlite_owner(native_module, tmp_pa
             with pytest.raises(RuntimeError, match=r"configuration changed.*transport retired=True; settings committed=False"):
                 runtime.apply_model_selection(source.endpoint_id, "low")
         assert runtime.active_endpoint_id == settings.get_active_llm_endpoint_id() == "b"
+        # This fixture corrupted only the detached facade generation, not
+        # the authoritative native catalogue. Restore the actual readback.
+        runtime.cache_profile_generation = admitted_generation
 
         # A caller failure while consuming a successful prepared receipt
         # aborts the exact native ticket and does not wedge subsequent selection.

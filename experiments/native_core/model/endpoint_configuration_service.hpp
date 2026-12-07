@@ -1,0 +1,83 @@
+#pragma once
+#include "pal_native/model_host_values.hpp"
+#include <algorithm>
+#include <limits>
+#include <map>
+#include <set>
+
+namespace pal::native_v1::model {
+class EndpointConfigurationService {
+  std::uint64_t generation_ = 0;
+  std::map<std::string, HostEndpointFacts, std::less<>> entries_;
+  static bool compatible(HostEndpointFacts const& before, HostEndpointFacts const& after) {
+    if(before.replay_origin != after.replay_origin) return false;
+    if(before.stub || after.stub) {
+      if(before.portable_effort_updates != after.portable_effort_updates) return false;
+    } else if(before.supports_effort_updates != after.supports_effort_updates || before.effort_append != after.effort_append) return false;
+    return std::includes(after.declared_levels.begin(), after.declared_levels.end(), before.declared_levels.begin(), before.declared_levels.end());
+  }
+  static bool normalize(HostEndpointFacts& row) {
+    if(row.endpoint.empty() || row.digest.empty() || row.replay_origin.empty()) return false;
+    std::sort(row.declared_levels.begin(), row.declared_levels.end());
+    row.declared_levels.erase(std::unique(row.declared_levels.begin(), row.declared_levels.end()), row.declared_levels.end());
+    // Relation dictionary key order is not semantically relevant. Per-target
+    // source ordering retains the same exact descriptor semantics as Python.
+    std::sort(row.effort_append.begin(), row.effort_append.end());
+    return std::adjacent_find(row.effort_append.begin(), row.effort_append.end(), [](auto const& a, auto const& b) { return a.first == b.first; }) ==
+           row.effort_append.end();
+  }
+
+public:
+  struct Plan {
+    HostCatalogReceipt receipt;
+    std::map<std::string, HostEndpointFacts, std::less<>> entries;
+  };
+  [[nodiscard]] std::uint64_t generation() const noexcept { return generation_; }
+  [[nodiscard]] bool matches(std::string endpoint, std::string digest, std::uint64_t generation) const noexcept {
+    auto it = entries_.find(endpoint);
+    return generation_ == generation && it != entries_.end() && it->second.digest == digest;
+  }
+  [[nodiscard]] Plan prepare(HostCatalogUpdate input) const {
+    Plan candidate{{HostCatalogCode::ok, generation_, entries_.size(), entries_.size()}};
+    auto& receipt = candidate.receipt;
+    if(input.expected_generation != generation_) {
+      receipt.code = HostCatalogCode::stale;
+      return candidate;
+    }
+    if(generation_ == std::numeric_limits<std::uint64_t>::max()) {
+      receipt.code = HostCatalogCode::invalid;
+      return candidate;
+    }
+    for(auto& row : input.endpoints) {
+      if(!normalize(row) || candidate.entries.contains(row.endpoint)) {
+        receipt.code = HostCatalogCode::invalid;
+        receipt.refused = std::move(row.endpoint);
+        return candidate;
+      }
+      auto before = entries_.find(row.endpoint);
+      if(before != entries_.end() && !compatible(before->second, row)) {
+        receipt.code = HostCatalogCode::replay_conflict;
+        receipt.refused = std::move(row.endpoint);
+        return candidate;
+      }
+      if(before == entries_.end()) receipt.added.push_back(row.endpoint);
+      auto key = row.endpoint;
+      candidate.entries.emplace(std::move(key), std::move(row));
+    }
+    for(auto const& [id, row] : entries_)
+      if(!candidate.entries.contains(id)) receipt.removed.push_back(id);
+    std::sort(receipt.added.begin(), receipt.added.end());
+    return candidate;
+  }
+  [[nodiscard]] HostCatalogReceipt commit(Plan plan) {
+    if(plan.receipt.code != HostCatalogCode::ok || plan.receipt.generation != generation_) {
+      plan.receipt.code = HostCatalogCode::stale;
+      return std::move(plan.receipt);
+    }
+    entries_ = std::move(plan.entries);
+    plan.receipt.generation = ++generation_;
+    plan.receipt.count = entries_.size();
+    return std::move(plan.receipt);
+  }
+};
+}

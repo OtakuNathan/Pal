@@ -88,7 +88,10 @@ class NativeRuntimeSettingsRepository:
         self._host = host
         self.owns_effort_resolution = getattr(host, "owns_effort_resolution", False)
         self.owns_effort_batch = getattr(host, "owns_effort_batch", False)
-        self.owns_selection_settings = getattr(host, "owns_selection_settings", False)
+        try:
+            self.owns_selection_settings = host.owns_selection_settings
+        except AttributeError:
+            self.owns_selection_settings = False
         # The old plugin transaction context contributes detached values.
         # It has no ownership of the SQLite connection or any durable state.
         self._batches: ContextVar[tuple[_PendingBatch, ...]] = ContextVar("native_settings_batch", default=())

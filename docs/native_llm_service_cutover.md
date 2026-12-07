@@ -122,3 +122,40 @@ Native model host built with `-fno-exceptions` and checked Lease.
 Jacquard relation conformance plus actual TLC on the selection phase and
 safety model passed again. No full LLM service or resident qualification
 claim yet; next milestone is endpoint lifecycle/configuration generation.
+
+## Native endpoint configuration publication
+
+The model owner now maintains an immutable admitted configuration directory
+and its monotonic generation independently of Python. The typed candidate
+contains exact endpoint/configuration identity, replay origin, model-image
+effort policy facts and declared effort vocabulary. On refresh, the native
+owner rejects stale generations, duplicates and replay-affecting replacements
+before effects. Compatible replacement clears the native keepalive account
+and retained carrier, retires transports and retains the exact new live
+endpoint set on the FF lane, then publishes the new catalogue generation.
+Selection preparation and final authorized commit also require an exact
+match against the native directory, rather than relying on two caller
+supplied copies of a generation. The candidate/receipt and single occupied
+in-flight slot add no independent persistent phase state machine; the actual
+transport retirement and selection lifecycles use the existing machinery.
+
+The strict native settings facade now only stages validated endpoint DTOs
+and the loaded image descriptor, consumes the native catalogue receipt and
+rebuilds its local cold binding observers. It no longer performs the native
+refresh/retirement/retention calls itself, and `cache_profile_generation`
+is readback from the native owner. Portable settings retain their independent
+oracle. Native request mount and policy admission still require the next
+service-level integration; no claim that the Python route compiler has
+already been eliminated.
+
+Focused acceptance on the actual exception-disabled Model Host (SONAME 92):
+**143 pytest passed**, no skips, including actual native settings, catalog
+refresh parity against portable SQLite-backed runtime, model-selection and
+cache account regressions. The existing independent strategy-image loopback
+test was also extended to real native settings: actual generation, compatible
+SO strategy refresh and replay-contract refusal without a core restart
+passed for both settings profiles. Contract mypy: 120 files clean. No new
+unreviewed dynamic access in the modified selection/catalog refresh scope;
+the repository-wide inventory still has pre-existing unreviewed sites.
+Selection lifecycle DSL and TLC relations are unchanged from the previous
+verified commit. No live activation or performance claim.

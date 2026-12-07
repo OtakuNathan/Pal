@@ -2,6 +2,7 @@
 #include "cache_anchor_book.hpp"
 #include "settings_store.hpp"
 #include "selection_service.hpp"
+#include "endpoint_configuration_service.hpp"
 #include "../control/model_selection_commit.hpp"
 #include "binding_descriptor.hpp"
 #include "usage_ledger.hpp"
@@ -403,6 +404,15 @@ class ModelHostState {
   Executor& ff_;
   settings::Store settings_;
   settings::SelectionService selection_;
+  EndpointConfigurationService endpoint_configuration_;
+  std::optional<EndpointConfigurationService::Plan> pending_catalog_;
+  HostCatalogReceipt fail_catalog(Failure failure) {
+    auto receipt = std::move(pending_catalog_->receipt);
+    receipt.code = HostCatalogCode::effect;
+    receipt.failure = std::move(failure);
+    pending_catalog_.reset();
+    return receipt;
+  }
   struct PendingSelection {
     HostSelectionPrepare request;
     control::SelectionCommit ledger;
@@ -1948,13 +1958,71 @@ public:
     }
     invoke(slot->service.drop_keepalive({std::move(slot->ticket)}), Extent::not_submitted, std::move(done));
   }
+  template <class Done> void configure_catalog(HostCatalogUpdate input, Done done) {
+    if(pending_selection_ || pending_catalog_) {
+      done(HostCatalogReceipt{HostCatalogCode::busy, endpoint_configuration_.generation()});
+      return;
+    }
+    auto plan = endpoint_configuration_.prepare(std::move(input));
+    if(plan.receipt.code != HostCatalogCode::ok) {
+      done(std::move(plan.receipt));
+      return;
+    }
+    pending_catalog_.emplace(std::move(plan));
+    auto publish = [this, done](CloseResult retired) mutable noexcept {
+      if(auto* failure = std::get_if<Failure>(&retired)) {
+        done(fail_catalog(std::move(*failure)));
+        return;
+      }
+      pending_catalog_->receipt.transports_retired = endpoint_configuration_.generation() != 0;
+      EndpointIds ids;
+      for(auto const& [id, row] : pending_catalog_->entries) ids.values.push_back(id);
+      auto retained = retain(std::move(ids));
+      if(!retained) {
+        done(fail_catalog(host_failure(FailureKind::unavailable, Extent::not_submitted, "native endpoint catalogue retention refused")));
+        return;
+      }
+      auto result = endpoint_configuration_.commit(std::move(*pending_catalog_));
+      pending_catalog_.reset();
+      done(std::move(result));
+    };
+    if(!endpoint_configuration_.generation()) {
+      publish(CloseResult(Joined{}));
+      return;
+    }
+    auto cleared = keepalive_account({keepalive::Action::clear});
+    if(cleared.code != keepalive::Code::ok) {
+      done(fail_catalog(host_failure(FailureKind::unavailable, Extent::not_submitted, "native catalogue keepalive account retirement refused")));
+      return;
+    }
+    pending_catalog_->receipt.keepalive_cleared = true;
+    auto old = keepalive_.write([](KeepaliveState& value) {
+      value.latest_capture = {};
+      auto result = std::move(value.slot);
+      value.slot.reset();
+      return result;
+    });
+    auto retire = [this, publish = std::move(publish)](CloseResult released) mutable noexcept {
+      if(std::holds_alternative<Failure>(released)) {
+        publish(std::move(released));
+        return;
+      }
+      activate_endpoint("", std::move(publish));
+    };
+    if(old) invoke(old->service.drop_keepalive({std::move(old->ticket)}), Extent::not_submitted, std::move(retire));
+    else retire(CloseResult(Joined{}));
+  }
   template <class Done> void prepare_selection(HostSelectionPrepare input, Done done) {
-    if(pending_selection_ || !next_selection_ticket_) {
+    if(pending_selection_ || pending_catalog_ || !next_selection_ticket_) {
       done(HostSelectionReceipt{HostSelectionCode::busy});
       return;
     }
     if(input.access.input.endpoint.empty() || input.digest.empty() || input.level.empty()) {
       done(HostSelectionReceipt{HostSelectionCode::invalid});
+      return;
+    }
+    if(!endpoint_configuration_.matches(input.access.input.endpoint, input.digest, input.generation)) {
+      done(HostSelectionReceipt{HostSelectionCode::conflict});
       return;
     }
     auto configured = settings_.read({{settings::Kind::active, {}}});
@@ -2023,6 +2091,8 @@ public:
   HostSelectionReceipt finish_selection(HostSelectionFinish input) {
     if(!pending_selection_ || !input.ticket || input.ticket != pending_selection_->receipt.ticket) return {HostSelectionCode::invalid};
     if(input.abort) return fail_selection(HostSelectionCode::ok);
+    if(!endpoint_configuration_.matches(pending_selection_->request.access.input.endpoint, input.digest, input.generation))
+      return fail_selection(HostSelectionCode::conflict);
     auto configured = settings_.read({{settings::Kind::active, {}}});
     if(!configured) {
       settings::SelectionReceipt storage{std::move(configured)};
@@ -2458,6 +2528,11 @@ public:
     return wait<settings::EffortResolution>(
         [value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.resolve_configured_effort(std::move(value))); },
         {{settings::Code::unavailable}}, {{settings::Code::busy}});
+  }
+  HostCatalogReceipt configure_catalog(HostCatalogUpdate value) noexcept {
+    return wait<HostCatalogReceipt>(
+        [value = std::move(value)](ModelHostState& state, auto done) mutable { state.configure_catalog(std::move(value), std::move(done)); },
+        {HostCatalogCode::closed}, {HostCatalogCode::busy});
   }
   HostSelectionReceipt prepare_selection(HostSelectionPrepare value) noexcept {
     return wait<HostSelectionReceipt>(

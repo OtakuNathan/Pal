@@ -45,6 +45,25 @@ struct HostSelectionReceipt {
   settings::SelectionReceipt setting;
   std::optional<Failure> failure;
 };
+struct HostEndpointFacts {
+  std::string endpoint, digest, replay_origin;
+  bool stub = false, supports_effort_updates = false, portable_effort_updates = false;
+  std::vector<std::pair<std::string, std::vector<std::string>>> effort_append;
+  std::vector<std::string> declared_levels;
+};
+struct HostCatalogUpdate {
+  std::uint64_t expected_generation = 0;
+  std::vector<HostEndpointFacts> endpoints;
+};
+enum class HostCatalogCode { ok, invalid, stale, replay_conflict, busy, effect, closed };
+struct HostCatalogReceipt {
+  HostCatalogCode code = HostCatalogCode::ok;
+  std::uint64_t generation = 0, before = 0, count = 0;
+  std::vector<std::string> added, removed;
+  std::string refused;
+  bool keepalive_cleared = false, transports_retired = false;
+  std::optional<Failure> failure;
+};
 struct HostCacheLifetimeQuery {
   std::string image;
   CacheLifetimeQuery query;
