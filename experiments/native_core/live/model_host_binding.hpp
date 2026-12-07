@@ -191,6 +191,10 @@ public:
     Unlock unlock;
     return lane_->compile_catalog_policy(std::move(value));
   }
+  auto generation_call(::pal::native_v1::model::GenerationCallCommand value) noexcept {
+    Unlock unlock;
+    return lane_->generation_call(std::move(value));
+  }
   auto select_catalogue_route(::pal::native_v1::model::HostCatalogueRouteQuery value) noexcept {
     Unlock unlock;
     return lane_->select_catalogue_route(std::move(value));

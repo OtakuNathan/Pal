@@ -177,6 +177,12 @@ public:
     return physically_joined_ && !active_ticket_ && latest_ticket_ == ticket && settled_response_ && settled_response_ == response;
   }
   bool catalogue_owned() const noexcept { return catalogue_owned_; }
+  std::uint64_t generation_call_id() const noexcept { return budget_facts_ ? budget_facts_->generation_call : 0; }
+  std::uint64_t catalogue_generation() const noexcept {
+    if(!budget_facts_ || !budget_facts_->context) return 0;
+    auto const& policy = budget_facts_->context->guard.pin.policy().catalog;
+    return policy ? policy->generation : 0;
+  }
   std::string catalogue_model() const {
     return budget_facts_ && budget_facts_->context ? budget_facts_->context->guard.pin.policy().target.model : std::string{};
   }

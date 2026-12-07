@@ -33,7 +33,7 @@ from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import _failure as native_failure_exception, NativeDelay, NativePull, NativeProgramItem, materialize_presentation, join_native_recovery_count, drain_native_auxiliary, native_binding_policy, native_history_admission, NativeRouteReason
-from pal.llm.native_model_service import NativeSwitchAdviceError, SwitchAssessmentStage, NativeSelectionTransaction, NativeSelectionCode, NativeCatalogReceipt, NativeCatalogCode, CatalogEndpointFacts, NativeHistoryAdmission, CatalogPolicyRequest, NativeReplayGuard
+from pal.llm.native_model_service import GenerationCallAction, GenerationCallCode, NativeSwitchAdviceError, SwitchAssessmentStage, NativeSelectionTransaction, NativeSelectionCode, NativeCatalogReceipt, NativeCatalogCode, CatalogEndpointFacts, NativeHistoryAdmission, CatalogPolicyRequest, NativeReplayGuard
 from pal.llm.native_settings import NativeRuntimeSettingsRepository, NativeSettingsError, SettingsCode, SettingsExtent, EffortDeclaration, SelectionReceipt
 from pal.llm.native_endpoint_catalog import NativeLLMEndpointRepository
 from pal.llm.native_model_service import RecoveryAction, NativeRecoveryBudgetReceipt, NativeRecoveryProposal, NativeRecoveryFinished, NativeGenerationSettled, NativeStreamReceipt, NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, NativeCompactNeedPending, NativeCompactSubmitReady, NativeCompactFinished, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeCatalogueBudgetLimits, BudgetLimits, NativeBudgetReceipt, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeRoutePolicy, NativeModelMountError, NativePollError, SubmissionExtent
@@ -2104,6 +2104,194 @@ class LLMRuntime:
             on_submitted=on_submitted,
         )
 
+    def _catalogue_generation_program(
+        self, request: LLMRequestIR, *, stream_requested: bool, poll_native: bool,
+        allow_stale_refresh: bool, stream_control: LLMStreamControl | None = None,
+        on_submitted: Callable[[RequestSubmission], None] | None = None, presentation: bool = False,
+    ) -> Iterator[NativeProgramItem]:
+        """Presentation/effect adapter for one native logical generation call.
+
+        A second preparation is authorized only by a native refresh receipt.
+        The physical stream owner controls all provider retries; the terminal
+        owner settles the original call and its usage before presentation.
+        """
+        from pal.llm.native_retry import retry_input, retry_reason
+        invoker = self.endpoint_invoker
+        host = invoker.native_model_host if isinstance(invoker, ShapeEndpointInvoker) else None
+        if host is None or not host.owns_generation_terminal or not host.owns_logical_retry:
+            error = LLMRequestPreparationError("native catalogue generation call owner unavailable")
+            result = _failure_result(_public_failure_text(error), exc=error)
+            yield LLMResponseUpdate(result.response, delta_kind=LLMResponseDeltaKind.STATE, completion=result)
+            return
+        assert isinstance(invoker, ShapeEndpointInvoker)
+        preferred = str(request.metadata.get("preferred_endpoint_id") or "").strip() or None
+        opened = host.generation_call((0, self.cache_profile_generation, preferred, request_has_image_input(request),
+                                       allow_stale_refresh and not request.metadata.get("single_compaction_attempt")))
+        if opened.code is not GenerationCallCode.OK:
+            if opened.code is GenerationCallCode.NO_ENDPOINT:
+                result = _failure_result("Selected LLM endpoint is unavailable or not configured. Select one with /model.")
+            else:
+                error = (LLMEndpointSpecStaleError("native catalogue generation route is stale") if opened.code is GenerationCallCode.STALE
+                         else LLMRequestPreparationError(f"native generation call {opened.code.name.lower()}"))
+                result = _failure_result(_public_failure_text(error), exc=error)
+            yield LLMResponseUpdate(result.response, delta_kind=LLMResponseDeltaKind.STATE, completion=result)
+            return
+        if opened.action is not GenerationCallAction.ADMITTED or not opened.identity or not opened.endpoint:
+            raise LLMRequestPreparationError("native generation call omitted its admission")
+        identity, endpoint_id = opened.identity, opened.endpoint
+        try:
+            while True:
+                endpoint = self._endpoint_by_id(endpoint_id)
+                invocation_started = False
+                accepted = False
+                semantic_seen = False
+                joined_terminal = False
+                native_attempt_index = 0
+                last_update: LLMResponseUpdate | NativePresentationUpdate | None = None
+                failure_attempts: list[dict[str, Any]] = []
+
+                def submitted(value: RequestSubmission) -> None:
+                    nonlocal accepted
+                    accepted = True
+                    if on_submitted is not None:
+                        on_submitted(value)
+
+                try:
+                    if endpoint is None:
+                        raise LLMEndpointSpecStaleError("native catalogue endpoint missing from its facade snapshot")
+                    prepared = yield from self._compile_request_program(endpoint, request, stream_control=stream_control,
+                        poll_native=poll_native, retain_for="generate", generation_call=identity)
+                    effective = prepared.request
+                    if prepared.compact_required:
+                        result = self._compact_required_result(endpoint, effective, prepared=prepared)
+                        yield LLMResponseUpdate(result.response, delta_kind=LLMResponseDeltaKind.STATE, completion=result)
+                        return
+                    if _is_stub_endpoint(endpoint):
+                        result = self._success(endpoint, _text_response("stub response", LLMFinishReason.STUB))
+                        yield LLMResponseUpdate(result.response, delta_kind=LLMResponseDeltaKind.STATE, completion=result)
+                        return
+                    if prepared.generation_input is None:
+                        raise LLMRequestPreparationError("native generation call omitted its retained input")
+                    retry_limit = 1 if (effective.metadata.get("single_compaction_attempt") or
+                        effective.metadata.get("keepalive_compact_epoch")) else self.endpoint_retry_attempts
+                    invocation_started = True
+                    updates = invoker.native_update_program(endpoint, effective, generation_input=prepared.generation_input,
+                        timeout_seconds=self._timeout_seconds(effective), stream_control=stream_control,
+                        submission_sink=submitted, presentation=presentation, stream=stream_requested and endpoint.supports_streaming,
+                        retry_limit=retry_limit)
+                    try:
+                        for update in updates:
+                            if isinstance(update, NativePull):
+                                if poll_native:
+                                    yield update
+                                else:
+                                    update.execute_sync()
+                                continue
+                            if isinstance(update, NativeAttemptRejected):
+                                if retry_limit <= 1 or not update.delay_ms or update.index != native_attempt_index:
+                                    raise RuntimeError("unexpected native logical retry settlement")
+                                error = native_failure_exception(update.failure)
+                                failure_attempts.append({"endpoint_id": endpoint_id, "error": exception_report(error)})
+                                self._record_failure(endpoint, error, update.index, provider_attempt=False,
+                                                     error_kind=retry_reason(update.reason_code))
+                                native_attempt_index += 1
+                                continue
+                            last_update = update
+                            if isinstance(update, NativePresentationUpdate):
+                                if not presentation:
+                                    raise RuntimeError("unexpected native presentation receipt")
+                                semantic_seen = semantic_seen or update.has_semantics
+                                yield update
+                                continue
+                            if (update.response.finish_reason == LLMFinishReason.ERROR or
+                                    update.response.message.metadata.get("provider_error")):
+                                continue
+                            semantic_seen = semantic_seen or (update.delta_kind != LLMResponseDeltaKind.STATE and bool(update.response.message.parts))
+                            if stream_requested and update.delta_kind != LLMResponseDeltaKind.STATE:
+                                yield update
+                    finally:
+                        updates.close()
+                    completed = (materialize_presentation(last_update) if isinstance(last_update, NativePresentationUpdate)
+                                 else last_update.response if last_update is not None else None)
+                    if completed is None:
+                        raise RuntimeError("native generation produced no response")
+                    joined_terminal = True
+                    accepted = True  # a joined semantic terminal is never a pre-submission stale refusal
+                    original = completed
+                    completed, was_recovered = yield from self._catalogue_terminal_program(endpoint, effective, original,
+                        allow_discarded_retry=not stream_requested, poll_native=poll_native, stream_control=stream_control,
+                        generation_call=identity)
+                    if completed.finish_reason == LLMFinishReason.ERROR:
+                        raise _accounted_response_error(endpoint, completed)
+                    if was_recovered and stream_requested and endpoint.supports_streaming:
+                        for update in stream_recovery_updates(original, completed):
+                            if update.delta_kind != LLMResponseDeltaKind.STATE:
+                                yield update
+                    result = self._success(endpoint, completed, owner_settled=True)
+                    yield LLMResponseUpdate(completed, delta_kind=LLMResponseDeltaKind.STATE, completion=result)
+                    return
+                except Exception as exc:
+                    facts = retry_input(exc, attempt=native_attempt_index, limit=1,
+                        accepted=accepted or bool(stream_control and stream_control.provider_started),
+                        semantic=semantic_seen, fallback=lambda: self._native_local_failure(exc), entropy=0)
+                    unaccounted = ((str(endpoint.endpoint_id), str(endpoint.model_id), str(endpoint.provider))
+                        if endpoint is not None and invocation_started and not joined_terminal and not getattr(exc, "llm_attempt_recorded", False) else None)
+                    settled = host.generation_call((1, identity, facts, invocation_started, unaccounted))
+                    if settled.code is not GenerationCallCode.OK:
+                        raise LLMTransportError(f"native generation failure settlement {settled.code.name.lower()}") from exc
+                    if settled.action is GenerationCallAction.REFRESH:
+                        if endpoint is not None:
+                            self._emit("llm_endpoint_spec_refresh", endpoint=endpoint, reason=retry_reason(settled.reason))
+                        try:
+                            self.refresh_llm_endpoints()
+                            resumed = host.generation_call((2, identity, self.cache_profile_generation))
+                            if resumed.code is not GenerationCallCode.OK or resumed.action is not GenerationCallAction.ADMITTED or resumed.identity != identity or resumed.endpoint != endpoint_id:
+                                raise LLMEndpointSpecStaleError("native generation refresh refused")
+                        except Exception as refresh_error:
+                            exc = refresh_error
+                            facts = retry_input(exc, attempt=0, limit=1, accepted=False, semantic=False,
+                                fallback=lambda: self._native_local_failure(exc), entropy=0)
+                            settled = host.generation_call((1, identity, facts, False, None))
+                            if settled.code is not GenerationCallCode.OK or settled.action is not GenerationCallAction.FAILED:
+                                raise LLMTransportError("native generation refresh failure settlement refused") from exc
+                        else:
+                            request = replace(request, metadata={**dict(request.metadata), "preferred_endpoint_id": endpoint_id})
+                            self.last_request = request
+                            continue
+                    if settled.action is not GenerationCallAction.FAILED:
+                        raise LLMTransportError("native generation omitted its failure terminal") from exc
+                    error_kind = retry_reason(settled.reason)
+                    if endpoint is not None and not (isinstance(exc, CacheProfileError) and not invocation_started):
+                        failure_attempts.append({"endpoint_id": endpoint_id, "error": exception_report(exc)})
+                        self._record_failure(endpoint, exc, native_attempt_index, provider_attempt=False, error_kind=error_kind)
+                        if not settled.provider_started:
+                            self._emit("llm_endpoint_exhausted", endpoint=endpoint, reason=error_kind)
+                    _log_decode_failure(exc, endpoint_id)
+                    if stream_requested and settled.provider_started:
+                        partial = (materialize_presentation(last_update) if isinstance(last_update, NativePresentationUpdate)
+                                   else last_update.response if last_update is not None
+                                   else _text_response(_public_failure_text(exc, error_kind=error_kind), LLMFinishReason.ERROR))
+                        response = _response_with_failure(partial, exc, error_kind=error_kind,
+                            partial_output_chars=len(str(partial.message.text or "")) if semantic_seen else 0)
+                        response = replace(response, message=replace(response.message,
+                            metadata={**dict(response.message.metadata), "failure_attempts": failure_attempts}))
+                        result = LLMGenerationResult(response=response)
+                    else:
+                        result = _failure_result(_public_failure_text(exc, error_kind=error_kind), exc=exc,
+                            failure_attempts=failure_attempts, error_kind=error_kind)
+                    yield LLMResponseUpdate(result.response, delta_kind=LLMResponseDeltaKind.STATE, completion=result)
+                    return
+        finally:
+            primary = sys.exc_info()[1]
+            try:
+                retired = host.generation_call((3, identity))
+                if retired.code is not GenerationCallCode.OK or retired.action is not GenerationCallAction.RETIRED:
+                    raise LLMTransportError("native generation call retirement refused")
+            except Exception as cleanup:
+                if primary is None:
+                    raise
+                primary.add_note(f"native generation call cleanup refused: {cleanup}")
+
     def _generate(
         self,
         request: LLMRequestIR,
@@ -2122,6 +2310,21 @@ class LLMRuntime:
         if self._native_model_required() and (projection is not None or generation_plan is not None):
             error = LLMRequestPreparationError("native-only generation refuses compatibility projection")
             return _failure_result(str(error), exc=error)
+        if self._selection_store() is not None:
+            program = self._catalogue_generation_program(request, stream_requested=False, poll_native=False,
+                allow_stale_refresh=allow_stale_refresh, on_submitted=on_submitted)
+            result = None
+            try:
+                for item in program:
+                    if isinstance(item, (NativePull, NativeDelay)):
+                        item.execute_sync()
+                    elif isinstance(item, LLMResponseUpdate) and item.completion is not None:
+                        result = item.completion
+            finally:
+                program.close()
+            if result is None:
+                raise LLMTransportError("native generation omitted a logical result")
+            return result
         try:
             endpoints = self._enabled_endpoints(request)
         except Exception as exc:
@@ -2227,10 +2430,7 @@ class LLMRuntime:
                         if completion is None:
                             raise LLMRequestPreparationError("semantic generation omitted its compact advice")
                         return completion
-                    if self._selection_store() is not None:
-                        response, _ = _run_native_sync(self._catalogue_terminal_program(endpoint, effective, response,
-                            allow_discarded_retry=True, poll_native=False))
-                    elif response.finish_reason == LLMFinishReason.LENGTH and not self._semantic_generation_owner():
+                    if response.finish_reason == LLMFinishReason.LENGTH and not self._semantic_generation_owner():
                         response = self._recover_length(endpoint, effective, response)
                     if response.finish_reason == LLMFinishReason.ERROR:
                         raise _accounted_response_error(endpoint, response)
@@ -2245,10 +2445,9 @@ class LLMRuntime:
                         self.last_projection_receipt = receipt
                         if (facts := _CALL_FACTS.get()) is not None:
                             facts["projection_receipt"] = receipt
-                    if self._selection_store() is None and not self._semantic_generation_owner():
+                    if not self._semantic_generation_owner():
                         self._remember_usage(endpoint, effective, response, prepared.usage_prefix)
-                    return self._success(endpoint, response, projection_receipt=receipt,
-                                         owner_settled=self._selection_store() is not None)
+                    return self._success(endpoint, response, projection_receipt=receipt)
                 except LLMEndpointSpecStaleError as exc:
                     if allow_stale_refresh and not effective.metadata.get("single_compaction_attempt"):
                         self._emit(
@@ -2406,6 +2605,11 @@ class LLMRuntime:
             error = LLMRequestPreparationError("native-only generation refuses compatibility projection")
             yield LLMResponseUpdate(_failure_result(str(error), exc=error).response, delta_kind=LLMResponseDeltaKind.STATE)
             return
+        if self._selection_store() is not None:
+            yield from self._catalogue_generation_program(request, stream_requested=True, poll_native=poll_native,
+                allow_stale_refresh=allow_stale_refresh, stream_control=stream_control, on_submitted=on_submitted,
+                presentation=presentation)
+            return
         try:
             endpoints = self._enabled_endpoints(request)
         except Exception as exc:
@@ -2539,8 +2743,7 @@ class LLMRuntime:
                             )
                             if (
                                 update.delta_kind == LLMResponseDeltaKind.STATE
-                                and (self._selection_store() is not None or update.response.finish_reason
-                                == LLMFinishReason.LENGTH and not self._semantic_generation_owner())
+                                and update.response.finish_reason == LLMFinishReason.LENGTH and not self._semantic_generation_owner()
                             ):
                                 continue
                             yield update
@@ -2553,16 +2756,7 @@ class LLMRuntime:
                         if not isinstance(last_update, LLMResponseUpdate) or last_update.completion is None:
                             raise LLMRequestPreparationError("semantic generation omitted its compact advice")
                         return  # the exact remote completion was already yielded
-                    if self._selection_store() is not None:
-                        original = completed
-                        completed, was_recovered = yield from self._catalogue_terminal_program(
-                            endpoint, effective, original, allow_discarded_retry=False, poll_native=poll_native,
-                            stream_control=stream_control)
-                        if was_recovered and endpoint.supports_streaming:
-                            yield from stream_recovery_updates(original, completed)
-                        else:
-                            yield LLMResponseUpdate(completed, delta_kind=LLMResponseDeltaKind.STATE)
-                    elif completed.finish_reason == LLMFinishReason.LENGTH and not self._semantic_generation_owner():
+                    if completed.finish_reason == LLMFinishReason.LENGTH and not self._semantic_generation_owner():
                         recovered = yield from self._recover_length_program(
                             endpoint, effective, completed,
                             allow_discarded_retry=False, poll_native=poll_native,
@@ -2588,10 +2782,9 @@ class LLMRuntime:
                         self.last_projection_receipt = receipt
                         if (facts := _CALL_FACTS.get()) is not None:
                             facts["projection_receipt"] = receipt
-                    if self._selection_store() is None and not self._semantic_generation_owner():
+                    if not self._semantic_generation_owner():
                         self._remember_usage(endpoint, effective, completed, prepared.usage_prefix)
-                    if self._selection_store() is None:
-                        self._record_success(endpoint, completed)
+                    self._record_success(endpoint, completed)
                     self.last_endpoint_id = endpoint.endpoint_id
                     if (facts := _CALL_FACTS.get()) is not None:
                         facts["preferred_endpoint_id"] = endpoint.endpoint_id
@@ -3182,7 +3375,7 @@ class LLMRuntime:
         count_native: bool = True, stream_control: LLMStreamControl | None = None, poll_native: bool, retain_for: Literal["generate", "auxiliary"] | None = None,
         compact_preparation: NativeCompactPreparation | None = None,
         switch_advice_host: NativeModelHost | None = None,
-        authorized_output_ceiling: int | None = None,
+        authorized_output_ceiling: int | None = None, generation_call: int = 0,
     ) -> Generator[NativePull, None, PreparedLLMRequest]:
         if switch_advice_host is not None and (check_replay or retain_for is not None or poll_native or compact_preparation is not None):
             raise LLMRequestPreparationError("Native switch advice cannot submit or retain generation")
@@ -3253,7 +3446,8 @@ class LLMRuntime:
                 compact_preparation=compact_preparation, switch_advice=switch_advice_host is not None,
                 authorized_output_ceiling=authorized_output_ceiling,
                 check_history=selected_binding is not None and switch_advice_host is None,
-                effort_updates=bool(selected_binding.wire_options.get("effort_updates")) if selected_binding is not None else None))
+                effort_updates=bool(selected_binding.wire_options.get("effort_updates")) if selected_binding is not None else None,
+                generation_call=generation_call))
         policy = self._compile_generation_policy(endpoint, hooked.policy, request, check_replay=check_replay,
                                                  authorized_output_ceiling=authorized_output_ceiling)
         replay_bindings = compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints)
@@ -3343,6 +3537,7 @@ class LLMRuntime:
         retain_for: Literal["generate", "auxiliary"] | None, control: LLMStreamControl | None,
         compact_preparation: NativeCompactPreparation | None, switch_advice: bool,
         authorized_output_ceiling: int | None, check_history: bool, effort_updates: bool | None,
+        generation_call: int = 0,
     ) -> Generator[NativePull, None, PreparedLLMRequest]:
         fields, effective = self._catalogue_policy_fields(endpoint, authored.policy, original, settings, check_replay=check_replay)
         digest = self._native_boundary_config_digest(endpoint)
@@ -3361,7 +3556,8 @@ class LLMRuntime:
                 endpoint.endpoint_id, digest, generation, scope, boundary, authored, fields, limits,
                 authorized_output_ceiling=authorized_output_ceiling, persist=check_replay,
                 check_route=check_replay, check_history=check_history, effort_updates=effort_updates,
-                retain_usage=retain_usage, retain_generate=retain_generate, compact_preparation=compact_preparation)
+                retain_usage=retain_usage, retain_generate=retain_generate, compact_preparation=compact_preparation,
+                generation_call=generation_call)
             effective_policy = self._decode_policy_decision(endpoint, authored.policy, decision, effective)
             if guard is None or native is None:
                 raise LLMRequestPreparationError("native catalogue preparation omitted its prepared input")
@@ -4054,7 +4250,7 @@ class LLMRuntime:
     def _catalogue_terminal_program(
         self, endpoint: LLMEndpointModel, request: LLMRequestIR, first: LLMResponseIR, *,
         allow_discarded_retry: bool, poll_native: bool, stream_control: LLMStreamControl | None = None,
-        authorized_output_ceiling: int | None = None,
+        authorized_output_ceiling: int | None = None, generation_call: int = 0,
     ) -> Generator[NativePull, None, tuple[LLMResponseIR, bool]]:
         invoker = self.endpoint_invoker
         host = invoker.native_model_host if isinstance(invoker, ShapeEndpointInvoker) else None
@@ -4067,7 +4263,7 @@ class LLMRuntime:
             if stream_control is not None:
                 stream_control.raise_if_cancelled()
             decision = host.finish_catalogue_generation(first, recovery_intent(request, authorized_output_ceiling),
-                                                        allow_discarded_retry=allow_discarded_retry)
+                                                        allow_discarded_retry=allow_discarded_retry, generation_call=generation_call)
             if isinstance(decision, NativeGenerationSettled):
                 if decision.usage.code != BudgetCode.OK:
                     self._emit("llm_native_budget_boundary_refused", endpoint=endpoint, reason=decision.usage.code.name.lower())
@@ -4481,24 +4677,27 @@ class LLMRuntime:
         if compiler is None:
             return None
         from pal.llm.native_retry import decide_retry
-        def classify_local() -> str:
-            # No lower native evidence means there is no positive proof of
-            # rejection. The bridge identifies local admission errors only;
-            # arbitrary exception text cannot authorize a second submission.
-            if isinstance(exc, (NativeModelMountError, sqlite3.DatabaseError)):
-                return "local_state"
-            if isinstance(exc, NativeLeftError):
-                return "request" if exc.code in {LeftCode.INVALID, LeftCode.SYNTAX, LeftCode.SCHEMA, LeftCode.LIMIT} else "local_state"
-            if isinstance(exc, (LLMRequestPreparationError, CacheProfileError)):
-                return "request"
-            if isinstance(exc, LLMCredentialUnavailableError):
-                return "credential"
-            if isinstance(exc, LLMEndpointSpecStaleError):
-                return "endpoint_spec_stale"
-            return "provider_started"
 
         return decide_retry(compiler, exc, attempt=attempt, limit=limit, accepted=accepted, semantic=semantic,
-                            fallback=classify_local if self._native_model_required() else lambda: _classify_retry_error(exc))
+                            fallback=lambda: self._native_local_failure(exc) if self._native_model_required() else _classify_retry_error(exc))
+
+    @staticmethod
+    def _native_local_failure(exc: Exception) -> str:
+        # No lower native evidence means there is no positive proof of
+        # rejection. The bridge identifies local admission errors only;
+        # arbitrary exception text cannot authorize a second submission.
+        if isinstance(exc, (NativeModelMountError, sqlite3.DatabaseError)):
+            return "local_state"
+        if isinstance(exc, NativeLeftError):
+            return "request" if exc.code in {LeftCode.INVALID, LeftCode.SYNTAX, LeftCode.SCHEMA, LeftCode.LIMIT} else "local_state"
+        if isinstance(exc, (LLMRequestPreparationError, CacheProfileError)):
+            return "request"
+        if isinstance(exc, LLMCredentialUnavailableError):
+            return "credential"
+        if isinstance(exc, LLMEndpointSpecStaleError):
+            return "endpoint_spec_stale"
+        return "provider_started"
+
 
     def _record_failure(self, endpoint: LLMEndpointModel, exc: Exception, attempt: int, *, provider_attempt: bool = True,
                         error_kind: str | None = None) -> str:

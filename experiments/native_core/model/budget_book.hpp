@@ -154,6 +154,7 @@ struct RecoveryFacts {
   std::optional<HostRecoveryRules> rules{};
   std::optional<RetainedBudgetContext> context{};
   UsagePrefix usage{};
+  std::uint64_t generation_call = 0;
 };
 inline bool prefix_matches(Sequence const& current, Sequence const& prefix) noexcept {
   if(current.count < prefix.count) return false;
@@ -591,6 +592,7 @@ public:
   MeasuredRequest measure_request(Input input, bool retain_usage = false, ir::RequestRef retained = {}, bool retain_recovery = false,
                                   std::optional<HostRecoveryRules> rules = {}) {
     auto active = input.active_input;
+    auto generation_call = input.generation_call;
     if(ordinal_ >= std::numeric_limits<std::uint64_t>::max() - 2) return {Code::limit, "native budget ordinal exhausted"};
     auto key = input.key;
     // Keep the owning guard separate from the request consumed by prepare.
@@ -664,9 +666,10 @@ public:
     RecoveryFactsRef recovery;
     if(retain_recovery) {
       const bool catalogue = context.has_value();
-      recovery = std::make_shared<RecoveryFacts const>(RecoveryFacts{std::move(value.sequence), std::get<Size>(extra), start, baseline, matched,
-                                                                     (!matched && !ir::tool_definitions(value.request->tools).empty()) || !instructions.empty(),
-                                                                     rules, std::move(context), catalogue ? std::move(prefix) : UsagePrefix{}});
+      recovery =
+          std::make_shared<RecoveryFacts const>(RecoveryFacts{std::move(value.sequence), std::get<Size>(extra), start, baseline, matched,
+                                                              (!matched && !ir::tool_definitions(value.request->tools).empty()) || !instructions.empty(), rules,
+                                                              std::move(context), catalogue ? std::move(prefix) : UsagePrefix{}, generation_call});
     }
     commit_recipe(std::move(key), std::move(value.recipe));
     return {result, std::move(value.request), std::move(bk.key.endpoint), std::move(prefix), std::move(active), std::move(recovery)};

@@ -2527,7 +2527,9 @@ template <> struct py_backend::converter<::pal::native_v1::model::CompactResult>
 template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryProgramStart> {
   static optional<::pal::native_v1::model::HostRecoveryProgramStart> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
-    if(!tuple(value, 4) || !PyBool_Check(PyTuple_GET_ITEM(value, 3))) return {};
+    if((!tuple(value, 4) && !tuple(value, 5)) || !PyBool_Check(PyTuple_GET_ITEM(value, 3))) return {};
+    auto call = PyTuple_GET_SIZE(value) == 5 ? history_py_detail::integer(PyTuple_GET_ITEM(value, 4)) : optional<std::uint64_t>(0);
+    if(!call) return {};
     auto intent = converter<m::recovery_policy::Selection>::from(ctx, PyTuple_GET_ITEM(value, 1));
     auto first = converter<m::RecoveryFragment>::from(ctx, PyTuple_GET_ITEM(value, 2));
     if(!intent || !first) return {};
@@ -2535,9 +2537,9 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryPr
     if(!fields) return {};
     auto binding = converter<m::RecoveryBindingRef>::from(ctx, PyTuple_GET_ITEM(value, 0));
     if(!binding || !*binding) return {};
-    return m::HostRecoveryProgramStart{std::move(*binding),       std::move(*first),     fields->explicit_present,
-                                       fields->explicit_truthy,   fields->explicit_true, PyTuple_GET_ITEM(value, 3) == Py_True,
-                                       fields->authorized_ceiling};
+    return m::HostRecoveryProgramStart{std::move(*binding),        std::move(*first),     fields->explicit_present,
+                                       fields->explicit_truthy,    fields->explicit_true, PyTuple_GET_ITEM(value, 3) == Py_True,
+                                       fields->authorized_ceiling, m::HostNumber{*call}};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::HostGenerationSettlement> {
@@ -2594,6 +2596,58 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryPr
                                                                 finished->escalated ? Py_True : Py_False, number(finished->attempt), number(finished->upper),
                                                                 converter<m::budget::TerminalUsageReceipt>::to(ctx, finished->usage))));
     return tagged(1, failure(ctx, std::get<m::Failure>(value)));
+  }
+};
+
+template <> struct py_backend::converter<::pal::native_v1::model::GenerationCallCommand> {
+  static optional<::pal::native_v1::model::GenerationCallCommand> from(context_t& ctx, PyObject* raw) {
+    using namespace ::pal::native_v1::model;
+    if(!PyTuple_CheckExact(raw) || PyTuple_GET_SIZE(raw) < 2) return {};
+    auto read = [raw](int i) { return history_py_detail::integer(PyTuple_GET_ITEM(raw, i)); };
+    auto action = read(0), id = read(1);
+    if(!action || !id) return {};
+    if(*action == 0 && PyTuple_GET_SIZE(raw) == 5) {
+      std::optional<std::string> preferred;
+      if(auto* item = PyTuple_GET_ITEM(raw, 2); item != Py_None) {
+        auto value = converter<std::string>::from(ctx, item);
+        if(!value || value->empty()) return {};
+        preferred = std::move(*value);
+      }
+      auto* vision = PyTuple_GET_ITEM(raw, 3);
+      auto* refresh = PyTuple_GET_ITEM(raw, 4);
+      if(!PyBool_Check(vision) || !PyBool_Check(refresh)) return {};
+      return GenerationCallCommand(GenerationCallBegin{{*id, std::move(preferred), vision == Py_True}, refresh == Py_True});
+    }
+    if(*action == 1 && PyTuple_GET_SIZE(raw) == 5) {
+      auto facts = converter<retry::Input>::from(ctx, PyTuple_GET_ITEM(raw, 2));
+      auto* started = PyTuple_GET_ITEM(raw, 3);
+      if(!facts || !PyBool_Check(started)) return {};
+      std::optional<usage::Identity> attempt;
+      if(auto* item = PyTuple_GET_ITEM(raw, 4); item != Py_None) {
+        if(!PyTuple_CheckExact(item) || PyTuple_GET_SIZE(item) != 3) return {};
+        auto ep = converter<std::string>::from(ctx, PyTuple_GET_ITEM(item, 0));
+        auto model = converter<std::string>::from(ctx, PyTuple_GET_ITEM(item, 1));
+        auto provider = converter<std::string>::from(ctx, PyTuple_GET_ITEM(item, 2));
+        if(!ep || !model || !provider) return {};
+        attempt = usage::Identity{std::move(*ep), std::move(*model), std::move(*provider)};
+      }
+      return GenerationCallCommand(GenerationCallFailure{HostNumber{*id}, *facts, started == Py_True, std::move(attempt)});
+    }
+    if(*action == 2 && PyTuple_GET_SIZE(raw) == 3) {
+      auto generation = read(2);
+      if(!generation) return {};
+      return GenerationCallCommand(GenerationCallResume{HostNumber{*id}, *generation});
+    }
+    if(*action == 3 && PyTuple_GET_SIZE(raw) == 2) return GenerationCallCommand(GenerationCallRetire{HostNumber{*id}});
+    return {};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::GenerationCallReceipt> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::GenerationCallReceipt value) {
+    using namespace model_host_py_detail;
+    return history_py_detail::checked(Py_BuildValue("(iiNNiO)", static_cast<int>(value.code), static_cast<int>(value.action), number(value.id.value),
+                                                    text(ctx, std::move(value.endpoint)), static_cast<int>(value.reason),
+                                                    value.provider_started ? Py_True : Py_False));
   }
 };
 }

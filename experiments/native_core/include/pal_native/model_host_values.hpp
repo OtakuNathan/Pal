@@ -15,6 +15,7 @@
 #include "pal_native/model_settings_values.hpp"
 #include "pal_native/endpoint_catalog_values.hpp"
 #include "pal_native/model_usage_values.hpp"
+#include "pal_native/model_retry_values.hpp"
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -267,6 +268,7 @@ struct Input {
   std::optional<ir::ResolvedPolicy> resolved_policy{};
   std::optional<Surface> surface{};
   ir::ActiveInput active_input{};
+  std::uint64_t generation_call = 0; // assigned on the FF catalogue lane, never decoded from request metadata
 };
 // Read-only switch advice consumes admitted history and fixed request
 // views on one model lane. Neither input carries a generation permit.
@@ -441,6 +443,34 @@ using BudgetResult = std::variant<BudgetReceipt, Failure>;
 using HostCountPolicy = std::variant<budget::CountTerms, budget::SourcePrice, compact::CountTerms>;
 struct HostNumber {
   std::uint64_t value = 0;
+};
+struct GenerationCallBegin {
+  HostCatalogueRouteQuery route;
+  bool permit_refresh;
+};
+struct GenerationCallFailure {
+  HostNumber id;
+  retry::Input facts;
+  bool invocation_started;
+  std::optional<usage::Identity> unaccounted_attempt;
+};
+struct GenerationCallResume {
+  HostNumber id;
+  std::uint64_t generation;
+};
+struct GenerationCallRetire {
+  HostNumber id;
+};
+using GenerationCallCommand = std::variant<GenerationCallBegin, GenerationCallFailure, GenerationCallResume, GenerationCallRetire>;
+enum class GenerationCallCode : std::uint8_t { ok, no_endpoint, stale, invalid, capacity, accounting, closed };
+enum class GenerationCallAction : std::uint8_t { none, admitted, refresh, failed, retired };
+struct GenerationCallReceipt {
+  GenerationCallCode code = GenerationCallCode::ok;
+  GenerationCallAction action = GenerationCallAction::none;
+  HostNumber id{};
+  std::string endpoint;
+  retry::Reason reason = retry::Reason::unknown;
+  bool provider_started = false;
 };
 struct DelayMilliseconds {
   std::uint32_t value = 0;
@@ -619,6 +649,7 @@ struct HostRecoveryProgramStart {
   RecoveryFragment first;
   bool explicit_present, explicit_truthy, explicit_true, discard;
   std::optional<std::uint64_t> authorized_ceiling;
+  HostNumber generation_call{};
 };
 using HostRecoveryProgramStarted = std::variant<HostNumber, Failure>;
 // Initial logical generation terminal is admitted only after the exact
@@ -755,6 +786,7 @@ struct HostCataloguePreparation {
   budget::PlanningInput budget;
   bool retain_usage, retain_input, check_route, check_history;
   std::optional<CatalogueCompactIntent> compact{};
+  HostNumber generation_call{};
 };
 struct HostCataloguePrepared {
   HostGenerationPolicyReceipt admission;

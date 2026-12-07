@@ -125,6 +125,36 @@ def main() -> int:
             "--check", "--terminals", '{"Closed"}')
         check(host, host.stem)
         check(host_safety, host_safety.stem, extra_support=host)
+        call_phase = SPEC / "ModelGenerationCallPhase.tla"
+        call_safety = SPEC / "ModelGenerationCallSafety.tla"
+        call_emitter = work / call_phase.stem
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="generation_call_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", call_emitter)
+        run(sys.executable, tool, "generate", "--emitter", call_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Closed"}')
+        check(call_phase, call_phase.stem)
+        check(call_safety, call_safety.stem, extra_support=call_phase)
+        call_mutants = (
+            ("generation_call_unpermitted_refresh", r"/\ permitted /\ ~observed", r"/\ ~observed", "RefreshAuthorized"),
+            ("generation_call_after_observation", r"/\ permitted /\ ~observed", r"/\ permitted", "NoRefreshAfterObservation"),
+            ("generation_call_without_stale", r"/\ stale /\ proof'=stale", r"proof'=stale", "RefreshAuthorized"),
+            ("generation_call_before_join", "  /\\ joined\n", "", "SuccessJoined"),
+            ("generation_call_foreign_terminal", r"/\ usedCall'=1 /\ usedGeneration'=pinned",
+             r"/\ usedGeneration'=pinned", "ExactCall"),
+            ("generation_call_stale_terminal", r"/\ usedCall'=1 /\ usedGeneration'=pinned",
+             r"/\ usedCall'=1", "ExactCall"),
+        )
+        for name, before, after, invariant in call_mutants:
+            path = work / name
+            path.mkdir()
+            source = call_safety.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / call_safety.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=call_phase)
         terminal_join = SPEC / "ModelGenerationTerminalJoinSafety.tla"
         check(terminal_join, terminal_join.stem, extra_support=host)
         terminal_mutants = (

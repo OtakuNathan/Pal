@@ -53,6 +53,40 @@ def test_native_catalog_generation_and_replay_guard(native_module):
         host.close()
 
 
+def test_generation_call_refresh_credit_and_failure_accounting(native_module):
+    from pal.llm.native_model_service import GenerationCallAction, GenerationCallCode
+    from pal.llm.native_retry import retry_input
+    from pal.llm.native_usage import NativeUsageLedger
+    from pal.llm.transport_contracts import LLMEndpointSpecStaleError
+
+    host = NativeModelHost(native_module)
+    try:
+        ledger = NativeUsageLedger(host)
+        assert host.configure_catalog(0, (facts("a"),)).code is NativeCatalogCode.OK
+        opened = host.generation_call((0, 1, "a", False, True))
+        assert opened.action is GenerationCallAction.ADMITTED and opened.identity
+        stale = LLMEndpointSpecStaleError("fixture")
+        retry = retry_input(stale, attempt=0, limit=1, accepted=False, semantic=False, fallback=lambda: "endpoint_spec_stale", entropy=0)
+        receipt = host.generation_call((1, opened.identity, retry, True, None))
+        assert receipt.action is GenerationCallAction.REFRESH
+        assert host.generation_call((2, opened.identity, 1)).code is GenerationCallCode.STALE
+        assert host.configure_catalog(1, (facts("a", digest="d2"),)).code is NativeCatalogCode.OK
+        resumed = host.generation_call((2, opened.identity, 2))
+        assert resumed.action is GenerationCallAction.ADMITTED and resumed.identity == opened.identity
+        terminal = host.generation_call((1, opened.identity, retry, True, None))
+        assert terminal.action is GenerationCallAction.FAILED
+        assert host.generation_call((1, opened.identity, retry, True, None)).code is GenerationCallCode.INVALID
+        assert ledger.snapshot()["failed_request_count"] == 1
+        second = host.generation_call((0, 2, "a", False, True))
+        accepted = retry_input(stale, attempt=0, limit=1, accepted=True, semantic=False, fallback=lambda: "endpoint_spec_stale", entropy=0)
+        terminal = host.generation_call((1, second.identity, accepted, True, None))
+        assert terminal.action is GenerationCallAction.FAILED and terminal.provider_started
+        assert ledger.snapshot()["failed_request_count"] == 2
+        assert host.generation_call((3, second.identity)).action is GenerationCallAction.RETIRED
+    finally:
+        host.close()
+
+
 def test_catalog_issued_guard_and_retained_inputs_are_generation_bound(native_module):
     host, other = NativeModelHost(native_module), NativeModelHost(native_module)
     request = LLMRequestIR((LLMMessageIR(MessageRole.USER, (TextPartIR("hello"),), message_id="hello"),),
@@ -584,15 +618,17 @@ def test_catalogue_generation_compact_verdict_is_native(native_module, tmp_path,
         oracle.close()
 
 
-@pytest.mark.parametrize("shape,provider,omit_usage,async_generation,early_reject,stale_catalog,missing_attempt", [
-    (shape, provider, omit, asynchronous, False, False, False)
+@pytest.mark.parametrize("shape,provider,omit_usage,async_generation,early_reject,stale_catalog,missing_attempt,call_fault", [
+    (shape, provider, omit, asynchronous, False, False, False, None)
     for shape, provider in (("openai_response", "openai"), ("openai_completion", "openai"),
                             ("anthropic_messages", "anthropic"), ("gemini_interactions", "google"))
     for omit in (False, True) for asynchronous in (False, True)
-] + [("openai_response", "openai", False, True, True, False, False),
-     ("openai_response", "openai", False, True, False, True, False),
-     ("openai_response", "openai", False, True, False, False, True)])
-def test_catalogue_terminal_usage_matches_portable(native_module, tmp_path, monkeypatch, shape, provider, omit_usage, async_generation, early_reject, stale_catalog, missing_attempt):
+] + [("openai_response", "openai", False, True, True, False, False, None),
+     ("openai_response", "openai", False, True, False, True, False, None),
+     ("openai_response", "openai", False, True, False, False, True, None)] +
+    [("openai_response", "openai", False, asynchronous, False, False, False, fault)
+     for asynchronous in (False, True) for fault in ("refresh", "refresh_twice", "wrong_call", "post_stale")])
+def test_catalogue_terminal_usage_matches_portable(native_module, tmp_path, monkeypatch, shape, provider, omit_usage, async_generation, early_reject, stale_catalog, missing_attempt, call_fault):
     from dataclasses import replace
     from pal.llm.ir import LLMFinishReason, WireShape
     from tests.test_model_switch import Settings
@@ -622,7 +658,8 @@ def test_catalogue_terminal_usage_matches_portable(native_module, tmp_path, monk
     try:
         import asyncio
         from pal.llm.contracts import collect_generation
-        from pal.llm.native_model_service import NativeGenerationSettled
+        from pal.llm.native_model_service import NativeGenerationSettled, GenerationCallAction, GenerationCallCode
+        from pal.llm.transport_contracts import LLMEndpointSpecStaleError
         monkeypatch.setattr(host, "remember_budget", forbidden)
         assert not hasattr(host._require(), "remember_terminal_usage")
         from pal.llm.native_usage import NativeUsageLedger
@@ -630,6 +667,23 @@ def test_catalogue_terminal_usage_matches_portable(native_module, tmp_path, monk
         monkeypatch.setattr(native, "_remember_usage", forbidden)
         monkeypatch.setattr(native, "_record_success", forbidden)
         monkeypatch.setattr(native.usage_ledger, "record_success", forbidden)
+        monkeypatch.setattr(native.usage_ledger, "record_failed_request", forbidden)
+        real_call = host.generation_call
+        receipts = []
+        def observe_call(command):
+            receipt = real_call(command)
+            receipts.append(receipt)
+            return receipt
+        monkeypatch.setattr(host, "generation_call", observe_call)
+        real_updates = invoker.native_update_program
+        starts = []
+        if call_fault in ("refresh", "refresh_twice"):
+            def stale_updates(*args, **kwargs):
+                starts.append(1)
+                if len(starts) == 1 or call_fault == "refresh_twice":
+                    raise LLMEndpointSpecStaleError("fixture before provider submission")
+                return real_updates(*args, **kwargs)
+            monkeypatch.setattr(invoker, "native_update_program", stale_updates)
         budget = host.catalogue_budget_receipt
         def observe_budget(*args, **kwargs):
             receipt = budget(*args, **kwargs)
@@ -647,6 +701,18 @@ def test_catalogue_terminal_usage_matches_portable(native_module, tmp_path, monk
             # The observer cannot substitute quantities or an attempt identity
             # for the joined native terminal's actual semantic facts.
             altered = replace(first, usage=replace(first.usage, input_tokens=99999), attempt_ids=("not-the-joined-id",))
+            if call_fault == "post_stale":
+                raise LLMEndpointSpecStaleError("fixture after physical join")
+            if call_fault == "wrong_call":
+                other = real_call((0, native.cache_profile_generation, "a", False, True))
+                assert other.action is GenerationCallAction.ADMITTED
+                try:
+                    with pytest.raises(NativeModelError) as refused:
+                        finish(altered, intent, **{**kwargs, "generation_call": other.identity})
+                    assert "logical generation call changed" in refused.value.failure.diagnostic
+                    raise refused.value
+                finally:
+                    assert real_call((3, other.identity)).action is GenerationCallAction.RETIRED
             result = finish(altered, intent, **kwargs)
             assert isinstance(result, NativeGenerationSettled) and result.accepted
             settlements.append(result.usage)
@@ -686,7 +752,23 @@ def test_catalogue_terminal_usage_matches_portable(native_module, tmp_path, monk
             assert native.usage_ledger.snapshot()["successful_request_count"] == 0
             assert not settlements
             return
+        before = len(fixture.requests)
         right = asyncio.run(collect_generation(native.generate(request))) if async_generation else native._generate_response(request)
+        if call_fault in ("refresh_twice", "wrong_call", "post_stale"):
+            assert right.response.finish_reason is LLMFinishReason.ERROR
+            assert len(fixture.requests) == before + (0 if call_fault == "refresh_twice" else 1)
+            assert native.usage_ledger.snapshot()["successful_request_count"] == 0
+            assert native.usage_ledger.snapshot()["failed_request_count"] == 1
+            assert native.usage_ledger.snapshot()["failed_attempt_count"] == 0
+            assert native.usage_ledger.snapshot()["provider_request_count"] == (0 if call_fault == "refresh_twice" else 1)
+            assert sum(r.action is GenerationCallAction.REFRESH for r in receipts) == (1 if call_fault == "refresh_twice" else 0)
+            assert sum(r.action is GenerationCallAction.FAILED for r in receipts) == 1
+            return
+        if call_fault == "refresh":
+            assert starts == [1, 1]
+            assert len(fixture.requests) == before + 1
+            assert sum(r.action is GenerationCallAction.REFRESH for r in receipts) == 1
+            assert len({r.identity for r in receipts if r.action is GenerationCallAction.ADMITTED}) == 1
         assert left.response.finish_reason is right.response.finish_reason is LLMFinishReason.STOP
         assert len(settlements) == 1 and right.response.native_generation_terminal is None
         assert settlements[0].published is (not omit_usage and not stale_catalog)

@@ -31,6 +31,7 @@
 #include "retry_attempt.hpp"
 #include "recovery_binding.hpp"
 #include "recovery_transaction.hpp"
+#include "generation_call.hpp"
 #include "left_table.hpp"
 #include "budget_book.hpp"
 #include "budget_policy.hpp"
@@ -449,6 +450,19 @@ class ModelHostState {
     return result;
   }
   usage::Ledger usage_ledger_;
+  std::map<std::uint64_t, generation_call::Call> generation_calls_;
+  std::uint64_t next_generation_call_ = 1;
+  bool matches_generation_call(HostNumber id, RecoveryBindingRef binding) const noexcept {
+    auto found = generation_calls_.find(id.value);
+    return found != generation_calls_.end() && found->second.invoking() && binding && found->second.endpoint == binding->endpoint() &&
+           found->second.generation == binding->catalogue_generation() && binding->generation_call_id() == id.value;
+  }
+  bool complete_generation_call(HostNumber id) noexcept {
+    auto found = generation_calls_.find(id.value);
+    if(found == generation_calls_.end() || !found->second.phase.dispatch<generation_call::Machine::Event::Finish>()) return false;
+    generation_calls_.erase(found);
+    return true;
+  }
   DelayBook delays_;
   keepalive::Book keepalive_account_;
   struct PaidCarrier {
@@ -492,9 +506,9 @@ class ModelHostState {
     recovery::Transaction transaction;
     std::optional<Completed> transformed;
     bool busy = false; // one outstanding FF effect credit, not a lifecycle phase
-    bool logical_accounting;
-    RecoveryProgram(RecoveryBindingRef pin, recovery_policy::Input policy, RecoveryFragment first, bool discard, bool accounting)
-        : binding(std::move(pin)), transaction(policy, std::move(first), discard), logical_accounting(accounting) {}
+    HostNumber generation_call;
+    RecoveryProgram(RecoveryBindingRef pin, recovery_policy::Input policy, RecoveryFragment first, bool discard, HostNumber call)
+        : binding(std::move(pin)), transaction(policy, std::move(first), discard), generation_call(call) {}
   };
   std::map<std::uint64_t, std::unique_ptr<RecoveryProgram>> recovery_programs_;
   std::uint64_t next_recovery_program_ = 1;
@@ -826,6 +840,76 @@ public:
   settings::EffortResolution resolve_configured_effort(settings::EffortQuery value) noexcept { return settings::resolve_effort(settings_, std::move(value)); }
   settings::EffortBatchResolution resolve_configured_effort_batch(settings::EffortBatchQuery value) noexcept {
     return settings::resolve_effort_batch(settings_, std::move(value));
+  }
+  bool admit_generation_call(HostNumber id, std::string_view endpoint, std::uint64_t generation) const noexcept {
+    auto found = generation_calls_.find(id.value);
+    return found != generation_calls_.end() && found->second.preparing() && found->second.endpoint == endpoint && found->second.generation == generation;
+  }
+  bool claim_generation_call(HostNumber id, std::string_view endpoint, std::uint64_t generation) noexcept {
+    if(!admit_generation_call(id, endpoint, generation)) return false;
+    return generation_calls_.find(id.value)->second.phase.dispatch<generation_call::Machine::Event::Start>();
+  }
+  GenerationCallReceipt generation_call(GenerationCallCommand command) {
+    using Code = GenerationCallCode;
+    using Action = GenerationCallAction;
+    using Event = generation_call::Machine::Event;
+    return std::visit(
+        [this](auto value) -> GenerationCallReceipt {
+          using T = decltype(value);
+          if constexpr(std::is_same_v<T, GenerationCallBegin>) {
+            auto generation = value.route.generation;
+            auto vision = value.route.requires_vision;
+            auto route = select_catalogue_route(std::move(value.route));
+            if(route.code != HostCatalogCode::ok) {
+              auto accounting = usage_ledger_.apply(usage::FailedRequest{});
+              if(accounting.code != usage::Code::ok || !accounting.accepted) return {Code::accounting};
+              return {route.code == HostCatalogCode::stale ? Code::stale : route.code == HostCatalogCode::busy ? Code::capacity : Code::invalid};
+            }
+            if(!route.endpoint) return {Code::no_endpoint};
+            if(generation_calls_.size() >= capacity_ || next_generation_call_ == std::numeric_limits<std::uint64_t>::max()) return {Code::capacity};
+            auto id = HostNumber{next_generation_call_++};
+            auto endpoint = std::move(*route.endpoint);
+            generation_calls_.emplace(id.value, generation_call::Call{{}, endpoint, generation, value.permit_refresh, vision});
+            return {Code::ok, Action::admitted, id, std::move(endpoint)};
+          } else {
+            auto found = generation_calls_.find(value.id.value);
+            if constexpr(std::is_same_v<T, GenerationCallRetire>) {
+              if(found == generation_calls_.end()) return {Code::ok, Action::retired};
+              if(!found->second.phase.template dispatch<Event::Retire>()) return {Code::invalid};
+              generation_calls_.erase(found);
+              return {Code::ok, Action::retired};
+            } else {
+              if(found == generation_calls_.end()) return {Code::invalid};
+              auto& call = found->second;
+              if constexpr(std::is_same_v<T, GenerationCallResume>) {
+                if(call.phase.state() != generation_call::Machine::State::Refreshing || value.generation <= call.generation) return {Code::stale};
+                auto route = select_catalogue_route({value.generation, call.endpoint, call.requires_vision});
+                if(route.code != HostCatalogCode::ok || !route.endpoint || *route.endpoint != call.endpoint) return {Code::stale};
+                if(!call.phase.template dispatch<Event::Reopen>()) return {Code::invalid};
+                call.generation = value.generation;
+                return {Code::ok, Action::admitted, value.id, call.endpoint};
+              } else {
+                value.facts.limit = 1; // physical retries are already owned by ModelLogicalRetry
+                auto decision = retry::compile(value.facts);
+                auto endpoint = call.endpoint;
+                if(value.invocation_started && call.can_refresh() && decision.reason == retry::Reason::endpoint_spec_stale && !decision.provider_started) {
+                  if(!call.phase.template dispatch<Event::Refresh>()) return {Code::invalid};
+                  return {Code::ok, Action::refresh, value.id, std::move(endpoint), decision.reason, false};
+                }
+                if(value.unaccounted_attempt && call.invoking()) {
+                  if(value.unaccounted_attempt->endpoint != endpoint) return {Code::invalid};
+                  auto attempt = usage_ledger_.apply(usage::FailedAttempt{std::move(*value.unaccounted_attempt)});
+                  if(attempt.code != usage::Code::ok || !attempt.accepted) return {Code::accounting};
+                }
+                auto accounting = usage_ledger_.apply(usage::FailedRequest{endpoint});
+                if(accounting.code != usage::Code::ok || !accounting.accepted) return {Code::accounting};
+                if(!complete_generation_call(value.id)) return {Code::invalid};
+                return {Code::ok, Action::failed, {}, std::move(endpoint), decision.reason, decision.provider_started};
+              }
+            }
+          }
+        },
+        std::move(command));
   }
   usage::Reply apply_usage(usage::Command value) noexcept { return usage_ledger_.apply(std::move(value)); }
   HostBindingPolicyReply binding_policy(HostBindingPolicyQuery value) noexcept {
@@ -1245,8 +1329,13 @@ private:
   }
   std::optional<Failure> account_recovery_terminal(HostNumber id) {
     auto* program = recovery_program(id);
-    if(!program->logical_accounting) return {};
-    return account_joined_generation(program->binding, program->transaction.current_response(), program->transaction.current_attempt_ids());
+    if(!program->generation_call.value) return {};
+    if(!matches_generation_call(program->generation_call, program->binding))
+      return host_failure(FailureKind::invalid_request, Extent::submitted, "native logical generation call changed");
+    auto failure = account_joined_generation(program->binding, program->transaction.current_response(), program->transaction.current_attempt_ids());
+    if(!failure && !complete_generation_call(program->generation_call))
+      return host_failure(FailureKind::invalid_request, Extent::submitted, "native logical generation call already closed");
+    return failure;
   }
 
 public:
@@ -1255,21 +1344,29 @@ public:
     if(!binding || !binding->catalogue_owned() || !binding->belongs(recovery_owner_, binding->endpoint()) || !binding->root_matches(input.first.response) ||
        !input.first.response)
       return host_failure(FailureKind::invalid_request, Extent::unknown, "invalid native joined generation terminal");
+    if(!matches_generation_call(input.generation_call, binding))
+      return host_failure(FailureKind::invalid_request, Extent::submitted, "native logical generation call changed");
     auto reason = input.first.response->finish_reason;
     if(reason != ir::Finish::length) {
       if(reason != ir::Finish::error) {
         if(auto failure = account_joined_generation(binding, input.first.response, {input.first.response->message.message_id})) return *failure;
+        if(!complete_generation_call(input.generation_call))
+          return host_failure(FailureKind::invalid_request, Extent::submitted, "native logical generation call already closed");
       }
       return HostGenerationSettled{reason != ir::Finish::error, remember_terminal_usage(binding->usage_prefix(), input.first.response)};
     }
-    auto started = start_recovery_program_impl(std::move(input), true);
-    if(auto* error = std::get_if<Failure>(&started)) return std::move(*error);
+    auto call = input.generation_call;
+    auto started = start_recovery_program_impl(std::move(input), call);
+    if(auto* error = std::get_if<Failure>(&started)) {
+      error->extent = Extent::submitted;
+      return std::move(*error);
+    }
     return std::get<HostNumber>(started);
   }
-  HostRecoveryProgramStarted start_recovery_program(HostRecoveryProgramStart input) { return start_recovery_program_impl(std::move(input), false); }
+  HostRecoveryProgramStarted start_recovery_program(HostRecoveryProgramStart input) { return start_recovery_program_impl(std::move(input), {}); }
 
 private:
-  HostRecoveryProgramStarted start_recovery_program_impl(HostRecoveryProgramStart input, bool accounting) {
+  HostRecoveryProgramStarted start_recovery_program_impl(HostRecoveryProgramStart input, HostNumber call) {
     auto binding = std::move(input.binding);
     if(!binding || !binding->belongs(recovery_owner_, binding->endpoint()) || !binding->root_matches(input.first.response) || !binding->has_budget())
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid native recovery program binding");
@@ -1278,8 +1375,8 @@ private:
     if(recovery_programs_.size() >= capacity_ || next_recovery_program_ == std::numeric_limits<std::uint64_t>::max())
       return host_failure(FailureKind::unavailable, Extent::not_submitted, "native recovery program capacity");
     auto id = next_recovery_program_++;
-    if(accounting) input.first.attempt_ids = {input.first.response->message.message_id};
-    auto value = std::make_unique<RecoveryProgram>(std::move(binding), *policy, std::move(input.first), input.discard, accounting);
+    if(call.value) input.first.attempt_ids = {input.first.response->message.message_id};
+    auto value = std::make_unique<RecoveryProgram>(std::move(binding), *policy, std::move(input.first), input.discard, call);
     if(value->transaction.step().action == recovery::Action::aborted)
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid native recovery program policy");
     recovery_programs_.emplace(id, std::move(value));
@@ -1434,7 +1531,7 @@ public:
       return;
     }
     if(step.action == recovery::Action::submit_escalation || step.action == recovery::Action::submit_continuation) {
-      if(input.submitted && input.submitted->response && program->logical_accounting)
+      if(input.submitted && input.submitted->response && program->generation_call.value)
         input.submitted->attempt_ids = {input.submitted->response->message.message_id};
       if(!input.submitted || !program->binding->settled_generation(step.ticket, input.submitted->response) ||
          program->transaction.accepted(step.ticket, std::move(*input.submitted)).action == recovery::Action::invalid) {
@@ -2979,10 +3076,13 @@ public:
           if(request.key.endpoint != input.policy.endpoint || !input.budget.limits.catalogue_owned || !empty_guard || !empty_guard->empty() ||
              request.resolved_policy || (request.surface && request.surface->policy.max_output_tokens) ||
              (profile && (profile->generation != input.policy.generation || profile->configuration != input.policy.digest)) ||
-             (input.compact && (!input.retain_input || input.retain_usage || input.budget.limits.verify))) {
+             (input.compact && (!input.retain_input || input.retain_usage || input.budget.limits.verify)) ||
+             (input.generation_call.value &&
+              (!input.retain_input || input.compact || !state.admit_generation_call(input.generation_call, input.policy.endpoint, input.policy.generation)))) {
             done(HostCataloguePrepared{{HostCatalogCode::invalid}});
             return;
           }
+          request.generation_call = input.generation_call.value;
           auto admission = state.compile_catalog_policy(std::move(input.policy));
           if(admission.code != HostCatalogCode::ok || !admission.storage || admission.result.decision.code != policy::Code::ok) {
             done(HostCataloguePrepared{std::move(admission)});
@@ -3158,6 +3258,10 @@ public:
     return wait<HostCatalogueRouteReceipt>(
         [value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.select_catalogue_route(std::move(value))); },
         {HostCatalogCode::closed}, {HostCatalogCode::busy});
+  }
+  GenerationCallReceipt generation_call(GenerationCallCommand value) noexcept {
+    return wait<GenerationCallReceipt>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.generation_call(std::move(value))); },
+                                       {GenerationCallCode::closed}, {GenerationCallCode::capacity});
   }
   HostCatalogReplayReceipt catalog_replay_policy(HostCatalogReplayQuery value) noexcept {
     return wait<HostCatalogReplayReceipt>(
@@ -3338,22 +3442,28 @@ public:
   HostGenerateResult generate_retained(RetainedGenerate value) noexcept {
     if(value.response_id.empty()) return host_failure(FailureKind::invalid_request, Extent::not_submitted, "missing response identity");
     auto recovery_seed = value.opening.seed.recovery;
-    return open_measured<HostGenerateResult>(std::move(value.opening),
-                                             HostGenerate{{},
-                                                          std::move(value.response_id),
-                                                          value.stream,
-                                                          {},
-                                                          {},
-                                                          false,
-                                                          {},
-                                                          std::move(value.cache_scope),
-                                                          std::move(value.context),
-                                                          value.retry,
-                                                          std::move(value.recovery),
-                                                          std::move(recovery_seed)},
-                                             [](ModelHostState& state, HostGenerate input, auto done, ir::RequestRef right) {
-                                               state.generate(std::move(input), std::move(done), std::move(right));
-                                             });
+    return open_measured<HostGenerateResult>(
+        std::move(value.opening),
+        HostGenerate{{},
+                     std::move(value.response_id),
+                     value.stream,
+                     {},
+                     {},
+                     false,
+                     {},
+                     std::move(value.cache_scope),
+                     std::move(value.context),
+                     value.retry,
+                     std::move(value.recovery),
+                     std::move(recovery_seed)},
+        [](ModelHostState& state, HostGenerate input, auto done, ir::RequestRef right) {
+          auto call = input.recovery_budget && input.recovery_budget->facts ? input.recovery_budget->facts->generation_call : 0;
+          if(call && (!input.catalog || !state.claim_generation_call({call}, input.input.endpoint, input.catalog->generation))) {
+            done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native generation call admission changed")));
+            return;
+          }
+          state.generate(std::move(input), std::move(done), std::move(right));
+        });
   }
   HostAuxResult prepare_retained_aux(RetainedAux value) noexcept {
     if(value.kind == AuxKind::describe_compact) value.opening.poll = false;

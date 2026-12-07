@@ -365,6 +365,41 @@ class NativeFailure:
     access: NativeAccessEvidence | None = None
 
 
+GenerationCallCommandValue = (
+    tuple[int, int, str | None, bool, bool]
+    | tuple[int, int, tuple[int, int, int, int, int, bool, bool, bool, int, int, int], bool, tuple[str, str, str] | None]
+    | tuple[int, int, int] | tuple[int, int]
+)
+
+
+class GenerationCallCode(IntEnum):
+    OK = 0
+    NO_ENDPOINT = 1
+    STALE = 2
+    INVALID = 3
+    CAPACITY = 4
+    ACCOUNTING = 5
+    CLOSED = 6
+
+
+class GenerationCallAction(IntEnum):
+    NONE = 0
+    ADMITTED = 1
+    REFRESH = 2
+    FAILED = 3
+    RETIRED = 4
+
+
+@dataclass(frozen=True, slots=True)
+class NativeGenerationCall:
+    code: GenerationCallCode
+    action: GenerationCallAction
+    identity: int
+    endpoint: str
+    reason: int
+    provider_started: bool
+
+
 class NativeCatalogCode(IntEnum):
     OK = 0
     INVALID = 1
@@ -1184,7 +1219,8 @@ class NativeModelBinding(Protocol):
     def retire(self, endpoint: str) -> tuple[int, int]: ...
     def retain(self, endpoints: tuple[str, ...]) -> tuple[int, int]: ...
     def recover_transform(self, value: object) -> Tagged: ...
-    def finish_catalogue_generation(self, value: tuple[object, RecoveryIntent, RecoveryFragmentValue, bool]) -> Tagged: ...
+    def generation_call(self, value: GenerationCallCommandValue) -> tuple[int, int, int, str, int, bool]: ...
+    def finish_catalogue_generation(self, value: tuple[object, RecoveryIntent, RecoveryFragmentValue, bool, int]) -> Tagged: ...
     def start_recovery_program(self, value: tuple[object, RecoveryIntent, RecoveryFragmentValue, bool]) -> Tagged: ...
     def advance_recovery_program(self, value: tuple[int, int, bool, bool, RecoveryFragmentValue | None]) -> Tagged: ...
     def abort_recovery_program(self, value: int) -> Tagged: ...
@@ -1264,7 +1300,7 @@ CatalogPolicyRequest = tuple[int, int, int, int, bool, int, int]
 CatalogPolicyQuery = tuple[str, str, int, CatalogPolicyRequest, int | None, bool, str, bool | None]
 CatalogPolicyReceipt = tuple[int, SettingsReceipt, RetainedPolicyDecision, ReplayPinValue | None]
 PreparedBudgetValue = tuple[tuple[BudgetPlanValue, object | None], object | None]
-CataloguePreparationValue = tuple[CatalogPolicyQuery, tuple[BudgetValue, NativeCatalogueBudgetLimits], bool, bool, bool, bool, tuple[bool, bool, tuple[str, str, str] | None] | None]
+CataloguePreparationValue = tuple[CatalogPolicyQuery, tuple[BudgetValue, NativeCatalogueBudgetLimits], bool, bool, bool, bool, tuple[bool, bool, tuple[str, str, str] | None] | None, int]
 CataloguePreparedValue = tuple[CatalogPolicyReceipt, PreparedBudgetValue | None, int, tuple[Any, ...] | None]
 EffortSettingInput = tuple[tuple[str, ...], tuple[str, ...] | None, str, str]
 EffortSettingDecision = tuple[int, str | None, bool]
@@ -1723,6 +1759,7 @@ class NativeModelHost:
         self.owns_generation_terminal = (self.owns_recovery_program
             and getattr(binding_module, "MODEL_GENERATION_USAGE_OWNER_ENABLED", 0) == 1
             and getattr(binding_module, "MODEL_GENERATION_LOGICAL_LEDGER_ENABLED", 0) == 1
+            and getattr(binding_module, "MODEL_GENERATION_CALL_ENABLED", 0) == 1
             and callable(getattr(self._binding, "finish_catalogue_generation", None)))
         self.resolve_effort_setting: Callable[[EffortSettingInput], EffortSettingDecision] | None
         try:
@@ -2165,7 +2202,7 @@ class NativeModelHost:
                                   authorized_output_ceiling: int | None, persist: bool, check_route: bool,
                                   check_history: bool, effort_updates: bool | None,
                                   retain_usage: bool, retain_generate: bool,
-                                  compact_preparation: NativeCompactPreparation | None
+                                  compact_preparation: NativeCompactPreparation | None, generation_call: int = 0,
                                   ) -> tuple[RetainedPolicyDecision, NativeReplayGuard | None, PreparedBudgetValue | None]:
         if type(limits.safety_margin) is not int or not 0 <= limits.safety_margin < 2**64:
             raise NativeBudgetError(BudgetCode.LIMIT, "native budget limit outside token range")
@@ -2183,7 +2220,7 @@ class NativeModelHost:
         query: CatalogPolicyQuery = (endpoint, digest, generation, policy, authorized_output_ceiling, persist,
                                      utc_now() if persist else "", effort_updates)
         admission, prepared, attempt, failure = self._require().prepare_catalogue_request(
-            (query, (value, limits), need_usage, retain_generate, check_route, check_history, intent))
+            (query, (value, limits), need_usage, retain_generate, check_route, check_history, intent, generation_call))
         if type(attempt) is not int or attempt < 0 or (attempt and compact_preparation is None):
             raise NativeBudgetError(BudgetCode.INVALID, "invalid native catalogue compact attempt")
         if attempt:
@@ -2565,12 +2602,29 @@ class NativeModelHost:
             raise LLMTransportError("invalid native terminal usage receipt")
         return NativeTerminalUsage(code, published)
 
+    def generation_call(self, command: GenerationCallCommandValue) -> NativeGenerationCall:
+        if not self.owns_generation_terminal:
+            raise LLMTransportError("native catalogue generation call owner unavailable")
+        code, action, identity, endpoint, reason, started = self._require().generation_call(command)
+        result = NativeGenerationCall(GenerationCallCode(code), GenerationCallAction(action), identity, endpoint, reason, started)
+        if (type(identity) is not int or identity < 0 or type(endpoint) is not str or type(started) is not bool
+                or type(reason) is not int or not 0 <= reason <= 16):
+            raise LLMTransportError("invalid native generation call receipt")
+        if result.code is GenerationCallCode.OK:
+            if result.action in (GenerationCallAction.ADMITTED, GenerationCallAction.REFRESH) and (identity == 0 or not endpoint):
+                raise LLMTransportError("native generation call omitted its authority")
+            if result.action is GenerationCallAction.FAILED and (identity or not endpoint):
+                raise LLMTransportError("native generation failure omitted its endpoint")
+            if result.action is GenerationCallAction.RETIRED and (identity or endpoint):
+                raise LLMTransportError("native generation retirement retained its authority")
+        return result
+
     def finish_catalogue_generation(self, first: LLMResponseIR, intent: RecoveryIntent, *,
-                                    allow_discarded_retry: bool) -> NativeGenerationSettled | int:
+                                    allow_discarded_retry: bool, generation_call: int = 0) -> NativeGenerationSettled | int:
         if not self.owns_generation_terminal or first.native_generation_terminal is None:
             raise LLMTransportError("native joined generation terminal unavailable")
         tag, value = self._require().finish_catalogue_generation((first.native_generation_terminal.handle, intent,
-            self.recovery_fragment(first), allow_discarded_retry))
+            self.recovery_fragment(first), allow_discarded_retry, generation_call))
         if tag == 0 and type(value) is tuple and len(value) == 2 and type(value[0]) is bool:
             return NativeGenerationSettled(value[0], self._terminal_usage_receipt(value[1]))
         if tag == 2 and type(value) is int and value > 0:

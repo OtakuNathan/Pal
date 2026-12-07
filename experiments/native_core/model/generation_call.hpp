@@ -1,0 +1,24 @@
+#pragma once
+#include "pal_native/model_host_values.hpp"
+#include "retry_policy.hpp"
+#define SM_DEF "generation_call_phase.inc"
+#include "jacquard/machine.hpp"
+
+namespace pal::native_v1::model::generation_call {
+struct Machine final : jacquard::ModelGenerationCallPhase::Machine<Machine> {
+  struct Rules {
+    template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, Machine&) const noexcept { return true; }
+  };
+  using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+};
+static_assert(Machine::validate_rulebook());
+struct Call {
+  Machine phase;
+  std::string endpoint;
+  std::uint64_t generation;
+  bool permit_refresh, requires_vision;
+  bool preparing() const noexcept { return phase.state() == Machine::State::Active || phase.state() == Machine::State::Resumed; }
+  bool invoking() const noexcept { return phase.state() == Machine::State::Invoking || phase.state() == Machine::State::ResumedInvoking; }
+  bool can_refresh() const noexcept { return permit_refresh && phase.state() == Machine::State::Active; }
+};
+}

@@ -305,7 +305,9 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueP
   using Value = ::pal::native_v1::model::HostCataloguePreparation;
   static optional<Value> from(context_t& ctx, PyObject* raw) {
     using namespace ::pal::native_v1::model;
-    if(!catalog_py_detail::tuple(raw, 7)) return {};
+    if(!catalog_py_detail::tuple(raw, 7) && !catalog_py_detail::tuple(raw, 8)) return {};
+    auto call = PyTuple_GET_SIZE(raw) == 8 ? history_py_detail::integer(PyTuple_GET_ITEM(raw, 7)) : optional<std::uint64_t>(0);
+    if(!call) return {};
     auto policy = converter<HostGenerationPolicyQuery>::from(ctx, PyTuple_GET_ITEM(raw, 0));
     auto plan = converter<budget::PlanningInput>::from(ctx, PyTuple_GET_ITEM(raw, 1));
     if(!policy || !plan) return {};
@@ -334,7 +336,8 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueP
                  PyTuple_GET_ITEM(raw, 3) == Py_True,
                  PyTuple_GET_ITEM(raw, 4) == Py_True,
                  PyTuple_GET_ITEM(raw, 5) == Py_True,
-                 std::move(intent)};
+                 std::move(intent),
+                 HostNumber{*call}};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::HostCataloguePrepared> {

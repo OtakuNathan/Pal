@@ -34,9 +34,8 @@ class NativeRetryDecision:
     delay_ms: int
 
 
-def decide_retry(compiler: RetryCompiler, error: Exception, *, attempt: int, limit: int,
-                 accepted: bool, semantic: bool, fallback: Callable[[], str],
-                 entropy: int | None = None) -> NativeRetryDecision:
+def retry_input(error: Exception, *, attempt: int, limit: int, accepted: bool, semantic: bool,
+                fallback: Callable[[], str], entropy: int | None = None) -> RetryInput:
     native = None
     http = None
     current: BaseException | None = error
@@ -65,10 +64,17 @@ def decide_retry(compiler: RetryCompiler, error: Exception, *, attempt: int, lim
     if reason not in _REASONS:
         reason = "unknown"
     accepted = accepted or isinstance(error, LLMProviderStartedError)
-    wire = compiler((_REASONS.index(reason), int(native.kind) + 1 if native is not None else 0,
+    return (_REASONS.index(reason), int(native.kind) + 1 if native is not None else 0,
                      int(native.extent) if native is not None else int(SubmissionExtent.NOT_SUBMITTED), status or 0, access,
                      conflict, accepted, semantic, attempt, limit,
-                     random.randrange(1_000_001) if entropy is None else entropy))
+                     random.randrange(1_000_001) if entropy is None else entropy)
+
+
+def decide_retry(compiler: RetryCompiler, error: Exception, *, attempt: int, limit: int,
+                 accepted: bool, semantic: bool, fallback: Callable[[], str],
+                 entropy: int | None = None) -> NativeRetryDecision:
+    wire = compiler(retry_input(error, attempt=attempt, limit=limit, accepted=accepted, semantic=semantic,
+                                fallback=fallback, entropy=entropy))
     kind, started, retry, delay = wire
     if (type(kind) is not int or not 0 <= kind < len(_REASONS) or type(started) is not bool or type(retry) is not bool
             or type(delay) is not int or retry and (started or not 500 <= delay <= 40_000) or not retry and delay != 0):

@@ -834,3 +834,50 @@ The logical terminal/usage path is now native owned. Residual generation
 facade failure/refresh policy and physical observer plumbing remain; the
 module-level independent private-resident gate is not yet met. No live
 activation or whole-process leak-freedom claim.
+
+## One ordinary catalogue Generation call owner
+
+Ordinary strict catalogue generation now enters one FF-lane call owner
+before preparation. It selects the exact catalogue endpoint, retains
+the catalogue generation and logical call identity, and admits just one
+retained native generation opening. The retained measurement transfers
+that identity into its immutable recovery and terminal authority. A
+terminal from another logical call cannot settle this one, even when
+endpoint and catalogue generation match.
+
+The generated GenerationCall phase permits one explicit pre-invocation
+stale-refresh credit only. Refresh requires a typed stale decision, no
+accepted or semantic evidence and an unclaimed generation. Resume
+requires a newer catalogue generation and the same endpoint, including
+the original vision requirement. Provider retry remains exclusively in
+the existing native logical retry relation. A refusal after a native
+generation opening cannot request a second opening.
+
+Generation failure is classified and logically accounted on the model
+lane. A local pre-opening refusal or a failure after a joined response
+does not manufacture an additional physical provider attempt. Normal and
+recovered success consume the call when the native logical accounting
+commits. The strict synchronous and asynchronous facades now drive
+the same observer program, instead of the previous Python endpoint and
+retry loops; the portable loops remain the independent legacy oracle.
+The separate recovery-only interface retains its existing caller
+contract. Host ABI 114, shape ABI unchanged.
+
+Verification: the actual exception-disabled host and CPython binding
+rebuilt. 220 focused/adjacent pytest passed: catalogue configuration,
+generation/compact, output recovery, strict model, initial budgets,
+usage, retry, switch and history admission. New cases cover four-shape
+sync/async success parity, native failure accounting, one refresh with
+no extra physical request, second refresh refusal, stale after a joined
+operation, and cross-call terminal substitution. Contract mypy passed
+120 source files. The new generated ModelGenerationCallPhase conforms
+to its Jacquard definition, and TLC passed both phase and bounded
+ModelGenerationCallSafety checks; six guard-removal mutants found the
+expected authorization, observation, join and exact-identity violations.
+
+Remaining: physical carrier observation/retirement and any residual
+catalogue facade admission/configuration checks must be audited against
+the service contract. The lower host retains physical stream join
+authority; the facade still drives typed physical effects. Full
+module-level independent private-resident and memory acceptance is
+not yet certified. No live activation or performance claim.
