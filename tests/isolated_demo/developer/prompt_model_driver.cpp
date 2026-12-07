@@ -1,0 +1,287 @@
+#include "../../../experiments/native_core/bootstrap/memory_checkpoint.hpp"
+#include "../../../experiments/native_core/persistence/runtime_key.hpp"
+#include "../../../experiments/native_core/execution/owner_cell.hpp"
+#include "../../../experiments/native_core/prompt/model_projection.hpp"
+#include "pal_native/model_host_port.hpp"
+#include <cstdlib>
+#include <filesystem>
+#include <iostream>
+#include <source_location>
+#include <uv.h>
+
+namespace b = pal::native_v1::bootstrap;
+namespace h = pal::native_v1::history;
+namespace p = pal::native_v1::persistence;
+namespace ir = pal::native_v1::ir;
+namespace m = pal::native_v1::model;
+namespace pr = pal::native_v1::prompt;
+namespace e = pal::native_v1::execution;
+void check(bool ok, std::source_location where = std::source_location::current()) {
+  if(!ok) {
+    std::cerr << "prompt/model composition failed at " << where.line() << '\n';
+    std::abort();
+  }
+}
+template <class T, class V> T take(V value) {
+  check(std::holds_alternative<T>(value));
+  return std::get<T>(std::move(value));
+}
+// Private fixture consumer. The owner calls actual FF producer lanes and
+// takes each receipt on libuv readiness, without Python or synchronous model
+// waits. No tools are exposed and no response can cause another operation.
+class WakeConsumer {
+  uv_loop_t loop_{};
+  struct Waiter {
+    std::function<bool()> take;
+  };
+
+public:
+  WakeConsumer() { check(uv_loop_init(&loop_) == 0); }
+  ~WakeConsumer() { check(uv_loop_close(&loop_) == 0); }
+  void wait(int fd, std::function<bool()> take_receipt) {
+    check(fd >= 0);
+    uv_poll_t watch{};
+    Waiter waiter{std::move(take_receipt)};
+    check(uv_poll_init(&loop_, &watch, fd) == 0);
+    watch.data = &waiter;
+    check(uv_poll_start(&watch, UV_READABLE, [](uv_poll_t* handle, int status, int) {
+            check(status == 0);
+            if(!static_cast<Waiter*>(handle->data)->take()) return;
+            check(uv_poll_stop(handle) == 0);
+            uv_close(reinterpret_cast<uv_handle_t*>(handle), nullptr);
+          }) == 0);
+    uv_run(&loop_, UV_RUN_DEFAULT);
+  }
+  template <class Result, class Arg> Result call(m::ModelHostPort& host, Arg argument) {
+    auto opening = host.begin_native_async(m::ModelAsyncInput(std::move(argument)));
+    check(bool(opening.status));
+    std::optional<Result> result;
+    wait(opening.fd, [&] {
+      auto got = host.take_native_async(opening.ticket);
+      check(bool(got.status));
+      if(!got.value) return false;
+      result.emplace(take<Result>(std::move(*got.value)));
+      return true;
+    });
+    check(result.has_value());
+    check(host.take_native_async(opening.ticket).status.code == m::PollCode::stale);
+    return std::move(*result);
+  }
+  b::ColdRestoreResult restore(b::MemoryCheckpoint& owner) {
+    auto opening = owner.begin_restore();
+    check(opening.code == b::MemoryCheckpointCode::ok);
+    std::optional<b::ColdRestoreResult> result;
+    wait(opening.fd, [&] {
+      auto got = owner.take_restore(opening.ticket);
+      if(!got.ready) return false;
+      check(got.transport.ok() && got.recovery);
+      result = std::move(got.recovery);
+      return true;
+    });
+    check(bool(result));
+    return std::move(*result);
+  }
+  void save(b::MemoryCheckpoint& owner, e::OwnerCell<b::ColdMemory>& memory, std::uint64_t sequence) {
+    auto opening = memory.write([&](b::ColdMemory& state) { return owner.begin_save(state, "resident_checkpoint"); });
+    check(opening.code == b::MemoryCheckpointCode::ok);
+    wait(opening.fd, [&] {
+      auto got = owner.take_save(opening.ticket);
+      if(!got.ready) return false;
+      check(got.transport.ok() && got.reply.failure.ok() && got.reply.sequence == sequence);
+      return true;
+    });
+  }
+};
+b::ColdRestoreInput descriptors() { return {{"pal:resident", {{"memory", "6", {"6"}, 100}}, p::manifest::Mode::compile, {}, {}}, {"openai_completion"}, ""}; }
+b::ColdMemory fresh() {
+  b::ColdMemory state;
+  state.records = std::make_unique<h::TurnTable>();
+  state.metadata = std::make_unique<p::memory_metadata::Owner>();
+  state.cut = std::make_unique<h::CutAuthority>(h::OwnerStamp{"private-incarnation", "empty-cut"});
+  return state;
+}
+m::MountInput mount(std::string image, std::string url) {
+  auto root = std::filesystem::path(image).parent_path();
+  return {std::move(image),
+          "endpoint",
+          "offline",
+          std::move(url),
+          "openai_completion",
+          "scope",
+          "{}",
+          "",
+          {},
+          true,
+          (root / "pal_model_default_assembly.so").string(),
+          (root / "pal_model_common_strategies.so").string()};
+}
+const std::string digest(64, 'a');
+std::uint64_t configure(m::ModelHostPort& host) {
+  m::HostEndpointFacts endpoint{"endpoint", digest, "fixture-origin"};
+  endpoint.replay_policy = m::replay::Policy{{"openai_completion", "endpoint", "offline"},
+                                             endpoint.replay_origin,
+                                             {},
+                                             {},
+                                             {},
+                                             false,
+                                             {},
+                                             m::replay::HistoryAdmission{false, false, false, false, false, false, false, false}};
+  endpoint.replay_policy->accepted.insert(endpoint.replay_policy->target);
+  endpoint.declared_levels = {"off"};
+  endpoint.replay_policy->levels.insert("off");
+  endpoint.generation_rules = m::HostGenerationRules{64, {}, std::vector<std::string>{"off"}, "off"};
+  endpoint.budget_rules = m::HostBudgetRules{4096, 4096, 4096, 4096, false};
+  endpoint.supports_vision = false;
+  endpoint.recovery_rules = m::HostRecoveryRules{false, 0, 0, 0};
+  auto catalogue = host.configure_catalog({0, {std::move(endpoint)}});
+  check(catalogue.code == m::HostCatalogCode::ok);
+  return catalogue.generation;
+}
+std::string metadata() {
+  ir::Message prompt{ir::Role::system, {ir::Text{"private fixed prompt"}}, "fixed"};
+  prompt.prompt_region = ir::Region::stable_system;
+  auto encoded = take<ir::Json>(ir::encode_message(prompt));
+  return ir::Json{{"prompt_context_state", {{"preamble_epoch", "private-epoch"}, {"stable", ir::Json::array({std::move(encoded)})}}}}.dump();
+}
+pr::ModelPreparationInput request(std::string id, h::TableNumber token, std::uint64_t generation) {
+  m::HostGenerationPolicyQuery query{
+      "endpoint", digest, generation, {64, {}, {}, {}, ir::ThinkingSelection::lowest_supported, {m::policy::Configured::selected, {}}}, {}, false, ""};
+  ir::Policy policy;
+  policy.tool_choice = "none";
+  return {{"", std::move(id), token}, std::move(query), {std::move(policy), "offline", "pal:resident", "", ""}, {0, 0, 0, 16, 0, 0, false, false, false, true}};
+}
+pr::ModelProjection capture(e::OwnerCell<b::ColdMemory>& memory, std::string id, h::TableNumber token, std::uint64_t generation) {
+  return take<pr::ModelProjection>(
+      memory.write([&](b::ColdMemory& state) { return pr::ModelProjection::capture(*state.records, request(id, token, generation)); }));
+}
+void turn(WakeConsumer& consumer, m::ModelHostPort& host, e::OwnerCell<b::ColdMemory>& memory, m::MountInput config, std::string id, std::string question,
+          bool stream, bool interject) {
+  auto gen = configure(host);
+  auto token = memory.write([&](b::ColdMemory& state) {
+    auto opening = state.records->prepare_opening(
+        id, {metadata(), h::IngressText{id + "-user", std::move(question), "{}", "user_request"}, "2026-12-07T00:00:00+00:00", std::string{}}, false);
+    check(opening.changed && bool(opening.outcome) && bool(state.records->publish(opening.ticket)));
+    return opening.token;
+  });
+  auto projected = capture(memory, id, token, gen);
+  check(!projected.reused_settled());
+  auto warm = capture(memory, id, token, gen);
+  h::TurnTable foreign;
+  check(warm.current(foreign).code == h::TableCode::stale);
+  check(warm.reused_settled() && warm.layout().leading.same_seals(projected.layout().leading) && warm.layout().active_input == projected.layout().active_input);
+  // Selecting a different history view supersedes the projection even
+  // when this active record and its semantic messages are unchanged.
+  memory.write([](b::ColdMemory& state) {
+    auto another = state.records->select_history("different-input");
+    check(bool(another.outcome));
+    return true;
+  });
+  check(memory.write([&](b::ColdMemory& state) { return projected.current(*state.records); }).code == h::TableCode::stale);
+  projected = capture(memory, id, token, gen);
+  check(!projected.reused_settled());
+  auto prepared = consumer.call<m::HostCataloguePrepared>(host, projected.preparation());
+  check(prepared.admission.code == m::HostCatalogCode::ok && prepared.prepared && prepared.prepared->input && prepared.prepared->budget.count.plan.measured &&
+        prepared.prepared->budget.count.plan.policy.count == m::budget::CountAction::local);
+  // Explicit user clarification changes R while the prepared request has
+  // not been submitted. The old owner observation must no longer be used.
+  if(interject) {
+    token = memory.write([&](b::ColdMemory& state) {
+      ir::Message next{ir::Role::user, {ir::Text{"private clarification"}}, id + "-clarification"};
+      auto value = take<ir::Json>(ir::encode_message(next)).dump();
+      auto appended = state.records->prepare_context(id, {h::ContextAppendKind::user, {{std::move(value)}}, {}, "", "null", ""}, false);
+      check(appended.changed && bool(appended.outcome) && bool(state.records->publish(appended.ticket)));
+      return appended.token;
+    });
+    check(memory.write([&](b::ColdMemory& state) { return projected.current(*state.records); }).code == h::TableCode::stale);
+    auto not_opened = memory.write([&](b::ColdMemory& state) { return projected.bind(*state.records, std::move(prepared), config, 3000, stream); });
+    check(std::get<h::TableOutcome>(not_opened).code == h::TableCode::stale);
+    auto revised = capture(memory, id, token, gen);
+    check(revised.reused_settled() && revised.layout().leading.same_seals(projected.layout().leading) &&
+          revised.layout().active_input != projected.layout().active_input);
+    projected = std::move(revised);
+    prepared = consumer.call<m::HostCataloguePrepared>(host, projected.preparation());
+    check(prepared.prepared && prepared.prepared->input);
+  }
+  auto stale_catalogue = prepared;
+  stale_catalogue.admission.code = m::HostCatalogCode::stale;
+  auto model_refusal = memory.write([&](b::ColdMemory& state) { return projected.bind(*state.records, std::move(stale_catalogue), config, 3000, stream); });
+  check(std::get<m::HostCataloguePrepared>(model_refusal).admission.code == m::HostCatalogCode::stale);
+  // The model receipt's exact active pin cannot be replaced by another
+  // measurement, even if its catalogue and output policy are equal.
+  auto unrelated = prepared;
+  unrelated.prepared->input->active_input = {};
+  auto refused = memory.write([&](b::ColdMemory& state) { return projected.bind(*state.records, std::move(unrelated), config, 3000, stream); });
+  check(std::get<m::Failure>(refused).extent == m::Extent::not_submitted);
+  auto binding = memory.write([&](b::ColdMemory& state) { return projected.bind(*state.records, std::move(prepared), std::move(config), 3000, stream); });
+  auto result = consumer.call<m::HostGenerateResult>(host, m::RetainedGenerate{take<m::GenerateOpening>(std::move(binding)), id + "-assistant", stream});
+  if(auto* failure = std::get_if<m::Failure>(&result)) std::cerr << failure->diagnostic << '\n';
+  auto opened = take<m::HostOpened>(std::move(result));
+  ir::ResponseRef answer;
+  std::string text;
+  for(unsigned i = 0; i < 1000; ++i) {
+    auto value = consumer.call<m::Observed>(host, m::AsyncObserve{opened.id, stream}).raw().value;
+    if(auto* complete = std::get_if<m::Completed>(&value)) {
+      answer = std::move(complete->response);
+      break;
+    }
+    if(auto* delta = std::get_if<m::TextDelta>(&value)) text += delta->text;
+    else {
+      if(auto* failure = std::get_if<m::Failure>(&value)) std::cerr << failure->diagnostic << '\n';
+      check(std::holds_alternative<m::Activity>(value));
+    }
+  }
+  check(answer && answer->finish_reason == ir::Finish::stop && answer->message.parts.size() == 1 &&
+        std::holds_alternative<ir::Text>(answer->message.parts.front()));
+  if(stream) check(text == std::get<ir::Text>(answer->message.parts.front()).text);
+  check(std::holds_alternative<m::Joined>(consumer.call<m::CloseResult>(host, m::AsyncClose{opened.id})));
+  // Only an actual terminal ordinary-text receipt is published. No tool,
+  // continuation, or automatic retry path is part of this fixture.
+  memory.write([&](b::ColdMemory& state) {
+    check(bool(projected.current(*state.records)));
+    auto accepted = state.records->stream_response(id, std::move(answer), false, "2026-12-07T00:00:01+00:00");
+    check(bool(accepted.outcome));
+    auto closed = state.records->prepare_record_action(id, h::CloseAction{h::CloseKind::settle}, false);
+    check(closed.changed && bool(closed.outcome) && bool(state.records->publish(closed.ticket)));
+    check(projected.current(*state.records).code == h::TableCode::stale);
+    return true;
+  });
+  check(bool(host.shutdown()));
+}
+int main(int argc, char** argv) {
+  check(argc == 4);
+  bool stream = std::string_view(argv[3]) == "stream";
+  std::error_code ec;
+  auto directory = (std::filesystem::temp_directory_path(ec) / "pal-native-prompt-model-XXXXXX").string();
+  check(!ec && ::mkdtemp(directory.data()));
+  WakeConsumer consumer;
+  {
+    auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
+    check(key.failure.ok() && key.key);
+    b::MemoryCheckpoint checkpoint(directory, std::move(*key.key), descriptors());
+    check(consumer.restore(checkpoint).code == b::ColdRestoreCode::absent);
+    e::OwnerCell<b::ColdMemory> memory(fresh());
+    m::ModelHostPort host(4);
+    check(bool(host.status()));
+    turn(consumer, host, memory, mount(argv[1], argv[2]), "first", "first question", stream, true);
+    consumer.save(checkpoint, memory, 1);
+    check(checkpoint.close().ok());
+  }
+  {
+    auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::require_existing);
+    check(key.failure.ok() && key.key);
+    b::MemoryCheckpoint checkpoint(directory, std::move(*key.key), descriptors());
+    auto restored = consumer.restore(checkpoint);
+    check(restored.code == b::ColdRestoreCode::prepared && restored.memory && restored.sequence == 1);
+    e::OwnerCell<b::ColdMemory> memory(std::move(*restored.memory));
+    m::ModelHostPort host(4);
+    check(bool(host.status()));
+    turn(consumer, host, memory, mount(argv[1], argv[2]), "second", "second question", stream, false);
+    consumer.save(checkpoint, memory, 2);
+    check(checkpoint.close().ok());
+  }
+  auto final = b::read_cold_restore(directory, descriptors());
+  check(final.code == b::ColdRestoreCode::prepared && final.memory && final.sequence == 2 && final.memory->records->index().keys.size() == 2);
+  std::filesystem::remove_all(directory, ec);
+  check(!ec);
+  std::cout << "native prompt/model checkpoint restart passed\n";
+}

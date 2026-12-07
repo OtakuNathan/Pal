@@ -1,0 +1,80 @@
+#pragma once
+#include "../history/turn_table.hpp"
+#include "pal_native/model_host_values.hpp"
+
+namespace pal::native_v1::prompt {
+// One detached projection for preparation and the subsequent retained
+// opening. The model owner remains responsible for all policy, admission,
+// provider binding and budget decisions. This value grants no effect or
+// execution authority. It contains only the already published model view.
+struct ModelProjectionInput {
+  std::string source, turn;
+  history::TableNumber active;
+  history::ProjectionScope scope = history::ProjectionScope::ordinary;
+  std::string dynamic_id;
+};
+struct ModelPreparationInput {
+  ModelProjectionInput history;
+  model::HostGenerationPolicyQuery policy;
+  model::budget::Surface surface;
+  model::budget::Limits limits;
+};
+class ModelProjection {
+  ModelProjectionInput selection_;
+  history::TableModelProjection projection_;
+  model::HostCataloguePreparation preparation_;
+
+  ModelProjection(ModelProjectionInput selection, history::TableModelProjection projection, model::HostCataloguePreparation preparation)
+      : selection_(std::move(selection)), projection_(std::move(projection)), preparation_(std::move(preparation)) {}
+
+public:
+  using Result = std::variant<ModelProjection, history::TableOutcome>;
+  // Synchronous owner-local capture; only sealed semantic pins survive.
+  [[nodiscard]] static Result capture(history::TurnTable& table, ModelPreparationInput input) {
+    auto const& selection = input.history;
+    auto projected = table.model_projection(selection.source, selection.turn, selection.active, selection.scope, selection.dynamic_id);
+    if(!projected.outcome) return projected.outcome;
+    auto const& policy = input.policy;
+    model::budget::Input budget{
+        {policy.endpoint, input.surface.logical_scope_id}, model::budget::BoundaryProfile{policy.generation, policy.digest}, "[]", projected.stable, ""};
+    budget.active_input = projected.right;
+    budget.surface = std::move(input.surface);
+    model::HostCataloguePreparation preparation{std::move(input.policy), {std::move(budget), input.limits}, false, true, true, true};
+    return ModelProjection(std::move(input.history), std::move(projected), std::move(preparation));
+  }
+  // A prepared budget is not permission to use changed history. Recheck
+  // the exact owner observation before binding the retained opening.
+  [[nodiscard]] history::TableOutcome current(history::TurnTable& table) const {
+    return table.validate_model_projection(projection_.table, projection_.selection, selection_.source, selection_.turn, projection_.active, selection_.scope);
+  }
+  [[nodiscard]] bool reused_settled() const noexcept { return projection_.reused_settled; }
+  [[nodiscard]] model::HostCataloguePreparation preparation() const { return preparation_; }
+  // A local budget is ready for the ordinary generation path only.
+  // Return the original model receipt unchanged for count/compact/refusal
+  // so the enclosing owner cannot mistake it for an admitted opening.
+  using Binding = std::variant<model::GenerateOpening, history::TableOutcome, model::HostCataloguePrepared, model::Failure>;
+  [[nodiscard]] Binding bind(history::TurnTable& table, model::HostCataloguePrepared receipt, model::MountRequest mount, std::uint32_t timeout,
+                             bool poll) const {
+    auto observed = current(table);
+    if(!observed) return observed;
+    if(receipt.admission.code != model::HostCatalogCode::ok || !receipt.admission.storage ||
+       receipt.admission.result.decision.code != model::policy::Code::ok || receipt.failure || !receipt.prepared || !receipt.prepared->input)
+      return receipt;
+    auto const& plan = receipt.prepared->budget.count.plan;
+    if(!plan.measured || plan.policy.count != model::budget::CountAction::local || (plan.policy.admission && plan.policy.admission->compact_required))
+      return receipt;
+    auto seed = std::move(*receipt.prepared->input);
+    auto const& policy = preparation_.policy;
+    if(!seed.right || !seed.catalog || seed.catalog->generation != policy.generation || seed.catalog->digest != policy.digest ||
+       seed.catalog->endpoint != policy.endpoint || seed.endpoint != policy.endpoint || seed.active_input != projection_.right ||
+       mount.endpoint() != policy.endpoint || !timeout)
+      return model::host_failure(model::FailureKind::invalid_request, model::Extent::not_submitted, "retained prompt receipt binding changed");
+    return model::GenerateOpening{std::move(seed), layout(), std::move(mount), {}, timeout, poll};
+  }
+  [[nodiscard]] model::CountProjection layout() const {
+    model::CountProjection layout{0, "[]", projection_.stable};
+    layout.active_input = projection_.right;
+    return layout;
+  }
+};
+}

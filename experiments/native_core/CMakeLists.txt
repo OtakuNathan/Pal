@@ -1381,6 +1381,12 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS)
     if(PAL_NATIVE_MODEL_NOEXCEPT)
         target_link_libraries(native_model_host_driver PRIVATE pal_native_model_compile_mode)
     endif()
+    if(TARGET pal_native_cold_restore AND PAL_NATIVE_MODEL_NOEXCEPT)
+        add_executable(native_prompt_model_driver
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/prompt_model_driver.cpp)
+        target_link_libraries(native_prompt_model_driver PRIVATE pal_native_cold_restore pal_native_model_host
+            pal_native_model_compile_mode OpenSSL::Crypto ${PAL_NATIVE_LIBUV_LIBRARY})
+    endif()
     add_test(NAME native_model_host_delay_test COMMAND native_model_host_driver --delay)
     add_test(NAME native_model_host_async_abandon_test COMMAND native_model_host_driver --async-abandon)
     set_tests_properties(native_model_host_async_abandon_test PROPERTIES

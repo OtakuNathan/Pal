@@ -75,3 +75,37 @@ does not release the GIL during access, and rejects a foreign interpreter
 or a free-threaded adapter build. No native owner thread or asynchronous
 callback touches the adapter value. This preserves the existing lifecycle
 serialization contract until that outer owner itself is migrated.
+
+### Native retained projection (History to Model)
+
+`ModelProjection` captures an already-published active record and its exact
+settled selection directly from the native History owner. Its preamble
+comes from the active record's committed prompt epoch; it does not accept
+a rebuilt preamble from the model request facade. The selection cache
+retains the native sealed batch series (not the raw record views); R-only
+publication leaves that series intact, and a closed-record publication
+invalidates it. The new capture therefore needs no settled-record scan on
+a repeated selection during an active round.
+
+One detached value supplies both the typed catalogue measurement and its
+retained wire layout. The caller must join the actual ModelHost operation
+ticket to obtain the corresponding preparation receipt, then bind it
+against the current native table, selection and active-record token.
+A stale table/selection or R mutation is a before-submission refusal.
+A clean local budget returns a typed opening; count, compact and other
+model decisions are returned unchanged. The bind also verifies the
+catalogue and measured active pin. The model owner still controls policy,
+shape, provider admission, and physical transport.
+
+The independent native consumer exercises the actual no-exception Model
+Host, History, and FF Memory checkpoint libraries using explicit
+ordinary text inputs. Both ordinary JSON and SSE fixtures verify that an
+unsubmitted measurement superseded by a user clarification is refused,
+the settled pin is reused, and the second request after an authenticated
+checkpoint restore retains the exact fixed prompt and prior conversation.
+No CPython business object participates. This is not yet the complete
+TurnProgram consumer: dynamic plugin contributions, the frozen tool
+surface, compact/count continuations and global resident lifecycle remain
+separate integration gates. Existing transport/range assembly may still
+walk sealed batch descriptors; no claim of constant-time provider wire
+construction is made.

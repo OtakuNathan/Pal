@@ -497,6 +497,17 @@ struct TableSelection {
   ProjectionFacts summary{};
   std::size_t message_count = 0;
 };
+// Exact model-facing pins from the History owner. No raw owner metadata
+// or materialized history crosses this boundary. A subsequent active
+// publication does not invalidate the settled series.
+struct TableModelProjection {
+  TableOutcome outcome{};
+  std::uint64_t table{};
+  TableNumber selection{}, active{};
+  bool reused_settled = false;
+  ir::StableBatchList stable{};
+  ir::ActiveInput right{};
+};
 struct TableControlSelection {
   TableOutcome outcome{};
   bool handoff = false, unbound_opaque = false;
@@ -1051,6 +1062,7 @@ class TurnTable final {
     std::string input;
     std::size_t record_count = 0;
     bool control_exact = false, control_handoff = false, control_unbound = false;
+    ir::BatchSeries series;
   };
   std::array<SelectionCache, 2> selections_{};
   struct SettledChecklistCache {
@@ -2187,11 +2199,48 @@ public:
     cache.epoch = settled_epoch_;
     cache.token = next_selection_++;
     cache.record_count = result.records.size();
+    cache.series = result.series;
     cache.control_exact = result.summary.control_exact;
     cache.control_handoff = result.summary.control_handoff;
     cache.control_unbound = result.summary.control_unbound_opaque;
     result.token = {cache.token};
     return result;
+  }
+  // The stable preamble is obtained from the active record's committed
+  // epoch, never reconstructed from a caller's request description.
+  [[nodiscard]] TableModelProjection model_projection(std::string const& input, std::string const& id, TableNumber token,
+                                                      ProjectionScope scope = ProjectionScope::ordinary, std::string_view dynamic_id = {}) {
+    auto projected = project_active(id, token, scope, dynamic_id);
+    if(!projected.batch.outcome) return {projected.batch.outcome};
+    if(!projected.active) return {{TableCode::schema, "missing native active projection"}};
+    auto const& record = *current_.index.find(id)->second;
+    std::vector<ir::MessageBatch> leading;
+    if(!record.preamble_epoch.empty()) {
+      auto pinned = current_.preambles.find(record.preamble_epoch);
+      if(pinned == current_.preambles.end() || !pinned->second.value->wire) return {{TableCode::schema, "missing committed prompt epoch"}};
+      leading.push_back(pinned->second.value->wire);
+    }
+    auto const& cache = selections_[projection_index(scope)];
+    bool reused = cache.token && cache.epoch == settled_epoch_ && cache.input == input && bool(cache.series);
+    if(!reused) {
+      auto selected = select_history(input, scope);
+      if(!selected.outcome) return {selected.outcome};
+    }
+    if(!cache.series) return {{TableCode::schema, "missing settled projection"}};
+    return {{}, table_id_, {cache.token}, token, reused, ir::StableBatchList(std::move(leading), cache.series), std::move(projected.active)};
+  }
+  [[nodiscard]] TableOutcome validate_model_projection(std::uint64_t table, TableNumber selection, std::string const& input, std::string const& id,
+                                                       TableNumber active, ProjectionScope scope) const {
+    if(!on_owner()) return {TableCode::wrong_owner, "foreign turn owner"};
+    if(!table || table != table_id_) return {TableCode::stale, "foreign prompt table"};
+    auto key = lookup(id);
+    if(!key.outcome) return key.outcome;
+    if(!active.value || key.token.value != active.value || current_.index.find(id)->second->turn.state != TurnState::active)
+      return {TableCode::stale, "active prompt record changed"};
+    auto const& cache = selections_[projection_index(scope)];
+    if(!selection.value || cache.token != selection.value || cache.epoch != settled_epoch_ || cache.input != input || !cache.series)
+      return {TableCode::stale, "settled prompt selection changed"};
+    return {};
   }
   [[nodiscard]] TableControlSelection control_selection(TableNumber token) const noexcept {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
@@ -4117,6 +4166,7 @@ public:
     ++epoch_;
     if(closed_change) {
       settled_epoch_ = epoch_;
+      for(auto& selection : selections_) selection.series = {};
       settled_checklist_.reset();
     }
     pending_.erase(pos);
