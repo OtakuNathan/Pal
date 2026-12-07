@@ -1992,3 +1992,58 @@ inventory as objects, persists prepared-to-committed admission, supplies
 ZoneInfo date facts and cold layout validation, and owns the existing
 offload. Native row-span publication is not completion of stage 4 or
 independent resident. No whole-stage gate, remote CI or activation.
+
+## 2026-12-07 — Native authenticated archive classification and promotion
+
+Implementation 05d4aaf5; exact isolated integration b497c2bc on 71973cc0.
+The selected resident archive now uses Portal ledger classification
+(ARCHIVE_OUTBOX_ENABLED=5). C++ authenticates the whole inventory,
+extracts only typed identity/source/timestamp spans, checks versions,
+classifies against the persisted checkpoint facts and puts an unfinished
+immutable plan first. Normal publish/covered/overlap entries carry only
+detached facts and the SHA-256 authenticated-record receipt, not the
+plaintext body. Only explicit legacy publication and late-cancellation
+verification carry an old body. The scanner structurally validates
+opaque JSON without numeric materialization, including arbitrary-size
+integer and historical Python nonfinite-number spelling.
+
+A selected prepared publication now executes native promotion under the
+outbox fence. It checks the actual authenticated predecessor digest,
+the generated Jacquard Prepared/Authorize/Committed edge and the
+checkpoint classification (including no live overlap). It durably
+changes only the state field and returns the exact revised digest before
+fallible calendar preparation; retry remains committed even after the
+original compact summary leaves the working checkpoint. Calendar
+publication and covered/cold retirement check that exact digest under
+the native directory fence. Existing committed plan handling and
+constexpr FF publication receipt pipeline remain unchanged.
+
+- Actual native extension and drivers rebuilt in
+  build/native-cutover-channel-record; 108 focused isolated pytest
+  cases passed without skips. The selected path forbids Python
+  authenticated-body decode, portable planner, state write,
+  header/digest and row encoding during normal publication/retry.
+  Tests cover explicit cold payload classification, exact state
+  replacement, stale retirement, missing checkpoint and overlap
+  refusal, and date preparation failure followed by successful
+  recovery without the original compact summary. Opaque values include
+  a 3011-digit integer and historical nonfinite spelling.
+- Five selected CTests passed. Standalone driver includes malformed
+  authenticated nested JSON inventory refusal, exact promotion and
+  stale predecessor checks. Valgrind zero memory errors and zero
+  definite/indirect/possible loss; 200 bytes still reachable.
+  Isolated mypy 116 sources clean.
+- Added archive_admission.inc generated relation with actual emitter
+  conformance, compile-time edge checks, and root TLC inventory.
+  ArchiveAdmissionPhase and ArchiveAdmissionSafety positives passed;
+  SkipCheckpoint and SkipRevision produced the intended
+  NoUnauthorizedPromotion/NoStalePromotion counterexamples. Existing
+  ArchiveRangeReceipt positive and both negative cases passed. The
+  models abstract application facts and are not proofs of arbitrary
+  runtime JSON or I/O conditions.
+
+Remaining archive adapters: stage/reset-target input authoring, key
+provisioning, calendar conversion, cold changed-file/layout validation,
+checkpoint fact delivery, and existing Python offload. Independent
+resident and whole stage 4 remain incomplete. No whole-stage gate,
+runtime activation, remote CI, or human review snapshot.

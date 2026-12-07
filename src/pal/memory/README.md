@@ -235,3 +235,15 @@ plan's original boundary and recorded-at value and proves the
 reconstructed bytes before publication. Existing unmarked tasks still
 use their explicit older codec. Calendar conversion and cold validation
 of externally changed daily files remain at the adapter boundary.
+
+Native reconciliation also owns the complete authenticated inventory and
+checkpoint classification. Its detached plan supplies only identity,
+state, mode, date timestamps, and the authenticated record digest for
+normal publication. A cold compatibility/late-cancellation entry alone
+carries its body to the existing adapter. Before date preparation, the
+native promotion operation reauthenticates the predecessor, checks the
+saved checkpoint facts and generated Prepared-to-Committed relation,
+and durably replaces only the state field. The exact revised digest
+binds the subsequent task or retirement. A stale predecessor or an
+invalid inventory cannot authorize an effect. Calendar conversion and
+old-file cold checks continue to be explicit adapter work.
