@@ -133,15 +133,23 @@ struct InterjectionProvenance {
   std::optional<std::string> conversation_text;
 };
 using InterjectionSources = std::variant<std::monostate, std::vector<InterjectionProvenance>, Json>;
+// The archive reference is a local owner fact. Preserve unknown legacy
+// fields verbatim, but give the only queried operation identity a type.
+struct SummaryArchiveRecord {
+  Json fields;
+  ConversationAnnotation compact_op_id;
+};
+using SummaryArchiveReference = std::variant<std::monostate, SummaryArchiveRecord, Json>;
 struct ConversationRecord {
   ConversationAnnotation origin, timestamp, continuity_id;
   InterjectionSources sources;
   // Old channel providers could attach these values before ingress
   // normalized the envelope. They remain opaque archival data.
   std::optional<Json> legacy_sender, source_metadata, legacy_control;
+  SummaryArchiveReference archive_reference;
   [[nodiscard]] bool present() const noexcept {
     return origin.index() != 0 || timestamp.index() != 0 || continuity_id.index() != 0 || sources.index() != 0 || legacy_sender || source_metadata ||
-           legacy_control;
+           legacy_control || archive_reference.index() != 0;
   }
 };
 inline ConversationAnnotation conversation_annotation(Json value) {
@@ -194,6 +202,23 @@ inline void export_interjection_sources(Json& fields, InterjectionSources const&
     fields["interjection_sources"] = std::move(values);
   }
 }
+inline SummaryArchiveReference import_summary_archive_reference(Json value) {
+  if(!value.is_object()) return value;
+  ConversationAnnotation identity;
+  if(auto found = value.find("compact_op_id"); found != value.end()) {
+    identity = conversation_annotation(std::move(*found));
+    value.erase(found);
+  }
+  return SummaryArchiveRecord{std::move(value), std::move(identity)};
+}
+inline void export_summary_archive_reference(Json& fields, SummaryArchiveReference const& reference) {
+  if(auto* legacy = std::get_if<Json>(&reference)) fields["conversation_history"] = *legacy;
+  else if(auto* record = std::get_if<SummaryArchiveRecord>(&reference)) {
+    auto value = record->fields;
+    export_conversation_annotation(value, "compact_op_id", record->compact_op_id);
+    fields["conversation_history"] = std::move(value);
+  }
+}
 inline void export_conversation_record(Json& fields, ConversationRecord const& record) {
   export_conversation_annotation(fields, "conversation_origin", record.origin);
   export_conversation_annotation(fields, "conversation_timestamp", record.timestamp);
@@ -202,6 +227,7 @@ inline void export_conversation_record(Json& fields, ConversationRecord const& r
   if(record.legacy_sender) fields["from_user_id"] = *record.legacy_sender;
   if(record.source_metadata) fields["source_metadata"] = *record.source_metadata;
   if(record.legacy_control) fields["control_payload"] = *record.legacy_control;
+  export_summary_archive_reference(fields, record.archive_reference);
 }
 // Diagnostics and noncanonical old record spelling are not wire authority.
 struct MessageOwnerRecord {
@@ -223,6 +249,23 @@ struct Message {
   MessageOwnerRecord owner{};
   MessageModelControls controls{};
 };
+enum class SemanticLocal { none, text_summary, native_window, generated_closure };
+inline SemanticLocal semantic_local_kind(Message const& message) noexcept {
+  // L1 settlement synthesizes an ordinary assistant text message after a
+  // closed tool exchange. The author flag belongs only to that owner.
+  if(message.role == Role::assistant && message.semantic_kind == "runtime_generated_closure" && !message.replay && message.parts.size() == 1 &&
+     std::holds_alternative<Text>(message.parts.front())) {
+    auto authored = message.metadata.find("pal_authored");
+    if(authored != message.metadata.end() && authored->is_boolean() && authored->get<bool>()) return SemanticLocal::generated_closure;
+  }
+  if(message.role != Role::assistant || message.semantic_kind != "runtime_context_summary") return SemanticLocal::none;
+  if(message.replay) return message.replay->payload.contains("_pal_compaction") ? SemanticLocal::native_window : SemanticLocal::none;
+  auto schema = message.metadata.find("schema"), kind = message.metadata.find("kind");
+  if(schema == message.metadata.end() || !schema->is_string() || *schema != "pal.compaction.continuity.v1" || kind == message.metadata.end() ||
+     !kind->is_string() || (*kind != "pal" && *kind != "bunshin"))
+    return SemanticLocal::none;
+  return SemanticLocal::text_summary;
+}
 // The legacy metadata map is the input of this converter only.
 inline Status import_conversation_record(Message& message) {
   auto import = [&](char const* key, ConversationAnnotation& destination) -> Status {
@@ -247,6 +290,14 @@ inline Status import_conversation_record(Message& message) {
   if(auto error = import_legacy("from_user_id", message.owner.conversation.legacy_sender)) return error;
   if(auto error = import_legacy("source_metadata", message.owner.conversation.source_metadata)) return error;
   if(auto error = import_legacy("control_payload", message.owner.conversation.legacy_control)) return error;
+  auto kind = semantic_local_kind(message);
+  if(kind == SemanticLocal::text_summary || kind == SemanticLocal::native_window) {
+    if(auto found = message.metadata.find("conversation_history"); found != message.metadata.end()) {
+      if(message.owner.conversation.archive_reference.index() != 0) return Error{ErrorKind::schema, "duplicate conversation archive reference"};
+      message.owner.conversation.archive_reference = import_summary_archive_reference(std::move(*found));
+      message.metadata.erase(found);
+    }
+  }
   if(auto found = message.metadata.find("interjection_sources"); found != message.metadata.end()) {
     if(message.owner.conversation.sources.index() != 0) return Error{ErrorKind::schema, "duplicate interjection provenance"};
     message.owner.conversation.sources = import_interjection_sources(std::move(*found));
@@ -309,23 +360,6 @@ inline bool authored_runtime_artifact(Message const& message) noexcept {
 inline bool runtime_artifact_field(std::string_view key) noexcept {
   return key == "delivery_failed" || key == "event_id" || key == "event_kind" || key == "origin_turn" || key == "session_id" || key == "source" ||
          key == "observation_id" || key == "source_revision" || key == "opening_turn_id";
-}
-enum class SemanticLocal { none, text_summary, native_window, generated_closure };
-inline SemanticLocal semantic_local_kind(Message const& message) noexcept {
-  // L1 settlement synthesizes an ordinary assistant text message after a
-  // closed tool exchange. The author flag belongs only to that owner.
-  if(message.role == Role::assistant && message.semantic_kind == "runtime_generated_closure" && !message.replay && message.parts.size() == 1 &&
-     std::holds_alternative<Text>(message.parts.front())) {
-    auto authored = message.metadata.find("pal_authored");
-    if(authored != message.metadata.end() && authored->is_boolean() && authored->get<bool>()) return SemanticLocal::generated_closure;
-  }
-  if(message.role != Role::assistant || message.semantic_kind != "runtime_context_summary") return SemanticLocal::none;
-  if(message.replay) return message.replay->payload.contains("_pal_compaction") ? SemanticLocal::native_window : SemanticLocal::none;
-  auto schema = message.metadata.find("schema"), kind = message.metadata.find("kind");
-  if(schema == message.metadata.end() || !schema->is_string() || *schema != "pal.compaction.continuity.v1" || kind == message.metadata.end() ||
-     !kind->is_string() || (*kind != "pal" && *kind != "bunshin"))
-    return SemanticLocal::none;
-  return SemanticLocal::text_summary;
 }
 inline bool semantic_local_field(SemanticLocal kind, std::string_view key) noexcept {
   if(kind == SemanticLocal::generated_closure) return key == "pal_authored";

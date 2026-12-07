@@ -109,15 +109,23 @@ inline TableOutcome project_archive_turn(ArchiveProjection& projection, std::str
     message_ids.insert(message.message_id);
     if(message.semantic_kind == "runtime_context_summary") {
       if(projection.compact_ids) {
-        auto history = message.metadata.find("conversation_history");
-        if(history != message.metadata.end()) {
-          if(!history->is_object()) return {TableCode::schema, "invalid archive summary reference"};
-          auto id = history->find("compact_op_id");
-          if(id != history->end()) {
-            // Legacy non-string scalars cannot match an outbox's string ID.
-            // Containers previously made the set construction fail.
-            if(id->is_object() || id->is_array()) return {TableCode::schema, "invalid archive summary reference"};
-            if(id->is_string()) projection.compact_ids->insert(id->get<std::string>());
+        auto const& archive = message.owner.conversation.archive_reference;
+        if(auto* typed = std::get_if<ir::SummaryArchiveRecord>(&archive)) {
+          if(auto* identity = std::get_if<std::string>(&typed->compact_op_id)) projection.compact_ids->insert(*identity);
+          else if(auto* legacy = std::get_if<ir::Json>(&typed->compact_op_id); legacy && (legacy->is_object() || legacy->is_array()))
+            return {TableCode::schema, "invalid archive summary reference"};
+        } else {
+          if(std::holds_alternative<ir::Json>(archive)) return {TableCode::schema, "invalid archive summary reference"};
+          // A legacy unclassified summary keeps the original field rather
+          // than weakening model admission by treating it as owner data.
+          auto history = message.metadata.find("conversation_history");
+          if(history != message.metadata.end()) {
+            if(!history->is_object()) return {TableCode::schema, "invalid archive summary reference"};
+            auto id = history->find("compact_op_id");
+            if(id != history->end()) {
+              if(id->is_object() || id->is_array()) return {TableCode::schema, "invalid archive summary reference"};
+              if(id->is_string()) projection.compact_ids->insert(id->get<std::string>());
+            }
           }
         }
       }

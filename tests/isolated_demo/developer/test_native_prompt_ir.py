@@ -176,6 +176,33 @@ def test_legacy_channel_and_continuity_annotations_do_not_enter_semantic_ir(driv
     assert run(driver, "semantic_request", payload)["messages"][0] == {**record, "metadata": {}}
 
 
+@pytest.mark.parametrize("archive", [
+    {"compact_op_id": "op", "ranges": [{"path": "opaque", "record_count": 3}], "future": {"opaque": True}},
+    {"compact_op_id": None}, {"compact_op_id": False}, {"compact_op_id": []}, {}, None, ["legacy"],
+])
+@pytest.mark.parametrize("native_window", [False, True])
+def test_summary_archive_reference_is_a_durable_owner_record(driver, archive, native_window):
+    replay = ReplayEnvelope(WireShape.OPENAI_RESPONSE, "ep", "model",
+                            {"output": [{"type": "compaction", "encrypted_content": "opaque"}], "_pal_compaction": {"version": 1}}) if native_window else None
+    msg = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("summary"),), message_id="summary",
+                       semantic_kind="runtime_context_summary", replay=replay)
+    payload = request_to_payload(LLMRequestIR((msg,), (), GenerationPolicyIR(128)))
+    metadata = {} if native_window else {"schema": "pal.compaction.continuity.v1", "kind": "pal"}
+    payload["messages"][0]["metadata"] = metadata
+    semantic = run(driver, "semantic_request", payload)
+    record = {**payload["messages"][0], "metadata": {**metadata, "conversation_history": archive}}
+    payload["messages"][0] = record
+    assert run(driver, "messages", [record]) == [record]
+    assert run(driver, "request", payload) == payload
+    assert run(driver, "semantic_request", payload) == semantic
+    # No new local-data privilege is granted to arbitrary message roles or
+    # an unclassified summary.
+    unclassified = {**record, "semantic_kind": "ordinary", "metadata": {"conversation_history": archive}}
+    payload["messages"][0] = unclassified
+    assert run(driver, "messages", [unclassified]) == [unclassified]
+    assert run(driver, "semantic_request", payload)["messages"][0]["metadata"] == unclassified["metadata"]
+
+
 def test_native_boundary_rejects_invalid_authority_and_numeric_loss(driver):
     source = message_to_payload(messages()[3]); source["role"] = "user"
     run(driver, "messages", [source], valid=False)

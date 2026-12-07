@@ -45,7 +45,8 @@ def test_native_archive_capture_is_bound_to_complete_snapshot_without_ir(
     memory.l1_store.turns.append(L1TurnIR(
         "summary-turn", (LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("private summary"),),
                                       message_id="summary", semantic_kind="runtime_context_summary",
-                                      metadata={"conversation_history": {"compact_op_id": "operation"}}),),
+                                      metadata={"schema": "pal.compaction.continuity.v1", "kind": "pal",
+                                                "conversation_history": {"compact_op_id": "operation"}}),),
         L1TurnState.SETTLED))
     memory.history_root.owner_state()
     port = MemoryRuntimeStatePort(memory)
@@ -100,12 +101,14 @@ def test_archive_projection_refusal_retains_complete_checkpoint(
 
 
 @pytest.mark.parametrize("history", [None, [], {"compact_op_id": []}])
-def test_malformed_summary_index_does_not_refuse_complete_checkpoint(table_factory, history):
+@pytest.mark.parametrize("classified", [False, True])
+def test_malformed_summary_index_does_not_refuse_complete_checkpoint(table_factory, history, classified):
     memory = _memory(table_factory)
     memory.l1_store.turns.append(L1TurnIR(
         "summary-turn", (LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("summary text"),),
                                      message_id="summary", semantic_kind="runtime_context_summary",
-                                     metadata={"conversation_history": history}),),
+                                     metadata={"conversation_history": history, **(
+                                         {"schema": "pal.compaction.continuity.v1", "kind": "pal"} if classified else {})}),),
         L1TurnState.SETTLED))
     port = MemoryRuntimeStatePort(memory)
     expected = port.snapshot_state()
