@@ -397,10 +397,6 @@ struct RememberUsage {
   Tokens tokens;
   ir::ResponseRef response_pin{};
 };
-struct RememberTerminalUsage {
-  UsagePrefix prefix;
-  ir::ResponseRef response;
-};
 struct TerminalUsageReceipt {
   Reply reply;
   bool published = false;
@@ -629,6 +625,7 @@ using HostRecoveryProgramStarted = std::variant<HostNumber, Failure>;
 // physical generation has joined. LENGTH hands off to the same recovery owner.
 struct HostGenerationSettled {
   bool accepted;
+  budget::TerminalUsageReceipt usage{};
 };
 using HostGenerationSettlement = std::variant<HostGenerationSettled, HostNumber, Failure>;
 struct HostRecoveryProgramAdvance {
@@ -647,6 +644,7 @@ struct HostRecoveryFinished {
   std::uint8_t event = 0; // none / succeeded / exhausted; observer only
   bool escalated = false;
   std::uint64_t attempt = 0, upper = 0;
+  budget::TerminalUsageReceipt usage{};
 };
 using HostRecoveryProgramResult = std::variant<HostOpened, HostRecoveryProposed, HostRecoveryFinished, Failure>;
 struct HostAux {

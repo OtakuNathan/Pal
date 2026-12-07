@@ -1048,16 +1048,6 @@ inline PyObject* usage_value(m::budget::UsagePrefix prefix) {
   return item;
 }
 }
-template <> struct py_backend::converter<::pal::native_v1::model::budget::RememberTerminalUsage> {
-  static optional<::pal::native_v1::model::budget::RememberTerminalUsage> from(context_t& ctx, PyObject* value) {
-    using namespace model_host_py_detail;
-    if(!tuple(value, 2)) return {};
-    auto* prefix = read_usage(PyTuple_GET_ITEM(value, 0));
-    auto response = converter<ir::ResponseRef>::from(ctx, PyTuple_GET_ITEM(value, 1));
-    if(!prefix || !response) return {};
-    return m::budget::RememberTerminalUsage{*prefix, std::move(*response)};
-  }
-};
 template <> struct py_backend::converter<::pal::native_v1::model::budget::RememberUsage> {
   static optional<::pal::native_v1::model::budget::RememberUsage> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;
@@ -2553,7 +2543,9 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryPr
 template <> struct py_backend::converter<::pal::native_v1::model::HostGenerationSettlement> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostGenerationSettlement value) {
     using namespace model_host_py_detail;
-    if(auto* settled = std::get_if<m::HostGenerationSettled>(&value)) return tagged(0, PyBool_FromLong(settled->accepted));
+    if(auto* settled = std::get_if<m::HostGenerationSettled>(&value))
+      return tagged(0, history_py_detail::checked(
+                           Py_BuildValue("(ON)", settled->accepted ? Py_True : Py_False, converter<m::budget::TerminalUsageReceipt>::to(ctx, settled->usage))));
     if(auto* id = std::get_if<m::HostNumber>(&value)) return tagged(2, number(id->value));
     return tagged(1, failure(ctx, std::get<m::Failure>(value)));
   }
@@ -2598,8 +2590,9 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryPr
                            converter<pal_live::RecoveryGenerationCommand>::to(ctx, std::move(command)), response(std::move(proposed->previous)))));
     }
     if(auto* finished = std::get_if<m::HostRecoveryFinished>(&value))
-      return tagged(4, history_py_detail::checked(Py_BuildValue("(NiONN)", response(std::move(finished->result)), static_cast<int>(finished->event),
-                                                                finished->escalated ? Py_True : Py_False, number(finished->attempt), number(finished->upper))));
+      return tagged(4, history_py_detail::checked(Py_BuildValue("(NiONNN)", response(std::move(finished->result)), static_cast<int>(finished->event),
+                                                                finished->escalated ? Py_True : Py_False, number(finished->attempt), number(finished->upper),
+                                                                converter<m::budget::TerminalUsageReceipt>::to(ctx, finished->usage))));
     return tagged(1, failure(ctx, std::get<m::Failure>(value)));
   }
 };

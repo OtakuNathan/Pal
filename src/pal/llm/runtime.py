@@ -2236,7 +2236,7 @@ class LLMRuntime:
                         self.last_projection_receipt = receipt
                         if (facts := _CALL_FACTS.get()) is not None:
                             facts["projection_receipt"] = receipt
-                    if not self._semantic_generation_owner():
+                    if self._selection_store() is None and not self._semantic_generation_owner():
                         self._remember_usage(endpoint, effective, response, prepared.usage_prefix)
                     return self._success(endpoint, response, projection_receipt=receipt)
                 except LLMEndpointSpecStaleError as exc:
@@ -2578,7 +2578,7 @@ class LLMRuntime:
                         self.last_projection_receipt = receipt
                         if (facts := _CALL_FACTS.get()) is not None:
                             facts["projection_receipt"] = receipt
-                    if not self._semantic_generation_owner():
+                    if self._selection_store() is None and not self._semantic_generation_owner():
                         self._remember_usage(endpoint, effective, completed, prepared.usage_prefix)
                     self._record_success(endpoint, completed)
                     self.last_endpoint_id = endpoint.endpoint_id
@@ -3740,23 +3740,6 @@ class LLMRuntime:
         return exc
 
     def _remember_usage(self, endpoint, request, response, prefix: NativeUsagePrefix | None = None):
-        if self._selection_store() is not None:
-            # The preparation owner retains a prefix only for a scoped,
-            # eligible generation. The exact terminal determines publication.
-            if prefix is None:
-                return
-            invoker = self.endpoint_invoker
-            assert isinstance(invoker, ShapeEndpointInvoker)
-            host = invoker.native_model_host
-            if host is None:
-                self._emit("llm_native_budget_boundary_refused", endpoint=endpoint, reason="missing_owner")
-                return
-            try:
-                host.remember_catalogue_terminal(endpoint.endpoint_id, request, response, prefix)
-            except (NativeBudgetError, NativeModelMountError) as exc:
-                # A joined response is not failed by an advisory cache refusal.
-                self._emit("llm_native_budget_boundary_refused", endpoint=endpoint, reason=exc.code.name.lower())
-            return
         usage = response.usage
         if (response.provider_response_count != 1 or request.metadata.get("compaction_policy")
                 or usage.usage_anomaly or response.finish_reason not in {LLMFinishReason.STOP, LLMFinishReason.TOOL_CALLS, LLMFinishReason.LENGTH}
@@ -4075,6 +4058,8 @@ class LLMRuntime:
             decision = host.finish_catalogue_generation(first, recovery_intent(request, authorized_output_ceiling),
                                                         allow_discarded_retry=allow_discarded_retry)
             if isinstance(decision, NativeGenerationSettled):
+                if decision.usage.code != BudgetCode.OK:
+                    self._emit("llm_native_budget_boundary_refused", endpoint=endpoint, reason=decision.usage.code.name.lower())
                 if not decision.accepted:
                     raise _accounted_response_error(endpoint, first)
                 return replace(first, native_generation_terminal=None), False
@@ -4105,6 +4090,8 @@ class LLMRuntime:
                     yield from join_native_recovery_count(host, effect, poll=poll_native, control=control)
                     continue
                 if isinstance(effect, NativeRecoveryFinished):
+                    if effect.usage.code != BudgetCode.OK:
+                        self._emit("llm_native_budget_boundary_refused", endpoint=endpoint, reason=effect.usage.code.name.lower())
                     if effect.event == 1:
                         self._emit("llm_output_limit_recovery_succeeded", endpoint=endpoint,
                                    stage="escalate" if effect.escalated else "continue",

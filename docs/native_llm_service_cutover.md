@@ -761,3 +761,33 @@ native implementation effects.
 
 Remaining: logical settlement after optional recovery, exact usage boundary
 and success accounting, and module-level acceptance. No live activation.
+
+## Usage boundary follows the native logical generation terminal
+
+The strict catalogue measurement retains its exact usage prefix inside the
+native recovery/terminal binding instead of returning a prefix capsule to
+Python. The immutable prefix remains the original one as recovery appends
+new measurement facts. Normal completion publishes inside joined terminal
+settlement; LENGTH publishes only on final native recovery settlement,
+using the transaction's exact final response. Multi-response, missing
+usage, anomalous and ineligible terminals do not publish. A changed
+catalogue reports an advisory refusal without rewriting a successfully
+joined provider response. The former independent catalogue publication
+Portal operation was removed. Python observes the typed publication
+receipt; the portable usage boundary implementation remains independent.
+Host ABI 112; shape ABI unchanged.
+
+The actual exception-disabled native host and resident image rebuilt.
+131 focused/adjacent pytest passed, including four-shape sync/async
+portable usage-delta parity, missing usage, attempted pre-join
+settlement, refreshed catalogue before settlement, and scoped recovery
+with single versus multiple physical responses. Contract mypy passed
+(120 source files); rebuilt exception-disabled native budget-book CTest
+passed. Both generated HostStream and RecoveryTransaction relations
+conform. TLC passed CatalogueTerminalUsageSafety, a bounded product of
+those relations; five guard-removal mutants demonstrate counterexamples
+for unjoined, premature, stale, multiple-response and missing-usage
+publication.
+
+Remaining: native logical success accounting and residual generation
+facade decisions, and whole-module acceptance. No live activation.

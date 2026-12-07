@@ -584,13 +584,14 @@ def test_catalogue_generation_compact_verdict_is_native(native_module, tmp_path,
         oracle.close()
 
 
-@pytest.mark.parametrize("shape,provider,omit_usage,async_generation,early_reject", [
-    (shape, provider, omit, asynchronous, False)
+@pytest.mark.parametrize("shape,provider,omit_usage,async_generation,early_reject,stale_catalog", [
+    (shape, provider, omit, asynchronous, False, False)
     for shape, provider in (("openai_response", "openai"), ("openai_completion", "openai"),
                             ("anthropic_messages", "anthropic"), ("gemini_interactions", "google"))
     for omit in (False, True) for asynchronous in (False, True)
-] + [("openai_response", "openai", False, True, True)])
-def test_catalogue_terminal_usage_matches_portable(native_module, tmp_path, monkeypatch, shape, provider, omit_usage, async_generation, early_reject):
+] + [("openai_response", "openai", False, True, True, False),
+     ("openai_response", "openai", False, True, False, True)])
+def test_catalogue_terminal_usage_matches_portable(native_module, tmp_path, monkeypatch, shape, provider, omit_usage, async_generation, early_reject, stale_catalog):
     from dataclasses import replace
     from pal.llm.ir import LLMFinishReason, WireShape
     from tests.test_model_switch import Settings
@@ -617,29 +618,30 @@ def test_catalogue_terminal_usage_matches_portable(native_module, tmp_path, monk
                         endpoint_invoker=ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=lambda _: "fixture")))
     request = LLMRequestIR((LLMMessageIR(MessageRole.USER, (TextPartIR("hello"),), message_id="u"),),
                            (), GenerationPolicyIR(128), logical_scope_id="usage")
-    publications = []
-    remember = host.remember_catalogue_terminal
-
-    def observe(endpoint, effective, response, prefix):
-        published = remember(endpoint, effective, response, prefix)
-        publications.append((endpoint, effective, response, prefix, published))
-        return published
-
     try:
         import asyncio
         from pal.llm.contracts import collect_generation
         from pal.llm.native_model_service import NativeGenerationSettled
         monkeypatch.setattr(host, "remember_budget", forbidden)
-        monkeypatch.setattr(host, "remember_catalogue_terminal", observe)
+        assert not hasattr(host._require(), "remember_terminal_usage")
+        monkeypatch.setattr(native, "_remember_usage", forbidden)
+        budget = host.catalogue_budget_receipt
+        def observe_budget(*args, **kwargs):
+            receipt = budget(*args, **kwargs)
+            assert receipt.usage_prefix is None
+            return receipt
+        monkeypatch.setattr(host, "catalogue_budget_receipt", observe_budget)
         monkeypatch.setattr(host, "start_recovery_program", forbidden)
         monkeypatch.setattr(native, "_recover_length_program", forbidden)
         settlements = []
         finish = host.finish_catalogue_generation
         def settle(first, intent, **kwargs):
             assert first.native_generation_terminal is not None
+            if stale_catalog:
+                native.refresh_llm_endpoints()
             result = finish(first, intent, **kwargs)
             assert isinstance(result, NativeGenerationSettled) and result.accepted
-            settlements.append(first.message.message_id)
+            settlements.append(result.usage)
             with pytest.raises((TypeError, RuntimeError)):
                 finish(first, intent, **kwargs)
             return result
@@ -664,29 +666,23 @@ def test_catalogue_terminal_usage_matches_portable(native_module, tmp_path, monk
             failed = asyncio.run(collect_generation(native.generate(request)))
             assert failed.response.finish_reason is LLMFinishReason.ERROR
             assert failed.response.native_generation_terminal is None
-            assert len(rejected) == 1 and not publications and not settlements
+            assert len(rejected) == 1 and not settlements
             assert len(fixture.requests) == before + 1
             return
         right = asyncio.run(collect_generation(native.generate(request))) if async_generation else native._generate_response(request)
         assert left.response.finish_reason is right.response.finish_reason is LLMFinishReason.STOP
         assert len(settlements) == 1 and right.response.native_generation_terminal is None
-        assert len(publications) == 1 and publications[0][-1] is not omit_usage
+        assert settlements[0].published is (not omit_usage and not stale_catalog)
+        assert settlements[0].code is (BudgetCode.STALE_CATALOG if stale_catalog else BudgetCode.OK)
         expected_tokens = 0 if omit_usage else 13
         assert right.response.usage.input_tokens + right.response.usage.output_tokens == expected_tokens
         next_user = LLMMessageIR(MessageRole.USER, (TextPartIR("next"),), message_id="next")
         for runtime, first in ((oracle, left), (native, right)):
             follow = replace(request, messages=(*request.messages, first.response.message, next_user))
             prepared = runtime._compile_request(source, follow, count_native=False)
-            assert prepared.budget_details["budget_source"] == ("local" if omit_usage else "usage_delta")
-            assert prepared.budget_details["baseline_tokens"] == expected_tokens
-        endpoint_id, effective, response, prefix, _ = publications[0]
-        native.refresh_llm_endpoints()
-        if omit_usage:
-            assert remember(endpoint_id, effective, response, prefix) is False
-        else:
-            with pytest.raises(NativeBudgetError) as stale:
-                remember(endpoint_id, effective, response, prefix)
-            assert stale.value.code is BudgetCode.STALE_CATALOG
+            skipped = omit_usage or (runtime is native and stale_catalog)
+            assert prepared.budget_details["budget_source"] == ("local" if skipped else "usage_delta")
+            assert prepared.budget_details["baseline_tokens"] == (0 if skipped else expected_tokens)
     finally:
         native.close()
         oracle.close()

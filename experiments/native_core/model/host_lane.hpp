@@ -1070,9 +1070,12 @@ public:
     if(!admission && admission.code != RegistryCode::missing) return {budget::Code::closed, "native model registry not accepting budget"};
     return budgets_.write([input = std::move(input)](budget::Book& book) mutable { return book.remember(std::move(input)); });
   }
-  budget::TerminalUsageReceipt remember_terminal_usage(budget::RememberTerminalUsage input) {
-    if(!input.prefix || !input.response || !input.prefix->catalogue) return {{budget::Code::invalid, "missing native terminal usage authority"}};
-    auto const& response = *input.response;
+
+private:
+  budget::TerminalUsageReceipt remember_terminal_usage(budget::UsagePrefix prefix, ir::ResponseRef terminal) {
+    if(!prefix) return {};
+    if(!terminal || !prefix->catalogue) return {{budget::Code::invalid, "missing native terminal usage authority"}};
+    auto const& response = *terminal;
     auto const& usage = response.usage;
     auto reported = [&](std::string_view field, std::int64_t tokens) {
       return std::ranges::find(usage.reported_fields, field) != usage.reported_fields.end() ||
@@ -1083,13 +1086,15 @@ public:
        !reported("input_tokens", usage.input_tokens) || !reported("output_tokens", usage.output_tokens))
       return {};
     if(usage.input_tokens < 0 || usage.output_tokens < 0) return {{budget::Code::limit, "native terminal usage outside token range"}};
-    auto catalogue = *input.prefix->catalogue;
-    if(!catalog_current(catalogue, input.prefix->key.endpoint)) return {{budget::Code::stale_catalog, "native endpoint catalogue generation changed"}};
+    auto catalogue = *prefix->catalogue;
+    if(!catalog_current(catalogue, prefix->key.endpoint)) return {{budget::Code::stale_catalog, "native endpoint catalogue generation changed"}};
     auto tokens = static_cast<std::uint64_t>(usage.input_tokens) + static_cast<std::uint64_t>(usage.output_tokens);
-    auto result = remember_usage(
-        {std::move(input.prefix), budget::BoundaryProfile{catalogue.generation, std::move(catalogue.digest)}, {}, tokens, std::move(input.response)});
+    auto result =
+        remember_usage({std::move(prefix), budget::BoundaryProfile{catalogue.generation, std::move(catalogue.digest)}, {}, tokens, std::move(terminal)});
     return {result, bool(result)};
   }
+
+public:
   budget::Reply remember_usage(budget::RememberUsage input) {
     if(!input.prefix) return {budget::Code::invalid, "missing measured usage prefix"};
     auto admission = registry_.bind(input.prefix->key.endpoint).status();
@@ -1215,7 +1220,8 @@ public:
        !input.first.response)
       return host_failure(FailureKind::invalid_request, Extent::unknown, "invalid native joined generation terminal");
     auto reason = input.first.response->finish_reason;
-    if(reason != ir::Finish::length) return HostGenerationSettled{reason != ir::Finish::error};
+    if(reason != ir::Finish::length)
+      return HostGenerationSettled{reason != ir::Finish::error, remember_terminal_usage(binding->usage_prefix(), input.first.response)};
     auto started = start_recovery_program(std::move(input));
     if(auto* error = std::get_if<Failure>(&started)) return std::move(*error);
     return std::get<HostNumber>(started);
@@ -1280,6 +1286,7 @@ public:
     auto step = program->transaction.step();
     if(step.action == Action::original || step.action == Action::complete) {
       auto result = HostRecoveryFinished{std::move(program->transformed)};
+      result.usage = remember_terminal_usage(program->binding->usage_prefix(), program->transaction.current_response());
       recovery_programs_.erase(id.value);
       done(std::move(result));
       return;
@@ -1333,6 +1340,7 @@ public:
         auto event = step.action == Action::merge_success ? 1 : step.action == Action::merge_exhausted ? 2 : 0;
         auto finished = HostRecoveryFinished{std::move(*completed), static_cast<std::uint8_t>(event), program->transaction.escalated() && step.attempt == 0,
                                              step.attempt, step.upper};
+        finished.usage = remember_terminal_usage(program->binding->usage_prefix(), program->transaction.current_response());
         recovery_programs_.erase(id.value);
         done(std::move(finished));
         return;
@@ -3030,11 +3038,6 @@ public:
   budget::Reply remember_budget(budget::Remember value) noexcept {
     return wait<budget::Reply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.remember_budget(std::move(value))); },
                                {budget::Code::closed, "native model host closed"}, {budget::Code::capacity, "native model host queue full"});
-  }
-  budget::TerminalUsageReceipt remember_terminal_usage(budget::RememberTerminalUsage value) noexcept {
-    return wait<budget::TerminalUsageReceipt>(
-        [value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.remember_terminal_usage(std::move(value))); },
-        {{budget::Code::closed, "native model host closed"}}, {{budget::Code::capacity, "native model host queue full"}});
   }
   budget::Reply remember_usage(budget::RememberUsage value) noexcept {
     return wait<budget::Reply>([value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.remember_usage(std::move(value))); },

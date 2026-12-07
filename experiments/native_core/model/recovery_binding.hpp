@@ -174,6 +174,7 @@ public:
     return physically_joined_ && !active_ticket_ && latest_ticket_ == ticket && recognizes(std::move(response));
   }
   bool catalogue_owned() const noexcept { return catalogue_owned_; }
+  budget::UsagePrefix usage_prefix() const noexcept { return budget_facts_ ? budget_facts_->usage : budget::UsagePrefix{}; }
   bool root_matches(ir::ResponseRef value) const noexcept { return bool(root_) && root_ == value; }
   BoundService service() const noexcept { return service_; }
   ir::RequestRef origin() const noexcept { return origin_.request; }

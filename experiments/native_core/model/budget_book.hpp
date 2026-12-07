@@ -153,6 +153,7 @@ struct RecoveryFacts {
   bool matched, surface_nonempty;
   std::optional<HostRecoveryRules> rules{};
   std::optional<RetainedBudgetContext> context{};
+  UsagePrefix usage{};
 };
 inline bool prefix_matches(Sequence const& current, Sequence const& prefix) noexcept {
   if(current.count < prefix.count) return false;
@@ -654,16 +655,18 @@ public:
     auto estimate = growth;
     if(!add(estimate, baseline)) return reply_error(limit());
     auto result = Reply{Code::ok, {}, estimate, growth, baseline, matched, size.image, native_window(value.sequence), value.stable_prepared};
-    RecoveryFactsRef recovery;
-    if(retain_recovery)
-      recovery = std::make_shared<RecoveryFacts const>(RecoveryFacts{value.sequence, std::get<Size>(extra), start, baseline, matched,
-                                                                     (!matched && !ir::tool_definitions(value.request->tools).empty()) || !instructions.empty(),
-                                                                     rules, std::move(context)});
     UsagePrefix prefix;
     if(retain_usage && !boundary_empty(bk.identity)) {
-      prefix = std::make_shared<const UsageFacts>(UsageFacts{key, std::move(value.sequence), value.request->tools, value.request->policy.reasoning_context,
-                                                             value.request->request_instructions, partition(value.request->policy),
-                                                             policy ? policy->catalog : std::nullopt});
+      prefix = std::make_shared<const UsageFacts>(UsageFacts{key, retain_recovery ? value.sequence : std::move(value.sequence), value.request->tools,
+                                                             value.request->policy.reasoning_context, value.request->request_instructions,
+                                                             partition(value.request->policy), policy ? policy->catalog : std::nullopt});
+    }
+    RecoveryFactsRef recovery;
+    if(retain_recovery) {
+      const bool catalogue = context.has_value();
+      recovery = std::make_shared<RecoveryFacts const>(RecoveryFacts{std::move(value.sequence), std::get<Size>(extra), start, baseline, matched,
+                                                                     (!matched && !ir::tool_definitions(value.request->tools).empty()) || !instructions.empty(),
+                                                                     rules, std::move(context), catalogue ? std::move(prefix) : UsagePrefix{}});
     }
     commit_recipe(std::move(key), std::move(value.recipe));
     return {result, std::move(value.request), std::move(bk.key.endpoint), std::move(prefix), std::move(active), std::move(recovery)};

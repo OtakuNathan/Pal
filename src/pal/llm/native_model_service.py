@@ -1049,8 +1049,15 @@ class NativeRecoveryProposal:
 
 
 @dataclass(frozen=True, slots=True)
+class NativeTerminalUsage:
+    code: BudgetCode
+    published: bool
+
+
+@dataclass(frozen=True, slots=True)
 class NativeGenerationSettled:
     accepted: bool
+    usage: NativeTerminalUsage
 
 
 @dataclass(frozen=True, slots=True)
@@ -1060,6 +1067,7 @@ class NativeRecoveryFinished:
     escalated: bool
     attempt: int
     upper: int
+    usage: NativeTerminalUsage
 
 
 RecoveryStep = tuple[int, int, int, int]
@@ -1213,7 +1221,6 @@ class NativeModelBinding(Protocol):
     def plan_count_request(self, value: tuple[BudgetValue, BudgetLimits]) -> BudgetPlanValue: ...
     def plan_generation_budget(self, value: tuple[BudgetValue, BudgetLimits]) -> tuple[BudgetPlanValue, object | None]: ...
     def remember_usage(self, value: tuple[object, object, int, NativeBoundaryValue]) -> BudgetReceiptValue: ...
-    def remember_terminal_usage(self, value: tuple[object, object]) -> tuple[BudgetReceiptValue, bool]: ...
     def remember_budget(self, value: tuple[BudgetValue, object, int]) -> BudgetReceiptValue: ...
     def synchronize_left(self, value: tuple[tuple[str, str, int], str, tuple[object, ...]]) -> tuple[int, str, int, int]: ...
     def next(self, number: int) -> Tagged: ...
@@ -1713,7 +1720,9 @@ class NativeModelHost:
             self.owns_recovery_program = self.owns_recovery_budget and binding_module.MODEL_RECOVERY_PROGRAM_ENABLED == 1
         except AttributeError:
             self.owns_recovery_program = False
-        self.owns_generation_terminal = self.owns_recovery_program and callable(getattr(self._binding, "finish_catalogue_generation", None))
+        self.owns_generation_terminal = (self.owns_recovery_program
+            and getattr(binding_module, "MODEL_GENERATION_USAGE_OWNER_ENABLED", 0) == 1
+            and callable(getattr(self._binding, "finish_catalogue_generation", None)))
         self.resolve_effort_setting: Callable[[EffortSettingInput], EffortSettingDecision] | None
         try:
             self.resolve_effort_setting = binding_module.resolve_effort_setting
@@ -2206,7 +2215,8 @@ class NativeModelHost:
         # Reject the typed measurement before interpreting any successful input.
         if measured[0] != BudgetCode.OK:
             return self._budget_receipt(measured)
-        need_usage = bool(retain_usage and self.retains_usage_prefix and boundary)
+        # Catalogue generation keeps the measured prefix on its native owner.
+        need_usage = bool(retain_usage and self.retains_usage_prefix and boundary and not self.owns_generation_terminal)
         if (usage is not None) != need_usage or (seed is not None) != retain_generate:
             raise NativeBudgetError(BudgetCode.INVALID, "native catalogue preparation omitted or added retained input")
         action = BudgetCountAction(count)
@@ -2289,19 +2299,6 @@ class NativeModelHost:
         if code != BudgetCode.OK:
             raise NativeBudgetError(BudgetCode(code), "required count unavailable" if code == BudgetCode.INVALID else "native count settlement unavailable")
         return NativeBudgetDecision((high << 64) | low, target, premium)
-
-    def remember_catalogue_terminal(self, endpoint: str, request: LLMRequestIR, response: LLMResponseIR,
-                                    prefix: NativeUsagePrefix) -> bool:
-        if prefix.source() is not request or prefix.binding[0] != endpoint:
-            raise NativeBudgetError(BudgetCode.INVALID, "measured usage binding changed")
-        pin = response.message.native_response_pin
-        if pin is None or pin.kind is not NativeIRPinKind.RESPONSE:
-            raise NativeBudgetError(BudgetCode.INVALID, "native terminal usage omitted its exact response pin")
-        reply, published = self._require().remember_terminal_usage((prefix.handle, pin.handle))
-        self._budget_receipt(reply)
-        if type(published) is not bool:
-            raise NativeBudgetError(BudgetCode.INVALID, "invalid native terminal usage receipt")
-        return published
 
     def remember_budget(self, endpoint: str, scope: str, boundary: NativeBoundaryValue, request: LLMRequestIR,
                         response: LLMMessageIR, tokens: int, *, usage_prefix: NativeUsagePrefix | None = None) -> None:
@@ -2559,14 +2556,22 @@ class NativeModelHost:
             raise RuntimeError(f"native keepalive account refused: {value[0]}")
         return value
 
+    @staticmethod
+    def _terminal_usage_receipt(value: tuple[BudgetReceiptValue, bool]) -> NativeTerminalUsage:
+        reply, published = value
+        code = BudgetCode(reply[0])
+        if type(published) is not bool or (published and code != BudgetCode.OK):
+            raise LLMTransportError("invalid native terminal usage receipt")
+        return NativeTerminalUsage(code, published)
+
     def finish_catalogue_generation(self, first: LLMResponseIR, intent: RecoveryIntent, *,
                                     allow_discarded_retry: bool) -> NativeGenerationSettled | int:
         if not self.owns_generation_terminal or first.native_generation_terminal is None:
             raise LLMTransportError("native joined generation terminal unavailable")
         tag, value = self._require().finish_catalogue_generation((first.native_generation_terminal.handle, intent,
             self.recovery_fragment(first), allow_discarded_retry))
-        if tag == 0 and type(value) is bool:
-            return NativeGenerationSettled(value)
+        if tag == 0 and type(value) is tuple and len(value) == 2 and type(value[0]) is bool:
+            return NativeGenerationSettled(value[0], self._terminal_usage_receipt(value[1]))
         if tag == 2 and type(value) is int and value > 0:
             return value
         _tagged((tag, value))
@@ -2603,8 +2608,8 @@ class NativeModelHost:
                 raise LLMTransportError("native recovery omitted observer facts")
             return NativeRecoveryProposal(attempt, upper, instruction, permit, response(previous))
         if tag == 4:
-            raw, event, escalated, attempt, upper = value
-            return NativeRecoveryFinished(response(raw), event, escalated, attempt, upper)
+            raw, event, escalated, attempt, upper, usage = value
+            return NativeRecoveryFinished(response(raw), event, escalated, attempt, upper, self._terminal_usage_receipt(usage))
         _tagged((tag, value))
         raise LLMTransportError("invalid native recovery program receipt")
 

@@ -572,7 +572,7 @@ def test_native_recovery_budget_count_is_pinned_and_physically_joined(native_mod
     from pal.llm.contracts import collect_generation
     from pal.llm.endpoint import ShapeEndpointInvoker
     from pal.llm.native_model_invocation import NativeProjectionBridge
-    from pal.llm.native_model_service import NativeRecoveryBudgetReceipt, NativeStreamReceipt, RecoveryBudgetSource
+    from pal.llm.native_model_service import BudgetCode, NativeRecoveryBudgetReceipt, NativeRecoveryFinished, NativeStreamReceipt, RecoveryBudgetSource
     from pal.llm.runtime import EndpointResolver, LLMRuntime
     from pal.llm.transport import DirectEndpointTransport
     from tests.test_model_switch import Settings, endpoint
@@ -699,6 +699,7 @@ def test_native_recovery_budget_count_is_pinned_and_physically_joined(native_mod
                 decisions.append(result)
                 return result
             monkeypatch.setattr(host,"advance_recovery_program",observe_advance)
+            monkeypatch.setattr(runtime, "_remember_usage", forbidden)
             for name in ("recovery_transaction", "prepare_recovery_budget", "finish_recovery_budget", "transform_recovery_step"):
                 monkeypatch.setattr(host,name,forbidden)
         if count_mode == "cancelled":
@@ -709,7 +710,8 @@ def test_native_recovery_budget_count_is_pinned_and_physically_joined(native_mod
                 control.cancel("fixture cancellation")
                 yield from original_join(host, receipt, poll=poll, control=control)
             monkeypatch.setattr(runtime_module, "join_native_recovery_count", cancel_before_count_join)
-        request = LLMRequestIR((LLMMessageIR(MessageRole.USER,(TextPartIR("question"),)),),(),GenerationPolicyIR(128))
+        request = LLMRequestIR((LLMMessageIR(MessageRole.USER,(TextPartIR("question"),),message_id="question"),),(),GenerationPolicyIR(128),
+                               logical_scope_id="recovery-usage")
         result = asyncio.run(collect_generation(runtime.generate(request))).response
         if catalogue:
             assert len(set(identities)) == 1
@@ -725,6 +727,11 @@ def test_native_recovery_budget_count_is_pinned_and_physically_joined(native_mod
         if catalogue:
             assert isinstance(decisions[0], NativeStreamReceipt)
             assert len(decisions) == (3 if count_mode == "allowed" else 2)
+            settled = decisions[-1]
+            assert isinstance(settled, NativeRecoveryFinished)
+            assert settled.usage.code is BudgetCode.OK
+            # Exactly one physical response can contribute a cache delta.
+            assert settled.usage.published is (count_mode != "allowed")
         else:
             assert len(decisions)==1
             decision = decisions[0]

@@ -60,7 +60,6 @@ PAL_HOST_CALL(compact, CompactResult, HostCompact)
 
 PAL_HOST_CALL(plan_generation_budget, budget::GenerationBudget, budget::PlanningInput)
 PAL_HOST_CALL(remember_usage, budget::Reply, budget::RememberUsage)
-PAL_HOST_CALL(remember_terminal_usage, budget::TerminalUsageReceipt, budget::RememberTerminalUsage)
 PAL_HOST_CALL(prepare_compact_generation, PreparedCompact, PrepareCompactGeneration)
 PAL_HOST_CALL(prepare_generation, budget::PreparedGeneration, budget::PrepareGeneration)
 PAL_HOST_CALL(prepare_catalogue_request, HostCataloguePrepared, HostCataloguePreparation)

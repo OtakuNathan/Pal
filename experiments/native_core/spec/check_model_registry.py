@@ -496,6 +496,26 @@ def main() -> int:
             "--check", "--terminals", '{"Completed", "Aborted"}')
         check(recovery_phase, recovery_phase.stem)
         check(recovery_safety, recovery_safety.stem, extra_support=recovery_phase)
+        catalogue_usage = SPEC / "CatalogueTerminalUsageSafety.tla"
+        check(catalogue_usage, catalogue_usage.stem, extra_support=(host, recovery_phase))
+        catalogue_usage_mutants = (
+            ("catalogue_usage_before_join", r"/\ rootJoined /\ kind", r"/\ kind", "JoinedBeforePublication"),
+            ("catalogue_usage_before_final", r'  /\ (kind#"length" \/ recoveryState="Completed")', "", "FinalBeforePublication"),
+            ("catalogue_usage_stale", r" /\ revision=1 /\ responses=1", r" /\ responses=1", "ExactCatalogue"),
+            ("catalogue_usage_multiple", r" /\ responses=1 /\ kind", r" /\ kind", "SinglePhysicalResponse"),
+            ("catalogue_usage_missing_report", r"scoped /\ reported /\ revision=1", r"scoped /\ revision=1", "UsageEligible"),
+        )
+        for name, before, after, invariant in catalogue_usage_mutants:
+            path = work / name
+            path.mkdir()
+            source = catalogue_usage.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / catalogue_usage.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION Spec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=(host, recovery_phase))
         recovery_mutants = (
             ("recovery_stale_ticket", r"/\ receipt=ticket /\ lastReceipt'=receipt",
              r"/\ lastReceipt'=receipt", "ExactReceipt"),
