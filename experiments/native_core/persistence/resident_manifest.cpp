@@ -227,7 +227,7 @@ RecoveryReceipt Owner::admit_recovery(RecoveryQuery value) noexcept {
     auto exact = plan(std::move(descriptors));
     if(exact.code != Code::ok) return {RecoveryCode::invalid_manifest, std::move(exact), false};
   }
-  Bytes history;
+  Bytes history, metadata;
   std::uint64_t history_count = 0;
   if(value.detach_history) {
     auto memory = modules.find("memory");
@@ -240,10 +240,22 @@ RecoveryReceipt Owner::admit_recovery(RecoveryQuery value) noexcept {
     if(!detached.failure.ok()) return {RecoveryCode::encode_failure, std::move(admitted), upgraded};
     history = std::move(detached.value);
     payload.erase(records);
+    auto owner = Json::object();
+    for(auto it = payload.begin(); it != payload.end();) {
+      if(it.key() == "history_root") {
+        ++it;
+        continue;
+      }
+      owner.emplace(it.key(), std::move(it.value()));
+      it = payload.erase(it);
+    }
+    auto detached_metadata = encode_value(owner);
+    if(!detached_metadata.failure.ok()) return {RecoveryCode::encode_failure, std::move(admitted), upgraded};
+    metadata = std::move(detached_metadata.value);
   }
   auto packed = encode_value(snapshot);
   if(!packed.failure.ok()) return {RecoveryCode::encode_failure, std::move(admitted), upgraded};
-  return {RecoveryCode::ok, std::move(admitted), upgraded, std::move(packed.value), std::move(history), history_count};
+  return {RecoveryCode::ok, std::move(admitted), upgraded, std::move(packed.value), std::move(history), history_count, std::move(metadata)};
 }
 
 Receipt Owner::query(Query value) noexcept {

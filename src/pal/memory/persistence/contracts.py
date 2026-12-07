@@ -318,6 +318,7 @@ class NativeRecoveryHistory:
     records: bytes = field(repr=False)
     count: int
     references: tuple[ResultSnapshotRef, ...] = field(repr=False)
+    memory_metadata: bytes | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)

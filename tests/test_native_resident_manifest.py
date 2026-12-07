@@ -69,7 +69,7 @@ def test_fingerprint_matches_legacy_bytes(native):
 
 
 def test_native_manifest_requires_owner_contract():
-    for version in (1, 2, 3):
+    for version in (1, 2, 3, 4):
         previous_image = SimpleNamespace(RESIDENT_MANIFEST_ENABLED=version,
                                          validate_resident_header=lambda _: 0,
                                          plan_resident_manifest=lambda _: pytest.fail("old manifest route"))
@@ -409,10 +409,15 @@ def test_detached_recovery_retains_exact_explicit_original_reference_inventory(n
                 ]}]
     reg = registry(Port("memory", "6", ("6",), 10), Port("custom", "1", ("1",), 20))
     digest = native.digest(reg)
+    root = {"incarnation": "saved", "left_generation": 2,
+            "cut": {"turn_count": 0, "intra_messages": 0, "revision": 1, "cut_id": "cut"},
+            "abandoned_run": None}
+    metadata = {"context_epoch": 7, "background_handoff_ids": ["fixture"],
+                "compaction_receipts": {}, "foreign_owner_field": {"opaque": [None, 2**64 - 1]}}
     snapshot = {"schema_version": "1", "logical_coroutine_id": HOST, "workflow_id": HOST,
                 "stage_key": "snapshot", "sequence": 3, "producer_fencing_token": 1,
                 "runtime_spec_hash": digest,
-                "modules": {"memory": {"schema_version": "6", "payload": {"l1_turns": records, "context_epoch": 7}},
+                "modules": {"memory": {"schema_version": "6", "payload": {"l1_turns": records, "history_root": root, **metadata}},
                             "custom": {"schema_version": "1", "payload": {"opaque": [1, "中文"]}}}}
     def receipt(value):
         return NativeRecoveryWire(3, digest, msgpack.packb(value, use_bin_type=True))
@@ -424,6 +429,8 @@ def test_detached_recovery_retains_exact_explicit_original_reference_inventory(n
     assert [item.snapshot_id for item in admitted.history.references] == ["first", "second"]
     expected = deepcopy(snapshot)
     del expected["modules"]["memory"]["payload"]["l1_turns"]
+    expected["modules"]["memory"]["payload"] = {"history_root": root}
+    assert msgpack.unpackb(admitted.history.memory_metadata, raw=False) == metadata
     assert admitted.module_snapshot == expected
     assert native.admit_recovery(reg, receipt(snapshot)) == snapshot
     assert all(not handle.runtime_state_port.events for handle in reg.modules.values())

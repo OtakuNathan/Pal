@@ -57,5 +57,10 @@ int main() {
   std::thread foreign_capture([&] { check(owner.capture({}).code == Code::wrong_owner); });
   foreign_capture.join();
   check(Owner(2).capture({}).code == Code::invalid_field);
-  check(encode(std::move(*captured.value)).code == EncodeCode::ok);
+  auto full_header = encode(std::move(*captured.value));
+  check(full_header.code == EncodeCode::ok);
+  check(owner.restore({std::move(full_header.bytes), Projection::detached_retired}).code == Code::unknown_field);
+  check(owner.read().context_epoch == 19);
+  check(owner.restore({{0x80}, Projection::detached_retired}).code == Code::ok);
+  check(owner.read().context_epoch == 0 && owner.read().receipts.empty());
 }

@@ -6,7 +6,7 @@
 #include <vector>
 
 namespace pal::native_v1::persistence::memory_metadata {
-enum class Projection { opaque, retired };
+enum class Projection { opaque, retired, detached_retired };
 struct Query {
   std::vector<unsigned char> bytes;
   Projection projection = Projection::opaque;

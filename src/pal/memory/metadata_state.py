@@ -59,6 +59,7 @@ class MetadataOwnerBinding(Protocol):
     def capture(self, root: HistoryCheckpointFacts | None) -> tuple[int, str, object | None, str | None]: ...
     def restore(self, value: bytes) -> MetadataReceipt: ...
     def restore_retired(self, value: bytes) -> MetadataReceipt: ...
+    def restore_detached(self, value: bytes) -> MetadataReceipt: ...
 
 
 class MetadataOwnerModule(Protocol):
@@ -81,7 +82,7 @@ class NativeMemoryMetadataState:
 
     def __init__(self, module: object) -> None:
         native = cast(MetadataOwnerModule, module)
-        if (getattr(native, "PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED", 0) != 4
+        if (getattr(native, "PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED", 0) != 5
                 or not callable(getattr(native, "MemoryMetadataOwner", None))):
             raise RuntimeError("native memory metadata owner contract unavailable")
         self._module = native
@@ -127,9 +128,19 @@ class NativeMemoryMetadataState:
         return NativeMemoryMetadataCapture(pin, incarnation)
 
     def prepare_checkpoint(self, codec: NativeMemoryCheckpointMetadata, payload: Mapping[str, Any]) -> NativeMemoryMetadataState:
+        return self.prepare_checkpoint_wire(codec, codec.encode_header(payload))
+
+    def prepare_checkpoint_wire(self, codec: NativeMemoryCheckpointMetadata, payload: bytes) -> NativeMemoryMetadataState:
         candidate = NativeMemoryMetadataState(self._module)
         command = candidate._owner.restore_retired if codec.retires_legacy_projection else candidate._owner.restore
-        codec.check_receipt(command(codec.encode_header(payload)))
+        codec.check_receipt(command(payload))
+        return candidate
+
+    def prepare_detached_checkpoint(self, codec: NativeMemoryCheckpointMetadata, payload: bytes) -> NativeMemoryMetadataState:
+        if not codec.retires_legacy_projection:
+            raise ValueError("detached metadata requires retired projection")
+        candidate = NativeMemoryMetadataState(self._module)
+        codec.check_receipt(candidate._owner.restore_detached(payload))
         return candidate
 
     def with_snapshot(self, value: MemoryCheckpointFacts) -> MemoryMetadataState:

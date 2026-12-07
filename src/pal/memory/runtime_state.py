@@ -346,8 +346,14 @@ class MemoryRuntimeStatePort:
     def _prepare_restore_state(self, payload: Mapping[str, Any], history: NativeRecoveryHistory | None = None) -> _PreparedMemoryState:
         value = dict(payload)
         owner = self.service.metadata_state
-        if self.native_checkpoint_metadata is not None and isinstance(owner, NativeMemoryMetadataState):
-            metadata_state = owner.prepare_checkpoint(self.native_checkpoint_metadata, value)
+        codec = self.native_checkpoint_metadata
+        if history is not None and history.memory_metadata is not None:
+            if (codec is None or not codec.retires_legacy_projection or not isinstance(owner, NativeMemoryMetadataState)
+                    or set(value) - {"history_root"}):
+                raise ValueError("detached recovery requires the exact native memory metadata owner")
+            metadata_state = owner.prepare_detached_checkpoint(codec, history.memory_metadata)
+        elif codec is not None and isinstance(owner, NativeMemoryMetadataState):
+            metadata_state = owner.prepare_checkpoint(codec, value)
         elif self.native_checkpoint_metadata is not None:
             metadata_state = owner.with_snapshot(self.native_checkpoint_metadata.decode(value))
         else:

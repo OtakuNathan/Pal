@@ -347,3 +347,47 @@ def test_detached_recovery_uses_the_same_candidate_and_preserves_live_state(nati
     assert not service.l1_store.turns._records._views
     with pytest.raises(ValueError, match="duplicate payload"):
         port.prepare_restore_detached_history({**shell, "l1_turns": []}, history)
+
+
+def test_detached_memory_metadata_requires_exact_owner_and_refuses_duplicate_authority(native_module, table_factory, monkeypatch):
+    import msgpack
+    from pal.memory.metadata_state import NativeMemoryMetadataState
+    from pal.memory.native_checkpoint_metadata import NativeMemoryCheckpointMetadata
+    from pal.memory.persistence.contracts import NativeRecoveryHistory
+
+    state = NativeMemoryMetadataState(native_module)
+    state.epoch = 3
+    service = MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory)),
+                            history_owner_factory=native_history_owner_factory(native_module),
+                            metadata_state=state, l2_store=None)
+    codec = NativeMemoryCheckpointMetadata(native_module, retire_legacy_projection=True)
+    port = MemoryRuntimeStatePort(service, native_checkpoint_metadata=codec)
+    records = msgpack.packb([], use_bin_type=True)
+    def detached(payload):
+        return NativeRecoveryHistory(records, 0, (), msgpack.packb(payload, use_bin_type=True))
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("detached restore rebuilt Python checkpoint metadata")
+
+    monkeypatch.setattr(codec, "encode_header", forbidden)
+    monkeypatch.setattr(codec, "decode", forbidden)
+    with pytest.raises(ValueError, match="exact native memory metadata owner"):
+        port.prepare_restore_detached_history({"context_epoch": 8}, detached({"context_epoch": 7}))
+    with pytest.raises(ValueError, match="unknown fields"):
+        port.prepare_restore_detached_history({}, detached({"foreign": True}))
+    with pytest.raises(ValueError, match="retired projection l2_entries"):
+        port.prepare_restore_detached_history({}, detached({"l2_entries": False}))
+    for duplicate in ("l1_turns", "history_root"):
+        with pytest.raises(ValueError, match="unknown fields"):
+            port.prepare_restore_detached_history({}, detached({duplicate: None}))
+    portable = MemoryRuntimeStatePort(MemoryService())
+    with pytest.raises(ValueError, match="exact native memory metadata owner"):
+        portable.prepare_restore_detached_history({}, detached({"context_epoch": 7}))
+    assert service.metadata_state is state and state.epoch == 3
+    candidate = port.prepare_restore_detached_history({}, detached({
+        "context_epoch": 7, "background_handoff_ids": ["one", "one"], "compaction_receipts": {},
+    }))
+    assert candidate.context_epoch == 7 and candidate.background_handoff_ids == {"one"}
+    assert service.metadata_state is state and state.epoch == 3
+    port.install_prepared_state(candidate)
+    assert service.context_epoch == 7

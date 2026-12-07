@@ -71,16 +71,20 @@ one successful compile receipt for the exact host and ordered immutable module
 schema descriptors, with a 64 KiB accounting budget. Larger valid inventories
 still compile but are not cached. Invalid queries never receive a previous
 success. Exact/upgrade checks validate each stored record independently;
-no callback or payload is retained. The version 4 recovery command
+no callback or payload is retained. The version 5 recovery command
 joins the authenticated native journal's sequence and stored digest to
 the detached packed envelope, checks the full module inventory, and
 applies only the established compatible schema/checklist upgrade before
 any reference protection or module callback. For the native History
-composition it detaches the original L1 records from the admitted
-module envelope: the remaining module DTO contains no L1 bodies.
-The native History reader derives the existing explicit reference facts
-before protection, and the detached records feed the private table
-candidate. The whole-envelope read is retained only for an explicitly
+composition it detaches the original L1 records and the Memory ledger
+from the admitted module envelope: the remaining memory DTO contains
+only the small history-root descriptor, when present. The native
+History reader derives the existing explicit reference facts before
+protection, and the detached records feed the private table candidate.
+The native metadata owner consumes the bounded packed ledger directly,
+including all unknown fields for schema refusal and retired projection
+validation. Its detached command refuses embedded L1 or history root.
+The whole-envelope read is retained only for an explicitly
 portable state-port composition. No parsing failure selects that route.
 The snapshot transaction and module-specific payload validation are
 unchanged. The adapter resolves current port objects

@@ -843,7 +843,7 @@ def test_real_native_history_startup_never_materializes_l1_module_dto(native_mod
 
         def shell_only(payload):
             value = original_unpack(payload)
-            assert "l1_turns" not in value["modules"]["memory"]["payload"]
+            assert set(value["modules"]["memory"]["payload"]) <= {"history_root"}
             return value
 
         try:
@@ -853,6 +853,7 @@ def test_real_native_history_startup_never_materializes_l1_module_dto(native_mod
                 patch.setattr("pal.memory.runtime_state._turn_from_payload", forbidden)
                 patch.setattr(NativeTurnTable, "prepare_cold_records", forbidden)
                 patch.setattr(port.native_checkpoint_metadata, "decode", forbidden)
+                patch.setattr(port.native_checkpoint_metadata, "encode_header", forbidden)
                 patch.setattr(NativeMemoryMetadataState, "with_snapshot", forbidden)
                 patch.setattr(NativeMemoryMetadataState, "_replace", forbidden)
                 patch.setattr(NativeTurnTable, "prepare_cold_recovery", prepare)

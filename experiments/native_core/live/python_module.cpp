@@ -212,6 +212,11 @@ public:
     value.projection = ::pal::native_v1::persistence::memory_metadata::Projection::retired;
     return owner_.restore(std::move(value));
   }
+  ::pal::native_v1::persistence::memory_metadata::Receipt restore_detached(::pal::native_v1::persistence::memory_metadata::Query value) noexcept {
+    WithoutGil unlock;
+    value.projection = ::pal::native_v1::persistence::memory_metadata::Projection::detached_retired;
+    return owner_.restore(std::move(value));
+  }
   ::pal::native_v1::persistence::memory_metadata::Receipt apply(::pal::native_v1::persistence::memory_metadata::Mutation value) noexcept {
     return owner_.apply(std::move(value));
   }
@@ -1186,10 +1191,10 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_RECOVERY_VIEW_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_SHELL_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED", 4) != 0 ||
+       PyModule_AddIntConstant(object, "PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED", 5) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 2) != 0 ||
        PyModule_AddIntConstant(object, "ARCHIVE_MEMBERSHIP_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "ARCHIVE_OUTBOX_ENABLED", 11) != 0 ||
-       PyModule_AddIntConstant(object, "ARCHIVE_RANGE_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "RESIDENT_MANIFEST_ENABLED", 4) != 0 ||
+       PyModule_AddIntConstant(object, "ARCHIVE_RANGE_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "RESIDENT_MANIFEST_ENABLED", 5) != 0 ||
        PyModule_AddIntConstant(object, "RESIDENT_SNAPSHOT_TRANSACTION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "REPLY_STREAM_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "FROZEN_MODEL_TOOLS_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_NOEXCEPT_ENABLED", model_noexcept) != 0 ||

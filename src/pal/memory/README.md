@@ -415,6 +415,16 @@ snapshot reader still uses the same schema writer. Normal native
 checkpoint and archive writes never export the metadata ledger and
 rebuild a Python record DTO.
 
+The version 5 native recovery envelope detaches both L1 records and
+memory metadata before converting the remaining module shell to
+Python. The small cut descriptor belongs to the history owner; the
+metadata owner accepts the detached packed ledger exactly once,
+rejecting embedded L1 or a second history root. The ordinary startup
+does not decode or re-encode this ledger at the Python boundary.
+Unknown fields and retired projection validation remain explicit
+native restore refusals; the durable format and publication order
+are unchanged.
+
 The portable composition uses the separate portable metadata store.
 Native mode requires the versioned owner contract instead of falling
 back. No new lifecycle state machine, thread sharing or background I/O

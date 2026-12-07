@@ -27,7 +27,7 @@ int main() {
                      {"runtime_spec_hash", digest},
                      {"modules", {{"memory", {{"schema_version", 5}, {"payload", {{"text", "value"}}}}}}}};
     auto recovery = owner.admit_recovery({current, 2, digest, Json::to_msgpack(snapshot)});
-    if(recovery.code != RecoveryCode::ok || !recovery.upgraded || !recovery.manifest.add_checklist) return 80;
+    if(recovery.code != RecoveryCode::ok || !recovery.upgraded || !recovery.manifest.add_checklist || !recovery.memory_metadata.empty()) return 80;
     auto restored = Json::from_msgpack(recovery.snapshot, true, false);
     if(restored.is_discarded() || restored["modules"]["memory"] != snapshot["modules"]["memory"] ||
        restored["modules"]["checklist"]["payload"]["plan"] != nullptr || restored["runtime_spec_hash"] != plan(current).digest)
@@ -40,8 +40,10 @@ int main() {
     if(detached.code != RecoveryCode::ok || !detached.upgraded || detached.history_count != 1) return 85;
     auto shell = Json::from_msgpack(detached.snapshot, true, false);
     auto saved = Json::from_msgpack(detached.history, true, false);
+    auto metadata = Json::from_msgpack(detached.memory_metadata, true, false);
     if(shell.is_discarded() || shell["modules"]["memory"]["payload"].contains("l1_turns") || saved != records ||
-       shell["modules"]["memory"]["payload"]["text"] != "value" || shell["runtime_spec_hash"] != plan(current).digest)
+       shell["modules"]["memory"]["payload"].contains("text") || metadata != Json{{"text", "value"}} ||
+       shell["runtime_spec_hash"] != plan(current).digest)
       return 86;
     auto bad = owner.admit_recovery({current, 3, digest, Json::to_msgpack(snapshot)});
     if(bad.code != RecoveryCode::identity_mismatch || !bad.snapshot.empty()) return 82;

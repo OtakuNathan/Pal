@@ -112,6 +112,8 @@ Receipt decode(Query query) noexcept {
   for(auto it = value.begin(); it != value.end(); ++it) {
     if(std::find(payload_fields.begin(), payload_fields.end(), it.key()) == payload_fields.end()) return refuse(Code::unknown_field);
   }
+  if(query.projection == Projection::detached_retired && (value.contains("l1_turns") || value.contains("history_root")))
+    return refuse(Code::unknown_field);
   Receipt out;
   auto epoch = value.find("context_epoch");
   if(epoch != value.end() && !epoch->is_null()) {
@@ -124,7 +126,7 @@ Receipt decode(Query query) noexcept {
     if(!ids.failure.ok()) return refuse(Code::invalid_background);
     out.background_ids = std::move(ids.value);
   }
-  if(query.projection == Projection::retired)
+  if(query.projection != Projection::opaque)
     if(auto field = retired_projection_issue(value)) return refuse(Code::invalid_legacy_projection, *field);
   auto ledger = value.find("compaction_receipts");
   if(ledger == value.end() || ledger->is_null()) return out;

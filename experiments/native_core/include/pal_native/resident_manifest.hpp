@@ -54,6 +54,9 @@ struct RecoveryReceipt {
   // Only the admitted memory records, never a second module payload.
   std::vector<unsigned char> history;
   std::uint64_t history_count = 0;
+  // Detached owner metadata. Only the small cut descriptor remains in
+  // the module shell. Unknown fields travel with the metadata for refusal.
+  std::vector<unsigned char> memory_metadata;
 };
 
 // Owner-local memoization of a pure manifest compile; no module handles,
