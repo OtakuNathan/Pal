@@ -4169,3 +4169,26 @@ zero errors. No new Jacquard topology; prior actual TLC evidence remains
 applicable to the unchanged owner. No CPython dynamic link. This is
 ordinary text startup, not the full production resident, compact,
 extension/tool or channel lifecycle acceptance. No live activation.
+
+## 2026-12-07 — Native compact capture from real closed history
+
+Implementation 38b16af3. The actual independent DialogueOwner now
+captures the compact source using its own cut/epoch and sealed fixed
+preamble, not caller-provided stable JSON or a compatibility serialization
+digest. Source L and capture-time successor R reuse existing sealed
+ranges; the same native projection implementation backs the separate
+legacy JSON facade. Exact native source validation also fences header
+revision/state/metadata because archive visibility and compact exclusions
+depend on it. Old message-only validation remains the old facade contract.
+A source receipt is read-only, carries no run/install/submit authority,
+and R must be refreshed at install.
+
+Private actual persisted dialogue/restart exercises empty refusal, exact
+preamble/part memory identity, repeated captures without generation,
+closed L vs R on a restored two-turn table, metadata-only source change
+refusal despite matching original message proof, and changed cut refusal.
+7 dialogue pytest and 7 focused CTest (turn table/checkpoint graph,
+prompt epoch, restore and CLI cases); actual persisted driver Memcheck
+zero definite/indirect/possible loss or errors. No new generated topology
+or provider/ABI changes. Compact model operation, durable archive
+staging/reconciliation and install remain open. No production activation.

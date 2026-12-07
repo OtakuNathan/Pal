@@ -306,3 +306,17 @@ DialoguePhase and Model/History owners. No new state machine is introduced.
 This entrypoint provides a real ordinary-text process integration gate,
 not production replacement, auto-compact, execution, extension
 registration or full channel lifecycle acceptance.
+
+The idle native Dialogue owner also exposes a read-only compact source
+capture. It obtains the current typed cut and epoch, exact resident-owned
+sealed fixed preamble, and frozen complete closed L spans; a capture-time
+successor contains that same preamble followed by R only. The new native
+proof uses the cut identity and exact sealed range/header validation,
+not compatibility JSON spelling hashes. The legacy source/successor
+adapter still exists for its separate facade. Captured data supplies no
+run, provider submission, archive staging, or install authority.
+The source must be revalidated against the same cut/epoch and immutable
+message and record-header facts; R must be recaptured for installation.
+An empty/summary-only L, partial/active cut or missing fixed preamble
+refuses. Actual compact execution, durable archive and atomic install
+remain separate composition gates.

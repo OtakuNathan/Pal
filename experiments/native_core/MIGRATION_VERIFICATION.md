@@ -8773,3 +8773,23 @@ SONAME 129 (additive native port symbols).
 - No new state machine. Full production resident, compact, channel and
   extension acceptance, cross-version full workload performance and
   activation remain distinct gates.
+
+### 2026-12-07 — Native compact source capture (38b16af3)
+
+- Independent actual DialogueOwner uses native committed cut/epoch,
+  existing preamble seal and exact frozen L ranges. Current successor
+  reuses that seal and R, no facade JSON preamble or legacy digest.
+  Source validation checks record-header facts as well as existing
+  frozen-message proof. Native persisted dialogue and restart fixture:
+  empty refusal, direct sealed-part identity, exact L/R separation,
+  repeated capture, metadata-only change detected while the old
+  frozen-message proof still matches, changed cut rejected.
+- Seven focused dialogue pytest; seven CTest (relevant standalone table
+  and checkpoint graph, prompt epoch, active restore and bootstrap).
+  No new generated transitions or ABI layout. Actual compact execution
+  and archive/install still uncomposed.
+- Memcheck actual persisted dialogue with the new compact captures:
+  31,077 allocations, 31,069 frees, 3,359,157 bytes allocated; zero
+  definite/indirect/possible loss, zero errors, 2,548 bytes still
+  reachable. Driver SHA256
+  aba5b006beb098ccdd98340df5e810d55236954bd74ee1806a66882c9edb4511.
