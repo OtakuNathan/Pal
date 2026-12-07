@@ -1688,3 +1688,37 @@ file-helper changes remain excluded.
 PromptCompiler still orchestrates the authored contributions and final
 request capture in Python. The direct independent Native Prompt/Turn
 Owner remains incomplete. No whole-stage gate, remote CI or activation.
+
+## 2026-12-07 — Resident-owned static checkpoint manifest receipt
+
+Implementation d27f9abc. The native checkpoint adapter now binds a resident
+`ResidentManifest` Portal owner (capability version 2) instead of a stateless
+per-use hash/sort function. The main-lane owner memoizes one successful
+compile for exact host and descriptor values (including readable versions,
+order and input sequence), with a 64 KiB retention accounting budget.
+Valid oversized input still compiles; invalid input is independently refused.
+Exact/upgrade stored record validation never uses a previous compile receipt
+as proof. Current callback port objects are resolved at the adapter each time;
+no callback, payload or cross-lane reference is retained. The stateless
+native function is still the common implementation and standalone oracle.
+There is no new lifecycle state topology, runtime authorization or disk schema.
+
+Exact isolated integration be54b679 on 2696e006; rebuilt extension and
+exception-disabled manifest driver in build/native-cutover-channel-record.
+Parallel file-helper changes are not included in that acceptance image.
+- 83 focused pytest cases passed without skips: manifest receipt parity,
+  stale-port replacement, descriptor mutations including order-only updates,
+  unsupported contract, invalid/oversized input, header, checkpoint metadata,
+  archive journal and runtime-state regressions.
+- Manifest CTest 1/1; Valgrind Memcheck 0 errors and 0 live blocks at exit.
+  Isolated mypy 116 sources clean.
+- Seven interleaved local component trials (same descriptor inventory in
+  each call; input/output Portal conversion included), median original
+  stateless call / owner warm call: 4 modules 3.461/0.895 us,
+  40 modules 24.339/7.340 us, 100 modules 58.589/17.738 us.
+  This measures static manifest compilation only, not checkpoint or turn
+  end-to-end latency.
+
+The Python coordinator still collects snapshot payloads from module ports;
+this cut does not complete native runtime-state composition or stage 4.
+No whole-stage gate, remote CI, human-format release snapshot or activation.
