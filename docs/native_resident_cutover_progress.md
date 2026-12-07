@@ -2926,3 +2926,29 @@ cycle remains). No performance benchmark; optional narrower metadata
 commands are deferred in the memory README. L1 cold record
 normalization, independent complete Memory/Resident composition and
 the other remaining cutover gates are still open. No activation.
+
+## 2026-12-07 — Native delayed archive coverage proof
+
+Implementation `6785d45d`, isolated source `06fa20c5`.
+Native archive reconciliation's exceptional verify-published disposition
+now binds `ARCHIVE_MEMBERSHIP_ENABLED=1`. The C++ range library consumes
+only date/identity groups, with the existing cold date adapter retaining
+legacy timezone interpretation. The actual native JSONL reader validates
+the complete rows, joins the requested keys under the shared directory
+fence, and compares the opened/named identity before returning a positive
+receipt. Earlier complete rows survive an incomplete trailing line; it
+never counts a torn line as coverage. Missing coverage, malformed data,
+busy/failure and changed-file evidence are distinct and cannot retire
+an outbox entry. Existing exact-digest retirement remains unchanged.
+Normal calendar publication does not scan identities or deduplicate.
+
+115 focused pytest passed, including current delayed archive retirement,
+negative coverage retaining the exact outbox, no Python daily reader,
+Unicode/escaping, lines larger than one read chunk, multiple dates,
+torn tail, malformed data and writer-fence refusal. Three native archive
+CTests passed. The range driver has zero live blocks/errors; outbox
+driver has zero errors and zero definite/indirect/possible loss with
+52,056 reachable bytes. Mypy contract suite expands to include the
+range/outbox facades (120 source files clean). No new lifecycle state
+machine, optimization benchmark, remote CI or activation. The broader
+archive coordinator and cold history restore owner remain incomplete.

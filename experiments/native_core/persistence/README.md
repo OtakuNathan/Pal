@@ -319,3 +319,22 @@ python experiments/native_core/spec/check_snapshot_transaction.py \
 The checker verifies generated-relation freshness, the topology, the
 receipt/barrier properties, and expected wrong-receipt/early-install
 mutant failures. It does not claim proof of arbitrary module effects.
+
+### Delayed archive coverage proof
+
+Only the exceptional `verify_published` disposition requires checking
+already-published message identities. The native outbox adapter now sends
+selected day/identity pairs through `verify_archive_membership`; the C++
+range library reads under the shared archive-directory fence. It validates
+all complete JSONL rows in each requested day, matches exact string keys,
+does not retain a dictionary of historical body fingerprints, and verifies
+the opened and named file identities before publishing a read receipt.
+A torn last line is excluded, as with the historical reader. Missing
+coverage is an explicit negative result; malformed data or a busy,
+changed, or unavailable file is a typed refusal. Neither kind of result
+writes to the archive. The calling outbox's existing exact-digest
+retirement still requires a positive proof.
+
+The old date adapter still supplies day grouping for this cold operation,
+preserving its legacy timezone interpretation. Ordinary incremental
+calendar publication does not run this check or introduce a dedup scan.
