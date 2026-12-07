@@ -8260,3 +8260,26 @@ build/native-cutover-channel-record, Manifest feature 7.
   shutdown/restart/third turn using only synthetic local fixture.
 - Extension SHA256 61c9b7e99c74ef703ae40433a8255de53c6060e8d9ae72d99facafe2a517330b.
   No topology change, production activation, or full-resident claim.
+
+### Native published continuity identity
+
+Implementation a66dcaf3. Checked exception-disabled native extension
+in build/native-cutover-channel-record, scoped source overlay
+build/native-cutover-source-f101cfff, history cold record feature 6.
+
+- Focused pytest 329 passed, no skips: native TurnTable, cold import,
+  native compact install, frozen span, HistoryRoot authority, archive,
+  native profile, continuity L/R and runtime snapshot manifest. New
+  test changes the summary through direct native publication and confirms
+  the Python view reflects it; unchanged identity must not read a record.
+- Independent standalone CTest 3/3: table including summary index
+  prepare/publish/abort/replace/reset/cold, checkpoint owner graph,
+  actual shape repair.
+- Standalone table Memcheck 813,351 allocs / 813,349 frees, zero
+  definite/indirect/possible loss and access errors, 4,424 reachable
+  (same two cache allocations as the prior standalone table run).
+- Scoped mypy 120 files zero errors; native private socket host start,
+  conversation, think update, shutdown/restart and follow-up pass the
+  previous independent harness's concrete expected observations.
+- Extension SHA256 24abbb2f81be4220161d8fb4e6326ce5689085a3b404d19779becfd0084b613e.
+  Existing generated record publication topology unchanged; no live activation.

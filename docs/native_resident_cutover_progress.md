@@ -3702,3 +3702,20 @@ Manifest feature 7. No disk or model image ABI change.
 
 The next enclosing migration remains the actual runtime owner
 composition, not further tuning of the packed reference read.
+
+## 2026-12-07 — Native History continuity identity ownership
+
+Implementation a66dcaf3. The published native TurnTable now owns the
+compact summary turn/source identity and exact record token. The index
+is prepared and published with the same existing table ticket across
+append/replace/replace-all/compact and cold recovery. It cannot change
+during prepare or abort. The Python L1TurnStore's Continuity object is a
+presentation cache keyed to that native identity, not a parallel selected
+record owner; direct native publication is visible without updating
+Python selection state. Legacy portable L1 selection and explicit
+summary/replay validation retain their existing behavior.
+
+History cold-record feature 6. Native postcompact request projection,
+record import, archive, native table and private restart validations
+passed. Full independent continuity rendering and outer Memory/Turn
+service ownership still remain; no release or activation.
