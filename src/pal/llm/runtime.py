@@ -32,7 +32,7 @@ from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import _failure as native_failure_exception, NativeDelay, NativePull, NativeProgramItem, materialize_presentation, join_native_recovery_count, native_binding_policy, native_history_admission, NativeRouteReason
-from pal.llm.native_model_service import NativeSwitchAdviceError, SwitchAssessmentStage, NativeSelectionTransaction, NativeSelectionCode, NativeCatalogReceipt, NativeCatalogCode, CatalogEndpointFacts, NativeHistoryAdmission, CatalogPolicyRequest
+from pal.llm.native_model_service import NativeSwitchAdviceError, SwitchAssessmentStage, NativeSelectionTransaction, NativeSelectionCode, NativeCatalogReceipt, NativeCatalogCode, CatalogEndpointFacts, NativeHistoryAdmission, CatalogPolicyRequest, NativeReplayGuard
 from pal.llm.native_settings import NativeRuntimeSettingsRepository, NativeSettingsError, SettingsCode, SettingsExtent, EffortDeclaration, SelectionReceipt
 from pal.llm.native_endpoint_catalog import NativeLLMEndpointRepository
 from pal.llm.native_model_service import RecoveryAction, NativeRecoveryBudgetReceipt, NativeStreamReceipt, NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeCatalogueBudgetLimits, BudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeRoutePolicy, NativeModelMountError, NativePollError, SubmissionExtent
@@ -1694,17 +1694,18 @@ class LLMRuntime:
         prepared = self._compile_request(endpoint, request, check_replay=False, switch_advice_host=host)
         if prepared.request.messages is not request.messages:
             raise LLMRequestPreparationError("Model hook changed an admitted native switch projection")
-        bindings = prepared.request.metadata[REPLAY_BINDINGS_KEY]
-        effort_updates = None
-        history_admission = None
-        if self._native_model_required() and isinstance(self.endpoint_invoker, ShapeEndpointInvoker):
-            policy = self.endpoint_invoker.model_binding_policy(endpoint, prepared.request.metadata)
-            effort_updates = bool(policy.wire_options.get("effort_updates"))
-            if self._selection_store() is None:
+        if prepared.native_replay_guard is not None:
+            guard = replace(prepared.native_replay_guard, check_route=True, check_payload=False, catalogue_history=True)
+        else:
+            bindings = prepared.request.metadata[REPLAY_BINDINGS_KEY]
+            effort_updates = None
+            history_admission = None
+            if self._native_model_required() and isinstance(self.endpoint_invoker, ShapeEndpointInvoker):
+                policy = self.endpoint_invoker.model_binding_policy(endpoint, prepared.request.metadata)
+                effort_updates = bool(policy.wire_options.get("effort_updates"))
                 history_admission = self.endpoint_invoker.native_history_admission(endpoint, policy)
-        guard = without_replay_payload(self._native_replay_policy(endpoint, bindings, check_replay=True, host=host,
-                                                                 effort_updates=effort_updates, history_admission=history_admission,
-                                                                 check_history=self._selection_store() is not None))
+            guard = without_replay_payload(self._native_replay_policy(endpoint, bindings, check_replay=True, host=host,
+                                                                     effort_updates=effort_updates, history_admission=history_admission))
         source = self.active_endpoint()
         base = replace(prepared.request, messages=fixed.messages, native_history_projection=None)
         try:
@@ -3137,8 +3138,20 @@ class LLMRuntime:
                 from pal.llm.cache_capabilities import supports_request_instructions
                 if not supports_request_instructions(endpoint.wire_shape,endpoint.model_id,endpoint.base_url,endpoint.capabilities_blob):
                     raise LLMRequestPreparationError("Endpoint does not support request-scoped instructions")
-        policy = self._compile_generation_policy(endpoint, hooked.policy, request, check_replay=check_replay,
-                                                 authorized_output_ceiling=authorized_output_ceiling)
+        catalogue_guard = None
+        settings = self._selection_store()
+        if settings is not None and isinstance(self.endpoint_invoker, ShapeEndpointInvoker):
+            host = self.endpoint_invoker.native_model_host
+            if host is None:
+                raise LLMRequestPreparationError("native catalogue request owner unavailable")
+            policy, catalogue_guard = self._compile_catalog_generation_policy(
+                endpoint, hooked.policy, request, host, settings, check_replay=check_replay,
+                authorized_output_ceiling=authorized_output_ceiling,
+                check_history=selected_binding is not None and switch_advice_host is None,
+                effort_updates=bool(selected_binding.wire_options.get("effort_updates")) if selected_binding is not None else None)
+        else:
+            policy = self._compile_generation_policy(endpoint, hooked.policy, request, check_replay=check_replay,
+                                                     authorized_output_ceiling=authorized_output_ceiling)
         replay_bindings = compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints)
         prepared = replace(hooked, policy=policy, model_hint=endpoint.model_id, metadata={
             **dict(hooked.metadata), REPLAY_BINDINGS_KEY: replay_bindings,
@@ -3168,9 +3181,10 @@ class LLMRuntime:
             if check_history and self._selection_store() is None:
                 assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
                 history_admission = self.endpoint_invoker.native_history_admission(endpoint, selected_binding)
-            replay_policy = self._native_replay_policy(endpoint, replay_bindings, check_replay=check_replay, host=native_host,
+            replay_policy = catalogue_guard if catalogue_guard is not None else self._native_replay_policy(
+                endpoint, replay_bindings, check_replay=check_replay, host=native_host,
                 effort_updates=bool(selected_binding.wire_options.get("effort_updates")) if selected_binding is not None else None,
-                history_admission=history_admission, check_history=check_history and self._selection_store() is not None)
+                history_admission=history_admission)
             # Original and effective projections have separate authority.
             # Only an identical immutable message tuple can share a guard.
             if check_replay and request.messages is not prepared.messages:
@@ -3180,7 +3194,7 @@ class LLMRuntime:
                 poll_native=poll_native, replay_policy=replay_policy, retain_for=retain_for,
                 compact_preparation=compact_preparation, host=native_host, switch_advice=switch_advice_host is not None,
             )
-            return result
+            return replace(result, native_replay_guard=catalogue_guard) if switch_advice_host is not None else result
 
         if compact_preparation is not None:
             raise LLMRequestPreparationError("Native compact source route changed during preparation")
@@ -3226,8 +3240,9 @@ class LLMRuntime:
         host = invoker.native_model_host if isinstance(invoker, ShapeEndpointInvoker) and invoker.native_direct_projection else None
         settings = self._selection_store()
         if settings is not None and host is not None:
-            return self._compile_catalog_generation_policy(endpoint, policy, request, host, settings, check_replay=check_replay,
-                                                           authorized_output_ceiling=authorized_output_ceiling)
+            compiled, _ = self._compile_catalog_generation_policy(endpoint, policy, request, host, settings, check_replay=check_replay,
+                                                                 authorized_output_ceiling=authorized_output_ceiling)
+            return compiled
         if authorized_output_ceiling is not None:
             endpoint = replace(endpoint, max_output_tokens=authorized_output_ceiling)
         compiler = host.compile_policy if host is not None else None
@@ -3307,8 +3322,8 @@ class LLMRuntime:
     def _compile_catalog_generation_policy(
         self, endpoint: LLMEndpointSpec, policy: GenerationPolicyIR, request: LLMRequestIR,
         host: NativeModelHost, settings: NativeRuntimeSettingsRepository, *, check_replay: bool,
-        authorized_output_ceiling: int | None,
-    ) -> GenerationPolicyIR:
+        authorized_output_ceiling: int | None, check_history: bool = False, effort_updates: bool | None = None,
+    ) -> tuple[GenerationPolicyIR, NativeReplayGuard]:
         fields, effective = self._policy_request_fields(endpoint, policy, request)
         # A plugin's explicit staged settings transaction is a distinct owner.
         # It must contribute its staged selection, never commit a hidden repair.
@@ -3316,14 +3331,18 @@ class LLMRuntime:
             effective = self._effective_thinking_level(endpoint, persist=check_replay)
             fields = (*fields[:-2], 2, _POLICY_LEVELS.index(effective))
         try:
-            decision = host.compile_catalog_policy(
+            decision, guard = host.compile_catalog_admission(
                 endpoint.endpoint_id, self._native_boundary_config_digest(endpoint), self.cache_profile_generation,
-                fields, authorized_output_ceiling=authorized_output_ceiling, persist=check_replay)
+                fields, authorized_output_ceiling=authorized_output_ceiling, persist=check_replay, check_route=check_replay,
+                check_history=check_history, effort_updates=effort_updates)
         except NativeBudgetError as exc:
             if exc.code is BudgetCode.STALE_CATALOG:
                 raise LLMEndpointSpecStaleError(exc.diagnostic) from exc
             raise LLMRequestPreparationError(exc.diagnostic) from exc
-        return self._decode_policy_decision(endpoint, policy, decision, effective)
+        compiled = self._decode_policy_decision(endpoint, policy, decision, effective)
+        if guard is None:
+            raise LLMRequestPreparationError("native catalogue omitted its replay authority")
+        return compiled, guard
 
     def _compile_native_generation_policy(
         self, endpoint: LLMEndpointSpec, policy: GenerationPolicyIR, request: LLMRequestIR,

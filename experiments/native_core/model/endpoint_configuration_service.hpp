@@ -66,6 +66,9 @@ public:
     if(!matches(query.endpoint, query.digest, query.generation)) return {HostCatalogCode::stale};
     auto const& row = entries_.find(query.endpoint)->second;
     if(!row.generation_rules || !row.replay_policy) return {HostCatalogCode::invalid};
+    // One owner turn checks the exact catalogue identity for both values.
+    auto guard = replay_policy({query.endpoint, query.digest, query.generation, query.effort_updates});
+    if(guard.code != HostCatalogCode::ok || !guard.pin) return {guard.code == HostCatalogCode::ok ? HostCatalogCode::invalid : guard.code};
     auto facts = *row.generation_rules;
     auto const& shape = row.replay_policy->target.shape;
     constexpr std::string_view vocabulary[] = {"off", "minimal", "low", "medium", "high", "xhigh", "max"};
@@ -100,7 +103,8 @@ public:
       input.configured = {policy::Configured::selected, setting.effective ? level_index(*setting.effective) : std::nullopt};
       result = policy::compile_retained(std::move(input));
     }
-    return {HostCatalogCode::ok, std::move(storage), std::move(result)};
+    if(result.decision.code != policy::Code::ok) guard.pin.reset();
+    return {HostCatalogCode::ok, std::move(storage), std::move(result), std::move(guard.pin)};
   }
   [[nodiscard]] Plan prepare(HostCatalogUpdate input) const {
     Plan candidate{{HostCatalogCode::ok, generation_, entries_.size(), entries_.size()}};

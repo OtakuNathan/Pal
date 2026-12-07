@@ -1212,8 +1212,8 @@ RequestPolicyValue = tuple[int, int, bool, bool, int, int, int, int, int, bool, 
 RequestPolicyDecision = tuple[int, int, int, int, int]
 RetainedPolicyDecision = tuple[int, int, int, int, int, object | None]
 CatalogPolicyRequest = tuple[int, int, int, int, bool, int, int]
-CatalogPolicyQuery = tuple[str, str, int, CatalogPolicyRequest, int | None, bool, str]
-CatalogPolicyReceipt = tuple[int, SettingsReceipt, RetainedPolicyDecision]
+CatalogPolicyQuery = tuple[str, str, int, CatalogPolicyRequest, int | None, bool, str, bool | None]
+CatalogPolicyReceipt = tuple[int, SettingsReceipt, RetainedPolicyDecision, ReplayPinValue | None]
 EffortSettingInput = tuple[tuple[str, ...], tuple[str, ...] | None, str, str]
 EffortSettingDecision = tuple[int, str | None, bool]
 
@@ -1774,8 +1774,16 @@ class NativeModelHost:
 
     def compile_catalog_policy(self, endpoint: str, digest: str, generation: int, request: CatalogPolicyRequest, *,
                                authorized_output_ceiling: int | None, persist: bool) -> RetainedPolicyDecision:
-        code, storage, decision = self._require().compile_catalog_policy(
-            (endpoint, digest, generation, request, authorized_output_ceiling, persist, utc_now() if persist else ""))
+        decision, _ = self.compile_catalog_admission(endpoint, digest, generation, request,
+            authorized_output_ceiling=authorized_output_ceiling, persist=persist, check_route=False)
+        return decision
+
+    def compile_catalog_admission(self, endpoint: str, digest: str, generation: int, request: CatalogPolicyRequest, *,
+                                   authorized_output_ceiling: int | None, persist: bool, check_route: bool,
+                                   check_history: bool = False, effort_updates: bool | None = None
+                                   ) -> tuple[RetainedPolicyDecision, NativeReplayGuard | None]:
+        code, storage, decision, pin = self._require().compile_catalog_policy(
+            (endpoint, digest, generation, request, authorized_output_ceiling, persist, utc_now() if persist else "", effort_updates))
         if code in (NativeCatalogCode.STALE, NativeCatalogCode.BUSY):
             raise NativeBudgetError(BudgetCode.STALE_CATALOG, "native endpoint catalogue generation changed")
         if code != NativeCatalogCode.OK:
@@ -1785,7 +1793,9 @@ class NativeModelHost:
             raise NativeSettingsError(SettingsCode(status), sqlite_code, cleanup, SettingsExtent(extent))
         if extent != SettingsExtent.NOT_APPLIED and (not persist or extent != SettingsExtent.COMMITTED):
             raise NativeSettingsError(SettingsCode.INVALID, sqlite_code, cleanup, SettingsExtent(extent))
-        return decision
+        if (decision[0] == RequestPolicyCode.OK) != (pin is not None):
+            raise NativeBudgetError(BudgetCode.INVALID, "native catalogue policy and replay receipt disagree")
+        return decision, NativeReplayGuard(pin, check_route, catalogue_history=check_history) if pin is not None else None
 
     def prepare_catalog_replay_guard(self, endpoint: str, digest: str, generation: int, *,
                                      check_route: bool, effort_updates: bool | None = None,

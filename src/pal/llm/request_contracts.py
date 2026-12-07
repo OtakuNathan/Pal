@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from typing import Any, Mapping, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Mapping, Protocol, runtime_checkable
 from weakref import ReferenceType
 
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.ir import LLMRequestIR, NativeControlHistory, NativeHistoryProjection, NativeProjectedMessages, PromptRegionIR
 from pal.llm.projection_contracts import EndpointBinding
+
+if TYPE_CHECKING:
+    from pal.llm.native_model_service import NativeReplayGuard
 
 
 # Legacy interprocess semantic RPC vocabulary. Native in-process generation
@@ -94,6 +97,7 @@ class PreparedLLMRequest:
     generation_input: NativeGenerationInput | None = field(default=None, repr=False, compare=False)
 
     switch_history_incompatible: bool = field(default=False, kw_only=True)
+    native_replay_guard: NativeReplayGuard | None = field(default=None, repr=False, compare=False, kw_only=True)
 
     @property
     def compact_required(self) -> bool:

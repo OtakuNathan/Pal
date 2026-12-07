@@ -373,3 +373,22 @@ advice fixture: both native settings and standalone settings cases pass;
 cross-model replay requires Compact, invalid fixed input fails, and no
 settings are changed or requests submitted. Mypy 120 files clean. No
 deployment and no new state machine.
+
+### Combined catalogue request admission
+
+Generation strategy compilation now returns its replay pin from the same
+native FF owner turn. The selected image's effort update descriptor and
+catalogue identity are validated before the policy is resolved or settings
+are repaired. A successful retained-policy receipt must contain a valid
+replay pin; refusal cannot contain one. Strict request compilation uses
+that exact guard during budget preparation instead of a second catalogue
+query. Read-only switch assessment retains the guard from its preliminary
+compilation, enables semantic history checking on that same generation,
+and never acquires a new guard to reinterpret the earlier result.
+
+Host SONAME 100, actual resident and exception-disabled budget driver
+built. Focused 104 tests passed, no skips, including real strict preflight,
+generation and switch fixtures fencing the separate catalogue replay
+query, four-shape policy/settings parity, stale/foreign retained request
+refusals, and count failures. Mypy 120 files clean. No new state machine,
+deployment or microbenchmark work.

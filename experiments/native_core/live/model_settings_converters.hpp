@@ -268,7 +268,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostGeneration
   using Value = ::pal::native_v1::model::HostGenerationPolicyQuery;
   static optional<Value> from(context_t& ctx, PyObject* raw) {
     using namespace ::pal::native_v1::model;
-    if(!catalog_py_detail::tuple(raw, 7)) return {};
+    if(!catalog_py_detail::tuple(raw, 7) && !catalog_py_detail::tuple(raw, 8)) return {};
     auto endpoint = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 0));
     auto digest = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 1));
     auto generation = history_py_detail::integer(PyTuple_GET_ITEM(raw, 2));
@@ -282,14 +282,23 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostGeneration
     auto* persist = PyTuple_GET_ITEM(raw, 5);
     auto timestamp = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 6));
     if(!endpoint || !digest || !generation || !request || !PyBool_Check(persist) || !timestamp) return {};
-    return Value{std::move(*endpoint), std::move(*digest), *generation, std::move(*request), ceiling, persist == Py_True, std::move(*timestamp)};
+    std::optional<bool> effort;
+    if(PyTuple_GET_SIZE(raw) == 8) {
+      auto* value = PyTuple_GET_ITEM(raw, 7);
+      if(value != Py_None) {
+        if(!PyBool_Check(value)) return {};
+        effort = value == Py_True;
+      }
+    }
+    return Value{std::move(*endpoint), std::move(*digest), *generation, std::move(*request), ceiling, persist == Py_True, std::move(*timestamp), effort};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::HostGenerationPolicyReceipt> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostGenerationPolicyReceipt value) {
     using namespace ::pal::native_v1::model;
-    return history_py_detail::checked(Py_BuildValue("(iNN)", static_cast<int>(value.code), converter<settings::Reply>::to(ctx, std::move(value.storage)),
-                                                    converter<policy::RetainedDecision>::to(ctx, std::move(value.result))));
+    auto* pin = value.replay_pin ? converter<replay::PolicyPin>::to(ctx, std::move(*value.replay_pin)) : Py_NewRef(Py_None);
+    return history_py_detail::checked(Py_BuildValue("(iNNN)", static_cast<int>(value.code), converter<settings::Reply>::to(ctx, std::move(value.storage)),
+                                                    converter<policy::RetainedDecision>::to(ctx, std::move(value.result)), pin));
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogUpdate> {

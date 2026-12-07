@@ -95,11 +95,13 @@ struct HostGenerationPolicyQuery {
   std::optional<std::uint64_t> authorized_output_ceiling;
   bool persist;
   std::string timestamp;
+  std::optional<bool> effort_updates{};
 };
 struct HostGenerationPolicyReceipt {
   HostCatalogCode code = HostCatalogCode::ok;
   settings::Reply storage{};
   policy::RetainedDecision result{{policy::Code::invalid_limits}, {}};
+  std::optional<replay::PolicyPin> replay_pin{};
 };
 struct HostCacheLifetimeQuery {
   std::string image;

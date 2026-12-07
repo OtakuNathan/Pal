@@ -67,7 +67,9 @@ def test_catalog_issued_guard_and_retained_inputs_are_generation_bound(native_mo
     try:
         for owner in (host, other):
             assert owner.configure_catalog(0, (row,)).code is NativeCatalogCode.OK
-        guard = host.prepare_catalog_replay_guard("a", "d", 1, check_route=True, check_history=True)
+        decision, guard = host.compile_catalog_admission("a", "d", 1, (128, 3, 0, 0, False, 0, 0),
+            authorized_output_ceiling=None, persist=False, check_route=True, check_history=True)
+        assert decision[:5] == (0, 128, 3, 0, 0) and decision[5] is not None and guard is not None
         assert host.measure_budget("a", "", "", request, replay_policy=guard).estimate > 0
         from dataclasses import replace
         from pal.llm.native_model_service import NativeHistoryAdmission
