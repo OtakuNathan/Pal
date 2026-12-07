@@ -169,21 +169,20 @@ int main() {
       R"({"operation_id":"calendar","state":"committed","source_incarnation":"inc","range_version":1,"range_task_version":1,"timezone":"UTC","records":[)";
   auto calendar_raw = prefix + row_a + "," + row_b + "," + row_c + "]}";
   check(calendar_owner.write({"calendar", calendar_raw, 123}).extent == Extent::committed);
-  auto cbase1 = range::probe({calendar.root, "2002-01-01"}).boundary;
-  auto cbase2 = range::probe({calendar.root, "2002-01-02"}).boundary;
-  CalendarTask calendar_task{"calendar",
-                             fingerprint(calendar_raw),
-                             "2002-01-03T00:00:00+00:00",
-                             "UTC",
-                             124,
-                             {"2002-01-01", "2002-01-02", "2002-01-01"},
-                             {{"2002-01-01", cbase1}, {"2002-01-02", cbase2}}};
+  CalendarTask calendar_task{"calendar", fingerprint(calendar_raw), "2002-01-03T00:00:00+00:00", "UTC", 124, {"2002-01-01", "2002-01-02", "2002-01-01"}};
+  // A versioned task cannot publish without the actual adopted layout.
+  check(calendar_owner.complete_calendar(calendar_task).receipt.stage == TaskStage::admission);
+  {
+    std::ofstream out(fs::path(calendar.root) / "data/core/history-layout.json");
+    out << R"({"schema_version":1,"phase":"done"})";
+  }
   auto short_dates = calendar_task;
   short_dates.row_days.pop_back();
   check(calendar_owner.complete_calendar(std::move(short_dates)).receipt.stage == TaskStage::admission);
-  auto absent_day = calendar_task;
-  absent_day.row_days[0] = "2002-01-04";
-  check(calendar_owner.complete_calendar(std::move(absent_day)).receipt.stage == TaskStage::admission);
+  auto invalid_day = calendar_task;
+  invalid_day.row_days[0] = "bad-day";
+  auto invalid_day_receipt = calendar_owner.complete_calendar(std::move(invalid_day));
+  check(invalid_day_receipt.receipt.stage == TaskStage::boundary && invalid_day_receipt.receipt.ranges.refusal.code == range::Code::invalid);
   auto duplicate = prefix + row_a + "," + row_b + "," + row_a + "]}";
   check(calendar_owner.write({"calendar", duplicate, 123}).extent == Extent::committed);
   auto duplicate_task = calendar_task;
@@ -212,7 +211,7 @@ int main() {
   }
   auto empty_raw = prefix + "]}";
   check(calendar_owner.write({"calendar", empty_raw, 123}).extent == Extent::committed);
-  auto empty_task = calendar_owner.complete_calendar({"calendar", fingerprint(empty_raw), "2002-01-04", "UTC", 124, {}, {}});
+  auto empty_task = calendar_owner.complete_calendar({"calendar", fingerprint(empty_raw), "2002-01-04", "UTC", 124, {}});
   check(empty_task.receipt.stage == TaskStage::complete && empty_task.proofs.empty() && calendar_owner.read_all().records.empty());
   Fixture authority;
   Owner authority_owner(authority.root, std::vector<unsigned char>(32, 0));
@@ -249,8 +248,11 @@ int main() {
   auto promoted_plan = authority_owner.classify(Checkpoint{"inc", {}, {}});
   check(promoted_plan.receipt.code == Code::ok && promoted_plan.entries.front().state == ar::State::committed &&
         promoted_plan.entries.front().disposition == ar::Disposition::publish);
-  auto auth_base = range::probe({authority.root, "2003-01-01"}).boundary;
-  auto auth_complete = authority_owner.complete_calendar({"auth", promoted.digest, "2003-01-02", "UTC", 124, {"2003-01-01"}, {{"2003-01-01", auth_base}}});
+  {
+    std::ofstream out(fs::path(authority.root) / "data/core/history-layout.json");
+    out << R"({"schema_version":1,"phase":"done"})";
+  }
+  auto auth_complete = authority_owner.complete_calendar({"auth", promoted.digest, "2003-01-02", "UTC", 124, {"2003-01-01"}});
   check(auth_complete.receipt.stage == TaskStage::complete && authority_owner.read_all().records.empty());
   Fixture stage_fixture;
   Owner staged(stage_fixture.root, std::vector<unsigned char>(32, 0));

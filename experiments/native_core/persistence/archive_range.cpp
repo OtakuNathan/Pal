@@ -1,5 +1,6 @@
 #include "pal_native/archive_range.hpp"
 #include "io.hpp"
+#include "archive_json.hpp"
 #include <array>
 #include <cstring>
 #if defined(PAL_NATIVE_REQUIRE_MANIFEST_NOEXCEPT) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
@@ -210,6 +211,82 @@ Outcome<std::optional<Boundary>> read_cursor(std::string root, std::string day) 
   if(!parsed) return {{::pal::native_v1::persistence::Code::invalid}};
   return {{}, std::move(parsed)};
 }
+bool daily_line(std::string_view line, std::string_view day, bool header) noexcept {
+  // Python's historical binary reader accepted a UTF-8 BOM. The normal
+  // journal writer omits it, but retain that cold-adoption compatibility.
+  if(line.starts_with("\xef\xbb\xbf")) line.remove_prefix(3);
+  if(!valid_utf8(line)) return false;
+  std::optional<std::string_view> type, schema, kind, date, source, identity;
+  std::size_t i = 0;
+  archive_json::space(line, i);
+  if(i == line.size() || line[i++] != '{') return false;
+  archive_json::space(line, i);
+  for(;;) {
+    auto key_start = i;
+    if(!archive_json::string_end(line, i)) return false;
+    auto key = Json::parse(line.substr(key_start, i - key_start), nullptr, false);
+    if(!key.is_string()) return false;
+    archive_json::space(line, i);
+    if(i == line.size() || line[i++] != ':') return false;
+    archive_json::space(line, i);
+    auto begin = i;
+    if(!archive_json::value_end(line, i)) return false;
+    auto field = line.substr(begin, i - begin);
+    auto const& name = key.get_ref<std::string const&>();
+    if(name == "type") type = field;
+    else if(name == "schema_version") schema = field;
+    else if(name == "kind") kind = field;
+    else if(name == "date") date = field;
+    else if(name == "conversation_id") source = field;
+    else if(name == "message_id") identity = field;
+    archive_json::space(line, i);
+    if(i == line.size()) return false;
+    if(line[i] == '}') {
+      ++i;
+      break;
+    }
+    if(line[i++] != ',') return false;
+    archive_json::space(line, i);
+  }
+  archive_json::space(line, i);
+  if(i != line.size() || !type) return false;
+  auto equals = [](std::optional<std::string_view> field, std::string_view expected) { return field && Json::parse(*field, nullptr, false) == expected; };
+  if(header) return equals(type, "header") && schema && Json::parse(*schema, nullptr, false) == 2 && equals(kind, "daily_dialogue") && equals(date, day);
+  // The old reader only needed hashable identity values. All JSON scalars
+  // satisfy that contract; arrays/objects do not. No identity table is built.
+  auto scalar = [](std::optional<std::string_view> field) { return field && !field->empty() && field->front() != '[' && field->front() != '{'; };
+  return equals(type, "message") && scalar(source) && scalar(identity);
+}
+Receipt validate_daily_file(int fd, std::uint64_t size, std::string_view day) noexcept {
+  std::array<unsigned char, chunk_size> buffer;
+  std::string partial;
+  bool header = true;
+  for(std::uint64_t offset = 0; offset < size;) {
+    auto count = static_cast<std::size_t>(std::min<std::uint64_t>(buffer.size(), size - offset));
+    auto bytes = std::span(buffer).first(count);
+    if(!read_at(fd, bytes, offset)) return refused(Code::io, errno);
+    offset += count;
+    std::string_view chunk(reinterpret_cast<char const*>(bytes.data()), bytes.size());
+    while(!chunk.empty()) {
+      auto newline = chunk.find('\n');
+      if(newline == std::string_view::npos) {
+        partial.append(chunk);
+        break;
+      }
+      auto row = chunk.substr(0, newline);
+      if(!partial.empty()) {
+        partial.append(row);
+        if(!daily_line(partial, day, header)) return refused(Code::invalid);
+        partial.clear();
+      } else if(!daily_line(row, day, header)) return refused(Code::invalid);
+      header = false;
+      chunk.remove_prefix(newline + 1);
+    }
+  }
+  if(!partial.empty()) return refused(Code::incomplete);
+  if(header) return refused(Code::invalid);
+  return {};
+}
 Failure write_cursor(int dir, std::string day, Boundary value) noexcept {
   using StorageCode = ::pal::native_v1::persistence::Code;
   if(!value.stamp || !value.complete) return {StorageCode::invalid};
@@ -254,6 +331,30 @@ CursorProbe probe_cursor(Probe value) noexcept {
   if(!prior.failure.ok()) return {failure(prior.failure), false};
   auto known = prior.value && *prior.value == result.boundary;
   return {std::move(result), known};
+}
+Receipt prepare_boundary(Probe value) noexcept {
+  if(!valid_day(value.day)) return refused(Code::invalid);
+  auto opened = archive_directory(value.root, false);
+  if(!opened.failure.ok()) return failure(opened.failure);
+  if(!opened.value.valid()) return boundary(-1, {}, 0);
+  auto name = value.day + ".jsonl";
+  Descriptor file(::openat(opened.value.get(), name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+  if(!file.valid()) return errno == ENOENT ? boundary(-1, {}, 0) : refused(Code::io, errno);
+  auto current = current_boundary(file.get());
+  if(current.code != Code::ok) return current;
+  if(!current.boundary.complete) return refused(Code::incomplete);
+  if(!current.boundary.stamp->size) return current;
+  auto prior = read_cursor(value.root, value.day);
+  if(!prior.failure.ok()) return failure(prior.failure);
+  if(prior.value && *prior.value == current.boundary) return current;
+  auto checked = validate_daily_file(file.get(), current.boundary.stamp->size, value.day);
+  if(checked.code != Code::ok) return checked;
+  // Reopen the name under the same cooperative fence: an external editor
+  // may have replaced the path during the scan. Do not adopt that revision.
+  auto verified = probe_opened(opened.value.get(), std::move(value.day));
+  if(verified.code != Code::ok) return verified;
+  if(verified.boundary != current.boundary) return refused(Code::conflict);
+  return current;
 }
 Receipt publish(Publish value) noexcept {
   Partition partition{std::move(value.day), std::move(value.base), std::move(value.digest), std::move(value.content)};

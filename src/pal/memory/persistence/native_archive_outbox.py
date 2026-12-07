@@ -12,7 +12,7 @@ from typing import Any, Protocol, cast
 from pal.foundation.encryption import _load_or_create_runtime_master_key, _read_runtime_master_key
 
 
-from pal.memory.persistence.native_archive_range import BatchReceipt, CalendarPartition, Proof
+from pal.memory.persistence.native_archive_range import BatchReceipt, Proof
 from pal.memory.persistence.native_archive_plan import ArchiveDisposition, RecordKey
 
 
@@ -42,6 +42,7 @@ class TaskStage(IntEnum):
     PERSIST = 3
     PUBLISH = 4
     RETIRE = 5
+    BOUNDARY = 6
 
 
 class OutboxState(IntEnum):
@@ -90,7 +91,7 @@ class OutboxBinding(Protocol):
     def classify(self, value: Checkpoint) -> tuple[Receipt, tuple[PendingValue, ...]]: ...
     def promote(self, value: tuple[ExpectedRecord, Checkpoint, int]) -> tuple[Receipt, str]: ...
     def retire_expected(self, value: ExpectedRecord) -> Receipt: ...
-    def complete_calendar(self, value: tuple[str, str, str, str, int, tuple[str, ...], tuple[CalendarPartition, ...]]) -> DailyReceipt: ...
+    def complete_calendar(self, value: tuple[str, str, str, str, int, tuple[str, ...]]) -> DailyReceipt: ...
 
 
 class OutboxModule(Protocol):
@@ -116,7 +117,7 @@ class OutboxIOError(OSError):
 
 class NativeArchiveOutbox:
     def __init__(self, root: Path, module: object) -> None:
-        if (getattr(module, "ARCHIVE_OUTBOX_ENABLED", 0) != 6
+        if (getattr(module, "ARCHIVE_OUTBOX_ENABLED", 0) != 7
                 or any(not callable(getattr(module, name, None)) for name in (
                     "ArchiveOutbox", "archive_outbox_inventory", "archive_outbox_exists",
                     "archive_outbox_sync", "archive_outbox_retire"))):
@@ -250,11 +251,10 @@ class NativeArchiveOutbox:
     def retire_expected(self, name: str, digest: str) -> None:
         self._check(self._bind(write=False).retire_expected((name, digest)), committed=True)
 
-    def complete_calendar(self, operation: str, expected: str, zone: str, days: tuple[str, ...],
-                          commands: tuple[CalendarPartition, ...]) -> DailyReceipt:
+    def complete_calendar(self, operation: str, expected: str, zone: str, days: tuple[str, ...]) -> DailyReceipt:
         now = datetime.now(timezone.utc)
         return self._bind(write=False).complete_calendar(
-            (operation, expected, now.isoformat(), zone, int(now.timestamp()), days, commands))
+            (operation, expected, now.isoformat(), zone, int(now.timestamp()), days))
 
     def synchronize(self) -> None:
         self._check(self._module.archive_outbox_sync(str(self.root)), committed=True)

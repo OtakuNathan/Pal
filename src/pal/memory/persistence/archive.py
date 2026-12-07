@@ -310,14 +310,13 @@ class HistoryArchiveStore:
                 self._sync_outbox()
             if entry.mode is OutboxMode.CALENDAR:
                 assert self._range_writer is not None
-                days, commands = self._range_writer.calendar_values(
-                    writer, entry.timezone, entry.timestamps, entry.planned)
+                days = self._range_writer.calendar_values(writer, entry.timezone, entry.timestamps)
                 (raw_stage, receipt, ranges), proofs = self._outbox.complete_calendar(
-                    entry.operation, digest, entry.timezone, days, commands)
+                    entry.operation, digest, entry.timezone, days)
                 stage = TaskStage(raw_stage)
-                if stage in (TaskStage.VALIDATION, TaskStage.PUBLISH, TaskStage.RETIRE, TaskStage.COMPLETE):
-                    self._range_writer.accept_calendar_receipt(writer, commands, proofs, ranges)
-                if stage in (TaskStage.VALIDATION, TaskStage.PUBLISH):
+                if stage in (TaskStage.BOUNDARY, TaskStage.VALIDATION, TaskStage.PUBLISH, TaskStage.RETIRE, TaskStage.COMPLETE):
+                    self._range_writer.accept_calendar_receipt(writer, days, proofs, ranges)
+                if stage in (TaskStage.BOUNDARY, TaskStage.VALIDATION, TaskStage.PUBLISH):
                     raise ValueError("native archive task failure returned a successful range receipt")
                 self._outbox._check(receipt, committed=True)
                 if stage is not TaskStage.COMPLETE:

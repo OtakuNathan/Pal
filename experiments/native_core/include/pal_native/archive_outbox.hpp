@@ -63,19 +63,14 @@ struct DailyTask {
   std::uint64_t timestamp{};
   std::vector<DailyPartition> partitions;
 };
-// The calendar adapter contributes only a date per authenticated row and
-// cold boundary evidence. Native owns the canonical row bytes.
-struct CalendarPartition {
-  std::string day;
-  std::optional<archive_range::Boundary> fresh_base;
-};
+// The calendar adapter contributes only a date per authenticated row.
+// Native derives and validates every required fresh file boundary.
 struct CalendarTask {
   std::string operation, expected_digest, recorded_at, timezone;
   std::uint64_t timestamp{};
   std::vector<std::string> row_days;
-  std::vector<CalendarPartition> partitions;
 };
-enum class TaskStage { complete, admission, validation, persist, publish, retire };
+enum class TaskStage { complete, admission, validation, persist, publish, retire, boundary };
 struct TaskReceipt {
   TaskStage stage{};
   Receipt outbox;

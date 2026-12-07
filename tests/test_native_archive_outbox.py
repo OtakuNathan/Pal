@@ -12,7 +12,7 @@ from pal.memory.persistence.checkpoint import atomic_json
 from pal.memory.persistence.conversation import ConversationTextJournal
 from pal.memory.persistence.native_archive_outbox import NativeArchiveOutbox, OutboxCode, OutboxDataError, OutboxExtent, OutboxIOError, OutboxState, OutboxMode
 from pal.memory.persistence.native_archive_plan import ArchiveDisposition, NativeArchivePlanner
-from pal.memory.persistence.native_archive_range import NativeArchiveBatchWriter
+from pal.memory.persistence.native_archive_range import NativeArchiveBatchWriter, ArchiveRangeError, BatchStage, RangeCode
 from tests.test_native_archive_plan import batch
 from tests.test_native_live_bridge import native_module  # noqa: F401
 
@@ -133,12 +133,13 @@ def test_native_outbox_is_the_actual_archive_task_storage_after_cut(tmp_path, na
     monkeypatch.setattr("pal.memory.persistence.archive.atomic_json", forbidden)
     monkeypatch.setattr("pal.memory.persistence.archive._sync_directory", forbidden)
     authored = batch("new", "current", ["new"])
+    authored["records"][0]["timestamp"] = "2000-01-02T12:00:00+00:00"
     authored["opaque"] = {"huge": 2**100, "text": 'escaped " quote'}
     owner.stage(authored)
     monkeypatch.setattr(owner._range_writer, "prepare", forbidden)
     monkeypatch.setattr(owner._range_writer, "commands", forbidden)
     assert owner._read(owner._path("new"))["range_task_version"] == 1
-    cursor = owner._range_writer._cursor("2000-01-01")
+    cursor = owner._range_writer._cursor("2000-01-02")
     cursor.unlink(missing_ok=True)
     original_complete = owner._outbox.complete_calendar
     with monkeypatch.context() as patch:
@@ -157,7 +158,9 @@ def test_native_outbox_is_the_actual_archive_task_storage_after_cut(tmp_path, na
     assert plan["range_plan"]["ranges"] and plan["state"] == "committed"
     assert plan["opaque"] == authored["opaque"]
     cursor.rmdir()
-    path = owner.writer.directory / "2000-01-01.jsonl"
+    # An existing immutable plan must not probe this invalid old cursor.
+    cursor.write_bytes(b"invalid previous cursor")
+    path = owner.writer.directory / "2000-01-02.jsonl"
     before = path.read_bytes()
     reopened = store(tmp_path, native_module)
     monkeypatch.setattr(reopened, "_write", forbidden)
@@ -389,3 +392,38 @@ def test_native_stage_and_reset_target_own_durable_fields(tmp_path, native_modul
         owner.set_reset_target("reset", "another")
     assert conflict.value.code is OutboxCode.CONFLICT
     owner.set_reset_target("reset", "new")
+
+
+
+def test_native_calendar_owns_cold_boundary_without_python_history_scan(tmp_path, native_module, monkeypatch):
+    owner = store(tmp_path, native_module)
+    owner.stage(batch("initial", "current", ["old"]))
+    reconcile(owner, "initial")
+    day = owner.writer.directory / "2000-01-01.jsonl"
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("native calendar reentered Python file boundary or validation")
+
+    monkeypatch.setattr(owner._range_writer, "_prepare_boundary", forbidden)
+    monkeypatch.setattr(owner._range_writer, "_validate_existing", forbidden)
+    monkeypatch.setattr(owner._range_writer, "_probe", forbidden)
+    monkeypatch.setattr(owner._range_writer, "layout_ready", forbidden)
+    owner.stage(batch("adopt", "current", ["new"]))
+    reconcile(owner, "adopt")
+    previous = day.read_bytes()
+    with day.open("ab") as stream:
+        stream.write(b'{"type":"message","conversation_id":[],"message_id":"bad"}\n')
+    external = day.read_bytes()
+    owner.stage(batch("changed", "current", ["later"]))
+    with pytest.raises(ArchiveRangeError) as error:
+        reconcile(owner, "changed")
+    assert error.value.stage is BatchStage.BOUNDARY and error.value.code is RangeCode.INVALID
+    pending = owner._read(owner._path("changed"))
+    assert pending["state"] == "committed" and "range_plan" not in pending
+    assert day.read_bytes() == external
+    day.write_bytes(previous)  # private fixture repairs the external change
+    reconcile(owner)
+    assert owner.pending_count() == 0
+    assert day.read_bytes().startswith(previous)
+    records = [json.loads(line) for line in day.read_bytes().splitlines()]
+    assert [record["message_id"] for record in records if record["type"] == "message"] == ["old", "new", "later"]

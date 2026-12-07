@@ -1,5 +1,6 @@
 #include "pal_native/archive_outbox.hpp"
 #include "io.hpp"
+#include "archive_json.hpp"
 #include "../security/fernet.hpp"
 #include "pal_native/static_flow.hpp"
 #include <lease/lease.hpp>
@@ -248,95 +249,10 @@ struct TaskFields {
 };
 std::optional<TaskFields> task_fields(std::string_view value, bool collect_rows = false, bool collect_authored = false) noexcept {
   std::size_t i = 0;
-  auto space = [&] {
-    while(i < value.size() && (value[i] == ' ' || value[i] == '\n' || value[i] == '\r' || value[i] == '\t')) ++i;
-  };
   if(!valid_utf8(value)) return {};
-  auto string_end = [&]() -> bool {
-    if(i == value.size() || value[i++] != '"') return false;
-    while(i < value.size()) {
-      auto ch = static_cast<unsigned char>(value[i++]);
-      if(ch == '"') return true;
-      if(ch < 0x20) return false;
-      if(ch != '\\') continue;
-      if(i == value.size()) return false;
-      auto escaped = value[i++];
-      if(escaped == 'u') {
-        for(unsigned n = 0; n < 4; ++n) {
-          if(i == value.size()) return false;
-          auto hex = value[i++];
-          if(!((hex >= '0' && hex <= '9') || (hex >= 'a' && hex <= 'f') || (hex >= 'A' && hex <= 'F'))) return false;
-        }
-      } else if(std::string_view(R"("\/bfnrt)").find(escaped) == std::string_view::npos) return false;
-    }
-    return false;
-  };
-  auto literal = [&](std::string_view token) {
-    if(!value.substr(i).starts_with(token)) return false;
-    i += token.size();
-    return true;
-  };
-  auto digit = [&]() { return i < value.size() && value[i] >= '0' && value[i] <= '9'; };
-  auto number_end = [&]() {
-    if(i < value.size() && value[i] == '-') ++i;
-    if(!digit()) return false;
-    if(value[i] == '0') ++i;
-    else
-      while(digit()) ++i;
-    if(i < value.size() && value[i] == '.') {
-      ++i;
-      if(!digit()) return false;
-      while(digit()) ++i;
-    }
-    if(i < value.size() && (value[i] == 'e' || value[i] == 'E')) {
-      ++i;
-      if(i < value.size() && (value[i] == '+' || value[i] == '-')) ++i;
-      if(!digit()) return false;
-      while(digit()) ++i;
-    }
-    return true;
-  };
-  // Structural grammar only: opaque numbers are never converted to native
-  // numeric values, including Python's historical NaN/Infinity spellings.
-  auto scan_value = [&](auto const& self, unsigned depth) -> bool {
-    if(i == value.size() || depth > 1024) return false;
-    auto ch = value[i];
-    if(ch == '"') return string_end();
-    if(ch == '{' || ch == '[') {
-      ++i;
-      const char close = ch == '{' ? '}' : ']';
-      space();
-      if(i < value.size() && value[i] == close) {
-        ++i;
-        return true;
-      }
-      for(;;) {
-        if(ch == '{') {
-          if(!string_end()) return false;
-          space();
-          if(i == value.size() || value[i++] != ':') return false;
-          space();
-        }
-        if(!self(self, depth + 1)) return false;
-        space();
-        if(i == value.size()) return false;
-        if(value[i] == close) {
-          ++i;
-          return true;
-        }
-        if(value[i++] != ',') return false;
-        space();
-      }
-    }
-    if(ch == 't') return literal("true");
-    if(ch == 'f') return literal("false");
-    if(ch == 'n') return literal("null");
-    if(ch == 'N') return literal("NaN");
-    if(ch == 'I') return literal("Infinity");
-    if(ch == '-' && value.substr(i).starts_with("-Infinity")) return literal("-Infinity");
-    return number_end();
-  };
-  auto value_end = [&] { return scan_value(scan_value, 0); };
+  auto space = [&] { archive_json::space(value, i); };
+  auto string_end = [&] { return archive_json::string_end(value, i); };
+  auto value_end = [&] { return archive_json::value_end(value, i); };
   auto scan_row = [&]() -> std::optional<RowSpan> {
     auto begin = i;
     if(i == value.size() || value[i++] != '{') return {};
@@ -738,8 +654,25 @@ std::variant<TaskBound, TaskReceipt> bind_task(TaskInput value) noexcept {
     return refuse(TaskStage::admission, {Code::invalid});
   if(value.daily) {
     if(!fields->timezone || Json::parse(field(*fields->timezone), nullptr, false) != value.daily->timezone ||
-       (calendar && (!fields->records || !fields->source || !group_rows(*value.daily, raw.value, *fields->records, field(*fields->source)))) ||
-       !resolve_daily(value.task, std::move(*value.daily), fields->plan ? std::optional(field(*fields->plan)) : std::nullopt))
+       (calendar && (!fields->records || !fields->source || !group_rows(*value.daily, raw.value, *fields->records, field(*fields->source)))))
+      return refuse(TaskStage::admission, {Code::invalid});
+    if(calendar) {
+      auto layout = layout_ready(dirs.value.core.get());
+      if(auto* error = std::get_if<Receipt>(&layout)) return refuse(TaskStage::admission, *error);
+      if(!std::get<bool>(layout)) return refuse(TaskStage::admission, {Code::invalid});
+      // An existing plan owns its predecessor bounds. Only a fresh plan may
+      // probe/adopt the current day; the native cursor handles the warm path.
+      if(!fields->plan) {
+        for(std::size_t i = 0; i < value.daily->partitions.size(); ++i) {
+          auto& part = value.daily->partitions[i];
+          auto base = archive_range::prepare_boundary({value.root, part.day});
+          if(base.code != archive_range::Code::ok)
+            return TaskReceipt{TaskStage::boundary, {}, {archive_range::BatchStage::boundary, i, std::move(base), {}, 0}};
+          part.fresh_base = std::move(base.boundary);
+        }
+      }
+    }
+    if(!resolve_daily(value.task, std::move(*value.daily), fields->plan ? std::optional(field(*fields->plan)) : std::nullopt))
       return refuse(TaskStage::admission, {Code::invalid});
   }
   auto batch = archive_range::PublishBatch{std::move(value.root), std::move(value.task.partitions)};
@@ -833,8 +766,10 @@ DailyReceipt Owner::complete_calendar(CalendarTask value) const noexcept {
   if(status_.code != Code::ok) return {{TaskStage::admission, status_, {}}, {}};
   Task task{std::move(value.operation), {}, std::move(value.recorded_at), value.timestamp, {}};
   DailySource source{std::move(value.timezone), {}, std::move(value.row_days)};
-  source.partitions.reserve(value.partitions.size());
-  for(auto& part : value.partitions) source.partitions.push_back({std::move(part.day), std::move(part.fresh_base), {}});
+  std::set<std::string_view> unique;
+  for(auto const& day : *source.row_days) unique.insert(day);
+  source.partitions.reserve(unique.size());
+  for(auto day : unique) source.partitions.push_back({std::string(day), {}, {}});
   return run_task({root_, lease::access::make_ro(std::as_const(key_->value)), std::move(task), std::move(source), std::move(value.expected_digest)});
 }
 

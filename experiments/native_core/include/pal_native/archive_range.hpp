@@ -28,7 +28,7 @@ struct Publish {
   Boundary base;
   std::string digest, content;
 };
-enum class Code { ok, invalid, io, busy, conflict, digest_unavailable, unavailable };
+enum class Code { ok, invalid, io, busy, conflict, digest_unavailable, unavailable, incomplete };
 enum class Extent { not_applied, committed, unknown };
 struct Receipt {
   Code code{};
@@ -58,7 +58,7 @@ struct CursorProbe {
   Receipt receipt;
   bool known{};
 };
-enum class BatchStage { complete, validation, directory, range, cursor };
+enum class BatchStage { complete, validation, directory, range, cursor, boundary };
 struct BatchReceipt {
   BatchStage stage{};
   std::size_t index{};
@@ -88,6 +88,9 @@ public:
 [[nodiscard]] std::variant<ValidatedBatch, BatchReceipt> author_batch(PublishBatch value) noexcept;
 [[nodiscard]] BatchReceipt publish_validated(ValidatedBatch value) noexcept;
 [[nodiscard]] CursorProbe probe_cursor(Probe value) noexcept;
+// Join the known cursor or cold-validate an externally changed daily file.
+// Never author a range on an incomplete or malformed predecessor.
+[[nodiscard]] Receipt prepare_boundary(Probe value) noexcept;
 [[nodiscard]] BatchReceipt publish_batch(PublishBatch value) noexcept;
 // Read only the last bounded block at the current extent.
 [[nodiscard]] Receipt probe(Probe value) noexcept;
