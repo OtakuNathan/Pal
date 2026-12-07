@@ -1222,6 +1222,16 @@ def main() -> int:
         module.write_text(source.replace(before, after, 1))
         module.with_suffix(".cfg").write_text("SPECIFICATION SpecJoined\nINVARIANT NoUnjoinedPublication\nCHECK_DEADLOCK FALSE\n")
         check(module, "compact_unjoined_publication", invariant="NoUnjoinedPublication", extra_support=phase)
+        path = work / "compact_abandoned_resubmit"
+        path.mkdir()
+        before = '/\\ ~retired /\\ carrier=0 /\\ ~abandoned /\\ state \\in PhysicalStages'
+        after = '/\\ ~retired /\\ carrier=0 /\\ state \\in PhysicalStages'
+        if source.count(before) != 1:
+            raise AssertionError("compact abandoned carrier mutant did not select one guard")
+        module = path / physical.name
+        module.write_text(source.replace(before, after, 1))
+        module.with_suffix(".cfg").write_text("SPECIFICATION SpecJoined\nINVARIANT NoDuplicateSubmission\nCHECK_DEADLOCK FALSE\n")
+        check(module, "compact_abandoned_resubmit", invariant="NoDuplicateSubmission", extra_support=phase)
         for name, before, after, invariant in (
             ("compact_stale_owner_count", "IF live /\\ receipt=active", "IF live /\\ receipt[2]=active[2]", "AppliedExact"),
             ("compact_wrong_target_count", "IF live /\\ receipt=active",

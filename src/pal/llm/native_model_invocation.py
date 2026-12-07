@@ -32,7 +32,7 @@ from pal.llm.native_anthropic_evidence import NativeAnthropicSettlement, NativeK
 from pal.llm.native_model_service import NativeCarrierSettlement, NativeCacheLifetime, NativeBindingPolicy, NativeSelectionTransaction, NativeHistoryAdmission
 from pal.llm.native_model_service import (
     AccessPauseReceipt, BudgetCode, FailureKind, NativeBudgetError, NativeActivity, NativeAttemptOpened, NativeAttemptRejected, NativeAuxKind, NativeBudgetPlan, NativeCancelled, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeComplete, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeEndpointConfig, EndpointConfiguration, NativeLeftToken,
-    CompactDescriptionInput, NativeFailure, NativeInputLayout, NativeItem, NativeKeepaliveCompleted, NativeModelError, NativeModelHost, NativeStreamReceipt, NativeObservation, NativePollError, NativeDelayTicket, NativeDelayOutcome, PollCode,
+    CompactDescriptionInput, NativeCompactProgramResult, NativeFailure, NativeInputLayout, NativeItem, NativeKeepaliveCompleted, NativeModelError, NativeModelHost, NativeStreamReceipt, NativeObservation, NativePollError, NativeDelayTicket, NativeDelayOutcome, PollCode,
     NativeReasoning, NativeText, NativeTool, SubmissionExtent, read_native_preview, read_native_preview_commits, NativeCacheMarkerEvidence, NativeWireDescription, NativeAnthropicEvidence, NativeGenerationCacheScope, NativeGenerationContext,
 )
 from pal.llm.request_contracts import NativeGenerationInput
@@ -1441,6 +1441,26 @@ def describe_native_compact_pair(
     control.raise_if_cancelled()
 
 
+def advance_native_compact_program(
+    host: NativeModelHost, binding: EndpointCodec, attempt: int,
+    measured: tuple[LLMRequestIR, NativeGenerationInput] | None, *, start: bool, submit: bool, timeout_ms: int,
+    control: LLMStreamControl, admission: Callable[[LLMEndpoint], ContextManager[None]],
+    projection_bridge: NativeProjectionBridge, poll: bool,
+) -> NativeCompactProgramResult:
+    if not isinstance(binding, LLMEndpoint) or not projection_bridge.direct:
+        raise _unsupported("native compact program requires admitted retained input")
+    control.raise_if_cancelled()
+    value = None
+    with admission(binding):
+        if measured is not None:
+            request, seed = measured
+            if seed.source() is not request or seed.endpoint != binding.spec.endpoint_id:
+                raise NativeBudgetError(BudgetCode.INVALID, "native compact program input changed")
+            left, layout = _measured_layout(binding.spec.endpoint_id, request, projection_bridge, publish_left=False)
+            value = (request, seed, _native_config(host, binding, request, auxiliary=True), left, layout)
+        return host.advance_compact_program(attempt, value, timeout_ms=timeout_ms, start=start, submit=submit, poll=poll)
+
+
 def iterate_native_auxiliary(
     host: NativeModelHost, binding: EndpointCodec, request: LLMRequestIR, *,
     kind: NativeAuxKind, mode: NativeCountMode = NativeCountMode.GENERATION,
@@ -1451,6 +1471,7 @@ def iterate_native_auxiliary(
     owned_successor: OwnedSuccessorQuery | None = None,
     on_compact_prepared: Callable[[int | None], None] | None = None,
     anthropic_policy: NativeAnthropicPolicy | None = None,
+    opening: Callable[[], NativeStreamReceipt] | None = None,
 ) -> Generator[NativePull, None, NativeCounted | NativeSourceTier | NativeCompactCount | NativeCompactionProposal | NativeCompactionEvidence | NativeCompactDescription]:
     if not isinstance(binding, LLMEndpoint) or binding.adapter is None:
         raise _unsupported("unbound native auxiliary endpoint")
@@ -1481,7 +1502,9 @@ def iterate_native_auxiliary(
     if control is not None:
         control.raise_if_cancelled()
     with admission(binding):
-        if owned_successor is not None:
+        if opening is not None:
+            receipt = opening()
+        elif owned_successor is not None:
             if (kind is not NativeAuxKind.COUNT or mode is not NativeCountMode.GENERATION or target
                     or measured_input is not None or budget_plan is not None or compact_count is not None or owned_compact is not None):
                 raise NativeBudgetError(BudgetCode.INVALID, "invalid owned successor opening")
@@ -1518,6 +1541,15 @@ def iterate_native_auxiliary(
         if control is not None:
             control.raise_if_cancelled()
         return receipt
+    return (yield from drain_native_auxiliary(host, receipt, kind=kind, mode=mode, poll=poll, control=control,
+        compact_result=compact_count is not None or owned_successor is not None, on_compact_prepared=on_compact_prepared))
+
+
+def drain_native_auxiliary(
+    host: NativeModelHost, receipt: NativeStreamReceipt, *, kind: NativeAuxKind,
+    mode: NativeCountMode = NativeCountMode.GENERATION, poll: bool, control: LLMStreamControl | None,
+    compact_result: bool = False, on_compact_prepared: Callable[[int | None], None] | None = None,
+) -> Generator[NativePull, None, NativeCounted | NativeSourceTier | NativeCompactCount | NativeCompactionProposal]:
     try:
         resource = _Stream(host, receipt.stream_id, receipt.poll_fd)
         owner = FdLease(resource_kind="llm.native.auxiliary", _resource=resource,
@@ -1552,11 +1584,11 @@ def iterate_native_auxiliary(
                         control.mark_provider_started()
                     elif value.http_status is None and control.provider_started:
                         control.touch_network()
-            elif isinstance(value, NativeCompactCount) and (compact_count is not None or owned_successor is not None):
+            elif isinstance(value, NativeCompactCount) and compact_result:
                 return value
             elif isinstance(value, NativeSourceTier) and kind is NativeAuxKind.COUNT and mode is NativeCountMode.COMPACT_SOURCE_PRICE:
                 return value
-            elif isinstance(value, NativeCounted) and kind is NativeAuxKind.COUNT and mode is not NativeCountMode.COMPACT_SOURCE_PRICE and compact_count is None:
+            elif isinstance(value, NativeCounted) and kind is NativeAuxKind.COUNT and mode is not NativeCountMode.COMPACT_SOURCE_PRICE and not compact_result:
                 return value
             elif isinstance(value, NativeCompactionProposal) and kind is NativeAuxKind.COMPACT:
                 return value

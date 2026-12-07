@@ -1184,6 +1184,7 @@ class NativeModelBinding(Protocol):
                                    tuple[tuple[BudgetValue, BudgetLimits], bool, bool, tuple[str, str, str]]) -> Tagged: ...
     def describe_retained_input(self, value: OpeningValue) -> Tagged: ...
     def begin_compact(self, value: tuple[object, bool, bool]) -> Tagged: ...
+    def advance_compact_program(self, value: tuple[int, OpeningValue | None, int, bool, bool, bool]) -> Tagged: ...
     def describe_owned_compact_pair(self, value: tuple[OpeningValue, OpeningValue | None, int]) -> Tagged: ...
     def open_owned_compact(self, value: tuple[OpeningValue, int, int]) -> Tagged: ...
     def open_compact_count(self, value: tuple[OpeningValue, int, int]) -> Tagged: ...
@@ -1403,6 +1404,24 @@ def _tagged(value: Tagged) -> Any:
 
 
 CompactDescriptionInput = tuple[LLMRequestIR, NativeGenerationInput, EndpointConfiguration, NativeLeftToken | None, NativeInputLayout]
+
+
+@dataclass(frozen=True, slots=True)
+class NativeCompactNeedPending:
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class NativeCompactSubmitReady:
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class NativeCompactFinished:
+    result: tuple[ReplayEnvelope, int, dict[str, Any]]
+
+
+NativeCompactProgramResult = NativeStreamReceipt | NativeCompactNeedPending | NativeCompactSubmitReady | NativeCompactFinished
 
 
 class NativeModelHost:
@@ -1728,6 +1747,7 @@ class NativeModelHost:
             self.owns_compact_replay = binding_module.MODEL_COMPACT_REPLAY_OWNER_ENABLED == 1
         except AttributeError:
             self.owns_compact_replay = False
+        self.owns_compact_program = self.owns_compact_replay and callable(getattr(self._binding, "advance_compact_program", None))
         try:
             self.seals_compact_marker = binding_module.MODEL_COMPACT_MARKER_ENABLED == 1
         except AttributeError:
@@ -2792,8 +2812,39 @@ class NativeModelHost:
             raise LLMTransportError("invalid native successor mount refusal")
         return self._stream_receipt(_tagged(tagged), poll)
 
+    def advance_compact_program(self, attempt: int, measured: CompactDescriptionInput | None = None, *,
+                                timeout_ms: int = 0, start: bool = False, submit: bool = False,
+                                poll: bool = True) -> NativeCompactProgramResult:
+        opening = None
+        if measured is not None:
+            request, seed, config, left, layout = measured
+            opening = self._measured_opening(seed.endpoint, request, seed, config, 180000, poll, left, layout)
+        tag, value = self._require().advance_compact_program((attempt, opening, timeout_ms, start, submit, poll))
+        if tag == 3:
+            return NativeCompactNeedPending()
+        if tag == 4:
+            return NativeCompactSubmitReady()
+        if tag == 5:
+            receipt = self._opened_receipt(value[:3], poll)
+            markers = value[3]
+            if markers is None or (submit and type(markers) is int and markers >= 0):
+                return replace(receipt, compact_marker_count=markers)
+            if poll:
+                self.close_poll(receipt.stream_id)
+            self.close_stream(receipt.stream_id)
+            raise LLMTransportError("invalid compact program carrier receipt")
+        if tag == 6:
+            self._mount_receipt(value)
+            raise LLMTransportError("invalid compact program mount refusal")
+        if tag == 7:
+            self._budget_receipt(value)
+            raise LLMTransportError("invalid compact program budget refusal")
+        return NativeCompactFinished(self._catalogue_compact_result((tag, value)))
+
     def finalize_catalogue_compact(self, attempt: int) -> tuple[ReplayEnvelope, int, dict[str, Any]]:
-        tagged = self._require().finalize_catalogue_compact(attempt)
+        return self._catalogue_compact_result(self._require().finalize_catalogue_compact(attempt))
+
+    def _catalogue_compact_result(self, tagged: Tagged) -> tuple[ReplayEnvelope, int, dict[str, Any]]:
         if tagged[0] == 2:
             if tagged[1][0] != CompactAction.REFUSED:
                 raise LLMTransportError("invalid native compact completion refusal")

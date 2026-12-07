@@ -321,9 +321,13 @@ def test_catalog_policy_matches_portable_runtime(native_module, tmp_path, monkey
         host.close()
 
 
-@pytest.mark.parametrize("with_pending", [False, True])
-@pytest.mark.parametrize("refresh_at,projected", [(None, False), (None, True), ("description", False), ("successor", False), ("final", False)])
-def test_catalogue_compact_preparation_matches_portable(native_module, tmp_path, monkeypatch, with_pending, refresh_at, projected):
+@pytest.mark.parametrize("with_pending,refresh_at,projected,force_pending_count,refuse_at", [
+    (pending, refresh, projected, False, None) for pending in (False, True)
+    for refresh, projected in ((None, False), (None, True), ("description", False), ("successor", False), ("final", False))
+] + [(True, None, False, True, None), (False, None, False, False, "source"),
+     (True, None, False, True, "pending"), (False, None, False, False, "successor"),
+     (False, "cancel_count", False, False, None), (False, "cancel_submit", False, False, None)])
+def test_catalogue_compact_preparation_matches_portable(native_module, tmp_path, monkeypatch, with_pending, refresh_at, projected, force_pending_count, refuse_at):
     import asyncio
     import json
     import threading
@@ -335,6 +339,9 @@ def test_catalogue_compact_preparation_matches_portable(native_module, tmp_path,
     from tests.test_model_switch import Settings
 
     seen = []
+    def count_value(prior_counts, compact_seen):
+        phase = "successor" if compact_seen else "pending" if prior_counts else "source"
+        return 100_000_000 if phase == refuse_at else 41
     class Provider(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
@@ -342,7 +349,9 @@ def test_catalogue_compact_preparation_matches_portable(native_module, tmp_path,
         def do_POST(self):
             seen.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
             value = ({"output": native_output(), "usage": {"input_tokens": 80, "output_tokens": 41}}
-                     if self.path.endswith("/compact") else {"object": "response.input_tokens", "input_tokens": 41})
+                     if self.path.endswith("/compact") else {"object": "response.input_tokens", "input_tokens":
+                        count_value(sum(path.endswith("/input_tokens") for path, _ in seen[:-1]),
+                                    any(path.endswith("/compact") for path, _ in seen[:-1]))})
             body = json.dumps(value).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -363,7 +372,7 @@ def test_catalogue_compact_preparation_matches_portable(native_module, tmp_path,
     mount = host.prepare_endpoint_plan
     monkeypatch.setattr(host, "prepare_endpoint_plan", lambda config: mount(
         replace(config, base_url=f"http://127.0.0.1:{server.server_port}/v1")))
-    source = endpoint("a", model="gpt-6.2-sol", transport="http")
+    source = endpoint("a", model="gpt-6.2-sol", transport="http", **({"context_window": 8192} if force_pending_count else {}))
     settings = NativeRuntimeSettingsRepository(host, prepare_database(tmp_path / "settings.sqlite"))
     settings.set_active_llm_endpoint_id("a")
     invoker = ShapeEndpointInvoker(
@@ -371,17 +380,27 @@ def test_catalogue_compact_preparation_matches_portable(native_module, tmp_path,
         native_model_auto=True, native_model_required=True, native_projection_bridge=NativeProjectionBridge(host, direct=True))
     native = LLMRuntime(EndpointResolver(endpoints=(source,)), settings, endpoint_invoker=invoker,
                         config=RuntimeConfig(runtime_root=tmp_path))
-    portable = OperationTransport()
+    class PortableCounts(OperationTransport):
+        def frames(self, endpoint, request):
+            if request.operation == "input_tokens":
+                self.count = count_value(sum(r.operation == "input_tokens" for r in self.requests),
+                                         any(r.operation == "compact" for r in self.requests))
+            yield from super().frames(endpoint, request)
+    portable = PortableCounts()
     oracle = LLMRuntime(EndpointResolver(endpoints=(source,)), Settings("a"),
                         endpoint_invoker=ShapeEndpointInvoker(transport=portable))
     prompt = LLMMessageIR(MessageRole.SYSTEM, (TextPartIR("fixed"),), message_id="system", prompt_region=PromptRegionIR.STABLE_SYSTEM)
     user = LLMMessageIR(MessageRole.USER, (TextPartIR("remember 47"),), message_id="u", prompt_region=PromptRegionIR.SETTLED_HISTORY)
     answer = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("noted"),), message_id="a", prompt_region=PromptRegionIR.SETTLED_HISTORY)
     request = LLMRequestIR((prompt, user, answer), (), GenerationPolicyIR(128), logical_scope_id="compact")
-    pending = replace(request, messages=(prompt, LLMMessageIR(MessageRole.USER, (TextPartIR("next"),), message_id="next")),
+    pending = replace(request, messages=(prompt, LLMMessageIR(MessageRole.USER, (TextPartIR("next " * 10000 if force_pending_count else "next"),), message_id="next")),
                       logical_scope_id="compact-next", policy=GenerationPolicyIR(256)) if with_pending else None
     try:
-        expected = asyncio.run(oracle.acompact_native(request, next_request=pending))
+        if refuse_at is None:
+            expected = asyncio.run(oracle.acompact_native(request, next_request=pending))
+        else:
+            with pytest.raises(LLMRequestPreparationError) as oracle_refused:
+                asyncio.run(oracle.acompact_native(request, next_request=pending))
         if projected:
             from pal.llm.ir import NativeHistoryProjection, NativeProjectedMessages
             from pal.memory.native_turn_storage import native_turn_table_factory
@@ -398,91 +417,110 @@ def test_catalogue_compact_preparation_matches_portable(native_module, tmp_path,
         monkeypatch.setattr(invoker, "encode_request", forbidden)
         monkeypatch.setattr(invoker, "invoke_operation", forbidden)
         monkeypatch.setattr(native, "_compact_successor_context", forbidden)
-        open_successor = host.open_owned_successor
-        successor_calls = []
-        successor_streams = {}
-        def retained_successor(attempt, context, config, **kwargs):
-            assert context is None, "catalogue successor must use admitted native facts"
-            successor_calls.append(attempt)
-            if refresh_at == "successor":
+        from pal.llm.native_model_service import (NativeAuxKind, NativeStreamReceipt, NativeCompactFinished,
+                                                  NativeCompactNeedPending, NativeCompactSubmitReady, NativeCompactAdmissionError)
+        raw_advance = host.advance_compact_program
+        raw_complete = host.finalize_catalogue_compact
+        effects, joined, completions = [], [], []
+        from pal.llm.transport_contracts import LLMStreamControl
+        control = LLMStreamControl()
+        carriers = {}
+        refreshed = False
+        def advance(attempt, measured=None, **kwargs):
+            nonlocal refreshed
+            last = joined[-1][0] if joined else None
+            if not refreshed and (
+                refresh_at == "description" and ((with_pending and measured is not None and not kwargs.get("start")) or
+                                                  (not with_pending and last == "count")) or
+                refresh_at == "successor" and last == "submit" or
+                refresh_at == "final" and last == "successor"
+            ):
                 native.refresh_llm_endpoints()
-            from pal.llm.native_model_service import NativeStreamReceipt
-            result = open_successor(attempt, context, config, **kwargs)
+                refreshed = True
+            result = raw_advance(attempt, measured, **kwargs)
             if isinstance(result, NativeStreamReceipt):
-                successor_streams[result.stream_id] = attempt
+                kind = "submit" if kwargs.get("submit") else "successor" if last == "submit" else "count"
+                carriers[result.stream_id] = (kind, attempt)
+                effects.append(kind)
+                if refresh_at == f"cancel_{kind}":
+                    control.cancel("fixture cancellation")
+            elif isinstance(result, NativeCompactNeedPending):
+                effects.append("pending")
+            elif isinstance(result, NativeCompactSubmitReady):
+                effects.append("ready")
+            elif isinstance(result, NativeCompactFinished):
+                completions.append(attempt)
             return result
-        monkeypatch.setattr(host, "open_owned_successor", retained_successor)
-        from pal.llm.native_model_service import NativeAuxKind
+        monkeypatch.setattr(host, "advance_compact_program", advance)
+        for name in ("open_owned_successor", "prepare_auxiliary", "describe_compact_pair", "finalize_catalogue_compact", "complete_compact_replay"):
+            monkeypatch.setattr(host, name, forbidden)
         auxiliary = invoker.native_auxiliary_program
         def observed_auxiliary(*args, **kwargs):
-            assert kwargs["kind"] is not NativeAuxKind.DESCRIBE_COMPACT, "strict catalogue describes on native owner"
+            assert kwargs["kind"] is NativeAuxKind.COMPACT and kwargs["opening"] is not None
             return auxiliary(*args, **kwargs)
         monkeypatch.setattr(invoker, "native_auxiliary_program", observed_auxiliary)
-        complete = host.finalize_catalogue_compact
-        completions, joined = [], []
-        def finalize(attempt):
-            completions.append(attempt)
-            if refresh_at == "final":
-                native.refresh_llm_endpoints()
-            return complete(attempt)
-        monkeypatch.setattr(host, "finalize_catalogue_compact", finalize)
-        monkeypatch.setattr(host, "complete_compact_replay", forbidden)
         close = host.close_stream
-        prepare_aux = host.prepare_auxiliary
-        compact_streams = {}
-        def remember_aux(*args, **kwargs):
-            from pal.llm.native_model_service import NativeStreamReceipt
-            result = prepare_aux(*args, **kwargs)
-            query = kwargs.get("compact_count") or kwargs.get("owned_compact")
-            if query is not None and isinstance(result, NativeStreamReceipt):
-                compact_streams[result.stream_id] = query[0]
-            return result
-        monkeypatch.setattr(host, "prepare_auxiliary", remember_aux)
         def close_checked(stream):
-            if stream in successor_streams:
-                from pal.llm.native_model_service import NativeCompactAdmissionError
-                attempt = successor_streams.pop(stream)
-                with pytest.raises(NativeCompactAdmissionError, match="out-of-order"):
-                    complete(attempt)
+            if stream in carriers:
+                kind, attempt = carriers.pop(stream)
+                with pytest.raises(NativeModelError):
+                    raw_advance(attempt, poll=True)
                 with pytest.raises(RuntimeError, match="could not settle"):
                     host.finish_compact(attempt, True)
+                if kind == "successor":
+                    with pytest.raises(NativeCompactAdmissionError, match="out-of-order"):
+                        raw_complete(attempt)
                 close(stream)
-                joined.append(attempt)
+                if kind == "successor":
+                    with pytest.raises(NativeCompactAdmissionError, match="out-of-order"):
+                        raw_complete(attempt)
+                joined.append((kind, attempt))
             else:
-                if stream in compact_streams:
-                    with pytest.raises(RuntimeError, match="could not settle"):
-                        host.finish_compact(compact_streams.pop(stream), True)
                 close(stream)
         monkeypatch.setattr(host, "close_stream", close_checked)
+        if refresh_at in {"cancel_count", "cancel_submit"}:
+            from pal.llm.transport_contracts import LLMStreamCancelledError
+            with pytest.raises(LLMStreamCancelledError):
+                asyncio.run(native.acompact_native(request, next_request=pending, stream_control=control))
+            assert not completions and not carriers and joined
+            assert joined[-1][0] == refresh_at.removeprefix("cancel_")
+            with pytest.raises(NativeModelError):
+                raw_advance(joined[-1][1], poll=True)
+            assert sum(path.endswith("/compact") for path, _ in seen) <= (1 if refresh_at == "cancel_submit" else 0)
+            return
         if refresh_at == "description":
             from pal.llm.native_model_service import SubmissionExtent
-            describe = invoker.native_compact_descriptions
-            def refresh_before_describe(*args, **kwargs):
-                native.refresh_llm_endpoints()
-                return describe(*args, **kwargs)
-            monkeypatch.setattr(invoker, "native_compact_descriptions", refresh_before_describe)
             with pytest.raises(NativeModelError) as refused:
                 asyncio.run(native.acompact_native(request, next_request=pending))
             assert refused.value.failure.extent is SubmissionExtent.NOT_SUBMITTED
-            assert not completions
+            assert refreshed and not completions
             assert not any(path.endswith("/compact") for path, _ in seen)
             return
         if refresh_at == "successor":
             from pal.llm.transport_contracts import LLMEndpointSpecStaleError
             with pytest.raises(LLMEndpointSpecStaleError):
                 asyncio.run(native.acompact_native(request, next_request=pending))
-            assert len(successor_calls) == 1 and not completions
+            assert refreshed and not completions
             assert sum(path.endswith("/compact") for path, _ in seen) == 1
             assert not seen[-1][0].endswith("/input_tokens"), "no stale successor submitted"
             return
         if refresh_at == "final":
             with pytest.raises(LLMRequestPreparationError, match="adapter changed"):
                 asyncio.run(native.acompact_native(request, next_request=pending))
-            assert len(completions) == 1
+            assert refreshed and not completions
             assert sum(path.endswith("/compact") for path, _ in seen) == 1
             return
+        if refuse_at is not None:
+            with pytest.raises(LLMRequestPreparationError) as native_refused:
+                asyncio.run(native.acompact_native(request, next_request=pending))
+            assert str(native_refused.value) == str(oracle_refused.value)
+            assert not completions
+            assert seen == [(f"/v1/responses/{r.operation}", thaw_json(r.payload)) for r in portable.requests]
+            return
         actual = asyncio.run(native.acompact_native(request, next_request=pending))
-        assert len(completions) == 1 and successor_calls == completions == joined
+        assert len(completions) == 1 and all(attempt == completions[0] for _, attempt in joined)
+        assert effects == ["count", *(["pending"] if with_pending else []), *(["count"] if force_pending_count else []), "ready", "submit", "successor"]
+        assert [kind for kind, _ in joined] == ["count", *(["count"] if force_pending_count else []), "submit", "successor"]
         assert actual[1:] == expected[1:]
         actual_payload, expected_payload = thaw_json(actual[0].payload), thaw_json(expected[0].payload)
         # Adapter identity binds each independent implementation to its own

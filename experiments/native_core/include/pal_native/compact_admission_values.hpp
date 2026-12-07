@@ -32,6 +32,7 @@ struct CountReceipt {
   Step step;
   Tokens input_tokens{};
 };
+enum class ProgramEffect { invalid, source, pending, describe, submit, successor, binding };
 enum class OwnedOp { describe_source, describe_pending, submit };
 enum class ControlAction { described, submitted, check_binding, complete_binding };
 struct Control {

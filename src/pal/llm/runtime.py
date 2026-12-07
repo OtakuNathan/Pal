@@ -32,11 +32,11 @@ from pal.llm.contracts import (
 from pal.llm.credentials import LLMCredentialUnavailableError
 from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
-from pal.llm.native_model_invocation import _failure as native_failure_exception, NativeDelay, NativePull, NativeProgramItem, materialize_presentation, join_native_recovery_count, native_binding_policy, native_history_admission, NativeRouteReason
+from pal.llm.native_model_invocation import _failure as native_failure_exception, NativeDelay, NativePull, NativeProgramItem, materialize_presentation, join_native_recovery_count, drain_native_auxiliary, native_binding_policy, native_history_admission, NativeRouteReason
 from pal.llm.native_model_service import NativeSwitchAdviceError, SwitchAssessmentStage, NativeSelectionTransaction, NativeSelectionCode, NativeCatalogReceipt, NativeCatalogCode, CatalogEndpointFacts, NativeHistoryAdmission, CatalogPolicyRequest, NativeReplayGuard
 from pal.llm.native_settings import NativeRuntimeSettingsRepository, NativeSettingsError, SettingsCode, SettingsExtent, EffortDeclaration, SelectionReceipt
 from pal.llm.native_endpoint_catalog import NativeLLMEndpointRepository
-from pal.llm.native_model_service import RecoveryAction, NativeRecoveryBudgetReceipt, NativeRecoveryProposal, NativeRecoveryFinished, NativeStreamReceipt, NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeCatalogueBudgetLimits, BudgetLimits, NativeBudgetReceipt, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeRoutePolicy, NativeModelMountError, NativePollError, SubmissionExtent
+from pal.llm.native_model_service import RecoveryAction, NativeRecoveryBudgetReceipt, NativeRecoveryProposal, NativeRecoveryFinished, NativeStreamReceipt, NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, NativeCompactNeedPending, NativeCompactSubmitReady, NativeCompactFinished, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeCatalogueBudgetLimits, BudgetLimits, NativeBudgetReceipt, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeRoutePolicy, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import CacheTurnInvokerPort, KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort, SemanticRequestInvokerPort, SemanticCompactInvokerPort, SemanticRetryInvokerPort, SemanticGenerationInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix, LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent, NativeSwitchPrompt
@@ -587,7 +587,9 @@ class LLMRuntime:
         attempt: int | None = None
         owns_submission = owner is not None and owner.owns_compact_submit
         owns_replay = owner is not None and owner.owns_compact_replay
-        catalogue_compact = self._selection_store() is not None and owns_replay
+        catalogue_compact = self._selection_store() is not None
+        if catalogue_compact and (not owns_replay or host is None or not host.owns_compact_program):
+            raise LLMRequestPreparationError("native catalogue compact program unavailable")
 
         def started(number: int) -> None:
             nonlocal attempt
@@ -639,6 +641,49 @@ class LLMRuntime:
                     raise LLMRequestPreparationError("Native compact count omitted its admission receipt")
                 return receipt
 
+            if catalogue_compact:
+                if host is None or attempt is None or prepared.generation_input is None or not isinstance(invoker, ShapeEndpointInvoker):
+                    raise LLMRequestPreparationError("native compact program lost its admitted source")
+                identity = attempt
+                def advance(measured=None, *, start=False, submit=False):
+                    try:
+                        return invoker.native_compact_program_advance(endpoint, identity, measured, control=control,
+                            start=start, submit=submit, timeout_ms=int(timeout_seconds * 1000) if start else 0, poll=poll_native)
+                    except NativeBudgetError as exc:
+                        translated = self._native_budget_failure(exc)
+                        if translated is exc:
+                            raise
+                        raise translated from exc
+                effect = advance((prepared.request, prepared.generation_input), start=True)
+                while True:
+                    if isinstance(effect, NativeCompactFinished):
+                        attempt = None
+                        return effect.result
+                    if isinstance(effect, NativeCompactNeedPending):
+                        pending = yield from compile_pending()
+                        if pending.generation_input is None:
+                            raise LLMRequestPreparationError("native compact pending measurement missing")
+                        effect = advance((pending.request, pending.generation_input))
+                        continue
+                    if isinstance(effect, NativeCompactSubmitReady):
+                        def open_submission() -> NativeStreamReceipt:
+                            opened = advance(submit=True)
+                            if not isinstance(opened, NativeStreamReceipt):
+                                raise LLMRequestPreparationError("native compact submission omitted carrier")
+                            return opened
+                        yield from invoker.native_auxiliary_program(endpoint, prepared.request, kind=NativeAuxKind.COMPACT,
+                            timeout_seconds=timeout_seconds, stream_control=control, poll_native=poll_native, opening=open_submission)
+                    elif isinstance(effect, NativeStreamReceipt):
+                        counted = yield from drain_native_auxiliary(host, effect, kind=NativeAuxKind.COUNT,
+                            poll=poll_native, control=control.for_auxiliary_request(), compact_result=True)
+                        if not isinstance(counted, NativeCompactCount):
+                            raise LLMRequestPreparationError("native compact program omitted count receipt")
+                        if counted.step[0] == CompactAction.REFUSED:
+                            raise NativeCompactAdmissionError(counted.step[2])
+                    else:
+                        raise LLMRequestPreparationError("native compact program omitted its effect")
+                    effect = advance()
+
             factory = host.compact_admission if host is not None else None
             if owner is not None:
                 if prepared.generation_input is None:
@@ -689,37 +734,29 @@ class LLMRuntime:
                 # Two read-only projection receipts come from the same shape
                 # converter as Count/Compact, never a Python wire re-encode.
                 assert isinstance(invoker, ShapeEndpointInvoker)
-                if catalogue_compact:
-                    if attempt is None or prepared.generation_input is None or (pending is not None and pending.generation_input is None):
-                        raise LLMRequestPreparationError("Native compact descriptions lost their measured inputs")
-                    pending_input = (pending.request, pending.generation_input) if pending is not None and pending.generation_input is not None else None
-                    invoker.native_compact_descriptions(endpoint, attempt, (prepared.request, prepared.generation_input),
-                                                       pending_input, control=control)
+                evidence = yield from invoker.native_auxiliary_program(endpoint, prepared.request,
+                    kind=NativeAuxKind.DESCRIBE_COMPACT, stream_control=control, poll_native=poll_native, measured_input=prepared.generation_input,
+                    owned_compact=(attempt, OwnedCompactOp.DESCRIBE_SOURCE) if owns_submission and attempt is not None else None)
+                if owns_replay:
+                    if not isinstance(evidence, NativeCompactDescription):
+                        raise LLMRequestPreparationError("Native compact description receipt is invalid")
+                    _compact_step(evidence.step, CompactAction.DESCRIBE if pending is not None else CompactAction.SUBMIT)
                     effective_effort = None
                 else:
-                    evidence = yield from invoker.native_auxiliary_program(endpoint, prepared.request,
-                        kind=NativeAuxKind.DESCRIBE_COMPACT, stream_control=control, poll_native=poll_native, measured_input=prepared.generation_input,
-                        owned_compact=(attempt, OwnedCompactOp.DESCRIBE_SOURCE) if owns_submission and attempt is not None else None)
+                    if not isinstance(evidence, NativeCompactionEvidence):
+                        raise LLMRequestPreparationError("Native compact evidence receipt is invalid")
+                    effective_effort = evidence.effective_effort
+                pending_evidence = None
+                if pending is not None:
+                    pending_evidence = yield from invoker.native_auxiliary_program(endpoint, pending.request,
+                        kind=NativeAuxKind.DESCRIBE_COMPACT, stream_control=control, poll_native=poll_native, measured_input=pending.generation_input,
+                        owned_compact=(attempt, OwnedCompactOp.DESCRIBE_PENDING) if owns_submission and attempt is not None else None)
                     if owns_replay:
-                        if not isinstance(evidence, NativeCompactDescription):
-                            raise LLMRequestPreparationError("Native compact description receipt is invalid")
-                        _compact_step(evidence.step, CompactAction.DESCRIBE if pending is not None else CompactAction.SUBMIT)
-                        effective_effort = None
-                    else:
-                        if not isinstance(evidence, NativeCompactionEvidence):
-                            raise LLMRequestPreparationError("Native compact evidence receipt is invalid")
-                        effective_effort = evidence.effective_effort
-                    pending_evidence = None
-                    if pending is not None:
-                        pending_evidence = yield from invoker.native_auxiliary_program(endpoint, pending.request,
-                            kind=NativeAuxKind.DESCRIBE_COMPACT, stream_control=control, poll_native=poll_native, measured_input=pending.generation_input,
-                            owned_compact=(attempt, OwnedCompactOp.DESCRIBE_PENDING) if owns_submission and attempt is not None else None)
-                        if owns_replay:
-                            if not isinstance(pending_evidence, NativeCompactDescription):
-                                raise LLMRequestPreparationError("Native compact successor description receipt is invalid")
-                            _compact_step(pending_evidence.step, CompactAction.SUBMIT)
-                        elif not isinstance(pending_evidence, NativeCompactionEvidence):
-                            raise LLMRequestPreparationError("Native compact successor evidence receipt is invalid")
+                        if not isinstance(pending_evidence, NativeCompactDescription):
+                            raise LLMRequestPreparationError("Native compact successor description receipt is invalid")
+                        _compact_step(pending_evidence.step, CompactAction.SUBMIT)
+                    elif not isinstance(pending_evidence, NativeCompactionEvidence):
+                        raise LLMRequestPreparationError("Native compact successor evidence receipt is invalid")
                 if owns_submission:
                     target = 0
                 elif owner is not None:
@@ -754,7 +791,7 @@ class LLMRuntime:
                 if not isinstance(proposal, NativeCompactionProposal):
                     raise LLMRequestPreparationError("Native compact proposal receipt is invalid")
                 output = proposal.body
-                usage = {} if catalogue_compact else thaw_json(proposal.usage)
+                usage = thaw_json(proposal.usage)
                 if owns_replay:
                     assert host is not None
                     if not isinstance(output, NativeCompactOutput) or proposal.marker_pin is None:
@@ -762,8 +799,8 @@ class LLMRuntime:
                     base_request = (pending or prepared).request
                     reuse = (self._compact_successor_context(endpoint, next_request if next_request is not None else base_request,
                               base_request, adapter, pending=next_request is not None)
-                              if host.reuses_compact_successor and not catalogue_compact else None)
-                    if catalogue_compact or reuse is not None:
+                              if host.reuses_compact_successor else None)
+                    if reuse is not None:
                         assert attempt is not None
                         try:
                             successor_receipt = yield from invoker.native_auxiliary_program(
@@ -777,10 +814,6 @@ class LLMRuntime:
                         if not isinstance(successor_receipt, NativeCompactCount):
                             raise LLMRequestPreparationError("Native compact successor omitted its count receipt")
                         _compact_step(successor_receipt.step, CompactAction.CHECK_BINDING)
-                        if catalogue_compact:
-                            finalized = host.finalize_catalogue_compact(attempt)
-                            attempt = None
-                            return finalized
                         tokens = successor_receipt.input_tokens
                         bound = host.complete_compact_replay(attempt, same_adapter=self.model_adapters.get(endpoint.endpoint_id) is adapter)
                         attempt = None

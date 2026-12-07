@@ -303,6 +303,10 @@ public:
     Unlock unlock;
     return lane_->begin_compact(std::move(value));
   }
+  auto advance_compact_program(::pal::native_v1::model::CompactProgramAdvance input) noexcept {
+    Unlock unlock;
+    return lane_->advance_compact_program(std::move(input));
+  }
   CompactEvidenceOpening describe_owned_compact_pair(::pal::native_v1::model::OwnedCompactPair value) noexcept {
     Unlock unlock;
     return {lane_->describe_owned_compact_pair(std::move(value))};

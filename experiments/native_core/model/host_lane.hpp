@@ -477,6 +477,14 @@ class ModelHostState {
   }
 
   RecoveryOwnerId const recovery_owner_;
+  struct CompactProgram {
+    GenerateOpening source;
+    std::optional<GenerateOpening> pending;
+    std::uint32_t timeout_ms;
+    bool poll, busy = false;
+  };
+  std::map<std::uint64_t, std::unique_ptr<CompactProgram>> compact_programs_;
+  using CompactDone = std::function<void(CompactProgramResult)>;
   struct RecoveryProgram {
     RecoveryBindingRef binding;
     recovery::Transaction transaction;
@@ -973,7 +981,7 @@ public:
     return {};
   }
   RegistryJoin shutdown() {
-    if(!delays_.empty() || !retries_.empty() || !recovery_programs_.empty()) return {{RegistryCode::bound_with_work}, false};
+    if(!delays_.empty() || !retries_.empty() || !recovery_programs_.empty() || !compact_programs_.empty()) return {{RegistryCode::bound_with_work}, false};
     abandon_keepalive();
     auto status = registry_.shutdown();
     if(status.joined && secrets_ && !secrets_->quiescent()) return {{RegistryCode::bound_with_work}, false};
@@ -1654,7 +1662,11 @@ public:
     return streams_.write([input](HostStreams& streams) { return streams.compacts.complete_replay(input); });
   }
   compact::FailureDisposition finish_compact(compact::Finish input) {
-    return streams_.write([input](HostStreams& streams) { return streams.compacts.finish(input); });
+    auto found = compact_programs_.find(input.attempt.value);
+    if(found != compact_programs_.end() && found->second->busy) return compact::FailureDisposition::invalid;
+    auto result = streams_.write([input](HostStreams& streams) { return streams.compacts.finish(input); });
+    if(result != compact::FailureDisposition::invalid) compact_programs_.erase(input.attempt.value);
+    return result;
   }
   template <class Done>
   void prepare_compact_count(HostAux input, compact::AttemptId attempt, compact::CountStage stage, budget::GenerateSeed seed, CountProjection projection,
@@ -1798,11 +1810,11 @@ public:
       return;
     }
     HostAux args{{opening.seed.endpoint, {}, opening.timeout_ms},
-                 AuxKind::describe_compact,
+                 operation == compact::OwnedOp::submit ? AuxKind::compact : AuxKind::describe_compact,
                  CountMode::generation,
                  0,
                  std::move(opening.mount),
-                 false,
+                 operation == compact::OwnedOp::submit && opening.poll,
                  std::move(opening.left),
                  opening.seed.catalog};
     prepare_owned_compact(std::move(args), attempt, operation, std::move(opening.seed), std::move(std::get<ir::RequestRef>(projected)), std::move(done));
@@ -1827,6 +1839,151 @@ public:
                              }
                              describe_compact_input(std::move(*pending), id, compact::OwnedOp::describe_pending, std::move(done));
                            });
+  }
+  bool compact_program_owned(compact::AttemptId id) const noexcept { return compact_programs_.contains(id.value); }
+  compact::ProgramEffect compact_effect(compact::AttemptId id) const noexcept {
+    return streams_.read([id](HostStreams const& streams) { return streams.compacts.program_effect(id); });
+  }
+  void compact_yield(compact::AttemptId id, CompactProgramResult result, CompactDone done) {
+    auto found = compact_programs_.find(id.value);
+    if(found != compact_programs_.end()) found->second->busy = false;
+    done(std::move(result));
+  }
+  void compact_continue(compact::AttemptId id, CompactDone done) {
+    defer([this, id, done = std::make_unique<CompactDone>(std::move(done))]() mutable noexcept { drive_compact_program(id, false, std::move(*done)); });
+  }
+  template <class Result> void compact_count_result(compact::AttemptId id, Result value, CompactDone done) {
+    if(auto* count = std::get_if<compact::CountReceipt>(&value)) {
+      if(count->step.action == compact::Action::refused) compact_yield(id, count->step, std::move(done));
+      else compact_continue(id, std::move(done));
+      return;
+    }
+    std::visit(
+        [&](auto& item) {
+          using T = std::decay_t<decltype(item)>;
+          if constexpr(std::is_same_v<T, HostOpened> || std::is_same_v<T, Failure> || std::is_same_v<T, MountReply> || std::is_same_v<T, budget::Reply>)
+            compact_yield(id, std::move(item), std::move(done));
+          else compact_yield(id, host_failure(FailureKind::protocol, Extent::unknown, "unexpected compact program count receipt"), std::move(done));
+        },
+        value);
+  }
+  void drive_compact_program(compact::AttemptId id, bool submit, CompactDone done) {
+    using E = compact::ProgramEffect;
+    auto found = compact_programs_.find(id.value);
+    if(found == compact_programs_.end()) {
+      done(host_failure(FailureKind::invalid_request, Extent::not_submitted, "unknown native compact program"));
+      return;
+    }
+    auto& program = *found->second;
+    auto effect = compact_effect(id);
+    if(submit && effect != E::submit) {
+      compact_yield(id, host_failure(FailureKind::invalid_request, Extent::not_submitted, "unexpected compact submission credit"), std::move(done));
+      return;
+    }
+    if(effect == E::pending && !program.pending) {
+      compact_yield(id, CompactNeedPending{}, std::move(done));
+      return;
+    }
+    if(effect == E::source || effect == E::pending) {
+      auto opening = effect == E::source ? program.source : *program.pending;
+      auto stage = effect == E::source ? compact::CountStage::source : compact::CountStage::pending;
+      if(!catalog_current(opening.seed.catalog, opening.seed.endpoint) || !opening.seed.right || opening.mount.endpoint() != opening.seed.endpoint ||
+         !valid_measured_prefix(opening.projection, opening.left, opening.seed.active_input)) {
+        compact_yield(id, host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid retained compact count binding"), std::move(done));
+        return;
+      }
+      HostAux args{{opening.seed.endpoint, {}, opening.timeout_ms},
+                   AuxKind::count,
+                   effect == E::source ? CountMode::compact_source : CountMode::generation,
+                   0,
+                   std::move(opening.mount),
+                   program.poll,
+                   std::move(opening.left),
+                   opening.seed.catalog};
+      prepare_compact_count(
+          std::move(args), id, stage, std::move(opening.seed), std::move(opening.projection),
+          [this, id, done = std::move(done)](HostBudgetOpening value) mutable noexcept { compact_count_result(id, std::move(value), std::move(done)); });
+      return;
+    }
+    if(effect == E::describe) {
+      describe_owned_compact_pair({program.source, program.pending, id}, [this, id, done = std::move(done)](HostAuxResult value) mutable noexcept {
+        if(auto* step = std::get_if<compact::Step>(&value); step && step->action == compact::Action::submit) {
+          compact_continue(id, std::move(done));
+          return;
+        }
+        std::visit(
+            [&](auto& item) {
+              using T = std::decay_t<decltype(item)>;
+              if constexpr(std::is_same_v<T, Failure> || std::is_same_v<T, MountReply> || std::is_same_v<T, compact::Step>)
+                compact_yield(id, std::move(item), std::move(done));
+              else compact_yield(id, host_failure(FailureKind::protocol, Extent::not_submitted, "unexpected compact description receipt"), std::move(done));
+            },
+            value);
+      });
+      return;
+    }
+    if(effect == E::submit) {
+      if(!submit) {
+        compact_yield(id, CompactSubmitReady{}, std::move(done));
+        return;
+      }
+      auto opening = program.source;
+      opening.timeout_ms = program.timeout_ms;
+      opening.poll = program.poll;
+      describe_compact_input(std::move(opening), id, compact::OwnedOp::submit, [this, id, done = std::move(done)](HostAuxResult value) mutable noexcept {
+        std::visit(
+            [&](auto& item) {
+              using T = std::decay_t<decltype(item)>;
+              if constexpr(std::is_same_v<T, HostOpened> || std::is_same_v<T, Failure> || std::is_same_v<T, MountReply> || std::is_same_v<T, compact::Step>)
+                compact_yield(id, std::move(item), std::move(done));
+              else compact_yield(id, host_failure(FailureKind::protocol, Extent::unknown, "unexpected compact submission receipt"), std::move(done));
+            },
+            value);
+      });
+      return;
+    }
+    if(effect == E::successor) {
+      auto const& opening = program.pending ? *program.pending : program.source;
+      prepare_catalogue_successor(
+          {id, opening.mount, opening.timeout_ms, program.poll},
+          [this, id, done = std::move(done)](OwnedSuccessorResult value) mutable noexcept { compact_count_result(id, std::move(value), std::move(done)); });
+      return;
+    }
+    if(effect == E::binding) {
+      auto value = finalize_catalogue_compact({id.value});
+      if(auto* result = std::get_if<compact::CatalogueResult>(&value)) {
+        compact_programs_.erase(id.value);
+        done(std::move(*result));
+      } else if(auto* failure = std::get_if<Failure>(&value)) compact_yield(id, std::move(*failure), std::move(done));
+      else compact_yield(id, std::get<compact::Step>(value), std::move(done));
+      return;
+    }
+    compact_yield(id, host_failure(FailureKind::invalid_request, Extent::unknown, "native compact program physical effect not joined or refused"),
+                  std::move(done));
+  }
+  void advance_compact_program(CompactProgramAdvance input, CompactDone done) {
+    auto id = input.attempt;
+    auto found = compact_programs_.find(id.value);
+    if(input.start) {
+      if(found != compact_programs_.end() || !input.measured || input.submit || !input.timeout_ms || compact_effect(id) != compact::ProgramEffect::source) {
+        done(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid native compact program start"));
+        return;
+      }
+      found =
+          compact_programs_.emplace(id.value, std::make_unique<CompactProgram>(CompactProgram{std::move(*input.measured), {}, input.timeout_ms, input.poll}))
+              .first;
+    } else if(found == compact_programs_.end() || found->second->busy || input.poll != found->second->poll) {
+      done(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid native compact program credit"));
+      return;
+    } else if(input.measured) {
+      if(input.submit || found->second->pending || compact_effect(id) != compact::ProgramEffect::pending) {
+        done(host_failure(FailureKind::invalid_request, Extent::not_submitted, "unexpected compact pending input"));
+        return;
+      }
+      found->second->pending = std::move(input.measured);
+    }
+    found->second->busy = true;
+    drive_compact_program(id, input.submit, std::move(done));
   }
   template <class Done> void prepare_scored_count(HostAux input, HostCountPolicy terms, ir::RequestRef retained, Done done) {
     prepare_aux(
@@ -3149,23 +3306,47 @@ public:
   }
   compact::Step control_compact(compact::Control input) noexcept {
     compact::Step refused{compact::Action::refused, 0, "native compact owner unavailable"};
-    return wait<compact::Step>([input](ModelHostState& state, auto done) { done(state.control_compact(input)); }, refused, refused);
+    return wait<compact::Step>(
+        [input](ModelHostState& state, auto done) {
+          if(state.compact_program_owned(input.attempt)) done(compact::Step{compact::Action::refused, 0, "compact program owns effect"});
+          else done(state.control_compact(input));
+        },
+        refused, refused);
   }
   compact::CatalogueCompleted finalize_catalogue_compact(HostNumber input) noexcept {
-    return wait<compact::CatalogueCompleted>([input](ModelHostState& state, auto done) { done(state.finalize_catalogue_compact(input)); },
-                                             host_failure(FailureKind::closed), host_failure(FailureKind::unavailable));
+    return wait<compact::CatalogueCompleted>(
+        [input](ModelHostState& state, auto done) {
+          if(state.compact_program_owned({input.value}))
+            done(compact::CatalogueCompleted(compact::Step{compact::Action::refused, 0, "Compact admission received an out-of-order receipt"}));
+          else done(state.finalize_catalogue_compact(input));
+        },
+        host_failure(FailureKind::closed), host_failure(FailureKind::unavailable));
   }
   compact::ReplayCompleted complete_compact_replay(compact::CompleteReplay input) noexcept {
-    return wait<compact::ReplayCompleted>([input](ModelHostState& state, auto done) { done(state.complete_compact_replay(input)); },
-                                          host_failure(FailureKind::closed), host_failure(FailureKind::unavailable));
+    return wait<compact::ReplayCompleted>(
+        [input](ModelHostState& state, auto done) {
+          if(state.compact_program_owned(input.attempt))
+            done(compact::ReplayCompleted(compact::Step{compact::Action::refused, 0, "compact program owns completion"}));
+          else done(state.complete_compact_replay(input));
+        },
+        host_failure(FailureKind::closed), host_failure(FailureKind::unavailable));
   }
   compact::FailureDisposition finish_compact(compact::Finish input) noexcept {
     return wait<compact::FailureDisposition>([input](ModelHostState& state, auto done) { done(state.finish_compact(input)); },
                                              compact::FailureDisposition::invalid, compact::FailureDisposition::invalid);
   }
+  CompactProgramResult advance_compact_program(CompactProgramAdvance input) noexcept {
+    return open_stream<CompactProgramResult>(std::move(input), [](ModelHostState& state, CompactProgramAdvance args, auto done) {
+      state.advance_compact_program(std::move(args), std::move(done));
+    });
+  }
   HostAuxResult describe_owned_compact_pair(OwnedCompactPair input) noexcept {
     return wait<HostAuxResult>(
-        [input = std::move(input)](ModelHostState& state, auto done) mutable { state.describe_owned_compact_pair(std::move(input), std::move(done)); },
+        [input = std::move(input)](ModelHostState& state, auto done) mutable {
+          if(state.compact_program_owned(input.attempt))
+            done(HostAuxResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "compact program owns descriptions")));
+          else state.describe_owned_compact_pair(std::move(input), std::move(done));
+        },
         host_failure(FailureKind::closed), host_failure(FailureKind::unavailable));
   }
   HostAuxResult open_owned_compact(OwnedCompactOpening input) noexcept {
@@ -3176,7 +3357,9 @@ public:
     return open_measured<HostAuxResult>(
         std::move(input.opening), HostAux{{}, describe ? AuxKind::describe_compact : AuxKind::compact, CountMode::generation, 0, {}, false, {}},
         [attempt = input.attempt, operation, seed = std::move(seed)](ModelHostState& state, HostAux args, auto done, ir::RequestRef right) mutable {
-          state.prepare_owned_compact(std::move(args), attempt, operation, std::move(seed), std::move(right), std::move(done));
+          if(state.compact_program_owned(attempt))
+            done(HostAuxResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "compact program owns submission")));
+          else state.prepare_owned_compact(std::move(args), attempt, operation, std::move(seed), std::move(right), std::move(done));
         });
   }
   HostBudgetOpening open_compact_count(CompactCountOpening input) noexcept {
@@ -3199,20 +3382,26 @@ public:
                  opening.seed.catalog};
     return open_stream<HostBudgetOpening>(std::move(args), [seed = std::move(opening.seed), projection = std::move(opening.projection), attempt = input.attempt,
                                                             stage](ModelHostState& state, HostAux args, auto done) mutable {
-      state.prepare_compact_count(std::move(args), attempt, stage, std::move(seed), std::move(projection), std::move(done));
+      if(state.compact_program_owned(attempt))
+        done(HostBudgetOpening(host_failure(FailureKind::invalid_request, Extent::not_submitted, "compact program owns count")));
+      else state.prepare_compact_count(std::move(args), attempt, stage, std::move(seed), std::move(projection), std::move(done));
     });
   }
   OwnedSuccessorResult open_catalogue_successor(CatalogueSuccessorOpening input) noexcept {
     if(!input.timeout_ms) return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid native successor preparation");
     return open_stream<OwnedSuccessorResult>(std::move(input), [](ModelHostState& state, CatalogueSuccessorOpening args, auto done) {
-      state.prepare_catalogue_successor(std::move(args), std::move(done));
+      if(state.compact_program_owned(args.attempt))
+        done(OwnedSuccessorResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "compact program owns successor")));
+      else state.prepare_catalogue_successor(std::move(args), std::move(done));
     });
   }
   OwnedSuccessorResult open_owned_successor(OwnedSuccessorOpening input) noexcept {
     if(input.limits.verify || !input.timeout_ms)
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid native successor preparation");
     return open_stream<OwnedSuccessorResult>(std::move(input), [](ModelHostState& state, OwnedSuccessorOpening args, auto done) {
-      state.prepare_owned_successor(std::move(args), std::move(done));
+      if(state.compact_program_owned(args.attempt))
+        done(OwnedSuccessorResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "compact program owns successor")));
+      else state.prepare_owned_successor(std::move(args), std::move(done));
     });
   }
   HostBudgetOpening open_source_price(GenerateOpening input) noexcept {

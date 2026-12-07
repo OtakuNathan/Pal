@@ -786,6 +786,16 @@ struct OwnedSuccessorOpening {
   bool poll;
 };
 using OwnedSuccessorResult = std::variant<HostOpened, compact::CountReceipt, Failure, MountReply, budget::Reply>;
+struct CompactProgramAdvance {
+  compact::AttemptId attempt;
+  std::optional<GenerateOpening> measured;
+  std::uint32_t timeout_ms;
+  bool start, submit, poll;
+};
+struct CompactNeedPending {};
+struct CompactSubmitReady {};
+using CompactProgramResult =
+    std::variant<HostOpened, CompactNeedPending, CompactSubmitReady, compact::CatalogueResult, Failure, MountReply, compact::Step, budget::Reply>;
 using HostBudgetOpening = std::variant<HostOpened, budget::CountSettlement, Failure, MountReply, budget::SourceTier, compact::CountReceipt>;
 struct OwnedCompactProposal {
   replay::CompactOutputPin output;

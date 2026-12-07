@@ -34,10 +34,10 @@ from pal.llm.response_evidence import WireResponseEvidence
 from pal.llm.models import LLMEndpointModel
 from pal.llm.model_hooks import ModelHookRegistry
 from pal.llm.native_model_service import NativeCarrierSettlement, NativeCacheLifetime, NativeBindingPolicy, NativeSelectionTransaction, NativeHistoryAdmission, NativeGenerationContext
-from pal.llm.native_model_service import NativeAttemptRejected, NativeAuxKind, NativeBudgetPlan, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeModelHost, NativeModelError, NativeFailure, FailureKind, SubmissionExtent
+from pal.llm.native_model_service import NativeAttemptRejected, NativeAuxKind, NativeBudgetPlan, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCompactCount, NativeCompactProgramResult, NativeStreamReceipt, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeModelHost, NativeModelError, NativeFailure, FailureKind, SubmissionExtent
 from pal.llm.request_contracts import NativeGenerationInput
 from pal.llm.native_model_invocation import marker_keepalive_supported, native_cache_lifetime, native_binding_policy, native_observer_context, apply_native_user_selection, prepare_native_selection, native_history_admission
-from pal.llm.native_model_invocation import _failure as native_failure_exception, native_subscription_available, NativePreparedEvidence, NativeGenerationSettlement, NativeProjectionBridge, NativePull, NativeRouteAdmission, NativeRouteReason, NativeRetainedPrefix, NativeUpdate, anthropic_keepalive_supported, invoke_native_anthropic_keepalive, describe_native_compact_pair, iterate_native_auxiliary, iterate_native_model
+from pal.llm.native_model_invocation import _failure as native_failure_exception, native_subscription_available, NativePreparedEvidence, NativeGenerationSettlement, NativeProjectionBridge, NativePull, NativeRouteAdmission, NativeRouteReason, NativeRetainedPrefix, NativeUpdate, anthropic_keepalive_supported, invoke_native_anthropic_keepalive, describe_native_compact_pair, advance_native_compact_program, iterate_native_auxiliary, iterate_native_model
 from pal.llm.endpoint_components import EndpointCodec, LLMEndpoint, compile_endpoint_codec
 from pal.llm.endpoint_spec import LLMEndpointSpec, endpoint_spec_fingerprint
 from pal.llm.prompt_cache import PromptCacheCoordinator
@@ -728,6 +728,17 @@ class ShapeEndpointInvoker:
             poll_native=True, presentation=presentation, stream=stream, retry_limit=retry_limit,
         )
 
+    def native_compact_program_advance(
+        self, endpoint: LLMEndpointModel, attempt: int, measured: tuple[LLMRequestIR, NativeGenerationInput] | None = None,
+        *, control: LLMStreamControl, start: bool = False, submit: bool = False, timeout_ms: int = 0, poll: bool,
+    ) -> NativeCompactProgramResult:
+        host, bridge = self.native_model_host, self.native_projection_bridge
+        if host is None or bridge is None or not self.native_direct_projection:
+            raise RuntimeError("native compact program owner unavailable")
+        return advance_native_compact_program(host, self._binding(endpoint), attempt, measured,
+            start=start, submit=submit, timeout_ms=timeout_ms, control=control, admission=self._native_admission,
+            projection_bridge=bridge, poll=poll)
+
     def native_compact_descriptions(
         self, endpoint: LLMEndpointModel, attempt: int,
         source: tuple[LLMRequestIR, NativeGenerationInput],
@@ -746,6 +757,7 @@ class ShapeEndpointInvoker:
         poll_native: bool, budget_plan: NativeBudgetPlan | None = None, measured_input: NativeGenerationInput | None = None,
         compact_count: CompactCountQuery | None = None, owned_compact: OwnedCompactQuery | None = None,
         owned_successor: OwnedSuccessorQuery | None = None,
+        opening: Callable[[], NativeStreamReceipt] | None = None,
     ) -> Generator[NativePull, None, NativeCounted | NativeSourceTier | NativeCompactCount | NativeCompactionProposal | NativeCompactionEvidence | NativeCompactDescription]:
         if (self.native_model_host is None or not self.native_direct_projection or
                 self.native_model_route(endpoint, request, check_semantics=not self.native_model_required) is not NativeRouteReason.DIRECT):
@@ -770,7 +782,7 @@ class ShapeEndpointInvoker:
             poll=poll_native, projection_bridge=self.native_projection_bridge, budget_plan=budget_plan, measured_input=measured_input,
             compact_count=compact_count, owned_compact=owned_compact, owned_successor=owned_successor,
             on_compact_prepared=prepared_compact if kind is NativeAuxKind.COMPACT else None,
-            anthropic_policy=economic,
+            anthropic_policy=economic, opening=opening,
         )
         if kind is not NativeAuxKind.COMPACT:
             return (yield from program)

@@ -2022,6 +2022,46 @@ template <> struct py_backend::converter<::pal::native_v1::model::CompactStarted
     return tagged(1, failure(ctx, std::get<m::Failure>(value)));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::CompactProgramAdvance> {
+  static optional<::pal::native_v1::model::CompactProgramAdvance> from(context_t& ctx, PyObject* value) {
+    using namespace model_host_py_detail;
+    if(!tuple(value, 6)) return {};
+    auto id = history_py_detail::integer(PyTuple_GET_ITEM(value, 0));
+    auto timeout = history_py_detail::integer(PyTuple_GET_ITEM(value, 2));
+    if(!id || !*id || !timeout || *timeout > UINT32_MAX) return {};
+    for(int i = 3; i < 6; ++i)
+      if(!PyBool_Check(PyTuple_GET_ITEM(value, i))) return {};
+    std::optional<m::GenerateOpening> measured;
+    if(auto* raw = PyTuple_GET_ITEM(value, 1); raw != Py_None) {
+      auto opening = converter<m::GenerateOpening>::from(ctx, raw);
+      if(!opening) return {};
+      measured.emplace(std::move(*opening));
+    }
+    return m::CompactProgramAdvance{{*id},
+                                    std::move(measured),
+                                    static_cast<std::uint32_t>(*timeout),
+                                    PyTuple_GET_ITEM(value, 3) == Py_True,
+                                    PyTuple_GET_ITEM(value, 4) == Py_True,
+                                    PyTuple_GET_ITEM(value, 5) == Py_True};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::CompactProgramResult> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::CompactProgramResult value) {
+    using namespace model_host_py_detail;
+    if(auto* result = std::get_if<m::compact::CatalogueResult>(&value))
+      return converter<m::compact::CatalogueCompleted>::to(ctx, m::compact::CatalogueCompleted(std::move(*result)));
+    if(auto* failed = std::get_if<m::Failure>(&value)) return tagged(1, failure(ctx, *failed));
+    if(auto* step = std::get_if<m::compact::Step>(&value)) return tagged(2, converter<m::compact::Step>::to(ctx, *step));
+    if(std::holds_alternative<m::CompactNeedPending>(value)) return tagged(3, Py_NewRef(Py_None));
+    if(std::holds_alternative<m::CompactSubmitReady>(value)) return tagged(4, Py_NewRef(Py_None));
+    if(auto* opened = std::get_if<m::HostOpened>(&value)) {
+      auto* markers = opened->compact_marker_count ? number(*opened->compact_marker_count) : Py_NewRef(Py_None);
+      return tagged(5, history_py_detail::checked(Py_BuildValue("(NNiN)", number(opened->id.value), number(opened->wire_bytes), opened->poll_fd, markers)));
+    }
+    if(auto* mount = std::get_if<m::MountReply>(&value)) return tagged(6, converter<m::MountReply>::to(ctx, *mount));
+    return tagged(7, converter<m::budget::Reply>::to(ctx, std::get<m::budget::Reply>(value)));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::OwnedCompactPair> {
   static optional<::pal::native_v1::model::OwnedCompactPair> from(context_t& ctx, PyObject* value) {
     using namespace model_host_py_detail;

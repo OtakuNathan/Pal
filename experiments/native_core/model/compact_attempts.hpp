@@ -64,6 +64,13 @@ public:
     return AttemptId{number};
   }
 
+  ProgramEffect program_effect(AttemptId id) const noexcept {
+    auto found = entries_.find(id.value);
+    if(found == entries_.end() || !found->second.catalogue || !found->second.route || found->second.active || found->second.submitting ||
+       found->second.physical)
+      return ProgramEffect::invalid;
+    return found->second.admission.program_effect();
+  }
   bool open_physical(AttemptId id, std::uint64_t number) noexcept {
     auto found = entries_.find(id.value);
     if(found == entries_.end() || !number || found->second.physical || (!found->second.active && !found->second.submitting)) return false;

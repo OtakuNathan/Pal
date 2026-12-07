@@ -688,3 +688,50 @@ actual close. Mypy passed 120 source files, native budget-book CTest
 passed, and generated CompactAdmission relation conformance was checked.
 Full service migration remains outstanding: the facade still drives
 the physical count/submission operation scheduling and observer adapters.
+
+## Catalogue Compact is one FF-owner program
+
+The strict catalogue path enters a single native compact program after the
+source is admitted. Its unique owner retains source/pending measured
+openings and drives the existing CompactAdmission generated phase:
+source count, pending input admission and optional count, paired shape
+descriptions, compact submission, owned successor count and final result.
+The driver derives its next effect from the generated phase, not a second
+phase machine. The only additional guard is an outstanding FF callback
+credit, and physical carrier ownership is checked by the existing compact
+and HostStream join relation.
+
+Python receives only four typed effects: a count carrier, a request for
+the caller's pending prepared input, a submission-observer credit, or a
+finished result. The submission observer opens through the same program
+and retains its existing attempt accounting and cancellation scope. It
+cannot choose a different phase. The prior individual owner operations
+refuse attempts already belonging to the program; missing program
+capability refuses the catalogue profile rather than using a parallel
+Python compact implementation. The portable and older standalone
+non-catalogue paths remain separate. Host ABI 110, unchanged shape ABI.
+
+Verification in the private native build: 210 focused/adjacent tests
+passed (catalogue, response route, model-compaction strategies, strict
+model, initial budget and recovery), exception-disabled budget CTest and
+contract mypy (120 files) passed. The final sixteen strict catalogue
+compact cases fence all prior auxiliary preparation, description,
+successor and completion entry points, compare provider request and
+full replay/result/usage with the independent portable runtime, and
+exercise explicit pending count, all three count admission refusals,
+frozen input, catalogue changes, cancellation on count and submission,
+premature advance/retirement, competing finalization and retired program
+identity. The actual FF program and CPython Portal binding were built
+with the exception-disabled model configuration.
+
+Re-emitted the CompactAdmission Jacquard relation and checked conformance.
+TLC passed CompactAdmissionPhase, CompactAdmissionSafety,
+CompactCountOwnership, CompactEvidenceSafety and the extended
+CompactPhysicalJoinSafety product. The latter now checks duplicate
+submission after an abandoned carrier; removing either the physical join
+guard or the abandoned-carrier guard produces the intended invariant
+counterexample. These are bounded topology and ownership abstractions.
+
+Remaining for the full LLM Service goal: logical generation owner and its
+observer settlement, plus whole-module acceptance. No live activation
+or performance claim.

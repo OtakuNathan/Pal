@@ -1362,6 +1362,9 @@ BEGIN_CLASS(pal_live, ModelHost)
     BEGIN_MEMBER_CALLABLE_GROUP(begin_compact)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::CompactStarted, ::pal::native_v1::model::CompactStart)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(advance_compact_program)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::CompactProgramResult, ::pal::native_v1::model::CompactProgramAdvance)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(describe_owned_compact_pair)
         DECL_MEMBER_FUNCTION(::portal::pal_live::CompactEvidenceOpening, ::pal::native_v1::model::OwnedCompactPair)
     END_MEMBER_CALLABLE_GROUP

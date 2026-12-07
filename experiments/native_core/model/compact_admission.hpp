@@ -34,6 +34,7 @@ public:
   Step pending(TokenCount estimate, TokenCount target) noexcept;
   Step pending_count(TokenCount count) noexcept;
   bool describing() const noexcept;
+  ProgramEffect program_effect() const noexcept;
   Step described() noexcept;
   Step submission_target() const noexcept;
   Step submitted() noexcept;
