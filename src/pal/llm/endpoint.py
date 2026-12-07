@@ -33,7 +33,7 @@ from pal.llm.native_diagnostic_values import NativeDiagnosticFrames
 from pal.llm.response_evidence import WireResponseEvidence
 from pal.llm.models import LLMEndpointModel
 from pal.llm.model_hooks import ModelHookRegistry
-from pal.llm.native_model_service import NativeCarrierSettlement, NativeCacheLifetime, NativeBindingPolicy, NativeSelectionTransaction, NativeHistoryAdmission
+from pal.llm.native_model_service import NativeCarrierSettlement, NativeCacheLifetime, NativeBindingPolicy, NativeSelectionTransaction, NativeHistoryAdmission, NativeGenerationContext
 from pal.llm.native_model_service import NativeAttemptRejected, NativeAuxKind, NativeBudgetPlan, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCompactCount, CompactCountQuery, OwnedCompactQuery, OwnedSuccessorQuery, NativeCountMode, NativeModelHost, NativeModelError, NativeFailure, FailureKind, SubmissionExtent
 from pal.llm.request_contracts import NativeGenerationInput
 from pal.llm.native_model_invocation import marker_keepalive_supported, native_cache_lifetime, native_binding_policy, native_observer_context, apply_native_user_selection, prepare_native_selection, native_history_admission
@@ -116,12 +116,14 @@ class ShapeEndpointInvoker:
     def native_direct_projection(self) -> bool:
         return bool(self.native_projection_bridge is not None and self.native_projection_bridge.direct)
 
-    def model_binding_policy(self, endpoint: LLMEndpointModel, metadata: Mapping[str, Any]) -> NativeBindingPolicy:
+    def model_binding_policy(self, endpoint: LLMEndpointModel, metadata: Mapping[str, Any], *,
+                             require_hook: bool = True) -> NativeBindingPolicy:
         host=self.native_model_host
         if host is None or not self.native_model_required:
             raise RuntimeError("native endpoint policy owner unavailable")
         return native_binding_policy(host,self._binding(endpoint),metadata,
-            minimum=self.prompt_cache.minimum_prefix_tokens,threshold=self.prompt_cache.rolling_net_threshold_tokens)
+            minimum=self.prompt_cache.minimum_prefix_tokens,threshold=self.prompt_cache.rolling_net_threshold_tokens,
+            require_hook=require_hook)
 
     def native_model_for(self, endpoint: LLMEndpointModel, request: LLMRequestIR | None = None, *,
                          allow_marker_generation: bool = True) -> bool:
@@ -135,6 +137,16 @@ class ShapeEndpointInvoker:
             return NativeRouteReason.DIRECT
         with self._binding_lock:
             binding=self._binding(endpoint)
+            if self.native_model_required and not check_semantics:
+                policy = native_binding_policy(self.native_model_host, binding, request.metadata if request is not None else {},
+                    minimum=self.prompt_cache.minimum_prefix_tokens, threshold=self.prompt_cache.rolling_net_threshold_tokens)
+                if not allow_marker_generation and (policy.marker is not None or policy.economic is not None):
+                    return NativeRouteReason.WIRE_POLICY
+                if request is not None and binding.spec.supports_response_continuation:
+                    context = NativeGenerationContext.from_request(request)
+                    if context != NativeGenerationContext() and not self.native_model_host.supports_generation_context:
+                        raise self._native_required_error("native generation context")
+                return NativeRouteReason.DIRECT
             policy=None
             if self.native_model_required:
                 from pal.llm.cache_policy import CacheProfileError
@@ -724,7 +736,8 @@ class ShapeEndpointInvoker:
         compact_count: CompactCountQuery | None = None, owned_compact: OwnedCompactQuery | None = None,
         owned_successor: OwnedSuccessorQuery | None = None,
     ) -> Generator[NativePull, None, NativeCounted | NativeSourceTier | NativeCompactCount | NativeCompactionProposal | NativeCompactionEvidence | NativeCompactDescription]:
-        if self.native_model_host is None or not self.native_direct_for(endpoint, request):
+        if (self.native_model_host is None or not self.native_direct_projection or
+                self.native_model_route(endpoint, request, check_semantics=not self.native_model_required) is not NativeRouteReason.DIRECT):
             raise RuntimeError("native auxiliary program requires the admitted direct model host")
         binding = self._binding(endpoint)
         marker_count: int | None = None
@@ -877,7 +890,9 @@ class ShapeEndpointInvoker:
         selected_policy = (native_binding_policy(native_host,binding,request.metadata,
             minimum=self.prompt_cache.minimum_prefix_tokens,threshold=self.prompt_cache.rolling_net_threshold_tokens)
             if self.native_model_required and native_host is not None else None)
-        if native_host is not None and self.native_model_auto and recovery_permit is None:
+        if self.native_model_required and projection is not None:
+            raise self._native_required_error("wire_policy")
+        if native_host is not None and self.native_model_auto and recovery_permit is None and not self.native_model_required:
             with self._binding_lock:
                 reason = NativeRouteAdmission.select(binding, request, root_instructions=native_host.supports_root_instructions,
                                                    shape_policy=native_host.supports_shape_policy,
@@ -890,12 +905,10 @@ class ShapeEndpointInvoker:
                                                    generation_context=native_host.supports_generation_context,
                                                    subscription_access=self.native_direct_projection and native_subscription_available(native_host),
                                                    vision_projection=native_host.supports_vision_projection,native_binding=selected_policy,
-                                                   check_semantics=not (self.native_model_required and generation_input is not None))
+                                                   check_semantics=True)
             if projection is not None and reason is NativeRouteReason.DIRECT:
                 reason = NativeRouteReason.WIRE_POLICY  # pinned compatibility plan
             if reason is not NativeRouteReason.DIRECT:
-                if self.native_model_required:
-                    raise self._native_required_error(reason.value)
                 native_host = None
                 logger.info("LLM shape route endpoint=%s route=compatibility reason=%s", endpoint.endpoint_id, reason.value)
             else:

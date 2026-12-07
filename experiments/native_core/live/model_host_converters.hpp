@@ -19,7 +19,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostBindingPol
   using Input = ::pal::native_v1::model::HostBindingPolicyQuery;
   static optional<Input> from(context_t& ctx, PyObject* value) {
     namespace ir = ::pal::native_v1::ir;
-    if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 11) return {};
+    if(!PyTuple_CheckExact(value) || (PyTuple_GET_SIZE(value) != 11 && PyTuple_GET_SIZE(value) != 13)) return {};
     auto item = [value](int n) { return PyTuple_GET_ITEM(value, n); };
     std::array<std::string, 6> strings;
     for(int n = 0; n < 6; ++n) {
@@ -32,9 +32,18 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostBindingPol
     auto auth = converter<std::string>::from(ctx, item(8)), transport = converter<std::string>::from(ctx, item(9));
     auto window = history_py_detail::integer(item(10));
     if(!minimum || !threshold || !auth || !transport || !window || !std::holds_alternative<ir::Json>(parsed)) return {};
+    bool strict = false;
+    std::string credential;
+    if(PyTuple_GET_SIZE(value) == 13) {
+      auto* flag = item(11);
+      auto ref = converter<std::string>::from(ctx, item(12));
+      if(!PyBool_Check(flag) || !ref) return {};
+      strict = flag == Py_True;
+      credential = std::move(*ref);
+    }
     return Input{std::move(strings[0]),
                  {std::move(strings[1]), std::move(strings[2]), std::move(strings[3]), std::move(strings[4]), std::move(std::get<ir::Json>(parsed)), *minimum,
-                  *threshold, std::move(*auth), std::move(*transport), *window}};
+                  *threshold, std::move(*auth), std::move(*transport), *window, strict, std::move(credential)}};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::HostBindingPolicyReply> {

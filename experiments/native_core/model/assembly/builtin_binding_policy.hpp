@@ -243,7 +243,49 @@ inline J shape_options(BindingPolicyQuery query) {
   if(!sampling.empty()) out["sampling_policy"] = sampling == "supported" ? "standard" : sampling;
   return out;
 }
-inline BindingPolicy compile(BindingPolicyQuery query) {
+// Built-in policy vocabulary belongs to the selected image. An extension
+// image may implement a different explicit contract instead of extending
+// the resident or the Python compatibility router.
+inline std::optional<std::string> strict_endpoint_issue(BindingPolicyQuery const& query, bool subscription_image, bool continuation_image) {
+  bool responses = query.shape == "openai_response", completion = query.shape == "openai_completion", messages = query.shape == "anthropic_messages",
+       gemini = query.shape == "gemini_interactions";
+  if(!responses && !completion && !messages && !gemini) return "unsupported native endpoint shape";
+  auto url = std::string_view(query.url);
+  while(url.ends_with('/')) url.remove_suffix(1);
+  auto account = std::string_view(query.credential_ref);
+  constexpr std::string_view prefix = "pal.chatgpt:";
+  bool subscription = subscription_image && responses && query.auth == "oauth" && query.transport == "websocket" && url == "https://api.openai.com/v1" &&
+                      string_field(query.capabilities, "access_profile") == "openai_chatgpt" && account.starts_with(prefix) && account.size() > prefix.size() &&
+                      trim(std::string(account.substr(prefix.size()))) == account.substr(prefix.size());
+  auto continuation_mode = string_field(query.capabilities, "continuation_mode");
+  bool continuation = continuation_mode != "full" && (gemini || query.transport == "websocket");
+  if(!subscription && (query.transport != "http" || query.auth != "api_key_ref" || (continuation && !continuation_image)))
+    return "native endpoint access or continuation policy refused";
+  if(query.credential_ref.empty()) return "native endpoint has no credential reference";
+  constexpr std::string_view local[] = {"replay_endpoint_aliases",
+                                        "max_output_recovery",
+                                        "max_output_recovery_attempts",
+                                        "max_output_tokens_upper_limit",
+                                        "prompt_cache",
+                                        "allow_long_context_pricing",
+                                        "physical_context_window",
+                                        "request_instruction_mode",
+                                        "native_model"};
+  constexpr std::string_view common[] = {"sampling_policy", "supports_temperature", "unsupported_request_parameters"};
+  constexpr std::string_view response[] = {"supports_store",    "supports_include",    "supports_reasoning.context",
+                                           "reasoning_context", "compaction_strategy", "continuation_mode"};
+  for(auto it = query.capabilities.begin(); it != query.capabilities.end(); ++it) {
+    auto key = std::string_view(it.key());
+    if(std::find(std::begin(local), std::end(local), key) != std::end(local) || std::find(std::begin(common), std::end(common), key) != std::end(common))
+      continue;
+    if(responses && std::find(std::begin(response), std::end(response), key) != std::end(response)) continue;
+    if(subscription && key == "access_profile") continue;
+    if(gemini && key == "continuation_mode" && (continuation_mode == "full" || continuation_mode == "auto")) continue;
+    return "unsupported native endpoint capability";
+  }
+  return {};
+}
+inline BindingPolicy compile(BindingPolicyQuery query, bool subscription_image = false, bool continuation_image = false) {
   BindingPolicy result;
   auto refuse = [](std::string why) {
     BindingPolicy value;
@@ -251,6 +293,8 @@ inline BindingPolicy compile(BindingPolicyQuery query) {
     return value;
   };
   if(!query.capabilities.is_object()) return refuse("invalid native endpoint capabilities");
+  if(query.strict_endpoint)
+    if(auto error = strict_endpoint_issue(query, subscription_image, continuation_image)) return refuse(std::move(*error));
   if(query.capabilities.contains("sampling_policy") && !query.capabilities.at("sampling_policy").is_null() &&
      !query.capabilities.at("sampling_policy").is_string())
     return refuse("invalid sampling policy");

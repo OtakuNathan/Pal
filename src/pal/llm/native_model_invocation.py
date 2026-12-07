@@ -564,6 +564,12 @@ def _admit(binding: EndpointCodec, request: LLMRequestIR, encoded: EncodedReques
     if not isinstance(binding, LLMEndpoint):
         raise _unsupported("unbound endpoint")
     spec = binding.spec
+    if isinstance(binding.codec, NativeCodecFence):
+        if native_binding is None or chain or encoded is not None or not split:
+            raise _unsupported("strict native invocation requires its bound semantic surface")
+        # The image owns access/shape validation. Preserve the exact input
+        # pin and do not run a second compatibility compiler here.
+        return binding, request, None
     subscription = (subscription_access and shape_policy and native_subscription_account(binding) is not None
                     and _native_access_image(binding))
     if chain or (subscription and (encoded is not None or not stream or not split)) or (
@@ -987,9 +993,21 @@ def native_policy_capabilities(binding: EndpointCodec, metadata: Mapping[str, An
 
 
 def native_binding_policy(host: NativeModelHost, binding: EndpointCodec, metadata: Mapping[str, Any], *,
-                          minimum: int = 1024, threshold: int = 1024) -> NativeBindingPolicy:
-    return host.bound_binding_policy(binding.spec, _native_model_assembly(binding) or "default_assembly",
-        selection=_native_policy_selection(binding, metadata), minimum=minimum, threshold=threshold)
+                          minimum: int = 1024, threshold: int = 1024,
+                          require_hook: bool = True) -> NativeBindingPolicy:
+    from pal.llm.cache_policy import CacheProfileError
+    assembly = _native_model_assembly(binding)
+    strict = isinstance(binding.codec, NativeCodecFence)
+    hooks = binding.response_hooks
+    # Metadata/selection queries do not execute a response hook. Generation
+    # must have its exact declared image, never silently use the default.
+    if strict and require_hook and (hooks.provider or hooks.endpoint or hooks.native_assembly) and assembly is None:
+        raise CacheProfileError("native provider hook has no image for this endpoint shape")
+    # Stub endpoints are explicit local test fixtures, never provider routes.
+    stub = bool(binding.spec.capabilities_blob.get("stub")) or binding.spec.base_url.startswith("stub://")
+    return host.bound_binding_policy(binding.spec, assembly or "default_assembly",
+        selection=_native_policy_selection(binding, metadata), minimum=minimum, threshold=threshold,
+        strict_endpoint=strict and not stub)
 
 
 def native_observer_context(binding: EndpointCodec, metadata: Mapping[str, Any], policy: NativeBindingPolicy) -> ShapeContext:
@@ -1410,9 +1428,11 @@ def iterate_native_auxiliary(
     if not isinstance(binding, LLMEndpoint) or binding.adapter is None:
         raise _unsupported("unbound native auxiliary endpoint")
     spec = binding.spec
-    if (spec.transport != "http" or spec.auth_kind != "api_key_ref" or not _supports_native_policy(binding, shape_policy=host.supports_shape_policy)):
+    strict = isinstance(binding.codec, NativeCodecFence)
+    policy = native_binding_policy(host, binding, request.metadata) if strict else None
+    if (spec.transport != "http" or spec.auth_kind != "api_key_ref" or
+            (not strict and not _supports_native_policy(binding, shape_policy=host.supports_shape_policy))):
         raise _unsupported("native auxiliary endpoint-specific policy")
-    policy = native_binding_policy(host, binding, request.metadata) if isinstance(binding.codec, NativeCodecFence) else None
     counter = policy.route.counter if policy is not None else binding.adapter.input_counter
     compact = policy.route.compact if policy is not None else binding.adapter.compaction_strategy
     if (kind is NativeAuxKind.COUNT and counter is None

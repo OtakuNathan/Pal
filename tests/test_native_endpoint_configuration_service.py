@@ -104,6 +104,12 @@ def test_native_refresh_matches_portable_and_preserves_native_selection(native_m
                             runtime.refresh_llm_endpoints()
                         assert runtime.cache_profile_generation == 2
                         assert runtime.active_endpoint().model_id != "different-model"
+                    from pal.llm.cache_policy import CacheProfileError
+                    native_repo.values = (endpoint("a", capabilities_blob={"future_provider_extension": True}), endpoint("c"))
+                    with pytest.raises(CacheProfileError, match="unsupported native endpoint capability"):
+                        native.refresh_llm_endpoints()
+                    assert native.cache_profile_generation == 2
+                    assert native.active_endpoint().max_output_tokens == 2048
                 # The selected native generation must match the admitted
                 # catalogue, including the newly added endpoint.
                 native.apply_model_selection("c", "high")

@@ -49,7 +49,7 @@ public:
 };
 class SubscriptionAssembler final : public ModelAssembler {
 public:
-  BindingPolicy describe_binding(BindingPolicyQuery query) const noexcept override { return assembly::binding::compile(std::move(query)); }
+  BindingPolicy describe_binding(BindingPolicyQuery query) const noexcept override { return assembly::binding::compile(std::move(query), true, false); }
   CacheLifetime describe_cache(CacheLifetimeQuery query) const noexcept override { return assembly::builtin_cache_lifetime(std::move(query)); }
 
   PreparedAccessSelection on_user_selected(ColdAccessSelection input, IoPorts io) noexcept override {

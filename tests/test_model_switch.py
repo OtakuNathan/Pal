@@ -962,10 +962,8 @@ def test_strict_native_switch_refusal_is_compaction_advice_not_generate_admissio
     try:
         assert runtime.supports_native_switch_advice("b")
         from pal.llm.native_model_invocation import NativeRouteAdmission
-        original_select = NativeRouteAdmission.select
         def fence(*args, **kwargs):
-            assert kwargs.get("check_semantics") is False, "switch advice scanned history in Python"
-            return original_select(*args, **kwargs)
+            pytest.fail("strict switch advice entered Python compatibility route admission")
         monkeypatch.setattr(NativeRouteAdmission, "select", staticmethod(fence))
         monkeypatch.setattr(invoker.transport, "frames", fail)
         monkeypatch.setattr(runtime, "_count_native_program", fail)
@@ -1031,6 +1029,7 @@ def test_native_control_selection_refuses_scoped_or_active_history_before_using_
 
 
 def test_strict_native_selection_commit_uses_cold_model_access(native_module, tmp_path, monkeypatch):
+    import pytest
     from pal.core.runtime_config import RuntimeConfig
     from pal.llm.endpoint import ShapeEndpointInvoker
     from pal.llm.native_model_service import NativeModelHost
@@ -1063,6 +1062,11 @@ def test_strict_native_selection_commit_uses_cold_model_access(native_module, tm
             runtime.apply_model_selection(target.endpoint_id, "low")
             assert settings.active == runtime.active_endpoint_id == target.endpoint_id
             runtime.resume_subscription(target.endpoint_id)
+            if target.endpoint_id == "completion":
+                from pal.llm.cache_policy import CacheProfileError
+                request = LLMRequestIR((LLMMessageIR(MessageRole.USER, (TextPartIR("fixture"),)),), (), GenerationPolicyIR(128))
+                with pytest.raises(CacheProfileError, match="native provider hook has no image"):
+                    runtime._compile_request(target, request, count_native=False)
     finally:
         runtime.close()
 

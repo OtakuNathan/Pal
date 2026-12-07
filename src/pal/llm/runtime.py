@@ -352,7 +352,7 @@ class LLMRuntime:
             else:
                 binding = compile_endpoint_codec(LLMEndpointSpec.from_value(endpoint), responses, models, native_only=True)
                 policy = native_binding_policy(host, binding, {}, minimum=invoker.prompt_cache.minimum_prefix_tokens,
-                                               threshold=invoker.prompt_cache.rolling_net_threshold_tokens)
+                                               threshold=invoker.prompt_cache.rolling_net_threshold_tokens, require_hook=False)
                 supports = policy.supports_effort_updates
                 append = tuple(policy.effort_append_from.items())
             rows.append((endpoint.endpoint_id,
@@ -384,7 +384,7 @@ class LLMRuntime:
         for endpoint in endpoints:
             binding = compile_endpoint_codec(LLMEndpointSpec.from_value(endpoint), responses, models, native_only=True)
             policy = native_binding_policy(host, binding, {}, minimum=invoker.prompt_cache.minimum_prefix_tokens,
-                                           threshold=invoker.prompt_cache.rolling_net_threshold_tokens)
+                                           threshold=invoker.prompt_cache.rolling_net_threshold_tokens, require_hook=False)
             if binding.adapter is None:
                 raise LLMTransportError("native endpoint omitted its model identity")
             result[endpoint.endpoint_id] = replace(binding.adapter, compaction_strategy=policy.route.compact,
@@ -436,7 +436,7 @@ class LLMRuntime:
     def _count_native_program(self, endpoint, request: LLMRequestIR, *, control=None, compact_source=False,
                               poll_native: bool, budget_plan: NativeBudgetPlan | None = None, measured_input: NativeGenerationInput | None = None) -> Generator[NativePull, None, int | NativeBudgetCounted]:
         invoker = self.endpoint_invoker
-        if isinstance(invoker, ShapeEndpointInvoker) and invoker.native_direct_for(endpoint, request):
+        if isinstance(invoker, ShapeEndpointInvoker) and self._native_direct_for(endpoint, request):
             count_control = control.for_auxiliary_request() if control is not None else None
             result = yield from invoker.native_auxiliary_program(endpoint, request, kind=NativeAuxKind.COUNT,
                 mode=NativeCountMode.COMPACT_SOURCE if compact_source else NativeCountMode.GENERATION,
@@ -1766,7 +1766,7 @@ class LLMRuntime:
     def _effort_policy_facts(self, endpoint: LLMEndpointModel) -> dict[str, Any]:
         if self._native_model_required() and not _is_stub_endpoint(endpoint):
             assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
-            strategy = self.endpoint_invoker.model_binding_policy(endpoint, {})
+            strategy = self.endpoint_invoker.model_binding_policy(endpoint, {}, require_hook=False)
             return {"supports_effort_updates": strategy.supports_effort_updates,
                     "effort_append_from": dict(strategy.effort_append_from)}
         from pal.llm.cache_capabilities import supports_effort_updates
@@ -3347,6 +3347,9 @@ class LLMRuntime:
             return False
         if not invoker.native_model_auto:
             return True
+        if invoker.native_model_required:
+            return invoker.native_model_route(endpoint, self._native_route_request(endpoint, request),
+                allow_marker_generation=allow_marker_generation, check_semantics=False) is NativeRouteReason.DIRECT
         return invoker.native_direct_for(endpoint, self._native_route_request(endpoint, request), allow_marker_generation=allow_marker_generation)
 
     def _native_model_required(self) -> bool:
@@ -3670,7 +3673,7 @@ class LLMRuntime:
         if self._native_model_required() and not _is_stub_endpoint(endpoint):
             invoker = self.endpoint_invoker
             assert isinstance(invoker, ShapeEndpointInvoker)
-            allowed = invoker.model_binding_policy(endpoint, {}).effort_allowed_levels
+            allowed = invoker.model_binding_policy(endpoint, {}, require_hook=False).effort_allowed_levels
         default = str(getattr(endpoint, "default_thinking_level", None) or "")
         return endpoint.endpoint_id, declared, allowed, default
 

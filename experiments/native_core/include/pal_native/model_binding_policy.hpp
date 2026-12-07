@@ -9,6 +9,9 @@ struct BindingPolicyQuery {
   std::uint64_t minimum = 1024, threshold = 1024;
   std::string auth = "api_key_ref", transport = "http";
   std::uint64_t context_window = 0;
+  // Cold strict route policy: image owns the capability validation.
+  bool strict_endpoint = false;
+  std::string credential_ref;
 };
 struct BindingEconomics {
   bool gateway = false;

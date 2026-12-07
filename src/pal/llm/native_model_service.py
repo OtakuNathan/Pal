@@ -1025,13 +1025,14 @@ KeepaliveTermsValue = tuple[float, float, float, float, int, int]
 KeepaliveUsageValue = tuple[int, int, int, int, int, bool, bool, bool, bool, bool, float]
 KeepaliveAccountCommand = tuple[int, int, str, str, float, float, KeepaliveTermsValue, KeepaliveUsageValue, bool, str, str] | tuple[int, int, str, str, float, float, KeepaliveTermsValue, KeepaliveUsageValue, bool, str, str, int]
 KeepaliveAccountValue = tuple[int, bool, int, int, int, int, int, int, float, float, float, KeepaliveTermsValue, int, str, bool, bool, bool]
-BindingPolicyCommand = tuple[str, str, str, str, str, str, int, int, str, str, int]
+BindingPolicyCommand = (tuple[str, str, str, str, str, str, int, int, str, str, int]
+                        | tuple[str, str, str, str, str, str, int, int, str, str, int, bool, str])
 BindingMarkerValue = tuple[bool, int]
 BindingEconomicValue = tuple[bool, int, int, float, float, float, str]
 BindingRouteValue = tuple[str, str, int, int, int]
 BindingPolicyValue = tuple[int, int, bool, str, str, str, str, str, str, str, BindingMarkerValue | None, BindingEconomicValue | None, str, BindingRouteValue]
 TypedBindingPolicyValue = tuple[BindingPolicyValue, tuple[str, ...] | None, tuple[tuple[str, tuple[str, ...]], ...], str]
-BoundBindingPolicyKey = tuple[int, str, int, int, str | None]
+BoundBindingPolicyKey = tuple[int, str, int, int, str | None, bool]
 
 
 @dataclass(frozen=True, slots=True)
@@ -2167,22 +2168,27 @@ class NativeModelHost:
 
     def _binding_policy_command(self, assembly: str, *, provider: str, model: str, shape: str, url: str,
                                 capabilities: Mapping[str, Any], minimum: int, threshold: int,
-                                auth: str, transport: str, context_window: int) -> BindingPolicyCommand:
-        return (str(self._image(assembly)), provider, model, shape, url,
+                                auth: str, transport: str, context_window: int,
+                                strict_endpoint: bool = False, credential_ref: str = "") -> BindingPolicyCommand:
+        base = (str(self._image(assembly)), provider, model, shape, url,
                 self._policy_json(capabilities), minimum, threshold, auth, transport, context_window)
+        return (*base, True, credential_ref) if strict_endpoint else base
 
     def binding_policy(self, assembly: str, *, provider: str, model: str, shape: str, url: str,
                        capabilities: Mapping[str, Any], minimum: int, threshold: int,
-                       auth: str = "api_key_ref", transport: str = "http", context_window: int = 0) -> NativeBindingPolicy:
+                       auth: str = "api_key_ref", transport: str = "http", context_window: int = 0,
+                       strict_endpoint: bool = False, credential_ref: str = "") -> NativeBindingPolicy:
         if not self.owns_binding_policy:
             raise RuntimeError("native model endpoint binding policy unavailable")
         key = self._binding_policy_command(assembly, provider=provider, model=model, shape=shape,
             url=url, capabilities=capabilities, minimum=minimum, threshold=threshold,
-            auth=auth, transport=transport, context_window=context_window)
+            auth=auth, transport=transport, context_window=context_window, strict_endpoint=strict_endpoint,
+            credential_ref=credential_ref)
         return self._binding_policy_for_command(key)
 
     def bound_binding_policy(self, spec: LLMEndpointSpec, assembly: str, *,
-                             selection: Mapping[str, Any] | None, minimum: int, threshold: int) -> NativeBindingPolicy:
+                             selection: Mapping[str, Any] | None, minimum: int, threshold: int,
+                             strict_endpoint: bool = False) -> NativeBindingPolicy:
         if not self.owns_binding_policy:
             raise RuntimeError("native model endpoint binding policy unavailable")
         if type(spec) is not LLMEndpointSpec or not spec._validated:
@@ -2192,7 +2198,7 @@ class NativeModelHost:
         # warm lookup. An overlay is compared by canonical bytes, never by
         # its mutable Python identity.
         overlay = self._policy_json(selection) if selection is not None else None
-        lookup: BoundBindingPolicyKey = (id(spec), assembly, minimum, threshold, overlay)
+        lookup: BoundBindingPolicyKey = (id(spec), assembly, minimum, threshold, overlay, strict_endpoint)
         existing = self._bound_binding_commands.get(lookup)
         if existing is not None and existing.spec is spec:
             return self._binding_policy_for_command(existing.command)
@@ -2204,7 +2210,8 @@ class NativeModelHost:
         command = self._binding_policy_command(assembly, provider=spec.provider, model=spec.model_id,
             shape=spec.wire_shape, url=spec.base_url, capabilities=capabilities,
             minimum=minimum, threshold=threshold, auth=spec.auth_kind,
-            transport=spec.transport, context_window=spec.context_window or 0)
+            transport=spec.transport, context_window=spec.context_window or 0, strict_endpoint=strict_endpoint,
+            credential_ref=spec.credential_ref)
         value = self._binding_policy_for_command(command)
         # One authoritative DTO cache; this second map retains only the
         # precomputed command key, not another policy implementation.

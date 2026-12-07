@@ -229,3 +229,41 @@ and exercise both preflight and actual loopback generation; incompatible
 native L, invalid private replay, unbound reasoning, authored identity and
 tool choice refusals happen before provider I/O. Mypy 120 files clean. No
 new state machine; existing model/stream lifecycle is unchanged.
+
+## Strict endpoint policy owned by the selected model image
+
+The model binding query has an explicit strict-endpoint mode and a
+credential reference (identity only, not secret material). The built-in
+images now reject unsupported endpoint capability keys and invalid
+access/continuation combinations in that mode. The ChatGPT and Gemini
+assembly implementations explicitly admit their own continuation/access
+mechanisms; a generic image cannot acquire them from a Python flag.
+Non-strict queries remain a separate legacy comparison surface. A custom
+model image can declare and implement its own precise descriptor contract
+without editing a resident capability list.
+
+Strict generation, preflight, budget and native auxiliary paths now use
+the bound image's policy plus the native semantic guard, not
+`NativeRouteAdmission.select` or the compatibility request admission.
+The strict binding converts the actual continuation scope through its
+typed generation-context contract. Legacy inspection and pilot remain
+separate. The cold inventory/selection queries do not run response hooks:
+they still permit the previously supported cold selection of an endpoint
+whose hook is unavailable for its chosen shape, but actual generation
+refuses it explicitly. In particular, DeepSeek's native hook is currently
+certified only for Anthropic Messages; no default-assembly generation
+fallback was introduced for its unsupported Completion hook.
+
+Model image ABI 91 and model host SONAME 95; rebuilt all four actual
+shape images, built-in assemblies and fixture strategy images. Fixed the
+standalone model-host driver's missing SQLite and selection/control
+dependencies so its authorization fixture is not skipped.
+Broad focused regression: 478 passed, one test-fixture NameError fixed
+and the exact target re-run passed. Separate actual API-key and four
+recorded shape-image tests: 128 passed, no skips. Tests fence the
+compatibility router entirely during strict preflight/generation and
+native switch advice, verify native image capability refusal and preserve
+the configuration generation after a refused refresh. Mypy 120 files
+clean. No new lifecycle machine or live activation. Native replay/query
+binding and the final service-level policy/budget/compact orchestration
+remain open.

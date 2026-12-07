@@ -42,13 +42,8 @@ def test_native_history_guard_without_python_message_scan(native_module, tmp_pat
                          config=RuntimeConfig(runtime_root=tmp_path))
     user = LLMMessageIR(MessageRole.USER, (TextPartIR("hello"),), message_id="hello")
     request = LLMRequestIR((user,), (), GenerationPolicyIR(128))
-    original = NativeRouteAdmission.select
-    history_checks = []
-
     def fence(*args, **kwargs):
-        assert kwargs.get("check_semantics") is False, "strict runtime returned to Python history scanning"
-        history_checks.append(kwargs["check_semantics"])
-        return original(*args, **kwargs)
+        pytest.fail("strict runtime entered Python compatibility route admission")
 
     try:
         monkeypatch.setattr(NativeRouteAdmission, "select", staticmethod(fence))
@@ -92,7 +87,6 @@ def test_native_history_guard_without_python_message_scan(native_module, tmp_pat
         else:
             with pytest.raises(LLMRequestPreparationError, match="request-scoped instructions"):
                 runtime._compile_request(source, instructed, count_native=False)
-        assert history_checks
         assert not fixture.requests
         asyncio.run(runtime.preflight(LLMPreflightRequest(request)))
         assert not fixture.requests

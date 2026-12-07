@@ -234,3 +234,45 @@ def test_current_model_thinking_policy_against_portable_oracle(native_module, pr
                 assert can_append(native, base, wanted) == can_append(portable, base, wanted)
     finally:
         host.close()
+
+
+def test_strict_endpoint_policy_is_owned_by_selected_image(native_module):
+    from pal.llm.cache_policy import CacheProfileError
+
+    host = NativeModelHost(native_module)
+    try:
+        def query(assembly="default_assembly", **changes):
+            args = dict(provider="openai", model="gpt-6.2-sol", shape="openai_response",
+                        url="https://api.openai.com/v1", capabilities={"prompt_cache": {"enabled": False}},
+                        minimum=1024, threshold=1024, auth="api_key_ref", transport="http",
+                        strict_endpoint=True, credential_ref="SYNTHETIC_FIXTURE")
+            args.update(changes)
+            return host.binding_policy(assembly, **args)
+
+        assert query().mode == "disabled"
+        with pytest.raises(CacheProfileError, match="unsupported native endpoint capability"):
+            query(capabilities={"future_provider_extension": True})
+        # The old non-strict descriptor is still a separate comparison
+        # surface. A cached receipt for it cannot authorize the strict route.
+        query(capabilities={"future_provider_extension": True}, strict_endpoint=False)
+        with pytest.raises(CacheProfileError, match="unsupported native endpoint capability"):
+            query(capabilities={"future_provider_extension": True})
+        with pytest.raises(CacheProfileError, match="access or continuation"):
+            query(transport="websocket")
+        gemini = dict(provider="google", model="gemini-fixture", shape="gemini_interactions",
+                      url="https://generativelanguage.googleapis.com/v1beta",
+                      capabilities={"prompt_cache": {"enabled": False}, "continuation_mode": "auto"})
+        with pytest.raises(CacheProfileError, match="access or continuation"):
+            query(**gemini)
+        assert query("gemini_assembly", **gemini).mode == "disabled"
+        assert query(**{**gemini, "capabilities": {"continuation_mode": "full", "prompt_cache": {"enabled": False}}}).mode == "disabled"
+        subscription = dict(provider="chatgpt", auth="oauth", transport="websocket",
+                            credential_ref="pal.chatgpt:fixture", capabilities={"access_profile": "openai_chatgpt",
+                                "prompt_cache": {"enabled": False}})
+        with pytest.raises(CacheProfileError, match="access or continuation"):
+            query(**subscription)
+        assert query("chatgpt_assembly", **subscription).mode == "disabled"
+        with pytest.raises(CacheProfileError, match="access or continuation"):
+            query("chatgpt_assembly", **{**subscription, "credential_ref": "wrong:fixture"})
+    finally:
+        host.close()
