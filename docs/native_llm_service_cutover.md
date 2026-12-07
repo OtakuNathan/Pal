@@ -1222,3 +1222,42 @@ failure assertions. The final focused suite passed 151 tests, no
 skips; both private native/portable operator variants passed.
 No full resident completion or live activation
 is claimed.
+
+## Read-only catalogue model switch assessment (host ABI 121)
+
+Pinned-history control advice in the strict catalogue path now calls
+one `HostCatalogueSwitchQuery`, rather than first preparing a
+generation-shaped budget through the runtime facade and then passing
+that budget decision back to the switch assessor. The model lane
+checks the exact target policy, resolves the source model from its
+admitted catalogue, compiles the target's effective policy without
+persisting a setting, measures the retained history and evaluates the
+fixed view under the existing native replay guards. The native local
+budget verdict is the capacity authority. The checked history
+projection and fixed view remain detached; there is no generation seed,
+count ticket, compact attempt or provider submission.
+
+The command refuses a persistent policy, provider count verification,
+a pre-admitted wire/budget guard, override ceiling, mismatched target
+or nonempty caller history scope. It uses the existing read-only
+budget/switch contracts and the synchronous constexpr FF budget policy;
+no new lifecycle state machine is introduced. The Python facade
+contributes semantic history pins, fixed prompt, cache snapshot
+identity and explicit policy facts, and renders the returned advice.
+Portable/mixed and explicit materialized request advice remain
+separate contracts.
+
+The model-switch suite passed 45 tests. The new fixture fences
+the former Python compile and two native RPCs in the strict pinned
+path, compares the complete three-field advice against the prior
+two-call catalogue contract for empty/continuity/opaque/cross-binding
+histories and verifies no settings mutation or L materialization.
+Existing portable comparisons and normal generation history refusal
+assertions remain independent checks. The actual exception-disabled
+host and binding rebuilt; contract mypy passed 120 files. The broader
+focused suite passed 153 tests, no skips; both private operator variants
+and the frozen independent legacy four-shape switch/restart comparison
+passed. The targeted suite was rerun after adding strict fixed-prompt
+overflow and stale-generation refusal assertions (45 passed).
+Original Stage 2 completion remains open; this is not a release
+or live activation.

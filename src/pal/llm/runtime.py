@@ -325,7 +325,7 @@ class LLMRuntime:
             assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
             host = self.endpoint_invoker.native_model_host
             if (host is None or not host.owns_terminal_selection or not host.owns_catalogue_effort
-                    or not host.owns_catalogue_output or not host.owns_catalogue_settings):
+                    or not host.owns_catalogue_output or not host.owns_catalogue_settings or not host.owns_catalogue_switch):
                 raise RuntimeError("native terminal model settings owner unavailable")
             if type(self.usage_ledger) is LLMUsageLedger:
                 self.usage_ledger = NativeUsageLedger(host, scope=self.usage_ledger.scope)
@@ -1769,6 +1769,9 @@ class LLMRuntime:
         if host is None:
             return None
         request = capture.budget_request()
+        settings = self._selection_store()
+        if settings is not None:
+            return self._catalogue_switch_advice(LLMEndpointSpec.from_value(endpoint), capture, request, host, settings)
         # Advice never sends. A history binding refusal is the answer to this
         # read-only query, not a reason to materialize an incompatible L.
         prepared = self._compile_request(endpoint, request, check_replay=False, switch_advice_host=host)
@@ -1804,6 +1807,41 @@ class LLMRuntime:
             if translated is exc:
                 raise
             raise translated from exc
+        return ModelSwitchAdvice(assessment.compact_required, assessment.history_budget, assessment.reserved_output)
+
+    def _catalogue_switch_advice(self, endpoint: LLMEndpointSpec, capture: NativeSwitchPrompt, request: LLMRequestIR,
+                                 host: NativeModelHost, settings: NativeRuntimeSettingsRepository) -> ModelSwitchAdvice:
+        from pal.llm.prompt_cache import CacheProfileError
+        invoker = self.endpoint_invoker
+        assert isinstance(invoker, ShapeEndpointInvoker)
+        snapshot = request.metadata.get("cache_policy_snapshot")
+        if snapshot is None:
+            snapshot = self.cache_policy_snapshot()
+        selection = snapshot.get(str(endpoint.endpoint_id))
+        expected = (endpoint.model_id, endpoint.provider, endpoint.wire_shape, endpoint.base_url)
+        if selection is None or tuple(selection.get(key) for key in ("model_id", "provider", "wire_shape", "base_url")) != expected:
+            raise CacheProfileError("endpoint identity changed after turn cache-policy snapshot")
+        authored = replace(request, model_hint=endpoint.model_id,
+                           metadata={**dict(request.metadata), "cache_policy_selection": dict(selection["policy"])})
+        binding = invoker.model_binding_policy(endpoint, authored.metadata)
+        fields, effective = self._catalogue_policy_fields(endpoint, authored.policy, request, settings, check_replay=False)
+        fixed = replace(authored, messages=capture.fixed.messages, native_history_projection=None)
+        limits = NativeCatalogueBudgetLimits(self.safety_margin_tokens, False,
+            authored.metadata.get("purpose") == "memory_compaction_engine" and bool(authored.metadata.get("compaction_policy")))
+        try:
+            decision, assessment = host.assess_catalogue_switch(endpoint.endpoint_id, self._native_boundary_config_digest(endpoint),
+                self.cache_profile_generation, authored, fixed, fields, limits, handoff=capture.history.handoff,
+                incompatible=capture.history.unbound_opaque, effort_updates=bool(binding.wire_options.get("effort_updates")))
+            self._decode_policy_decision(endpoint, authored.policy, decision, effective)
+        except NativeBudgetError as exc:
+            if isinstance(exc, NativeSwitchAdviceError) and exc.stage is SwitchAssessmentStage.FIXED and exc.code not in (BudgetCode.HISTORY_FEATURE, BudgetCode.REQUEST_FEATURE):
+                raise
+            translated = self._native_budget_failure(exc)
+            if translated is exc:
+                raise
+            raise translated from exc
+        if assessment is None:
+            raise LLMRequestPreparationError("native catalogue switch omitted its assessment")
         return ModelSwitchAdvice(assessment.compact_required, assessment.history_budget, assessment.reserved_output)
 
     def model_switch_advice(self, endpoint_id: str, request: LLMRequestIR | NativeSwitchPrompt) -> ModelSwitchAdvice:

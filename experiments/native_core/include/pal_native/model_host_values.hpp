@@ -819,6 +819,16 @@ struct CatalogueCompactIntent {
   bool pending, tail;
   std::optional<compact::MarkerRoute> replay{};
 };
+struct HostCatalogueSwitchQuery {
+  HostGenerationPolicyQuery policy;
+  budget::PlanningInput history;
+  budget::Input fixed;
+  bool handoff, incompatible;
+};
+struct HostCatalogueSwitchReceipt {
+  HostGenerationPolicyReceipt admission;
+  std::optional<budget::SwitchAssessmentReply> assessment{};
+};
 struct HostCataloguePreparation {
   HostGenerationPolicyQuery policy;
   budget::PlanningInput budget;

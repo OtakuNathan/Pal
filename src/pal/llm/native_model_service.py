@@ -1209,6 +1209,7 @@ class NativeModelBinding(Protocol):
     def read_catalogue_output(self, value: CatalogueOutputQuery) -> CatalogueOutputReceipt: ...
     def write_catalogue_effort(self, value: CatalogueEffortCommit) -> CatalogueEffortReceipt: ...
     def compile_catalog_policy(self, value: CatalogPolicyQuery) -> CatalogPolicyReceipt: ...
+    def assess_catalogue_switch(self, value: CatalogueSwitchQuery) -> CatalogueSwitchReceipt: ...
     def prepare_catalogue_request(self, value: CataloguePreparationValue) -> CataloguePreparedValue: ...
     def prepare_selection(self, value: SelectionPrepareValue) -> SelectionTransactionValue: ...
     def commit_selection(self, value: SelectionCommitValue) -> SelectionTransactionValue: ...
@@ -1310,6 +1311,8 @@ CatalogPolicyReceipt = tuple[int, SettingsReceipt, RetainedPolicyDecision, Repla
 PreparedBudgetValue = tuple[tuple[BudgetPlanValue, object | None], object | None]
 CataloguePreparationValue = tuple[CatalogPolicyQuery, tuple[BudgetValue, NativeCatalogueBudgetLimits], bool, bool, bool, bool, tuple[bool, bool, tuple[str, str, str] | None] | None, int]
 CataloguePreparedValue = tuple[CatalogPolicyReceipt, PreparedBudgetValue | None, int, tuple[Any, ...] | None]
+CatalogueSwitchQuery = tuple[CatalogPolicyQuery, tuple[BudgetValue, NativeCatalogueBudgetLimits], BudgetValue, bool, bool]
+CatalogueSwitchReceipt = tuple[CatalogPolicyReceipt, SwitchAssessmentReceipt | None]
 EffortSettingInput = tuple[tuple[str, ...], tuple[str, ...] | None, str, str]
 EffortSettingDecision = tuple[int, str | None, bool]
 
@@ -1701,6 +1704,7 @@ class NativeModelHost:
         self.owns_catalogue_effort = self.owns_selection_settings and callable(getattr(self._binding, "write_catalogue_effort", None))
         self.owns_catalogue_output = self.owns_selection_settings and callable(getattr(self._binding, "read_catalogue_output", None))
         self.owns_catalogue_settings = self.owns_selection_settings and callable(getattr(self._binding, "capture_catalogue_settings", None))
+        self.owns_catalogue_switch = self.owns_selection_settings and callable(getattr(self._binding, "assess_catalogue_switch", None))
         try:
             self.owns_endpoint_configuration = binding_module.MODEL_ENDPOINT_CONFIGURATION_ENABLED == 1
         except AttributeError:
@@ -3417,6 +3421,33 @@ class NativeModelHost:
         if not self.owns_settings_store:
             raise LLMTransportError("native model settings store unavailable")
         return self._require().apply_settings(value)
+
+    def assess_catalogue_switch(self, endpoint: str, digest: str, generation: int, history: LLMRequestIR,
+                                fixed: LLMRequestIR, policy: CatalogPolicyRequest, limits: NativeCatalogueBudgetLimits,
+                                *, handoff: bool, incompatible: bool, effort_updates: bool | None
+                                ) -> tuple[RetainedPolicyDecision, NativeSwitchAssessment | None]:
+        if not self.owns_catalogue_switch:
+            raise NativeBudgetError(BudgetCode.INVALID, "native catalogue switch owner unavailable")
+        if limits.verify or type(limits.safety_margin) is not int or not 0 <= limits.safety_margin < 2**64:
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid read-only catalogue switch budget")
+        query: CatalogPolicyQuery = (endpoint, digest, generation, policy, None, False, "", effort_updates)
+        history_value = self._budget_value(endpoint, "", "", history, typed_surface=self.retains_budget_surface, defer_policy=True)
+        fixed_value = self._budget_value(endpoint, "", "", fixed, typed_surface=self.retains_budget_surface, defer_policy=True)
+        admission, result = self._require().assess_catalogue_switch((query, (history_value, limits), fixed_value, handoff, incompatible))
+        decision, guard = self._catalogue_admission_receipt(admission, persist=False, check_route=False, check_history=False)
+        if guard is None:
+            if result is not None:
+                raise NativeBudgetError(BudgetCode.INVALID, "invalid native catalogue switch refusal")
+            return decision, None
+        if result is None:
+            raise NativeBudgetError(BudgetCode.INVALID, "native catalogue switch omitted its assessment")
+        code, diagnostic, stage, advice, history_prepared, fixed_prepared = result
+        if code != BudgetCode.OK:
+            raise NativeSwitchAdviceError(BudgetCode(code), diagnostic, stage)
+        fits, compact, available, output = advice
+        if not fits:
+            raise ValueError("The target model cannot fit Pal's fixed prompt and tools; Compact cannot help.")
+        return decision, NativeSwitchAssessment(compact, available, output, history_prepared, fixed_prepared)
 
     def assess_switch_advice(self, endpoint: str, history: LLMRequestIR, fixed: LLMRequestIR, *,
                              guard: ReplayGuard, source_model: str | None, target_model: str,

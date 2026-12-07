@@ -312,6 +312,33 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostGeneration
                                                     converter<policy::RetainedDecision>::to(ctx, std::move(value.result)), pin));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueSwitchQuery> {
+  using Value = ::pal::native_v1::model::HostCatalogueSwitchQuery;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    using namespace ::pal::native_v1::model;
+    if(!catalog_py_detail::tuple(raw, 5)) return {};
+    auto policy = converter<HostGenerationPolicyQuery>::from(ctx, PyTuple_GET_ITEM(raw, 0));
+    auto history = converter<budget::PlanningInput>::from(ctx, PyTuple_GET_ITEM(raw, 1));
+    auto fixed = converter<budget::Input>::from(ctx, PyTuple_GET_ITEM(raw, 2));
+    auto* handoff = PyTuple_GET_ITEM(raw, 3);
+    auto* incompatible = PyTuple_GET_ITEM(raw, 4);
+    if(!policy || !history || !fixed || !PyBool_Check(handoff) || !PyBool_Check(incompatible)) return {};
+    return Value{std::move(*policy), std::move(*history), std::move(*fixed), handoff == Py_True, incompatible == Py_True};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueSwitchReceipt> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostCatalogueSwitchReceipt value) {
+    using namespace ::pal::native_v1::model;
+    auto* admission = converter<HostGenerationPolicyReceipt>::to(ctx, std::move(value.admission));
+    auto* assessment = value.assessment ? converter<budget::SwitchAssessmentReply>::to(ctx, std::move(*value.assessment)) : Py_NewRef(Py_None);
+    if(!admission || !assessment) {
+      Py_XDECREF(admission);
+      Py_XDECREF(assessment);
+      return nullptr;
+    }
+    return history_py_detail::checked(Py_BuildValue("(NN)", admission, assessment));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::HostCataloguePreparation> {
   using Value = ::pal::native_v1::model::HostCataloguePreparation;
   static optional<Value> from(context_t& ctx, PyObject* raw) {

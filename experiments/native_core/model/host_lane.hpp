@@ -888,6 +888,9 @@ public:
     if(pending_catalog_) return {HostCatalogCode::busy};
     return endpoint_configuration_.select_route(std::move(value), selection_.active());
   }
+  std::optional<std::string> active_catalogue_model() const {
+    return endpoint_configuration_.model_identity(selection_.active());
+  }
   HostCatalogueSettingsReceipt capture_catalogue_settings(HostCatalogueSettingsQuery value) noexcept {
     if(pending_catalog_ || pending_selection_) return {HostCatalogCode::busy};
     if(value.generation != endpoint_configuration_.generation()) return {HostCatalogCode::stale};
@@ -3235,6 +3238,75 @@ public:
     return plan_request(std::move(input.budget), input.retain_usage, true);
   }
 
+  HostCatalogueSwitchReceipt assess_catalogue_switch(HostCatalogueSwitchQuery input) noexcept {
+    return wait<HostCatalogueSwitchReceipt>(
+        [input = std::move(input)](ModelHostState& state, auto done) mutable {
+          auto unbound = [](budget::Input const& value) {
+            auto* guard = std::get_if<std::string>(&value.replay_policy);
+            auto* scope = std::get_if<std::string>(&value.boundary);
+            return value.key.scope.empty() && scope && scope->empty() && guard && guard->empty() &&
+                   !value.resolved_policy && (!value.surface || !value.surface->policy.max_output_tokens) && !value.generation_call;
+          };
+          if(input.policy.persist || input.policy.authorized_output_ceiling ||
+             !input.history.limits.catalogue_owned || input.history.limits.verify ||
+             input.history.request.key.endpoint != input.policy.endpoint || input.fixed.key.endpoint != input.policy.endpoint ||
+             !unbound(input.history.request) || !unbound(input.fixed)) {
+            done(HostCatalogueSwitchReceipt{{HostCatalogCode::invalid}});
+            return;
+          }
+          auto admission = state.compile_catalog_policy(std::move(input.policy));
+          if(admission.code != HostCatalogCode::ok || !admission.storage || admission.result.decision.code != policy::Code::ok) {
+            done(HostCatalogueSwitchReceipt{std::move(admission)});
+            return;
+          }
+          if(!admission.result.resolved || !admission.replay_pin || !admission.replay_pin->policy().history) {
+            done(HostCatalogueSwitchReceipt{{HostCatalogCode::invalid}});
+            return;
+          }
+          auto resolved = *admission.result.resolved;
+          auto bind = [resolved](budget::Input& request) {
+            if(!request.surface) {
+              request.resolved_policy = resolved;
+              return;
+            }
+            auto& target = request.surface->policy;
+            target.max_output_tokens = resolved.max_output_tokens;
+            target.thinking_level = resolved.thinking_level;
+            target.thinking_budget_tokens = resolved.thinking_budget_tokens;
+            target.thinking_selection = resolved.thinking_selection;
+            target.reasoning_context = resolved.reasoning_context;
+          };
+          bind(input.history.request);
+          bind(input.fixed);
+          auto checked = input.history.request; // immutable pins; detached switch view, never a generation permit
+          auto pin = *admission.replay_pin;
+          auto source = state.active_catalogue_model();
+          auto target = pin.policy().target.model;
+          input.history.request.key.scope = "pal:control:model-switch:history";
+          input.history.request.replay_policy = replay::GuardUse{pin, false, true, std::nullopt};
+          checked.replay_policy = replay::GuardUse{pin, true, false, pin.policy().history};
+          input.fixed.replay_policy = replay::GuardUse{pin, false, false, pin.policy().history};
+          measure_planned(state, std::move(input.history), false, false,
+              [&state, admission = std::move(admission), checked = std::move(checked), fixed = std::move(input.fixed),
+               source = std::move(source), target = std::move(target), handoff = input.handoff, incompatible = input.incompatible,
+               done = std::move(done)](budget::PreparedGeneration prepared) mutable {
+                auto const& plan = prepared.budget.count.plan;
+                if(!plan.measured) {
+                  done(HostCatalogueSwitchReceipt{std::move(admission), budget::SwitchAssessmentReply{plan.measured.code, plan.measured.diagnostic}});
+                  return;
+                }
+                if(!plan.policy.admission || plan.policy.terms) {
+                  done(HostCatalogueSwitchReceipt{std::move(admission), budget::SwitchAssessmentReply{budget::Code::invalid, "native switch budget omitted local verdict"}});
+                  return;
+                }
+                auto advice = *plan.policy.admission;
+                auto result = state.measure_switch_advice({std::move(checked), std::move(fixed),
+                    {source.value_or(""), std::move(target), bool(source), handoff, incompatible, advice.compact_required,
+                     plan.policy.target, 0, advice.basis.reserved_output}});
+                done(HostCatalogueSwitchReceipt{std::move(admission), std::move(result)});
+              });
+        }, {{HostCatalogCode::closed}}, {{HostCatalogCode::busy}});
+  }
   HostCataloguePrepared prepare_catalogue_request(HostCataloguePreparation input) noexcept {
     return wait<HostCataloguePrepared>(
         [input = std::move(input)](ModelHostState& state, auto done) mutable {

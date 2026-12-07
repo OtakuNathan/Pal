@@ -35,6 +35,7 @@ template <class T> T no_lane() noexcept {
                     std::is_same_v<T, HostCatalogueRouteReceipt> || std::is_same_v<T, HostCatalogueEffortReceipt> ||
                     std::is_same_v<T, HostCatalogueOutputReceipt> || std::is_same_v<T, HostCatalogueSettingsReceipt>)
     return {HostCatalogCode::closed};
+  else if constexpr(std::is_same_v<T, HostCatalogueSwitchReceipt>) return {{HostCatalogCode::closed}};
   else if constexpr(std::is_same_v<T, HostCataloguePrepared>) return {{HostCatalogCode::closed}};
   else if constexpr(std::is_same_v<T, HostSelectionReceipt>) return {HostSelectionCode::closed};
   else if constexpr(std::is_same_v<T, usage::Reply>) return {usage::Code::unavailable};

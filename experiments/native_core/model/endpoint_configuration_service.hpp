@@ -45,6 +45,12 @@ public:
     std::vector<std::string> order;
   };
   [[nodiscard]] std::uint64_t generation() const noexcept { return generation_; }
+  [[nodiscard]] std::optional<std::string> model_identity(std::optional<std::string> endpoint) const {
+    if(!endpoint) return {};
+    auto it = entries_.find(*endpoint);
+    if(it == entries_.end() || !it->second.replay_policy) return {};
+    return it->second.replay_policy->target.model;
+  }
   [[nodiscard]] bool matches(std::string endpoint, std::string digest, std::uint64_t generation) const noexcept {
     auto it = entries_.find(endpoint);
     return generation_ == generation && it != entries_.end() && it->second.digest == digest;

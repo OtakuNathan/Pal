@@ -1353,6 +1353,9 @@ BEGIN_CLASS(pal_live, ModelHost)
     BEGIN_MEMBER_CALLABLE_GROUP(prepare_compact_generation)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::PreparedCompact, ::pal::native_v1::model::PrepareCompactGeneration)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(assess_catalogue_switch)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostCatalogueSwitchReceipt, ::pal::native_v1::model::HostCatalogueSwitchQuery)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(prepare_catalogue_request)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostCataloguePrepared, ::pal::native_v1::model::HostCataloguePreparation)
     END_MEMBER_CALLABLE_GROUP

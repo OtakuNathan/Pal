@@ -972,6 +972,25 @@ def test_strict_native_switch_refusal_is_compaction_advice_not_generate_admissio
     continuity = replace(user, semantic_kind="conversation_continuity")
     try:
         assert runtime.supports_native_switch_advice("b")
+        if catalogue:
+            # Compare the compound command to the exact former two-call
+            # catalogue contract, not just its compact/no-compact flag.
+            for destination, messages in ((target, ()), (target, (continuity,)), (target, (user, opaque)),
+                                           (source, (user, opaque)), (other_service, (user, ordinary_replay))):
+                prompt = capture(messages)
+                request = prompt.budget_request()
+                prepared = runtime._compile_request(destination, request, check_replay=False, switch_advice_host=host)
+                guard = replace(prepared.native_replay_guard, check_route=True, check_payload=False, catalogue_history=True)
+                base = replace(prepared.request, messages=prompt.fixed.messages, native_history_projection=None)
+                previous = host.assess_switch_advice(destination.endpoint_id, prepared.request, base, guard=guard,
+                    source_model=source.model_id, target_model=destination.model_id, handoff=prompt.history.handoff,
+                    incompatible=prompt.history.unbound_opaque or prepared.switch_history_incompatible,
+                    budget_compact=prepared.compact_required, target_budget=prepared.target_input_budget,
+                    reserved_output=prepared.request.policy.max_output_tokens)
+                actual = runtime.model_switch_advice(destination.endpoint_id, prompt)
+                assert (actual.compact_required, actual.target_input_budget, actual.reserved_output_tokens) == (
+                    previous.compact_required, previous.history_budget, previous.reserved_output)
+            assert selection() == initial_selection
         from pal.llm.native_model_invocation import NativeRouteAdmission
         def fence(*args, **kwargs):
             pytest.fail("strict switch advice entered Python compatibility route admission")
@@ -987,8 +1006,24 @@ def test_strict_native_switch_refusal_is_compaction_advice_not_generate_admissio
         monkeypatch.setattr(NativeTurnTable, "get", fail)
         monkeypatch.setattr(NativeSelectedTurn, "materialize", fail)
         monkeypatch.setattr(NativeSwitchPrompt, "compatibility_request", fail)
-        assert not runtime.model_switch_advice("b", capture(())).compact_required
-        assert not runtime.model_switch_advice("b", capture((continuity,))).compact_required
+        with monkeypatch.context() as scoped:
+            if catalogue:
+                scoped.setattr(host, "prepare_catalogue_request", fence)
+                scoped.setattr(host, "assess_switch_advice", fence)
+                scoped.setattr(runtime, "_compile_request", fence)
+            assert not runtime.model_switch_advice("b", capture(())).compact_required
+            assert not runtime.model_switch_advice("b", capture((continuity,))).compact_required
+            if catalogue:
+                huge = replace(fixed, messages=(replace(fixed.messages[0], parts=(TextPartIR("word " * 150_000),)),))
+                with pytest.raises(ValueError, match="fixed prompt"):
+                    runtime.model_switch_advice("b", replace(capture(()), fixed=huge))
+                generation = runtime.cache_profile_generation
+                runtime.cache_profile_generation += 1
+                try:
+                    with pytest.raises(LLMEndpointSpecStaleError):
+                        runtime.model_switch_advice("b", capture(()))
+                finally:
+                    runtime.cache_profile_generation = generation
         for message in (opaque, ordinary_replay):
             prompt = capture((user, message))
             assert not runtime.model_switch_advice("a", prompt).compact_required

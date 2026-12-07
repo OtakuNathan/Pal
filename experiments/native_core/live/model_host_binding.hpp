@@ -387,6 +387,10 @@ public:
     Unlock unlock;
     return lane_->prepare_compact_generation(std::move(value));
   }
+  auto assess_catalogue_switch(::pal::native_v1::model::HostCatalogueSwitchQuery value) noexcept {
+    Unlock unlock;
+    return lane_->assess_catalogue_switch(std::move(value));
+  }
   auto prepare_catalogue_request(::pal::native_v1::model::HostCataloguePreparation value) noexcept {
     Unlock unlock;
     return lane_->prepare_catalogue_request(std::move(value));
