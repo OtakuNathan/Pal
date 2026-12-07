@@ -121,11 +121,15 @@ def test_native_surface_candidates_and_reminder_match_portable(layout, freeze, m
         context.execution_runtime.shutdown()
 
 
-def test_admitted_native_l1_does_not_render_discarded_user_projection(layout, monkeypatch):
+@pytest.mark.parametrize("warm", [False, True])
+def test_admitted_native_l1_does_not_render_discarded_user_projection(layout, monkeypatch, warm):
     if not layout.supports_surface:
         pytest.skip("native prompt surface contract required")
     context = context_for([
-        fragment("identity", "system", "identity"),
+        fragment("identity", "system", "identity", content="  identity 中文  "),
+        fragment("identity", "system", "second", content="second identity"),
+        fragment("persona", "developer", "persona", content="persona"),
+        fragment("output_contract", "developer", "format", content="format"),
         fragment("memory", "user_context", "summary", block_id="memory_current_summary"),
         fragment("memory", "user_context", "recent", block_id="l1_recent_context_one"),
         fragment("artifact", "user_context", "reference", content="authored reference",
@@ -133,8 +137,8 @@ def test_admitted_native_l1_does_not_render_discarded_user_projection(layout, mo
     ])
     try:
         compiler = PromptCompiler(context, layout)
-        metadata = {"active_l1_owns_primary_input": True, "prompt_epoch_warm": True, "prompt_epoch_pinned": True}
-        oracle = compiler.build_canonical_prompt(PromptAssemblyContext(metadata=metadata))
+        metadata = {"active_l1_owns_primary_input": True, "prompt_epoch_warm": warm, "prompt_epoch_pinned": warm}
+        oracle = PromptCompiler(context).build_canonical_prompt(PromptAssemblyContext(metadata=metadata))
         original = compiler._render_user_context_parts
         reads = []
         def read(block):
@@ -146,14 +150,18 @@ def test_admitted_native_l1_does_not_render_discarded_user_projection(layout, mo
         monkeypatch.setattr(compiler, "_render_l1_context_message", no_recent)
         with monkeypatch.context() as scoped:
             def no_materialization(*args, **kwargs):
-                pytest.fail("warm native L1 recreated the full Python prompt document")
+                pytest.fail("native L1 recreated the full Python prompt document")
             scoped.setattr(compiler, "_native_prompt_ir", no_materialization)
             scoped.setattr(compiler, "_compile_prompt_ir_messages", no_materialization)
             scoped.setattr(layout, "_decode_layout", no_materialization)
             scoped.setattr(layout, "normalize_messages", no_materialization)
+            scoped.setattr(layout, "render_system", no_materialization)
             actual = compiler.build_canonical_prompt(PromptAssemblyContext(metadata=metadata, native_l1_surface=True))
         assert actual.metadata == oracle.metadata
-        assert reads == ["artifact-ref"] and not actual.messages
+        assert reads == ["artifact-ref"]
+        expected = [(m.role, m.parts) for m in oracle.messages if m.role in ("system", "developer")]
+        assert [(m.role, m.parts) for m in actual.messages] == expected
+        assert bool(actual.messages) is not warm
         with pytest.raises(RuntimeError, match="admitted input owner"):
             compiler.build_canonical_prompt(PromptAssemblyContext(native_l1_surface=True))
     finally:
@@ -286,7 +294,7 @@ def test_warm_native_surface_inventory_matches_complete_layout(layout, freeze, m
         materialized.append(placement[2])
         return original(placement, *args)
     monkeypatch.setattr(layout, "_block_from_placement", make_block)
-    warm = layout.compile_warm_surface(fragments, overlays, freeze_persona=freeze)
+    warm = layout.compile_l1_surface(fragments, overlays, freeze_persona=freeze, project=None)
     assert warm.surface == surface
     assert warm.system == tuple(block.block_id for block in groups[0])
     assert warm.developer == tuple(block.block_id for block in groups[1])

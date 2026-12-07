@@ -3184,3 +3184,29 @@ not the entire Memory/Checkpoint service or original resident cutover.
 The explicit older on-disk converter and Python resident writer/
 MemoryService composition are still present. No benchmark, activation,
 push or remote CI.
+
+
+## 2026-12-07 — Cold and warm L1 share the native prompt layout receipt
+
+Ordinary admitted native L1 assembly uses one detached placement path for
+cold and warm epochs. Cold instruction rows go directly to the existing
+native grouping/rendering contract, with the existing alias projection
+between those operations; only rendered system/developer text is returned
+to the canonical request facade. Neither epoch reconstructs the full
+Python PromptIR, normalized user document or recent history. Candidate
+payload semantics, artifact resolution, plugin contributions, and the
+separate failure prompt remain unchanged. The active input-owner
+precondition is checked before instruction projection.
+
+Focused layout/infrastructure/frozen preamble/native history tests:
+72 passed, 133 deselected; existing exception-disabled layout CTest
+passed; contract mypy 120 files clean. The cold/warm fixture fences full
+PromptIR creation, layout decoding, generic message normalization and
+history render, and compares actual instruction parts and metadata with
+the portable compiler. One pre-existing frozen-preamble expectation
+failed identically at HEAD before this change: the case expected a trusted
+owner-only annotation to prevent a plain wire pin. Updated that stale
+fixture to the documented eb3418be contract, also asserting the original
+annotation remains on the owner message. No request-admission or
+execution policy changed. No new C++ ABI or state-machine change.
+No live activation, push or full-suite claim.

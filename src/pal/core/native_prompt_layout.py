@@ -38,15 +38,17 @@ class SurfacePlacement:
 
 
 @dataclass(frozen=True, slots=True)
-class WarmPromptSurface:
+class L1PromptSurface:
     # Detached section identities and authored candidate blocks only.
-    # Frozen system/history blocks are never reconstructed as Python IR.
+    # No history blocks are reconstructed as Python IR. Cold epochs carry
+    # only the actual rendered instruction documents.
     system: tuple[str, ...]
     developer: tuple[str, ...]
     user: tuple[str, ...]
     reminder: tuple[str, ...]
     history_states: dict[str, Any]
     surface: tuple[SurfacePlacement, ...]
+    preamble: tuple[tuple[str, str], ...]
 
     def metadata(self) -> dict[str, Any]:
         return {
@@ -77,8 +79,8 @@ class PromptLayoutPort(Protocol):
     def plan_surface(self, prompt_ir: PromptIR, *, freeze_persona: bool) -> tuple[SurfacePlacement, ...]: ...
     def compile_surface(self, fragments: list[PromptFragment], overlays: list[PromptIRBlock],
                         *, freeze_persona: bool) -> tuple[Groups, tuple[SurfacePlacement, ...]]: ...
-    def compile_warm_surface(self, fragments: list[PromptFragment], overlays: list[PromptIRBlock],
-                             *, freeze_persona: bool) -> WarmPromptSurface: ...
+    def compile_l1_surface(self, fragments: list[PromptFragment], overlays: list[PromptIRBlock],
+                           *, freeze_persona: bool, project: Callable[[str], str] | None) -> L1PromptSurface: ...
     def compile(self, fragments: list[PromptFragment], overlays: list[PromptIRBlock]) -> Groups: ...
     def render_system(self, blocks: tuple[PromptIRBlock, ...], project: Callable[[str], str]) -> str: ...
     def render_sections(self, sections: tuple[tuple[str, str], ...]) -> str: ...
@@ -240,8 +242,8 @@ class NativePromptLayout:
         groups, ordered = self._decode_layout(layout, fragments, overlays, bodies)
         return groups, self._decode_surface(surface, ordered)
 
-    def compile_warm_surface(self, fragments: list[PromptFragment], overlays: list[PromptIRBlock],
-                             *, freeze_persona: bool) -> WarmPromptSurface:
+    def compile_l1_surface(self, fragments: list[PromptFragment], overlays: list[PromptIRBlock],
+                           *, freeze_persona: bool, project: Callable[[str], str] | None) -> L1PromptSurface:
         if not self.supports_surface:
             raise RuntimeError("native prompt surface contract unavailable")
         rows, bodies, facts = self._compile_input(fragments, overlays, surface=True)
@@ -250,6 +252,7 @@ class NativePromptLayout:
         entries = self._surface_entries(surface, [placement[1] for placement in placements])
         sections: list[list[str]] = [[], [], [], []]
         history_states: dict[str, Any] = {}
+        instructions: tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]] = ([], [])
         for ordinal, region, block_id, _ in placements:
             if ordinal >= len(fragments):
                 overlay = overlays[ordinal - len(fragments)]
@@ -261,10 +264,18 @@ class NativePromptLayout:
                 history_states[block_id] = metadata["history_state"]
             else:
                 sections[region - 1].append(block_id)
+            if project is not None and region in (1, 2):
+                instructions[region - 1].append((block_id, block_id.strip() or "system_context", bodies[ordinal]))
+        preamble = []
+        if project is not None:
+            for role, instruction_rows in zip(("system", "developer"), instructions):
+                text = self._render_instruction_rows(tuple(instruction_rows), project)
+                if text:
+                    preamble.append((role, text))
         candidates = tuple(SurfacePlacement(kind, self._block_from_placement(placements[ordinal], fragments, overlays, bodies), key, tag)
                            for ordinal, kind, key, tag in entries)
-        return WarmPromptSurface(tuple(sections[0]), tuple(sections[1]), tuple(sections[2]), tuple(sections[3]),
-                                 history_states, candidates)
+        return L1PromptSurface(tuple(sections[0]), tuple(sections[1]), tuple(sections[2]), tuple(sections[3]),
+                               history_states, candidates, tuple(preamble))
 
     def render_sections(self, sections: tuple[tuple[str, str], ...]) -> str:
         normalized = tuple((str(tag or "").strip(), str(body or "").strip()) for tag, body in sections)
@@ -276,8 +287,11 @@ class NativePromptLayout:
         return text
 
     def render_system(self, blocks: tuple[PromptIRBlock, ...], project: Callable[[str], str]) -> str:
-        groups = self._native.group(tuple((block.block_id, str(block.block_id or "").strip() or "system_context", block.content.strip())
-                                          for block in blocks))
+        return self._render_instruction_rows(tuple((block.block_id, str(block.block_id or "").strip() or "system_context", block.content.strip())
+                                                   for block in blocks), project)
+
+    def _render_instruction_rows(self, rows: tuple[tuple[str, str, str], ...], project: Callable[[str], str]) -> str:
+        groups = self._native.group(rows)
         return self.render_sections(tuple((tag, project(body)) for tag, body in groups))
 
     def render_reminder(self, body: str, priority: str = "high") -> str:

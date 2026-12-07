@@ -34,11 +34,15 @@ and compact/restore/reset replace the corresponding table payload together.
 Persona and other stable preamble values only change when a new compact
 epoch is admitted; a failed/cancelled compact does not change them. Warm
 requests skip stable system/developer rendering and reuse the exact frozen
-Tool IR definitions. On the admitted warm native L1 surface, the Python
-edge consumes the native placement receipt directly: only actual
+Tool IR definitions. On the admitted native L1 surface, both cold and warm epochs consume
+the native placement receipt directly at the Python edge: only actual
 candidate blocks become authored-text DTOs; section identities and
 history-state metadata are detached without constructing a full PromptIR
-or normalizing an empty message list. The epoch also retains baseline instruction coverage so
+or normalizing a discarded conversation. At a cold epoch the system and
+developer placement rows go directly to the native group/render functions
+(with the existing owner-local alias projection between them). Only their
+actual rendered text enters the canonical request facade. At a warm epoch
+the pinned preamble produces no new instruction document. The epoch also retains baseline instruction coverage so
 a changed dynamic plugin contributor is appended to R rather than mistaken
 for already-frozen text. Persona
 is not emitted as a mid-epoch developer correction. The plugin still owns

@@ -196,22 +196,25 @@ class PromptCompiler:
         native_surface = self._layout is not None and self._layout.supports_surface
         native_l1 = assembly_context.native_l1_surface
         warm = bool(assembly_context.metadata.get("prompt_epoch_warm"))
-        if native_surface and native_l1 and warm and assembly_context.turn_kind != "failure":
-            # The native history owner already contains the whole semantic
-            # preamble and L/R input. Only actual authored contributions are
-            # needed here, not a discarded Python PromptIR or empty messages.
+        if native_surface and native_l1 and assembly_context.turn_kind != "failure":
+            # History and primary input remain in L1 in both cold and warm
+            # epochs. Only a cold epoch needs the rendered preamble; neither
+            # needs a reconstructed Python PromptIR or user message document.
             assert self._layout is not None
             context = self._ensure_memory_pack(assembly_context)
             fragments = self.collect_prompt_fragments(context)
             overlays = self._build_runtime_overlay_blocks(context)
+            if not assembly_context.metadata.get("active_l1_owns_primary_input") or self._extract_primary_input_text(context):
+                raise RuntimeError("native L1 prompt surface requires the admitted input owner")
             try:
-                compiled = self._layout.compile_warm_surface(fragments, overlays, freeze_persona=freeze_persona)
+                compiled = self._layout.compile_l1_surface(
+                    fragments, overlays, freeze_persona=freeze_persona,
+                    project=None if warm else self._project_llm_text)
             except LayoutError as refusal:
                 self._format_native_layout_refusal(refusal, fragments)
                 raise
-            if not assembly_context.metadata.get("active_l1_owns_primary_input") or self._extract_primary_input_text(context):
-                raise RuntimeError("native L1 prompt surface requires the admitted input owner")
-            messages: list[dict[str, Any]] = []
+            messages: list[dict[str, Any]] = [
+                {"role": role, "content": text} for role, text in compiled.preamble]
             section_metadata = compiled.metadata()
             candidates, reminder_text = self._native_surface_values(compiled.surface)
         else:

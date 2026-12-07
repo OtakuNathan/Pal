@@ -147,7 +147,8 @@ def test_dynamic_instruction_change_is_not_mistaken_for_frozen_prefix(make_memor
     ({}, True, True),
     ({"conversation_origin": "system", "conversation_timestamp": "recorded"}, True, True),
     ({"pal_effort_update": {"previous": "low"}}, False, True),
-    ({"extension_owned": "semantic"}, False, False),
+    # Trusted owner-only annotations survive history but are not wire features.
+    ({"extension_owned": "semantic"}, True, True),
 ])
 def test_native_preamble_pin_survives_epoch_replacement(native_module, metadata, plain, wire):
     from pal.llm.ir import GenerationPolicyIR, LLMRequestIR, NativeHistoryProjection, NativeProjectedMessages, PromptRegionIR
@@ -163,6 +164,7 @@ def test_native_preamble_pin_survives_epoch_replacement(native_module, metadata,
     stable, _ = memory.prepare_l1_prompt_context_record("t", [message], [], boundary="b", freeze_preamble=True)
     pin = memory.frozen_preamble_value().native
     assert pin.messages is stable and pin.plain_instruction is plain
+    assert pin.messages[0].metadata == message.metadata
     assert (pin.wire_handle is not None) is wire
     r = (LLMMessageIR(MessageRole.USER, (TextPartIR("question"),), message_id="q", prompt_region=PromptRegionIR.ACTIVE_INPUT),)
     host = NativeModelHost(native_module)
