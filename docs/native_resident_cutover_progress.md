@@ -2182,3 +2182,52 @@ explicit legacy layout/late-cancellation import. New CCTZ dependency
 checked on the current Linux x86_64 build; macOS/AArch64 not claimed.
 Independent resident and whole stage acceptance remain incomplete.
 No remote CI, production activation or human release snapshot.
+
+## 2026-12-07 — Native resident deployment master-key owner
+
+Implementation 9a567a63; exact isolated integration abf4cbaa on
+9c2795d1. The selected mapped journal (blocking/FF async) and archive
+outbox now construct their native key owners from the runtime root
+and admission mode only (PERSISTENCE_NATIVE_MASTER_KEY_ENABLED=1,
+ARCHIVE_OUTBOX_ENABLED=9). No master-key bytes cross Portal. Native
+resolves the existing deployment key into a move-only Key and derives
+the existing purpose-separated native keys. The 32-byte random
+URL-safe Base64 disk format and native/Python encrypted journal and
+Fernet archive formats are unchanged. Empty read-only inspection is
+explicit and creates neither directory nor key; the existing
+read-only journal sentinel cannot be used to write.
+
+Native creation checks both resident mapped/legacy state and encrypted
+archive inventory before admitting a missing key. It uses descriptor
+root/directory creation, exclusive 0600 temporary, file sync, atomic
+no-replace hard link and final directory synchronization, with cleanup
+and failure extent preserved. A concurrent existing key is rejoined,
+not replaced. Present malformed or indirect key files refuse. The
+native resolver is scoped to resident persistence; it does not inspect
+or migrate sidecar-owned checkpoint databases or change their separate
+APIs. No broader all-purpose deployment inventory guarantee is claimed.
+
+- Actual Portal extension and selected storage drivers rebuilt in
+  build/native-cutover-channel-record; 154 exact isolated focused
+  pytest passed without skips, including mapped-journal full focused
+  suite, blocking/FF async constructor, native/portable interoperability,
+  native/portable key creation race, missing key refusal across both
+  resident storage domains, malformed/symlink refusal, profile marker,
+  and archive regressions. Isolated mypy: 116 sources clean.
+- Eight selected CTests passed. Standalone native key driver exercises
+  two forked creators and exact winning proof, empty read-only root,
+  existing legacy Base64 key, permissions and durable evidence refusal.
+  Memcheck key driver parent zero live blocks; two fork children
+  zero definite/indirect/possible loss and zero errors, with inherited
+  reachable process allocations on _exit (323,563 bytes each).
+  Archive driver zero errors and zero definite/indirect/possible loss
+  (1,312 reachable bytes).
+- Added root TLC inventory RuntimeKeyPublication positive and expected
+  Replace/IgnoreEvidence/EarlyReceipt negative cases, all actually
+  passed. The model checks the guarded durable publication transaction
+  and concurrent winner; no new resident lifecycle state is introduced.
+
+The archive capture/redaction and checkpoint/offload orchestration
+remain outstanding, as do the explicit legacy compatibility paths
+and independent resident composition. No stage-wide gate, remote CI,
+production activation or human review snapshot.

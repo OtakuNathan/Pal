@@ -59,3 +59,23 @@ The generated SecretFileLanePhase relation governs acquire, physical
 settlement, contention delay and exact release/commit. Its guarded TLA+
 model checks credit, held identity and physical results. The queue and
 cross-process compatibility are separately exercised in the C++ driver.
+
+## Resident deployment master key
+
+The mapped journal and archive outbox bind the existing
+`data/security/runtime_state.key` directly in native C++. Portal
+constructors carry only the runtime root and admission mode; no
+master-key bytes are returned to or supplied by Python on these
+selected paths. The on-disk 32-byte random key encoded as URL-safe
+Base64, purpose separation and existing Fernet/journal formats remain
+unchanged. The owner provides explicit existing-only, create-if-pristine
+and empty read-only journal policies.
+
+A missing key with existing mapped/legacy resident state or encrypted
+archive inventory refuses. Creation writes an exclusive 0600 temporary
+file, syncs it, installs the final name with a no-replace hard link
+shared with the portable creator, joins directory synchronization and
+authenticates the winning file. A losing concurrent creator cannot
+rotate the winner. No key or directory is created by an empty read-only
+inspection. These are resident-domain checks; sidecar-owned checkpoint
+stores and their existing key APIs are not read or migrated here.

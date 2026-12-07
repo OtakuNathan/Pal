@@ -278,3 +278,9 @@ or unrepresentable civil conversion refuses the task. The normal path
 does not decode timestamps in Python or instantiate a Python ZoneInfo
 for the task's timezone. The old reader, migration and late-cancellation
 compatibility paths retain their separate date adapter.
+
+The native archive and mapped journal now share the native deployment
+master-key resolver. Their Portal owners receive the root and mode,
+not key bytes. The existing disk key and encrypted records remain
+compatible with Python; missing key with resident/archival evidence
+refuses, and first-use races rejoin the one atomic hard-link winner.
