@@ -319,11 +319,16 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueS
     if(!catalog_py_detail::tuple(raw, 5)) return {};
     auto policy = converter<HostGenerationPolicyQuery>::from(ctx, PyTuple_GET_ITEM(raw, 0));
     auto history = converter<budget::PlanningInput>::from(ctx, PyTuple_GET_ITEM(raw, 1));
-    auto fixed = converter<budget::Input>::from(ctx, PyTuple_GET_ITEM(raw, 2));
+    std::optional<budget::Input> fixed;
+    if(auto* value = PyTuple_GET_ITEM(raw, 2); value != Py_None) {
+      auto parsed = converter<budget::Input>::from(ctx, value);
+      if(!parsed) return {};
+      fixed = std::move(*parsed);
+    }
     auto* handoff = PyTuple_GET_ITEM(raw, 3);
     auto* incompatible = PyTuple_GET_ITEM(raw, 4);
-    if(!policy || !history || !fixed || !PyBool_Check(handoff) || !PyBool_Check(incompatible)) return {};
-    return Value{std::move(*policy), std::move(*history), std::move(*fixed), handoff == Py_True, incompatible == Py_True};
+    if(!policy || !history || !PyBool_Check(handoff) || !PyBool_Check(incompatible)) return {};
+    return Value{std::move(*policy), std::move(*history), std::move(fixed), handoff == Py_True, incompatible == Py_True};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueSwitchReceipt> {

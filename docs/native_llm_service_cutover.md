@@ -1261,3 +1261,33 @@ passed. The targeted suite was rerun after adding strict fixed-prompt
 overflow and stale-generation refusal assertions (45 passed).
 Original Stage 2 completion remains open; this is not a release
 or live activation.
+
+## Native advice for explicit materialized history (host ABI 122)
+
+The same read-only catalogue switch query now accepts a fully
+materialized semantic request as an explicit input variant. It
+decodes that request once, derives the handoff/unbound-opaque facts
+and fixed view from native message regions, and reuses immutable
+request pins for the native route and fixed-budget checks. No
+Python replay compatibility or effort-marker scan participates in
+the strict catalogue path. The ordinary pinned control query is
+unchanged and continues to avoid materializing settled L. A
+projected request without the proper captured control-history view
+is explicitly refused rather than silently materialized or sent.
+
+The targeted fixture compares all three advice fields against the
+pinned query and former two-call contract, fences the old Python
+compile/replay/effort checks, and tests true unbound reasoning,
+ordinary and opaque replay, and read-only state preservation.
+Portable Python comparison matches the normal cases. The existing
+strict-native behavior is intentionally retained for same-model
+ordinary replay across different access identities: it requires
+Compact, although legacy advice misses the conflict; both numeric
+budget fields still match. The test records this difference
+explicitly instead of weakening the real replay admission.
+
+Actual exception-disabled host and Portal rebuild and contract
+mypy passed; the targeted model switch suite passed 45 tests,
+the broader focused suite passed 153, and both private operator
+variants passed. No new state machine, provider submission or runtime activation is
+introduced by this query. Stage 2 remains open.

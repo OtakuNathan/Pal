@@ -888,9 +888,7 @@ public:
     if(pending_catalog_) return {HostCatalogCode::busy};
     return endpoint_configuration_.select_route(std::move(value), selection_.active());
   }
-  std::optional<std::string> active_catalogue_model() const {
-    return endpoint_configuration_.model_identity(selection_.active());
-  }
+  std::optional<std::string> active_catalogue_model() const { return endpoint_configuration_.model_identity(selection_.active()); }
   HostCatalogueSettingsReceipt capture_catalogue_settings(HostCatalogueSettingsQuery value) noexcept {
     if(pending_catalog_ || pending_selection_) return {HostCatalogCode::busy};
     if(value.generation != endpoint_configuration_.generation()) return {HostCatalogCode::stale};
@@ -1217,7 +1215,8 @@ public:
     return lefts_.write([input = std::move(input)](LeftTable& table) mutable { return table.synchronize(std::move(input)); });
   }
   budget::Reply measure_budget(budget::Input input) { return measure_request(std::move(input)).reply; }
-  budget::SwitchAssessmentReply measure_switch_advice(budget::SwitchAssessment input) {
+  budget::SwitchAssessmentReply measure_switch_advice(budget::SwitchAssessment input, ir::RequestRef retained_history = {},
+                                                       ir::RequestRef retained_fixed = {}) {
     using namespace budget;
     auto unbound = [](BoundarySelection const& value) {
       auto* text = std::get_if<std::string>(&value);
@@ -1228,14 +1227,14 @@ public:
       return {Code::invalid, "invalid switch advice measurement scope"};
     input.history.key.scope = "pal:control:model-switch:history";
     input.fixed.key.scope = "pal:control:model-switch:fixed";
-    auto history = measure_budget(std::move(input.history));
+    auto history = measure_request(std::move(input.history), false, std::move(retained_history)).reply;
     if(!history) {
       if(history.code != Code::effort_binding && history.code != Code::window_origin && history.code != Code::opaque_binding &&
          history.code != Code::history_feature)
         return {history.code, history.diagnostic, SwitchStage::history};
       input.facts.incompatible = true;
     }
-    auto fixed = measure_budget(std::move(input.fixed));
+    auto fixed = measure_request(std::move(input.fixed), false, std::move(retained_fixed)).reply;
     if(!fixed) return {fixed.code, fixed.diagnostic, SwitchStage::fixed};
     input.facts.fixed_tokens = fixed.estimate;
     return {Code::ok, {}, SwitchStage::none, switch_advice(std::move(input.facts)), history.prepared_stable, fixed.prepared_stable};
@@ -3244,13 +3243,15 @@ public:
           auto unbound = [](budget::Input const& value) {
             auto* guard = std::get_if<std::string>(&value.replay_policy);
             auto* scope = std::get_if<std::string>(&value.boundary);
-            return value.key.scope.empty() && scope && scope->empty() && guard && guard->empty() &&
-                   !value.resolved_policy && (!value.surface || !value.surface->policy.max_output_tokens) && !value.generation_call;
+            return value.key.scope.empty() && scope && scope->empty() && guard && guard->empty() && !value.resolved_policy &&
+                   (!value.surface || !value.surface->policy.max_output_tokens) && !value.generation_call;
           };
-          if(input.policy.persist || input.policy.authorized_output_ceiling ||
-             !input.history.limits.catalogue_owned || input.history.limits.verify ||
-             input.history.request.key.endpoint != input.policy.endpoint || input.fixed.key.endpoint != input.policy.endpoint ||
-             !unbound(input.history.request) || !unbound(input.fixed)) {
+          if(input.policy.persist || input.policy.authorized_output_ceiling || !input.history.limits.catalogue_owned || input.history.limits.verify ||
+             input.history.request.key.endpoint != input.policy.endpoint || !unbound(input.history.request) ||
+             (input.fixed && (input.fixed->key.endpoint != input.policy.endpoint || !unbound(*input.fixed))) ||
+             (!input.fixed && (input.handoff || input.incompatible || input.history.request.preamble != "[]" ||
+                 !input.history.request.stable.empty() || input.history.request.right_batch ||
+                 input.history.request.frozen_input || input.history.request.active_input))) {
             done(HostCatalogueSwitchReceipt{{HostCatalogCode::invalid}});
             return;
           }
@@ -3277,18 +3278,24 @@ public:
             target.reasoning_context = resolved.reasoning_context;
           };
           bind(input.history.request);
-          bind(input.fixed);
-          auto checked = input.history.request; // immutable pins; detached switch view, never a generation permit
           auto pin = *admission.replay_pin;
           auto source = state.active_catalogue_model();
           auto target = pin.policy().target.model;
+          if(!input.fixed) {
+            auto result = assess_materialized_switch(state, std::move(input.history), std::move(pin), std::move(source), std::move(target));
+            done(HostCatalogueSwitchReceipt{std::move(admission), std::move(result)});
+            return;
+          }
+          bind(*input.fixed);
+          auto checked = input.history.request; // immutable pins; detached switch view, never a generation permit
           input.history.request.key.scope = "pal:control:model-switch:history";
           input.history.request.replay_policy = replay::GuardUse{pin, false, true, std::nullopt};
           checked.replay_policy = replay::GuardUse{pin, true, false, pin.policy().history};
-          input.fixed.replay_policy = replay::GuardUse{pin, false, false, pin.policy().history};
-          measure_planned(state, std::move(input.history), false, false,
-              [&state, admission = std::move(admission), checked = std::move(checked), fixed = std::move(input.fixed),
-               source = std::move(source), target = std::move(target), handoff = input.handoff, incompatible = input.incompatible,
+          input.fixed->replay_policy = replay::GuardUse{pin, false, false, pin.policy().history};
+          measure_planned(
+              state, std::move(input.history), false, false,
+              [&state, admission = std::move(admission), checked = std::move(checked), fixed = std::move(*input.fixed), source = std::move(source),
+               target = std::move(target), handoff = input.handoff, incompatible = input.incompatible,
                done = std::move(done)](budget::PreparedGeneration prepared) mutable {
                 auto const& plan = prepared.budget.count.plan;
                 if(!plan.measured) {
@@ -3296,16 +3303,19 @@ public:
                   return;
                 }
                 if(!plan.policy.admission || plan.policy.terms) {
-                  done(HostCatalogueSwitchReceipt{std::move(admission), budget::SwitchAssessmentReply{budget::Code::invalid, "native switch budget omitted local verdict"}});
+                  done(HostCatalogueSwitchReceipt{std::move(admission),
+                                                  budget::SwitchAssessmentReply{budget::Code::invalid, "native switch budget omitted local verdict"}});
                   return;
                 }
                 auto advice = *plan.policy.admission;
-                auto result = state.measure_switch_advice({std::move(checked), std::move(fixed),
-                    {source.value_or(""), std::move(target), bool(source), handoff, incompatible, advice.compact_required,
-                     plan.policy.target, 0, advice.basis.reserved_output}});
+                auto result = state.measure_switch_advice({std::move(checked),
+                                                           std::move(fixed),
+                                                           {source.value_or(""), std::move(target), bool(source), handoff, incompatible,
+                                                            advice.compact_required, plan.policy.target, 0, advice.basis.reserved_output}});
                 done(HostCatalogueSwitchReceipt{std::move(admission), std::move(result)});
               });
-        }, {{HostCatalogCode::closed}}, {{HostCatalogCode::busy}});
+        },
+        {{HostCatalogCode::closed}}, {{HostCatalogCode::busy}});
   }
   HostCataloguePrepared prepare_catalogue_request(HostCataloguePreparation input) noexcept {
     return wait<HostCataloguePrepared>(
@@ -3393,6 +3403,63 @@ public:
   }
 
 private:
+  // Explicit materialized control input. The single decode owns the detached
+  // request; the fixed view is a local semantic projection, not a new L pin.
+  static budget::SwitchAssessmentReply assess_materialized_switch(ModelHostState& state, budget::PlanningInput input,
+      replay::PolicyPin pin, std::optional<std::string> source, std::string target) {
+    auto endpoint = input.request.key.endpoint;
+    input.request.key.scope = "pal:control:model-switch:history";
+    input.request.replay_policy = replay::GuardUse{pin, false, true, std::nullopt};
+    auto measured = state.measure_request(std::move(input.request));
+    if(!measured.reply) return {measured.reply.code, measured.reply.diagnostic};
+    if(!measured.right || measured.right->has_prefix()) return {budget::Code::invalid, "materialized switch input has a native prefix"};
+    auto limits = state.bind_budget_limits(input.limits, measured.catalog, measured.right);
+    if(auto* refused = std::get_if<budget::Reply>(&limits)) return {refused->code, refused->diagnostic};
+    bool handoff = false, incompatible = false;
+    std::vector<ir::Message> fixed_messages;
+    for(auto const& message : *measured.right->messages) {
+      if(message.prompt_region == ir::Region::settled_history)
+        handoff |= (message.replay && message.replay->payload.contains("_pal_compaction")) ||
+                   (message.semantic_kind != "conversation_continuity" && message.semantic_kind != "runtime_context_summary");
+      else fixed_messages.push_back(message);
+      incompatible |= !message.replay && replay::has_opaque(ir::MessageView(message));
+    }
+    auto sealed = ir::NativeValues::seal_messages(std::move(fixed_messages));
+    if(auto* error = std::get_if<ir::Error>(&sealed)) {
+      auto refused = budget::reply_error(*error);
+      return {refused.code, refused.diagnostic, budget::SwitchStage::fixed};
+    }
+    auto fixed_request = *measured.right;
+    fixed_request.messages = std::move(std::get<ir::MessageBatch>(sealed));
+    auto fixed = ir::NativeValues::seal_request(std::move(fixed_request));
+    if(auto* error = std::get_if<ir::Error>(&fixed)) {
+      auto refused = budget::reply_error(*error);
+      return {refused.code, refused.diagnostic, budget::SwitchStage::fixed};
+    }
+    auto request_view = [endpoint](replay::GuardUse guard) {
+      budget::Input view;
+      view.key = {endpoint, ""};
+      view.boundary = std::string{};
+      view.preamble = "[]";
+      view.replay_policy = std::move(guard);
+      return view;
+    };
+    budget::SwitchAssessmentReply result{budget::Code::invalid, "native materialized switch budget omitted local verdict"};
+    // The constexpr budget policy is synchronous, as in measure_planned.
+    budget::plan_budget(measured.reply, std::get<budget::Limits>(std::move(limits)), [&](budget::Planned plan) noexcept {
+      if(!plan.measured) {
+        result = {plan.measured.code, plan.measured.diagnostic};
+        return;
+      }
+      if(!plan.policy.admission || plan.policy.terms) return;
+      auto advice = *plan.policy.admission;
+      result = state.measure_switch_advice({request_view({pin, true, false, pin.policy().history}),
+          request_view({pin, false, false, pin.policy().history}),
+          {source.value_or(""), std::move(target), bool(source), handoff, incompatible, advice.compact_required,
+           plan.policy.target, 0, advice.basis.reserved_output}}, std::move(measured.right), std::move(std::get<ir::RequestRef>(fixed)));
+    });
+    return result;
+  }
   template <class Done> static void measure_planned(ModelHostState& state, budget::PlanningInput input, bool retain_usage, bool retain_input, Done done) {
     auto measured = state.measure_request(std::move(input.request), retain_usage, {}, retain_input);
     auto limits = input.limits;

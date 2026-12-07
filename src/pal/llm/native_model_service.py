@@ -1311,7 +1311,7 @@ CatalogPolicyReceipt = tuple[int, SettingsReceipt, RetainedPolicyDecision, Repla
 PreparedBudgetValue = tuple[tuple[BudgetPlanValue, object | None], object | None]
 CataloguePreparationValue = tuple[CatalogPolicyQuery, tuple[BudgetValue, NativeCatalogueBudgetLimits], bool, bool, bool, bool, tuple[bool, bool, tuple[str, str, str] | None] | None, int]
 CataloguePreparedValue = tuple[CatalogPolicyReceipt, PreparedBudgetValue | None, int, tuple[Any, ...] | None]
-CatalogueSwitchQuery = tuple[CatalogPolicyQuery, tuple[BudgetValue, NativeCatalogueBudgetLimits], BudgetValue, bool, bool]
+CatalogueSwitchQuery = tuple[CatalogPolicyQuery, tuple[BudgetValue, NativeCatalogueBudgetLimits], BudgetValue | None, bool, bool]
 CatalogueSwitchReceipt = tuple[CatalogPolicyReceipt, SwitchAssessmentReceipt | None]
 EffortSettingInput = tuple[tuple[str, ...], tuple[str, ...] | None, str, str]
 EffortSettingDecision = tuple[int, str | None, bool]
@@ -3423,7 +3423,7 @@ class NativeModelHost:
         return self._require().apply_settings(value)
 
     def assess_catalogue_switch(self, endpoint: str, digest: str, generation: int, history: LLMRequestIR,
-                                fixed: LLMRequestIR, policy: CatalogPolicyRequest, limits: NativeCatalogueBudgetLimits,
+                                fixed: LLMRequestIR | None, policy: CatalogPolicyRequest, limits: NativeCatalogueBudgetLimits,
                                 *, handoff: bool, incompatible: bool, effort_updates: bool | None
                                 ) -> tuple[RetainedPolicyDecision, NativeSwitchAssessment | None]:
         if not self.owns_catalogue_switch:
@@ -3432,7 +3432,8 @@ class NativeModelHost:
             raise NativeBudgetError(BudgetCode.INVALID, "invalid read-only catalogue switch budget")
         query: CatalogPolicyQuery = (endpoint, digest, generation, policy, None, False, "", effort_updates)
         history_value = self._budget_value(endpoint, "", "", history, typed_surface=self.retains_budget_surface, defer_policy=True)
-        fixed_value = self._budget_value(endpoint, "", "", fixed, typed_surface=self.retains_budget_surface, defer_policy=True)
+        fixed_value = (self._budget_value(endpoint, "", "", fixed, typed_surface=self.retains_budget_surface, defer_policy=True)
+                       if fixed is not None else None)
         admission, result = self._require().assess_catalogue_switch((query, (history_value, limits), fixed_value, handoff, incompatible))
         decision, guard = self._catalogue_admission_receipt(admission, persist=False, check_route=False, check_history=False)
         if guard is None:

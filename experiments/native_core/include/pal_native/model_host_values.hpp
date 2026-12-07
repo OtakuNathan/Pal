@@ -822,7 +822,7 @@ struct CatalogueCompactIntent {
 struct HostCatalogueSwitchQuery {
   HostGenerationPolicyQuery policy;
   budget::PlanningInput history;
-  budget::Input fixed;
+  std::optional<budget::Input> fixed; // absent only for a fully materialized advice input
   bool handoff, incompatible;
 };
 struct HostCatalogueSwitchReceipt {

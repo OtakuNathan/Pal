@@ -1809,7 +1809,7 @@ class LLMRuntime:
             raise translated from exc
         return ModelSwitchAdvice(assessment.compact_required, assessment.history_budget, assessment.reserved_output)
 
-    def _catalogue_switch_advice(self, endpoint: LLMEndpointSpec, capture: NativeSwitchPrompt, request: LLMRequestIR,
+    def _catalogue_switch_advice(self, endpoint: LLMEndpointSpec, capture: NativeSwitchPrompt | None, request: LLMRequestIR,
                                  host: NativeModelHost, settings: NativeRuntimeSettingsRepository) -> ModelSwitchAdvice:
         from pal.llm.prompt_cache import CacheProfileError
         invoker = self.endpoint_invoker
@@ -1825,13 +1825,15 @@ class LLMRuntime:
                            metadata={**dict(request.metadata), "cache_policy_selection": dict(selection["policy"])})
         binding = invoker.model_binding_policy(endpoint, authored.metadata)
         fields, effective = self._catalogue_policy_fields(endpoint, authored.policy, request, settings, check_replay=False)
-        fixed = replace(authored, messages=capture.fixed.messages, native_history_projection=None)
+        fixed = replace(authored, messages=capture.fixed.messages, native_history_projection=None) if capture is not None else None
         limits = NativeCatalogueBudgetLimits(self.safety_margin_tokens, False,
             authored.metadata.get("purpose") == "memory_compaction_engine" and bool(authored.metadata.get("compaction_policy")))
         try:
             decision, assessment = host.assess_catalogue_switch(endpoint.endpoint_id, self._native_boundary_config_digest(endpoint),
-                self.cache_profile_generation, authored, fixed, fields, limits, handoff=capture.history.handoff,
-                incompatible=capture.history.unbound_opaque, effort_updates=bool(binding.wire_options.get("effort_updates")))
+                self.cache_profile_generation, authored, fixed, fields, limits,
+                handoff=capture.history.handoff if capture is not None else False,
+                incompatible=capture.history.unbound_opaque if capture is not None else False,
+                effort_updates=bool(binding.wire_options.get("effort_updates")))
             self._decode_policy_decision(endpoint, authored.policy, decision, effective)
         except NativeBudgetError as exc:
             if isinstance(exc, NativeSwitchAdviceError) and exc.stage is SwitchAssessmentStage.FIXED and exc.code not in (BudgetCode.HISTORY_FEATURE, BudgetCode.REQUEST_FEATURE):
@@ -1846,9 +1848,6 @@ class LLMRuntime:
 
     def model_switch_advice(self, endpoint_id: str, request: LLMRequestIR | NativeSwitchPrompt) -> ModelSwitchAdvice:
         """Read-only compatibility and capacity check; never sends a request."""
-        from pal.llm.replay_acceptance import has_opaque_continuation
-        from pal.llm.ir import PromptRegionIR
-
         endpoint = self._endpoint_by_id(endpoint_id)
         if endpoint is None:
             raise ValueError("Target model endpoint is unavailable.")
@@ -1859,6 +1858,18 @@ class LLMRuntime:
             if self._native_model_required() and not _is_stub_endpoint(endpoint):
                 raise LLMRequestPreparationError("native-only model switch history advice is unavailable")
             request = request.compatibility_request()
+        settings = self._selection_store()
+        if settings is not None:
+            if request.native_history_projection is not None:
+                raise LLMRequestPreparationError("native switch advice requires captured control history for a projected request")
+            invoker = self.endpoint_invoker
+            assert isinstance(invoker, ShapeEndpointInvoker)
+            host = invoker.native_model_host
+            if host is None:
+                raise LLMRequestPreparationError("native catalogue switch owner unavailable")
+            return self._catalogue_switch_advice(LLMEndpointSpec.from_value(endpoint), None, request, host, settings)
+        from pal.llm.replay_acceptance import has_opaque_continuation
+        from pal.llm.ir import PromptRegionIR
         prepared = self._compile_request(endpoint, request, check_replay=False)
         capabilities = {REPLAY_BINDINGS_KEY: prepared.request.metadata[REPLAY_BINDINGS_KEY]}
         incompatible = any(

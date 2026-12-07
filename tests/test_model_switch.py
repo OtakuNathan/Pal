@@ -970,13 +970,16 @@ def test_strict_native_switch_refusal_is_compaction_advice_not_generate_admissio
         return NativeSwitchPrompt(fixed, memory.native_control_history())
     user = LLMMessageIR(MessageRole.USER, (TextPartIR("question"),), message_id="u")
     continuity = replace(user, semantic_kind="conversation_continuity")
+    from pal.llm.ir import ReasoningPartIR
+    unbound = replace(opaque, parts=(ReasoningPartIR("retained reasoning"), TextPartIR("answer")), replay=None)
     try:
         assert runtime.supports_native_switch_advice("b")
         if catalogue:
             # Compare the compound command to the exact former two-call
             # catalogue contract, not just its compact/no-compact flag.
             for destination, messages in ((target, ()), (target, (continuity,)), (target, (user, opaque)),
-                                           (source, (user, opaque)), (other_service, (user, ordinary_replay))):
+                                           (source, (user, opaque)), (other_service, (user, ordinary_replay)),
+                                           (source, (user, unbound))):
                 prompt = capture(messages)
                 request = prompt.budget_request()
                 prepared = runtime._compile_request(destination, request, check_replay=False, switch_advice_host=host)
@@ -990,6 +993,38 @@ def test_strict_native_switch_refusal_is_compaction_advice_not_generate_admissio
                 actual = runtime.model_switch_advice(destination.endpoint_id, prompt)
                 assert (actual.compact_required, actual.target_input_budget, actual.reserved_output_tokens) == (
                     previous.compact_required, previous.history_budget, previous.reserved_output)
+                # Explicit materialized input is a separate read-only view;
+                # it must not execute the former Python replay scan.
+                materialized = prompt.compatibility_request()
+                from pal.llm import replay_acceptance, effort_updates
+                with monkeypatch.context() as scoped:
+                    scoped.setattr(runtime, "_compile_request", fail)
+                    scoped.setattr(replay_acceptance, "has_opaque_continuation", fail)
+                    scoped.setattr(effort_updates, "incompatible_effort_update", fail)
+                    assert runtime.model_switch_advice(destination.endpoint_id, materialized) == actual
+            with pytest.raises(LLMRequestPreparationError, match="captured control history"):
+                runtime.model_switch_advice("b", capture((user,)).budget_request())
+            portable = LLMRuntime(EndpointResolver(endpoints=endpoints), Settings(),
+                config=RuntimeConfig(runtime_root=tmp_path),
+                endpoint_invoker=ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=fail)))
+            try:
+                for destination, messages in ((target, ()), (target, (continuity,)), (target, (user, opaque)),
+                                               (source, (user, unbound)),
+                                               (other_service, (user, ordinary_replay))):
+                    materialized = capture(messages).compatibility_request()
+                    actual = runtime.model_switch_advice(destination.endpoint_id, materialized)
+                    expected = portable.model_switch_advice(destination.endpoint_id, materialized)
+                    if destination is other_service:
+                        # The strict native path already deliberately refuses
+                        # ordinary replay across different access identities.
+                        # The legacy oracle misses it; do not weaken admission.
+                        assert actual.compact_required and not expected.compact_required
+                        assert (actual.target_input_budget, actual.reserved_output_tokens) == (
+                            expected.target_input_budget, expected.reserved_output_tokens)
+                    else:
+                        assert actual == expected
+            finally:
+                portable.close()
             assert selection() == initial_selection
         from pal.llm.native_model_invocation import NativeRouteAdmission
         def fence(*args, **kwargs):
