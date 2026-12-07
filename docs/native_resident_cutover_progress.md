@@ -3736,3 +3736,20 @@ diagnostics. Portable behavior remains unchanged.
 History cold-record feature 7. Native identity/presentation and
 postcompact L/R regression passed; outer Memory and full independent
 resident composition remain open.
+
+## 2026-12-07 — Native L1 prompt section and instruction ledger
+
+Implementation 5938bb0e. Prompt surface contract 2 now compiles the
+ordered native layout, candidate placements, public section inventory,
+history-state identity/ordinal rows and cold system/developer instruction
+groups in one operation. The Python edge couples only the opaque state
+value to its original ordinal and applies the existing owner-local alias
+projection before rendering the native groups. A warm compile admits no
+instruction bodies and returns no instruction groups. Older incomplete
+surface contracts are explicitly refused at binding construction.
+
+The frozen preamble ownership and cache-epoch policy are unchanged;
+plugin contributions, opaque state and alias projection retain their
+existing interfaces. Native/portable prompt regressions and private
+resident restart passed. Outer runtime composition and effect ownership
+are not closed by this change.

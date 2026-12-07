@@ -8305,3 +8305,27 @@ build/native-cutover-channel-record. History cold-record feature 7.
 - Projected mypy 120 files, zero errors. Extension SHA256
   44d3111e2fd02ac6209ef941af68d4fca9b9705246e89e0f02ee55cc63aef5b5.
   No new state topology, no production activation or full-resident claim.
+
+### Native L1 section and instruction ledger
+
+Implementation 5938bb0e. Scoped checked source overlay
+build/native-cutover-source-f101cfff and build
+build/native-cutover-channel-record, prompt surface contract 2.
+
+- Focused pytest **222 passed**, no skips: native prompt layout and
+  fragment registry, native TurnTable, frozen preamble, runtime prompt
+  facts and prefix stability. Cold and warm native inventories match
+  complete-layout views; the test forbids a second native grouping/
+  surface operation and checks warm instruction bodies are absent.
+  Older surface contracts 0 and 1 refuse at construction.
+- Standalone native_prompt_layout_test 1/1, including invalid cold and
+  warm body inventories and section/opaque state placement.
+- Standalone layout driver Memcheck: 129 allocations, 129 frees; zero
+  bytes in use at exit, zero errors. Scoped mypy 120 source files,
+  zero errors.
+- Existing private socket host synthetic provider: ordinary conversation,
+  think change, clean shutdown/restart and follow-up return the recorded
+  observation (3, gpt-6.2-sol, effort=low). Not production dogfood.
+- Extension SHA256
+  c64e6f803183b62ba5efcbe943b84390f8108b4490fa5f317b039c9e827eaaa9.
+  No new state topology, no disk or model DSO ABI change, no activation.
