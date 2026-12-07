@@ -4,6 +4,12 @@
 #include <string>
 #include <string_view>
 
+#ifdef PAL_NATIVE_COLD_RESTORE
+namespace pal::native_v1::bootstrap {
+int check_restore(std::string root, std::string descriptor_path);
+}
+#endif
+
 #if defined(__EXCEPTIONS) || defined(_CPPUNWIND)
 #error Native bootstrap must compile without exceptions
 #endif
@@ -12,6 +18,9 @@ namespace {
 using namespace pal::native_v1::config;
 constexpr char usage[] = "Usage: pal-native check-config --runtime-root <directory>\n"
                          "       pal-native check-checkpoint --runtime-root <directory>\n"
+#ifdef PAL_NATIVE_COLD_RESTORE
+                         "       pal-native check-restore --runtime-root <directory> --manifest <descriptor.json>\n"
+#endif
                          "       pal-native --help\n";
 // The public inspection command reports evidence, never values from the
 // configuration (URLs, names and other authored text may be sensitive).
@@ -64,6 +73,11 @@ int main(int argc, char** argv) {
     if(command == "check-config") return check_config(argv[3]);
     if(command == "check-checkpoint") return pal::native_v1::bootstrap::check_checkpoint(argv[3]);
   }
+#ifdef PAL_NATIVE_COLD_RESTORE
+  if(argc == 6 && std::string_view(argv[1]) == "check-restore" && std::string_view(argv[2]) == "--runtime-root" && argv[3][0] &&
+     std::string_view(argv[4]) == "--manifest" && argv[5][0])
+    return pal::native_v1::bootstrap::check_restore(argv[3], argv[5]);
+#endif
   std::fputs(usage, stderr);
   return 2;
 }

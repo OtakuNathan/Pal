@@ -1,0 +1,61 @@
+#pragma once
+#include "../history/checkpoint_recovery.hpp"
+#include "../history/history_cut.hpp"
+#include "../persistence/journal.hpp"
+#include "pal_native/memory_checkpoint_metadata.hpp"
+#include "pal_native/resident_manifest.hpp"
+#include <memory>
+
+namespace pal::native_v1::bootstrap {
+// These are detached resident-affine owners. Installing them into a live
+// runtime requires the existing cross-module restore and reference-protection
+// transaction; constructing them confers no file, tool or execution authority.
+struct ColdMemory {
+  std::unique_ptr<history::TurnTable> records;
+  std::unique_ptr<persistence::memory_metadata::Owner> metadata;
+  std::unique_ptr<history::CutAuthority> cut;
+  history::cold_record::RecoveryReferences references;
+  std::vector<std::string> conversation_turns;
+};
+
+struct ColdRestoreInput {
+  persistence::manifest::Query descriptors;
+  std::vector<std::string> replay_shapes; // registered replay identities of the composition
+  std::string repair_root;
+};
+
+enum class ColdRestoreCode {
+  prepared,
+  absent,
+  journal,
+  manifest,
+  memory_metadata,
+  reference_inventory,
+  legacy_reference,
+  replay_identity,
+  history,
+  cut_identity,
+  cut
+};
+struct ColdRestoreResult {
+  ColdRestoreCode code;
+  std::uint64_t sequence{};
+  persistence::Failure journal_failure{};
+  persistence::manifest::RecoveryCode manifest_failure{};
+  persistence::manifest::Receipt manifest;
+  persistence::memory_metadata::Code metadata_failure{};
+  std::string metadata_field;
+  history::TableOutcome history_failure{};
+  history::Status cut_failure{};
+  bool upgraded{};
+  // Only after all Memory/History owners have been prepared. The opaque
+  // shell carries the other module state for the enclosing transaction.
+  persistence::Bytes module_shell;
+  std::unique_ptr<ColdMemory> memory;
+};
+
+// Consume the actual durable read receipt, not a reconstructed JSON DTO.
+// Failure returns no candidate. No external effect or live publication.
+[[nodiscard]] ColdRestoreResult prepare_cold_restore(persistence::Reply journal, ColdRestoreInput input) noexcept;
+[[nodiscard]] ColdRestoreResult read_cold_restore(std::string runtime_root, ColdRestoreInput input) noexcept;
+}

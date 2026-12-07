@@ -3,7 +3,8 @@
 `pal-native` is the independent entry target for the resident cutover,
 separate from the Python-linked differential driver and Portal extension.
 It currently implements read-only startup configuration and checkpoint
-checks. It is not installed as a replacement for `pal run` and explicitly
+checks and, in the full native owner/IR build, detached Memory/History
+recovery. It is not installed as a replacement for `pal run` and explicitly
 refuses unimplemented commands.
 
 Build the implemented entry without the Python, transport, plugin, or
@@ -42,10 +43,57 @@ module compatibility with a future composition. The cold diagnostic is
 synchronous in its own process; the existing resident FF storage lane
 continues to own asynchronous runtime operations.
 
-The entry, configuration and key libraries compile with exceptions
-disabled. CTests launch the real executable with deliberately invalid
-Python paths, using private temporary TOML and encrypted base/delta
-fixtures. The standalone build also requires OpenSSL Crypto and
-nlohmann_json. The remainder of the
-resident owner graph and complete startup/turn/shutdown gate are still
-open; a successful configuration check does not certify them.
+### Detached native recovery composition
+
+When configuring the standalone entry with
+`PAL_NATIVE_BUILD_RESIDENT_OWNER=ON`, `PAL_NATIVE_BUILD_IR=ON` and
+`PAL_NATIVE_MODEL_NOEXCEPT=ON`, it also links
+`pal_native_cold_restore`. This is the actual detached Memory/History
+owner composition, not another implementation of the disk protocol:
+
+1. Read the original authenticated durable journal receipt using the same
+   read-only key and journal owner.
+2. Admit its identity and module shell against expected typed composition
+   descriptors with the existing manifest owner.
+3. Restore the native Memory metadata ledger, collect the original
+   reference and replay identities, and prepare/certify the native
+   TurnTable and saved cut. A historical payload without a cut derives
+   its closed prefix from the private table and uses the existing
+   Jacquard promotion transaction.
+4. Return one owning candidate (native table, ledger and CutAuthority)
+   and the remaining opaque module shell. No live graph is modified.
+   A refusal returns no candidate. Noncanonical historical references
+   still require the explicit legacy converter; they are not dropped or
+   silently normalized. Reference inventory is evidence for the enclosing
+   protection contract, not file-read or execution authority.
+
+The standalone entry exercises this same composition through an
+explicit read-only command, supplied with its expected descriptor
+inventory (never inferred from the checkpoint):
+
+```sh
+pal-native check-restore --runtime-root <directory> --manifest <descriptor.json>
+```
+
+For example, the private Memory-only fixture uses:
+
+```json
+{"host":"pal:resident","modules":[{"id":"memory","schema":"6","readable":["6"],"order":100}],"replay_shapes":[]}
+```
+
+The real embedding composition supplies its own descriptors, registered
+replay identities and trusted model-repair image root. The diagnostic
+does not select a model image directory or publish restored owners.
+It reports only a preparation/absence receipt, sequence, or refusal
+stage; it cannot certify other modules' opaque payloads or their later
+installation. The minimal entry without native Memory/IR keeps only
+the original two commands.
+
+All these targets compile with exceptions disabled. CTests launch the
+real executable with deliberately invalid Python paths, using private
+temporary TOML and encrypted base/delta fixtures. The rich build needs
+the existing pinned owner dependencies; the Unicode tables are generated
+by a build-time interpreter, not by a runtime Python service. The
+standalone executable has no CPython link. The remaining runtime graph,
+global restore/publication and complete startup/turn/shutdown gate are
+still open; a successful check is not full resident acceptance.

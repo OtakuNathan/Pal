@@ -3,6 +3,7 @@
 #include "compact_checkpoint.hpp"
 #include "checkpoint_recovery.hpp"
 #ifdef PAL_NATIVE_CHECKPOINT_GRAPH_TEST
+#include "../../../experiments/native_core/bootstrap/cold_restore.hpp"
 #include "../../../experiments/native_core/persistence/journal.hpp"
 #include "pal_native/resident_manifest.hpp"
 #include "pal_native/memory_checkpoint_metadata.hpp"
@@ -1203,6 +1204,18 @@ void checkpoint_owner_graph() {
     auto journal = reader.read();
     reader.close();
     check(journal.failure.ok() && journal.sequence == sequence);
+    auto composed = pal::native_v1::bootstrap::prepare_cold_restore(journal, {descriptors, {}, ""});
+    using BootstrapCode = pal::native_v1::bootstrap::ColdRestoreCode;
+    if(sequence == 1) {
+      check(composed.code == BootstrapCode::prepared && composed.sequence == 1 && composed.memory);
+      check(composed.memory->cut->read().stamp == OwnerStamp{"fixture", "cut", 1, 0, 5, 7});
+      check(composed.memory->metadata->read().context_epoch == 8);
+      check(composed.memory->references.count == 2 && composed.memory->references.references.empty());
+    } else if(sequence == 2) {
+      check(composed.code == BootstrapCode::history && composed.history_failure.code == TableCode::schema && !composed.memory);
+    } else {
+      check(composed.code == BootstrapCode::memory_metadata && composed.metadata_failure == ledger::Code::invalid_epoch && !composed.memory);
+    }
     auto admitted = manifest_owner.admit_recovery({descriptors, journal.sequence, journal.runtime_spec_hash, std::move(journal.snapshot), true});
     check(admitted.code == manifest::RecoveryCode::ok && !admitted.upgraded && admitted.history_count == 2);
     auto shell = storage::decode_value<ir::Json>(std::move(admitted.snapshot));
@@ -1242,8 +1255,63 @@ void checkpoint_owner_graph() {
     check(malformed.records.outcome.code == TableCode::syntax);
     check(bool(table.publish(prepared.records.ticket)) && bool(legacy.publish(old.records.ticket)));
     check(table.index().keys == legacy.index().keys && table.index().keys.size() == 2);
+    check(composed.memory->records->index().keys == table.index().keys);
+    check(composed.memory->records->read_base("left", composed.memory->records->lookup("left").token).payload ==
+          table.read_base("left", table.lookup("left").token).payload);
     check(table.read_base("left", table.lookup("left").token).payload == legacy.read_base("left", legacy.lookup("left").token).payload);
     check(prepare_detached_checkpoint_packed(table, admitted.history, "", admitted.history_root).records.outcome.code == TableCode::invalid);
+  }
+  // Additional real journal receipts exercise the complete owner graph,
+  // including the explicit legacy no-cut migration and owner facts that
+  // must not be treated as permission or silently discarded.
+  for(unsigned sequence = 4; sequence <= 7; ++sequence) {
+    auto candidate = snapshot;
+    candidate["sequence"] = sequence;
+    auto& payload = candidate["modules"]["memory"]["payload"];
+    if(sequence == 4) payload.erase("history_root");
+    if(sequence == 5 || sequence == 6) {
+      payload["l1_turns"][0]["messages"][0]["metadata"]["result_snapshots"] =
+          storage::Json::array({{{"snapshot_id", "private-ref"},
+                                 {"path", "not-opened-by-restore"},
+                                 {"digest", "private-digest"},
+                                 {"size_bytes", sequence == 5 ? storage::Json(7u) : storage::Json("7")},
+                                 {"origin_call_id", "call"},
+                                 {"coverage", "unknown"}}});
+    }
+    if(sequence == 7) {
+      ir::Message message;
+      message.role = ir::Role::assistant;
+      message.message_id = "replay-check";
+      message.parts.emplace_back(ir::Text{"stored body"});
+      message.replay = ir::Replay{{"fixture-shape"}, "local", "model", ir::Json::object(), {}};
+      payload["l1_turns"][0]["messages"][0] = std::get<ir::Json>(ir::encode_message(message));
+    }
+    auto encoded = storage::encode_value(std::move(candidate));
+    check(encoded.failure.ok());
+    auto saved = writer.save({std::move(encoded.value)}, false);
+    check(saved.failure.ok() && saved.sequence == sequence);
+    storage::Journal reader(directory, storage::Key(key), true);
+    auto journal = reader.read();
+    reader.close();
+    check(journal.failure.ok() && journal.sequence == sequence);
+    using BootstrapCode = pal::native_v1::bootstrap::ColdRestoreCode;
+    auto composed = pal::native_v1::bootstrap::prepare_cold_restore(journal, {descriptors, {}, ""});
+    if(sequence == 4) {
+      check(composed.code == BootstrapCode::prepared && composed.memory);
+      auto cut = composed.memory->cut->read();
+      check(cut.status == Status::ok && cut.stamp && cut.stamp->whole == 2 && cut.stamp->intra == 0 && cut.stamp->revision == 1 && cut.stamp->generation == 0 &&
+            cut.stamp->incarnation.starts_with("inc-"));
+    } else if(sequence == 5) {
+      check(composed.code == BootstrapCode::prepared && composed.memory);
+      auto const& refs = composed.memory->references.references;
+      check(refs.size() == 1 && refs.front().snapshot_id == "private-ref" && refs.front().size_bytes == 7);
+    } else if(sequence == 6) {
+      check(composed.code == BootstrapCode::legacy_reference && !composed.memory && composed.module_shell.empty());
+    } else {
+      check(composed.code == BootstrapCode::replay_identity && !composed.memory && composed.module_shell.empty());
+      auto accepted = pal::native_v1::bootstrap::prepare_cold_restore(std::move(journal), {descriptors, {"fixture-shape"}, ""});
+      check(accepted.code == BootstrapCode::prepared && accepted.memory);
+    }
   }
   writer.close();
   std::filesystem::remove_all(directory, error);

@@ -42,20 +42,21 @@ int failure(Failure value) noexcept {
   return 1;
 }
 }
-int check_checkpoint(std::string root) {
+persistence::Reply read_checkpoint(std::string root) noexcept {
   using namespace persistence;
   // An absence observation never provisions a deployment key or opens
   // later state under a synthetic key. The original journal performs the
   // complete authenticated read when an existing key is available.
   auto key = runtime_key::resolve(root, runtime_key::Policy::inspect_empty_journal);
-  if(!key.failure.ok()) return failure(key.failure);
-  if(!key.key) {
-    std::puts("checkpoint: absent");
-    return 0;
-  }
+  if(!key.failure.ok()) return {key.failure};
+  if(!key.key) return {};
   Journal owner(std::move(root), std::move(*key.key), true);
   auto receipt = owner.read(SnapshotReadView::durable);
   owner.close();
+  return receipt;
+}
+int check_checkpoint(std::string root) {
+  auto receipt = read_checkpoint(std::move(root));
   if(!receipt.failure.ok()) return failure(receipt.failure);
   if(!receipt.sequence) {
     std::puts("checkpoint: absent");
