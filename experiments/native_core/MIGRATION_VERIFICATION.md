@@ -8637,3 +8637,34 @@ SONAME 129 (additive native port symbols).
   rich extension SHA256
   1c41adbeeafabd848c7f8727c2a5aeee65118049b5b8c00be05248c3f23f1f53.
   No production activation or whole-resident acceptance claim.
+
+### 2026-12-07 — Native persisted endpoint declaration inventory (86594d24)
+
+- Independent APP/LIVE-off actual ModelHost/IR/Dialogue tests 93 pytest
+  and CTest 5/5. Rebuilt actual exception-disabled shape validation
+  driver: 220 offline SDK-recorded scalar/batch/automatic/parser tests.
+  Rich 129 driver/IR plus 61 strict/settings/catalogue/selection/history
+  pytest (190 total), no skips; CTest 5/5. Rich extension links host
+  SONAME 133, IR SONAME 32, unchanged image value layout.
+- Separate pinned legacy repository creates the private real schema and
+  endpoint rows for all four shapes; native Model owner reads them
+  through its actual SQLite connection. Native public fields and raw
+  capability meaning agree with legacy. The post-legacy image and
+  discovery split is compared against the current Python specification.
+  Exact wide opaque lexical values beyond double range retained, while
+  invalid active numeric policy refuses. Malformed opaque syntax,
+  escaped duplicate top-level keys, invalid surrogate, trailing input,
+  invalid image/alias and levels/capacity refuse the whole inventory.
+  Disabled invalid rows remain excluded from enabled-only reads.
+- Unsuppressed Memcheck: valid inventory 2,687 allocations, 2,683
+  frees, 523,175 bytes allocated; invalid inventory 2,034 allocations,
+  2,030 frees, 477,140 bytes allocated. Both zero definite/indirect/
+  possible loss and access errors; 528 bytes still reachable.
+  Native Model driver SHA256
+  c7ba3ed82558ae633db12e503fd2c54e5919e7bd1f5b99ce75e8c5cc0c07f8eb;
+  IR SHA256 2a9cadafdc8ba61da5fda440b9d65b68d502cd8a9176ea598e0254de9c290a9c;
+  rich extension SHA256
+  3fd468bcdf66a5ba05b5622259fa582a9d7aa9c552f843019d7b855e54c0bfef.
+- No new state machine or transition topology. Structural configuration
+  read only; full assembly policy compilation, catalogue publication
+  from persisted declarations, and production startup not yet claimed.

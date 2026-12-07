@@ -4049,3 +4049,30 @@ zero lost bytes and access errors. Host SONAME 132. No new state machine;
 existing bounded phase and control properties remain applicable.
 Native persisted endpoint decoding and final production composition
 are still outstanding. No live activation.
+
+## 2026-12-07 — Native persisted endpoint declaration inventory
+
+Implementation 86594d24. The actual ModelHost port now reads and decodes the
+stored endpoint rows on its existing SQLite owner lane. Typed identity,
+capacity, vocabulary/modalities, native image declaration and replay
+aliases are checked in the complete candidate; failure returns no
+partial inventory. The original persisted row is retained exactly.
+The capability document's five discovery-only keys remain opaque, while
+all other members enter the strict request policy DOM without omission
+or loss. A compile-time cold member capture reuses the actual bounded
+JSON grammar, preserving arbitrary number lexemes without affecting
+the typed scanner. No provider policy inference, access, mount,
+settings write or catalogue publication takes place during this read.
+
+Private actual database with all four shapes, separately pinned legacy
+repository/spec and current additive declaration fields match. Invalid
+opaque grammar, escaped duplicate member names, malformed Unicode,
+unrepresentable active policy, image names, aliases, capacities and
+effort return exact refusal. Wide discovery numbers beyond double
+range remain byte-exact. Independent 93 focused pytest, 220 offline
+SDK shape/DFA records, 5 CTest; rich 190 focused pytest, 5 CTest.
+Memcheck on valid and refused reads zero loss/access errors. Host SONAME
+133, additive IR symbol with unchanged value/image ABI. No new state
+machine. The decoded inventory must still be consumed by the actual
+assembly policy compiler and bound catalogue publication to complete
+native endpoint startup. No live activation.
