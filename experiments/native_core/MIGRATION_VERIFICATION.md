@@ -8512,3 +8512,41 @@ SONAME 129 (additive native port symbols).
   Driver SHA256 7786d1e28e8bdba15687d14985719a3448399b1700bf4678777d99af749f7c42;
   rich extension 0ab304122cb909c469225715e99229e45ed24a148a5d72ee4406cd1c20b0685c.
   No whole-resident activation or acceptance claim.
+
+### 2026-12-07 — Native ordinary-dialogue owner (e5e0cb3e)
+
+- Rich focused pytest 317 passed, no skips: native History/table,
+  cold restore, Memory metadata, prompt layout/epoch, resident
+  checkpoint and new actual independent dialogue and prompt composition.
+  Rich CTest 7/7. Independent APP/LIVE-off dialogue tests 4/4, active
+  restore CTest 1/1. The private fixture drives only libuv readiness and
+  explicit human text; actual model/History/Prompt/checkpoint lifecycle
+  resides in the new native library, with no CPython link.
+- Ordinary JSON/SSE: exactly two provider requests, one clarification
+  superseding an unsubmitted preparation, native prefix promotion,
+  authenticated restart and byte-equivalent prior prompt/history
+  prefix. Stale exact ticket, foreign owner, busy closure and stop
+  during persistence refused.
+- Failure sequence: stale catalogue and stop before submit send no
+  provider request; actual 429, unsolicited response and stop after
+  admission each physically join, close/persist history and do not
+  automatically resend. Subsequent explicit user input and restart
+  work. Duplicate input and stale epoch are refused. The actual
+  concurrent-writer checkpoint conflict reports not_applied/stale,
+  preserves the other head, fences further dialogue, and retains
+  distinct accepted response and failed persistence evidence. Unfinished
+  restored active record refused without changing its durable head.
+- Pinned Jacquard generated DialoguePhase relation check and actual
+  DialoguePhase/DialogueSafety TLC 2/2; bounded safety 1179 distinct
+  states, five expected mutant counterexamples: wrong ticket, stale
+  preparation, open after stop, accept without join and save without
+  closure. The declared bounded properties are not proof of arbitrary
+  C++ or full Resident behavior.
+- Independent unsuppressed Memcheck: stream/restart 24,275 allocations,
+  24,271 frees, 528 bytes still reachable; failure/restart 53,194
+  allocations, 53,190 frees, 656 bytes still reachable. Both zero
+  definite/indirect/possible loss and access errors.
+  Driver SHA256 e850804443b3316abca7a9e8a399d8185f7e0330fae2c2286b3a84bc25eead5c;
+  rich extension 0ab304122cb909c469225715e99229e45ed24a148a5d72ee4406cd1c20b0685c.
+  No production activation, external tool authority change or whole
+  Resident acceptance.
