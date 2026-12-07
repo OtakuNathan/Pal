@@ -325,7 +325,8 @@ class LLMRuntime:
             assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
             host = self.endpoint_invoker.native_model_host
             if (host is None or not host.owns_terminal_selection or not host.owns_catalogue_effort
-                    or not host.owns_catalogue_output or not host.owns_catalogue_settings or not host.owns_catalogue_switch):
+                    or not host.owns_catalogue_output or not host.owns_catalogue_settings or not host.owns_catalogue_switch
+                    or not host.owns_catalogue_effort_read):
                 raise RuntimeError("native terminal model settings owner unavailable")
             if type(self.usage_ledger) is LLMUsageLedger:
                 self.usage_ledger = NativeUsageLedger(host, scope=self.usage_ledger.scope)
@@ -1921,7 +1922,38 @@ class LLMRuntime:
         return {"supports_effort_updates": supports_effort_updates(
             endpoint.wire_shape, endpoint.model_id, endpoint.base_url, endpoint.capabilities_blob)}
 
+    def _catalogue_effort_rows(self, settings: NativeRuntimeSettingsRepository, endpoint_id: str | None,
+                               *, inventory: bool) -> tuple[tuple[str, str, tuple[str, ...], str | None, bool], ...]:
+        preferred = str(endpoint_id).strip() if endpoint_id else None
+        code, storage, rows, rejected, allowed = settings.read_catalogue_effort(
+            self.cache_profile_generation, preferred, inventory=inventory)
+        status = NativeCatalogCode(code)
+        if status is NativeCatalogCode.STALE:
+            raise LLMEndpointSpecStaleError("native effort catalogue generation is stale")
+        if status is not NativeCatalogCode.OK:
+            raise LLMRequestPreparationError(f"native catalogue effort read {status.name.lower()}")
+        storage_code, sqlite_code, cleanup, applied, _ = storage
+        extent = SettingsExtent(applied)
+        if storage_code != SettingsCode.OK:
+            raise NativeSettingsError(SettingsCode(storage_code), sqlite_code, cleanup, extent)
+        if extent is not SettingsExtent.NOT_APPLIED:
+            raise NativeSettingsError(SettingsCode.INVALID, sqlite_code, cleanup, extent)
+        if rejected is not None:
+            raise ValueError(f"endpoint {rejected} declares unsupported thinking levels; allowed: {', '.join(allowed)}")
+        return rows
+
     def thinking_status(self, endpoint_id: str | None = None) -> dict[str, Any]:
+        settings = self._selection_store()
+        if settings is not None and not settings.has_staged_settings:
+            entries = self._catalogue_effort_rows(settings, endpoint_id, inventory=False)
+            if not entries:
+                return {"available": False, "endpoint_id": None, "model_id": None, "current": None, "choices": []}
+            if len(entries) != 1:
+                raise LLMRequestPreparationError("native catalogue effort status returned multiple rows")
+            endpoint, model, levels, effective, updates = entries[0]
+            return {"effort_update_mode": "append" if updates else "compact",
+                    "available": bool(levels), "endpoint_id": endpoint, "model_id": model, "current": effective,
+                    "choices": [{"id": level, "label": level.replace("xhigh", "extra high").title()} for level in levels]}
         endpoint = self._endpoint_by_id(endpoint_id) if endpoint_id else self.active_endpoint()
         if endpoint is None:
             return {"available": False, "endpoint_id": None, "model_id": None, "current": None, "choices": []}
@@ -1960,6 +1992,10 @@ class LLMRuntime:
                 for endpoint in endpoints if endpoint.endpoint_id in levels}
 
     def thinking_levels_snapshot(self) -> dict[str, str]:
+        catalogue = self._selection_store()
+        if catalogue is not None and not catalogue.has_staged_settings:
+            return {endpoint: effective for endpoint, _, _, effective, _ in
+                    self._catalogue_effort_rows(catalogue, None, inventory=True) if effective is not None}
         settings = self.settings_repository
         if (self._native_model_required() and isinstance(settings, NativeRuntimeSettingsRepository)
                 and settings.owns_effort_batch):

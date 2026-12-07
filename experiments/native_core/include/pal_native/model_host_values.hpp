@@ -120,6 +120,25 @@ struct HostCatalogueOutputReceipt {
   std::optional<std::uint64_t> endpoint_limit{};
   std::uint64_t budget = 0;
 };
+struct HostCatalogueEffortRead {
+  std::uint64_t generation;
+  std::optional<std::string> preferred;
+  bool inventory;
+  std::string timestamp;
+};
+struct HostCatalogueEffortEntry {
+  std::string endpoint, model;
+  std::vector<std::string> levels;
+  std::optional<std::string> effective;
+  bool updates;
+};
+struct HostCatalogueEffortReadReceipt {
+  HostCatalogCode code = HostCatalogCode::ok;
+  settings::Reply storage{};
+  std::vector<HostCatalogueEffortEntry> entries{};
+  std::optional<std::string> rejected{};
+  std::vector<std::string> allowed{};
+};
 struct HostCatalogueEffortCommit {
   std::uint64_t generation;
   std::optional<std::string> endpoint;

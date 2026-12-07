@@ -429,3 +429,65 @@ def test_catalogue_settings_capture_owns_order_and_generation(native_module, tmp
         assert runtime.active_endpoint_id == "a"
     finally:
         runtime.close()
+
+
+def test_catalogue_effort_read_separates_status_from_explicit_inventory_repair(native_module, tmp_path, monkeypatch):
+    from tests.test_model_switch import Settings
+    path = prepare_database(tmp_path / "native.sqlite")
+    host = NativeModelHost(native_module)
+    host.configure_secrets(tmp_path)
+    settings = NativeRuntimeSettingsRepository(host, path)
+    settings.set_active_llm_endpoint_id("a")
+    sources = (endpoint("b"), endpoint("a"))
+    config = RuntimeConfig(runtime_root=tmp_path)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("catalogue effort read unexpectedly rebuilt Python policy or performed provider I/O")
+
+    runtime = LLMRuntime(EndpointResolver(endpoints=sources), settings, config=config,
+        endpoint_invoker=ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden),
+            native_model_host=host, native_model_auto=True, native_model_required=True,
+            native_projection_bridge=NativeProjectionBridge(host, direct=True)))
+    portable = LLMRuntime(EndpointResolver(endpoints=sources), Settings("a"), config=config,
+        endpoint_invoker=ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden)))
+    try:
+        assert host.owns_catalogue_effort_read
+        generation = runtime.cache_profile_generation
+        with sqlite3.connect(path) as db:
+            db.execute("DELETE FROM pal_runtime_settings WHERE setting_key='think_level:b'")
+        before = rows(path)
+        assert settings.read_catalogue_effort(generation + 1, None, inventory=True)[0] == NativeCatalogCode.STALE
+        with monkeypatch.context() as patch:
+            patch.setattr(runtime, "_thinking_levels", forbidden)
+            patch.setattr(runtime, "_effort_policy_facts", forbidden)
+            patch.setattr(runtime, "_effort_declaration", forbidden)
+            patch.setattr(settings, "resolve_model_effort", forbidden)
+            patch.setattr(settings, "resolve_model_effort_batch", forbidden)
+            for preferred in (None, "a", "b", "missing", " "):
+                assert runtime.thinking_status(preferred) == portable.thinking_status(preferred)
+            assert rows(path) == before
+            assert "think_level:b" not in rows(path)
+            assert list(runtime.thinking_levels_snapshot().items()) == [("b", "low"), ("a", "low")]
+            assert rows(path)["think_level:b"] == "low"
+        # A plugin's explicit staged settings are a separate owner; the
+        # status path must not ignore their uncommitted values.
+        with settings.selection_transaction():
+            settings.set_think_level("b", "high")
+            assert runtime.thinking_status("b")["current"] == "high"
+            assert rows(path)["think_level:b"] == "low"
+            with pytest.raises(RuntimeError, match="cannot bypass a plugin settings batch"):
+                settings.read_catalogue_effort(generation, "b", inventory=False)
+        assert runtime.thinking_status("b")["current"] == "high"
+        assert runtime.think_level == "low"
+        with sqlite3.connect(path) as db:
+            db.execute("DELETE FROM pal_runtime_settings WHERE setting_key='think_level:b'")
+            db.execute("UPDATE pal_runtime_settings SET setting_value=CAST(X'FF' AS TEXT) WHERE setting_key='think_level:a'")
+        with pytest.raises(NativeSettingsError) as refused:
+            runtime.thinking_levels_snapshot()
+        assert refused.value.status is SettingsCode.INVALID
+        with sqlite3.connect(path) as db:
+            assert db.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='think_level:b'").fetchone() == ("low",)
+        assert runtime.think_level == "low"
+    finally:
+        runtime.close()
+        portable.close()

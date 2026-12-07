@@ -552,6 +552,54 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueO
     return history_py_detail::checked(Py_BuildValue("(iNK)", static_cast<int>(value.code), limit, static_cast<unsigned long long>(value.budget)));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueEffortRead> {
+  using Value = ::pal::native_v1::model::HostCatalogueEffortRead;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 4)) return {};
+    auto generation = history_py_detail::integer(PyTuple_GET_ITEM(raw, 0));
+    std::optional<std::string> preferred;
+    if(auto* value = PyTuple_GET_ITEM(raw, 1); value != Py_None) {
+      auto parsed = catalog_py_detail::text(ctx, value);
+      if(!parsed) return {};
+      preferred = std::move(*parsed);
+    }
+    auto* inventory = PyTuple_GET_ITEM(raw, 2);
+    auto timestamp = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 3));
+    if(!generation || !PyBool_Check(inventory) || !timestamp) return {};
+    return Value{*generation, std::move(preferred), inventory == Py_True, std::move(*timestamp)};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueEffortReadReceipt> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::HostCatalogueEffortReadReceipt value) {
+    using namespace ::pal::native_v1::model;
+    auto strings = [&](std::vector<std::string> items) -> PyObject* {
+      auto* tuple = PyTuple_New(static_cast<Py_ssize_t>(items.size()));
+      if(!tuple) return nullptr;
+      for(std::size_t i = 0; i < items.size(); ++i) {
+        auto* item = converter<std::string>::to(ctx, std::move(items[i]));
+        if(!item) { Py_DECREF(tuple); return nullptr; }
+        PyTuple_SET_ITEM(tuple, static_cast<Py_ssize_t>(i), item);
+      }
+      return tuple;
+    };
+    auto optional_text = [&](std::optional<std::string> text) {
+      return text ? converter<std::string>::to(ctx, std::move(*text)) : Py_NewRef(Py_None);
+    };
+    auto* rows = PyTuple_New(static_cast<Py_ssize_t>(value.entries.size()));
+    if(!rows) return nullptr;
+    for(std::size_t i = 0; i < value.entries.size(); ++i) {
+      auto row = std::move(value.entries[i]);
+      auto* entry = history_py_detail::checked(Py_BuildValue("(NNNNO)",
+          converter<std::string>::to(ctx, std::move(row.endpoint)), converter<std::string>::to(ctx, std::move(row.model)),
+          strings(std::move(row.levels)), optional_text(std::move(row.effective)), row.updates ? Py_True : Py_False));
+      if(!entry) { Py_DECREF(rows); return nullptr; }
+      PyTuple_SET_ITEM(rows, static_cast<Py_ssize_t>(i), entry);
+    }
+    return history_py_detail::checked(Py_BuildValue("(iNNNN)", static_cast<int>(value.code),
+        converter<settings::Reply>::to(ctx, std::move(value.storage)), rows,
+        optional_text(std::move(value.rejected)), strings(std::move(value.allowed))));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueEffortCommit> {
   using Value = ::pal::native_v1::model::HostCatalogueEffortCommit;
   static optional<Value> from(context_t& ctx, PyObject* raw) {

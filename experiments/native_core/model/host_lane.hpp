@@ -902,6 +902,50 @@ public:
     if(pending_catalog_) return {HostCatalogCode::busy};
     return endpoint_configuration_.output_budget(std::move(value), selection_.active());
   }
+  HostCatalogueEffortReadReceipt read_catalogue_effort(HostCatalogueEffortRead value) noexcept {
+    if(pending_catalog_ || pending_selection_) return {HostCatalogCode::busy};
+    if(value.generation != endpoint_configuration_.generation()) return {HostCatalogCode::stale};
+    std::vector<settings::EffortQuery> queries;
+    if(value.inventory) {
+      if(value.preferred) return {HostCatalogCode::invalid};
+      auto capture = endpoint_configuration_.settings_capture(true, std::move(value.timestamp));
+      if(!capture) return {HostCatalogCode::invalid};
+      queries = std::move(capture->entries);
+    } else {
+      auto route = endpoint_configuration_.select_route({value.generation, std::move(value.preferred), false}, selection_.active());
+      if(route.code != HostCatalogCode::ok) return {route.code};
+      if(!route.endpoint) return {};
+      auto query = endpoint_configuration_.effort_query(std::move(*route.endpoint), false, {});
+      if(!query) return {HostCatalogCode::invalid};
+      queries.push_back(std::move(*query));
+    }
+    HostCatalogueEffortReadReceipt result;
+    result.entries.reserve(queries.size());
+    for(auto& query : queries) {
+      auto endpoint = query.endpoint;
+      auto persist = query.persist;
+      auto resolved = settings::resolve_effort(settings_, std::move(query));
+      if(!resolved.storage) {
+        result.storage = std::move(resolved.storage);
+        break;
+      }
+      bool committed = resolved.declaration_valid && persist && resolved.needs_persistence && resolved.effective.has_value();
+      if(resolved.storage.extent != (committed ? settings::Extent::committed : settings::Extent::not_applied)) {
+        result.storage = std::move(resolved.storage);
+        result.storage.code = settings::Code::invalid;
+        break;
+      }
+      if(!resolved.declaration_valid) {
+        result.allowed = endpoint_configuration_.selection_allowed(endpoint);
+        result.rejected = std::move(endpoint);
+        break;
+      }
+      auto row = endpoint_configuration_.effort_entry(std::move(endpoint), std::move(resolved.effective));
+      if(!row) return {HostCatalogCode::invalid};
+      result.entries.push_back(std::move(*row));
+    }
+    return result;
+  }
   HostCatalogueEffortReceipt write_catalogue_effort(HostCatalogueEffortCommit value) noexcept {
     if(pending_catalog_ || pending_selection_) return {HostCatalogCode::busy};
     auto route = endpoint_configuration_.select_route({value.generation, std::move(value.endpoint), false}, selection_.active());
@@ -1216,7 +1260,7 @@ public:
   }
   budget::Reply measure_budget(budget::Input input) { return measure_request(std::move(input)).reply; }
   budget::SwitchAssessmentReply measure_switch_advice(budget::SwitchAssessment input, ir::RequestRef retained_history = {},
-                                                       ir::RequestRef retained_fixed = {}) {
+                                                      ir::RequestRef retained_fixed = {}) {
     using namespace budget;
     auto unbound = [](BoundarySelection const& value) {
       auto* text = std::get_if<std::string>(&value);
@@ -3249,9 +3293,8 @@ public:
           if(input.policy.persist || input.policy.authorized_output_ceiling || !input.history.limits.catalogue_owned || input.history.limits.verify ||
              input.history.request.key.endpoint != input.policy.endpoint || !unbound(input.history.request) ||
              (input.fixed && (input.fixed->key.endpoint != input.policy.endpoint || !unbound(*input.fixed))) ||
-             (!input.fixed && (input.handoff || input.incompatible || input.history.request.preamble != "[]" ||
-                 !input.history.request.stable.empty() || input.history.request.right_batch ||
-                 input.history.request.frozen_input || input.history.request.active_input))) {
+             (!input.fixed && (input.handoff || input.incompatible || input.history.request.preamble != "[]" || !input.history.request.stable.empty() ||
+                               input.history.request.right_batch || input.history.request.frozen_input || input.history.request.active_input))) {
             done(HostCatalogueSwitchReceipt{{HostCatalogCode::invalid}});
             return;
           }
@@ -3405,8 +3448,8 @@ public:
 private:
   // Explicit materialized control input. The single decode owns the detached
   // request; the fixed view is a local semantic projection, not a new L pin.
-  static budget::SwitchAssessmentReply assess_materialized_switch(ModelHostState& state, budget::PlanningInput input,
-      replay::PolicyPin pin, std::optional<std::string> source, std::string target) {
+  static budget::SwitchAssessmentReply assess_materialized_switch(ModelHostState& state, budget::PlanningInput input, replay::PolicyPin pin,
+                                                                  std::optional<std::string> source, std::string target) {
     auto endpoint = input.request.key.endpoint;
     input.request.key.scope = "pal:control:model-switch:history";
     input.request.replay_policy = replay::GuardUse{pin, false, true, std::nullopt};
@@ -3454,9 +3497,10 @@ private:
       if(!plan.policy.admission || plan.policy.terms) return;
       auto advice = *plan.policy.admission;
       result = state.measure_switch_advice({request_view({pin, true, false, pin.policy().history}),
-          request_view({pin, false, false, pin.policy().history}),
-          {source.value_or(""), std::move(target), bool(source), handoff, incompatible, advice.compact_required,
-           plan.policy.target, 0, advice.basis.reserved_output}}, std::move(measured.right), std::move(std::get<ir::RequestRef>(fixed)));
+                                            request_view({pin, false, false, pin.policy().history}),
+                                            {source.value_or(""), std::move(target), bool(source), handoff, incompatible, advice.compact_required,
+                                             plan.policy.target, 0, advice.basis.reserved_output}},
+                                           std::move(measured.right), std::move(std::get<ir::RequestRef>(fixed)));
     });
     return result;
   }
@@ -3586,6 +3630,11 @@ public:
   HostCatalogueOutputReceipt read_catalogue_output(HostCatalogueOutputQuery value) noexcept {
     return wait<HostCatalogueOutputReceipt>(
         [value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.read_catalogue_output(std::move(value))); },
+        {HostCatalogCode::closed}, {HostCatalogCode::busy});
+  }
+  HostCatalogueEffortReadReceipt read_catalogue_effort(HostCatalogueEffortRead value) noexcept {
+    return wait<HostCatalogueEffortReadReceipt>(
+        [value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.read_catalogue_effort(std::move(value))); },
         {HostCatalogCode::closed}, {HostCatalogCode::busy});
   }
   HostCatalogueEffortReceipt write_catalogue_effort(HostCatalogueEffortCommit value) noexcept {

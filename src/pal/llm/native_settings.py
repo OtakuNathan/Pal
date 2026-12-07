@@ -50,6 +50,9 @@ SelectionView = tuple[str | None, str | None, str]
 SelectionReceipt = tuple[SettingsReceipt, SelectionView | None, str | None, tuple[tuple[str, str], ...]]
 CatalogueSettingsQuery = tuple[int, bool, str]
 CatalogueSettingsReceipt = tuple[int, SelectionReceipt, tuple[str, ...]]
+CatalogueEffortRead = tuple[int, str | None, bool, str]
+CatalogueEffortEntry = tuple[str, str, tuple[str, ...], str | None, bool]
+CatalogueEffortReadReceipt = tuple[int, SettingsReceipt, tuple[CatalogueEffortEntry, ...], str | None, tuple[str, ...]]
 CatalogueEffortCommit = tuple[int, str | None, str, str]
 CatalogueEffortReceipt = tuple[int, str | None, tuple[str, ...], SelectionReceipt]
 
@@ -65,6 +68,7 @@ class ModelSettingsHost(Protocol):
     def apply_settings(self, value: SettingsCommand) -> SettingsReceipt: ...
     def selection_settings(self, value: SelectionCommand) -> SelectionReceipt: ...
     def capture_catalogue_settings(self, value: CatalogueSettingsQuery) -> CatalogueSettingsReceipt: ...
+    def read_catalogue_effort(self, value: CatalogueEffortRead) -> CatalogueEffortReadReceipt: ...
     def write_catalogue_effort(self, value: CatalogueEffortCommit) -> CatalogueEffortReceipt: ...
 
 
@@ -260,6 +264,11 @@ class NativeRuntimeSettingsRepository:
     def require_direct_selection(self) -> None:
         if self._batches.get():
             raise RuntimeError("model selection cannot commit inside a plugin settings batch")
+
+    def read_catalogue_effort(self, generation: int, endpoint: str | None, *, inventory: bool) -> CatalogueEffortReadReceipt:
+        if self._batches.get():
+            raise RuntimeError("catalogue effort read cannot bypass a plugin settings batch")
+        return self._host.read_catalogue_effort((generation, endpoint, inventory, utc_now() if inventory else ""))
 
     def write_catalogue_effort(self, generation: int, endpoint: str | None, effort: str) -> CatalogueEffortReceipt:
         if self._batches.get():

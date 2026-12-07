@@ -55,6 +55,19 @@ public:
     auto it = entries_.find(endpoint);
     return generation_ == generation && it != entries_.end() && it->second.digest == digest;
   }
+  [[nodiscard]] std::optional<settings::EffortQuery> effort_query(std::string endpoint, bool persist, std::string timestamp) const {
+    auto found = entries_.find(endpoint);
+    if(found == entries_.end() || !found->second.generation_rules) return {};
+    auto const& rules = *found->second.generation_rules;
+    return settings::EffortQuery{std::move(endpoint), rules.declared, rules.allowed, rules.default_level, persist, std::move(timestamp)};
+  }
+  [[nodiscard]] std::optional<HostCatalogueEffortEntry> effort_entry(std::string endpoint, std::optional<std::string> effective) const {
+    auto found = entries_.find(endpoint);
+    if(found == entries_.end() || !found->second.replay_policy || !found->second.generation_rules) return {};
+    auto const& row = found->second;
+    return HostCatalogueEffortEntry{std::move(endpoint), row.replay_policy->target.model, row.generation_rules->declared,
+                                    std::move(effective), row.supports_effort_updates};
+  }
   [[nodiscard]] std::optional<settings::SelectionCapture> settings_capture(bool inventory, std::string timestamp) const {
     if(timestamp.empty()) return {};
     settings::SelectionCapture result{inventory, {}};

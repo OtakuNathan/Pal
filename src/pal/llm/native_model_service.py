@@ -20,7 +20,7 @@ from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind, NativeRec
 from pal.llm.compaction import native_origin
 from pal.llm.native_message_envelope import NativeMessageEnvelopeError, native_message_shell
 from pal.llm.native_selection_commit import NativeSelectionCommit, compile_switch_advice
-from pal.llm.native_settings import NativeSettingsError, SettingsCode, SettingsExtent, SettingsCommand, SettingsReceipt, EffortQuery, EffortReceipt, EffortBatchReceipt, SelectionCommand, SelectionReceipt, CatalogueEffortCommit, CatalogueEffortReceipt, CatalogueSettingsQuery, CatalogueSettingsReceipt
+from pal.llm.native_settings import NativeSettingsError, SettingsCode, SettingsExtent, SettingsCommand, SettingsReceipt, EffortQuery, EffortReceipt, EffortBatchReceipt, SelectionCommand, SelectionReceipt, CatalogueEffortCommit, CatalogueEffortReceipt, CatalogueSettingsQuery, CatalogueSettingsReceipt, CatalogueEffortRead, CatalogueEffortReadReceipt
 from pal.llm.native_endpoint_catalog import EndpointCatalogReceipt, EndpointRevisionQuery, EndpointRevisionReceipt
 from pal.llm.native_usage import UsageCommand, UsageReceipt
 from pal.llm.endpoint_spec import LLMEndpointSpec
@@ -1207,6 +1207,7 @@ class NativeModelBinding(Protocol):
     def select_catalogue_route(self, value: CatalogueRouteQuery) -> CatalogueRouteReceipt: ...
     def capture_catalogue_settings(self, value: CatalogueSettingsQuery) -> CatalogueSettingsReceipt: ...
     def read_catalogue_output(self, value: CatalogueOutputQuery) -> CatalogueOutputReceipt: ...
+    def read_catalogue_effort(self, value: CatalogueEffortRead) -> CatalogueEffortReadReceipt: ...
     def write_catalogue_effort(self, value: CatalogueEffortCommit) -> CatalogueEffortReceipt: ...
     def compile_catalog_policy(self, value: CatalogPolicyQuery) -> CatalogPolicyReceipt: ...
     def assess_catalogue_switch(self, value: CatalogueSwitchQuery) -> CatalogueSwitchReceipt: ...
@@ -1702,6 +1703,7 @@ class NativeModelHost:
         self.owns_terminal_selection = (self.owns_selection_transaction
             and callable(getattr(self._binding, "commit_selection", None)))
         self.owns_catalogue_effort = self.owns_selection_settings and callable(getattr(self._binding, "write_catalogue_effort", None))
+        self.owns_catalogue_effort_read = self.owns_selection_settings and callable(getattr(self._binding, "read_catalogue_effort", None))
         self.owns_catalogue_output = self.owns_selection_settings and callable(getattr(self._binding, "read_catalogue_output", None))
         self.owns_catalogue_settings = self.owns_selection_settings and callable(getattr(self._binding, "capture_catalogue_settings", None))
         self.owns_catalogue_switch = self.owns_selection_settings and callable(getattr(self._binding, "assess_catalogue_switch", None))
@@ -3494,6 +3496,11 @@ class NativeModelHost:
         if not self.owns_catalogue_output:
             raise LLMTransportError("native catalogue output owner unavailable")
         return self._require().read_catalogue_output(value)
+
+    def read_catalogue_effort(self, value: CatalogueEffortRead) -> CatalogueEffortReadReceipt:
+        if not self.owns_catalogue_effort_read:
+            raise LLMTransportError("native catalogue effort read unavailable")
+        return self._require().read_catalogue_effort(value)
 
     def write_catalogue_effort(self, value: CatalogueEffortCommit) -> CatalogueEffortReceipt:
         if not self.owns_catalogue_effort:

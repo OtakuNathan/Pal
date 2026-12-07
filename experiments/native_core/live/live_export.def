@@ -1260,6 +1260,9 @@ BEGIN_CLASS(pal_live, ModelHost)
     BEGIN_MEMBER_CALLABLE_GROUP(read_catalogue_output)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostCatalogueOutputReceipt, ::pal::native_v1::model::HostCatalogueOutputQuery)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(read_catalogue_effort)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostCatalogueEffortReadReceipt, ::pal::native_v1::model::HostCatalogueEffortRead)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(write_catalogue_effort)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::HostCatalogueEffortReceipt, ::pal::native_v1::model::HostCatalogueEffortCommit)
     END_MEMBER_CALLABLE_GROUP

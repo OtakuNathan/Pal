@@ -1291,3 +1291,36 @@ mypy passed; the targeted model switch suite passed 45 tests,
 the broader focused suite passed 153, and both private operator
 variants passed. No new state machine, provider submission or runtime activation is
 introduced by this query. Stage 2 remains open.
+
+## Catalogue-owned effort panel and explicit inventory (host ABI 123)
+
+A single typed `HostCatalogueEffortRead` query now supplies either
+the admitted endpoint's (or explicitly selected endpoint's) effort
+panel or the ordered catalogue inventory. It resolves the model's
+bound declared/allowed/default policy and observes its configured
+effort on the model lane. The panel operation does not repair or
+publish a setting. The inventory operation preserves the former
+ordered, per-setting default repairs and stops on the first refusal,
+without replacing the active selection view. The typed storage
+extent, invalid-declaration diagnostics and catalogue generation
+remain explicit. Concurrent selection/configuration refuses the
+query. No provider or generation effect is involved.
+
+Strict `thinking_status` and `thinking_levels_snapshot` now consume
+these receipts, rather than reconstructing the binding policy and
+submitting an independent settings batch. A plugin's explicit
+staged settings transaction remains a separate owner: the direct
+catalogue query refuses to bypass it and the existing staged
+adapter preserves its read/write semantics. That explicit staging
+boundary is not a provider or language-selection fallback.
+
+Targeted verification covers the portable panel comparison,
+no status repair, inventory repair/order, stale revision, staged
+readback, and preservation of earlier committed repairs on a later
+invalid SQLite value. The instrumentation test asserts exactly one
+catalogue inventory query and one selection capture query in
+their respective operations and fences the former raw RPCs.
+13 targeted tests passed, broader focused suite 152 passed, and
+both private operator variants passed. Contract mypy passed 120 files
+and the actual exception-disabled host/binding rebuilt. No new lifecycle
+state machine or live activation. Stage 2 remains open.

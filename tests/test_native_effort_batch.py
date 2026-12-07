@@ -81,20 +81,21 @@ def test_strict_runtime_snapshot_uses_one_batch_without_split_settings_reads(nat
     runtime = LLMRuntime(EndpointResolver(endpoints=(endpoint("a"), endpoint("b"), endpoint("c"))), settings,
                          config=RuntimeConfig(runtime_root=tmp_path), endpoint_invoker=invoker)
     try:
-        original_batch = host.resolve_configured_effort_batch
+        original_batch = host.read_catalogue_effort
         original_selection = host.capture_catalogue_settings
         calls = []
         selections = []
 
-        def batch(queries):
-            calls.append(tuple(q[0] for q in queries))
-            return original_batch(queries)
+        def batch(query):
+            calls.append(query[:3])
+            return original_batch(query)
 
         def selection(command):
             selections.append(command)
             return original_selection(command)
 
-        monkeypatch.setattr(host, "resolve_configured_effort_batch", batch)
+        monkeypatch.setattr(host, "read_catalogue_effort", batch)
+        monkeypatch.setattr(host, "resolve_configured_effort_batch", forbidden)
         monkeypatch.setattr(host, "capture_catalogue_settings", selection)
         monkeypatch.setattr(host, "selection_settings", forbidden)
         monkeypatch.setattr(settings, "get_active_llm_endpoint_id", forbidden)
@@ -102,7 +103,7 @@ def test_strict_runtime_snapshot_uses_one_batch_without_split_settings_reads(nat
         monkeypatch.setattr(settings, "get_think_level", forbidden)
         monkeypatch.setattr(settings, "set_think_level", forbidden)
         assert runtime.thinking_levels_snapshot() == {"a": "low", "b": "low", "c": "low"}
-        assert calls == [("a", "b", "c")]
+        assert calls == [(runtime.cache_profile_generation, None, True)]
 
         # An out-of-band selection update is observed but doesn't perform a
         # history handoff. The admitted model's effort is captured once.
@@ -115,7 +116,7 @@ def test_strict_runtime_snapshot_uses_one_batch_without_split_settings_reads(nat
         assert runtime.think_level == "high"
         assert runtime.active_endpoint_id == "b"
         assert runtime._observed_configured_selection == "c"
-        assert calls == [("a", "b", "c")]
+        assert calls == [(runtime.cache_profile_generation, None, True)]
         assert len(selections) == 1
         assert selections[0][:2] == (runtime.cache_profile_generation, True)
 
@@ -131,6 +132,6 @@ def test_strict_runtime_snapshot_uses_one_batch_without_split_settings_reads(nat
         with sqlite3.connect(path) as db:
             assert db.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='think_level:b'").fetchone() == ("low",)
         assert len(selections) == 2
-        assert calls == [("a", "b", "c")]
+        assert calls == [(runtime.cache_profile_generation, None, True)]
     finally:
         runtime.close()

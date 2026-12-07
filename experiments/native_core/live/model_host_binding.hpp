@@ -203,6 +203,10 @@ public:
     Unlock unlock;
     return lane_->read_catalogue_output(std::move(value));
   }
+  auto read_catalogue_effort(::pal::native_v1::model::HostCatalogueEffortRead value) noexcept {
+    Unlock unlock;
+    return lane_->read_catalogue_effort(std::move(value));
+  }
   auto write_catalogue_effort(::pal::native_v1::model::HostCatalogueEffortCommit value) noexcept {
     Unlock unlock;
     return lane_->write_catalogue_effort(std::move(value));
