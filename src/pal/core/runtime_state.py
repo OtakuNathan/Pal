@@ -12,7 +12,7 @@ from pal.core.native_resident_manifest import NativeResidentManifest
 from pal.memory.persistence.contracts import (
     RUNTIME_SNAPSHOT_SCHEMA_VERSION as RUNTIME_SNAPSHOT_SCHEMA_VERSION,
     RuntimeSnapshotIdentity as RuntimeSnapshotIdentity,
-    HistoryCursor, NativeHistoryCapture, NativeArchiveRows, NativeArchiveCapture, NativeResetArchive,
+    HistoryCursor, NativeHistoryCapture, NativeArchiveRows, NativeArchiveCapture, NativeResetArchiveCapture,
     validate_runtime_snapshot as validate_runtime_snapshot,
 )
 
@@ -64,12 +64,12 @@ class RuntimeSnapshotCoordinator:
             raise RuntimeError("native archive checkpoint requires the memory state owner")
         return snapshot, NativeArchiveCapture(capture, rows)
 
-    async def snapshot_reset_archive(self, identity: RuntimeSnapshotIdentity, operation: str, timezone: str) -> tuple[dict[str, Any], NativeResetArchive | None]:
+    async def snapshot_reset_archive(self, identity: RuntimeSnapshotIdentity, operation: str, timezone: str) -> tuple[dict[str, Any], NativeResetArchiveCapture | None]:
         snapshot, _, _, prepared = await self._snapshot(identity, None, reset_archive=(operation, timezone))
         return snapshot, prepared
 
     async def _snapshot(self, identity: RuntimeSnapshotIdentity, prior: HistoryCursor | None, *, archive: bool = False,
-                        reset_archive: tuple[str, str] | None = None) -> tuple[dict[str, Any], NativeHistoryCapture | None, NativeArchiveRows | None, NativeResetArchive | None]:
+                        reset_archive: tuple[str, str] | None = None) -> tuple[dict[str, Any], NativeHistoryCapture | None, NativeArchiveRows | None, NativeResetArchiveCapture | None]:
         from pal.memory.runtime_state import MemoryRuntimeStatePort
 
         modules: dict[str, dict[str, Any]] = {}

@@ -71,6 +71,7 @@ using ::pal::native_v1::history::compact_input_conversation_ids;
 using ::pal::native_v1::history::compose_history_ranges;
 using ::pal::native_v1::history::read_frozen_turn;
 using ::pal::native_v1::history::read_frozen_archive;
+using ::pal::native_v1::history::read_reset_recovery;
 using ::pal::native_v1::history::read_diagnostic_right;
 class HistoryTable {
   using Table = ::pal::native_v1::history::TurnTable;

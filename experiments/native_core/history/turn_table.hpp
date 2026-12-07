@@ -55,6 +55,11 @@ struct TableArchiveCheckpoint {
   std::size_t index_projected{}, index_reused{};
   bool index_cache_hit{};
 };
+// A cold recovery read carries a detached owning copy, not a table lease.
+struct ResetRecoveryRead {
+  TableCheckpoint checkpoint;
+};
+inline TableCheckpoint read_reset_recovery(ResetRecoveryRead value) { return std::move(value.checkpoint); }
 struct TableResetArchiveCheckpoint {
   TableCheckpoint checkpoint;
   TableOutcome archive_outcome;

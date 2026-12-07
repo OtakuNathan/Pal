@@ -281,6 +281,9 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_frozen_archive)
     DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::FrozenSpanPin)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(read_reset_recovery)
+    DECL_CALLABLE(::pal::native_v1::history::TableCheckpoint, ::pal::native_v1::history::ResetRecoveryRead)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(prepare_frozen_archive)
     DECL_CALLABLE(::pal::native_v1::history::FrozenArchiveReference, ::pal::native_v1::history::FrozenSpanPin, ::pal::native_v1::persistence::archive_reference::Request)
 END_CALLABLE_GROUP

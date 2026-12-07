@@ -1037,6 +1037,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::export_read_frozen_turn(*state->context, module, portal::pal_live::read_frozen_turn);
     portal::export_read_frozen_archive(*state->context, module, portal::pal_live::read_frozen_archive);
     portal::export_prepare_frozen_archive(*state->context, module, portal::pal_live::prepare_frozen_archive);
+    portal::export_read_reset_recovery(*state->context, module, portal::pal_live::read_reset_recovery);
     portal::export_read_diagnostic_right(*state->context, module, portal::pal_live::read_diagnostic_right);
     portal::export_read_frozen_ids(*state->context, module, portal::pal_live::read_frozen_ids);
     portal::export_project_frozen_compact(*state->context, module, portal::pal_live::project_frozen_compact);
@@ -1183,7 +1184,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_FROZEN_SOURCE_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_FROZEN_ARCHIVE_ENABLED", payload_enabled ? 2 : 0) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_ARCHIVE_REFERENCE_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_RESET_ARCHIVE_ENABLED", payload_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "HISTORY_RESET_ARCHIVE_ENABLED", payload_enabled ? 2 : 0) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_ARCHIVE_CHECKPOINT_ENABLED", payload_enabled ? 7 : 0) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_FROZEN_SPAN_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_DIAGNOSTIC_RIGHT_ENABLED", payload_enabled) != 0 ||

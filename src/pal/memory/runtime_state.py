@@ -14,7 +14,7 @@ from pal.llm.serde import message_from_payload, message_to_payload
 from pal.llm.replay_acceptance import is_legacy_uncommitted_reasoning
 from pal.memory.contracts import CompactionReceipt, L2Entry
 from pal.memory.native_checkpoint_metadata import NativeMemoryCheckpointMetadata
-from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture, NativeArchiveRows, NativeArchiveCapture, NativeResetArchive, MemoryMetadataWrite
+from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture, NativeArchiveRows, NativeArchiveCapture, NativeResetArchiveCapture, MemoryMetadataWrite
 from pal.memory.persistence.journal_wire import unpack_complete_history
 from pal.memory.service import MemoryService
 from pal.memory.turn_ir import L1TurnIR, L1TurnState, L1TurnStore, _repair_replay, retain_assistant_drafts
@@ -242,15 +242,17 @@ class MemoryRuntimeStatePort:
             return self.snapshot_state(), None
         return self._snapshot_shell(unpack_complete_history(capture.history)), capture.archive
 
-    def snapshot_reset_archive_state(self, operation: str, timezone: str) -> tuple[Mapping[str, Any], NativeResetArchive | None]:
+    def snapshot_reset_archive_state(self, operation: str, timezone: str) -> tuple[Mapping[str, Any], NativeResetArchiveCapture | None]:
         incarnation = self.service.history_root.owner_state()["incarnation"]
         capture = self.service.l1_store.turns.capture_native_reset_archive((operation, incarnation, timezone))
         if capture is None:
             return self.snapshot_state(), None
-        payload = self._snapshot_shell(unpack_complete_history(capture.history))
-        if payload["history_root"]["incarnation"] != incarnation:
+        # Keep the complete native recovery receipt detached. Normal reset
+        # never reconstructs the old L1; rollback alone may materialize it.
+        payload = self._snapshot_shell([])
+        if payload["history_root"]["incarnation"] != capture.incarnation or capture.incarnation != incarnation:
             raise RuntimeError("native reset archive capture changed history incarnation")
-        return payload, capture.archive
+        return payload, capture
 
     def snapshot_native_history(self, prior: HistoryCursor) -> tuple[Mapping[str, Any], NativeHistoryCapture]:
         capture = self.service.l1_store.turns.checkpoint_native(prior)

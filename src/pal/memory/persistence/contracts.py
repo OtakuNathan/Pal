@@ -1,8 +1,8 @@
 """Persistence snapshot contracts, independent of runtime coordination."""
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any, Mapping, Protocol, TYPE_CHECKING, TypeAlias
+from dataclasses import dataclass, field
+from typing import Any, Mapping, Protocol, TYPE_CHECKING, TypeAlias, Callable
 
 from pal.shared.ports import PortKey
 from pal.shared.result_snapshot import ResultSnapshotRef
@@ -161,7 +161,6 @@ class NativeResetArchive:
     diagnostic: str
     prepared: object | None
     legacy_rows: list[dict[str, Any]] | None = None
-    references: tuple[ResultSnapshotRef, ...] = ()
 
     def require_stage(self) -> object | None:
         if self.code != 0 or (self.prepared is None) == (self.legacy_rows is None):
@@ -169,16 +168,29 @@ class NativeResetArchive:
         return self.prepared
 
 
+@dataclass(frozen=True, eq=False)
+class NativeResetRecovery:
+    references: tuple[ResultSnapshotRef, ...]
+    _read: Callable[[], NativeHistoryCapture] = field(repr=False, compare=False)
+
+    def read(self) -> NativeHistoryCapture:
+        captured = self._read()
+        if captured.references != self.references:
+            raise ValueError("native reset recovery reference receipt changed")
+        return captured
+
+
 @dataclass(frozen=True)
 class NativeResetArchiveCapture:
-    history: NativeHistoryCapture
+    history: NativeResetRecovery
     archive: NativeResetArchive
+    incarnation: str
 
 
 class RuntimeSnapshotCoordinatorPort(Protocol):
     async def snapshot(self, identity: RuntimeSnapshotIdentity) -> dict[str, Any]: ...
     async def snapshot_archive(self, identity: RuntimeSnapshotIdentity) -> tuple[dict[str, Any], NativeArchiveRows | None]: ...
-    async def snapshot_reset_archive(self, identity: RuntimeSnapshotIdentity, operation: str, timezone: str) -> tuple[dict[str, Any], NativeResetArchive | None]: ...
+    async def snapshot_reset_archive(self, identity: RuntimeSnapshotIdentity, operation: str, timezone: str) -> tuple[dict[str, Any], NativeResetArchiveCapture | None]: ...
     async def snapshot_native_history(self, identity: RuntimeSnapshotIdentity, prior: HistoryCursor) -> tuple[dict[str, Any], NativeHistoryCapture]: ...
     async def snapshot_native_archive(self, identity: RuntimeSnapshotIdentity, prior: HistoryCursor) -> tuple[dict[str, Any], NativeArchiveCapture]: ...
     async def restore(self, snapshot: Mapping[str, Any]) -> None: ...

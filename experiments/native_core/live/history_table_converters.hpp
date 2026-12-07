@@ -117,17 +117,51 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::archive_
     return Value{std::move((*fields)[0]), std::move((*fields)[1]), std::move((*fields)[2])};
   }
 };
+namespace reset_recovery_py_detail {
+using Checkpoint = ::pal::native_v1::history::TableCheckpoint;
+inline constexpr char name[] = "pal.native.reset_recovery.v1";
+inline void destroy(PyObject* capsule) noexcept {
+  auto* value = static_cast<Checkpoint*>(PyCapsule_GetPointer(capsule, name));
+  if(value) delete value;
+  else PyErr_Clear();
+}
+inline PyObject* hold(Checkpoint value) {
+  auto owned = std::make_unique<Checkpoint>(std::move(value));
+  auto* capsule = PyCapsule_New(owned.get(), name, destroy);
+  if(capsule) (void)owned.release();
+  return capsule;
+}
+}
+template <> struct py_backend::converter<::pal::native_v1::history::ResetRecoveryRead> {
+  using Value = ::pal::native_v1::history::ResetRecoveryRead;
+  static optional<Value> from(context_t&, PyObject* capsule) {
+    if(!PyCapsule_IsValid(capsule, reset_recovery_py_detail::name)) return {};
+    auto* checkpoint = static_cast<reset_recovery_py_detail::Checkpoint const*>(PyCapsule_GetPointer(capsule, reset_recovery_py_detail::name));
+    if(!checkpoint) return {};
+    // Only an explicit rollback read copies the immutable captured bytes.
+    return Value{*checkpoint};
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::TableResetArchiveCheckpoint> {
   using Value = ::pal::native_v1::history::TableResetArchiveCheckpoint;
   static PyObject* to(context_t& ctx, Value value) {
     using namespace ::pal::native_v1::history;
-    auto* prepared = value.batch
-                         ? history_py_detail::checked(converter<::pal::native_v1::persistence::archive_outbox::PreparedBatch>::to(ctx, std::move(*value.batch)))
-                         : Py_NewRef(Py_None);
-    auto archive = history_py_detail::checked(Py_BuildValue("(iNNN)", static_cast<int>(value.archive_outcome.code),
-                                                            table_py_detail::diagnostic(ctx, value.archive_outcome),
-                                                            converter<std::string>::to(ctx, std::move(value.legacy_rows)), prepared));
-    return history_py_detail::checked(Py_BuildValue("(NN)", converter<TableCheckpoint>::to(ctx, value.checkpoint), archive));
+    object_ref prepared(
+        value.batch ? history_py_detail::checked(converter<::pal::native_v1::persistence::archive_outbox::PreparedBatch>::to(ctx, std::move(*value.batch)))
+                    : Py_NewRef(Py_None),
+        ref_policy::owned);
+    object_ref archive_detail(history_py_detail::checked(table_py_detail::diagnostic(ctx, value.archive_outcome)), ref_policy::owned);
+    object_ref legacy(history_py_detail::checked(converter<std::string>::to(ctx, std::move(value.legacy_rows))), ref_policy::owned);
+    object_ref archive(history_py_detail::checked(Py_BuildValue("(iNNN)", static_cast<int>(value.archive_outcome.code), archive_detail.release(),
+                                                                legacy.release(), prepared.release())),
+                       ref_policy::owned);
+    auto code = static_cast<int>(value.checkpoint.outcome.code);
+    object_ref detail(history_py_detail::checked(table_py_detail::diagnostic(ctx, value.checkpoint.outcome)), ref_policy::owned);
+    object_ref refs(history_py_detail::checked(converter<std::string>::to(ctx, value.checkpoint.references)), ref_policy::owned);
+    object_ref recovery(value.checkpoint.outcome ? history_py_detail::checked(reset_recovery_py_detail::hold(std::move(value.checkpoint))) : Py_NewRef(Py_None),
+                        ref_policy::owned);
+    object_ref checkpoint(history_py_detail::checked(Py_BuildValue("(iNNN)", code, detail.release(), refs.release(), recovery.release())), ref_policy::owned);
+    return history_py_detail::checked(Py_BuildValue("(NN)", checkpoint.release(), archive.release()));
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::history::TableArchiveCheckpoint> {

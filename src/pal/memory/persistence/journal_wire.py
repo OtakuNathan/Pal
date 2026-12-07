@@ -5,7 +5,7 @@ from typing import Any
 import math
 import msgpack  # type: ignore[import-untyped]  # Bound and checked at the wire boundary.
 from pal.memory.persistence.checkpoint import ResidentCheckpointError
-from pal.memory.persistence.contracts import NativeHistoryCapture
+from pal.memory.persistence.contracts import NativeHistoryCapture, NativeResetArchiveCapture
 
 MAX_RECORD = 256 * 1024 * 1024
 MAX_NODES = 4_000_000
@@ -118,6 +118,24 @@ def unpack_complete_history(capture: NativeHistoryCapture) -> list[dict[str, Any
                 for row, key in zip(rows, keys, strict=True))):
         raise MappedJournalError(JournalCode.INVALID)
     return rows
+
+
+def materialize_reset_recovery(shell: dict[str, Any], capture: NativeResetArchiveCapture) -> dict[str, Any]:
+    """Explicit cold rollback bridge; the normal reset keeps native bytes."""
+    modules = shell.get("modules")
+    if not isinstance(modules, dict):
+        raise MappedJournalError(JournalCode.INVALID)
+    memory = modules.get("memory")
+    if not isinstance(memory, dict) or not isinstance(memory.get("payload"), dict):
+        raise MappedJournalError(JournalCode.INVALID)
+    payload = memory["payload"]
+    root = payload.get("history_root")
+    if (payload.get("l1_turns") != [] or not isinstance(root, dict)
+            or root.get("incarnation") != capture.incarnation):
+        raise MappedJournalError(JournalCode.INVALID)
+    # Never mutate the detached shell or attach a partial capture.
+    restored = {**payload, "l1_turns": unpack_complete_history(capture.history.read())}
+    return {**shell, "modules": {**modules, "memory": {**memory, "payload": restored}}}
 
 
 def _unpack(data: bytes) -> Any:

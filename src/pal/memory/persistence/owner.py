@@ -18,7 +18,7 @@ from pal.memory.persistence.native_archive_outbox import NativeArchiveOutbox
 from pal.memory.persistence.reply_stream import PortableReplyStream, ReplyStreamPort
 from pal.memory.persistence.checkpoint import RESIDENT_LOGICAL_COROUTINE_ID
 from pal.memory.persistence.journal import ResidentJournalStore
-from pal.memory.persistence.journal_wire import MappedJournalError, WriteExtent
+from pal.memory.persistence.journal_wire import MappedJournalError, WriteExtent, materialize_reset_recovery
 from pal.memory.persistence.contracts import RuntimeSnapshotCoordinatorPort, RuntimeSnapshotIdentity, ResidentJournalPort, NativeResidentJournalPort, AsyncResidentJournalPort, NativeArchiveRows
 from pal.llm.serde import message_from_payload
 from pal.memory.history_contracts import LeftSnapshot
@@ -323,19 +323,20 @@ class ResidentHistory:
                 before, archive_rows = await self._capture_archive("before_reset")
             snapshots = self.context.execution_runtime.result_snapshots
             owner = snapshots.new_owner()
-            snapshots.own(owner, prepared_reset.references if prepared_reset is not None else snapshot_references(before))
+            before_references = prepared_reset.history.references if prepared_reset is not None else snapshot_references(before)
+            snapshots.own(owner, before_references)
             previous_sequence = self.store.sequence
             reset_started = False
             try:
                 payload = before["modules"]["memory"]["payload"]
                 incarnation = payload["history_root"]["incarnation"]
-                prepared = prepared_reset.require_stage() if prepared_reset is not None else None
+                prepared = prepared_reset.archive.require_stage() if prepared_reset is not None else None
                 if prepared is not None:
                     await asyncio.to_thread(self.archives.stage_prepared, prepared)
                 else:
                     if prepared_reset is not None:
-                        assert prepared_reset.legacy_rows is not None
-                        rows = finalize_native_archive_rows(prepared_reset.legacy_rows)
+                        assert prepared_reset.archive.legacy_rows is not None
+                        rows = finalize_native_archive_rows(prepared_reset.archive.legacy_rows)
                     else:
                         rows = records_from_memory_payload(payload) if archive_rows is None else finalize_native_archive_rows(archive_rows.require_rows())
                     await asyncio.to_thread(self.archives.stage, {
@@ -368,7 +369,7 @@ class ResidentHistory:
                     try:
                         actual = await self.read_async()
                     except Exception:
-                        self.protect(before, conservative=True)
+                        self._protect_references(before_references, conservative=True)
                         if reset_started:
                             self.protect(empty, conservative=True)
                         self.restore_failed = True
@@ -387,7 +388,9 @@ class ResidentHistory:
                     self._failed("reset_cleanup", exc)
                 else:
                     if reset_started:
-                        await coordinator.restore(before)
+                        recovery = (materialize_reset_recovery(before, prepared_reset)
+                                    if prepared_reset is not None else before)
+                        await coordinator.restore(recovery)
                     self._failed("reset", exc)
                     raise
             finally:
