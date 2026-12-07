@@ -8793,3 +8793,27 @@ SONAME 129 (additive native port symbols).
   definite/indirect/possible loss, zero errors, 2,548 bytes still
   reachable. Driver SHA256
   aba5b006beb098ccdd98340df5e810d55236954bd74ee1806a66882c9edb4511.
+
+### 2026-12-07 — Native compact archive staging (3a8c62d8)
+
+- Actual independent MemoryCheckpoint on the existing FF archive lane;
+  authenticated restored graph, current READY run and exact cut/source
+  proof required. Archive reference and encrypted prepared batch authored
+  by the existing redaction/calendar/outbox owners. Physical transport
+  and durable outcome remain distinct; only committed successful outcome
+  yields detached stage evidence. No new transition topology.
+- Actual private persisted dialogue fixture rejects absent/running/wrong
+  candidate, stale cut/pin and invalid timezone. Real filesystem
+  obstruction fails with not-applied extent; explicit subsequent stage
+  succeeds. Wrong/duplicate tickets and overlapping restore/save/
+  stage/close refuse. Actual authenticated outbox contains the exact four
+  visible user/reply rows, source stamp and operation; checkpoint sequence
+  and history remain unchanged, calendar publication absent.
+- 7 focused dialogue pytest, 8 CTest (Memory owner, bootstrap/config/
+  checkpoint/restore, table/checkpoint graph, prompt epoch and active
+  restore). Unsuppressed Memcheck actual persisted dialogue plus archive
+  stage/refusal: 39,275 allocs, 39,259 frees, 5,953,311 bytes allocated,
+  zero definite/indirect/possible loss/access errors, 3,660 reachable.
+  Driver SHA256
+  939324894aeccc14f5f183d4ec723030943e5ae0b4737de566319b1f314c8ca0.
+  Staging is not installation or reconciliation, and no live activation.

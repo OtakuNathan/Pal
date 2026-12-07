@@ -4192,3 +4192,32 @@ prompt epoch, restore and CLI cases); actual persisted driver Memcheck
 zero definite/indirect/possible loss or errors. No new generated topology
 or provider/ABI changes. Compact model operation, durable archive
 staging/reconciliation and install remain open. No production activation.
+
+## 2026-12-07 — Compact archive stage owned by native Memory storage
+
+Implementation 3a8c62d8. The existing independent MemoryCheckpoint owner
+now accepts an exact native frozen history proof and committed cut plus
+the current READY run/candidate. Bound table, authenticated checkpoint
+observation, current run, generation and native message/header proof are
+checked before any archive effect. The actual native archive projection,
+redaction, timezone/range reference and prepared encrypted outbox body
+travel to the existing FF archive slot; the Memory storage owner does
+not depend on Prompt or Python. The exact ticket joins the physical
+transport and durable archive receipt before the exact source/run/
+candidate/sequence/header evidence is returned. Failed or uncertain
+extent supplies no successful stage evidence. Journal read/save and
+archive stage/close retain the shared single-flight admission.
+
+Actual private persisted dialogue restored from sequence 2; absent/
+RUNNING/wrong-candidate/stale cut/stale pin/invalid timezone refusals;
+filesystem obstruction yields a real not-applied archive error, followed
+by explicit restaging after the known failure is removed. The correct
+ticket joins the committed encrypted four-row archive, verifies authored
+content and exact source identity, and leaves the two history records,
+journal sequence and daily calendar untouched. Wrong/stale tickets and
+overlap/close refused. Seven dialogue pytest and eight selected CTest;
+Memcheck zero definite/indirect/possible loss or access errors.
+No new state topology; actual existing storage slot relation unchanged.
+Native compact model operation, atomic seed/cut installation and
+checkpoint-bound archive reconciliation remain required; staged evidence
+is not a history-removal permit. No production activation.
