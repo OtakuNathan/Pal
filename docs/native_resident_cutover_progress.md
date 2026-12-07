@@ -2827,3 +2827,38 @@ checking of service_logging.py still reports its pre-existing read-only
 TextIOBase.encoding property override. No new lifecycle state machine,
 performance optimization, remote CI, or activation. The independent
 resident/old business-owner gates in the preceding audit remain open.
+
+## 2026-12-07 — Recorded streams through each actual shape SO
+
+Test implementation `c9c8460a`, isolated source `3f3888e8`.
+The preceding corpus assertions exercised decoder source compiled into
+the validation driver, whereas each dynamically loaded image had only
+a small non-streaming fixture. The new image corpus gate uses 110 fixed
+recorded/documented cases (including both successes and explicit
+refusals); the actual four production images run their streaming ABI
+with a finite in-memory HTTP fixture. The fixture acknowledges cancellation
+of unread fixture events and supplies the physical terminal receipt.
+It compares the full serialized terminal outcome, usage, text/reasoning
+and inert observation counts with the separately verified decoder, then
+joins close and proves quiescence before unloading the image. It never
+executes a tool, uses real credentials, or opens a network connection.
+No production semantic/transport change.
+
+Actual existing exception-disabled build: 291 SDK/independent corpus
+pytest plus 110 image-corpus pytest passed, no skips; all seven
+`native-shape` CTests passed including both corpus suites registered
+with the explicit pytest interpreter. Memcheck on each of the four
+image smoke checks and one completed and one refused recorded stream
+per shape: zero errors, zero definite/indirect/possible loss; 5,582 bytes
+still reachable per process. These are fixture-process results, not
+whole-resident claims. The image driver links the shared native IR
+without Python or curl. SO SHA-256 in shape order:
+
+- openai_completion: `0c9a72d2117aa101e24f12a2d1d7795252f13583c735dd250e87621a98a8d845`
+- anthropic_messages: `11f83e54fb2c2badae350487230ba07ec1e821269dfa62ce0203f281daf8e185`
+- openai_response: `b4a2ca6551067909a464d27470aae542bfd9f14160edfd80520360f014b6c872`
+- gemini_interactions: `b7e331568781e85ec6883a93dbf6644d01e27f3e627988ab9f1d88c1f03dde18`
+
+No new lifecycle relation, no performance tuning, no release or activation.
+The recorded shape acceptance is stronger; the resident cutover gates
+remain open.

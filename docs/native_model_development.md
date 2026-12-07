@@ -290,7 +290,7 @@ cmake --build build/native-shapes --target pal_native_shape_tests -j4
 ctest --test-dir build/native-shapes -L native-shape --output-on-failure
 ```
 
-预期六个 case（native_shape_validation、四个形状 actual image、SDK corpus；未指定 pytest 时 corpus 不注册）。修改 Responses 也需要对另三个 shape 做独立 regressions，因为 scanner/IR/shared helpers 可影响所有实现。
+预期七个 CTest（native_shape_validation、四个形状 actual image、SDK/独立 corpus、actual image stream corpus；未指定 pytest 时两个 corpus 不注册）。实际 image corpus 将已固定的离线 SSE 记录通过动态加载的生产 SO 和内存 transport、真实 stream receipt/close 契约与 source-level decoder 对拍，不访问网络或执行工具。修改 Responses 也需要对另三个 shape 做独立 regressions，因为 scanner/IR/shared helpers 可影响所有实现。
 
 ### Full resident / Release
 
@@ -313,7 +313,7 @@ python scripts/verify_native_endpoint_matrix.py --runtime-root <runtime-root>
 
 Python regression 必须用测试环境的 `PYTHONPATH=<native-build>:<checkout>/src:<checkout>` 并按 suite 设置 `PAL_NATIVE_MODEL_BUILD`、`PAL_NATIVE_LIVE_DIR` 及相应 `PAL_NATIVE_*_DRIVER`（参考 `tests/isolated_demo/developer/` fixtures），否则会出现 skip，或误测 installed/runtime 另一份代码。记录实跑的 case 与 skip，不以默认 skip 为通过。重要专项入口：
 
-- `tests/isolated_demo/developer/test_native_sdk_protocol.py`、`test_native_independent_shape_protocol.py`
+- `tests/isolated_demo/developer/test_native_sdk_protocol.py`、`test_native_independent_shape_protocol.py`、`test_native_shape_image_corpus.py`
 - `test_native_model_host.py`、`test_native_model_service.py`、`test_native_model_auxiliary.py`、`test_native_model_socket_owner.py`（同目录）
 - `tests/test_native_strict_model.py`、`test_native_output_recovery.py`、`test_native_turn_table.py`、`test_native_runtime_http.py`、`test_native_runtime_ws.py`
 - native registry/shape drivers（CTest 列出的 command 含实际 fixture image 路径）
