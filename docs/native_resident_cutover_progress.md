@@ -2673,3 +2673,40 @@ No full cutover acceptance, push or production activation.
 The remaining restore normalization, complete resident checkpoint
 lifecycle orchestration and native executable composition are not
 claimed complete.
+
+## 2026-12-07 — Complete native Identity domain owner
+
+Implementation `d944b7fc`, isolated source `67a58814`.
+Production native composition now binds one `ResidentIdentity` Portal
+facade. The C++ owner contains the durable SQLite repository and published
+projection together under a leased FF lane. Defaults, timezone update,
+coherent refresh, profile read and pinned/candidate prompt selection are
+native business operations. Python no longer reads durable rows, renders
+preference values and publishes a second native object to coordinate
+these operations. Only public DTO conversion and registration remain at
+the Python edge. Invalid profile conversion leaves the old projection
+intact; a post-commit conversion failure retains its committed extent.
+
+The independent `pal_native_identity_owner` library is compiled with
+`-fno-exceptions`, `JSON_NOEXCEPTION`; its cold codec preserves opaque
+JSON number lexemes (including integers larger than machine range),
+ordered nested values, Python-compatible display of valid values and
+Unicode printability using a build-time table. Invalid profile shapes
+receive a typed refusal rather than silently replacing the stored
+preferences. The existing SQLite schema and prompt freeze/compact
+contract are unchanged. No new state machine.
+
+Module acceptance: 58 focused pytest passed plus five selected identity
+architecture cases (63 total), including independent legacy prompt/DB
+parity, 200 generated binary64 values, wide integers, Unicode/escaping,
+refresh/pinned behavior, corruption/refusal, explicit committed extent,
+and guards against the old Python ORM and projection publication.
+Two native CTests pass; the standalone FF repository/service driver has
+no libpython dependency; Memcheck zero errors and zero
+definite/indirect/possible loss, 200 reachable bytes. Mypy 117 sources
+clean. Native bootstrap now selects this facade directly; no independent
+whole-resident startup or full cutover acceptance claimed. No deployment.
+
+Per revised user priority, optional narrow-profile receipt optimization
+is deferred in the identity README; no performance tuning or benchmark
+was part of this module acceptance.

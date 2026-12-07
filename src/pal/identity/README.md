@@ -18,17 +18,25 @@ Exposes:
 - `IdentityRepository`
 - `IdentityService`
 
-In the selected native resident, bootstrap binds the typed
-`IdentityRepository` and `IdentityProjection` Portal owners once.
-The durable repository reads the existing SQLite persona/preference tables
-on its leased FF lane, with coherent read snapshots and atomic defaults/
-timezone transactions. It does not create a second database. The
-projection owner caches the current data and derived prompt text in one
-publication. Python holds neither a second resident projection nor a
-Peewee identity repository on this path. Explicit introspection still
-returns the existing Python DTOs. Arbitrary user preference JSON and its
-legacy display spelling remain a cold converter obligation; no Python
-JSON conversion occurs on ordinary prompt reads.
+The selected native resident binds one `ResidentIdentity` Portal
+service (`RESIDENT_IDENTITY_ENABLED=1`). The service composes the
+existing SQLite repository and projection into a single leased FF owner.
+The owner performs defaults, preference updates, refresh, profile reads
+and pinned/candidate prompt selection. It prepares the complete projection
+before publication; refusals preserve the last valid projection, and a
+failure after a committed database update retains that committed extent.
+
+`pal_native_identity_owner` is independently usable without a Python
+interpreter and compiles with exceptions disabled. Its cold profile codec
+preserves opaque preference JSON, arbitrary-size integer spelling,
+ordered nested values and the established display representation using a
+build-time Unicode table. Invalid persisted profile shapes fail explicitly.
+The Python native service only converts typed receipts into public DTOs;
+legacy repository/projection adapters remain for independent comparison.
+
+TODO (post-cutover optimization, not a migration gate): measure whether
+single-profile reads need a narrower receipt. The current service returns
+the coherent pair for correctness.
 
 The initializer's detached system text is a pinned view for the prompt
 provider, not a second mutable persona. The native projection returns
