@@ -320,3 +320,20 @@ message and record-header facts; R must be recaptured for installation.
 An empty/summary-only L, partial/active cut or missing fixed preamble
 refuses. Actual compact execution, durable archive and atomic install
 remain separate composition gates.
+
+The independent Memory checkpoint owner now also stages a closed native
+compact source through the existing FF archive slot. It accepts only a
+current READY run/candidate on its observed table and exact cut/generation
+with matching native frozen message and record-header proof. Archive rows
+are projected/redacted by the existing archive owner codec, using the
+runtime's conversation-history directory and explicit timezone. No Prompt
+owner dependency or facade JSON preamble is introduced. Journal read/save,
+archive stage and close mutually exclude outstanding receipts. The joined
+receipt distinguishes physical transport and durable archive status;
+a successful stage returns exact source/run/candidate/checkpoint/header
+evidence only on a committed, successful durable receipt. Failed or
+unknown extent never supplies that evidence. It remains detached evidence,
+not an install permit; the later resident transaction must revalidate its
+current run and source. Staging does not alter the history, checkpoint or
+daily archive publication. Install and checkpoint-bound reconciliation
+remain separate required composition steps.

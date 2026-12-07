@@ -2,6 +2,7 @@
 #include "../../../experiments/native_core/persistence/runtime_key.hpp"
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <source_location>
 #include <thread>
@@ -414,6 +415,92 @@ void controls(std::string directory, m::MountInput config) {
   auto final = b::read_cold_restore(directory, descriptors());
   check(final.code == b::ColdRestoreCode::prepared && final.sequence == 4 && final.memory && final.memory->records->index().keys.size() == 4);
 }
+void compact_archive_stage(std::string directory) {
+  namespace archive = p::archive_outbox;
+  auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::require_existing);
+  check(key.failure.ok() && key.key);
+  b::MemoryCheckpoint storage(directory, std::move(*key.key), descriptors());
+  auto wait = [](b::MemoryCheckpointAdmission value) {
+    check(value.code == b::MemoryCheckpointCode::ok && value.ticket && value.fd >= 0);
+    pollfd poller{value.fd, POLLIN, 0};
+    check(::poll(&poller, 1, 3000) == 1 && (poller.revents & POLLIN));
+  };
+  auto reading = storage.begin_restore();
+  wait(reading);
+  auto restored = storage.take_restore(reading.ticket);
+  check(restored.ready && restored.transport.ok() && restored.recovery && restored.recovery->code == b::ColdRestoreCode::prepared &&
+        restored.recovery->sequence == 2);
+  auto memory = std::move(restored.recovery->memory);
+  auto projection = take<pr::CompactProjection>(pr::capture_compact_projection(*memory->records, *memory->cut));
+  auto source = b::MemoryArchiveSource{projection.stamp, projection.source_pin};
+  auto const run = std::string("private-compact-archive");
+  auto const candidate = std::string("private-compact-candidate");
+  check(storage.begin_compact_archive(*memory, source, run, candidate, "UTC").code == b::MemoryCheckpointCode::cut);
+  check(memory->cut->open_run(run, source.stamp) == h::Status::ok);
+  check(storage.begin_compact_archive(*memory, source, run, candidate, "UTC").code == b::MemoryCheckpointCode::cut);
+  check(memory->cut->ready_run(run, candidate) == h::Status::ok);
+  check(storage.begin_compact_archive(*memory, source, run, "foreign-candidate", "UTC").cut == h::Status::candidate_conflict);
+  auto foreign = source;
+  foreign.stamp.cut_id += "-wrong";
+  check(storage.begin_compact_archive(*memory, foreign, run, candidate, "UTC").cut == h::Status::stale);
+  auto stale_pin = source;
+  stale_pin.pin.stamp += "-wrong";
+  auto refused = storage.begin_compact_archive(*memory, stale_pin, run, candidate, "UTC");
+  check(refused.code == b::MemoryCheckpointCode::history && refused.history.code == h::TableCode::stale);
+
+  auto wrong_zone = storage.begin_compact_archive(*memory, source, run, candidate, "Not/A-Timezone");
+  check(wrong_zone.code == b::MemoryCheckpointCode::history && wrong_zone.history.code == h::TableCode::schema);
+  auto nonexistent = std::filesystem::path(directory) / "data/core/history-outbox";
+  std::error_code ec;
+  check(std::filesystem::exists(nonexistent.parent_path(), ec) && !ec && !std::filesystem::exists(nonexistent, ec) && !ec);
+  {
+    // Private fixture obstruction, not a mocked owner or synthetic receipt.
+    std::ofstream obstacle(nonexistent);
+    obstacle << "fixture obstruction";
+    check(bool(obstacle));
+  }
+  auto blocked = storage.begin_compact_archive(*memory, source, run, candidate, "UTC");
+  wait(blocked);
+  auto failure = storage.take_compact_archive(blocked.ticket);
+  check(failure.ready && failure.transport.ok() && failure.storage && failure.storage->code != archive::Code::ok &&
+        failure.storage->extent == archive::Extent::not_applied && !failure.staged);
+  check(std::filesystem::remove(nonexistent, ec) && !ec);
+  auto pending = storage.begin_compact_archive(*memory, source, run, candidate, "UTC");
+  check(pending.code == b::MemoryCheckpointCode::ok && pending.fd >= 0);
+  check(storage.take_compact_archive(pending.ticket + 1).transport.code == p::Code::stale &&
+        storage.take_save(pending.ticket).transport.code == p::Code::stale && storage.begin_restore().code == b::MemoryCheckpointCode::busy &&
+        storage.begin_save(*memory, "resident_checkpoint").code == b::MemoryCheckpointCode::busy &&
+        storage.begin_compact_archive(*memory, source, run, candidate, "UTC").code == b::MemoryCheckpointCode::busy && storage.close().code == p::Code::busy);
+  wait(pending);
+  auto joined = storage.take_compact_archive(pending.ticket);
+  check(joined.ready && joined.transport.ok() && joined.storage && joined.storage->code == archive::Code::ok &&
+        joined.storage->extent == archive::Extent::committed && joined.staged && joined.staged->checkpoint_sequence == 2 &&
+        joined.staged->table == projection.epoch.table && joined.staged->run == run && joined.staged->candidate == candidate &&
+        joined.staged->cut == source.stamp && joined.staged->source_stamp == source.pin.stamp);
+  check(storage.take_compact_archive(pending.ticket).transport.code == p::Code::stale);
+  auto header = take<ir::Json>(ir::parse_json(joined.staged->header));
+  check(header["compact_op_id"] == run && header["conversation_id"] == source.stamp.incarnation && header["source_stamp"] == source.pin.stamp &&
+        header["record_count"] == 4 && header["timezone"] == "UTC");
+  check(storage.view().sequence == 2 && memory->records->index().keys.size() == 2);
+  check(!pr::validate_compact_source(*memory->records, *memory->cut, projection));
+  check(memory->cut->close_run(run, true) == h::Status::ok && storage.close().ok());
+  // The actual encrypted archive is readable through the original owner.
+  // Staging alone must not retire history or publish a calendar file.
+  auto inventory = archive::inventory(directory);
+  check(inventory.receipt.code == archive::Code::ok && inventory.names.size() == 1);
+  archive::Owner receiver(directory, false);
+  auto read = receiver.read(inventory.names.front());
+  check(read.receipt.code == archive::Code::ok && read.records.size() == 1);
+  auto authored = take<ir::Json>(ir::parse_json(read.records.front().plaintext));
+  check(authored["state"] == "prepared" && authored["operation_id"] == run && authored["source_stamp"] == source.pin.stamp && authored["records"].size() == 4);
+  std::vector<std::string> contents;
+  for(auto const& row : authored["records"]) {
+    check(row["conversation_id"] == source.stamp.incarnation && row["archive_op_id"] == run);
+    contents.push_back(row["text"].get<std::string>());
+  }
+  check(contents == std::vector<std::string>{"first question", "private first answer", "second question", "private second answer"});
+  check(!std::filesystem::exists(std::filesystem::path(directory) / "data/conversation-history", ec) && !ec);
+}
 void persisted_dialogue(std::string directory, std::string db, std::string image) {
   Consumer consumer;
   auto root = std::filesystem::path(image).parent_path();
@@ -482,6 +569,7 @@ void persisted_dialogue(std::string directory, std::string db, std::string image
     }
     check(owner.close().closed);
   }
+  compact_archive_stage(directory);
   auto saved = b::read_cold_restore(directory, descriptors());
   check(saved.code == b::ColdRestoreCode::prepared && saved.sequence == 2 && saved.memory && saved.memory->records->index().keys.size() == 2);
   // A private restored table with a cold cut at the first whole record

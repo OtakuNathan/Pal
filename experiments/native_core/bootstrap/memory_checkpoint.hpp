@@ -1,5 +1,6 @@
 #pragma once
 #include "cold_restore.hpp"
+#include "pal_native/archive_outbox.hpp"
 
 namespace pal::native_v1::persistence {
 class Lane;
@@ -21,7 +22,8 @@ enum class MemoryCheckpointCode {
   history,
   metadata,
   reference_owner,
-  storage
+  storage,
+  archive
 };
 struct MemoryCheckpointAdmission {
   MemoryCheckpointCode code = MemoryCheckpointCode::ok;
@@ -42,6 +44,24 @@ struct MemorySaveJoin {
   bool ready = false;
   persistence::Reply reply;
 };
+// Detached evidence of exactly one staged archive; this is not a
+// history-install permit. The resident must revalidate its run and cut
+// before using the header in the prepared summary.
+struct MemoryArchiveSource {
+  history::OwnerStamp stamp;
+  history::FrozenSpanPin pin;
+};
+struct MemoryArchiveStaged {
+  std::uint64_t table, checkpoint_sequence;
+  history::OwnerStamp cut;
+  std::string run, candidate, source_stamp, header;
+};
+struct MemoryArchiveJoin {
+  persistence::Failure transport{};
+  bool ready = false;
+  std::optional<persistence::archive_outbox::Receipt> storage{};
+  std::optional<MemoryArchiveStaged> staged{};
+};
 struct MemoryCheckpointView {
   MemoryCheckpointCode code = MemoryCheckpointCode::ok;
   std::optional<std::uint64_t> sequence;
@@ -51,17 +71,19 @@ struct MemoryCheckpointView {
 class MemoryCheckpoint final {
   const std::thread::id owner_ = std::this_thread::get_id();
   ColdRestoreInput restore_;
+  std::string archive_directory_;
   persistence::manifest::Receipt manifest_;
   std::unique_ptr<persistence::Lane> lane_;
   std::optional<std::uint64_t> sequence_;
   std::uint64_t bound_table_ = 0;
   std::string stored_spec_;
   history::CheckpointCursor cursor_;
-  enum class Operation { read, save };
+  enum class Operation { read, save, archive_stage };
   struct Pending {
     Operation operation;
     std::uint64_t ticket;
     history::CheckpointCursor candidate;
+    std::optional<MemoryArchiveStaged> archive{};
   };
   std::optional<Pending> pending_;
 
@@ -82,6 +104,12 @@ public:
   // this call. Its native detached values go to the FF storage lane.
   [[nodiscard]] MemoryCheckpointAdmission begin_save(ColdMemory& memory, std::string stage, bool rebase = false) noexcept;
   [[nodiscard]] MemorySaveJoin take_save(std::uint64_t ticket) noexcept;
+  // Source is an owner-local immutable observation. A READY run is
+  // necessary but not sufficient: the exact captured cut/generation, table,
+  // messages, record headers and current candidate are all checked.
+  [[nodiscard]] MemoryCheckpointAdmission begin_compact_archive(ColdMemory const&, MemoryArchiveSource, std::string run, std::string candidate,
+                                                                std::string timezone) noexcept;
+  [[nodiscard]] MemoryArchiveJoin take_compact_archive(std::uint64_t ticket) noexcept;
   [[nodiscard]] MemoryCheckpointView view() const;
   [[nodiscard]] persistence::Failure close() noexcept;
 };

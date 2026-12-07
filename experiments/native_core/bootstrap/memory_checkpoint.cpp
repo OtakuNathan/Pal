@@ -1,5 +1,6 @@
 #include "memory_checkpoint.hpp"
 #include "../persistence/lane.hpp"
+#include "../history/frozen_archive.hpp"
 #include <limits>
 #include <new>
 
@@ -13,7 +14,8 @@ using namespace history;
 namespace {
 MemoryCheckpointAdmission storage_failure(Failure failure) noexcept { return {MemoryCheckpointCode::storage, failure}; }
 }
-MemoryCheckpoint::MemoryCheckpoint(std::string runtime_root, Key key, ColdRestoreInput descriptors) : restore_(std::move(descriptors)) {
+MemoryCheckpoint::MemoryCheckpoint(std::string runtime_root, Key key, ColdRestoreInput descriptors)
+    : restore_(std::move(descriptors)), archive_directory_(runtime_root + (runtime_root.ends_with('/') ? "" : "/") + "data/conversation-history") {
   auto const& query = restore_.descriptors;
   // Do not serialize or write another module's opaque state from this
   // Memory-only composition. The resident coordinator must supply the
@@ -171,6 +173,56 @@ MemorySaveJoin MemoryCheckpoint::take_save(std::uint64_t ticket) noexcept {
     invalidate();
   }
   return {value.transport, true, std::move(value.reply)};
+}
+MemoryCheckpointAdmission MemoryCheckpoint::begin_compact_archive(ColdMemory const& memory, MemoryArchiveSource source, std::string run, std::string candidate,
+                                                                  std::string timezone) noexcept {
+  auto admitted = status();
+  if(admitted.code != MemoryCheckpointCode::ok) return admitted;
+  if(pending_) return {MemoryCheckpointCode::busy};
+  if(!sequence_ || !*sequence_ || !bound_table_) return {MemoryCheckpointCode::unobserved};
+  if(!memory.records || !memory.cut || !memory.metadata) return {MemoryCheckpointCode::unavailable};
+  auto table = memory.records->identity();
+  if(!table.outcome) return {MemoryCheckpointCode::history, {}, table.outcome};
+  if(table.table != bound_table_ || !source.pin.value || source.pin.value->table != table.table) return {MemoryCheckpointCode::graph_mismatch};
+  auto facts = memory.cut->checkpoint_facts();
+  if(facts.status != Status::ok || !facts.stamp || !facts.abandoned || facts.abandoned->run_id != run || facts.abandoned->phase != RunPhase::ready)
+    return {MemoryCheckpointCode::cut, {}, {}, facts.status == Status::ok ? Status::stale : facts.status};
+  auto selected = memory.cut->read_run(run);
+  if(selected.status != Status::ok || !selected.run || candidate.empty() || selected.run->candidate_id != candidate || selected.run->phase != RunPhase::ready)
+    return {MemoryCheckpointCode::cut, {}, {}, selected.status == Status::ok ? Status::candidate_conflict : selected.status};
+  if(*facts.stamp != source.stamp || !source.stamp.whole || source.stamp.intra) return {MemoryCheckpointCode::cut, {}, {}, Status::stale};
+  auto frozen = memory.records->validate_owned_compact_span(source.pin, source.stamp);
+  if(!frozen.outcome) return {MemoryCheckpointCode::history, {}, frozen.outcome};
+  if(!frozen.seen) return {MemoryCheckpointCode::history, {}, {TableCode::stale, "compact archive source changed"}};
+  // The selected native history proof supplies all archived rows.
+  // Calendar projection and authored outbox body are the existing native
+  // codec; no compatibility DTO or old-mode fallback enters this owner.
+  auto prepared = prepare_frozen_archive(source.pin, {run, source.stamp.incarnation, source.pin.stamp, std::move(timezone), archive_directory_});
+  if(!prepared.outcome) return {MemoryCheckpointCode::history, {}, prepared.outcome};
+  if(prepared.legacy || !prepared.batch || prepared.header.empty())
+    return {MemoryCheckpointCode::archive, {}, {TableCode::unsupported, "compact archive requires current calendar format"}};
+  auto receipt = lane_->submit_archive_prepared({std::move(*prepared.batch), true});
+  if(!receipt.failure.ok()) return storage_failure(receipt.failure);
+  pending_.emplace(
+      Pending{Operation::archive_stage,
+              receipt.ticket.value,
+              {},
+              MemoryArchiveStaged{table.table, *sequence_, source.stamp, std::move(run), std::move(candidate), source.pin.stamp, std::move(prepared.header)}});
+  admitted.ticket = receipt.ticket.value;
+  admitted.fd = lane_->archive_wake_fd();
+  return admitted;
+}
+MemoryArchiveJoin MemoryCheckpoint::take_compact_archive(std::uint64_t ticket) noexcept {
+  if(!on_owner() || !lane_) return {{Code::unavailable}};
+  if(!pending_ || pending_->operation != Operation::archive_stage || pending_->ticket != ticket) return {{Code::stale}};
+  auto value = lane_->take_archive({ticket});
+  if(!value.ready) return {value.transport};
+  auto staged = std::move(pending_->archive);
+  pending_.reset();
+  auto* receipt = std::get_if<archive_outbox::Receipt>(&value.reply);
+  if(!receipt) return {{Code::invalid}, true};
+  if(!value.transport.ok() || receipt->code != archive_outbox::Code::ok || receipt->extent != archive_outbox::Extent::committed) staged.reset();
+  return {value.transport, true, *receipt, std::move(staged)};
 }
 MemoryCheckpointView MemoryCheckpoint::view() const {
   if(!on_owner()) return {MemoryCheckpointCode::wrong_owner};
