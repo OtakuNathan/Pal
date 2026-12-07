@@ -7900,3 +7900,41 @@ extension SHA-256
 These tests establish a passive catalogue ownership change, not a
 fully independent native Resident or an updated whole-process
 performance result. No live activation or remote CI was performed.
+
+### Direct detached native memory metadata restoration (606c8c00)
+
+`PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED=3` adds direct packed
+checkpoint restore to the existing resident-affine metadata owner.
+The same checkpoint decoder and owner validation prepare a complete
+native candidate before publication. The Python adapter sends a
+bounded header (history body remains opaque) and consumes only the
+typed status; it does not construct an intermediate compaction receipt
+ledger or send a second replace command. Both opaque legacy projection
+and retired projection validation retain the existing explicit modes.
+No dispatch, authorization, state-machine relation, or schema changes.
+
+Evidence from the rebuilt passive-owner overlay:
+
+- **149 memory/metadata/cold history/mapped journal/archive checkpoint
+  tests passed; 26 runtime state/manifest/profile tests passed.**
+  The detached restore regression forbids the former codec DTO reader,
+  with_snapshot and typed replace path. Invalid metadata or retired
+  projection values leave the live owner unchanged. Recovered ledger
+  fields match the independent pinned legacy 27874658 process.
+- The private mapped startup fixture recovers nonempty metadata and
+  interrupted history with the old materialization routes forbidden,
+  for both exact and readable older schemas. No live user process or
+  actual external provider is involved.
+- Exception-disabled standalone CTest passed, including malformed
+  packed wire, invalid receipt, wrong thread/version, normalization and
+  prior candidate retention. Unsuppressed Memcheck: all 427 allocations
+  freed, 0 bytes in use, 0 errors.
+- Projected overlay contract mypy: 120 selected source files passed.
+  No topology change; no fresh TLC claim.
+
+Actual extension SHA-256
+`857805a857ab51e4380b305c9b3cad4be15dca087f7102b13264f28bf31b2623`.
+The ledger remains a passive native owner. This removes the restore
+round-trip, not the Python outer snapshot coordinator or all of the
+checkpoint capture DTO boundary. No new performance claim or live
+activation is made.

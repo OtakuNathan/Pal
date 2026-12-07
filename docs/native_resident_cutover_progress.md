@@ -3495,3 +3495,24 @@ durable head. Three native CTests passed; projected contract mypy
 120 source files clean. Standalone manifest driver Memcheck zero
 errors, zero live blocks (6,783 allocations/frees). No new lifecycle
 topology, live activation or claim of completed owner graph.
+
+## 2026-12-07 — Committed model catalogue and detached metadata ledger
+
+Stage 2: model host ABI 124–126 now publishes a committed passive
+catalogue view, cache declarations and public bound model policy
+metadata. Native metadata reads no longer re-query model policy or
+reconstruct replay compatibility. The actual replay guard remains
+unchanged. The complete high-level native Model Service gate is open.
+
+Stage 4: packed cold history import and detached envelope admission
+avoid materializing the ordinary L1 recovery inventory as Python IR.
+The version 3 native memory metadata owner now also consumes the
+packed metadata header as a separate prepared candidate; no Python
+compaction receipt DTO round-trip is necessary during native restore.
+The old checkpoint schema and failure/publication contract remain.
+175 focused tests, independent legacy ledger comparison, exception-
+disabled CTest and zero-loss standalone Memcheck passed for the
+metadata restoration slice (606c8c00). See
+`experiments/native_core/MIGRATION_VERIFICATION.md` for the actual
+build and earlier parity records. The Python outer checkpoint
+coordinator and other full Resident completion gates remain open.
