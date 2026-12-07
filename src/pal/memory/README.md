@@ -321,3 +321,13 @@ ordinary reset path. Historical non-string ordering still has its
 explicit legacy receipt, and the portable recovery rollback snapshot
 remains at the existing coordinator boundary. Native history bindings
 require `HISTORY_RESET_ARCHIVE_ENABLED=1`.
+
+Reset recovery receipt v2 retains the complete checkpoint bytes and
+cursor inside a detached native capsule. The ordinary reset and stage
+refusal need only the small reference receipt and no old Python L1
+materialization. Only definite rollback calls the cold recovery
+reader; a failed uncertain-receipt read conservatively retains the
+old references and does not speculate. The existing portable restore
+normalization still receives the explicitly materialized copy on
+that cold path. Native capture encoding remains in C++; the native
+binding requires `HISTORY_RESET_ARCHIVE_ENABLED=2`.

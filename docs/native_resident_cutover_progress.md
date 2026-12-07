@@ -2412,3 +2412,55 @@ Remaining persistence ownership: native reset rollback/recovery
 snapshot transaction and checkpoint/offload orchestration, historical
 timestamp comparison and small reference rendering. Production
 independent resident composition remains incomplete.
+
+## 2026-12-07 — Native reset recovery capsule and cold-only rollback read
+
+Implementation `80792a9e`, isolated build source `6323f68f`.
+The ordinary native reset now returns two independent opaque owned
+values: the authored archive preparation and the complete recovery
+checkpoint. The latter is a uniquely owned immutable native capsule,
+not Python bytes, turn rows or a reference to a live table. Its small
+result-snapshot reference receipt is returned once and reused for
+pre-reset protection and unresolved journal receipts. The captured
+recovery bytes and cursor remain native across the normal reset and
+stage refusal. The C++ table still encodes its complete recovery point
+at capture time; this cut eliminates the cross-runtime transfer and
+eager Python unpack, not that native encoding.
+
+On a definite failed save after reset, the existing rollback converter
+explicitly reads the capsule and materializes the old portable recovery
+DTO. It checks the complete capture extent and source incarnation and
+does not mutate the shell. Uncertain receipt with unavailable read
+instead retains both possible reference sets and leaves recovery
+degraded; it does not speculatively unpack or roll back. The old
+portable restore/normalization remains an explicit cold migration
+debt. New strict `HISTORY_RESET_ARCHIVE_ENABLED=2` rejects the former
+eager-byte receipt; archive outbox ABI remains 10. No new lifecycle
+state machine or disk format.
+
+- Actual extension, turn-table and model-left drivers rebuilt. 313
+  focused pytest passed without skips, including success and stage
+  refusal forbidding a native recovery read, definite failed-save
+  rollback, uncertain receipt/reference retention, source-incarnation
+  mismatch, old receipt rejection and detached capsule reuse after
+  the original table is destroyed. The existing Python table
+  adapter has a bound-method self-cycle; GC collects it independently
+  of the capsule. Cold reads from another thread return the same
+  immutable complete capture. Isolated mypy: 116 sources clean.
+- Eight selected CTests passed; standalone turn-table Memcheck zero
+  errors and definite/indirect/possible loss, 200 reachable bytes.
+- Additional actual extension/capsule Memcheck (CPython 3.13,
+  PYTHONMALLOC=malloc, no added suppressions): the initial unmatched
+  import-only/exercise scripts reported 171,704 vs 172,282 definitely
+  lost bytes. Matched identical scripts with 0 vs 100 capsule
+  creation/read/destruction iterations both reported exactly 172,282
+  definitely lost bytes in 3,137 blocks, zero indirect loss, 432
+  possible bytes, and 949 error contexts. Reachable 172,557 vs 172,757
+  bytes; Valgrind's existing default suppression counts also differ.
+  No incremental definite loss or errors detected in the matched
+  capsule exercise; no claim that the CPython process is leak-free.
+
+Remaining: native recovery import/rollback normalization, deferred
+native capture encoding if appropriate, checkpoint/offload ownership,
+historical timestamp comparison and independent resident composition.
+No full-resident acceptance, remote CI, push or activation.
