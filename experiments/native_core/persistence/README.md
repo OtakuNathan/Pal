@@ -364,3 +364,38 @@ that adapter. The Python caller still supplies the admitted checkpoint
 facts, joins detached diagnostics and offloads the synchronous archive
 service. A standalone FF storage-lane coordinator and retirement of
 the explicit older schema converter remain migration work.
+
+### Asynchronous archive reconciliation on the existing storage lane
+
+`PERSISTENCE_ARCHIVE_LANE_ENABLED=1` adds the typed archive reconcile
+command to the same FF/libuv producer that owns the journal. It does
+not create a second permanent thread. The archive ledger/key owner is
+created lazily on that producer after a nonempty inventory and destroyed
+there when the lane joins. A read-only lane refuses archive mutation.
+Separate typed completion queues and wake descriptors retain the exact
+journal and archive receipt types, with their ticket identity scoped to
+the respective command family. The existing generated JournalSlot relation
+is reused for both. Each admission checks the other slot is idle, and
+normal close prechecks both slots before closing either. The combined
+`ResidentStorageLaneSafety.tla` model and its two expected counterexamples
+check single flight and paired close through the existing pinned
+`check_resident_journal.py` gate. Exact-ticket and physical join guards are
+also tested in the actual driver.
+
+The selected v2 resident's checkpoint archive effect now awaits this
+typed receipt through the existing descriptor adapter. Cancellation
+cannot abandon a physical archive command; completed calendar receipts
+are applied before cancellation or a transport refusal is reported.
+The ordinary current-format reconciliation issues no Python worker
+job. The explicit older-record conversion can still use the cold worker
+adapter and joins it before proceeding. The already acknowledged archive
+facts cross as owning values, not leases or Python callbacks.
+
+Native staging/reset-target publication still uses its existing synchronous
+outbox adapter. The reconciler does not hold a Python lock over an async
+storage join: the archive inventory and exact authenticated revision
+receipts fence every effect. Late staged records not in the captured
+inventory remain pending; a changed or contended record refuses rather
+than silently publishing or retiring. The resident checkpoint writer still
+serializes archive reconciliation requests. This does not yet replace
+the whole Python memory composition or synchronous legacy adapter.

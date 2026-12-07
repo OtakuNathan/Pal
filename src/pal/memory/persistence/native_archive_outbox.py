@@ -276,7 +276,10 @@ class NativeArchiveOutbox:
         if self._binding is None and not self.inventory():
             return Reconciliation(ReconcileStage.COMPLETE, (0, 0, 0, 0), (), None,
                                   ((0, 0, 0, 0, (None, "", False)), False))
-        raw_stage, receipt, joined, pending, membership = self._bind(write=False).reconcile_current((checkpoint, ranges))
+        return self.decode_reconciliation(self._bind(write=False).reconcile_current((checkpoint, ranges)))
+
+    def decode_reconciliation(self, value: ReconcileReceipt) -> Reconciliation:
+        raw_stage, receipt, joined, pending, membership = value
         stage = ReconcileStage(raw_stage)
         entries = self._pending(pending)
         if (stage is ReconcileStage.LEGACY) != (len(entries) == 1) or len(entries) > 1:

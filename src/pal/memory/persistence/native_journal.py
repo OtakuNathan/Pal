@@ -3,15 +3,20 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from typing import Any, Callable, Protocol, cast
+from typing import Any, Callable, Protocol, TypeVar, TYPE_CHECKING, cast
 
-from pal.memory.persistence.contracts import EMPTY_HISTORY_CURSOR, HistoryCursor, NativeHistoryCapture, MemoryMetadataWrite, NativeCheckpointShell
+from pal.memory.persistence.contracts import EMPTY_HISTORY_CURSOR, HistoryCursor, NativeHistoryCapture, MemoryMetadataWrite, NativeCheckpointShell, ArchiveLaneJoin
 from pal.memory.persistence.journal_fence import HEAD_NAME
 from pal.memory.persistence.journal_wire import JournalCode, MappedJournalError, WriteExtent, _pack_native, _unpack_native
+
+if TYPE_CHECKING:
+    from pal.memory.persistence.native_archive_outbox import Checkpoint, ReconcileReceipt
 
 Receipt = tuple[int, int, int, int, int, int, str, bool, bytes]
 AdmissionReceipt = tuple[int, int, int]
 CompletionReceipt = tuple[int, int, bool, Receipt]
+ArchiveCompletionReceipt = tuple[int, int, bool, "ReconcileReceipt"]
+_Reply = TypeVar("_Reply")
 HistoryShellWire = tuple[str, str, str, int, int, str, tuple[tuple[str, str, bytes], ...]]
 
 
@@ -47,6 +52,9 @@ class AsyncBinding(Protocol):
     def submit_history_metadata(self, shell: HistoryShellWire | bytes, capture: object, metadata: MemoryMetadataWrite, rebase: bool) -> AdmissionReceipt: ...
     def submit_reset(self, snapshot: bytes) -> AdmissionReceipt: ...
     def take(self, ticket: int) -> CompletionReceipt: ...
+    def archive_wake_fd(self) -> int: ...
+    def submit_archive(self, value: tuple[Checkpoint, bool]) -> AdmissionReceipt: ...
+    def take_archive(self, ticket: int) -> ArchiveCompletionReceipt: ...
     def close_async(self) -> Receipt: ...
 
 
@@ -68,6 +76,7 @@ class NativeMappedJournalStore:
     def __init__(self, root: Path, module: object, *, read_only: bool = False, history_delta: bool = False, async_mode: bool = False) -> None:
         self.root = root.resolve()
         self.read_only = read_only
+        self.archive_lane_enabled = bool(async_mode and getattr(module, "PERSISTENCE_ARCHIVE_LANE_ENABLED", 0) == 1)
         module = cast(NativeJournalModule, module)
         try:
             enabled = module.PERSISTENCE_V2_ENABLED
@@ -145,17 +154,16 @@ class NativeMappedJournalStore:
             raise MappedJournalError(status, extent=applied, system=system, cleanup=cleanup)
         return changed, payload
 
-    async def _submit(self, send: Callable[[AsyncBinding], AdmissionReceipt]) -> tuple[bool, bytes]:
+    async def _join(self, fd: int, send: Callable[[], AdmissionReceipt],
+                    take: Callable[[int], tuple[int, int, bool, _Reply]]) -> tuple[_Reply, JournalCode, int, bool]:
         if self._reader_active:
             # The owner loop has one descriptor reader. The native slot
             # independently owns admission/receipt authority.
             raise MappedJournalError(JournalCode.BUSY)
-        binding = self._require_async()
         loop = asyncio.get_running_loop()
-        fd = binding.wake_fd()
         if fd < 0:
             raise MappedJournalError(JournalCode.UNAVAILABLE)
-        result: asyncio.Future[CompletionReceipt] = loop.create_future()
+        result: asyncio.Future[tuple[int, int, bool, _Reply]] = loop.create_future()
         ticket = 0
         registered = False
         self._reader_active = True
@@ -164,7 +172,7 @@ class NativeMappedJournalStore:
             if result.done():
                 return
             try:
-                completion = binding.take(ticket)
+                completion = take(ticket)
                 code, _, taken, _ = completion
                 if not taken and JournalCode(code) is JournalCode.OK:
                     return  # A spurious readiness did not consume a ticket.
@@ -179,7 +187,7 @@ class NativeMappedJournalStore:
             # cannot establish its receiving owner must issue no disk work.
             loop.add_reader(fd, ready)
             registered = True
-            code, system, ticket = send(binding)
+            code, system, ticket = send()
             status = JournalCode(code)
             if status is not JournalCode.OK:
                 raise MappedJournalError(status, system=system)
@@ -197,16 +205,32 @@ class NativeMappedJournalStore:
             transport_code = JournalCode(transport)
             if not taken:
                 raise MappedJournalError(transport_code, system=system)
-            value = self._receipt(receipt)
-            if transport_code is not JournalCode.OK:
-                raise MappedJournalError(transport_code, extent=WriteExtent(receipt[2]), system=system)
-            if cancelled:
-                raise asyncio.CancelledError
-            return value
+            return receipt, transport_code, system, cancelled
         finally:
             if registered:
                 loop.remove_reader(fd)
             self._reader_active = False
+
+    async def _submit(self, send: Callable[[AsyncBinding], AdmissionReceipt]) -> tuple[bool, bytes]:
+        binding = self._require_async()
+        receipt, transport, system, cancelled = await self._join(
+            binding.wake_fd(), lambda: send(binding), binding.take)
+        value = self._receipt(receipt)
+        if transport is not JournalCode.OK:
+            raise MappedJournalError(transport, extent=WriteExtent(receipt[2]), system=system)
+        if cancelled:
+            raise asyncio.CancelledError
+        return value
+
+    async def reconcile_archive_async(self, checkpoint: Checkpoint, ranges: bool) -> ArchiveLaneJoin:
+        if not self.archive_lane_enabled or self.read_only:
+            raise MappedJournalError(JournalCode.UNAVAILABLE)
+        binding = self._require_async()
+        receipt, transport, system, cancelled = await self._join(
+            binding.archive_wake_fd(), lambda: binding.submit_archive((checkpoint, ranges)), binding.take_archive)
+        # Do not discard the actual completed receipts on a wake failure or
+        # cancellation. The archive consumer joins them before propagating it.
+        return ArchiveLaneJoin(receipt, int(transport), system, cancelled)
 
     @property
     def path(self) -> Path:

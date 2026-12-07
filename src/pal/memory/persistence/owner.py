@@ -62,6 +62,8 @@ class ResidentHistory:
         if native_async_store is not None and self.store is not native_async_store:
             raise ValueError("native async transport must share the selected journal owner")
         self.native_async_store = native_async_store
+        if native_async_store is not None and archive_outbox is not None and not native_async_store.archive_lane_enabled:
+            raise RuntimeError("native persistence requires the archive storage lane contract")
         self.text_store = ConversationTextJournal(root, timezone_name)
         self.archives = HistoryArchiveStore(root, self.text_store, planner=archive_planner, range_writer=archive_range_writer, outbox=archive_outbox)
         self.archive_error = ""
@@ -277,7 +279,19 @@ class ResidentHistory:
     async def _publish_pending(self, snapshot: dict | NativeCheckpointShell, *, archive: NativeArchiveRows | None = None,
                                native_incarnation: str | None = None) -> bool:
         try:
-            if archive is None:
+            native_lane = self.native_async_store if self.archives.native_preparation else None
+            if native_lane is not None:
+                if archive is None:
+                    await self.archives.reconcile_async(snapshot, send=native_lane.reconcile_archive_async)
+                elif archive.index_mode:
+                    await self.archives.reconcile_async(snapshot, send=native_lane.reconcile_archive_async,
+                        live_ids=archive.require_live_ids(), compact_ids=archive.require_compact_ids(),
+                        native_incarnation=native_incarnation)
+                else:
+                    await self.archives.reconcile_async(snapshot, send=native_lane.reconcile_archive_async,
+                        live_rows=finalize_native_archive_rows(archive.require_rows()),
+                        compact_ids=archive.require_compact_ids(), native_incarnation=native_incarnation)
+            elif archive is None:
                 await asyncio.to_thread(self.archives.reconcile, snapshot)
             else:
                 def reconcile_native() -> None:
@@ -288,7 +302,6 @@ class ResidentHistory:
                         live_rows = finalize_native_archive_rows(archive.require_rows())
                         self.archives.reconcile(snapshot, live_rows=live_rows,
                                                 compact_ids=archive.require_compact_ids(), native_incarnation=native_incarnation)
-
                 await asyncio.to_thread(reconcile_native)
             self.archive_error = ""
             self.status, self.last_error = "saved", ""

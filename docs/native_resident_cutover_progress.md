@@ -3104,3 +3104,41 @@ The older archive schema converter and synchronous storage offload
 still exist; this is the current-format coordinator handoff, not the
 full independent Memory/Resident composition. No optimization
 benchmark, activation, push, external tool execution or remote CI.
+
+## 2026-12-07 — Current archive reconciliation on the journal FF lane
+
+The actual v2 async resident now requires
+`PERSISTENCE_ARCHIVE_LANE_ENABLED=1` when the native outbox is composed.
+One typed reconciliation command runs on the existing FF/libuv journal
+producer; no additional permanent thread. Lazy archive key/ledger binding
+and destruction stay producer-affine. A typed second completion channel
+reuses the prior Jacquard slot and exact ticket/wake receipt contract.
+Journal and archive admissions mutually exclude outstanding physical
+effects; normal close prechecks both. The facade's descriptor join is
+shared by both command families and cancellation or failed notification
+cannot discard an actual calendar receipt. No new execution or
+authorization path. Only explicitly older archive records continue to
+cross the old cold worker adapter, with cancellation also joined there.
+
+158 focused pytest cases passed, no skips, including the complete actual
+packed history checkpoint-to-archive path with/without typed memory
+metadata. Those two new variants fence any Python worker invocation,
+portable snapshot reconstruction and synchronous archive reconciliation.
+The dedicated lane fixtures verify dual admission/close guards, repeated
+cancellation, receipt preservation under an injected transport failure,
+empty/read-only cases and explicit legacy-boundary worker use. Existing
+archive outbox, mapped journal, archive checkpoint/transaction and
+memory metadata regressions pass. Native binding/driver rebuilt and
+standalone CTest passed; contract mypy 120 files. Actual generated
+relation conformance and TLC 18/18 reports (6 safety, 12 expected
+mutants), including the new two-slot composition invariants and
+counterexamples for missing exclusion guard and partial close.
+Memcheck standalone journal driver: zero errors/definite/indirect/
+possible loss, 200 reachable bytes. No performance estimate, live
+activation, push or remote CI.
+
+The synchronous archive staging/reset-target adapter, legacy migration
+and complete MemoryService/Resident composition remain open. This is
+actual removal of the Python worker from the selected current-format
+archive reconciliation, not a claim that all persistence or stages 1/4
+are complete.

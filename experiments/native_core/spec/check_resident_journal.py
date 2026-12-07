@@ -110,6 +110,21 @@ def main() -> int:
             module.write_text(source.replace(before, after, 1))
             (path / "ResidentJournalSlotSafety.cfg").write_text(f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, support_module=slot)
+
+        lane = SPEC / "ResidentStorageLaneSafety.tla"
+        check(lane, lane.stem, support_module=slot)
+        lane_source = lane.read_text()
+        for name, before, after, invariant in (
+            ("archive_without_journal_guard", '  /\\ js="Idle"\n', '  /\\ TRUE\n', "SingleFlight"),
+            ("partial_storage_close", "  /\\ A!Next /\\ ae'=\"Close\"", '  /\\ UNCHANGED <<ars,ae>>', "CloseTogether"),
+        ):
+            path = work / name
+            path.mkdir()
+            assert lane_source.count(before) == 1
+            module = path / lane.name
+            module.write_text(lane_source.replace(before, after, 1))
+            (path / lane.with_suffix(".cfg").name).write_text(f"SPECIFICATION Spec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, support_module=slot)
     return 0
 
 

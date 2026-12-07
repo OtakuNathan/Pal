@@ -1,6 +1,7 @@
 #pragma once
 #include "journal.hpp"
 #include "async_slot.hpp"
+#include "pal_native/archive_outbox.hpp"
 #include "../execution/owner_cell.hpp"
 #include "../detail/blocking_replies.hpp"
 #if __has_include(<flux_foundry/executor/uv_executor.h>)
@@ -12,6 +13,7 @@
 #include <semaphore>
 
 namespace pal::native_v1::persistence {
+using ArchiveTaken = TypedTaken<archive_outbox::ReconcileReceipt>;
 // Dedicated FF storage lane: disk fsync and mmap replay cannot stall the
 // resident or execution owner. All journal values and the scoped Lease
 // authority live on this single consumer. Producer holds only a receipt.
@@ -24,8 +26,14 @@ class Lane {
     Key key;
     bool read_only;
   };
+  const std::string archive_root_;
+  const bool archive_allowed_;
   std::optional<Start> start_;
   std::unique_ptr<AsyncTransport> async_;
+  std::unique_ptr<TypedAsyncTransport<archive_outbox::ReconcileReceipt>> archive_async_;
+  // Created and destroyed only on the storage producer lane, on demand.
+  std::unique_ptr<archive_outbox::Owner> archive_owner_;
+
   ::pal::native_v1::detail::BlockingReplies<32, 256> replies_;
   uv_loop_t loop_{};
   uv_thread_t thread_{};
@@ -54,6 +62,7 @@ class Lane {
     init_ = {};
     ready_.release();
     (void)uv_run(&loop_, UV_RUN_DEFAULT);
+    archive_owner_.reset();
     cell_->write([](Journal& journal) { journal.close(); });
     cell_.reset();
     if(uv_loop_close(&loop_) != 0) std::fputs("native journal FF loop close failed\n", stderr);
@@ -72,7 +81,11 @@ class Lane {
   }
   template <class F> Admission submit(F fn) noexcept {
     if(!init_.ok()) return {init_};
-    if(!async_) return {{Code::unavailable}};
+    if(!async_ || !archive_async_) return {{Code::unavailable}};
+    // Both command families share one producer. Admit only one outstanding
+    // physical effect, so either receiver owns the entire exact join.
+    auto archive_idle = archive_async_->preview();
+    if(!archive_idle.failure.ok()) return archive_idle;
     auto admission = async_->preview();
     if(!admission.failure.ok()) return admission;
     auto ticket = admission.ticket;
@@ -89,7 +102,7 @@ class Lane {
 
 public:
   Lane(std::string root, Key key, bool read_only, bool async_mode = false)
-      : start_(Start{std::move(root), std::move(key), read_only}), replies_(async_mode ? 0 : 32) {
+      : archive_root_(root), archive_allowed_(!read_only), start_(Start{std::move(root), std::move(key), read_only}), replies_(async_mode ? 0 : 32) {
     if(!async_mode && !replies_) {
       init_.system = UV_ENOMEM;
       return;
@@ -97,6 +110,9 @@ public:
     if(async_mode) {
       async_ = std::make_unique<AsyncTransport>();
       init_ = async_->status();
+      if(!init_.ok()) return;
+      archive_async_ = std::make_unique<TypedAsyncTransport<archive_outbox::ReconcileReceipt>>();
+      init_ = archive_async_->status();
       if(!init_.ok()) return;
       init_ = {Code::unavailable};
     }
@@ -117,6 +133,7 @@ public:
       if(uv_thread_join(&thread_) != 0) std::terminate();
     }
     if(async_) async_->after_producer_join();
+    if(archive_async_) archive_async_->after_producer_join();
   }
   [[nodiscard]] Reply read(SnapshotReadView view = SnapshotReadView::durable) noexcept {
     return dispatch([view](Journal& journal) { return journal.read(view); });
@@ -158,7 +175,45 @@ public:
   }
   [[nodiscard]] int wake_fd() const noexcept { return async_ && init_.ok() ? async_->fd() : -1; }
   [[nodiscard]] Taken take(JournalNumber ticket) noexcept { return async_ && init_.ok() ? async_->take(ticket) : Taken{{Code::unavailable}}; }
-  [[nodiscard]] Failure close_async() noexcept { return async_ ? async_->close() : Failure{Code::unavailable}; }
+  [[nodiscard]] Admission submit_archive(archive_outbox::ReconcileQuery query) noexcept {
+    if(!init_.ok()) return {init_};
+    if(!archive_allowed_ || !async_ || !archive_async_) return {{Code::unavailable}};
+    auto journal_idle = async_->preview();
+    if(!journal_idle.failure.ok()) return journal_idle;
+    auto admission = archive_async_->preview();
+    if(!admission.failure.ok()) return admission;
+    auto ticket = admission.ticket;
+    Task task{[this, ticket, input = std::move(query)]() mutable noexcept {
+      archive_outbox::ReconcileReceipt result;
+      if(!archive_owner_) {
+        auto found = archive_outbox::inventory(archive_root_);
+        if(found.receipt.code != archive_outbox::Code::ok) result = {archive_outbox::ReconcileStage::admission, found.receipt};
+        else if(!found.names.empty()) {
+          auto candidate = std::make_unique<archive_outbox::Owner>(archive_root_, false);
+          auto status = candidate->status();
+          if(status.code != archive_outbox::Code::ok) result = {archive_outbox::ReconcileStage::admission, status};
+          else archive_owner_ = std::move(candidate);
+        }
+      }
+      if(archive_owner_) result = archive_owner_->reconcile_current(std::move(input));
+      archive_async_->complete(ticket, std::move(result));
+    }};
+    if(executor_->try_dispatch_batch(&task, 1) != 1) return {{Code::busy}};
+    if(!archive_async_->admit(ticket)) std::terminate();
+    return admission;
+  }
+  [[nodiscard]] int archive_wake_fd() const noexcept { return archive_async_ && init_.ok() ? archive_async_->fd() : -1; }
+  [[nodiscard]] ArchiveTaken take_archive(JournalNumber ticket) noexcept {
+    return archive_async_ && init_.ok() ? archive_async_->take(ticket) : ArchiveTaken{{Code::unavailable}};
+  }
+  [[nodiscard]] Failure close_async() noexcept {
+    if(!async_ || !archive_async_) return {Code::unavailable};
+    auto journal = async_->can_close(), archive = archive_async_->can_close();
+    if(!journal.ok()) return journal;
+    if(!archive.ok()) return archive;
+    if(auto closed = async_->close(); !closed.ok()) return closed;
+    return archive_async_->close();
+  }
   [[nodiscard]] Failure status() const noexcept { return init_; }
 };
 }

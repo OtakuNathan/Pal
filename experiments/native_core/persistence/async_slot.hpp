@@ -19,11 +19,12 @@ struct Admission {
   Failure failure{};
   JournalNumber ticket{};
 };
-struct Taken {
+template <class Value> struct TypedTaken {
   Failure transport{};
   bool ready = false;
-  Reply reply{};
+  Value reply{};
 };
+using Taken = TypedTaken<Reply>;
 struct SlotMachine final : jacquard::ResidentJournalSlot::Machine<SlotMachine> {
   struct Rules {
     template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, SlotMachine&) const noexcept { return true; }
@@ -58,6 +59,7 @@ public:
     pending_ = {};
     return true;
   }
+  Failure can_close() const noexcept { return phase_.state() == SlotMachine::State::Running ? Failure{Code::busy} : Failure{}; }
   Failure close() noexcept {
     if(phase_.state() == SlotMachine::State::Closed) return {};
     if(phase_.state() != SlotMachine::State::Idle) return {Code::busy};
@@ -122,10 +124,10 @@ public:
     }
   }
 };
-class AsyncTransport {
+template <class Value> class TypedAsyncTransport {
   struct Complete {
     JournalNumber ticket;
-    Reply reply;
+    Value reply;
   };
   static_assert(std::is_nothrow_move_constructible_v<Complete>);
   const std::thread::id owner_ = std::this_thread::get_id();
@@ -147,14 +149,14 @@ public:
   }
   // The FF producer owns the completion value until the bounded queue
   // accepts it. Neither producer nor queue borrows any owner Lease.
-  void complete(JournalNumber ticket, Reply reply) noexcept {
+  void complete(JournalNumber ticket, Value reply) noexcept {
     if(!receipts_.try_emplace(Complete{ticket, std::move(reply)})) {
       std::fputs("native journal completion credit violated\n", stderr);
       std::terminate();
     }
     wake_.notify();
   }
-  Taken take(JournalNumber ticket) noexcept {
+  TypedTaken<Value> take(JournalNumber ticket) noexcept {
     if(!on_owner()) return {{Code::unavailable}};
     auto match = slot_.read([ticket](Slot const& slot) { return slot.match(ticket); });
     if(!match.ok()) return {match};
@@ -179,6 +181,10 @@ public:
     }
     return {signal.failure, true, std::move(owned.reply)};
   }
+  Failure can_close() const noexcept {
+    if(!on_owner()) return {Code::unavailable};
+    return slot_.read([](Slot const& slot) { return slot.can_close(); });
+  }
   Failure close() noexcept {
     if(!on_owner()) return {Code::unavailable};
     return slot_.write([](Slot& slot) { return slot.close(); });
@@ -195,4 +201,5 @@ public:
     }
   }
 };
+using AsyncTransport = TypedAsyncTransport<Reply>;
 }

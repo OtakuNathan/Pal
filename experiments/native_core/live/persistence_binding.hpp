@@ -85,6 +85,14 @@ public:
     Unlock unlock;
     return lane_ ? lane_->take(ticket) : Taken{initial_failure_};
   }
+  int archive_wake_fd() const noexcept { return lane_ ? lane_->archive_wake_fd() : -1; }
+  Admission submit_archive(::pal::native_v1::persistence::archive_outbox::ReconcileQuery query) noexcept {
+    return lane_ ? lane_->submit_archive(std::move(query)) : Admission{initial_failure_};
+  }
+  ::pal::native_v1::persistence::ArchiveTaken take_archive(Number ticket) noexcept {
+    Unlock unlock;
+    return lane_ ? lane_->take_archive(ticket) : ::pal::native_v1::persistence::ArchiveTaken{initial_failure_};
+  }
   Reply close_async() noexcept { return {lane_ ? lane_->close_async() : initial_failure_}; }
   Reply save(Packed value, bool rebase) noexcept {
     Unlock unlock;

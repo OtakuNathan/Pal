@@ -1,21 +1,23 @@
 """Encrypted archive handoffs, reconciled only at compact/reset boundaries."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
 from pathlib import Path
 import threading
-from typing import Any, Sequence
+from typing import Any, Sequence, Awaitable, Callable
 
 from pal.foundation.encryption import EncryptedJsonEnvelopeCodec
 from pal.memory.persistence.checkpoint import atomic_json
-from pal.memory.persistence.contracts import NativeCheckpointShell
+from pal.memory.persistence.journal_wire import JournalCode, MappedJournalError
+from pal.memory.persistence.contracts import NativeCheckpointShell, ArchiveLaneJoin
 from pal.memory.persistence.conversation import ConversationTextJournal, records_from_memory_payload
 from pal.memory.persistence.migration import migrate_history
 from pal.memory.persistence.native_archive_plan import ArchiveDecision, ArchiveDisposition, NativeArchivePlanner, RecordKey
 from pal.memory.persistence.native_archive_range import NativeArchiveBatchWriter, accept_membership
-from pal.memory.persistence.native_archive_outbox import NativeArchiveOutbox, OutboxMode, OutboxState, TaskStage, ReconcileStage, DailyReceipt, PendingArchive, Checkpoint
+from pal.memory.persistence.native_archive_outbox import NativeArchiveOutbox, OutboxMode, OutboxState, TaskStage, ReconcileStage, DailyReceipt, PendingArchive, Checkpoint, Reconciliation
 
 
 def _sync_directory(path: Path) -> None:
@@ -180,6 +182,36 @@ class HistoryArchiveStore:
         path.unlink()
         _sync_directory(self.directory)
 
+    @staticmethod
+    def _reconciliation_facts(snapshot: dict | NativeCheckpointShell, live_rows: list[dict] | None,
+                              live_ids: frozenset[str] | None, compact_ids: frozenset[str] | None,
+                              native_incarnation: str | None) -> tuple[str, set[RecordKey], frozenset[Any]]:
+        payload = memory_payload(snapshot)
+        if native_incarnation is not None:
+            if "history_root" in payload or (live_rows is None and live_ids is None):
+                raise ValueError("archive reconciliation has conflicting or incomplete native root facts")
+            incarnation = native_incarnation
+        else:
+            incarnation = payload["history_root"]["incarnation"]
+        if live_rows is not None and live_ids is not None:
+            raise ValueError("archive reconciliation has conflicting live captures")
+        if live_rows is None and live_ids is None:
+            if compact_ids is not None:
+                raise ValueError("archive summary index has no matching row capture")
+            live = record_keys(payload)
+            compact_ids = frozenset(
+                message.get("metadata", {}).get("conversation_history", {}).get("compact_op_id")
+                for turn in payload["l1_turns"] for message in turn["messages"]
+                if message.get("semantic_kind") == "runtime_context_summary"
+            )
+        else:
+            if compact_ids is None:
+                raise ValueError("archive row capture has no matching summary index")
+            live = ({(incarnation, identity) for identity in live_ids} if live_ids is not None else
+                    {(incarnation, row["message_id"]) for row in live_rows or ()})
+        assert compact_ids is not None
+        return incarnation, live, compact_ids
+
     def reconcile(self, snapshot: dict | NativeCheckpointShell, *, live_rows: list[dict] | None = None,
                   live_ids: frozenset[str] | None = None,
                   compact_ids: frozenset[str] | None = None,
@@ -191,29 +223,8 @@ class HistoryArchiveStore:
         the only remaining copy. No caller runs this during ordinary saves.
         """
         with self._lock:
-            payload = memory_payload(snapshot)
-            if native_incarnation is not None:
-                if "history_root" in payload or (live_rows is None and live_ids is None):
-                    raise ValueError("archive reconciliation has conflicting or incomplete native root facts")
-                incarnation = native_incarnation
-            else:
-                incarnation = payload["history_root"]["incarnation"]
-            if live_rows is not None and live_ids is not None:
-                raise ValueError("archive reconciliation has conflicting live captures")
-            if live_rows is None and live_ids is None:
-                if compact_ids is not None:
-                    raise ValueError("archive summary index has no matching row capture")
-                live = record_keys(payload)
-                compact_ids = frozenset(
-                    message.get("metadata", {}).get("conversation_history", {}).get("compact_op_id")
-                    for turn in payload["l1_turns"] for message in turn["messages"]
-                    if message.get("semantic_kind") == "runtime_context_summary"
-                )
-            else:
-                if compact_ids is None:
-                    raise ValueError("archive row capture has no matching summary index")
-                live = ({(incarnation, identity) for identity in live_ids} if live_ids is not None else
-                        {(incarnation, row["message_id"]) for row in live_rows or ()})
+            incarnation, live, compact_ids = self._reconciliation_facts(
+                snapshot, live_rows, live_ids, compact_ids, native_incarnation)
             if self._outbox is not None:
                 self._reconcile_native(incarnation, live, compact_ids)
                 return
@@ -301,36 +312,76 @@ class HistoryArchiveStore:
         if stage is not TaskStage.COMPLETE:
             raise ValueError("native archive task failure returned a successful outbox receipt")
 
+    def _accept_reconciliation(self, result: Reconciliation) -> PendingArchive | None:
+        assert self._outbox is not None
+        for daily in result.joined:
+            self._accept_calendar(daily)
+        stage = result.stage
+        if stage is ReconcileStage.COMPLETE:
+            self._outbox._check(result.receipt)
+            return None
+        if stage is ReconcileStage.LEGACY:
+            self._outbox._check(result.receipt)
+            assert result.legacy is not None
+            return result.legacy
+        if stage is ReconcileStage.OVERLAP:
+            raise ValueError("committed history archive still overlaps working dialogue")
+        if stage is ReconcileStage.RANGE_CONTRACT:
+            raise ValueError("unsupported archive range publication contract")
+        if stage is ReconcileStage.MEMBERSHIP:
+            if not accept_membership(result.membership):
+                raise ValueError("history archive ownership cannot be established")
+            raise ValueError("native archive membership refusal returned success")
+        if stage is ReconcileStage.CALENDAR:
+            raise ValueError("native archive reconciliation returned a successful failed calendar receipt")
+        self._outbox._check(result.receipt, committed=stage in (ReconcileStage.PROMOTION, ReconcileStage.RETIRE))
+        raise ValueError("native archive reconciliation refusal returned success")
+
     def _reconcile_native(self, incarnation: str, live: set[RecordKey], compact_ids: frozenset[Any]) -> None:
         assert self._outbox is not None
         checkpoint = self._outbox.checkpoint(incarnation, live, compact_ids)
         while True:
-            result = self._outbox.reconcile_current(checkpoint, ranges=self._range_writer is not None)
-            for daily in result.joined:
-                self._accept_calendar(daily)
-            stage = result.stage
-            if stage is ReconcileStage.COMPLETE:
-                self._outbox._check(result.receipt)
+            entry = self._accept_reconciliation(self._outbox.reconcile_current(checkpoint, ranges=self._range_writer is not None))
+            if entry is None:
                 return
-            if stage is ReconcileStage.LEGACY:
-                self._outbox._check(result.receipt)
-                assert result.legacy is not None
-                self._reconcile_legacy_entry(result.legacy, checkpoint, live)
-                # An explicitly old durable record was retired. The native
-                # owner now classifies the remaining inventory again.
-                continue
-            if stage is ReconcileStage.OVERLAP:
-                raise ValueError("committed history archive still overlaps working dialogue")
-            if stage is ReconcileStage.RANGE_CONTRACT:
-                raise ValueError("unsupported archive range publication contract")
-            if stage is ReconcileStage.MEMBERSHIP:
-                if not accept_membership(result.membership):
-                    raise ValueError("history archive ownership cannot be established")
-                raise ValueError("native archive membership refusal returned success")
-            if stage is ReconcileStage.CALENDAR:
-                raise ValueError("native archive reconciliation returned a successful failed calendar receipt")
-            self._outbox._check(result.receipt, committed=stage in (ReconcileStage.PROMOTION, ReconcileStage.RETIRE))
-            raise ValueError("native archive reconciliation refusal returned success")
+            self._reconcile_legacy_entry(entry, checkpoint, live)
+
+    async def reconcile_async(self, snapshot: dict | NativeCheckpointShell, *,
+                              send: Callable[[Checkpoint, bool], Awaitable[ArchiveLaneJoin]],
+                              live_rows: list[dict] | None = None, live_ids: frozenset[str] | None = None,
+                              compact_ids: frozenset[str] | None = None, native_incarnation: str | None = None) -> None:
+        if self._outbox is None:
+            raise RuntimeError("archive lane requires the native outbox contract")
+        incarnation, live, compact_ids = self._reconciliation_facts(
+            snapshot, live_rows, live_ids, compact_ids, native_incarnation)
+        checkpoint = self._outbox.checkpoint(incarnation, live, compact_ids)
+        while True:
+            joined = await send(checkpoint, self._range_writer is not None)
+            entry = self._accept_reconciliation(self._outbox.decode_reconciliation(joined.receipt))
+            if joined.transport_code != JournalCode.OK:
+                raise MappedJournalError(JournalCode(joined.transport_code), system=joined.system)
+            if joined.cancelled:
+                raise asyncio.CancelledError
+            if entry is None:
+                return
+            # Only an explicitly older durable record crosses this cold
+            # adapter. The ordinary calendar operation does not use Python
+            # worker threads. The existing outer checkpoint shield joins it.
+            def legacy() -> None:
+                with self._lock:
+                    self._reconcile_legacy_entry(entry, checkpoint, live)
+            task = asyncio.create_task(asyncio.to_thread(legacy))
+            cancelled = False
+            while True:
+                try:
+                    await asyncio.shield(task)
+                    break
+                except asyncio.CancelledError:
+                    if task.cancelled():
+                        raise
+                    cancelled = True
+            if cancelled:
+                raise asyncio.CancelledError
 
     def _reconcile_legacy_entry(self, entry: PendingArchive, checkpoint: Checkpoint, live: set[RecordKey]) -> None:
         """Retained explicit on-disk migration for pre-calendar archive schemas."""

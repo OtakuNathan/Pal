@@ -115,4 +115,12 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::Taken> {
                                                     converter<::pal::native_v1::persistence::Reply>::to(ctx, value.reply)));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::persistence::ArchiveTaken> {
+  using Value = ::pal::native_v1::persistence::ArchiveTaken;
+  static PyObject* to(context_t& ctx, Value value) {
+    return history_py_detail::checked(
+        Py_BuildValue("(iiON)", static_cast<int>(value.transport.code), value.transport.system, value.ready ? Py_True : Py_False,
+                      converter<::pal::native_v1::persistence::archive_outbox::ReconcileReceipt>::to(ctx, std::move(value.reply))));
+  }
+};
 }

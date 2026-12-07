@@ -1123,6 +1123,15 @@ BEGIN_CLASS(pal_live, AsyncResidentJournal)
     BEGIN_MEMBER_CALLABLE_GROUP(take)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Taken, ::pal::native_v1::persistence::JournalNumber)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(archive_wake_fd)
+        DECL_MEMBER_FUNCTION(int)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(submit_archive)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission, ::pal::native_v1::persistence::archive_outbox::ReconcileQuery)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(take_archive)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::ArchiveTaken, ::pal::native_v1::persistence::JournalNumber)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(close_async)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply)
     END_MEMBER_CALLABLE_GROUP

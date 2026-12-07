@@ -261,7 +261,21 @@ class NativeResidentJournalPort(ResidentJournalPort, Protocol):
     def save_history(self, shell: NativeCheckpointShell | dict[str, Any], capture: NativeHistoryCapture, *, rebase: bool = False) -> bool: ...
 
 
+if TYPE_CHECKING:
+    from pal.memory.persistence.native_archive_outbox import Checkpoint, ReconcileReceipt
+
+
+@dataclass(frozen=True)
+class ArchiveLaneJoin:
+    receipt: ReconcileReceipt
+    transport_code: int
+    system: int
+    cancelled: bool
+
+
 class AsyncResidentJournalPort(NativeResidentJournalPort, Protocol):
+    archive_lane_enabled: bool
+    async def reconcile_archive_async(self, checkpoint: Checkpoint, ranges: bool) -> ArchiveLaneJoin: ...
     async def read_async(self) -> dict[str, Any] | None: ...
     async def read_recovery_async(self) -> dict[str, Any] | None: ...
     async def save_async(self, snapshot: dict[str, Any], *, rebase: bool = False) -> bool: ...

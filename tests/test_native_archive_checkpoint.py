@@ -184,10 +184,10 @@ def test_archive_refusal_is_not_a_checkpoint_save_failure(tmp_path, monkeypatch)
     assert instance.history.archive_error == "ValueError: resident history archive failed"
 
 
-@pytest.mark.parametrize("async_mode", [False, True])
+@pytest.mark.parametrize("async_mode,native_outbox", [(False, False), (True, False), (True, True)])
 @pytest.mark.parametrize("typed_metadata", [False, True])
 def test_native_archive_save_uses_packed_capture_and_retains_journal_cursor(
-    native_module, table_factory, tmp_path, monkeypatch, async_mode, typed_metadata,
+    native_module, table_factory, tmp_path, monkeypatch, async_mode, typed_metadata, native_outbox,
 ):
     from pal.memory.persistence.native_archive_plan import NativeArchivePlanner
     from pal.memory.persistence.native_journal import NativeMappedJournalStore
@@ -230,10 +230,20 @@ def test_native_archive_save_uses_packed_capture_and_retains_journal_cursor(
     context = SimpleNamespace(require_port=lambda _: memory,
                               execution_runtime=SimpleNamespace(result_snapshots=snapshots))
     store = NativeMappedJournalStore(tmp_path, native_module, history_delta=True, async_mode=async_mode)
+    range_writer = outbox = None
+    if native_outbox:
+        from pal.memory.persistence.native_archive_range import NativeArchiveBatchWriter
+        from pal.memory.persistence.native_archive_outbox import NativeArchiveOutbox
+        layout = tmp_path / "data/core/history-layout.json"
+        layout.parent.mkdir(parents=True, exist_ok=True)
+        layout.write_text('{"schema_version":1,"phase":"done"}')
+        range_writer = NativeArchiveBatchWriter(tmp_path, native_module)
+        outbox = NativeArchiveOutbox(tmp_path, native_module)
     owner = ResidentHistory(tmp_path, context, [], coordinator=coordinator, spec_hash=lambda: "spec",
                             journal_store=store, native_history_store=store,
                             native_async_store=store if async_mode else None,
-                            archive_planner=NativeArchivePlanner(native_module))
+                            archive_planner=NativeArchivePlanner(native_module),
+                            archive_range_writer=range_writer, archive_outbox=outbox)
     from tests.test_native_archive_plan import batch
     staged = batch("packed-op", incarnation, ["archived-id"])
     owner.archives.stage(staged)
@@ -245,6 +255,10 @@ def test_native_archive_save_uses_packed_capture_and_retains_journal_cursor(
     monkeypatch.setattr("pal.memory.persistence.owner.snapshot_references", forbidden)
     monkeypatch.setattr("pal.memory.persistence.owner.finalize_native_archive_rows", forbidden)
     monkeypatch.setattr(owner, "_save_async", forbidden)
+    if native_outbox:
+        monkeypatch.setattr(owner.archives, "reconcile", forbidden)
+        monkeypatch.setattr(outbox, "reconcile_current", forbidden)
+        monkeypatch.setattr(asyncio, "to_thread", forbidden)
     from pal.memory.persistence.contracts import NativeCheckpointShell, RuntimeSnapshotIdentity
     monkeypatch.setattr(NativeCheckpointShell, "portable_snapshot", forbidden)
     monkeypatch.setattr(RuntimeSnapshotIdentity, "to_dict", forbidden)

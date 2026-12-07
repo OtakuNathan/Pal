@@ -211,6 +211,7 @@ int main() {
     auto submitted = lane.submit_read();
     check(submitted.failure.ok() && submitted.ticket.value);
     check(lane.submit_save(packed(value), false).failure.code == Code::busy);
+    check(lane.submit_archive({{"inc", {}, {}}, true}).failure.code == Code::busy);
     check(lane.close_async().code == Code::busy);
     check(lane.take({submitted.ticket.value + 1}).transport.code == Code::stale);
     std::thread foreign([&] { check(lane.submit_read().failure.code == Code::unavailable); });
@@ -231,8 +232,24 @@ int main() {
     auto write = lane.submit_save(packed(value), false);
     check(write.failure.ok() && write.ticket.value != submitted.ticket.value);
     check(join(write.ticket).sequence == 10);
+    // Archive jobs join the same FF producer and independently typed
+    // receipt. A pending archive excludes journal admission and close.
+    auto archive = lane.submit_archive({{"inc", {}, {}}, true});
+    check(archive.failure.ok() && lane.archive_wake_fd() >= 0);
+    check(lane.submit_read().failure.code == Code::busy);
+    check(lane.close_async().code == Code::busy);
+    check(lane.take_archive({archive.ticket.value + 1}).transport.code == Code::stale);
+    pollfd archive_descriptor{lane.archive_wake_fd(), POLLIN, 0};
+    check(::poll(&archive_descriptor, 1, 5000) == 1);
+    auto archived = lane.take_archive(archive.ticket);
+    check(archived.transport.ok() && archived.ready && archived.reply.stage == archive_outbox::ReconcileStage::complete);
+    check(lane.take_archive(archive.ticket).transport.code == Code::stale);
+    auto again = lane.submit_read();
+    check(again.failure.ok() && join(again.ticket).sequence == 10);
+
     check(lane.close_async().ok() && lane.close_async().ok());
     check(lane.submit_read().failure.code == Code::unavailable);
+    check(lane.submit_archive({{"inc", {}, {}}, true}).failure.code == Code::unavailable);
   }
   // Malformed/deep/binary MessagePack fails without throwing or aborting.
   check(!decode_value(Bytes{0x81, 0xa1, 'x', 0xc4, 1, 0}).failure.ok());
