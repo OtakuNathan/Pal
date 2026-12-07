@@ -189,6 +189,16 @@ struct TablePrepared {
   TableNumber ticket;
   std::vector<std::uint64_t> tokens;
 };
+// Passive index of the compact summary selected by the published table.
+struct SummaryIdentity {
+  std::string turn_id, source_id;
+  std::uint64_t token{};
+  std::size_t position{};
+};
+struct TableSummaryIdentity {
+  TableOutcome outcome;
+  SummaryIdentity value;
+};
 struct TableColdPrepared {
   TableOutcome outcome;
   TableNumber ticket;
@@ -977,12 +987,30 @@ class TurnTable final {
     std::size_t count;
     std::uint64_t token;
   };
+  [[nodiscard]] static SummaryIdentity summary_in(Record const& record) {
+    SummaryIdentity result{record.turn.id, {}, record.token};
+    for(std::size_t i = 0; i < record.turn.messages->size(); ++i) {
+      auto const& message = (*record.turn.messages)[i];
+      if(message.semantic_kind != "runtime_context_summary") continue;
+      std::string rendered;
+      for(auto const& part : message.parts) {
+        if(auto* text = std::get_if<ir::Text>(&part)) rendered += text->text;
+        else if(auto* value = std::get_if<ir::ToolResult>(&part)) rendered += value->content;
+      }
+      if(text::strip(std::move(rendered)).empty() && !(message.replay && message.replay->payload.contains("_pal_compaction"))) continue;
+      result.source_id = message.message_id;
+      result.position = i;
+      break;
+    }
+    return result;
+  }
   struct Data {
     std::list<Record> records;
     std::map<std::string, std::list<Record>::iterator, std::less<>> index;
     std::map<std::string, std::size_t, std::less<>> successes;
     std::map<std::string, Preamble, std::less<>> preambles;
     std::size_t legacy_candidates = 0;
+    SummaryIdentity summary;
   };
   struct Candidate {
     TableChange kind;
@@ -1411,6 +1439,17 @@ public:
   explicit TurnTable(TableNumber initial = {}) noexcept : epoch_(initial.value) {}
   TurnTable(TurnTable const&) = delete;
   TurnTable& operator=(TurnTable const&) = delete;
+  [[nodiscard]] TableSummaryIdentity summary_identity() const {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    auto result = current_.summary;
+    if(result.turn_id.empty()) return {{}, std::move(result)};
+    auto record = current_.index.find(result.turn_id);
+    if(record == current_.index.end()) return {{TableCode::schema, "missing summary owner record"}};
+    // Direct active-record mutations may change its token without replacing
+    // a table node. Re-read that exact record only, never the settled range.
+    if(record->second->token != result.token) result = summary_in(*record->second);
+    return {{}, std::move(result)};
+  }
   [[nodiscard]] TableIdRange index_range(RecordRange range) const {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
     auto total = current_.records.size();
@@ -2542,8 +2581,8 @@ private:
       if(run_id == abandoned->end() || !run_id->is_string() || run_id->get_ref<std::string const&>().empty())
         return invalid("memory runtime snapshot history_root abandoned_run is invalid");
     }
-    return prepare_restored_stamp_data(data, original,
-                                       {incarnation->get<std::string>(), cut_id->get<std::string>(), *whole, *intra, *revision, *generation}, full_inventory);
+    return prepare_restored_stamp_data(data, original, {incarnation->get<std::string>(), cut_id->get<std::string>(), *whole, *intra, *revision, *generation},
+                                       full_inventory);
   }
 
 public:
@@ -2974,6 +3013,11 @@ private:
     if(!next_ticket_ || !next_token_ || epoch_ == max || count - std::size_t(count != 0) > max - next_token_)
       return {{TableCode::exhausted, "turn identity exhausted"}, {}, {}};
     Data data;
+    if(kind != TableChange::replace_all) {
+      auto summary = summary_identity();
+      if(!summary.outcome) return {summary.outcome, {}, {}};
+      data.summary = std::move(summary.value);
+    }
     std::vector<std::uint64_t> tokens;
     tokens.reserve(count);
     for(std::size_t i = 0; i < count; ++i) {
@@ -2997,6 +3041,12 @@ private:
         inherit_active_runs(*previous->second, *node);
       }
       for(auto const& alias : node->successful_tools) ++data.successes[alias];
+      if(kind == TableChange::replace) {
+        if(data.summary.turn_id == node->turn.id) data.summary = summary_in(*node);
+      } else if(data.summary.source_id.empty()) {
+        auto summary = summary_in(*node);
+        if(!summary.source_id.empty()) data.summary = std::move(summary);
+      }
       data.index.emplace(node->turn.id, node);
       tokens.push_back(token);
     }
@@ -3087,23 +3137,6 @@ private:
       auto row = std::get<cold_record::Record>(std::move(decoded));
       auto tracking = row.metadata.find("conversation_tracking");
       if(tracking != row.metadata.end() && visibility::truthy(*tracking)) receipt.conversation_turns.push_back(row.id);
-      if(receipt.summary_turn.empty()) {
-        for(auto const& message : *row.messages) {
-          if(message.semantic_kind != "runtime_context_summary") continue;
-          std::string rendered;
-          for(auto const& part : message.parts) {
-            if(auto* text = std::get_if<ir::Text>(&part)) rendered += text->text;
-            else if(auto* result = std::get_if<ir::ToolResult>(&part)) rendered += result->content;
-          }
-          if(text::strip(std::move(rendered)).empty() && !(message.replay && message.replay->payload.contains("_pal_compaction"))) continue;
-          auto value = ir::encode_message(message);
-          if(auto* error = std::get_if<ir::Error>(&value)) return table_error(*error);
-          receipt.summary_turn = row.id;
-          receipt.summary_message = std::get<ir::Json>(std::move(value)).dump();
-          receipt.summary_metadata = row.metadata.dump();
-          break;
-        }
-      }
       auto state = row.state == "active"        ? TurnState::active
                    : row.state == "settled"     ? TurnState::settled
                    : row.state == "interrupted" ? TurnState::interrupted
@@ -3111,6 +3144,25 @@ private:
       return validate_turn({std::move(row.id), state, row.revision, std::move(row.metadata), std::move(row.messages)});
     });
     if(!prepared.outcome) return {prepared.outcome};
+    auto pending = pending_.find(prepared.ticket.value);
+    if(pending == pending_.end()) return {{TableCode::wrong_ticket, "missing cold history candidate"}};
+    auto const& summary = pending->second.data.summary;
+    if(!summary.source_id.empty()) {
+      auto record = pending->second.data.index.find(summary.turn_id);
+      if(record == pending->second.data.index.end()) {
+        auto discarded = abort(prepared.ticket);
+        return {discarded ? TableOutcome{TableCode::schema, "missing cold summary record"} : discarded};
+      }
+      auto encoded = ir::encode_message((*record->second->turn.messages)[summary.position]);
+      if(auto* error = std::get_if<ir::Error>(&encoded)) {
+        auto failure = table_error(*error);
+        auto discarded = abort(prepared.ticket);
+        return {discarded ? failure : discarded};
+      }
+      receipt.summary_turn = summary.turn_id;
+      receipt.summary_message = std::get<ir::Json>(std::move(encoded)).dump();
+      receipt.summary_metadata = record->second->turn.metadata.dump();
+    }
     receipt.ticket = prepared.ticket;
     receipt.tokens = std::move(prepared.tokens);
     return receipt;
@@ -3151,8 +3203,7 @@ public:
   // The table owns the detached values and uses the very same cold record
   // and cut validation as its explicit legacy text adapter.
   [[nodiscard]] TableColdSnapshotPrepared prepare_cold_snapshot_value(ir::Json payload, std::string repair_root) {
-    if(!payload.is_array() || payload.size() != 2 || !payload[0].is_array())
-      return {{{TableCode::schema, "invalid packed cold history inventory"}}, {}};
+    if(!payload.is_array() || payload.size() != 2 || !payload[0].is_array()) return {{{TableCode::schema, "invalid packed cold history inventory"}}, {}};
     std::optional<ir::Json> root;
     if(!payload[1].is_null()) root.emplace(std::move(payload[1]));
     return prepare_cold_snapshot_values(std::move(payload[0]), std::move(repair_root), std::move(root));
@@ -3913,6 +3964,10 @@ public:
       node->protocol = std::move(value.protocol);
       index_record(*node);
       for(auto const& alias : node->successful_tools) ++data.successes[alias];
+      if(data.summary.source_id.empty()) {
+        auto summary = summary_in(*node);
+        if(!summary.source_id.empty()) data.summary = std::move(summary);
+      }
       data.index.emplace(node->turn.id, node);
       order.push_back(node->turn.id);
       return {};
@@ -3922,6 +3977,10 @@ public:
       if(data.index.contains(id)) return {TableCode::duplicate, "duplicate compact successor identity"};
       // Reserve index and ordering nodes now; no current-table iterator is
       // retained in the plan. Publication resolves the exact retained ID.
+      if(data.summary.source_id.empty()) {
+        auto summary = summary_in(old);
+        if(!summary.source_id.empty()) data.summary = std::move(summary);
+      }
       data.index.emplace(id, std::list<Record>::iterator{});
       order.push_back(id);
       retained.insert(id);
@@ -4045,6 +4104,7 @@ public:
       current_.preambles.swap(p.data.preambles);
       std::swap(current_.legacy_candidates, p.data.legacy_candidates);
     }
+    current_.summary = std::move(p.data.summary);
     ++epoch_;
     if(closed_change) {
       settled_epoch_ = epoch_;

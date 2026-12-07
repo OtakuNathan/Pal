@@ -1292,6 +1292,14 @@ template <> struct py_backend::converter<::pal::native_v1::history::cold_record:
                                                     value.legacy ? converter<std::string>::to(ctx, std::move(*value.legacy)) : Py_NewRef(Py_None)));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::TableSummaryIdentity> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableSummaryIdentity value) {
+    return history_py_detail::checked(Py_BuildValue("(iNNNK)", static_cast<int>(value.outcome.code), table_py_detail::diagnostic(ctx, value.outcome),
+                                                    converter<std::string>::to(ctx, std::move(value.value.turn_id)),
+                                                    converter<std::string>::to(ctx, std::move(value.value.source_id)),
+                                                    static_cast<unsigned long long>(value.value.token)));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::TableColdPrepared> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableColdPrepared const& r) {
     py_backend::object_ref out(history_py_detail::checked(PyTuple_New(8)), py_backend::ref_policy::owned);

@@ -116,7 +116,7 @@ def test_missing_cold_record_contract_refuses_native_table_factory():
     from types import SimpleNamespace
     from pal.memory.native_turn_storage import native_turn_table_factory
 
-    for version in (0, 1, 2, 3, 4):
+    for version in (0, 1, 2, 3, 4, 5):
         old = SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1, HISTORY_ROUND_ENABLED=1,
                               HISTORY_COLD_RECORD_ENABLED=version, HistoryTable=lambda _: None)
         with pytest.raises(RuntimeError, match="cold history record contract unavailable"):

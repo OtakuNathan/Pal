@@ -551,7 +551,8 @@ inspect or change.
 
 ### Detached cold checkpoint record import
 
-`HISTORY_COLD_RECORD_ENABLED=5` binds the native cold-snapshot contract.
+`HISTORY_COLD_RECORD_ENABLED=6` binds the native cold-snapshot and
+summary-identity publication contract.
 The normal mapped-journal startup path receives admitted detached
 MessagePack records, Memory ledger and optional saved root from the
 resident manifest (version 7). The Memory module shell is empty. The
@@ -597,3 +598,22 @@ The no-exception detached driver and Python differential suite
 `test_native_cold_history_record.py` compare against the existing
 portable normalizer, or a separately pinned legacy source supplied by
 `PAL_NATIVE_COLD_HISTORY_LEGACY_ROOT`. They use historical fixtures only.
+
+### Published continuity identity
+
+The native TurnTable owns the selected compact summary's turn identity,
+source identity and exact record token. Selection is prepared alongside
+each table candidate; append/replace/replace-all and compact replacement
+publish the prepared index with the existing record transaction. Abort and
+stale candidates cannot change it. The selected record is retained even
+if its summary is removed (the historical compatibility behavior), and a
+later append may install a new summary. Ordinary reads consult the small
+index rather than scanning settled history. An exact changed record may
+be re-read for direct record revisions.
+
+`L1TurnStore` in the native composition no longer owns a parallel summary
+selection. Its `Continuity` value is a presentation cache keyed by the
+native record identity/token, rebuilt only from the selected record on
+a cache miss. Portable storage retains its original behavior. Existing
+summary/replay compatibility validation is unchanged; full independent
+continuity rendering and the outer Memory service remain integration debt.

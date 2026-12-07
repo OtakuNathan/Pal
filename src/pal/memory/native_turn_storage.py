@@ -205,6 +205,7 @@ class NativeTableBinding(Protocol):
     def prefix_contains_turn(self, turn_id: str, whole: int, intra: int) -> tuple[int, str, bool]: ...
     def identity_at(self, position: int) -> tuple[int, str, str]: ...
     def restrict_compact_cut(self, pin: object, whole: int, intra: int) -> tuple[int, str, int, int]: ...
+    def summary_identity(self) -> tuple[int, str, str, str, int]: ...
     def lookup(self, turn_id: str) -> tuple[int, str, int]: ...
     def read(self, turn_id: str, token: int) -> tuple[int, str, str]: ...
     def open_round(self, turn_id: str) -> tuple[int, str, int]: ...
@@ -1390,6 +1391,13 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
         _check("read boundary", code, diagnostic)
         return _decode(payload) if payload is not None else None
 
+    def summary_identity(self) -> tuple[str, str, int]:
+        code, diagnostic, turn, source, token = self._native.summary_identity()
+        _check("summary identity", code, diagnostic)
+        if (bool(turn) != bool(token) or source and not turn):
+            raise L1TurnProtocolError("invalid native summary identity receipt")
+        return turn, source, token
+
     def get(self, turn_id: str) -> L1TurnIR | None:
         code, diagnostic, token = self._native.lookup(turn_id)
         if code == TableCode.MISSING:
@@ -1853,7 +1861,7 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         raise RuntimeError("native L1 pilot requires a payload-enabled native extension with round ownership") from exc
     if enabled != 1 or not callable(constructor):
         raise RuntimeError("native L1 pilot requires a payload-enabled native extension with round ownership")
-    if getattr(binding, "HISTORY_COLD_RECORD_ENABLED", 0) != 5:
+    if getattr(binding, "HISTORY_COLD_RECORD_ENABLED", 0) != 6:
         raise RuntimeError("native cold history record contract unavailable")
     archive_version = getattr(binding, "HISTORY_ARCHIVE_CHECKPOINT_ENABLED", 0)
     if archive_version != 7:

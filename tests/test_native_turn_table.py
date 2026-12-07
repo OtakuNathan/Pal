@@ -3153,3 +3153,46 @@ def test_native_history_owner_metadata_does_not_change_semantic_admission(table_
     else:
         assert selection is not None
         assert store.get("turn").messages == turn.messages
+
+
+def test_native_summary_identity_is_published_by_table_not_python_view(table_factory, monkeypatch):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.turn_ir import L1TurnState
+    from pal.memory.turn_storage import TurnChange
+
+    def seed(turn_id, source, body, revision=0):
+        return L1TurnIR(turn_id, (LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR(body),),
+            message_id=source, semantic_kind="runtime_context_summary"),), L1TurnState.SETTLED, revision=revision)
+
+    store = L1TurnStore(table_factory=table_factory)
+    first = seed("first", "s1", "first summary")
+    second = seed("second", "s2", "second summary")
+    store.append(first)
+    store.append(second)
+    original = store.continuity
+    assert original is not None and original.source_id == "s1"
+    assert store.summary_turn_id == "first"
+    identity = store._records.summary_identity()
+    assert identity[:2] == ("first", "s1")
+    with monkeypatch.context() as patch:
+        def forbidden(*args, **kwargs):
+            pytest.fail("unchanged summary identity materialized its record")
+        patch.setattr(store._records, "get", forbidden)
+        assert store.continuity is original
+        assert store.summary_turn_id == "first"
+
+    # Actual native publication, without updating a Python L1TurnStore cache.
+    changed = seed("first", "s3", "updated", revision=1)
+    with store._records.prepare(TurnChange.REPLACE, (changed,)) as prepared:
+        assert store.continuity is original
+        prepared.publish()
+    assert store._records.summary_identity()[:2] == ("first", "s3")
+    assert store.continuity.source_id == "s3"
+    assert store.continuity.entry.summary == "updated"
+    with store._records.prepare(TurnChange.REPLACE_ALL, (second, changed)) as prepared:
+        assert store.summary_turn_id == "first"
+        prepared.publish()
+    assert store.summary_turn_id == "second"
+    assert store.continuity.source_id == "s2"
+    store.replace_all(())
+    assert not store.summary_turn_id and store.continuity is None

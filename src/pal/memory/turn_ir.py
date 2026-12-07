@@ -355,8 +355,9 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
         self._replacement_reference_hooks: list[ReplacementReferenceHooks | None] = []
         self._view_sources = None
         self._view = None
-        self.continuity: Continuity | None = None
-        self._summary_turn_id = ""
+        self._continuity_view: Continuity | None = None
+        self._continuity_view_key: tuple[str, str, int] | None = None
+        self._portable_summary_turn_id = ""
         self.replace_all(turns)
 
     def round_safety(self, turn_id: str) -> RoundSafetyEvidence:
@@ -465,7 +466,7 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
             continuity = (Continuity.from_message(result.summary_message, result.summary_metadata)
                           if result.summary_message is not None else None)
             result.reservation.publish()
-        self._summary_turn_id, self.continuity = result.summary_turn, continuity
+        self._remember_summary(result.summary_turn, continuity)
         self._invalidate_view()
         return result.conversation_turns, result.stamp
 
@@ -553,19 +554,54 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
 
     @property
     def summary_turn_id(self) -> str:
-        """Turn owning the compact seed, if any (v3 N11 read)."""
-        return self._summary_turn_id
+        """The published owner of the compact seed."""
+        identity = self._records.summary_identity()
+        return self._portable_summary_turn_id if identity is None else identity[0]
+
+    @property
+    def continuity(self) -> Continuity | None:
+        # Native publication, not this presentation cache, selects the
+        # summary source. Resolve just that exact record on a cache miss.
+        identity = self._records.summary_identity()
+        if identity is None or identity == self._continuity_view_key:
+            return self._continuity_view
+        turn_id, source_id, _ = identity
+        if not source_id:
+            self._continuity_view, self._continuity_view_key = None, identity
+            return None
+        turn = self._records.get(turn_id)
+        if turn is None:
+            raise L1TurnProtocolError("native summary owner record disappeared")
+        view = self._read_continuity(turn)
+        if view is None or view.source_id != source_id or self._records.summary_identity() != identity:
+            raise L1TurnProtocolError("native summary identity changed during presentation")
+        self._continuity_view, self._continuity_view_key = view, identity
+        return view
+
+    def _remember_summary(self, turn_id: str, view: Continuity | None) -> None:
+        identity = self._records.summary_identity()
+        if identity is None:
+            self._portable_summary_turn_id = turn_id
+            self._continuity_view = view
+            self._continuity_view_key = None
+        elif identity[:2] == (turn_id, view.source_id if view is not None else ""):
+            self._continuity_view, self._continuity_view_key = view, identity
+        else:
+            # A cache cannot publish or override a native selection.
+            self._continuity_view, self._continuity_view_key = None, None
 
     def append(self, turn: L1TurnIR) -> None:
-        continuity = self.continuity or self._read_continuity(turn)
+        previous = self.continuity
+        continuity = previous or self._read_continuity(turn)
         with self._records.prepare(TurnChange.APPEND, (turn,)) as prepared:
             self._validate_change((turn,))
             prepared.publish()
         self._notify_change((), (turn,))
-        if self.continuity is None:
-            self.continuity = continuity
-            if self.continuity is not None:
-                self._summary_turn_id = turn.turn_id
+        if self._records.summary_identity() is None:
+            if self._continuity_view is None and continuity is not None:
+                self._remember_summary(turn.turn_id, continuity)
+        elif previous is None and continuity is not None:
+            self._remember_summary(turn.turn_id, continuity)
         self._invalidate_view()
 
     @staticmethod
@@ -588,7 +624,7 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
                            if m.message_id in visible and m.role == MessageRole.USER
                            and m.semantic_kind != "pal_prompt_context" and not is_summary_projection(m)),
                           continuity.standalone_id)
-            source = self.get(self._summary_turn_id)
+            source = self.get(self.summary_turn_id)
             self.replace(replace(source, revision=source.revision + 1,
                                  metadata={**source.metadata, ANCHOR_KEY: anchor}))
             continuity = self.continuity
@@ -801,7 +837,8 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
         """
         if self.get(turn.turn_id) is not expected:
             raise L1TurnProtocolError("L1 changed during rollback")
-        continuity = self._read_continuity(turn) if turn.turn_id == self._summary_turn_id else self.continuity
+        summary_turn = self.summary_turn_id
+        continuity = self._read_continuity(turn) if turn.turn_id == summary_turn else self.continuity
         with self._records.prepare(TurnChange.REPLACE, (turn,)) as prepared:
             self._validate_change((turn,))
             if before_publish is not None:
@@ -809,7 +846,7 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
             if self.get(turn.turn_id) is not expected:
                 raise L1TurnProtocolError("L1 changed during replacement preparation")
             prepared.publish()
-        self.continuity = continuity
+        self._remember_summary(summary_turn, continuity)
         self._invalidate_view()
         if after_publish is not None:
             after_publish()
@@ -851,7 +888,7 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
             # The native prepared ticket rejects any intervening table epoch;
             # no Python read of the unaffected R is needed for that fence.
             prepared.reservation.publish()
-        self._summary_turn_id, self.continuity = seed.turn_id, continuity
+        self._remember_summary(seed.turn_id, continuity)
         self._invalidate_view()
         after_publish()
         for _, changed in hooks:
@@ -875,7 +912,7 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
             if len(current) != len(previous) or any(a is not b for a, b in zip(current, previous)):
                 raise L1TurnProtocolError("L1 changed during replacement preparation")
             prepared.publish()
-        self._summary_turn_id, self.continuity = summary_turn_id, continuity
+        self._remember_summary(summary_turn_id, continuity)
         self._invalidate_view()
         if after_publish is not None:
             after_publish()

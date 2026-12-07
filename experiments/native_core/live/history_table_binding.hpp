@@ -123,6 +123,9 @@ public:
   auto index_range(::pal::native_v1::history::RecordRange range) const {
     return read_owner([range](Table const& table) { return table.index_range(range); });
   }
+  auto summary_identity() const {
+    return read_owner([](Table const& table) { return table.summary_identity(); });
+  }
   auto index() const {
     return read_owner([](Table const& table) { return table.index(); });
   }

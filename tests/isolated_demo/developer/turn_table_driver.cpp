@@ -1062,6 +1062,51 @@ void prompt_provenance_owner_equality() {
   check(!message_equal(original, changed) && !frozen_message_equal(original, changed));
   check(message_equal_with(original, changed, json_equal, json_equal, MessageEquality::model));
 }
+void summary_index_publication_contract() {
+  auto summary_turn = [](std::string id, std::string source, std::string body, std::uint64_t revision = 0) {
+    auto row = ir::Json::parse(turn(std::move(id), "settled", revision), nullptr, false);
+    ir::Message message;
+    message.role = ir::Role::assistant;
+    message.semantic_kind = "runtime_context_summary";
+    message.message_id = std::move(source);
+    message.parts.emplace_back(ir::Text{std::move(body)});
+    row["messages"].push_back(std::get<ir::Json>(ir::encode_message(message)));
+    return row.dump();
+  };
+  TurnTable table;
+  auto first = summary_turn("summary-a", "a", "first");
+  auto second = summary_turn("summary-b", "b", "second");
+  auto pending = table.prepare(TableChange::append, {{first}});
+  check(bool(pending.outcome) && table.summary_identity().value.source_id.empty());
+  check(bool(table.abort(pending.ticket)) && table.summary_identity().value.turn_id.empty());
+  pending = table.prepare(TableChange::append, {{first}});
+  check(bool(pending.outcome) && bool(table.publish(pending.ticket)));
+  auto selected = table.summary_identity();
+  check(bool(selected.outcome) && selected.value.turn_id == "summary-a" && selected.value.source_id == "a");
+  pending = table.prepare(TableChange::append, {{second}});
+  check(bool(pending.outcome) && bool(table.publish(pending.ticket)));
+  check(table.summary_identity().value.token == selected.value.token);
+  auto changed = summary_turn("summary-a", "a2", "new", 1);
+  pending = table.prepare(TableChange::replace, {{changed}});
+  check(bool(pending.outcome) && table.summary_identity().value.source_id == "a");
+  check(bool(table.publish(pending.ticket)) && table.summary_identity().value.source_id == "a2");
+  check(table.summary_identity().value.token != selected.value.token);
+  pending = table.prepare(TableChange::replace, {{turn("summary-a", "settled", 2, "not summary")}});
+  check(bool(pending.outcome) && bool(table.publish(pending.ticket)));
+  check(table.summary_identity().value.turn_id == "summary-a" && table.summary_identity().value.source_id.empty());
+  pending = table.prepare(TableChange::append, {{summary_turn("summary-c", "c", "third")}});
+  check(bool(pending.outcome) && bool(table.publish(pending.ticket)) && table.summary_identity().value.source_id == "c");
+  pending = table.prepare(TableChange::replace_all, {{second, first}});
+  check(bool(pending.outcome) && table.summary_identity().value.source_id == "c");
+  check(bool(table.publish(pending.ticket)) && table.summary_identity().value.source_id == "b");
+  pending = table.prepare(TableChange::replace_all, {});
+  check(bool(pending.outcome) && bool(table.publish(pending.ticket)) && table.summary_identity().value.turn_id.empty());
+
+  TurnTable cold;
+  auto restored = cold.prepare_cold_records({{second, first}}, "");
+  check(bool(restored.outcome) && restored.summary_turn == "summary-b" && cold.summary_identity().value.turn_id.empty());
+  check(bool(cold.publish(restored.ticket)) && cold.summary_identity().value.source_id == "b");
+}
 void restored_stamp_contract() {
   TurnTable table;
   auto original = turn("settled", "settled", 2, "text");
@@ -1326,6 +1371,7 @@ int main(int argc, char** argv) {
 #endif
   summary_owner_equality();
   prompt_provenance_owner_equality();
+  summary_index_publication_contract();
   checkpoint_streaming_parity();
   reset_recovery_proof_parity();
   restored_stamp_contract();
