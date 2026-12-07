@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import threading
 
 import pytest
@@ -74,7 +75,41 @@ def test_native_prompt_model_checkpoint_restart(mode):
             return [(message["role"], content(message)) for message in body["messages"]]
 
         before, after = rows(first), rows(second)
-        assert before[0] == ("system", "private fixed prompt")
+        # Portable prompt layout's exact stable instruction markup, merged
+        # by the existing completion shape's adjacent-system rule.
+        fixed = (
+            '<identity>\nprivate fixed prompt\n</identity>\n\n'
+            '<persona>\n<pal_defaults key="persona">\nprivate persona\n</pal_defaults>\n</persona>\n\n'
+            '<operating_guidance>\n<pal_defaults key="operating_guidance">\nprivate guidance\n</pal_defaults>\n</operating_guidance>'
+        )
+        legacy = os.environ.get("PAL_NATIVE_PROMPT_LEGACY_ROOT")
+        if legacy:
+            # Run the original renderer in a separate interpreter against
+            # the pinned checkout rather than importing the native facade.
+            legacy = Path(legacy).resolve()
+            source = r"""
+from pathlib import Path
+import json
+import sys
+from types import SimpleNamespace
+sys.path.insert(0, str(Path(sys.argv[1]) / "src"))
+import pal
+assert Path(pal.__file__).resolve().is_relative_to(Path(sys.argv[1]) / "src")
+from pal.core.prompt_compiler import PromptCompiler
+from pal.shared.prompting import PromptIRBlock
+compiler = PromptCompiler(SimpleNamespace(execution_runtime=SimpleNamespace(project_llm_text=str)))
+system = compiler._render_system_blocks((PromptIRBlock(block_id="identity", title="Identity", content="private fixed prompt"),))
+developer = compiler._render_system_blocks((
+    PromptIRBlock(block_id="persona", title="Persona Defaults", content="private persona"),
+    PromptIRBlock(block_id="operating_guidance", title="Operating Guidance", content="private guidance"),
+))
+print(json.dumps(system + "\n\n" + developer))
+"""
+            oracle = subprocess.run([sys.executable, "-I", "-c", source, str(legacy)], cwd=legacy,
+                                    capture_output=True, text=True, timeout=15)
+            assert oracle.returncode == 0, oracle.stderr
+            assert json.loads(oracle.stdout) == fixed
+        assert before[0] == ("system", fixed)
         assert all(role == "user" for role, _ in before[1:])
         assert "first question" in "".join(text for _, text in before[1:])
         assert "private clarification" in "".join(text for _, text in before[1:])

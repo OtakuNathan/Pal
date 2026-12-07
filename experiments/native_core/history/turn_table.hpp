@@ -375,7 +375,7 @@ struct LegacyPrefixToken {
 };
 struct PromptPlanInput {
   prompt_context::Request request;
-  std::string stable_payload;
+  std::variant<std::string, ir::MessageBatch> stable_payload;
   std::optional<LegacyPrefixToken> legacy{};
   std::vector<TableSelectionPin> settled;
   TurnInputs portable_evidence;
@@ -1519,6 +1519,14 @@ public:
     auto found = current_.preambles.find(epoch);
     if(found == current_.preambles.end() || found->second.token != expected.value) return {{TableCode::stale, "frozen preamble token changed"}};
     return {{}, found->second.value->messages, found->second.value->wire, found->second.value->plain_instruction};
+  }
+  // Native cold/warm decision needs identity only, not the compatibility
+  // JSON spelling of the pinned instructions.
+  [[nodiscard]] TablePreamble preamble_identity(std::string const& epoch) const {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    if(epoch.empty()) return {{TableCode::invalid, "empty prompt epoch"}};
+    auto found = current_.preambles.find(epoch);
+    return found == current_.preambles.end() ? TablePreamble{} : TablePreamble{{}, {found->second.token}, {}};
   }
   [[nodiscard]] TablePreamble frozen_preamble(std::string const& epoch, TableNumber known) const {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
@@ -3530,10 +3538,21 @@ public:
       });
       if(!read) return {read};
     } else if(pinned == current_.preambles.end()) {
-      auto stable = ir::parse_json(input.stable_payload);
-      if(auto* error = std::get_if<ir::Error>(&stable)) return {table_error(*error)};
-      input.request.stable = std::get<ir::Json>(std::move(stable));
-      if(!input.request.stable.is_array()) return {{TableCode::plan, "invalid authored stable instruction list"}};
+      if(auto* typed = std::get_if<ir::MessageBatch>(&input.stable_payload)) {
+        if(!*typed) return {{TableCode::plan, "missing authored stable instruction pin"}};
+        input.request.stable = ir::Json::array();
+        for(auto const& message : **typed) {
+          if(message.role != ir::Role::system && message.role != ir::Role::developer) return {{TableCode::plan, "non-instruction in authored stable pin"}};
+          auto encoded = ir::encode_message(message);
+          if(auto* error = std::get_if<ir::Error>(&encoded)) return {table_error(*error)};
+          input.request.stable.push_back(std::get<ir::Json>(std::move(encoded)));
+        }
+      } else {
+        auto stable = ir::parse_json(std::get<std::string>(input.stable_payload));
+        if(auto* error = std::get_if<ir::Error>(&stable)) return {table_error(*error)};
+        input.request.stable = std::get<ir::Json>(std::move(stable));
+        if(!input.request.stable.is_array()) return {{TableCode::plan, "invalid authored stable instruction list"}};
+      }
     }
     auto observe_settled = [&](prompt_context::ChecklistView& view) -> std::optional<prompt_context::Failure> {
       for(auto const& pin : input.settled)

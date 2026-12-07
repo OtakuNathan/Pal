@@ -109,3 +109,46 @@ surface, compact/count continuations and global resident lifecycle remain
 separate integration gates. Existing transport/range assembly may still
 walk sealed batch descriptors; no claim of constant-time provider wire
 construction is made.
+
+### Native fixed-instruction epoch composition
+
+The independent `pal_native_prompt_owner` library owns the native
+composition of existing Layout, L1 surface, renderer and History prompt
+plan. `observe_epoch` derives the portable epoch spelling from the
+**committed** CutAuthority incarnation and left generation, then reads
+only the native table/preamble identity. The caller does not author an
+epoch or return a serialized preamble. A promotion changes the cut
+revision, not the prompt epoch.
+
+A cold input supplies author-normalized fragment text. The existing
+native placement and default-wrapper rules produce sealed system and
+developer messages; `PromptPlanInput` accepts that typed batch directly.
+The durable state retains the existing canonical schema (the cold codec
+still converts the sealed messages to the persistent JSON value).
+On a warm input, fixed system/persona text is unnecessary and is not
+rendered. Changed developer contributions are mapped to their native
+context keys and admitted through the existing source/coverage ledger.
+Non-text reference and event values remain explicit author contributions;
+the composition checks their placement identity and preserves their
+typed payload. Runtime placement is supplied explicitly by the bound
+strategy, not inferred from a provider identity here.
+
+The library returns the original native table mutation and ownership
+evidence. Nothing is visible before publication. The enclosing owner
+must join the existing reference-protection contract when applicable,
+revalidate the observed cut/table/active token and publish or abort the
+actual table candidate without an intervening owner change. This is a
+composition of the existing Jacquard transactions, not another state
+machine or another mutable prompt owner.
+
+The independent text consumer uses this actual library instead of
+hand-constructing prompt metadata. A private epoch-only test exercises
+aborted cold preparation, warm pin reuse with changed developer text
+and a deferred persona edit, supplied reminder placement, promotion
+without thaw, and stale preparation after a committed cut-generation
+change. The latter is a detached cut authority test, not physical
+compact installation. The ordinary JSON/SSE checkpoint restart fixture
+uses the same native assembly, with the original independent legacy
+renderer optionally invoked in a separate interpreter for wire text
+parity. Actual plugin callback collection and final Resident
+TurnProgram integration remain open.

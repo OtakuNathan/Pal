@@ -2,6 +2,7 @@
 #include "../../../experiments/native_core/persistence/runtime_key.hpp"
 #include "../../../experiments/native_core/execution/owner_cell.hpp"
 #include "../../../experiments/native_core/prompt/model_projection.hpp"
+#include "../../../experiments/native_core/prompt/epoch.hpp"
 #include "pal_native/model_host_port.hpp"
 #include <cstdlib>
 #include <filesystem>
@@ -137,11 +138,26 @@ std::uint64_t configure(m::ModelHostPort& host) {
   check(catalogue.code == m::HostCatalogCode::ok);
   return catalogue.generation;
 }
-std::string metadata() {
-  ir::Message prompt{ir::Role::system, {ir::Text{"private fixed prompt"}}, "fixed"};
-  prompt.prompt_region = ir::Region::stable_system;
-  auto encoded = take<ir::Json>(ir::encode_message(prompt));
-  return ir::Json{{"prompt_context_state", {{"preamble_epoch", "private-epoch"}, {"stable", ir::Json::array({std::move(encoded)})}}}}.dump();
+std::vector<pr::EpochContribution> contributions(bool cold, std::string persona = "private persona", std::string guidance = "private guidance") {
+  auto body = [&](std::string text) -> std::optional<std::string> { return cold ? std::optional<std::string>{std::move(text)} : std::nullopt; };
+  return {
+      {{"identity", "system", "", "", 0, 0, true, false, false}, {"private.identity", "", false, false}, body("private fixed prompt"), {}},
+      {{"persona", "developer", "", "", 0, 0, true, false, false}, {"private.persona", "", false, false}, body(std::move(persona)), {}},
+      {{"operating_guidance", "developer", "", "", 0, 0, true, false, false}, {"private.guidance", "", false, false}, std::move(guidance), {}},
+  };
+}
+pr::EpochPrepared prepare_prompt(b::ColdMemory& state, std::string id, h::TableNumber token, pr::EpochObservation observed,
+                                 std::vector<pr::EpochContribution> sources, pr::RuntimePlacement runtime = pr::RuntimePlacement::history) {
+  auto result =
+      pr::prepare_epoch(*state.records, *state.cut, {std::move(observed), std::move(id), "private-continuity", token, std::move(sources), runtime}, false);
+  if(auto* failure = std::get_if<pr::EpochFailure>(&result))
+    std::cerr << "prompt epoch refusal " << static_cast<int>(failure->code) << " " << failure->history.diagnostic << " at " << failure->ordinal << '\n';
+  return take<pr::EpochPrepared>(std::move(result));
+}
+h::TableNumber publish_prompt(b::ColdMemory& state, pr::EpochPrepared value) {
+  check(!pr::validate_epoch(*state.records, *state.cut, value.observed, value.turn, value.active));
+  if(value.mutation.changed) check(bool(state.records->publish(value.mutation.ticket)));
+  return value.mutation.token;
 }
 pr::ModelPreparationInput request(std::string id, h::TableNumber token, std::uint64_t generation) {
   m::HostGenerationPolicyQuery query{
@@ -159,9 +175,13 @@ void turn(WakeConsumer& consumer, m::ModelHostPort& host, e::OwnerCell<b::ColdMe
   auto gen = configure(host);
   auto token = memory.write([&](b::ColdMemory& state) {
     auto opening = state.records->prepare_opening(
-        id, {metadata(), h::IngressText{id + "-user", std::move(question), "{}", "user_request"}, "2026-12-07T00:00:00+00:00", std::string{}}, false);
+        id, {"{}", h::IngressText{id + "-user", std::move(question), "{}", "user_request"}, "2026-12-07T00:00:00+00:00", std::string{}}, false);
     check(opening.changed && bool(opening.outcome) && bool(state.records->publish(opening.ticket)));
-    return opening.token;
+    auto observed = take<pr::EpochObservation>(pr::observe_epoch(*state.records, *state.cut));
+    check(observed.cold() == interject); // the authenticated restart already owns the epoch
+    auto prepared = prepare_prompt(state, id, opening.token, observed, contributions(observed.cold()));
+    check(prepared.mutation.changed);
+    return publish_prompt(state, std::move(prepared));
   });
   auto projected = capture(memory, id, token, gen);
   check(!projected.reused_settled());
@@ -247,7 +267,93 @@ void turn(WakeConsumer& consumer, m::ModelHostPort& host, e::OwnerCell<b::ColdMe
   });
   check(bool(host.shutdown()));
 }
+void epoch_only() {
+  auto state = fresh();
+  auto opening =
+      state.records->prepare_opening("epoch-turn", {"{}", h::IngressText{"epoch-user", "private question", "{}", "user_request"}, {}, std::string{}}, false);
+  check(opening.changed && bool(opening.outcome) && bool(state.records->publish(opening.ticket)));
+  auto cold = take<pr::EpochObservation>(pr::observe_epoch(*state.records, *state.cut));
+  check(cold.cold() && cold.epoch == R"(["private-incarnation",0])");
+  auto missing = contributions(true);
+  missing.front().text.reset();
+  auto invalid = pr::prepare_epoch(*state.records, *state.cut, {cold, "epoch-turn", "private-continuity", opening.token, std::move(missing)}, false);
+  check(std::get<pr::EpochFailure>(invalid).code == pr::EpochCode::author);
+  auto invalid_utf8 = contributions(true);
+  invalid_utf8.front().text = std::string(1, static_cast<char>(0xff));
+  auto malformed = pr::prepare_epoch(*state.records, *state.cut, {cold, "epoch-turn", "private-continuity", opening.token, std::move(invalid_utf8)}, false);
+  check(std::get<pr::EpochFailure>(malformed).code == pr::EpochCode::author);
+  auto candidate = prepare_prompt(state, "epoch-turn", opening.token, cold, contributions(true));
+  check(candidate.mutation.changed && cold.same(take<pr::EpochObservation>(pr::observe_epoch(*state.records, *state.cut))));
+  check(bool(state.records->abort(candidate.mutation.ticket)));
+  check(cold.same(take<pr::EpochObservation>(pr::observe_epoch(*state.records, *state.cut))));
+  auto token = publish_prompt(state, prepare_prompt(state, "epoch-turn", opening.token, cold, contributions(true)));
+  auto warm = take<pr::EpochObservation>(pr::observe_epoch(*state.records, *state.cut));
+  check(!warm.cold() && warm.epoch == cold.epoch);
+  auto pinned = state.records->preamble_batch(warm.epoch, warm.preamble);
+  check(bool(pinned.outcome) && pinned.wire && pinned.wire->size() == 2);
+  auto prior = state.records->model_projection("", "epoch-turn", token);
+  check(bool(prior.outcome) && prior.right);
+  // A changed persona is not read on the warm epoch; an actual changed
+  // dynamic developer contribution becomes R instead.
+  auto changed = contributions(false, "persona-edit-not-yet-visible", "changed guidance");
+  changed[1].text = "persona-edit-not-yet-visible";
+  auto revised = prepare_prompt(state, "epoch-turn", token, warm, std::move(changed));
+  check(revised.mutation.changed);
+  token = publish_prompt(state, std::move(revised));
+  auto current = take<pr::EpochObservation>(pr::observe_epoch(*state.records, *state.cut));
+  check(current.same(warm) && state.records->preamble_batch(warm.epoch, warm.preamble).wire == pinned.wire);
+  auto after = state.records->model_projection("", "epoch-turn", token);
+  check(bool(after.outcome) && after.reused_settled && after.stable.same_seals(prior.stable) && after.right->count > prior.right->count);
+  // Runtime placement is supplied by the strategy, not inferred here.
+  auto model_guidance = contributions(false, "", "changed guidance");
+  model_guidance.push_back(
+      {{"runtime", "runtime_reminder", "", "status", 0, 0, true, false, false}, {"private.runtime", "status", true, false}, "private reminder", {}});
+  auto routed = prepare_prompt(state, "epoch-turn", token, warm, std::move(model_guidance), pr::RuntimePlacement::model);
+  check(routed.reminder == "<runtime_reminder priority=\"high\">\n<status>\nprivate reminder\n</status>\n</runtime_reminder>");
+  if(routed.mutation.changed) token = publish_prompt(state, std::move(routed));
+  // A promotion changes only the committed revision; it must not thaw
+  // the fixed instructions. The detached cut fixture below exercises just
+  // the epoch observation relation, not the physical history transaction.
+  auto promoted_from = state.cut->read();
+  check(promoted_from.status == h::Status::ok && promoted_from.stamp);
+  auto promoted = *promoted_from.stamp;
+  promoted.cut_id = "promoted-cut";
+  promoted.whole = 1;
+  ++promoted.revision;
+  auto promotion = state.cut->prepare(h::Change::promote, *promoted_from.stamp, promoted);
+  check(promotion.status == h::Status::ok && state.cut->publish(promotion.ticket).status == h::Status::ok);
+  check(warm.same(take<pr::EpochObservation>(pr::observe_epoch(*state.records, *state.cut))));
+  // Exercise the actual generated cut authority in isolation. This is
+  // the epoch boundary guard, not a physical compact-install fixture.
+  auto staged = prepare_prompt(state, "epoch-turn", token, warm, contributions(false, "", "third guidance"));
+  check(staged.mutation.changed);
+  auto old = state.cut->read();
+  check(old.status == h::Status::ok && old.stamp);
+  auto next = *old.stamp;
+  next.cut_id = "new-cut";
+  next.whole = 1;
+  ++next.revision;
+  ++next.generation;
+  check(state.cut->open_run("private-compact", *old.stamp) == h::Status::ok);
+  check(state.cut->ready_run("private-compact", "candidate") == h::Status::ok);
+  auto promote = state.cut->prepare(h::Change::install, *old.stamp, next, "private-compact", "candidate");
+  check(promote.status == h::Status::ok && state.cut->publish(promote.ticket).status == h::Status::ok);
+  auto stale = pr::validate_epoch(*state.records, *state.cut, staged.observed, staged.turn, staged.active);
+  check(stale && stale->code == pr::EpochCode::stale && bool(state.records->abort(staged.mutation.ticket)));
+  auto rotated = take<pr::EpochObservation>(pr::observe_epoch(*state.records, *state.cut));
+  check(rotated.cold() && rotated.epoch == R"(["private-incarnation",1])");
+  token = publish_prompt(state, prepare_prompt(state, "epoch-turn", token, rotated, contributions(true, "new persona", "new guidance")));
+  auto frozen = take<pr::EpochObservation>(pr::observe_epoch(*state.records, *state.cut));
+  auto refreshed = state.records->preamble_batch(frozen.epoch, frozen.preamble);
+  check(!frozen.cold() && bool(refreshed.outcome) && refreshed.wire != pinned.wire &&
+        std::get<ir::Text>((*refreshed.wire)[1].parts.front()).text.find("new persona") != std::string::npos);
+  check(bool(state.records->model_projection("", "epoch-turn", token).outcome));
+}
 int main(int argc, char** argv) {
+  if(argc == 2 && std::string_view(argv[1]) == "--epoch-only") {
+    epoch_only();
+    return 0;
+  }
   check(argc == 4);
   bool stream = std::string_view(argv[3]) == "stream";
   std::error_code ec;

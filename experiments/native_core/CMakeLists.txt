@@ -950,6 +950,12 @@ if(PAL_NATIVE_BUILD_IR)
     set(PAL_NATIVE_IR_SOURCES ir/prompt_ir.cpp ir/json_scanner.cpp)
     pal_native_add_ir()
     if(TARGET pal_native_manifest AND PAL_NATIVE_MODEL_NOEXCEPT)
+        add_library(pal_native_prompt_owner STATIC prompt/epoch.cpp)
+        set_target_properties(pal_native_prompt_owner PROPERTIES POSITION_INDEPENDENT_CODE ON)
+        target_include_directories(pal_native_prompt_owner PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/prompt
+            ${CMAKE_CURRENT_SOURCE_DIR}/history ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+        target_link_libraries(pal_native_prompt_owner PUBLIC pal_native_ir
+            PRIVATE pal_native_model_compile_mode OpenSSL::Crypto)
         add_library(pal_native_cold_restore STATIC bootstrap/cold_restore.cpp bootstrap/memory_checkpoint.cpp)
         set_target_properties(pal_native_cold_restore PROPERTIES POSITION_INDEPENDENT_CODE ON)
         target_include_directories(pal_native_cold_restore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/bootstrap ${CMAKE_CURRENT_SOURCE_DIR}/history ${PAL_NATIVE_JACQUARD_INCLUDE_DIR}
@@ -1384,8 +1390,9 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS)
     if(TARGET pal_native_cold_restore AND PAL_NATIVE_MODEL_NOEXCEPT)
         add_executable(native_prompt_model_driver
             ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/prompt_model_driver.cpp)
-        target_link_libraries(native_prompt_model_driver PRIVATE pal_native_cold_restore pal_native_model_host
+        target_link_libraries(native_prompt_model_driver PRIVATE pal_native_cold_restore pal_native_prompt_owner pal_native_model_host
             pal_native_model_compile_mode OpenSSL::Crypto ${PAL_NATIVE_LIBUV_LIBRARY})
+        add_test(NAME native_prompt_epoch_test COMMAND native_prompt_model_driver --epoch-only)
     endif()
     add_test(NAME native_model_host_delay_test COMMAND native_model_host_driver --delay)
     add_test(NAME native_model_host_async_abandon_test COMMAND native_model_host_driver --async-abandon)
