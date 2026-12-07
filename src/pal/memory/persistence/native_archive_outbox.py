@@ -10,6 +10,9 @@ from typing import Any, Protocol, cast
 from pal.foundation.encryption import _load_or_create_runtime_master_key, _read_runtime_master_key
 
 
+from pal.memory.persistence.native_archive_range import BatchReceipt, Partition
+
+
 class OutboxCode(IntEnum):
     OK = 0
     MISSING = 1
@@ -19,6 +22,7 @@ class OutboxCode(IntEnum):
     AUTHENTICATION = 5
     LIMIT = 6
     UNAVAILABLE = 7
+    STALE = 8
 
 
 class OutboxExtent(IntEnum):
@@ -27,8 +31,18 @@ class OutboxExtent(IntEnum):
     UNKNOWN = 2
 
 
+class TaskStage(IntEnum):
+    COMPLETE = 0
+    ADMISSION = 1
+    VALIDATION = 2
+    PERSIST = 3
+    PUBLISH = 4
+    RETIRE = 5
+
+
 Receipt = tuple[int, int, int, int]
 ReadReceipt = tuple[Receipt, tuple[tuple[str, bytes], ...]]
+TaskReceipt = tuple[int, Receipt, BatchReceipt]
 
 
 class OutboxBinding(Protocol):
@@ -36,6 +50,7 @@ class OutboxBinding(Protocol):
     def read(self, name: str) -> ReadReceipt: ...
     def read_all(self) -> ReadReceipt: ...
     def write(self, value: tuple[str, bytes, int]) -> Receipt: ...
+    def complete(self, value: tuple[str, bytes, str, int, tuple[Partition, ...]]) -> TaskReceipt: ...
 
 
 class OutboxModule(Protocol):
@@ -61,7 +76,7 @@ class OutboxIOError(OSError):
 
 class NativeArchiveOutbox:
     def __init__(self, root: Path, module: object) -> None:
-        if (getattr(module, "ARCHIVE_OUTBOX_ENABLED", 0) != 1
+        if (getattr(module, "ARCHIVE_OUTBOX_ENABLED", 0) != 2
                 or any(not callable(getattr(module, name, None)) for name in (
                     "ArchiveOutbox", "archive_outbox_inventory", "archive_outbox_exists",
                     "archive_outbox_sync", "archive_outbox_retire"))):
@@ -129,7 +144,7 @@ class NativeArchiveOutbox:
             raise ValueError("native outbox returned the wrong authenticated record")
         return self._decode(records[0][1])
 
-    def read_all(self) -> list[tuple[str, dict[str, Any]]]:
+    def read_inventory(self) -> list[tuple[str, dict[str, Any], bytes]]:
         if self._binding is None and not self.inventory():
             return []
         receipt, records = self._bind(write=False).read_all()
@@ -137,11 +152,20 @@ class NativeArchiveOutbox:
         names = tuple(name for name, _ in records)
         if names != tuple(sorted(set(names))):
             raise ValueError("native outbox returned an invalid inventory receipt")
-        return [(name, self._decode(data)) for name, data in records]
+        return [(name, self._decode(data), data) for name, data in records]
 
-    def write(self, batch: dict[str, Any]) -> None:
+    def read_all(self) -> list[tuple[str, dict[str, Any]]]:
+        return [(name, batch) for name, batch, _ in self.read_inventory()]
+
+    def write(self, batch: dict[str, Any]) -> bytes:
         payload = json.dumps(batch, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
         self._check(self._bind(write=True).write((batch["operation_id"], payload, int(time.time()))), committed=True)
+
+        return payload
+
+    def complete(self, operation: str, expected: bytes, recorded_at: str,
+                 commands: tuple[Partition, ...]) -> TaskReceipt:
+        return self._bind(write=False).complete((operation, expected, recorded_at, int(time.time()), commands))
 
     def synchronize(self) -> None:
         self._check(self._module.archive_outbox_sync(str(self.root)), committed=True)

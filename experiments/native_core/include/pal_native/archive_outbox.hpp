@@ -3,11 +3,12 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include "pal_native/archive_range.hpp"
 
 namespace pal::native_v1::persistence::archive_outbox {
 // The local encrypted archive task ledger is independent of execution and
 // model state. Plaintext JSON is an opaque codec value at this boundary.
-enum class Code { ok, missing, invalid, io, busy, authentication, limit, unavailable };
+enum class Code { ok, missing, invalid, io, busy, authentication, limit, unavailable, stale };
 enum class Extent { not_applied, committed, unknown };
 struct Receipt {
   Code code{};
@@ -32,6 +33,19 @@ struct Write {
   std::string operation, plaintext;
   std::uint64_t timestamp{};
 };
+// A versioned native task binds the exact authenticated predecessor and
+// the typed range proof. The C++ owner authors the durable plan itself.
+struct Task {
+  std::string operation, expected, recorded_at;
+  std::uint64_t timestamp{};
+  std::vector<archive_range::Partition> partitions;
+};
+enum class TaskStage { complete, admission, validation, persist, publish, retire };
+struct TaskReceipt {
+  TaskStage stage{};
+  Receipt outbox;
+  archive_range::BatchReceipt ranges;
+};
 [[nodiscard]] Inventory inventory(std::string root) noexcept;
 [[nodiscard]] Receipt exists(NameQuery value) noexcept;
 [[nodiscard]] Receipt synchronize(std::string root) noexcept;
@@ -52,5 +66,6 @@ public:
   [[nodiscard]] ReadReceipt read(std::string name) const noexcept;
   [[nodiscard]] ReadReceipt read_all() const noexcept;
   [[nodiscard]] Receipt write(Write value) const noexcept;
+  [[nodiscard]] TaskReceipt complete(Task value) const noexcept;
 };
 }

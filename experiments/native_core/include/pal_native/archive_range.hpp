@@ -3,6 +3,8 @@
 #include <optional>
 #include <string>
 #include <vector>
+#include <variant>
+#include <utility>
 
 namespace pal::native_v1::persistence::archive_range {
 // Immutable append proof. A day is a canonical date (or undated), never
@@ -58,6 +60,23 @@ struct BatchReceipt {
   std::vector<Receipt> joined;
   int cleanup{};
 };
+// Validation consumes the bytes and yields a sealed, move-only batch.
+// The outbox task persists its proof before the only publication call.
+class ValidatedBatch {
+  PublishBatch value_;
+  explicit ValidatedBatch(PublishBatch value) noexcept : value_(std::move(value)) {}
+  friend std::variant<ValidatedBatch, BatchReceipt> validate_batch(PublishBatch value) noexcept;
+  friend BatchReceipt publish_validated(ValidatedBatch value) noexcept;
+
+public:
+  ValidatedBatch(ValidatedBatch const&) = delete;
+  ValidatedBatch& operator=(ValidatedBatch const&) = delete;
+  ValidatedBatch(ValidatedBatch&&) noexcept = default;
+  ValidatedBatch& operator=(ValidatedBatch&&) noexcept = default;
+  [[nodiscard]] std::size_t size() const noexcept { return value_.partitions.size(); }
+};
+[[nodiscard]] std::variant<ValidatedBatch, BatchReceipt> validate_batch(PublishBatch value) noexcept;
+[[nodiscard]] BatchReceipt publish_validated(ValidatedBatch value) noexcept;
 [[nodiscard]] CursorProbe probe_cursor(Probe value) noexcept;
 [[nodiscard]] BatchReceipt publish_batch(PublishBatch value) noexcept;
 // Read only the last bounded block at the current extent.

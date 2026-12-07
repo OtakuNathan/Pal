@@ -14,7 +14,7 @@ from pal.memory.persistence.conversation import ConversationTextJournal, records
 from pal.memory.persistence.migration import migrate_history
 from pal.memory.persistence.native_archive_plan import ArchiveDecision, ArchiveDisposition, NativeArchivePlanner, RecordKey
 from pal.memory.persistence.native_archive_range import NativeArchiveBatchWriter
-from pal.memory.persistence.native_archive_outbox import NativeArchiveOutbox
+from pal.memory.persistence.native_archive_outbox import NativeArchiveOutbox, TaskStage
 
 
 def _sync_directory(path: Path) -> None:
@@ -107,15 +107,15 @@ class HistoryArchiveStore:
                 raise ValueError("invalid history outbox record")
         return batch
 
-    def _write(self, batch: dict) -> None:
+    def _write(self, batch: dict) -> bytes | None:
         if self._outbox is not None:
-            self._outbox.write(batch)
-            return
+            return self._outbox.write(batch)
         assert self.codec is not None
         atomic_json(self._path(batch["operation_id"]),
                     {"schema_version": 1, "ciphertext": self.codec.encrypt(batch)})
         if batch.get("range_version") == 1:
             self._sync_outbox()
+        return None
 
     def _sync_outbox(self) -> None:
         if self._outbox is not None:
@@ -127,14 +127,14 @@ class HistoryArchiveStore:
     def stage(self, batch: dict) -> None:
         with self._lock:
             path = self._path(batch["operation_id"])
-            if "range_version" in batch or "range_plan" in batch:
+            if any(key in batch for key in ("range_version", "range_plan", "range_task_version")):
                 raise ValueError("archive stage cannot supply publication authority")
             prepared = {**batch, "state": "prepared"}
             present = self._outbox.exists(path.name) if self._outbox is not None else path.exists()
             if present:
                 previous = self._read(path)
                 # Publication facts are assigned only by the outbox owner.
-                authored = {key: value for key, value in previous.items() if key not in {"range_version", "range_plan"}}
+                authored = {key: value for key, value in previous.items() if key not in {"range_version", "range_plan", "range_task_version"}}
                 if {**authored, "state": "prepared"} != prepared:
                     raise ValueError("history archive operation already has a different batch")
                 if self._outbox is not None or previous.get("range_version") == 1:
@@ -145,6 +145,8 @@ class HistoryArchiveStore:
             # transition use the new immutable range contract.
             if self._range_writer is not None and self._range_writer.layout_ready():
                 prepared["range_version"] = 1
+                if self._outbox is not None:
+                    prepared["range_task_version"] = 1
             self._write(prepared)
 
     def set_reset_target(self, operation_id: str, incarnation: str) -> None:
@@ -201,9 +203,12 @@ class HistoryArchiveStore:
                     raise ValueError("archive row capture has no matching summary index")
                 live = ({(incarnation, identity) for identity in live_ids} if live_ids is not None else
                         {(incarnation, row["message_id"]) for row in live_rows or ()})
+            authenticated: dict[str, bytes] = {}
             if self._planner is not None:
                 if self._outbox is not None:
-                    batches = [(self.directory / name, batch) for name, batch in self._outbox.read_all()]
+                    inventory = self._outbox.read_inventory()
+                    batches = [(self.directory / name, batch) for name, batch, _ in inventory]
+                    authenticated = {name: raw for name, _, raw in inventory}
                 else:
                     batches = [(path, self._decrypt(path)) for path in sorted(self.directory.glob("*.json"))]
                 # Admission and classification share one detached native
@@ -218,6 +223,10 @@ class HistoryArchiveStore:
                 if "range_version" in batch:
                     if type(batch["range_version"]) is not int or batch["range_version"] != 1 or self._range_writer is None:
                         raise ValueError("unsupported archive range publication contract")
+                if "range_task_version" in batch:
+                    if (type(batch["range_task_version"]) is not int or batch["range_task_version"] != 1
+                            or batch.get("range_version") != 1 or self._outbox is None):
+                        raise ValueError("unsupported native archive task contract")
                 if "range_plan" in batch:
                     if batch.get("range_version") != 1 or batch["state"] != "committed":
                         raise ValueError("invalid pending archive range authority")
@@ -246,9 +255,10 @@ class HistoryArchiveStore:
                     raise ValueError("history archive ownership cannot be established")
                 if decision is ArchiveDisposition.OVERLAP:
                     raise ValueError("committed history archive still overlaps working dialogue")
+                expected = authenticated.get(path.name)
                 if batch["state"] != "committed":
                     batch["state"] = "committed"
-                    self._write(batch)
+                    expected = self._write(batch)
                 elif self._outbox is not None and batch.get("range_version") != 1:
                     # A pre-range task can also survive a failed rename
                     # receipt. Rejoin it before the explicit legacy import.
@@ -257,6 +267,23 @@ class HistoryArchiveStore:
                 # even if the configured timezone changed before a retry.
                 writer = self.writer if batch["timezone"] == str(self.writer.timezone) else ConversationTextJournal(
                     self.root, batch["timezone"])
+                if batch.get("range_task_version") == 1:
+                    assert self._outbox is not None and self._range_writer is not None and expected is not None
+                    plan = batch["range_plan"] if "range_plan" in batch else self._range_writer.prepare(writer, batch)
+                    commands = self._range_writer.commands(writer, batch, plan)
+                    raw_stage, receipt, ranges = self._outbox.complete(batch["operation_id"], expected, plan["recorded_at"], commands)
+                    stage = TaskStage(raw_stage)
+                    if stage in (TaskStage.VALIDATION, TaskStage.PUBLISH, TaskStage.RETIRE, TaskStage.COMPLETE):
+                        self._range_writer.accept_receipt(writer, commands, ranges)
+                    if stage in (TaskStage.VALIDATION, TaskStage.PUBLISH):
+                        raise ValueError("native archive task failure returned a successful range receipt")
+                    self._outbox._check(receipt, committed=True)
+                    if stage is not TaskStage.COMPLETE:
+                        raise ValueError("native archive task failure returned a successful outbox receipt")
+                    self.writer.clear_cache()
+                    self.writer.path = writer.path
+                    self.writer.last_bytes = writer.last_bytes
+                    continue  # The native owner already retired this exact task.
                 if batch.get("range_version") == 1:
                     assert self._range_writer is not None
                     if "range_plan" not in batch:

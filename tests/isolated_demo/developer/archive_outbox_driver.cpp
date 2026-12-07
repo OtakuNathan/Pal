@@ -69,5 +69,55 @@ int main() {
   check(!ec && retire({fixture.root, name}).extent == Extent::committed);
   check(exists({fixture.root, name}).code == Code::missing && owner.read(name).receipt.code == Code::missing);
   check(inventory(fixture.root).names.empty());
+  namespace range = pal::native_v1::persistence::archive_range;
+  Fixture tasks;
+  Owner ledger(tasks.root, std::vector<unsigned char>(32, 0));
+  std::string raw_task =
+      R"({"operation_id":"task","state":"committed","range_version":1,"range_task_version":1,"opaque":{"huge":1267650600228229401496703205376,"text":"escaped \" string"}})";
+  auto prepared = raw_task;
+  prepared.replace(prepared.find("committed"), 9, "prepared");
+  auto base1 = range::probe({tasks.root, "2000-01-01"});
+  auto base2 = range::probe({tasks.root, "2000-01-02"});
+  check(base1.code == range::Code::ok && base2.code == range::Code::ok);
+  Task task{"task",
+            prepared,
+            "2000-01-03T00:00:00+00:00",
+            124,
+            {{"2000-01-01", base1.boundary, "b640e840b19d378660b32fb51ae18d67dccb4a8596a29e7bd72c1b2ae5928f41", "first\n"},
+             {"2000-01-02", base2.boundary, "480c2336b410f1ad5f8bf1b28944490255804b65350c527787e74ebdd511e3a4", "second\n"}}};
+  check(ledger.write({"task", prepared, 123}).extent == Extent::committed);
+  check(ledger.complete(task).stage == TaskStage::admission);
+  check(ledger.write({"task", raw_task, 123}).extent == Extent::committed);
+  check(ledger.complete(task).outbox.code == Code::stale);
+  task.expected = raw_task;
+  auto bad = task;
+  bad.partitions[1].digest = std::string(64, 'a');
+  auto invalid_task = ledger.complete(std::move(bad));
+  check(invalid_task.stage == TaskStage::validation && invalid_task.ranges.index == 1);
+  check(ledger.read_all().records.front().plaintext == raw_task);
+  auto obstruction = fs::path(tasks.root) / "data/core/history-archive-cursors/2000-01-02.json";
+  check(fs::create_directories(obstruction, ec) && !ec);
+  auto interrupted = ledger.complete(task);
+  check(interrupted.stage == TaskStage::publish && interrupted.ranges.stage == range::BatchStage::cursor && interrupted.ranges.joined.size() == 1 &&
+        interrupted.ranges.refusal.extent == range::Extent::committed);
+  auto pending = ledger.read_all();
+  check(pending.records.size() == 1);
+  auto persisted = pending.records.front().plaintext;
+  check(persisted.starts_with(raw_task.substr(0, raw_task.size() - 1) + ",\"range_plan\":"));
+  check(ledger.complete(task).outbox.code == Code::stale);
+  task.expected = persisted;
+  auto altered = task;
+  altered.recorded_at += "x";
+  check(ledger.complete(std::move(altered)).stage == TaskStage::admission);
+  check(fs::remove(obstruction, ec) && !ec);
+  auto completed = ledger.complete(std::move(task));
+  check(completed.stage == TaskStage::complete && completed.outbox.extent == Extent::committed && completed.ranges.joined.size() == 2 &&
+        completed.ranges.joined[0].written == 0 && completed.ranges.joined[1].written == 0);
+  check(ledger.read_all().records.empty());
+  for(auto day : {"2000-01-01", "2000-01-02"}) {
+    std::ifstream in(fs::path(tasks.root) / "data/conversation-history" / (std::string(day) + ".jsonl"));
+    std::string content{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    check(content == (day == std::string_view("2000-01-01") ? "first\n" : "second\n"));
+  }
   return 0;
 }

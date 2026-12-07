@@ -31,6 +31,23 @@ inline std::optional<Boundary> boundary(py_backend::context_t& ctx, PyObject* va
   out.stamp = Stamp{*device, *inode, *size, *ms, *mn, *cs, *cn};
   return out;
 }
+inline std::optional<std::vector<Partition>> partitions(py_backend::context_t& ctx, PyObject* parts) {
+  if(!PyTuple_CheckExact(parts)) return {};
+  std::vector<Partition> out;
+  out.reserve(PyTuple_GET_SIZE(parts));
+  for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(parts); ++i) {
+    auto* part = PyTuple_GET_ITEM(parts, i);
+    if(!tuple(part, 4)) return {};
+    auto day = text(ctx, PyTuple_GET_ITEM(part, 0));
+    auto base = boundary(ctx, PyTuple_GET_ITEM(part, 1));
+    auto digest = text(ctx, PyTuple_GET_ITEM(part, 2));
+    auto* content = PyTuple_GET_ITEM(part, 3);
+    if(!day || !base || !digest || !PyBytes_CheckExact(content)) return {};
+    out.push_back(
+        {std::move(*day), std::move(*base), std::move(*digest), std::string(PyBytes_AS_STRING(content), static_cast<std::size_t>(PyBytes_GET_SIZE(content)))});
+  }
+  return out;
+}
 inline PyObject* boundary_to(py_backend::context_t& ctx, Boundary value) {
   PyObject* stamp = Py_NewRef(Py_None);
   if(value.stamp) {
@@ -84,21 +101,9 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::archive_
     if(!tuple(raw, 2)) return {};
     auto root = text(ctx, PyTuple_GET_ITEM(raw, 0));
     auto* parts = PyTuple_GET_ITEM(raw, 1);
-    if(!root || !PyTuple_CheckExact(parts)) return {};
-    Value out{std::move(*root), {}};
-    out.partitions.reserve(PyTuple_GET_SIZE(parts));
-    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(parts); ++i) {
-      auto* part = PyTuple_GET_ITEM(parts, i);
-      if(!tuple(part, 4)) return {};
-      auto day = text(ctx, PyTuple_GET_ITEM(part, 0));
-      auto base = boundary(ctx, PyTuple_GET_ITEM(part, 1));
-      auto digest = text(ctx, PyTuple_GET_ITEM(part, 2));
-      auto* content = PyTuple_GET_ITEM(part, 3);
-      if(!day || !base || !digest || !PyBytes_CheckExact(content)) return {};
-      out.partitions.push_back({std::move(*day), std::move(*base), std::move(*digest),
-                                std::string(PyBytes_AS_STRING(content), static_cast<std::size_t>(PyBytes_GET_SIZE(content)))});
-    }
-    return out;
+    auto partitions = archive_range_py_detail::partitions(ctx, parts);
+    if(!root || !partitions) return {};
+    return Value{std::move(*root), std::move(*partitions)};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::persistence::archive_range::CursorProbe> {

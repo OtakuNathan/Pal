@@ -198,7 +198,7 @@ class NativeArchiveBatchWriter:
             ranges.append({"day": day, "base": base, "size": len(content), "digest": _digest(content)})
         return {"recorded_at": recorded_at, "ranges": ranges}
 
-    def publish(self, writer: ConversationTextJournal, batch: dict, plan: dict) -> None:
+    def commands(self, writer: ConversationTextJournal, batch: dict, plan: dict) -> tuple[Partition, ...]:
         if not self.layout_ready():
             raise ValueError("archive range publication requires the migrated daily layout")
         if (not isinstance(plan, dict) or set(plan) != {"recorded_at", "ranges"}
@@ -221,8 +221,16 @@ class NativeArchiveBatchWriter:
             if not base[2] or not isinstance(digest, str) or recorded["size"] != len(content):
                 raise ValueError("archive range content does not match prepared proof")
             commands.append((day, base, digest, content))
+        return tuple(commands)
+
+    def publish(self, writer: ConversationTextJournal, batch: dict, plan: dict) -> None:
+        commands = self.commands(writer, batch, plan)
+        self.accept_receipt(writer, commands, self._native.publish_archive_batch((str(self.root), commands)))
+
+    @staticmethod
+    def accept_receipt(writer: ConversationTextJournal, commands: tuple[Partition, ...], result: BatchReceipt) -> None:
         writer.last_bytes = 0
-        raw_stage, index, refusal, cleanup, joined = self._native.publish_archive_batch((str(self.root), tuple(commands)))
+        raw_stage, index, refusal, cleanup, joined = result
         stage = BatchStage(raw_stage)
         if stage is BatchStage.COMPLETE:
             valid = index == len(commands) == len(joined) and refusal[0] == RangeCode.OK and not cleanup

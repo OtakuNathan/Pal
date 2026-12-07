@@ -261,13 +261,22 @@ Receipt publish(Publish value) noexcept {
   if(!opened.failure.ok()) return failure(opened.failure);
   return publish_opened(opened.value.get(), std::move(partition));
 }
-BatchReceipt publish_batch(PublishBatch value) noexcept {
-  BatchReceipt out;
+std::variant<ValidatedBatch, BatchReceipt> validate_batch(PublishBatch value) noexcept {
   for(std::size_t i = 0; i < value.partitions.size(); ++i) {
     auto checked = validate_partition(value.partitions[i]);
-    if(checked.code != Code::ok) return {BatchStage::validation, i, std::move(checked), {}, 0};
-    if(i && value.partitions[i - 1].day >= value.partitions[i].day) return {BatchStage::validation, i, refused(Code::invalid), {}, 0};
+    if(checked.code != Code::ok) return BatchReceipt{BatchStage::validation, i, std::move(checked), {}, 0};
+    if(i && value.partitions[i - 1].day >= value.partitions[i].day) return BatchReceipt{BatchStage::validation, i, refused(Code::invalid), {}, 0};
   }
+  return ValidatedBatch(std::move(value));
+}
+BatchReceipt publish_batch(PublishBatch value) noexcept {
+  auto validated = validate_batch(std::move(value));
+  if(auto* error = std::get_if<BatchReceipt>(&validated)) return std::move(*error);
+  return publish_validated(std::move(std::get<ValidatedBatch>(validated)));
+}
+BatchReceipt publish_validated(ValidatedBatch validated) noexcept {
+  auto value = std::move(validated.value_);
+  BatchReceipt out;
   if(value.partitions.empty()) return out;
   auto directory = archive_directory(value.root, true);
   if(!directory.failure.ok()) return {BatchStage::directory, 0, failure(directory.failure), {}, directory.failure.cleanup};

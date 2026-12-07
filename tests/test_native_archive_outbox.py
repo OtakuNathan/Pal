@@ -132,18 +132,35 @@ def test_native_outbox_is_the_actual_archive_task_storage_after_cut(tmp_path, na
     monkeypatch.setattr(EncryptedJsonEnvelopeCodec, "decrypt", forbidden)
     monkeypatch.setattr("pal.memory.persistence.archive.atomic_json", forbidden)
     monkeypatch.setattr("pal.memory.persistence.archive._sync_directory", forbidden)
-    owner.stage(batch("new", "current", ["new"]))
+    authored = batch("new", "current", ["new"])
+    authored["opaque"] = {"huge": 2**100, "text": 'escaped " quote'}
+    owner.stage(authored)
+    assert owner._read(owner._path("new"))["range_task_version"] == 1
+    cursor = owner._range_writer._cursor("2000-01-01")
+    cursor.unlink(missing_ok=True)
+    original_complete = owner._outbox.complete
+    original_write = owner._write
+    def checked_write(value):
+        assert "range_plan" not in value
+        return original_write(value)
     with monkeypatch.context() as patch:
-        def fail_retire(*args):
-            raise OSError("retirement unavailable")
-        patch.setattr(owner, "_retire", fail_retire)
-        with pytest.raises(OSError, match="retirement unavailable"):
+        def fail_cursor(*args):
+            cursor.mkdir(parents=True)
+            return original_complete(*args)
+        patch.setattr(owner._outbox, "complete", fail_cursor)
+        patch.setattr(owner, "_write", checked_write)
+        patch.setattr(owner, "_retire", forbidden)
+        with pytest.raises(OSError, match="archive batch cursor"):
             reconcile(owner, "new")
     plan = owner._read(owner._path("new"))
     assert plan["range_plan"]["ranges"] and plan["state"] == "committed"
-    path = owner.writer.path
+    assert plan["opaque"] == authored["opaque"]
+    cursor.rmdir()
+    path = owner.writer.directory / "2000-01-01.jsonl"
     before = path.read_bytes()
     reopened = store(tmp_path, native_module)
+    monkeypatch.setattr(reopened, "_write", forbidden)
+    monkeypatch.setattr(reopened, "_retire", forbidden)
     reconcile(reopened, "new")
     assert reopened.pending_count() == 0 and reopened.writer.last_bytes == 0 and path.read_bytes() == before
 
@@ -162,3 +179,21 @@ def test_repeated_native_stage_rejoins_even_pre_range_task(tmp_path, native_modu
     owner.stage(authored)
     assert calls == [True]
     assert owner.pending_count() == 1
+
+
+def test_existing_range_task_without_new_marker_keeps_explicit_legacy_path(tmp_path, native_module, monkeypatch):
+    owner = store(tmp_path, native_module)
+    owner.stage(batch("initial", "current", ["first"]))
+    reconcile(owner, "initial")
+    legacy = batch("legacy-range", "current", ["second"], state="committed")
+    legacy["range_version"] = 1
+    legacy["range_plan"] = owner._range_writer.prepare(owner.writer, legacy)
+    owner._outbox.write(legacy)
+
+    def forbidden(*args):
+        pytest.fail("legacy range task was reinterpreted as a native task")
+
+    monkeypatch.setattr(owner._outbox, "complete", forbidden)
+    reconcile(owner, "legacy-range")
+    assert owner.pending_count() == 0
+    assert owner.writer.contains_rows(legacy["records"])
