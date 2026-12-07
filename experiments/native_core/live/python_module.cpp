@@ -147,6 +147,9 @@ public:
   ::pal::native_v1::prompt::CompiledSurface compile_surface(::pal::native_v1::prompt::SurfaceCompileInput input) const {
     return ::pal::native_v1::prompt::compile_surface(layout_, std::move(input));
   }
+  ::pal::native_v1::prompt::CompiledL1Surface compile_l1_surface(::pal::native_v1::prompt::L1SurfaceCompileInput input) const {
+    return ::pal::native_v1::prompt::compile_l1_surface(layout_, std::move(input));
+  }
   ::pal::native_v1::prompt::RenderGroups group(::pal::native_v1::prompt::RenderBlocks blocks) const {
     return ::pal::native_v1::prompt::group_blocks(std::move(blocks));
   }
@@ -1359,7 +1362,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "TURN_STAGNATION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "TURN_STAGNATION_AUTHORED_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "TURN_STAGNATION_ACCEPTED_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "PROMPT_FRAGMENT_REGISTRY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "FROZEN_TOOL_SURFACE_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "PROMPT_LAYOUT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PROMPT_SURFACE_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "PROMPT_LAYOUT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PROMPT_SURFACE_ENABLED", 2) != 0 ||
        PyModule_AddIntConstant(object, "PROMPT_TEXT_RENDER_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "EXECUTION_RANK_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_LOGICAL_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_FILE_REGISTRY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_FILE_REGISTRY_SCOPE_ENABLED", 1) != 0 ||

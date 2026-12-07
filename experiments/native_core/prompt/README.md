@@ -38,9 +38,12 @@ Tool IR definitions. On the admitted native L1 surface, both cold and warm epoch
 the native placement receipt directly at the Python edge: only actual
 candidate blocks become authored-text DTOs; section identities and
 history-state metadata are detached without constructing a full PromptIR
-or normalizing a discarded conversation. At a cold epoch the system and
-developer placement rows go directly to the native group/render functions
-(with the existing owner-local alias projection between them). Only their
+or normalizing a discarded conversation. The version 2 prompt surface contract returns the section ledger, history-state
+identity/ordinal rows, candidate placements, and cold instruction groups from
+a single native layout compilation. At a cold epoch the system and developer
+rows are grouped within that compilation; the existing owner-local alias
+projection is applied to each group before native rendering. A warm compile
+accepts no instruction bodies and returns no instruction groups. Only their
 actual rendered text enters the canonical request facade. At a warm epoch
 the pinned preamble produces no new instruction document. The epoch also retains baseline instruction coverage so
 a changed dynamic plugin contributor is appended to R rather than mistaken

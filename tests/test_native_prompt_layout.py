@@ -304,3 +304,35 @@ def test_warm_native_surface_inventory_matches_complete_layout(layout, freeze, m
                                    for block in groups[3] if "history_state" in block.metadata}
     assert materialized == [entry.block.block_id for entry in surface]
     assert not {"identity", "memory_current_summary", "l1_recent_context_x", "state", "overlay"}.intersection(materialized)
+
+    def project(value):
+        return "  " + value.replace("stable", "projected") + "　"
+
+    expected = tuple((role, text) for role, blocks in zip(("system", "developer"), groups[:2])
+                     if (text := layout.render_system(blocks, project)))
+    binding = layout._native
+    calls = []
+    class OnlyJoinedSurface:
+        def compile_l1_surface(self, value):
+            calls.append(value)
+            return binding.compile_l1_surface(value)
+        def __getattr__(self, name):
+            if name in {"compile_surface", "group"}:
+                pytest.fail("L1 surface split native placement and grouping into separate calls")
+            return getattr(binding, name)
+    monkeypatch.setattr(layout, "_native", OnlyJoinedSurface())
+    cold = layout.compile_l1_surface(fragments, overlays, freeze_persona=freeze, project=project)
+    assert cold.preamble == expected
+    assert cold.history_states == warm.history_states and cold.surface == warm.surface
+    assert cold.metadata() == warm.metadata()
+    assert calls[-1][2] is True and len(calls[-1][1]) == len(fragments) + len(overlays)
+    again = layout.compile_l1_surface(fragments, overlays, freeze_persona=freeze, project=None)
+    assert again == warm and calls[-1][1] == () and calls[-1][2] is False
+
+
+@pytest.mark.parametrize("version", [0, 1])
+def test_native_layout_refuses_old_l1_surface_contract(version):
+    module = SimpleNamespace(PROMPT_LAYOUT_ENABLED=1, PROMPT_TEXT_RENDER_ENABLED=2, PROMPT_SURFACE_ENABLED=version,
+                             PromptLayout=lambda _: pytest.fail("old surface attempted construction"))
+    with pytest.raises(RuntimeError, match="native prompt surface contract unavailable"):
+        NativePromptLayout(module)

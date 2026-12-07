@@ -161,6 +161,36 @@ template <> struct py_backend::converter<::pal::native_v1::prompt::RenderGroups>
     return out.release();
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::prompt::L1SurfaceCompileInput> {
+  static optional<::pal::native_v1::prompt::L1SurfaceCompileInput> from(context_t& ctx, PyObject* raw) {
+    using namespace ::pal::native_v1::prompt;
+    if(!catalog_py_detail::tuple(raw, 3) || !PyBool_Check(PyTuple_GET_ITEM(raw, 2))) return {};
+    auto input = converter<SurfaceCompileInput>::from(ctx, PyTuple_GET_ITEM(raw, 0));
+    auto bodies = catalog_py_detail::strings(ctx, PyTuple_GET_ITEM(raw, 1));
+    if(!input || !bodies) return {};
+    return L1SurfaceCompileInput{std::move(*input), std::move(*bodies), PyTuple_GET_ITEM(raw, 2) == Py_True};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::prompt::CompiledL1Surface> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::prompt::CompiledL1Surface const& value) {
+    using namespace ::pal::native_v1::prompt;
+    py_backend::object_ref sections(history_py_detail::checked(PyTuple_New(4)), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < value.sections.size(); ++i)
+      PyTuple_SET_ITEM(sections.get(), i, history_py_detail::checked(catalog_py_detail::strings_to(ctx, value.sections[i])));
+    py_backend::object_ref states(history_py_detail::checked(PyTuple_New(value.history_states.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < value.history_states.size(); ++i) {
+      auto const& row = value.history_states[i];
+      PyTuple_SET_ITEM(
+          states.get(), i,
+          history_py_detail::checked(Py_BuildValue("(KN)", static_cast<unsigned long long>(row.ordinal), converter<std::string>::to(ctx, row.id))));
+    }
+    py_backend::object_ref instructions(history_py_detail::checked(PyTuple_New(2)), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < value.instructions.size(); ++i)
+      PyTuple_SET_ITEM(instructions.get(), i, history_py_detail::checked(converter<RenderGroups>::to(ctx, value.instructions[i])));
+    return history_py_detail::checked(Py_BuildValue("(NNNNN)", converter<Plan>::to(ctx, value.base.layout), converter<SurfacePlan>::to(ctx, value.base.surface),
+                                                    sections.release(), states.release(), instructions.release()));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::prompt::Rendered> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::prompt::Rendered const& result) {
     return history_py_detail::checked(Py_BuildValue("(iKN)", static_cast<int>(result.code), static_cast<unsigned long long>(result.ordinal),

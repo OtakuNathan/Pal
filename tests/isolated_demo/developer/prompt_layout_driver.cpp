@@ -71,12 +71,14 @@ int main() {
   using RegistryCode = fragments::Code;
   fragments::Registry registry(1);
   if(registry.insert("a", "m").code != RegistryCode::ok || registry.insert("b", "n").code != RegistryCode::ok ||
-     registry.insert("c", "m").code != RegistryCode::ok) return 17;
+     registry.insert("c", "m").code != RegistryCode::ok)
+    return 17;
   auto duplicate = registry.insert("a", "other");
   if(duplicate.code != RegistryCode::duplicate || duplicate.owner != "m") return 18;
   auto view = registry.read();
-  if(view.code != RegistryCode::ok || view.entries.size() != 3 || view.entries[0].provider != "a" ||
-     view.entries[1].provider != "b" || view.entries[2].provider != "c") return 19;
+  if(view.code != RegistryCode::ok || view.entries.size() != 3 || view.entries[0].provider != "a" || view.entries[1].provider != "b" ||
+     view.entries[2].provider != "c")
+    return 19;
   if(registry.remove("b").removed != std::vector<std::string>{"b"} || registry.read().modules.size() != 2) return 20;
   if(registry.insert("b", "n").code != RegistryCode::ok || registry.remove_module("m").removed != std::vector<std::string>({"a", "c"})) return 21;
   if(registry.remove_module("missing").removed.size() || registry.read().entries.size() != 1) return 22;
@@ -85,4 +87,23 @@ int main() {
   std::thread foreign([&] { refused = registry.insert("foreign", "n").code == RegistryCode::wrong_owner; });
   foreign.join();
   if(!refused || registry.read().entries.size() != 1 || registry.read().entries[0].provider != "b") return 24;
+  SurfaceCompileInput l1source{{{{"runtime", "runtime_reminder", "state", "state", 5, 1, true, false, false},
+                                 {"persona", "developer", "persona", "", 1, 1000, true, false, false},
+                                 {"rules", "system", "rules", "", 1, 1000, true, false, false}}},
+                               {{"state", "state", true, true}, {"identity", "", false, false}, {"core", "", false, false}},
+                               false};
+  auto cold = compile_l1_surface(layout, {l1source, {"state body", "persona body", "rules body"}, true});
+  if(cold.base.layout.code != Code::ok || cold.base.surface.code != Code::ok || cold.sections[0] != std::vector<std::string>{"operating_rules"} ||
+     cold.sections[1] != std::vector<std::string>{"persona"} || !cold.sections[3].empty() || cold.history_states.size() != 1 ||
+     cold.history_states[0].ordinal != 0 || cold.history_states[0].id != "state" || cold.instructions[0].values.size() != 1 ||
+     cold.instructions[1].values.size() != 1 || cold.instructions[0].values[0].body != "rules body" ||
+     cold.instructions[1].values[0].body != "<pal_defaults key=\"persona\">\npersona body\n</pal_defaults>")
+    return 25;
+  auto warm = compile_l1_surface(layout, {l1source, {}, false});
+  if(warm.base.layout.code != Code::ok || warm.sections != cold.sections || warm.history_states.size() != 1 || !warm.instructions[0].values.empty() ||
+     !warm.instructions[1].values.empty())
+    return 26;
+  if(compile_l1_surface(layout, {l1source, {"one"}, true}).base.layout.code != Code::invalid_manifest ||
+     compile_l1_surface(layout, {l1source, {"one"}, false}).base.layout.code != Code::invalid_manifest)
+    return 27;
 }

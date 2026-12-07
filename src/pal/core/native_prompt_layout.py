@@ -21,6 +21,9 @@ SurfaceReceipt = tuple[int, int, str, str]
 LayoutReceipt = tuple[int, int, tuple[BlockReceipt, ...]]
 SurfaceReply = tuple[int, int, tuple[SurfaceReceipt, ...]]
 SurfaceFacts = tuple[str, str, bool, bool]
+L1SurfaceInput = tuple[tuple[tuple[FragmentRow, ...], tuple[SurfaceFacts, ...], bool], tuple[str, ...], bool]
+L1SurfaceReceipt = tuple[LayoutReceipt, SurfaceReply, tuple[tuple[str, ...], ...],
+                         tuple[tuple[int, str], ...], tuple[tuple[tuple[str, str], ...], ...]]
 
 
 class CandidateKind(IntEnum):
@@ -93,6 +96,7 @@ class PromptLayoutPort(Protocol):
 class NativeLayoutBinding(Protocol):
     def plan_surface(self, manifest: tuple[bool, tuple[SurfaceRow, ...]]) -> SurfaceReply: ...
     def compile_surface(self, manifest: tuple[tuple[FragmentRow, ...], tuple[SurfaceFacts, ...], bool]) -> tuple[LayoutReceipt, SurfaceReply]: ...
+    def compile_l1_surface(self, value: L1SurfaceInput) -> L1SurfaceReceipt: ...
     def compile(self, rows: tuple[FragmentRow, ...]) -> LayoutReceipt: ...
     def group(self, rows: tuple[tuple[str, str, str], ...]) -> tuple[tuple[str, str], ...]: ...
     def render(self, groups: tuple[tuple[str, str], ...]) -> tuple[int, int, str]: ...
@@ -115,11 +119,10 @@ class NativePromptLayout:
             raise RuntimeError("native prompt layout capability unavailable")
         if getattr(binding, "PROMPT_TEXT_RENDER_ENABLED", 0) != 2:
             raise RuntimeError("native prompt text render contract unavailable")
+        if getattr(binding, "PROMPT_SURFACE_ENABLED", 0) != 2:
+            raise RuntimeError("native prompt surface contract unavailable")
         self._native = binding.PromptLayout(1)
-        try:
-            self.supports_surface = binding.PROMPT_SURFACE_ENABLED == 1
-        except AttributeError:  # Older installed images only expose layout.
-            self.supports_surface = False
+        self.supports_surface = True
 
     def plan_surface(self, prompt_ir: PromptIR, *, freeze_persona: bool) -> tuple[SurfacePlacement, ...]:
         if not self.supports_surface:
@@ -247,34 +250,34 @@ class NativePromptLayout:
         if not self.supports_surface:
             raise RuntimeError("native prompt surface contract unavailable")
         rows, bodies, facts = self._compile_input(fragments, overlays, surface=True)
-        layout, surface = self._native.compile_surface((tuple(rows), tuple(facts), freeze_persona))
+        cold = project is not None
+        instruction_bodies = (*bodies, *("" for _ in overlays)) if cold else ()
+        layout, surface, sections, state_rows, instructions = self._native.compile_l1_surface(
+            ((tuple(rows), tuple(facts), freeze_persona), instruction_bodies, cold))
         placements = self._validate_layout(layout, len(fragments), len(overlays))
         entries = self._surface_entries(surface, [placement[1] for placement in placements])
-        sections: list[list[str]] = [[], [], [], []]
+        if len(sections) != 4 or len(instructions) != 2 or (not cold and any(instructions)):
+            raise RuntimeError("invalid native L1 prompt surface inventory")
+        # Only opaque author-owned values cross back by their exact ordinal.
+        # Native owns whether and where a state appears in the section ledger.
         history_states: dict[str, Any] = {}
-        instructions: tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]] = ([], [])
-        for ordinal, region, block_id, _ in placements:
-            if ordinal >= len(fragments):
-                overlay = overlays[ordinal - len(fragments)]
-                block_id = overlay.block_id
-                metadata = overlay.metadata
-            else:
-                metadata = fragments[ordinal].metadata
-            if region == 4 and "history_state" in metadata:
-                history_states[block_id] = metadata["history_state"]
-            else:
-                sections[region - 1].append(block_id)
-            if project is not None and region in (1, 2):
-                instructions[region - 1].append((block_id, block_id.strip() or "system_context", bodies[ordinal]))
+        for ordinal, block_id in state_rows:
+            if type(ordinal) is not int or not 0 <= ordinal < len(rows):
+                raise RuntimeError("invalid native prompt state ordinal")
+            metadata = (fragments[ordinal].metadata if ordinal < len(fragments)
+                        else overlays[ordinal - len(fragments)].metadata)
+            if "history_state" not in metadata:
+                raise RuntimeError("native prompt state omitted its authored value")
+            history_states[block_id] = metadata["history_state"]
         preamble = []
         if project is not None:
-            for role, instruction_rows in zip(("system", "developer"), instructions):
-                text = self._render_instruction_rows(tuple(instruction_rows), project)
+            for role, groups in zip(("system", "developer"), instructions):
+                text = self.render_sections(tuple((tag, project(body)) for tag, body in groups))
                 if text:
                     preamble.append((role, text))
         candidates = tuple(SurfacePlacement(kind, self._block_from_placement(placements[ordinal], fragments, overlays, bodies), key, tag)
                            for ordinal, kind, key, tag in entries)
-        return L1PromptSurface(tuple(sections[0]), tuple(sections[1]), tuple(sections[2]), tuple(sections[3]),
+        return L1PromptSurface(sections[0], sections[1], sections[2], sections[3],
                                history_states, candidates, tuple(preamble))
 
     def render_sections(self, sections: tuple[tuple[str, str], ...]) -> str:

@@ -978,6 +978,9 @@ BEGIN_CLASS(pal_live, PromptLayout)
     BEGIN_MEMBER_CALLABLE_GROUP(compile_surface)
         DECL_MEMBER_FUNCTION(::pal::native_v1::prompt::CompiledSurface, ::pal::native_v1::prompt::SurfaceCompileInput)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(compile_l1_surface)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::prompt::CompiledL1Surface, ::pal::native_v1::prompt::L1SurfaceCompileInput)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(group)
         DECL_MEMBER_FUNCTION(::pal::native_v1::prompt::RenderGroups, ::pal::native_v1::prompt::RenderBlocks)
     END_MEMBER_CALLABLE_GROUP
