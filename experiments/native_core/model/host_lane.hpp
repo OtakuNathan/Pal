@@ -3121,6 +3121,13 @@ class ModelHostLane {
   using PollIndex = std::map<std::uint64_t, std::unique_ptr<AsyncObservation>>;
   const std::thread::id consumer_ = std::this_thread::get_id();
   execution::OwnerCell<PollIndex> polls_;
+  using NativeChannel = AsyncChannel<ModelAsyncResult>;
+  // Lazily provision a bounded set of persistent operation channels. The
+  // consumer owns each channel; the FF producer retains only its ticketed
+  // port until it has release-published its final access.
+  std::array<std::unique_ptr<NativeChannel>, 128> native_operations_;
+  std::uint64_t native_owner_id_ = 0; // published once by ready_
+  std::atomic<bool> native_operations_used_{false};
   bool on_consumer() const noexcept { return consumer_ == std::this_thread::get_id(); }
   // Closed entries whose notification raced the producer's final access
   // remain exclusively owned here and are reclaimed without waiting.
@@ -3149,6 +3156,7 @@ class ModelHostLane {
       ready_.release();
       return;
     }
+    native_owner_id_ = owner->value();
     state_ = std::make_unique<ModelHostState>(loop_, *ff_, capacity_, *owner);
     init_ = {HostInitCode::ok, 0};
     ready_.release();
@@ -3198,6 +3206,12 @@ public:
       }
       if(uv_thread_join(&thread_)) host_invariant("native model host thread join failed");
       if(on_consumer()) {
+        for(auto& channel : native_operations_) {
+          if(!channel) continue;
+          auto disposition = channel->after_producer_join();
+          if(disposition == PollRetire::abandoned) std::fputs("native model host: abandoned native operation receipt after producer join\n", stderr);
+          else if(disposition == PollRetire::unresolved) std::fputs("native model host: missing native operation receipt after producer join\n", stderr);
+        }
         auto channels = polls_.write([](PollIndex& values) {
           PollIndex owned;
           owned.swap(values);
@@ -3217,6 +3231,76 @@ public:
     }
   }
   HostInit status() const noexcept { return init_; }
+  // Native consumer-lane operations never enter BlockingReplies. Semantic
+  // refusals are terminal typed values; queue/admission refusals have no
+  // operation receipt and no work was submitted.
+  ModelAsyncOpened begin_native_async(ModelAsyncInput input) noexcept {
+    if(!on_consumer()) return {{PollCode::wrong_owner}};
+    if(!init_ || !accepting_.load(std::memory_order_acquire)) return {{PollCode::unavailable}};
+    for(std::size_t i = 0; i < capacity_; ++i) {
+      auto& channel = native_operations_[i];
+      if(!channel) {
+        channel.reset(new(std::nothrow) NativeChannel());
+        if(!channel) return {{PollCode::unavailable}};
+        auto opened = channel->opened();
+        if(!opened.status) {
+          channel.reset();
+          return {opened.status};
+        }
+        native_operations_used_.store(true, std::memory_order_release);
+      }
+      if(!channel->reusable()) continue;
+      auto admitted = channel->preview();
+      if(!admitted.status || !channel->admit(admitted.ticket)) host_invariant("native model operation credit changed");
+      auto producer = channel->producer(admitted.ticket);
+      Task task{[this, producer, input = std::move(input)]() mutable noexcept {
+        state_->collect();
+        std::visit(
+            [this, producer](auto value) mutable {
+              using Input = decltype(value);
+              if constexpr(std::is_same_v<Input, HostCataloguePreparation>)
+                prepare_catalogue_on_lane(*state_, std::move(value), [producer](HostCataloguePrepared result) noexcept {
+                  producer.complete(ModelAsyncResult(std::in_place_type<HostCataloguePrepared>, std::move(result)));
+                });
+              else if constexpr(std::is_same_v<Input, RetainedGenerate>)
+                generate_retained_on_lane(*state_, std::move(value), [producer](HostGenerateResult result) noexcept {
+                  producer.complete(ModelAsyncResult(std::in_place_type<HostGenerateResult>, std::move(result)));
+                });
+              else if constexpr(std::is_same_v<Input, AsyncObserve>)
+                state_->next_observed(
+                    value.stream,
+                    [producer](Observed result) noexcept { producer.complete(ModelAsyncResult(std::in_place_type<Observed>, std::move(result))); },
+                    value.logical_poll);
+              else if constexpr(std::is_same_v<Input, AsyncCancel>)
+                state_->cancel(value.stream, [producer](CancelResult result) noexcept {
+                  producer.complete(ModelAsyncResult(std::in_place_type<CancelResult>, std::move(result)));
+                });
+              else if constexpr(std::is_same_v<Input, AsyncClose>)
+                state_->close(value.stream, [producer](CloseResult result) noexcept {
+                  producer.complete(ModelAsyncResult(std::in_place_type<CloseResult>, std::move(result)));
+                });
+              else if constexpr(std::is_same_v<Input, AsyncAccept>)
+                state_->accept_stream(value.stream, [producer](CloseResult result) noexcept {
+                  producer.complete(ModelAsyncResult(std::in_place_type<CloseResult>, std::move(result)));
+                });
+            },
+            std::move(input));
+      }};
+      if(ff_->try_dispatch_batch(&task, 1) != 1) {
+        if(!channel->refuse(admitted.ticket)) host_invariant("native model operation refusal credit changed");
+        return {{PollCode::refused}};
+      }
+      return {{}, {native_owner_id_, i, admitted.ticket}, channel->opened().fd};
+    }
+    return {{PollCode::overflow}};
+  }
+  ModelAsyncTaken take_native_async(ModelAsyncTicket ticket) noexcept {
+    if(!on_consumer()) return {{PollCode::wrong_owner}};
+    if(ticket.owner != native_owner_id_ || !ticket.owner) return {{PollCode::stale}};
+    if(ticket.slot >= native_operations_.size() || !native_operations_[ticket.slot]) return {{PollCode::missing}};
+    auto result = native_operations_[ticket.slot]->take_value(ticket.operation);
+    return {result.status, std::move(result.value)};
+  }
   PollAdmission begin_poll(HostNumber number, bool presentation = false) noexcept {
     if(!on_consumer()) return {{PollCode::wrong_owner}};
     if(!init_ || !accepting_.load(std::memory_order_acquire)) return {{PollCode::unavailable}};
@@ -3380,65 +3464,70 @@ public:
         },
         {{HostCatalogCode::closed}}, {{HostCatalogCode::busy}});
   }
+
+private:
+  template <class Done> static void prepare_catalogue_on_lane(ModelHostState& state, HostCataloguePreparation input, Done done) {
+    auto& request = input.budget.request;
+    auto* empty_guard = std::get_if<std::string>(&request.replay_policy);
+    auto* profile = std::get_if<budget::BoundaryProfile>(&request.boundary);
+    if(request.key.endpoint != input.policy.endpoint || !input.budget.limits.catalogue_owned || !empty_guard || !empty_guard->empty() ||
+       request.resolved_policy || (request.surface && request.surface->policy.max_output_tokens) ||
+       (profile && (profile->generation != input.policy.generation || profile->configuration != input.policy.digest)) ||
+       (input.compact && (!input.retain_input || input.retain_usage || input.budget.limits.verify)) ||
+       (input.generation_call.value &&
+        (!input.retain_input || input.compact || !state.can_prepare_generation_call(input.generation_call, input.policy.endpoint, input.policy.generation)))) {
+      done(HostCataloguePrepared{{HostCatalogCode::invalid}});
+      return;
+    }
+    request.generation_call = input.generation_call.value;
+    auto admission = state.compile_catalog_policy(std::move(input.policy));
+    if(admission.code != HostCatalogCode::ok || !admission.storage || admission.result.decision.code != policy::Code::ok) {
+      done(HostCataloguePrepared{std::move(admission)});
+      return;
+    }
+    if(!admission.result.resolved || !admission.replay_pin || (input.check_history && !admission.replay_pin->policy().history)) {
+      done(HostCataloguePrepared{{HostCatalogCode::invalid}});
+      return;
+    }
+    auto resolved = *admission.result.resolved;
+    request.replay_policy =
+        replay::GuardUse{*admission.replay_pin, input.check_route, true, input.check_history ? admission.replay_pin->policy().history : std::nullopt};
+    if(request.surface) {
+      auto& target = request.surface->policy;
+      target.max_output_tokens = resolved.max_output_tokens;
+      target.thinking_level = resolved.thinking_level;
+      target.thinking_budget_tokens = resolved.thinking_budget_tokens;
+      target.thinking_selection = resolved.thinking_selection;
+      target.reasoning_context = resolved.reasoning_context;
+    } else request.resolved_policy = resolved;
+    measure_planned(
+        state, std::move(input.budget), input.retain_usage, input.retain_input,
+        [&state, call = input.generation_call, admission = std::move(admission), compact = std::move(input.compact),
+         done = std::move(done)](budget::PreparedGeneration prepared) mutable {
+          if(call.value && !state.seal_generation_budget(call, prepared)) {
+            done(HostCataloguePrepared{std::move(admission),
+                                       {},
+                                       {0},
+                                       host_failure(FailureKind::invalid_request, Extent::not_submitted, "native generation measurement seal refused")});
+            return;
+          }
+          if(compact && prepared.input) {
+            auto started = state.begin_compact({*prepared.input, compact->pending, compact->tail, std::move(compact->replay)});
+            if(auto* failure = std::get_if<Failure>(&started)) {
+              done(HostCataloguePrepared{std::move(admission), {}, {0}, std::move(*failure)});
+              return;
+            }
+            done(HostCataloguePrepared{std::move(admission), std::move(prepared), std::get<compact::AttemptId>(started)});
+            return;
+          }
+          done(HostCataloguePrepared{std::move(admission), std::move(prepared)});
+        });
+  }
+
+public:
   HostCataloguePrepared prepare_catalogue_request(HostCataloguePreparation input) noexcept {
     return wait<HostCataloguePrepared>(
-        [input = std::move(input)](ModelHostState& state, auto done) mutable {
-          auto& request = input.budget.request;
-          auto* empty_guard = std::get_if<std::string>(&request.replay_policy);
-          auto* profile = std::get_if<budget::BoundaryProfile>(&request.boundary);
-          if(request.key.endpoint != input.policy.endpoint || !input.budget.limits.catalogue_owned || !empty_guard || !empty_guard->empty() ||
-             request.resolved_policy || (request.surface && request.surface->policy.max_output_tokens) ||
-             (profile && (profile->generation != input.policy.generation || profile->configuration != input.policy.digest)) ||
-             (input.compact && (!input.retain_input || input.retain_usage || input.budget.limits.verify)) ||
-             (input.generation_call.value && (!input.retain_input || input.compact ||
-                                              !state.can_prepare_generation_call(input.generation_call, input.policy.endpoint, input.policy.generation)))) {
-            done(HostCataloguePrepared{{HostCatalogCode::invalid}});
-            return;
-          }
-          request.generation_call = input.generation_call.value;
-          auto admission = state.compile_catalog_policy(std::move(input.policy));
-          if(admission.code != HostCatalogCode::ok || !admission.storage || admission.result.decision.code != policy::Code::ok) {
-            done(HostCataloguePrepared{std::move(admission)});
-            return;
-          }
-          if(!admission.result.resolved || !admission.replay_pin || (input.check_history && !admission.replay_pin->policy().history)) {
-            done(HostCataloguePrepared{{HostCatalogCode::invalid}});
-            return;
-          }
-          auto resolved = *admission.result.resolved;
-          request.replay_policy =
-              replay::GuardUse{*admission.replay_pin, input.check_route, true, input.check_history ? admission.replay_pin->policy().history : std::nullopt};
-          if(request.surface) {
-            auto& target = request.surface->policy;
-            target.max_output_tokens = resolved.max_output_tokens;
-            target.thinking_level = resolved.thinking_level;
-            target.thinking_budget_tokens = resolved.thinking_budget_tokens;
-            target.thinking_selection = resolved.thinking_selection;
-            target.reasoning_context = resolved.reasoning_context;
-          } else request.resolved_policy = resolved;
-          measure_planned(
-              state, std::move(input.budget), input.retain_usage, input.retain_input,
-              [&state, call = input.generation_call, admission = std::move(admission), compact = std::move(input.compact),
-               done = std::move(done)](budget::PreparedGeneration prepared) mutable {
-                if(call.value && !state.seal_generation_budget(call, prepared)) {
-                  done(HostCataloguePrepared{std::move(admission),
-                                             {},
-                                             {0},
-                                             host_failure(FailureKind::invalid_request, Extent::not_submitted, "native generation measurement seal refused")});
-                  return;
-                }
-                if(compact && prepared.input) {
-                  auto started = state.begin_compact({*prepared.input, compact->pending, compact->tail, std::move(compact->replay)});
-                  if(auto* failure = std::get_if<Failure>(&started)) {
-                    done(HostCataloguePrepared{std::move(admission), {}, {0}, std::move(*failure)});
-                    return;
-                  }
-                  done(HostCataloguePrepared{std::move(admission), std::move(prepared), std::get<compact::AttemptId>(started)});
-                  return;
-                }
-                done(HostCataloguePrepared{std::move(admission), std::move(prepared)});
-              });
-        },
+        [input = std::move(input)](ModelHostState& state, auto done) mutable { prepare_catalogue_on_lane(state, std::move(input), std::move(done)); },
         {{HostCatalogCode::closed}}, {{HostCatalogCode::busy}});
   }
 
@@ -3739,7 +3828,11 @@ public:
                                     {keepalive::Code::closed}, {keepalive::Code::capacity});
   }
   RegistryJoin shutdown() noexcept {
-    return wait<RegistryJoin>([](ModelHostState& state, auto done) { done(state.shutdown()); }, {{RegistryCode::closed}}, {{RegistryCode::capacity}});
+    if(native_operations_used_.load(std::memory_order_acquire) && !on_consumer()) return {{RegistryCode::wrong_owner}};
+    auto joined = wait<RegistryJoin>([](ModelHostState& state, auto done) { done(state.shutdown()); }, {{RegistryCode::closed}}, {{RegistryCode::capacity}});
+    if(joined && on_consumer() && std::ranges::any_of(native_operations_, [](auto const& channel) { return channel && channel->pending_receipt(); }))
+      return {{RegistryCode::bound_with_work}};
+    return joined;
   }
 #define HOST_OPERATION(Name, Argument, Result, FailureExtent)                                                                                                  \
   Result Name(Argument value) noexcept {                                                                                                                       \
@@ -3834,7 +3927,7 @@ public:
   }
 
 private:
-  template <class Result, class Input, class Start> Result open_measured(GenerateOpening opening, Input input, Start start) noexcept {
+  template <class Input> static std::optional<Failure> bind_measured_opening(GenerateOpening& opening, Input& input) noexcept {
     if(!opening.seed.right || opening.seed.endpoint != opening.mount.endpoint() || !opening.timeout_ms)
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "retained request binding mismatch");
     if(!valid_measured_prefix(opening.projection, opening.left, opening.seed.active_input))
@@ -3844,37 +3937,64 @@ private:
     input.poll = opening.poll;
     input.left = std::move(opening.left);
     input.catalog = std::move(opening.seed.catalog);
+    return {};
+  }
+  template <class Result, class Input, class Start, class Done>
+  static void project_measured_on_lane(ModelHostState& state, ir::RequestRef right, CountProjection projection, Input args, Start start, Done done) {
+    auto wire = project_measured_input(std::move(right), std::move(projection));
+    if(auto* error = std::get_if<Failure>(&wire)) {
+      done(Result(std::move(*error)));
+      return;
+    }
+    start(state, std::move(args), std::move(done), std::move(std::get<ir::RequestRef>(wire)));
+  }
+  template <class Result, class Input, class Start> Result open_measured(GenerateOpening opening, Input input, Start start) noexcept {
+    if(auto failure = bind_measured_opening(opening, input)) return std::move(*failure);
     return open_stream<Result>(std::move(input), [right = std::move(opening.seed.right), projection = std::move(opening.projection),
                                                   start](ModelHostState& state, Input args, auto done) mutable {
-      auto wire = project_measured_input(std::move(right), std::move(projection));
-      if(auto* error = std::get_if<Failure>(&wire)) {
-        done(Result(std::move(*error)));
-        return;
-      }
-      start(state, std::move(args), std::move(done), std::move(std::get<ir::RequestRef>(wire)));
+      project_measured_on_lane<Result>(state, std::move(right), std::move(projection), std::move(args), start, std::move(done));
     });
+  }
+  static HostGenerate retained_generate_arguments(RetainedGenerate& value) noexcept {
+    return {{},
+            std::move(value.response_id),
+            value.stream,
+            {},
+            {},
+            false,
+            {},
+            std::move(value.cache_scope),
+            std::move(value.context),
+            value.retry,
+            std::move(value.recovery),
+            value.opening.seed.recovery};
+  }
+  static constexpr auto start_retained_generation = [](ModelHostState& state, HostGenerate input, auto done, ir::RequestRef right) {
+    state.generate_retained_with_call(std::move(input), std::move(done), std::move(right));
+  };
+  template <class Done> static void generate_retained_on_lane(ModelHostState& state, RetainedGenerate value, Done done) {
+    if(value.response_id.empty()) {
+      done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "missing response identity")));
+      return;
+    }
+    auto input = retained_generate_arguments(value);
+    if(auto failure = bind_measured_opening(value.opening, input)) {
+      done(HostGenerateResult(std::move(*failure)));
+      return;
+    }
+    if(!state.catalog_current(input.catalog, input.input.endpoint)) {
+      done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "stale retained endpoint catalogue generation")));
+      return;
+    }
+    project_measured_on_lane<HostGenerateResult>(state, std::move(value.opening.seed.right), std::move(value.opening.projection), std::move(input),
+                                                 start_retained_generation, std::move(done));
   }
 
 public:
   HostGenerateResult generate_retained(RetainedGenerate value) noexcept {
     if(value.response_id.empty()) return host_failure(FailureKind::invalid_request, Extent::not_submitted, "missing response identity");
-    auto recovery_seed = value.opening.seed.recovery;
-    return open_measured<HostGenerateResult>(std::move(value.opening),
-                                             HostGenerate{{},
-                                                          std::move(value.response_id),
-                                                          value.stream,
-                                                          {},
-                                                          {},
-                                                          false,
-                                                          {},
-                                                          std::move(value.cache_scope),
-                                                          std::move(value.context),
-                                                          value.retry,
-                                                          std::move(value.recovery),
-                                                          std::move(recovery_seed)},
-                                             [](ModelHostState& state, HostGenerate input, auto done, ir::RequestRef right) {
-                                               state.generate_retained_with_call(std::move(input), std::move(done), std::move(right));
-                                             });
+    auto input = retained_generate_arguments(value);
+    return open_measured<HostGenerateResult>(std::move(value.opening), std::move(input), start_retained_generation);
   }
   HostAuxResult prepare_retained_aux(RetainedAux value) noexcept {
     if(value.kind == AuxKind::describe_compact) value.opening.poll = false;

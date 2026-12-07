@@ -100,3 +100,8 @@ PAL_HOST_CALL(read_endpoint_catalog, endpoints::Inventory, endpoints::Query)
 PAL_HOST_CALL(read_endpoint_catalog_revision, endpoints::RevisionInventory, endpoints::RevisionQuery)
 
 PAL_HOST_CALL(apply_usage, usage::Reply, usage::Command)
+
+// Independent native operation receipts. The consumer awaits the supplied
+// descriptor and takes exactly the admitted ticket; no Python poll handle.
+PAL_HOST_CALL(begin_native_async, ModelAsyncOpened, ModelAsyncInput)
+PAL_HOST_CALL(take_native_async, ModelAsyncTaken, ModelAsyncTicket)

@@ -973,6 +973,19 @@ def main() -> int:
         check(poll_safety, poll_safety.stem, extra_support=poll)
         reclaim = SPEC / "ObservationReclaimSafety.tla"
         check(reclaim, reclaim.stem, extra_support=poll)
+        native_receipts = SPEC / "NativeOperationReceiptSafety.tla"
+        check(native_receipts, native_receipts.stem, extra_support=poll)
+        reused = work / "native_operation_reuse_before_producer_join"
+        reused.mkdir()
+        source = native_receipts.read_text()
+        guard = r'/\ state="Idle" /\ consumed=joined /\ nextTicket<=MaxTicket'
+        if source.count(guard) != 1:
+            raise AssertionError("native operation reuse gate missing or ambiguous")
+        (reused / native_receipts.name).write_text(source.replace(guard, r'/\ state="Idle" /\ nextTicket<=MaxTicket', 1))
+        (reused / "NativeOperationReceiptSafety.cfg").write_text(
+            "SPECIFICATION SafetySpec\nCONSTANT MaxTicket=3\n"
+            "INVARIANT NoOverlappingOperation\nCHECK_DEADLOCK FALSE\n")
+        check(reused / native_receipts.name, reused.name, invariant="NoOverlappingOperation", extra_support=poll)
         premature = work / "observation_reclaim_before_join"
         premature.mkdir()
         source = reclaim.read_text()

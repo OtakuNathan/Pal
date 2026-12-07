@@ -28,6 +28,35 @@ response identity. It exercises an ordinary model-only turn with no
 tool execution, provider credentials, Python model runtime or JSON
 request construction on the native caller side.
 
+The native port also exposes `begin_native_async(ModelAsyncInput)` /
+`take_native_async(ModelAsyncTicket)` for consumer-lane operations:
+catalogue preparation, retained generation, typed observation, cancel,
+close and qualified acceptance. The blocking compatibility entry points
+and native asynchronous entry points use the same preparation,
+measured-prefix/catalogue admission and shape operations. The native
+consumer does not enter BlockingReplies for these calls. Its owner
+awaits the wake descriptor on the existing libuv/FF lane and consumes
+the exact host-incarnation/slot/ticket receipt. For an opening using the
+logical poll mode, the native observer supplies that same mode; no
+Python per-stream poll descriptor is created.
+
+Channels are lazily provisioned up to the host's configured capacity and
+reused only after both the consumer take and the producer's final-access
+release. Each uses the existing generated ModelObservationSlot relation,
+one SPSC receipt and wake pipe. Queue refusal creates no operation and
+no later receipt. Semantic failures retain their typed outcome and
+submission extent. A foreign owner or stale/foreign ticket cannot take
+another operation's result; shutdown reports outstanding unjoined
+receipts rather than claim success. Destruction reports an abandoned
+receipt only after the physical producer join.
+
+The native libuv consumer exercises ordinary and SSE generation,
+capacity, stale catalogue and measured input refusal, cancellation,
+terminal join and explicit lost-consumer disposition. The companion
+NativeOperationReceiptSafety model checks bounded reissue and the
+shutdown guard using the generated slot relation, including a mutant
+that admits a new ticket before producer release.
+
 The remaining outer model and resident startup/turn composition is
 still separate migration work. A successful native port fixture is
 not evidence of the full independent resident graph.

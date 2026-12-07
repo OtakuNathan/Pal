@@ -73,7 +73,8 @@ from tests.test_native_live_bridge import native_module  # noqa: E402,F401
 
 
 
-def test_standalone_typed_catalogue_generation_uses_actual_model_port():
+@pytest.mark.parametrize("mode", ["--typed-catalogue", "--typed-async", "--typed-async-stream"])
+def test_standalone_typed_catalogue_generation_uses_actual_model_port(mode):
     root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
     if not root:
         pytest.skip("native model host build not supplied")
@@ -90,9 +91,19 @@ def test_standalone_typed_catalogue_generation_uses_actual_model_port():
             response = {"id": "provider", "model": "offline", "choices": [{"index": 0,
                 "message": {"role": "assistant", "content": "native typed answer"}, "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": 9, "completion_tokens": 4}}
-            data = json.dumps(response).encode()
+            if mode == "--typed-async-stream":
+                frames = [
+                    {"id": "provider", "model": "offline", "choices": [{"index": 0, "delta": {"role": "assistant", "content": None}}]},
+                    {"choices": [{"index": 0, "delta": {"content": "native "}}]},
+                    {"choices": [{"index": 0, "delta": {"content": "typed answer"}}]},
+                    {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+                    {"choices": [], "usage": {"prompt_tokens": 9, "completion_tokens": 4}},
+                ]
+                data = b"".join(f"data: {json.dumps(frame)}\n\n".encode() for frame in frames) + b"data: [DONE]\n\n"
+            else:
+                data = json.dumps(response).encode()
             self.send_response(200)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", "text/event-stream" if mode == "--typed-async-stream" else "application/json")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -106,7 +117,7 @@ def test_standalone_typed_catalogue_generation_uses_actual_model_port():
     try:
         # No request JSON or Python model runtime is supplied to the
         # executable; only the offline shape and fixture address.
-        result = subprocess.run([str(driver), "--typed-catalogue", str(root / "pal_model_openai_completion.so"),
+        result = subprocess.run([str(driver), mode, str(root / "pal_model_openai_completion.so"),
                                  f"http://127.0.0.1:{server.server_port}/v1"], stdin=subprocess.DEVNULL,
                                 capture_output=True, text=True, timeout=15,
                                 env={**os.environ, "PYTHONHOME": "/pal-fixture-no-python", "PYTHONPATH": "/pal-fixture-no-python"})
@@ -119,6 +130,7 @@ def test_standalone_typed_catalogue_generation_uses_actual_model_port():
         assert path == "/v1/chat/completions" and wire["model"] == "offline"
         assert wire["messages"] == [{"role": "user", "content": [{"type": "text", "text": "typed native user"}]}]
         assert wire["max_tokens"] == 64
+        assert bool(wire.get("stream")) == (mode == "--typed-async-stream")
         assert not wire.get("tools")
     finally:
         server.shutdown()

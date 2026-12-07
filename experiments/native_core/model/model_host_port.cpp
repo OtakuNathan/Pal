@@ -33,9 +33,9 @@ template <class T> T no_lane() noexcept {
   else if constexpr(std::is_same_v<T, GenerationCallReceipt>) return {GenerationCallCode::closed};
   else if constexpr(std::is_same_v<T, HostCatalogReceipt> || std::is_same_v<T, HostCatalogReplayReceipt> || std::is_same_v<T, HostGenerationPolicyReceipt> ||
                     std::is_same_v<T, HostCatalogueRouteReceipt> || std::is_same_v<T, HostCatalogueViewReceipt> ||
-                    std::is_same_v<T, HostCatalogueCacheReceipt> || std::is_same_v<T, HostCatalogueMetadataReceipt> || std::is_same_v<T, HostCatalogueEffortReceipt> ||
-                    std::is_same_v<T, HostCatalogueOutputReceipt> || std::is_same_v<T, HostCatalogueSettingsReceipt> ||
-                    std::is_same_v<T, HostCatalogueEffortReadReceipt>)
+                    std::is_same_v<T, HostCatalogueCacheReceipt> || std::is_same_v<T, HostCatalogueMetadataReceipt> ||
+                    std::is_same_v<T, HostCatalogueEffortReceipt> || std::is_same_v<T, HostCatalogueOutputReceipt> ||
+                    std::is_same_v<T, HostCatalogueSettingsReceipt> || std::is_same_v<T, HostCatalogueEffortReadReceipt>)
     return {HostCatalogCode::closed};
   else if constexpr(std::is_same_v<T, HostCatalogueSwitchReceipt>) return {{HostCatalogCode::closed}};
   else if constexpr(std::is_same_v<T, HostCataloguePrepared>) return {{HostCatalogCode::closed}};
@@ -53,7 +53,7 @@ template <class T> T no_lane() noexcept {
     return {{RegistryCode::closed}};
   else if constexpr(std::is_same_v<T, PollStatus>) return {PollCode::unavailable};
   else if constexpr(std::is_same_v<T, PollAdmission> || std::is_same_v<T, PollTaken> || std::is_same_v<T, ObservedPoll> || std::is_same_v<T, DelayOpened> ||
-                    std::is_same_v<T, DelayTaken>)
+                    std::is_same_v<T, DelayTaken> || std::is_same_v<T, ModelAsyncOpened> || std::is_same_v<T, ModelAsyncTaken>)
     return {{PollCode::unavailable}};
   else return T(host_failure(FailureKind::unavailable, Extent::not_submitted, "native model host unavailable"));
 }

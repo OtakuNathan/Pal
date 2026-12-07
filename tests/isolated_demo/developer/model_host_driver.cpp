@@ -8,6 +8,7 @@
 #include <thread>
 #include <array>
 #include <poll.h>
+#include <uv.h>
 namespace m = pal::native_v1::model;
 namespace ir = pal::native_v1::ir;
 void check(bool ok, std::source_location loc = std::source_location::current()) {
@@ -16,6 +17,47 @@ void check(bool ok, std::source_location loc = std::source_location::current()) 
     std::abort();
   }
 }
+// Test the native receipt contract on an actual libuv consumer lane.
+// Neither preparation nor a stream pull blocks this loop on BlockingReplies.
+class NativeConsumer {
+  m::ModelHostPort& host_;
+  uv_loop_t loop_{};
+  struct Pending {
+    m::ModelHostPort* host;
+    m::ModelAsyncTicket ticket;
+    std::optional<m::ModelAsyncResult> value;
+  };
+
+public:
+  explicit NativeConsumer(m::ModelHostPort& host) : host_(host) { check(uv_loop_init(&loop_) == 0); }
+  ~NativeConsumer() { check(uv_loop_close(&loop_) == 0); }
+  m::ModelAsyncResult receive(m::ModelAsyncOpened opened) {
+    check(bool(opened.status) && opened.fd >= 0);
+    uv_poll_t watcher{};
+    Pending pending{&host_, opened.ticket, {}};
+    check(uv_poll_init(&loop_, &watcher, opened.fd) == 0);
+    watcher.data = &pending;
+    check(uv_poll_start(&watcher, UV_READABLE, [](uv_poll_t* handle, int status, int) {
+            check(status == 0);
+            auto* state = static_cast<Pending*>(handle->data);
+            auto result = state->host->take_native_async(state->ticket);
+            check(bool(result.status));
+            if(!result.value) return;
+            state->value.emplace(std::move(*result.value));
+            check(uv_poll_stop(handle) == 0);
+            uv_close(reinterpret_cast<uv_handle_t*>(handle), nullptr);
+          }) == 0);
+    (void)uv_run(&loop_, UV_RUN_DEFAULT);
+    check(pending.value.has_value());
+    check(host_.take_native_async(opened.ticket).status.code == m::PollCode::stale);
+    return std::move(*pending.value);
+  }
+  template <class Result, class Arg> Result call(Arg input) {
+    auto receipt = receive(host_.begin_native_async(m::ModelAsyncInput(std::move(input))));
+    check(std::holds_alternative<Result>(receipt));
+    return std::get<Result>(std::move(receipt));
+  }
+};
 m::MountInput mount(std::string image, std::string url) {
   auto assembly = (std::filesystem::path(image).parent_path() / "pal_model_default_assembly.so").string();
   auto strategy = (std::filesystem::path(image).parent_path() / "pal_model_common_strategies.so").string();
@@ -41,9 +83,22 @@ ir::Json finish(m::ModelHostPort& host, m::HostNumber id) {
   std::abort();
 }
 int main(int argc, char** argv) {
-  if(argc == 4 && std::string_view(argv[1]) == "--typed-catalogue") {
+  if(argc == 2 && std::string_view(argv[1]) == "--async-abandon") {
+    m::ModelHostPort host(2);
+    check(bool(host.status()));
+    auto pending = host.begin_native_async(m::AsyncObserve{{999}});
+    check(bool(pending.status) && pending.fd >= 0);
+    // The private test deliberately loses the consumer. The destructor
+    // must join its producer before reporting the abandoned exact receipt.
+    return 0;
+  }
+  if(argc == 4 && (std::string_view(argv[1]) == "--typed-catalogue" || std::string_view(argv[1]) == "--typed-async" ||
+                   std::string_view(argv[1]) == "--typed-async-stream")) {
+    auto async = std::string_view(argv[1]) != "--typed-catalogue";
+    auto stream = std::string_view(argv[1]) == "--typed-async-stream";
     m::ModelHostPort host(4);
     check(bool(host.status()));
+    NativeConsumer consumer(host);
     // The exact same catalogue/shape service as the resident extension,
     // but all semantic and policy values here are authored in native C++.
     auto digest = std::string(64, 'a');
@@ -84,9 +139,40 @@ int main(int argc, char** argv) {
     auto stale = operation;
     stale.policy.digest = std::string(64, 'b');
     stale.budget.request.boundary = m::budget::BoundaryProfile{catalog.generation, stale.policy.digest};
-    auto refused = host.prepare_catalogue_request(std::move(stale));
-    check(refused.admission.code == m::HostCatalogCode::stale && !refused.prepared);
-    auto prepared = host.prepare_catalogue_request(std::move(operation));
+    if(async) {
+      std::array<m::ModelAsyncOpened, 4> admitted;
+      for(auto& ticket : admitted) {
+        ticket = host.begin_native_async(stale);
+        check(bool(ticket.status) && ticket.fd >= 0);
+      }
+      check(host.begin_native_async(stale).status.code == m::PollCode::overflow);
+      m::ModelAsyncOpened foreign;
+      m::PollStatus foreign_take;
+      std::thread other([&] {
+        foreign = host.begin_native_async(stale);
+        foreign_take = host.take_native_async(admitted[0].ticket).status;
+      });
+      other.join();
+      check(foreign.status.code == m::PollCode::wrong_owner && foreign_take.code == m::PollCode::wrong_owner);
+      {
+        m::ModelHostPort other_host(1);
+        check(other_host.take_native_async(admitted[0].ticket).status.code == m::PollCode::stale);
+      }
+      for(auto ticket : admitted) {
+        auto refused = std::get<m::HostCataloguePrepared>(consumer.receive(ticket));
+        check(refused.admission.code == m::HostCatalogCode::stale && !refused.prepared);
+      }
+    } else {
+      auto refused = host.prepare_catalogue_request(stale);
+      check(refused.admission.code == m::HostCatalogCode::stale && !refused.prepared);
+    }
+    auto prepare = [&](m::HostCataloguePreparation input) {
+      return async ? consumer.call<m::HostCataloguePrepared>(std::move(input)) : host.prepare_catalogue_request(std::move(input));
+    };
+    auto generate = [&](m::RetainedGenerate input) {
+      return async ? consumer.call<m::HostGenerateResult>(std::move(input)) : host.generate_retained(std::move(input));
+    };
+    auto prepared = prepare(std::move(operation));
     if(!prepared.prepared || !prepared.prepared->input) {
       std::cerr << "typed preparation: catalogue=" << static_cast<int>(prepared.admission.code)
                 << " storage=" << static_cast<int>(prepared.admission.storage.code) << " policy=" << static_cast<int>(prepared.admission.result.decision.code);
@@ -102,16 +188,47 @@ int main(int argc, char** argv) {
     auto prepared_value = std::move(*prepared.prepared->input);
     // An opening missing the measured native active pin is refused before
     // it can reach the provider; carry the exact owner-issued input.
-    auto wrong = host.generate_retained({{prepared_value, {0, "[]", {}}, mount(argv[2], argv[3]), {}, 3000, false}, "wrong-input", false});
+    auto wrong = generate({{prepared_value, {0, "[]", {}}, mount(argv[2], argv[3]), {}, 3000, stream}, "wrong-input", stream});
     auto* failure = std::get_if<m::Failure>(&wrong);
     check(failure && failure->extent == m::Extent::not_submitted);
     m::CountProjection projection{0, "[]", {}};
     projection.active_input = prepared_value.active_input;
-    auto opening =
-        host.generate_retained({{std::move(prepared_value), std::move(projection), mount(argv[2], argv[3]), {}, 3000, false}, "typed-response", false});
+    auto opening = generate({{prepared_value, projection, mount(argv[2], argv[3]), {}, 3000, stream}, "typed-response", stream});
     check(std::holds_alternative<m::HostOpened>(opening));
-    auto final = finish(host, std::get<m::HostOpened>(opening).id);
-    check(final.at("finish_reason") == "stop" && final.at("message").at("message_id") == "typed-response");
+    auto id = std::get<m::HostOpened>(opening).id;
+    ir::Json final;
+    if(async) {
+      std::string text;
+      for(unsigned i = 0; i < 1000; ++i) {
+        auto value = consumer.call<m::Observed>(m::AsyncObserve{id, stream}).raw().value;
+        if(auto* complete = std::get_if<m::Completed>(&value)) {
+          auto encoded = ir::encode_response(*complete->response);
+          check(std::holds_alternative<ir::Json>(encoded));
+          final = std::get<ir::Json>(std::move(encoded));
+          check(std::holds_alternative<m::Joined>(consumer.call<m::CloseResult>(m::AsyncClose{id})));
+          check(std::holds_alternative<m::Failure>(consumer.call<m::CloseResult>(m::AsyncAccept{id})));
+          break;
+        }
+        if(auto* delta = std::get_if<m::TextDelta>(&value)) text += delta->text;
+        else check(std::holds_alternative<m::Activity>(value));
+      }
+      if(stream) check(text == "native typed answer");
+      auto cancelled_opening =
+          generate({{std::move(prepared_value), std::move(projection), mount(argv[2], argv[3]), {}, 3000, stream}, "cancelled-response", stream});
+      check(std::holds_alternative<m::HostOpened>(cancelled_opening));
+      auto cancelled = std::get<m::HostOpened>(cancelled_opening).id;
+      check(std::holds_alternative<m::CancelSignalled>(consumer.call<m::CancelResult>(m::AsyncCancel{cancelled})));
+      check(std::holds_alternative<m::Cancelled>(consumer.call<m::Observed>(m::AsyncObserve{cancelled, stream}).raw().value));
+      check(std::holds_alternative<m::Joined>(consumer.call<m::CloseResult>(m::AsyncClose{cancelled})));
+      // The registry may be joined, but an unread exact operation receipt
+      // still prevents successful native shutdown.
+      auto pending = host.begin_native_async(std::move(stale));
+      check(bool(pending.status));
+      check(host.shutdown().status.code == m::RegistryCode::bound_with_work);
+      auto receipt = std::get<m::HostCataloguePrepared>(consumer.receive(pending));
+      check(receipt.admission.code == m::HostCatalogCode::stale);
+    } else final = finish(host, id);
+    check(final.is_object() && final.at("finish_reason") == "stop" && final.at("message").at("message_id") == "typed-response");
     check(bool(host.shutdown()));
     std::cout << final.dump() << '\n';
     return 0;

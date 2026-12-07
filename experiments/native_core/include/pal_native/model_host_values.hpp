@@ -978,6 +978,38 @@ struct ObservedPoll {
   std::optional<Observed> value{};
   PollTaken raw() && { return {status, value ? std::optional{std::move(*value).raw()} : std::nullopt}; }
 };
+// Native resident consumers await these exact operation receipts on
+// their own FF/uv lane. No Python event loop or synchronous wait is required.
+struct AsyncObserve {
+  HostNumber stream;
+  bool logical_poll = false;
+};
+struct AsyncClose {
+  HostNumber stream;
+};
+struct AsyncCancel {
+  HostNumber stream;
+};
+struct AsyncAccept {
+  HostNumber stream;
+};
+using ModelAsyncInput = std::variant<HostCataloguePreparation, RetainedGenerate, AsyncObserve, AsyncClose, AsyncCancel, AsyncAccept>;
+using ModelAsyncResult = std::variant<HostCataloguePrepared, HostGenerateResult, Observed, CloseResult, CancelResult>;
+struct ModelAsyncTicket {
+  std::uint64_t owner{};
+  std::size_t slot{};
+  PollTicket operation{};
+  friend bool operator==(ModelAsyncTicket, ModelAsyncTicket) = default;
+};
+struct ModelAsyncOpened {
+  PollStatus status{};
+  ModelAsyncTicket ticket{};
+  int fd = -1;
+};
+struct ModelAsyncTaken {
+  PollStatus status{};
+  std::optional<ModelAsyncResult> value{};
+};
 struct HostCompact {
   HostRequest input;
   std::uint64_t target = 0;
