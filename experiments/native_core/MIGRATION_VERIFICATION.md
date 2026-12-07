@@ -8550,3 +8550,33 @@ SONAME 129 (additive native port symbols).
   rich extension 0ab304122cb909c469225715e99229e45ed24a148a5d72ee4406cd1c20b0685c.
   No production activation, external tool authority change or whole
   Resident acceptance.
+
+### 2026-12-07 — Native dialogue controls and replay binding (956bb4fe)
+
+- Actual independent APP/LIVE-off dialogue integration: 5 pytest;
+  typed retained model host generation: 3 pytest, 33 deselected;
+  CTest 3/3. Rich focused model, history, catalogue, projection and
+  dialogue tests: 322 pytest (43 driver plus 279 edge regressions),
+  no skips; CTest 6/6. Rich extension links actual host SONAME 130.
+- Private human control fixture: separate settings observation,
+  read-only cold/warm advice, exact confirmation, compatible same-model
+  switch, incompatible cross-shape compact recommendation, stale permit,
+  wrong selected route and conflicting mount replay options. No request
+  on advice or rejected preparation. Actual three provider requests
+  with high/low/low effort, prior fixed prefix retained; actual failed
+  external SQLite CAS fences generation until settings recapture;
+  encrypted restart preserves selected endpoint and low effort.
+- Generated DialoguePhase relation conformance; pinned TLC 3/3,
+  DialogueSafety 1341 and DialogueControlSafety 2406 distinct states.
+  Nine expected mutant counterexamples, including wrong confirmation,
+  incompatible confirmation, stale turn advice, and advice writing
+  the setting. Formal properties are bounded; runtime guards and
+  provider effects remain independently tested.
+- Actual controls/restart Memcheck: 47,712 allocations, 47,708 frees,
+  6,005,273 bytes allocated; zero definite/indirect/possible lost bytes,
+  zero access errors, 656 bytes still reachable in four caches,
+  unsuppressed. Independent driver SHA256
+  24d119b4535ccc47234e9ca40786c27adbecccfe7cc52e926e8a0b468168f8fd;
+  rich extension SHA256
+  90fd9bef81dacf2286487cdcafcf84a721d42157ba82b74c9785ec2325601021.
+  No whole-resident or production activation claim.

@@ -3968,3 +3968,33 @@ failure sequences found zero loss/access errors. No CPython link.
 This does not complete production Resident/TurnProgram integration,
 bound endpoint/configuration composition, count/compact, extension
 lifecycles or Bunshin. No live activation.
+
+## 2026-12-07 — Native model and effort control
+
+Implementation 956bb4fe. The independent Dialogue owner now composes the
+actual asynchronous Model settings/read, effort and selection
+transactions. Read-only switch advice uses its retained closed History
+and committed Prompt preamble; advice requiring compact cannot confirm.
+Compatible advice returns an exact one-use confirmation ticket, which
+an admitted intervening turn/control or catalogue change invalidates.
+A confirmed selection uses the actual SQLite CAS/Model access
+transaction; uncertain or refused commit requires fresh settings capture.
+Bound ordinary generation admits the active endpoint and resolves the
+configured strategy effort, ignoring a stale caller effort override.
+
+The private integration exposed a catalogue/shape binding inconsistency:
+the same-model cross-endpoint advice could accept replay which the
+converter then refused. The host now derives cold replay bindings and
+aliases from the same actual catalogue authority, with exact mount
+identity and explicit conflicting-options refusal. No request admission
+relaxation or automatic resend.
+
+Private controls, actual B/C compatible switch and A cross-shape
+compact-required advice, stale confirmation, wrong route, conflicting
+mount options, /think effects, failed external CAS and encrypted restart
+pass. Rich focused 322 pytest and 6 CTest; independent 5 dialogue plus
+3 typed model pytest, 3 CTest. Generated phase conformance, 3 actual
+bounded TLC models, 9 expected mutants. Unsuppressed Memcheck zero loss
+and access errors. Model host SONAME 130. These are actual domain
+transactions, not yet production control registration or a complete
+independent runtime. No live activation.
