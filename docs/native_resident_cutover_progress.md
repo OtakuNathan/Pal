@@ -2363,3 +2363,52 @@ Python body; historical timestamp comparison and small reference
 rendering/DTO remain. The checkpoint coordinator/offload and independent
 resident composition are still outstanding. No deployment, remote CI,
 stage-wide acceptance or review-branch snapshot.
+
+## 2026-12-07 — Native reset archive preparation in the recovery capture
+
+Implementation `2d7618d7`, isolated build source `a72e6a0f`.
+The selected resident reset now requests a typed native preparation
+with the operation, old incarnation and timezone. The native TurnTable
+captures complete recovery bytes and the full visible archive in the
+same owner call, masks the rows and authors the canonical reset batch
+without instantiating a per-day calendar preview. Normal reset returns
+an opaque prepared capsule, not a Python searchable row list. It also
+reuses the complete capture's detached result-snapshot reference facts
+to protect the pre-reset recovery source, instead of re-reading every
+Python message for references. Complete diagnostic archive rows and
+reset share a native projection function; index-only reconciliation
+retains its existing revision caches and never constructs bodies.
+
+The existing reset coordinator stages the capsule at its existing
+durable receipt boundary before clearing history, then assigns the
+successor and reconciles the saved checkpoint. No disk schema or new
+lifecycle machine. Preparation failure retains the exact independent
+recovery capture and no partial archive bytes. Only the explicitly
+classified legacy non-string timestamp comparison retains a row
+receipt and portable ordering. `HISTORY_RESET_ARCHIVE_ENABLED=1`
+is strictly required; other native archive receipt versions and
+outbox ABI 10 remain unchanged. Complete portable rollback snapshot
+materialization and Python checkpoint/reset orchestration are not
+removed by this cut.
+
+- Actual native extension, outbox, turn-table and model-left drivers
+  rebuilt. 347 focused pytest passed without skips across reset,
+  archive/turn table, mapped journal, resident history, runtime state,
+  checkpoint metadata and manifest suites. Isolated mypy 116 sources
+  clean. Native reset fixture forbids the old archive row path and
+  re-reading complete recovery references, checks identical canonical
+  staged rows and retained snapshot authority, injects a stage failure
+  before reset and verifies unchanged history, then joins the actual
+  durable stage, new incarnation, daily rows and task retirement.
+- Eight native CTests passed. Native outbox driver covers direct
+  reset preparation, durable stage rejoin and explicit legacy branch.
+  Valgrind zero errors and zero definite/indirect/possible loss
+  (52,056 reachable bytes of process-lifetime library caches).
+- No new formal transition authority; the existing tested archive
+  and journal relations remain applicable. No full-resident acceptance,
+  push, activation, or human review branch derivation.
+
+Remaining persistence ownership: native reset rollback/recovery
+snapshot transaction and checkpoint/offload orchestration, historical
+timestamp comparison and small reference rendering. Production
+independent resident composition remains incomplete.

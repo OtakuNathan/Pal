@@ -310,3 +310,14 @@ non-string timestamp comparison remains in the portable path; other
 preparation errors are not routed there. Native publication still
 derives its calendar from authenticated ledger rows. The native
 archive reference capability is version 1 and the outbox ABI is 10.
+
+The selected reset archive is now captured together with the complete
+native recovery bytes and their result-snapshot references. Native
+authors the canonical reset batch and returns the same opaque stage
+capsule type as compact. The existing durable stage receipt precedes
+reset; a failed stage leaves the old history intact. No calendar
+preview or Python searchable row materialization is needed on the
+ordinary reset path. Historical non-string ordering still has its
+explicit legacy receipt, and the portable recovery rollback snapshot
+remains at the existing coordinator boundary. Native history bindings
+require `HISTORY_RESET_ARCHIVE_ENABLED=1`.
