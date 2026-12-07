@@ -41,7 +41,8 @@ template <class T> T no_lane() noexcept {
   else if constexpr(std::is_same_v<T, HostCataloguePrepared>) return {{HostCatalogCode::closed}};
   else if constexpr(std::is_same_v<T, HostSelectionReceipt>) return {HostSelectionCode::closed};
   else if constexpr(std::is_same_v<T, usage::Reply>) return {usage::Code::unavailable};
-  else if constexpr(std::is_same_v<T, endpoints::Inventory> || std::is_same_v<T, endpoints::RevisionInventory>)
+  else if constexpr(std::is_same_v<T, endpoints::DeclarationInventory> || std::is_same_v<T, endpoints::Inventory> ||
+                    std::is_same_v<T, endpoints::RevisionInventory>)
     return {settings::Code::unavailable, 0, "native model owner unavailable"};
   else if constexpr(std::is_same_v<T, budget::SwitchAssessmentReply>) return {budget::Code::closed, "native model host unavailable"};
   else if constexpr(std::is_same_v<T, budget::Reply>) return {budget::Code::closed, "native model host unavailable"};

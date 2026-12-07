@@ -83,6 +83,51 @@ ir::Json finish(m::ModelHostPort& host, m::HostNumber id) {
   std::abort();
 }
 int main(int argc, char** argv) {
+  if(argc == 4 && std::string_view(argv[1]) == "--endpoint-declarations") {
+    m::ModelHostPort host(2);
+    check(bool(host.status()));
+    auto before = host.read_endpoint_declarations({true});
+    check(before.code == m::settings::Code::unavailable && before.rows.empty());
+    auto configured = host.apply_settings(m::settings::Configure{argv[2]});
+    check(bool(configured));
+    auto result = host.read_endpoint_declarations({std::string_view(argv[3]) == "enabled"});
+    auto rows = ir::Json::array();
+    // Private test serialization of synthetic data only; the actual port
+    // neither logs nor serializes deployment capabilities or credentials.
+    for(auto& declaration : result.rows) {
+      auto& row = declaration.persisted;
+      auto image = ir::Json(nullptr);
+      if(declaration.image) {
+        auto& item = *declaration.image;
+        image = {{"assembly", item.assembly},
+                 {"common_strategy", item.common_strategy},
+                 {"replay_contract", item.replay_contract},
+                 {"features", item.features},
+                 {"options", std::move(item.options)}};
+      }
+      rows.push_back({{"endpoint_id", row.endpoint_id},
+                      {"provider", row.provider},
+                      {"model_id", row.model_id},
+                      {"wire_shape", row.wire_shape},
+                      {"transport", row.transport},
+                      {"enabled", row.enabled},
+                      {"priority", row.priority},
+                      {"thinking_levels_blob", std::move(declaration.levels)},
+                      {"default_thinking_level", declaration.default_level},
+                      {"input_modalities_blob", std::move(declaration.input_modalities)},
+                      {"output_modalities_blob", std::move(declaration.output_modalities)},
+                      {"capabilities_wire", row.capabilities_blob},
+                      {"request_capabilities", std::move(declaration.request_capabilities)},
+                      {"image", std::move(image)}});
+    }
+    std::cout << ir::Json{{"code", static_cast<unsigned>(result.code)},
+                          {"field", static_cast<unsigned>(result.field)},
+                          {"refused", result.refused},
+                          {"diagnostic", result.diagnostic},
+                          {"rows", std::move(rows)}}
+                     .dump();
+    return 0;
+  }
   if(argc == 2 && std::string_view(argv[1]) == "--bound-access-refusal") {
     m::ModelHostPort host(2);
     check(bool(host.status()));

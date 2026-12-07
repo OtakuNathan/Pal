@@ -285,5 +285,20 @@ Existing authored-context identity and protocol checks are unchanged.
 The Message layout introduced image ABI 92 / IR SONAME 32 / host SONAME 129.
 The subsequent native model control/retained preparation port requires
 host SONAME 130; the subsequent bound catalogue opening requires host
-SONAME 131 and bound selection control requires SONAME 132. The Message
+SONAME 131 and bound selection control requires SONAME 132. The typed
+cold endpoint declaration port requires host SONAME 133. The Message
 and image layouts are unchanged.
+
+
+### Cold JSON member lexemes
+
+`split_json_object` is an additive IR library entry point for cold
+persisted configuration. It uses the same bounded scanner grammar
+(UTF-8, escapes, number grammar, depth/node/byte limits) with a separate
+compile-time capture consumer. The result owns decoded member names
+and exact JSON value lexemes; duplicate top-level names refuse.
+Numbers in this raw capture mode are not converted to floating point.
+The existing typed scalar/batched/SIMD and reference scanner contracts
+remain unchanged. Actual policy fields still enter the strict native
+DOM parser; purely opaque catalogue metadata can be retained verbatim.
+No IR value layout or existing token sink ABI changes.

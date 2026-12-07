@@ -238,5 +238,8 @@ access or settings effects. The bound model identity supplies the
 semantic request hint for advice and ordinary retained preparation.
 
 Sources are still supplied as trusted cold declarations by the embedding
-configuration composition. Native decoding of all persisted endpoint
-policy declarations and full production startup remain further work.
+configuration composition. The actual Model port now reads typed stored
+endpoint declarations directly from its SQLite Owner; the independent
+compiler must still consume those declarations and the actual assembly
+policy to produce the complete bound catalogue candidate. Full production
+startup also remains further work.

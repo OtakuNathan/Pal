@@ -3,6 +3,7 @@
 #include "settings_store.hpp"
 #include "selection_service.hpp"
 #include "endpoint_configuration_service.hpp"
+#include "endpoint_declaration.hpp"
 #include "../control/model_selection_commit.hpp"
 #include "binding_descriptor.hpp"
 #include "usage_ledger.hpp"
@@ -1004,6 +1005,9 @@ public:
     return endpoint_configuration_.bound_mount(std::move(binding));
   }
   endpoints::Inventory read_endpoint_catalog(endpoints::Query value) noexcept { return settings_.catalog(value); }
+  endpoints::DeclarationInventory read_endpoint_declarations(endpoints::Query value) noexcept {
+    return endpoints::decode_declarations(settings_.catalog(value));
+  }
   endpoints::RevisionInventory read_endpoint_catalog_revision(endpoints::RevisionQuery value) noexcept { return settings_.catalog_revision(std::move(value)); }
 
   settings::EffortResolution resolve_configured_effort(settings::EffortQuery value) noexcept { return settings::resolve_effort(settings_, std::move(value)); }
@@ -3793,6 +3797,11 @@ public:
     return wait<endpoints::Inventory>([value](ModelHostState& state, auto done) mutable { done(state.read_endpoint_catalog(value)); },
                                       {settings::Code::unavailable, 0, "native model owner closed"},
                                       {settings::Code::busy, 0, "native model owner queue full"});
+  }
+  endpoints::DeclarationInventory read_endpoint_declarations(endpoints::Query value) noexcept {
+    return wait<endpoints::DeclarationInventory>([value](ModelHostState& state, auto done) mutable { done(state.read_endpoint_declarations(value)); },
+                                                 {settings::Code::unavailable, 0, "native model host closed"},
+                                                 {settings::Code::busy, 0, "native model host queue full"});
   }
   endpoints::RevisionInventory read_endpoint_catalog_revision(endpoints::RevisionQuery value) noexcept {
     return wait<endpoints::RevisionInventory>(

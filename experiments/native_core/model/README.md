@@ -65,7 +65,9 @@ compatibility entry points. A retained catalogue preparation may require
 the admitted active route. The host SONAME 130 introduced control and retained preparation layout
 changes. SONAME 131 adds the cold catalogue source and bound retained
 opening. SONAME 132 binds the selection access source and adds the
-exact bound selection command; image/IR ABI is unchanged.
+exact bound selection command. SONAME 133 adds typed cold endpoint
+declaration inventory from the actual model SQLite owner. The image and
+existing IR value ABI are unchanged.
 
 For a catalogue-bound mount, the exact catalogue owner/generation/digest
 and immutable mount source identify an idempotent binding. The host
@@ -96,6 +98,23 @@ SQLite selection transaction as the compatibility path. An explicit
 access descriptor on an already bound row must match exactly. The host
 does not resolve credentials in the catalogue or interpret access
 profiles. Actual access behavior remains the image's contract.
+
+The native cold `read_endpoint_declarations` port uses the existing
+SQLite settings owner and ordered row contract. It returns a complete
+typed inventory or a field-specific refusal, never a partial candidate.
+Identity, declared capacities, normalized level/modality arrays and
+the data-only image/replay-alias declarations are validated. The raw
+persisted row remains exact; public catalogue/discovery-only members
+are not converted into wire JSON or allowed to affect request policy.
+All other capability members are parsed intact for the actual selected
+image. Out-of-range active policy numbers refuse; opaque discovery
+numbers are retained lexically, including values outside double range.
+Invalid grammar and duplicate top-level capability keys still refuse.
+The operation performs no provider access, credentials resolution,
+settings write, mount or catalogue publication. Image-specific strategy,
+access, transport/shape constraints and physical budget policy remain
+the actual image/assembly contract. The next composition step consumes
+these declarations to construct the bound native catalogue.
 
 The remaining outer model and resident startup/turn composition is
 still separate migration work. A successful native port fixture is

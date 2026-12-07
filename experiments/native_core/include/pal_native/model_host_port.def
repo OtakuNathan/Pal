@@ -97,6 +97,7 @@ PAL_HOST_CALL(commit_selection, HostSelectionReceipt, HostSelectionCommit)
 PAL_HOST_CALL(finish_selection, HostSelectionReceipt, HostSelectionFinish)
 
 PAL_HOST_CALL(read_endpoint_catalog, endpoints::Inventory, endpoints::Query)
+PAL_HOST_CALL(read_endpoint_declarations, endpoints::DeclarationInventory, endpoints::Query)
 PAL_HOST_CALL(read_endpoint_catalog_revision, endpoints::RevisionInventory, endpoints::RevisionQuery)
 
 PAL_HOST_CALL(apply_usage, usage::Reply, usage::Command)

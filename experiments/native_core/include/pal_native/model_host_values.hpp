@@ -14,6 +14,7 @@
 #include "pal_native/switch_advice.hpp"
 #include "pal_native/model_settings_values.hpp"
 #include "pal_native/endpoint_catalog_values.hpp"
+#include "pal_native/endpoint_declaration_values.hpp"
 #include "pal_native/model_usage_values.hpp"
 #include "pal_native/model_retry_values.hpp"
 #include <array>
