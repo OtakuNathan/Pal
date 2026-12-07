@@ -8851,3 +8851,40 @@ SONAME 129 (additive native port symbols).
   dcdad1477b6fb3ebbce76f8f97cc7256028262472d9882b61eb63979adc01240.
   Compact model dispatch, opaque window install, checkpoint failure
   orchestration and archive reconciliation remain separate gates.
+
+### 2026-12-07 — Native checkpoint-bound archive reconciliation (c5accfa3)
+
+- Joined native table/cut observation and authenticated journal head/
+  shared directory fence through actual archive effects. Typed archive
+  membership reuses per-record identities, not packed snapshot or
+  compatibility JSON. Restored current-format baseline, stale head and
+  busy lock refusal; no active compact run or legacy synthesized cut.
+- Native current-only archive stage refuses unfinished/ambiguous old
+  layouts, initializes strictly fresh marker atomically with no-replace
+  publication/fsync, validates actual calendar-version staged record.
+  Old facade archive operation remains distinct. Initial integrated test
+  exposed missing marker -> old-format stage -> legacy reconciliation
+  refusal; corrected current-only path, not a fallback.
+- Actual private compact install checkpoint 3, real exclusive core lock
+  obstruction, other writer advances checkpoint 4, stale head rejected
+  with outbox intact, authenticated reread. Real calendar path obstruction
+  retains archive, explicit subsequent reconciliation produces four
+  exact unique daily rows and retires the outbox. Repeat unchanged bytes;
+  actual native restored ordinary request/checkpoint 5.
+- Independent 9 focused pytest, 9 CTest; rich 169 archive/calendar,
+  checkpoint/lane/outbox/plan/range/frozen archive, portable transaction
+  and mapped journal pytest, no skips; 4 selected CTest (archive outbox,
+  journal, table and checkpoint graph). Actual rich binding rebuilt.
+- Actual generated journal/slot verification and TLC 8 safe models,
+  17 expected mutants. New ArchiveCheckpointFence composes generated
+  slot with abstract exact-head lock; stale guard, writer-during-effect
+  and effect-without-guard mutants rejected. Actual runtime lock and
+  authentication checked independently. No new state machine topology.
+- Unsuppressed Memcheck actual compact/archive/reconciliation/resume:
+  69,959 allocs/69,943 frees, 9,588,013 bytes allocated; zero definite,
+  indirect or possible loss, zero access errors, 3,788 bytes reachable.
+  Independent driver SHA256
+  b603cd9b4e812c74cf894b4bfe005e8fea27d012660af8ca450b12979bfd392d;
+  rich extension
+  99c7954c914181b2c0a25b59a65f2f3a8c93693450f8b2ccbc6fc76ba1309674.
+  No live activation, model provider compaction and full graph still open.
