@@ -9,6 +9,43 @@ not a fallback. With the independently selected native L1 owner
 supported. The current portable Python runtime reads/writes the same format;
 an unselected empty/legacy root retains v1.
 
+## Daily archive range receipts
+
+After the explicit legacy layout migration, a native resident stages a
+versioned archive task in the existing authenticated outbox. A committed
+history cut authorizes the task, not a newly generated L snapshot. Before
+any JSONL write, the outbox durably records the date partitions, exact
+starting file identities/offsets, bounded preceding-byte anchors and
+SHA-256 of the deterministic serialized content. The existing redacted
+rows are the only durable body copy. Timestamp partitioning and the old
+JSON codec remain at the cold Python boundary.
+
+The exception-disabled native range operation takes only owning values
+through Portal. It checks the declared range, the already-present byte
+prefix and the file identity, writes only the missing suffix, and returns
+a committed receipt only after file and directory synchronization. A
+failed or uncertain receipt leaves the same task pending. A complete
+matching retry writes zero bytes; an older reappearing task may verify
+its exact range without modifying any later bytes. Conflicting content
+is preserved and refused. No truncation or per-message history index is
+needed for ordinary native archive publication.
+
+Each day has a small file-boundary cursor (not commit authority) so a
+warm append, including after a process restart, does not parse old
+messages. Changed/adopted files receive cold format validation. Legacy
+pending batches and the rare late-cancelled-batch ownership check retain
+the prior explicit cold path. The existing archive outbox coordinator
+and its offloaded storage caller are still Python; this is not yet the
+independent FF archive service. Directory fencing coordinates native
+writers, not non-cooperating external edits. The bounded anchor is not a
+cryptographic proof of all preceding historical bytes against an
+unrestricted same-user writer.
+
+`spec/memory/ArchiveRangeReceipt.tla` checks the two-task, two-day crash
+prefix/receipt contract, and the negative configurations demonstrate
+that early retirement and blind replay violate it. The native range
+operation itself has no new lifecycle state machine.
+
 ## Static checkpoint manifest
 
 `ResidentManifest` is a main-lane, value-only Portal owner. It retains at most

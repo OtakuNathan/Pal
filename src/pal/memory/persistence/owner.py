@@ -13,6 +13,7 @@ from uuid import uuid4
 from pal.memory.persistence.conversation import ConversationHistoryReference, ConversationTextJournal, records_from_memory_payload, finalize_native_archive_rows
 from pal.memory.persistence.archive import HistoryArchiveStore
 from pal.memory.persistence.native_archive_plan import NativeArchivePlanner
+from pal.memory.persistence.native_archive_range import NativeArchiveBatchWriter
 from pal.memory.persistence.reply_stream import PortableReplyStream, ReplyStreamPort
 from pal.memory.persistence.checkpoint import RESIDENT_LOGICAL_COROUTINE_ID
 from pal.memory.persistence.journal import ResidentJournalStore
@@ -45,7 +46,8 @@ class ResidentHistory:
                  native_history_store: NativeResidentJournalPort | None = None,
                  native_async_store: AsyncResidentJournalPort | None = None,
                  reply_stream: ReplyStreamPort | None = None,
-                 archive_planner: NativeArchivePlanner | None = None):
+                 archive_planner: NativeArchivePlanner | None = None,
+                 archive_range_writer: NativeArchiveBatchWriter | None = None):
         self.root = root
         self.context = context
         self.diagnostics = diagnostics
@@ -59,7 +61,7 @@ class ResidentHistory:
             raise ValueError("native async transport must share the selected journal owner")
         self.native_async_store = native_async_store
         self.text_store = ConversationTextJournal(root, timezone_name)
-        self.archives = HistoryArchiveStore(root, self.text_store, planner=archive_planner)
+        self.archives = HistoryArchiveStore(root, self.text_store, planner=archive_planner, range_writer=archive_range_writer)
         self.archive_error = ""
         self.lock = asyncio.Lock()
         self._writer_loop: asyncio.AbstractEventLoop | None = None

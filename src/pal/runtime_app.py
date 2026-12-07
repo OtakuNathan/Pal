@@ -109,14 +109,17 @@ class PalRuntimeApp:
         native_async_store = None
         reply_stream = None
         archive_planner = None
+        archive_range_writer = None
         profile = self.handle.native_profile if isinstance(core, NativeCoreHost) else None
         if isinstance(core, NativeCoreHost):
             from pal.core.native_backend import load_native_extension
             from pal.memory.persistence.native_archive_plan import NativeArchivePlanner
+            from pal.memory.persistence.native_archive_range import NativeArchiveBatchWriter
             module = load_native_extension()
             self._native_manifest = NativeResidentManifest(module, host=RESIDENT_LOGICAL_COROUTINE_ID)
             reply_stream = native_reply_stream(module)
             archive_planner = NativeArchivePlanner(module)
+            archive_range_writer = NativeArchiveBatchWriter(self._runtime_root(), module)
         native_persistence = (profile.persistence if profile is not None
                               else os.environ.get("PAL_NATIVE_PERSISTENCE_PILOT") == "1")
         if isinstance(core, NativeCoreHost) and native_persistence:
@@ -138,6 +141,7 @@ class PalRuntimeApp:
             native_async_store=native_async_store,
             reply_stream=reply_stream,
             archive_planner=archive_planner,
+            archive_range_writer=archive_range_writer,
         )
         core.context.port_registry.register(RESIDENT_HISTORY, self.history)
         core.context.prompt_fragment_registry.register(ResidentHistoryPromptProvider(self._runtime_root()))

@@ -754,6 +754,23 @@
       "invariant": "RetryReplacementWitness"
     },
     {
+      "config": "spec/memory/ArchiveRangeReceipt.cfg",
+      "module": "spec/memory/ArchiveRangeReceipt.tla",
+      "kind": "positive"
+    },
+    {
+      "config": "spec/memory/ArchiveRangeEarlyRetire.cfg",
+      "module": "spec/memory/ArchiveRangeReceipt.tla",
+      "kind": "negative",
+      "invariant": "NoLostTask"
+    },
+    {
+      "config": "spec/memory/ArchiveRangeBlindRetry.cfg",
+      "module": "spec/memory/ArchiveRangeReceipt.tla",
+      "kind": "negative",
+      "invariant": "NoDuplicates"
+    },
+    {
       "config": "spec/memory/MemoryBackendSwap.cfg",
       "module": "spec/memory/MemoryBackendSwap.tla",
       "kind": "positive"
