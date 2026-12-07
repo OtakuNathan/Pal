@@ -321,24 +321,25 @@ def test_detached_wire_cache_respects_metadata_selection(build, shape):
         return dict(entry("detached", request, segment=segment), ranges=[(0, 1)],
                     model_metadata=model, expect_unsupported=refused)
     rows, bodies = exchange(build, shape, [
-        step((tagged,)), step(model=False, refused=True), step(), step((unknown,), refused=True),
+        step((tagged,)), step(model=False, refused=True), step(), step((unknown,)), step(model=False, refused=True),
     ])
-    assert [row["admissions"] for row in rows] == [1, 0, 1, 0]
+    assert [row["admissions"] for row in rows] == [1, 0, 1, 1, 0]
     assert rows[2]["reused"] >= 100_000 and rows[2]["sealed"] < 10_000
-    assert bodies[0] == bodies[1]
+    assert len(bodies) == 3 and bodies[0] == bodies[1] == bodies[2]
     assert json.loads(bodies[0]) == expected(shape, replace(request, messages=(user, *request.messages)))
 
     # Typed conversation owner data is excluded independently of the
-    # legacy metadata selection. Unknown policy data is still refused.
+    # legacy metadata selection. Generic model-view annotations are local.
     conversation = replace(user, metadata={"conversation_timestamp": "local only", "continuity_id": "seed",
                                            "from_user_id": 42, "source_metadata": {"origin": "fixture"},
                                            "control_payload": {"historical": True}})
     rows, bodies = exchange(build, shape, [
         step((conversation,)), step(model=False), step(),
-        step((replace(conversation, metadata={**conversation.metadata, "future_policy": True}),), refused=True),
+        step((replace(conversation, metadata={**conversation.metadata, "future_policy": True}),)),
+        step(model=False, refused=True),
     ])
-    assert [row["admissions"] for row in rows] == [1, 1, 1, 0]
-    assert len(bodies) == 3 and bodies[0] == bodies[1] == bodies[2]
+    assert [row["admissions"] for row in rows] == [1, 1, 1, 1, 0]
+    assert len(bodies) == 4 and all(body == bodies[0] for body in bodies)
 
     summary = replace(text(MessageRole.ASSISTANT, "summary", "summary"),
                       semantic_kind="runtime_context_summary",
@@ -349,9 +350,9 @@ def test_detached_wire_cache_respects_metadata_selection(build, shape):
                                           "memory_candidates": [{"title": "candidate"}], "compaction_diagnostics": ["old diagnostic"]})
     unknown = replace(document, metadata={**document.metadata, "future_policy": True})
     rows, bodies = exchange(build, shape, [step((summary,)), step((archive,)), step((document,)),
-                                          step((unclassified,), refused=True), step((unknown,), refused=True)])
-    assert [row["admissions"] for row in rows] == [1, 1, 1, 0, 0]
-    assert len(bodies) == 3 and bodies[0] == bodies[1] == bodies[2]
+                                          step((unclassified,)), step((unknown,)), step(model=False, refused=True)])
+    assert [row["admissions"] for row in rows] == [1, 1, 1, 1, 1, 0]
+    assert len(bodies) == 5 and all(body == bodies[0] for body in bodies)
 
 
 @pytest.mark.parametrize("shape", list(WireShape))

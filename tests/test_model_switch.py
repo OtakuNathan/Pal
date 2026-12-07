@@ -983,7 +983,9 @@ def test_strict_native_switch_refusal_is_compaction_advice_not_generate_admissio
         # No cross-model handoff and no opaque reasoning: admission alone
         # requires Compact when the same model has a different access identity.
         assert runtime.model_switch_advice("other", capture((user, ordinary_replay))).compact_required
-        invalid_fixed = replace(fixed, messages=(replace(fixed.messages[0], metadata={"unknown_field": True}),))
+        annotated_fixed = replace(fixed, messages=(replace(fixed.messages[0], metadata={"new_owner_field": True}),))
+        assert runtime.model_switch_advice("b", replace(capture((user, opaque)), fixed=annotated_fixed)).compact_required
+        invalid_fixed = replace(fixed, messages=(replace(fixed.messages[0], metadata={"preserve_replay_for_output_recovery": True}),))
         with pytest.raises(LLMRequestPreparationError, match="history_features"):
             runtime.model_switch_advice("b", replace(capture((user, opaque)), fixed=invalid_fixed))
         assert (settings.active, settings.think) == initial_selection

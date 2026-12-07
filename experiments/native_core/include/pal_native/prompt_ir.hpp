@@ -355,15 +355,6 @@ inline bool authored_prompt_context(Message const& message) noexcept {
   return (message.role == Role::user || message.role == Role::developer) && message.semantic_kind == "pal_prompt_context" && flag != message.metadata.end() &&
          flag->is_boolean() && flag->get<bool>();
 }
-inline bool authored_context_field(std::string_view key) noexcept {
-  return key == "pal_authored" || key == "scope_turn_id" || key == "context_key" || key == "context_kind" || key == "context_title" ||
-         key == "context_action" || key == "source_revision" || key == "withdrawn" || key == "event_id" || key == "replaces_revision" ||
-         key == "history_fact" || key == "checklist_active" || key == "remaining" || key == "remaining_count";
-}
-inline bool adapted_tool_inventory(Message const& message) noexcept {
-  auto flag = message.metadata.find("protocol_tool_inventory_adapted");
-  return message.role == Role::assistant && flag != message.metadata.end() && flag->is_boolean() && flag->get<bool>();
-}
 // Tool-authored user contexts carry arbitrary plugin satellites. Their
 // exact call-derived identity separates them from provider control fields.
 inline bool authored_tool_context(Message const& message) noexcept {
@@ -389,27 +380,22 @@ inline bool authored_tool_context(Message const& message) noexcept {
     if(c < '0' || c > '9') return false;
   return true;
 }
-// Background observations preserve delivery provenance in the history
-// owner, not in the provider payload. Do not classify arbitrary metadata
-// or replay-bearing messages as local just because a plugin supplied it.
-inline bool authored_runtime_artifact(Message const& message) noexcept {
-  return message.role == Role::user && message.semantic_kind == "runtime_context_artifact" && !message.replay;
+// Generic owner annotations are never protocol authority. Only the
+// legacy aliases with actual wire meaning survive the trusted model view.
+// Effort and continuity have dedicated typed fields on Message.
+inline bool model_wire_field(std::string_view key) noexcept { return key == "committed_items" || key == "preserve_replay_for_output_recovery"; }
+inline bool invalid_model_context(Message const& message) noexcept {
+  if((message.semantic_kind == "reference" || message.semantic_kind == "runtime_context_skill") &&
+     (message.metadata.contains("source_tool_call_id") || message.metadata.contains("source_tool_name")))
+    return !authored_tool_context(message);
+  if(message.semantic_kind == "runtime_generated_closure") {
+    auto flag = message.metadata.find("pal_authored");
+    return message.role != Role::assistant || message.replay || message.parts.size() != 1 || !std::holds_alternative<Text>(message.parts[0]) ||
+           (flag != message.metadata.end() && (!flag->is_boolean() || !flag->get<bool>()));
+  }
+  return message.semantic_kind == "runtime_context_artifact" && (message.role != Role::user || message.replay);
 }
-inline bool runtime_artifact_field(std::string_view key) noexcept {
-  return key == "delivery_failed" || key == "event_id" || key == "event_kind" || key == "origin_turn" || key == "session_id" || key == "source" ||
-         key == "observation_id" || key == "source_revision" || key == "opening_turn_id";
-}
-inline bool semantic_local_field(SemanticLocal kind, std::string_view key) noexcept {
-  if(kind == SemanticLocal::generated_closure) return key == "pal_authored";
-  if(kind == SemanticLocal::text_summary) return text_summary_field(key) || key == "conversation_history";
-  if(kind == SemanticLocal::native_window) return key == "compact_source_ids" || key == "retained_result_refs" || key == "conversation_history";
-  return false;
-}
-inline bool model_local_field(Message const& message, std::string_view key) noexcept {
-  return authored_tool_context(message) || history_local_field(key) || (authored_context_field(key) && authored_prompt_context(message)) ||
-         (runtime_artifact_field(key) && authored_runtime_artifact(message)) || semantic_local_field(semantic_local_kind(message), key) ||
-         (key == "protocol_tool_inventory_adapted" && adapted_tool_inventory(message));
-}
+inline bool model_local_field(Message const& message, std::string_view key) noexcept { return authored_tool_context(message) || !model_wire_field(key); }
 // A sealed batch owns its bytes and exactly one cross-owner read lineage.
 // The shared lifetime pin is independent of Lease's access authority.
 class MessageBatch {
@@ -470,14 +456,9 @@ class MetadataView {
   using Source = std::variant<JsonRead, LocalRead, BatchSource>;
   Source source_;
   MetadataSelection selection_;
-  bool authored_ = false, adapted_ = false, tool_context_ = false, runtime_artifact_ = false;
+  bool tool_context_ = false;
   friend struct MessageView;
-  SemanticLocal semantic_local_ = SemanticLocal::none;
-  bool visible(std::string_view key) const noexcept {
-    return selection_ == MetadataSelection::all ||
-           (!tool_context_ && !history_local_field(key) && !(authored_ && authored_context_field(key)) && !(runtime_artifact_ && runtime_artifact_field(key)) &&
-            !(adapted_ && key == "protocol_tool_inventory_adapted") && !semantic_local_field(semantic_local_, key));
-  }
+  bool visible(std::string_view key) const noexcept { return selection_ == MetadataSelection::all || (!tool_context_ && model_wire_field(key)); }
   template <class F> auto read_message(F fn) const -> std::invoke_result_t<F, Message const&> {
     using R = std::invoke_result_t<F, Message const&>;
     if(auto* local = std::get_if<LocalRead>(&source_)) return local->read(std::move(fn));
@@ -491,13 +472,7 @@ class MetadataView {
     return read_message([fn = std::move(fn)](Message const& m) mutable -> R { return fn(m.metadata); });
   }
   void classify() noexcept {
-    read_message([this](Message const& message) {
-      authored_ = authored_prompt_context(message);
-      adapted_ = adapted_tool_inventory(message);
-      tool_context_ = authored_tool_context(message);
-      runtime_artifact_ = authored_runtime_artifact(message);
-      semantic_local_ = semantic_local_kind(message);
-    });
+    read_message([this](Message const& message) { tool_context_ = authored_tool_context(message); });
   }
 
 public:

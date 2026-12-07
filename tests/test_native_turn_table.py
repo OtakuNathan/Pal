@@ -602,7 +602,8 @@ def test_native_selected_evidence_reads_only_matching_messages(native_module, ta
     assert not selection.records[0].materialized
 
 
-def test_native_selection_refuses_unported_projection_before_admission(native_module, table_factory):
+@pytest.mark.parametrize("semantic_invalid", [False, True])
+def test_native_selection_distinguishes_owner_annotations_from_invalid_wire(native_module, table_factory, semantic_invalid):
     from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
     from pal.memory.turn_ir import L1TurnState
     if not getattr(native_module, "HISTORY_SELECTION_ENABLED", False):
@@ -610,15 +611,21 @@ def test_native_selection_refuses_unported_projection_before_admission(native_mo
     store = L1TurnStore(table_factory=table_factory)
     authored = L1TurnIR("extension",
         (LLMMessageIR(MessageRole.USER, (TextPartIR("retained extension value"),),
-                      message_id="u", metadata={"extension_policy": True}),),
+                      message_id="u", metadata=({"preserve_replay_for_output_recovery": True} if semantic_invalid
+                                                else {"extension_policy": True})),),
         L1TurnState.SETTLED, 1, {"_pal_input_id": "input"})
     store.append(authored)
     skipped = store.select_native_history("input")
     assert skipped is not None and not skipped
-    assert store.select_native_history("other") is None
+    visible = store.select_native_history("other")
     assert store.get("extension") == authored
-    # Unsupported projection never authorizes an empty or stale native L.
-    assert store._records._selected_cache is None
+    if semantic_invalid:
+        # Unsupported semantic projection never authorizes an empty/stale L.
+        assert visible is None
+        assert store._records._selected_cache is None
+    else:
+        assert visible is not None and visible.records[0].turn_id == "extension"
+        assert not visible.records[0].materialized
     selected = store.select_native_history("input")
     assert selected is not None and not selected
     assert store.select_native_history("input") is selected
@@ -3120,8 +3127,8 @@ def test_local_channel_and_context_metadata_keep_native_active_projection(native
     assert store.get("turn").messages == turn.messages
 
 
-@pytest.mark.parametrize("change", ["ordinary_user", "assistant", "unknown"])
-def test_artifact_provenance_does_not_widen_native_metadata_admission(table_factory, change):
+@pytest.mark.parametrize("change", ["ordinary_user", "assistant", "unknown", "invalid_wire"])
+def test_native_history_owner_metadata_does_not_change_semantic_admission(table_factory, change):
     from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
     from pal.memory.turn_ir import L1TurnIR, L1TurnStore
     artifact = LLMMessageIR(MessageRole.USER, (TextPartIR("observation"),),
@@ -3130,9 +3137,16 @@ def test_artifact_provenance_does_not_widen_native_metadata_admission(table_fact
         artifact = replace(artifact, semantic_kind="user_request")
     elif change == "assistant":
         artifact = replace(artifact, role=MessageRole.ASSISTANT)
+    elif change == "invalid_wire":
+        artifact = replace(artifact, metadata={"preserve_replay_for_output_recovery": True})
     else:
-        artifact = replace(artifact, metadata={"source": "background", "unreviewed_wire_field": True})
+        artifact = replace(artifact, metadata={"source": "background", "new_owner_field": True})
     store = L1TurnStore(table_factory=table_factory)
     turn = L1TurnIR("turn", (artifact,))
     store.append(turn)
-    assert store.native_active_projection(turn) is None
+    selection = store.native_active_projection(turn)
+    if change in ("assistant", "invalid_wire"):
+        assert selection is None
+    else:
+        assert selection is not None
+        assert store.get("turn").messages == turn.messages

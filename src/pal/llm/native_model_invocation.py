@@ -46,20 +46,9 @@ from pal.shared import LLMFinishReason
 from pal.shared.json_values import thaw_json
 from pal.shared.tool_protocol import ToolCallIR, ToolResultIR
 
-_LOCAL_MESSAGE = frozenset({"conversation_origin", "conversation_timestamp", "result_snapshots", "continuity_id", "continuity_part_index", "interjection_sources",
-                            "from_user_id", "source_metadata", "control_payload"})
+# Only these legacy aliases contribute to the model protocol. The metadata
+# dictionary itself belongs to the trusted IR/history owner, not the shape.
 _WIRE_MESSAGE = frozenset({"committed_items", "pal_effort_update", "preserve_replay_for_output_recovery"})
-_AUTHORED_LOCAL_MESSAGE = frozenset({"pal_authored", "scope_turn_id", "context_key", "context_kind",
-    "context_title", "context_action", "source_revision", "withdrawn", "event_id", "replaces_revision", "history_fact",
-    "checklist_active", "remaining", "remaining_count"})
-# Background observations have ordinary user text plus owner-only delivery
-# evidence. Keep these fields scoped to artifact messages; unknown provider
-# metadata and replay-bearing messages must still fail admission.
-_ARTIFACT_LOCAL_MESSAGE = frozenset({"delivery_failed", "event_id", "event_kind", "origin_turn",
-    "session_id", "source", "observation_id", "source_revision", "opening_turn_id"})
-_TEXT_SUMMARY_LOCAL_MESSAGE = frozenset({"schema", "kind", "summary", "continuity",
-    "memory_candidates", "compaction_diagnostics", "conversation_history"})
-_NATIVE_SUMMARY_LOCAL_MESSAGE = frozenset({"compact_source_ids", "retained_result_refs", "conversation_history"})
 _AUTH = {
     WireShape.OPENAI_COMPLETION: ("Authorization", "Bearer "),
     WireShape.OPENAI_RESPONSE: ("Authorization", "Bearer "),
@@ -76,36 +65,25 @@ def _unsupported(reason: str) -> NativeModelError:
     return NativeModelError(NativeFailure(FailureKind.UNSUPPORTED, SubmissionExtent.NOT_SUBMITTED, reason))
 
 
-def _local_message_fields(message: LLMMessageIR) -> frozenset[str]:
-    # Settlement may synthesize a text-only assistant closure to keep a
-    # finished tool round legal. Its author flag is L1 provenance, not
-    # provider metadata. Do not grant this rule to provider replay.
-    if (message.role is MessageRole.ASSISTANT and message.semantic_kind == "runtime_generated_closure"
-            and message.replay is None and message.metadata.get("pal_authored") is True
-            and len(message.parts) == 1 and isinstance(message.parts[0], TextPartIR)):
-        return _LOCAL_MESSAGE | {"pal_authored"}
-    if message.role is MessageRole.ASSISTANT and message.semantic_kind == "runtime_context_summary":
-        if (message.replay is None and message.metadata.get("schema") == "pal.compaction.continuity.v1"
-                and message.metadata.get("kind") in ("pal", "bunshin")):
-            return _LOCAL_MESSAGE | _TEXT_SUMMARY_LOCAL_MESSAGE
-        if message.replay is not None and "_pal_compaction" in message.replay.payload:
-            return _LOCAL_MESSAGE | _NATIVE_SUMMARY_LOCAL_MESSAGE
-    if (message.role is MessageRole.USER and message.semantic_kind == "runtime_context_artifact"
-            and message.replay is None):
-        return _LOCAL_MESSAGE | _ARTIFACT_LOCAL_MESSAGE
-    if message.role is MessageRole.ASSISTANT and message.metadata.get("protocol_tool_inventory_adapted") is True:
-        return _LOCAL_MESSAGE | {"protocol_tool_inventory_adapted"}
-    if (message.role in {MessageRole.USER, MessageRole.DEVELOPER}
-            and message.semantic_kind == "pal_prompt_context" and message.metadata.get("pal_authored") is True):
-        return _LOCAL_MESSAGE | _AUTHORED_LOCAL_MESSAGE
-    return _LOCAL_MESSAGE
+def _invalid_model_context(message: LLMMessageIR) -> bool:
+    # A claimed tool-context identity still requires its exact provenance.
+    # Arbitrary owner annotations never create protocol authority.
+    if message.semantic_kind in {"reference", "runtime_context_skill"} and (
+            "source_tool_call_id" in message.metadata or "source_tool_name" in message.metadata):
+        return not authored_tool_context(message)
+    if message.semantic_kind == "runtime_generated_closure":
+        return (message.role is not MessageRole.ASSISTANT or message.replay is not None
+                or len(message.parts) != 1 or not isinstance(message.parts[0], TextPartIR)
+                or message.metadata.get("pal_authored", True) is not True)
+    return (message.semantic_kind == "runtime_context_artifact"
+            and (message.role is not MessageRole.USER or message.replay is not None))
 
 
 def _sanitize_message(message: LLMMessageIR, *, marker_evidence: bool = False) -> LLMMessageIR:
     if authored_tool_context(message):
         return replace(message, metadata={})
-    if set(message.metadata) - _local_message_fields(message) - _WIRE_MESSAGE:
-        raise _unsupported("message metadata")
+    if _invalid_model_context(message):
+        raise _unsupported("invalid authored context identity")
     metadata = {key: value for key, value in message.metadata.items() if key in _WIRE_MESSAGE}
     if marker_evidence and message.metadata.get("continuity_part_index") == 0:
         metadata["continuity_part_index"] = 0
@@ -501,7 +479,7 @@ class NativeRouteAdmission:
             if authored_tool_context(message):
                 message = replace(message, metadata={})
             if (message.state != MessageState.COMPLETE or (message.instruction_scope != InstructionScopeIR.PERSISTENT and not scoped)
-                    or set(message.metadata) - _local_message_fields(message) - _WIRE_MESSAGE):
+                    or _invalid_model_context(message)):
                 return False
             if "pal_effort_update" in message.metadata and not effort:
                 return False

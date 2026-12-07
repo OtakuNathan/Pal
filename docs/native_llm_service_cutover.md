@@ -159,3 +159,38 @@ unreviewed dynamic access in the modified selection/catalog refresh scope;
 the repository-wide inventory still has pre-existing unreviewed sites.
 Selection lifecycle DSL and TLC relations are unchanged from the previous
 verified commit. No live activation or performance claim.
+
+## Trusted model view versus owner-only message annotations
+
+The local-field allowlist no longer controls native preparation. At the
+trusted History/IR-to-model boundary arbitrary owner annotations are
+retained on the original record, but only the actual semantic aliases
+(committed item evidence, private recovery replay, and the typed effort
+and continuity controls) reach the wire view. This is also applied to
+native immutable history projections and the retained measured suffix
+used by count/generation. The raw shape ABI still refuses unsupported
+wire metadata; this change is not a relaxation of unknown provider
+features. Claimed tool-context identities, artifact role, generated
+closure structure, actual effort controls, replay lineage and private
+recovery markers retain explicit validation. The model view does not
+create authority from arbitrary provenance flags.
+
+The native IR view layout changed, so the IR SONAME is 31, model host
+SONAME 93 and model image ABI is 90 (with existing exception/Lease flags).
+Rebuilt all four actual shape images and model/strategy assembly images
+against their matching header and ABI. No new lifecycle state machine.
+
+Acceptance: 290 tests passed in the broad focused strict model, switch,
+native history and four-shape L/R projection run; the sole failure was a
+legacy test that expected arbitrary local metadata to reject a native
+projection. Replaced that expectation with two cases (generic owner
+metadata accepted, actual invalid wire recovery marker refused), both
+passed in the subsequent focused run. Actual four-shape recorded image
+corpus: 110 passed; retained provider count regression: 1 passed; native
+exception-disabled shape validation CTest passed; mypy 120 files clean.
+Tests cover byte-identical wire and budget after owner annotations,
+retention of the original history record, no materialization of the
+frozen history, raw/untrusted metadata refusal, and genuine invalid
+semantic controls. The Python compatibility route still examines real
+message/shape features; the next request-preparation milestone must
+move those checks into the bound native service, not delete the checks.

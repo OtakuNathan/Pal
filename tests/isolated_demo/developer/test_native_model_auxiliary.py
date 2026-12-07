@@ -1086,7 +1086,11 @@ def test_runtime_native_provider_count_uses_ff_program(native_module, monkeypatc
                 assert seen[before + 1:] == [("/v1/responses", expected_wire)]
             assert not right.materialized
 
-        bad = replace(req, messages=(replace(req.messages[-1], metadata={"unknown_policy": True}),))
+        annotated = replace(req, messages=(replace(req.messages[-1], metadata={"new_owner_field": True}),))
+        before = len(seen)
+        await count(annotated, plan(annotated))
+        assert len(seen) == before + 1 and "new_owner_field" not in json.dumps(seen[-1][1])
+        bad = replace(req, messages=(replace(req.messages[-1], metadata={"preserve_replay_for_output_recovery": True}),))
         before = len(seen)
         with pytest.raises(NativeModelError) as rejected:
             await count(bad, plan(bad))

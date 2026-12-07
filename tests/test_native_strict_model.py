@@ -101,9 +101,16 @@ def test_native_only_generation_compiles_then_admits_or_explicitly_refuses(nativ
         assert "background observation" in wire
         assert not any(key in wire for key in artifact.metadata)
         assert artifact.metadata["session_id"] == 42
-        for invalid in (replace(artifact, semantic_kind="user_request"),
-                        replace(artifact, role=MessageRole.ASSISTANT),
-                        replace(artifact, metadata={**artifact.metadata, "unreviewed_wire_field": True})):
+        for local in (replace(artifact, semantic_kind="user_request"),
+                      replace(artifact, metadata={**artifact.metadata, "new_owner_field": {"nested": True}})):
+            candidate = replace(request, messages=(local,))
+            before = len(fixture.requests)
+            asyncio.run(runtime.preflight(LLMPreflightRequest(candidate)))
+            assert len(fixture.requests) == before
+            assert asyncio.run(collect_generation(runtime.generate(candidate))).response.text == "ok"
+            assert not any(key in dumps(fixture.requests[-1]) for key in local.metadata)
+        for invalid in (replace(artifact, role=MessageRole.ASSISTANT),
+                        replace(artifact, metadata={"preserve_replay_for_output_recovery": True})):
             with pytest.raises(LLMRequestPreparationError, match="history_features"):
                 asyncio.run(runtime.preflight(LLMPreflightRequest(replace(request, messages=(invalid,)))))
         malformed = replace(authored, message_id="tool-context:other:0")
@@ -111,15 +118,20 @@ def test_native_only_generation_compiles_then_admits_or_explicitly_refuses(nativ
         assert mismatch.response.finish_reason is LLMFinishReason.ERROR
         # The request owner's local data is not a provider extension and
         # cannot affect native route selection, budget, or outgoing bytes.
-        annotated = replace(request, metadata={"future_owner_data": {"diagnostic": "not model input"}})
+        annotated = replace(request,
+            messages=(replace(request.messages[0], metadata={"future_message_owner_data": {"detail": "kept locally"}}),),
+            metadata={"future_owner_data": {"diagnostic": "not model input"}})
         before = len(fixture.requests)
-        asyncio.run(runtime.preflight(LLMPreflightRequest(annotated)))
+        original_advice = asyncio.run(runtime.preflight(LLMPreflightRequest(request)))
+        annotated_advice = asyncio.run(runtime.preflight(LLMPreflightRequest(annotated)))
+        assert annotated_advice.breakdown == original_advice.breakdown
         assert len(fixture.requests) == before
         accepted = asyncio.run(collect_generation(runtime.generate(annotated)))
         assert accepted.response.text == "ok"
         assert len(fixture.requests) == before + 1
         assert fixture.requests[-1] == fixture.requests[0]
         assert annotated.metadata["future_owner_data"]["diagnostic"] == "not model input"
+        assert annotated.messages[0].metadata["future_message_owner_data"]["detail"] == "kept locally"
         # A prior provider response can carry an opaque owner diagnostic
         # without refusing the next real generation or leaking it to wire.
         previous = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("prior answer"),),
@@ -365,9 +377,11 @@ def test_native_skill_and_compact_owner_metadata_do_not_refuse_history(native_mo
                       "memory_candidates", "conversation_history", "result_snapshots", "pal.compaction.continuity.v1"):
             assert f'"{field}"' not in body
         forged = replace(skill, message_id="not-a-tool-context")
-        wrong_summary = replace(summary, metadata={**summary.metadata, "unknown_provider_data": 1})
-        for bad in (forged, wrong_summary):
-            assert invoker.native_model_route(spec, replace(request, messages=(bad, user))) is NativeRouteReason.HISTORY
+        annotated_summary = replace(summary, metadata={**summary.metadata, "new_owner_data": 1})
+        assert invoker.native_model_route(spec, replace(request, messages=(forged, user))) is NativeRouteReason.HISTORY
+        assert invoker.native_model_route(spec, replace(request, messages=(annotated_summary, user))) is NativeRouteReason.DIRECT
+        assert asyncio.run(collect_generation(runtime.generate(replace(request, messages=(annotated_summary, user))))).response.text == "ok"
+        assert "new_owner_data" not in json.dumps(fixture.requests[-1])
     finally:
         runtime.close()
         fixture.close()
@@ -430,9 +444,7 @@ def test_generated_closure_admits_next_turn_without_materializing_history(native
 
         for invalid in (
             replace(closure, role=MessageRole.USER),
-            replace(closure, semantic_kind="assistant_reply"),
             replace(closure, metadata={"pal_authored": False}),
-            replace(closure, metadata={"pal_authored": True, "unreviewed_provider_field": 1}),
             replace(closure, replay=ReplayEnvelope(shape, spec.endpoint_id, spec.model_id, {})),
         ):
             bad = replace(request, messages=(invalid, right))
@@ -440,6 +452,13 @@ def test_generated_closure_admits_next_turn_without_materializing_history(native
             bad_turn = L1TurnIR("bad-" + str(id(invalid)), (invalid,), settled.state)
             store.append(bad_turn)
             assert store.native_projection_batch(bad_turn) is None
+        for annotation in (replace(closure, semantic_kind="assistant_reply"),
+                           replace(closure, metadata={"pal_authored": True, "new_owner_field": 1})):
+            assert invoker.native_model_route(spec, replace(request, messages=(annotation, right))) is NativeRouteReason.DIRECT
+            annotated_turn = L1TurnIR("annotation-" + str(id(annotation)), (annotation,), settled.state)
+            store.append(annotated_turn)
+            assert store.native_projection_batch(annotated_turn) is not None
+            assert store.get(annotated_turn.turn_id).messages == annotated_turn.messages
     finally:
         runtime.close()
         fixture.close()

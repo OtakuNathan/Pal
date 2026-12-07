@@ -18,6 +18,7 @@ inline std::variant<ir::RequestRef, Failure> project_measured_input(ir::RequestR
   auto pinned = layout.active ? std::span<ir::Message const>(*layout.active) : std::span<ir::Message const>{};
   bool normalize = false;
   for(auto const& message : tail) {
+    if(ir::invalid_model_context(message)) return invalid("invalid authored context identity");
     for(auto it = message.metadata.begin(); it != message.metadata.end(); ++it) {
       if(ir::model_local_field(message, it.key())) normalize = true;
       else if(it.key() == "preserve_replay_for_output_recovery" && it->is_boolean() && it->get<bool>() && message.role == ir::Role::assistant &&
