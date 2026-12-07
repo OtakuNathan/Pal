@@ -2088,3 +2088,45 @@ supplies calendar/date conversion, validates cold changed files and
 legacy layout, and delivers checkpoint facts and offload. No stage-wide
 or independent resident acceptance; no production activation or
 remote CI.
+
+## 2026-12-07 — Native calendar boundary and cold daily validation
+
+Implementation a2b44a20; exact isolated integration 7ee0c06d on
+24e58ce7. The selected calendar Portal command now carries only
+authenticated predecessor digest and one date per row
+(ARCHIVE_OUTBOX_ENABLED=7). The native owner derives the unique dates,
+checks the actual adopted layout marker and obtains all fresh range
+boundaries itself. The matching durable cursor path reads only the
+bounded tail and cursor. A cold adoption or externally changed file
+validates its observed UTF-8 JSONL revision in input chunks (one
+partial line retained), checking header/date and hashable identity
+shape without building a historical identity index. The outbox and cold
+archive share one structural JSON grammar and do not materialize opaque
+arbitrary-precision numbers. The cold scan rejoins the original path
+boundary and refuses malformed, incomplete or changed files. A failed
+fresh boundary returns its typed stage/index/range refusal with no
+persisted plan; already planned retries never obtain a fresh boundary.
+
+- Actual native extension and both archive drivers rebuilt in
+  build/native-cutover-channel-record; 110 exact isolated focused
+  pytest cases passed without skips. The selected path forbids Python
+  layout, probe and historical validation; an externally malformed
+  daily file leaves a committed task without a plan, and repair
+  permits exact append. A real interrupted publish rejoins its
+  original plan even with an invalid old cursor.
+- Five native CTests passed. Range driver checks cold multi-chunk
+  rows, arbitrary opaque values, invalid header/identity/JSON and
+  incomplete-tail refusal, and matching-cursor reuse. Both drivers
+  Valgrind zero errors and zero definite/indirect/possible loss;
+  range zero blocks in use, outbox 200 bytes still reachable.
+  Isolated mypy 116 clean.
+- Generated admission relation conformance and all eight existing
+  admission/range TLC positive and expected negative cases passed.
+  No changed durable topology; file/payload guards remain runtime
+  obligations.
+
+Python still performs ZoneInfo calendar conversion, authors the initial
+archive rows, provisions the runtime master key, supplies checkpoint
+facts and existing offload. Explicit pre-range layout migration remains
+a cold compatibility path. No whole-stage gate, independent native
+resident acceptance, runtime activation or remote CI.

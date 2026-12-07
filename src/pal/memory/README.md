@@ -256,3 +256,14 @@ checks the canonical authored fields and rejoins the directory receipt
 without rewriting the ciphertext. A reset target update authenticates
 and edits only its field; a committed target can be rejoined but not
 replaced. No Python read/compare/write round trip is required.
+
+Normal calendar publication now crosses Portal with only the date per
+authenticated row. Native checks the adopted layout and derives the
+unique daily boundaries itself. A matching durable cursor is the warm
+proof; an unknown or externally changed file is validated as UTF-8
+JSONL in bounded input chunks, without a message fingerprint table.
+The validator shares the outbox's structural JSON grammar, preserves
+opaque numbers, and refuses invalid headers, unhashable identities or
+an incomplete tail. The original plan is used on retry without probing
+or adopting a fresh boundary. Old unmarked range tasks retain their
+explicit compatibility codec.
