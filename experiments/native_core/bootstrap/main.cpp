@@ -1,3 +1,4 @@
+#include "checkpoint.hpp"
 #include "pal_native/runtime_config.hpp"
 #include <cstdio>
 #include <string>
@@ -10,6 +11,7 @@
 namespace {
 using namespace pal::native_v1::config;
 constexpr char usage[] = "Usage: pal-native check-config --runtime-root <directory>\n"
+                         "       pal-native check-checkpoint --runtime-root <directory>\n"
                          "       pal-native --help\n";
 // The public inspection command reports evidence, never values from the
 // configuration (URLs, names and other authored text may be sensitive).
@@ -57,9 +59,11 @@ int main(int argc, char** argv) {
     std::fputs(usage, stdout);
     return 0;
   }
-  if(argc != 4 || std::string_view(argv[1]) != "check-config" || std::string_view(argv[2]) != "--runtime-root" || !argv[3][0]) {
-    std::fputs(usage, stderr);
-    return 2;
+  if(argc == 4 && std::string_view(argv[2]) == "--runtime-root" && argv[3][0]) {
+    auto command = std::string_view(argv[1]);
+    if(command == "check-config") return check_config(argv[3]);
+    if(command == "check-checkpoint") return pal::native_v1::bootstrap::check_checkpoint(argv[3]);
   }
-  return check_config(argv[3]);
+  std::fputs(usage, stderr);
+  return 2;
 }

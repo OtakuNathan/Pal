@@ -231,19 +231,50 @@ if(PAL_NATIVE_BUILD_LIVE OR PAL_NATIVE_BUILD_RESIDENT_OWNER OR PAL_NATIVE_BUILD_
         target_link_libraries(pal_native_resident_owner PUBLIC pal_native_config)
     endif()
 endif()
+# The master key owner is also used by the independent cold checkpoint
+# reader. Its implementation and disk semantics remain shared.
+if(PAL_NATIVE_BUILD_LIVE OR PAL_NATIVE_BUILD_RESIDENT_OWNER OR PAL_NATIVE_BUILD_BOOTSTRAP)
+    find_package(nlohmann_json 3.11 REQUIRED)
+    find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+    add_library(pal_native_runtime_key STATIC persistence/runtime_key.cpp)
+    set_target_properties(pal_native_runtime_key PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_include_directories(pal_native_runtime_key PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/persistence
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(pal_native_runtime_key PUBLIC nlohmann_json::nlohmann_json OpenSSL::Crypto)
+    target_compile_definitions(pal_native_runtime_key PRIVATE JSON_NOEXCEPTION)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(pal_native_runtime_key PRIVATE -fno-exceptions)
+        target_compile_definitions(pal_native_runtime_key PRIVATE PAL_NATIVE_REQUIRE_MANIFEST_NOEXCEPT=1)
+    endif()
+endif()
 if(PAL_NATIVE_BUILD_BOOTSTRAP)
     if(NOT CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         message(FATAL_ERROR "Native bootstrap requires an exception-disabled GCC/Clang build")
     endif()
-    add_executable(pal-native bootstrap/main.cpp)
+    pal_native_require(PAL_NATIVE_JACQUARD_INCLUDE_DIR "${PAL_NATIVE_JACQUARD_PIN}" "Jacquard")
+    add_executable(pal-native bootstrap/main.cpp bootstrap/checkpoint.cpp)
     target_compile_options(pal-native PRIVATE -fno-exceptions)
-    target_link_libraries(pal-native PRIVATE pal_native_config)
+    target_compile_definitions(pal-native PRIVATE JSON_NOEXCEPTION)
+    target_include_directories(pal-native PRIVATE ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+    target_link_libraries(pal-native PRIVATE pal_native_config pal_native_runtime_key)
     if(PAL_NATIVE_BUILD_TESTS)
         enable_testing()
         add_test(NAME native_bootstrap_config_test
             COMMAND "${CMAKE_COMMAND}" "-DPAL_NATIVE_CLI=$<TARGET_FILE:pal-native>"
                     "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/native-bootstrap-fixture"
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/bootstrap/check_config_test.cmake")
+        add_executable(native_bootstrap_checkpoint_fixture
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/bootstrap_checkpoint_fixture.cpp)
+        target_compile_options(native_bootstrap_checkpoint_fixture PRIVATE -fno-exceptions)
+        target_compile_definitions(native_bootstrap_checkpoint_fixture PRIVATE JSON_NOEXCEPTION)
+        target_include_directories(native_bootstrap_checkpoint_fixture PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/include ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+        target_link_libraries(native_bootstrap_checkpoint_fixture PRIVATE pal_native_runtime_key)
+        add_test(NAME native_bootstrap_checkpoint_test
+            COMMAND "${CMAKE_COMMAND}" "-DPAL_NATIVE_CLI=$<TARGET_FILE:pal-native>"
+                    "-DFIXTURE_WRITER=$<TARGET_FILE:native_bootstrap_checkpoint_fixture>"
+                    "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/native-bootstrap-checkpoint"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/bootstrap/check_checkpoint_test.cmake")
     endif()
 endif()
 if(PAL_NATIVE_BUILD_LIVE OR PAL_NATIVE_BUILD_RESIDENT_OWNER)
@@ -293,11 +324,11 @@ if(PAL_NATIVE_BUILD_LIVE OR PAL_NATIVE_BUILD_RESIDENT_OWNER)
         find_library(PAL_NATIVE_CCTZ_COREFOUNDATION CoreFoundation REQUIRED)
         target_link_libraries(pal_native_cctz PUBLIC ${PAL_NATIVE_CCTZ_COREFOUNDATION})
     endif()
-    add_library(pal_native_manifest STATIC persistence/resident_manifest.cpp persistence/memory_checkpoint_metadata.cpp persistence/archive_plan.cpp persistence/archive_range.cpp persistence/archive_calendar.cpp persistence/archive_reference.cpp persistence/runtime_key.cpp persistence/archive_outbox.cpp)
+    add_library(pal_native_manifest STATIC persistence/resident_manifest.cpp persistence/memory_checkpoint_metadata.cpp persistence/archive_plan.cpp persistence/archive_range.cpp persistence/archive_calendar.cpp persistence/archive_reference.cpp persistence/archive_outbox.cpp)
     set_target_properties(pal_native_manifest PROPERTIES POSITION_INDEPENDENT_CODE ON)
     target_include_directories(pal_native_manifest PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/persistence ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
-    target_link_libraries(pal_native_manifest PUBLIC nlohmann_json::nlohmann_json PRIVATE OpenSSL::Crypto pal_native_cctz pthread)
+    target_link_libraries(pal_native_manifest PUBLIC nlohmann_json::nlohmann_json pal_native_runtime_key PRIVATE OpenSSL::Crypto pal_native_cctz pthread)
     target_compile_definitions(pal_native_manifest PRIVATE JSON_NOEXCEPTION FLUX_FOUNDRY_NO_EXCEPTION_STRICT=1)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(pal_native_manifest PRIVATE -fno-exceptions)

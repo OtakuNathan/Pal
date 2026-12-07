@@ -16,8 +16,9 @@ production host and native wheel can select it at `pal run`, with explicit
 
 The independent [native CLI entry](bootstrap/README.md) is opt-in via
 `PAL_NATIVE_BUILD_BOOTSTRAP=ON`. It shares the actual configuration
-owner and currently offers a Python-free read-only `check-config`
-command; complete resident composition is not yet implemented there.
+owner, key owner and journal codec, with Python-free read-only
+`check-config` and `check-checkpoint` commands; complete resident
+composition is not yet implemented there.
 
 The driver is `pal-native-demo <native|differential|measure> <script> <wire>`
 (`pal_native/demo.hpp`). It creates a fresh private experiment directory, selects the

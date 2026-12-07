@@ -3263,3 +3263,35 @@ Stage 0 now has a real independent entry target and implemented startup
 configuration command. It does not yet compose the whole resident or
 implement `run`; stages 0/6 exit gates remain open, and this must not
 be reported as the independent full-turn acceptance.
+
+
+## 2026-12-07 — Native independent checkpoint authentication
+
+The independent entry now joins the actual native cold journal recovery
+read. Factored the existing key implementation into one static
+`pal_native_runtime_key` library shared by the manifest/Portal build and
+the entry. No new key algorithm, data format, recovery parser, or
+journal state relation. `check-checkpoint` uses an explicit read-only
+owner, authenticates and reconstructs the existing committed v2 record
+chain, and reports only absence, sequence or typed refusal. An observed
+empty journal does not provision a key or later read under a synthetic
+key. Legacy evidence, malformed data and missing key do not become
+successful empty observations.
+
+The standalone Release entry now builds against the pinned Jacquard,
+existing config loader, nlohmann_json and OpenSSL. Three isolated CTests
+pass. The private native writer fixture creates a base and one delta;
+the actual independent CLI reads sequence 2 with unusable Python paths.
+Tests preserve exact file inventory and hashes, refuse missing keys
+without provisioning and corrupt head evidence without replacing it.
+ELF dependencies are libcrypto, libstdc++ and libc; no Python symbols.
+Actual entry Memcheck: zero errors and zero live blocks (6,722 allocs
+and 6,722 frees on the private base/delta fixture). Rebuilt the real
+Portal extension in the pinned coexistence build after separating the
+key library; five CTests passed, and 99 journal/checkpoint/metadata/
+archive-outbox pytest cases passed without skips.
+
+No production startup, restore installation or generation is claimed.
+This is independent cold checkpoint admission evidence, not full
+semantic module compatibility, runtime graph composition, deployment
+or the final plan gate.

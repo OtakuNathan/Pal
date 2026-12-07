@@ -1,0 +1,67 @@
+#include "checkpoint.hpp"
+#include "journal.hpp"
+#include "runtime_key.hpp"
+#include <cstdio>
+
+#if defined(__EXCEPTIONS) || defined(_CPPUNWIND)
+#error Native checkpoint inspection must compile without exceptions
+#endif
+
+namespace pal::native_v1::bootstrap {
+namespace {
+using namespace persistence;
+constexpr char const* spelling(Code code) noexcept {
+  switch(code) {
+  case Code::ok:
+    return "ok";
+  case Code::invalid:
+    return "invalid";
+  case Code::authentication:
+    return "authentication";
+  case Code::io:
+    return "io";
+  case Code::busy:
+    return "busy";
+  case Code::stale:
+    return "stale";
+  case Code::legacy_present:
+    return "legacy_present";
+  case Code::overflow:
+    return "overflow";
+  case Code::unavailable:
+    return "unavailable";
+  case Code::uncertain:
+    return "uncertain";
+  case Code::cleanup:
+    return "cleanup";
+  }
+  return "unknown";
+}
+int failure(Failure value) noexcept {
+  std::printf("checkpoint: refused (%s)\n", spelling(value.code));
+  return 1;
+}
+}
+int check_checkpoint(std::string root) {
+  using namespace persistence;
+  // An absence observation never provisions a deployment key or opens
+  // later state under a synthetic key. The original journal performs the
+  // complete authenticated read when an existing key is available.
+  auto key = runtime_key::resolve(root, runtime_key::Policy::inspect_empty_journal);
+  if(!key.failure.ok()) return failure(key.failure);
+  if(!key.key) {
+    std::puts("checkpoint: absent");
+    return 0;
+  }
+  Journal owner(std::move(root), std::move(*key.key), true);
+  auto receipt = owner.read(SnapshotReadView::durable);
+  owner.close();
+  if(!receipt.failure.ok()) return failure(receipt.failure);
+  if(!receipt.sequence) {
+    std::puts("checkpoint: absent");
+    return 0;
+  }
+  std::printf("checkpoint: authenticated\nsequence: %llu\n", static_cast<unsigned long long>(receipt.sequence));
+  return 0;
+}
+}
