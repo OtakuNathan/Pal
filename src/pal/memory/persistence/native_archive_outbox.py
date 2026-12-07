@@ -88,6 +88,7 @@ class OutboxBinding(Protocol):
     def read_all(self) -> ReadReceipt: ...
     def write(self, value: tuple[str, bytes, int]) -> Receipt: ...
     def stage(self, value: tuple[str, bytes, int, bool]) -> Receipt: ...
+    def stage_prepared(self, value: tuple[object, bool]) -> Receipt: ...
     def set_reset_target(self, value: tuple[str, str, int]) -> Receipt: ...
     def classify(self, value: Checkpoint) -> tuple[Receipt, tuple[PendingValue, ...]]: ...
     def promote(self, value: tuple[ExpectedRecord, Checkpoint, int]) -> tuple[Receipt, str]: ...
@@ -119,7 +120,7 @@ class OutboxIOError(OSError):
 
 class NativeArchiveOutbox:
     def __init__(self, root: Path, module: object) -> None:
-        if (getattr(module, "ARCHIVE_OUTBOX_ENABLED", 0) != 9
+        if (getattr(module, "ARCHIVE_OUTBOX_ENABLED", 0) != 10
                 or any(not callable(getattr(module, name, None)) for name in (
                     "ArchiveOutbox", "archive_outbox_inventory", "archive_outbox_exists",
                     "archive_outbox_sync", "archive_outbox_retire"))):
@@ -204,6 +205,9 @@ class NativeArchiveOutbox:
     def stage(self, batch: dict[str, Any], *, ranges: bool) -> None:
         payload = json.dumps(batch, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
         self._check(self._bind(write=True).stage((batch["operation_id"], payload, int(time.time()), ranges)), committed=True)
+
+    def stage_prepared(self, prepared: object, *, ranges: bool) -> None:
+        self._check(self._bind(write=True).stage_prepared((prepared, ranges)), committed=True)
 
     def set_reset_target(self, operation: str, target: str) -> None:
         if self._binding is None and not self.inventory():

@@ -281,6 +281,9 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_frozen_archive)
     DECL_CALLABLE(::pal::native_v1::history::TableRead, ::pal::native_v1::history::FrozenSpanPin)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(prepare_frozen_archive)
+    DECL_CALLABLE(::pal::native_v1::history::FrozenArchiveReference, ::pal::native_v1::history::FrozenSpanPin, ::pal::native_v1::persistence::archive_reference::Request)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(read_frozen_ids)
     DECL_CALLABLE(::pal::native_v1::history::TableIdRange, ::pal::native_v1::history::FrozenSpanPin)
 END_CALLABLE_GROUP
@@ -787,6 +790,9 @@ BEGIN_CLASS(pal_live, ArchiveOutbox)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(stage)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::Receipt, ::pal::native_v1::persistence::archive_outbox::Stage)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(stage_prepared)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::Receipt, ::pal::native_v1::persistence::archive_outbox::PreparedStage)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(set_reset_target)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::archive_outbox::Receipt, ::pal::native_v1::persistence::archive_outbox::ResetTarget)

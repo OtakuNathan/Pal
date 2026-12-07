@@ -950,6 +950,11 @@ Receipt Owner::stage(Stage value) const noexcept {
   if(auto* error = std::get_if<fern::Failure>(&sealed)) return crypto_failure(*error);
   return write_opened(opened.value, std::move(name), std::move(std::get<std::string>(sealed)));
 }
+Receipt Owner::stage_prepared(PreparedStage value) const noexcept {
+  auto timestamp = archive_calendar::now();
+  if(!timestamp) return {Code::unavailable};
+  return stage({std::move(value.batch.operation), std::move(value.batch.authored), timestamp->epoch_seconds, value.ranges});
+}
 Receipt Owner::set_reset_target(ResetTarget value) const noexcept {
   if(status_.code != Code::ok) return status_;
   if(value.target.empty() || !valid_utf8(value.target)) return {Code::invalid};

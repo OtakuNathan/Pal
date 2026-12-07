@@ -23,4 +23,12 @@ struct Now {
 };
 [[nodiscard]] std::optional<Now> now() noexcept;
 [[nodiscard]] Receipt resolve(Query value) noexcept;
+struct TimedReceipt {
+  Code code{};
+  std::size_t index{};
+  std::vector<std::string> days;
+  std::vector<std::optional<std::int64_t>> micros;
+};
+// Only reference preparation requires the comparable UTC instant.
+[[nodiscard]] TimedReceipt resolve_timed(Query value) noexcept;
 }

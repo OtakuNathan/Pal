@@ -138,3 +138,127 @@ def test_frozen_archive_combined_legacy_interjection_without_source_text(native_
     snapshot = root.begin_compact("archive", reason="test")
     assert history_records(snapshot) == conversation_records((turn,))
     assert snapshot.native_source is not None and snapshot.native_source._turns is None
+
+
+@pytest.mark.parametrize("calendar_mode", [False, True])
+def test_native_archive_reference_stages_opaque_batch_with_exact_portable_parity(
+    native_root, native_module, monkeypatch, tmp_path, calendar_mode,
+):
+    from types import SimpleNamespace
+    from pal.memory.persistence.archive import HistoryArchiveStore
+    from pal.memory.persistence.native_archive_outbox import NativeArchiveOutbox
+    from pal.memory.persistence.native_archive_plan import NativeArchivePlanner
+    from pal.memory.persistence.native_archive_range import NativeArchiveBatchWriter
+    from pal.memory.persistence.owner import ResidentHistory
+
+    root = native_root()
+    stamps = ("2000-01-01T02:00:00+00:00", "1999-12-31T21:00:00-05:00",
+              "2000-01-01T12:00:00+00:00", None, "invalid date",
+              "2000-01-02T08:30:00+00:00")
+    for i, stamp in enumerate(stamps):
+        root.store.append(L1TurnIR(f"turn-{i}", (
+            msg(MessageRole.USER, f"user-{i}", f"visible {i}\npassword=fixture",
+                semantic_kind="user_request", metadata={
+                    "conversation_timestamp": stamp,
+                    "conversation_origin": {"negative_zero": -0.0, "large": 1e16, "small": 1e-5} if i == 0 else "user"}),
+        ), state=L1TurnState.SETTLED))
+    root.promote()
+    snapshot = root.begin_compact("reference", reason="test")
+    source = snapshot.native_source
+    assert source is not None and source.prepare_archive_reference is not None
+    incarnation = root.owner_state()["incarnation"]
+    writer = ConversationTextJournal(tmp_path, "America/New_York")
+    oracle_batches = []
+    portable = ConversationHistoryReference.prepare(writer, snapshot, incarnation, oracle_batches.append)
+    portable.stage()
+    expected_batch, = oracle_batches
+    outbox = NativeArchiveOutbox(tmp_path, native_module)
+    if calendar_mode:
+        from pal.memory.persistence.checkpoint import atomic_json
+        atomic_json(tmp_path / "data/core/history-layout.json", {"schema_version": 1, "phase": "done"})
+    archive_store = HistoryArchiveStore(tmp_path, writer, planner=NativeArchivePlanner(native_module),
+                                        range_writer=NativeArchiveBatchWriter(tmp_path, native_module), outbox=outbox)
+    # Use the actual resident façade's selected preparation branch.
+    owner = SimpleNamespace(
+        context=SimpleNamespace(require_port=lambda _: SimpleNamespace(history_root=root)),
+        text_store=writer, archives=archive_store,
+    )
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("native archive preparation materialized or recomputed portable body/calendar")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("pal.memory.persistence.conversation.history_records", forbidden)
+        patch.setattr(writer, "record_path", forbidden)
+        patch.setattr(archive_store, "stage", forbidden)
+        patch.setattr(outbox, "stage", forbidden)
+        patch.setattr(NativeFrozenSource, "materialize", forbidden)
+        native = ResidentHistory.prepare_history_reference(owner, snapshot)
+        assert not hasattr(native, "records") and native.prepared is not None
+        assert not isinstance(native.prepared, (bytes, bytearray, str, list, tuple, dict))
+        assert native.history_reference() == portable.history_reference()
+        assert source._turns is None
+        assert not outbox.inventory()
+        # The immutable preparation is independent of subsequent history.
+        root.reset()
+        if calendar_mode:
+            from pal.memory.persistence.native_archive_outbox import OutboxExtent
+            outbox._bind(write=True)
+            blocked = archive_store._path(snapshot.run_id)
+            blocked.mkdir(parents=True)
+            with pytest.raises((ValueError, OSError)) as failed:
+                native.stage()
+            assert failed.value.extent is OutboxExtent.NOT_APPLIED
+            assert blocked.is_dir()
+            blocked.rmdir()
+        # The failed effect did not consume the immutable authored batch.
+        native.stage()
+        name, = outbox.inventory()
+        path = archive_store.directory / name
+        before = path.read_bytes()
+        native.stage()
+        assert path.read_bytes() == before
+    stored = outbox.read(name)
+    stage_fields = {"range_version": 1, "range_task_version": 1} if calendar_mode else {}
+    assert stored == {**expected_batch, "state": "prepared", **stage_fields}
+    # The existing portable canonical authored codec rejoins the exact
+    # operation, including finite-number spelling in legacy annotations.
+    archive_store.stage(expected_batch)
+    assert path.read_bytes() == before
+    assert "fixture" not in repr(stored)
+    assert [path.name for path in native.paths] == ["1999-12-31.jsonl", "2000-01-01.jsonl", "2000-01-02.jsonl", "undated.jsonl"]
+    if calendar_mode:
+        with monkeypatch.context() as patch:
+            patch.setattr(writer, "record_path", forbidden)
+            archive_store.reconcile({"modules": {"memory": {"payload": {}}}},
+                                    live_ids=frozenset(), compact_ids=frozenset({snapshot.run_id}),
+                                    native_incarnation=incarnation)
+        assert not outbox.inventory()
+        for day_path in native.paths:
+            records = [json.loads(line) for line in day_path.read_text().splitlines()]
+            assert records[0]["type"] == "header"
+            assert records[1:] == [row for row in expected_batch["records"] if writer.record_path(row) == day_path]
+
+
+def test_native_archive_reference_explicit_legacy_comparison_and_stale_stamp(native_root, native_module, tmp_path):
+    root = native_root()
+    for i, stamp in enumerate((2, 1)):
+        root.store.append(L1TurnIR(f"turn-{i}", (
+            msg(MessageRole.USER, f"user-{i}", f"legacy {i}", semantic_kind="user_request",
+                metadata={"conversation_timestamp": stamp}),
+        ), state=L1TurnState.SETTLED))
+    root.promote()
+    snapshot = root.begin_compact("legacy-reference", reason="test")
+    writer = ConversationTextJournal(tmp_path)
+    source = snapshot.native_source
+    assert source is not None and source.prepare_archive_reference is not None
+    assert source.prepare_archive_reference((snapshot.run_id, "incarnation", snapshot.stamp, "UTC", str(writer.directory))) is None
+    staged = []
+    value = ConversationHistoryReference.prepare_native(writer, snapshot, "incarnation", staged.append,
+                                                        lambda _: pytest.fail("legacy comparison received a native stage"))
+    assert isinstance(value, ConversationHistoryReference) and not hasattr(value, "prepared")
+    assert [row["timestamp"] for row in value.records] == [1, 2]
+    value.stage()
+    assert len(staged) == 1
+    with pytest.raises(Exception, match="archive source stamp changed"):
+        source.prepare_archive_reference((snapshot.run_id, "incarnation", "wrong", "UTC", str(writer.directory)))

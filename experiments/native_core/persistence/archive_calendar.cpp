@@ -175,26 +175,36 @@ std::string date_text(int year, unsigned month, unsigned day) {
   return result;
 }
 }
-Receipt resolve(Query value) noexcept {
+namespace {
+TimedReceipt resolve_impl(Query value, bool timed) noexcept {
   cctz::time_zone zone;
-  if(!valid_zone(value.timezone) || !cctz::load_time_zone(value.timezone, &zone)) return {Code::invalid_zone, 0, {}};
-  Receipt result;
+  if(!valid_zone(value.timezone) || !cctz::load_time_zone(value.timezone, &zone)) return {Code::invalid_zone, 0, {}, {}};
+  TimedReceipt result;
   result.days.reserve(value.timestamps.size());
+  if(timed) result.micros.reserve(value.timestamps.size());
   for(auto const& stamp : value.timestamps) {
     auto moment = stamp ? instant(*stamp) : std::nullopt;
     if(!moment) {
       result.days.emplace_back("undated");
+      if(timed) result.micros.emplace_back();
     } else {
       // Python astimezone must be representable both in UTC and in the
       // selected civil zone. Do not turn overflow into a fabricated date.
-      if(*moment < minimum || *moment >= maximum) return {Code::out_of_range, result.days.size(), {}};
+      if(*moment < minimum || *moment >= maximum) return {Code::out_of_range, result.days.size(), {}, {}};
       auto local = cctz::convert(floor<seconds>(*moment), zone);
-      if(local.year() < 1 || local.year() > 9999) return {Code::out_of_range, result.days.size(), {}};
+      if(local.year() < 1 || local.year() > 9999) return {Code::out_of_range, result.days.size(), {}, {}};
       result.days.push_back(date_text(static_cast<int>(local.year()), local.month(), local.day()));
+      if(timed) result.micros.emplace_back(moment->time_since_epoch().count());
     }
   }
   return result;
 }
+}
+Receipt resolve(Query value) noexcept {
+  auto result = resolve_impl(std::move(value), false);
+  return {result.code, result.index, std::move(result.days)};
+}
+TimedReceipt resolve_timed(Query value) noexcept { return resolve_impl(std::move(value), true); }
 std::optional<Now> now() noexcept {
   auto moment = std::chrono::floor<std::chrono::microseconds>(std::chrono::system_clock::now());
   if(moment < std::chrono::sys_days(std::chrono::year{1970} / 1 / 1) || moment >= maximum) return {};

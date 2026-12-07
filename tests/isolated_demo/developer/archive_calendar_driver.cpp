@@ -2,6 +2,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <source_location>
+#include <string_view>
 #if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
 #error Archive calendar driver must be exception-disabled
 #endif
@@ -13,6 +14,23 @@ void check(bool value, std::source_location where = std::source_location::curren
   }
 }
 int main(int argc, char** argv) {
+  if(argc > 1 && std::string_view(argv[1]) == "--timed") {
+    if(argc < 3) return 2;
+    Query query{argv[2], {}};
+    for(int i = 3; i < argc; ++i) query.timestamps.emplace_back(std::string(argv[i]));
+    auto result = resolve_timed(std::move(query));
+    if(result.code != Code::ok) {
+      std::cout << "!" << static_cast<int>(result.code) << ':' << result.index << '\n';
+      return 0;
+    }
+    for(std::size_t i = 0; i < result.days.size(); ++i) {
+      std::cout << result.days[i] << '\t';
+      if(result.micros[i]) std::cout << *result.micros[i];
+      else std::cout << '-';
+      std::cout << '\n';
+    }
+    return 0;
+  }
   if(argc > 1) {
     Query query{argv[1], {}};
     for(int i = 2; i < argc; ++i) query.timestamps.emplace_back(std::string(argv[i]));

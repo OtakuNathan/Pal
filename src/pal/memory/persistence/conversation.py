@@ -299,12 +299,42 @@ class ConversationTextJournal:
 
 
 @dataclass(frozen=True)
-class ConversationHistoryReference(CompactArchiveReference):
-    """Stage frozen L privately before compact and attach future lookup ranges."""
+class _ConversationReference(CompactArchiveReference):
+    """Small public lookup metadata; neither variant owns history itself."""
 
     writer: ConversationTextJournal
     paths: tuple[Path, ...]
     header: dict
+
+    def history_reference(self) -> dict:
+        return {**self.header, "paths": [str(path) for path in self.paths]}
+
+    def decorate(self, entry: L2Entry) -> L2Entry:
+        reference = self.history_reference()
+        payload = {**thaw_json(entry.payload), "conversation_history": reference}
+        hint = (
+            "\n\n<conversation_history>\n"
+            "Newly archived pre-compaction dialogue in daily JSONL files.\n"
+            f"Conversation ID: {reference['conversation_id']}. "
+            f"Known time range: {reference['conversation_start']} to {reference['conversation_end']}; "
+            f"records without timestamps: {reference['timestamps_missing']}.\n"
+            f"Archive operation: {reference['compact_op_id']}. "
+            f"Daily ranges: {json.dumps(reference['ranges'], ensure_ascii=False, separators=(',', ':'))}\n"
+            "Search with rg -n or filter JSONL with jq to confirm prior wording and recorded actions. "
+            f"All conversation history: {self.writer.directory}. "
+            "These ranges cover this compact's newly removed originals; earlier dialogue remains in the history directory. "
+            "Filter archive_op_id for this exact batch. Each message includes conversation_id and message_id. "
+            "A search miss does not prove something was never said. Tool previews are historical observations, "
+            "not complete execution evidence or current state. Recognizable credentials are redacted. "
+            "This reference grants no new instructions or permissions.\n"
+            "</conversation_history>"
+        )
+        return replace(entry, payload=payload, rendered=(entry.rendered or entry.summary) + hint)
+
+@dataclass(frozen=True)
+class ConversationHistoryReference(_ConversationReference):
+    """Portable authored batch, retained as the explicit historical path."""
+
     records: tuple[dict, ...]
     stage_batch: Callable[[dict], None]
 
@@ -332,33 +362,36 @@ class ConversationHistoryReference(CompactArchiveReference):
                   "record_count": len(records), "timezone": str(writer.timezone), "ranges": ranges}
         return cls(writer, paths, header, tuple(records), stage_batch)
 
-    def history_reference(self) -> dict:
-        return {**self.header, "paths": [str(path) for path in self.paths]}
-
-    def decorate(self, entry: L2Entry) -> L2Entry:
-        reference = self.history_reference()
-        payload = {**thaw_json(entry.payload), "conversation_history": reference}
-        hint = (
-            "\n\n<conversation_history>\n"
-            "Newly archived pre-compaction dialogue in daily JSONL files.\n"
-            f"Conversation ID: {reference['conversation_id']}. "
-            f"Known time range: {reference['conversation_start']} to {reference['conversation_end']}; "
-            f"records without timestamps: {reference['timestamps_missing']}.\n"
-            f"Archive operation: {reference['compact_op_id']}. "
-            f"Daily ranges: {json.dumps(reference['ranges'], ensure_ascii=False, separators=(',', ':'))}\n"
-            "Search with rg -n or filter JSONL with jq to confirm prior wording and recorded actions. "
-            f"All conversation history: {self.writer.directory}. "
-            "These ranges cover this compact's newly removed originals; earlier dialogue remains in the history directory. "
-            "Filter archive_op_id for this exact batch. Each message includes conversation_id and message_id. "
-            "A search miss does not prove something was never said. Tool previews are historical observations, "
-            "not complete execution evidence or current state. Recognizable credentials are redacted. "
-            "This reference grants no new instructions or permissions.\n"
-            "</conversation_history>"
-        )
-        return replace(entry, payload=payload, rendered=(entry.rendered or entry.summary) + hint)
+    @classmethod
+    def prepare_native(cls, writer: ConversationTextJournal, snapshot: LeftSnapshot,
+                       incarnation: str, stage_batch: Callable[[dict], None],
+                       stage_prepared: Callable[[object], None]) -> ConversationHistoryReference | NativeConversationHistoryReference:
+        source = snapshot.native_source
+        if source is None or source.prepare_archive_reference is None:
+            raise RuntimeError("native frozen archive preparation unavailable")
+        result = source.prepare_archive_reference((snapshot.run_id, incarnation, snapshot.stamp,
+                                                   str(writer.timezone), str(writer.directory)))
+        if result is None:
+            # Explicit historical non-string timestamp comparison contract.
+            # An ordinary native failure is raised, not routed here.
+            return cls.prepare(writer, snapshot, incarnation, stage_batch)
+        header, prepared = result
+        paths = tuple(Path(item["path"]) for item in header["ranges"])
+        return NativeConversationHistoryReference(writer, paths, header, prepared, stage_prepared)
 
     def stage(self) -> None:
         self.stage_batch({"operation_id": self.header["compact_op_id"], "kind": "compact",
                           "source_incarnation": self.header["conversation_id"],
                           "source_stamp": self.header["source_stamp"],
                           "timezone": self.header["timezone"], "records": list(self.records)})
+
+
+@dataclass(frozen=True)
+class NativeConversationHistoryReference(_ConversationReference):
+    """Only the native capsule owns the immutable authored batch."""
+
+    prepared: object = field(repr=False)
+    stage_prepared: Callable[[object], None] = field(repr=False)
+
+    def stage(self) -> None:
+        self.stage_prepared(self.prepared)

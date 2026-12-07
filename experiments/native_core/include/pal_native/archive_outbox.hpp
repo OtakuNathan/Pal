@@ -41,6 +41,16 @@ struct Stage {
   std::uint64_t timestamp{};
   bool ranges{};
 };
+// An immutable authored batch can be held in a native preparation capsule
+// until the caller's existing durable stage boundary. The stage command
+// receives a detached value, leaving the preparation available for retry.
+struct PreparedBatch {
+  std::string operation, authored;
+};
+struct PreparedStage {
+  PreparedBatch batch;
+  bool ranges{};
+};
 struct ResetTarget {
   std::string operation, target;
   std::uint64_t timestamp{};
@@ -130,6 +140,7 @@ public:
   [[nodiscard]] ReadReceipt read_all() const noexcept;
   [[nodiscard]] Receipt write(Write value) const noexcept;
   [[nodiscard]] Receipt stage(Stage value) const noexcept;
+  [[nodiscard]] Receipt stage_prepared(PreparedStage value) const noexcept;
   [[nodiscard]] Receipt set_reset_target(ResetTarget value) const noexcept;
   [[nodiscard]] PlanReceipt classify(Checkpoint value) const noexcept;
   [[nodiscard]] RevisionReceipt promote(Promotion value) const noexcept;

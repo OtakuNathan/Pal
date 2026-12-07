@@ -1,4 +1,5 @@
 #include "pal_native/archive_outbox.hpp"
+#include "pal_native/archive_reference.hpp"
 #include <cstdlib>
 #include <algorithm>
 #include <filesystem>
@@ -43,6 +44,35 @@ struct Fixture {
   fs::path directory() const { return fs::path(root) / "data/core/history-outbox"; }
 };
 int main() {
+  {
+    namespace reference = pal::native_v1::persistence::archive_reference;
+    Fixture prepared_fixture;
+    Owner receiver(prepared_fixture.root, true);
+    using Json = nlohmann::ordered_json;
+    auto rows = Json::array({{{"type", "message"},
+                              {"role", "user"},
+                              {"turn_id", "turn"},
+                              {"message_id", "message"},
+                              {"timestamp", "2000-01-01T00:00:00+00:00"},
+                              {"text", "visible"},
+                              {"redacted", false}}});
+    auto request = reference::Request{"reference", "incarnation", "stamp", "America/New_York", prepared_fixture.root + "/data/conversation-history"};
+    auto prepared = reference::prepare(request, rows);
+    check(prepared.code == reference::Code::ok && prepared.batch.has_value());
+    auto header = Json::parse(prepared.header, nullptr, false);
+    check(header["record_count"] == 1 && header["ranges"][0]["path"] == request.directory + "/1999-12-31.jsonl");
+    check(inventory(prepared_fixture.root).names.empty());
+    check(receiver.stage_prepared({*prepared.batch, true}).extent == Extent::committed);
+    check(receiver.stage_prepared({*prepared.batch, true}).extent == Extent::committed);
+    auto names = inventory(prepared_fixture.root).names;
+    check(names.size() == 1);
+    auto stored = Json::parse(receiver.read(names.front()).records.front().plaintext, nullptr, false);
+    check(stored["records"][0]["archive_op_id"] == "reference" && stored["records"][0]["conversation_id"] == "incarnation");
+    request.timezone = "Invalid/Zone";
+    check(reference::prepare(request, rows).code == reference::Code::invalid_zone);
+    rows[0]["timestamp"] = 2;
+    check(reference::prepare(request, std::move(rows)).code == reference::Code::legacy_comparison);
+  }
   Fixture fixture;
   auto empty = inventory(fixture.root);
   check(empty.receipt.code == Code::ok && empty.names.empty() && !fs::exists(fixture.directory()));

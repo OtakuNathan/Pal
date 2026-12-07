@@ -139,6 +139,15 @@ def test_frozen_archive_contract_refuses_unmasked_receipt_at_binding(version):
         native_turn_table_factory(module)
 
 
+def test_frozen_archive_preparation_contract_refuses_missing_native_stage_input():
+    from pal.memory.native_turn_storage import native_turn_table_factory
+    module = SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1, HISTORY_ROUND_ENABLED=1, HistoryTable=lambda *_: None,
+                             HISTORY_ARCHIVE_CHECKPOINT_ENABLED=7, HISTORY_FROZEN_ARCHIVE_ENABLED=2,
+                             HISTORY_ARCHIVE_REFERENCE_ENABLED=0)
+    with pytest.raises(RuntimeError, match="native frozen archive preparation unavailable"):
+        native_turn_table_factory(module)
+
+
 def test_archive_refusal_is_not_a_checkpoint_save_failure(tmp_path, monkeypatch):
     instance = app(tmp_path)
     begin(instance)

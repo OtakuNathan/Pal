@@ -10,7 +10,7 @@ import traceback
 from typing import Any, Callable
 from uuid import uuid4
 
-from pal.memory.persistence.conversation import ConversationHistoryReference, ConversationTextJournal, records_from_memory_payload, finalize_native_archive_rows
+from pal.memory.persistence.conversation import ConversationHistoryReference, NativeConversationHistoryReference, ConversationTextJournal, records_from_memory_payload, finalize_native_archive_rows
 from pal.memory.persistence.archive import HistoryArchiveStore
 from pal.memory.persistence.native_archive_plan import NativeArchivePlanner
 from pal.memory.persistence.native_archive_range import NativeArchiveBatchWriter
@@ -380,10 +380,13 @@ class ResidentHistory:
                 self._streams.clear()
                 snapshots.release(owner)
 
-    def prepare_history_reference(self, snapshot: LeftSnapshot) -> ConversationHistoryReference:
+    def prepare_history_reference(self, snapshot: LeftSnapshot) -> ConversationHistoryReference | NativeConversationHistoryReference:
         memory = self.context.require_port(MEMORY)
-        return ConversationHistoryReference.prepare(self.text_store, snapshot,
-            memory.history_root.owner_state()["incarnation"], self.archives.stage)
+        incarnation = memory.history_root.owner_state()["incarnation"]
+        if self.archives.native_preparation and snapshot.native_source is not None:
+            return ConversationHistoryReference.prepare_native(
+                self.text_store, snapshot, incarnation, self.archives.stage, self.archives.stage_prepared)
+        return ConversationHistoryReference.prepare(self.text_store, snapshot, incarnation, self.archives.stage)
 
     def _failed(self, operation: str, error: Exception) -> None:
         self.status = "degraded"

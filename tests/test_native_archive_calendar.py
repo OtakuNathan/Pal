@@ -34,6 +34,22 @@ def portable(zone: ZoneInfo, stamp: str) -> str:
     return moment.astimezone(zone).date().isoformat() if moment.tzinfo is not None else "undated"
 
 
+def compare_timed(driver, zone: ZoneInfo, stamps: list[str]) -> None:
+    result = subprocess.run([str(driver), "--timed", str(zone), *stamps], check=True,
+                            capture_output=True, text=True, timeout=15)
+    expected = []
+    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    for stamp in stamps:
+        day = portable(zone, stamp)
+        if day == "undated":
+            expected.append("undated\t-")
+        else:
+            elapsed = datetime.fromisoformat(stamp) - epoch
+            micros = (elapsed.days * 86400 + elapsed.seconds) * 1_000_000 + elapsed.microseconds
+            expected.append(f"{day}\t{micros}")
+    assert result.stdout.splitlines() == expected
+
+
 @pytest.mark.parametrize("name", [
     "UTC", "Asia/Shanghai", "America/New_York", "Europe/London", "Pacific/Apia",
     "Asia/Kathmandu", "Africa/Casablanca", "Australia/Lord_Howe",
@@ -68,6 +84,7 @@ def test_native_calendar_matches_system_zoneinfo_and_legacy_iso_dates(calendar_d
         stamps.append((midnight - timedelta(microseconds=1)).isoformat())
         stamps.append(midnight.isoformat())
     assert dates(calendar_driver, name, stamps) == [portable(zone, stamp) for stamp in stamps]
+    compare_timed(calendar_driver, zone, stamps)
 
 
 def test_native_calendar_matches_ambiguous_legacy_week_separator(calendar_driver):
@@ -78,6 +95,7 @@ def test_native_calendar_matches_ambiguous_legacy_week_separator(calendar_driver
               "12:30:00+00:00", "123456.5Z", "1230.5Z")
     stamps = [date + sep + clock for date, sep, clock in product(forms, separators, clocks)]
     assert dates(calendar_driver, "UTC", stamps) == [portable(ZoneInfo("UTC"), stamp) for stamp in stamps]
+    compare_timed(calendar_driver, ZoneInfo("UTC"), stamps)
 
 
 def test_native_calendar_matches_legacy_clock_and_offset_grammar(calendar_driver):
@@ -91,6 +109,7 @@ def test_native_calendar_matches_legacy_clock_and_offset_grammar(calendar_driver
     stamps = ["2020-01-01T" + clock + offset for clock, offset in product(clocks, offsets)]
     zone = ZoneInfo("UTC")
     assert dates(calendar_driver, "UTC", stamps) == [portable(zone, stamp) for stamp in stamps]
+    compare_timed(calendar_driver, zone, stamps)
 
 
 def test_native_calendar_refuses_unknown_zone_and_unrepresentable_dates(calendar_driver):

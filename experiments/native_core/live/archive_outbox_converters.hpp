@@ -34,6 +34,38 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::archive_
                  ranges == Py_True};
   }
 };
+namespace archive_prepared_py_detail {
+using Batch = ::pal::native_v1::persistence::archive_outbox::PreparedBatch;
+inline constexpr char name[] = "pal.native.archive_prepared.v1";
+inline void destroy(PyObject* capsule) noexcept {
+  auto* owned = static_cast<Batch*>(PyCapsule_GetPointer(capsule, name));
+  if(owned) delete owned;
+  else PyErr_Clear();
+}
+}
+template <> struct py_backend::converter<::pal::native_v1::persistence::archive_outbox::PreparedBatch> {
+  using Value = ::pal::native_v1::persistence::archive_outbox::PreparedBatch;
+  static PyObject* to(context_t&, Value value) {
+    auto owned = std::make_unique<Value>(std::move(value));
+    auto* capsule = PyCapsule_New(owned.get(), archive_prepared_py_detail::name, archive_prepared_py_detail::destroy);
+    if(capsule) (void)owned.release();
+    return capsule;
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::persistence::archive_outbox::PreparedStage> {
+  using Value = ::pal::native_v1::persistence::archive_outbox::PreparedStage;
+  static optional<Value> from(context_t&, PyObject* raw) {
+    if(!catalog_py_detail::tuple(raw, 2)) return {};
+    auto* capsule = PyTuple_GET_ITEM(raw, 0);
+    auto* ranges = PyTuple_GET_ITEM(raw, 1);
+    if(!PyCapsule_IsValid(capsule, archive_prepared_py_detail::name) || !PyBool_Check(ranges)) return {};
+    auto* batch = static_cast<archive_prepared_py_detail::Batch const*>(PyCapsule_GetPointer(capsule, archive_prepared_py_detail::name));
+    if(!batch) return {};
+    // The Python capsule is alive for this synchronous converter. Copy
+    // into an owning command before releasing the GIL for the effect.
+    return Value{*batch, ranges == Py_True};
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::persistence::archive_outbox::ResetTarget> {
   using Value = ::pal::native_v1::persistence::archive_outbox::ResetTarget;
   static optional<Value> from(context_t& ctx, PyObject* raw) {

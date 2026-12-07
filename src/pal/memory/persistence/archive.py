@@ -146,6 +146,16 @@ class HistoryArchiveStore:
                 prepared["range_version"] = 1
             self._write(prepared)
 
+    @property
+    def native_preparation(self) -> bool:
+        return self._outbox is not None
+
+    def stage_prepared(self, prepared: object) -> None:
+        with self._lock:
+            if self._outbox is None:
+                raise RuntimeError("native archive preparation has no native outbox owner")
+            self._outbox.stage_prepared(prepared, ranges=self._range_writer is not None)
+
     def set_reset_target(self, operation_id: str, incarnation: str) -> None:
         with self._lock:
             if self._outbox is not None:

@@ -161,6 +161,13 @@ inline ::pal::native_v1::persistence::archive::Receipt plan_archive_reconciliati
   WithoutGil unlock;
   return ::pal::native_v1::persistence::archive::plan(std::move(value));
 }
+#ifdef PAL_NATIVE_HISTORY_PAYLOAD
+inline ::pal::native_v1::history::FrozenArchiveReference prepare_frozen_archive(
+    ::pal::native_v1::history::FrozenSpanPin pin, ::pal::native_v1::persistence::archive_reference::Request request) {
+  WithoutGil unlock;
+  return ::pal::native_v1::history::prepare_frozen_archive(std::move(pin), std::move(request));
+}
+#endif
 class ArchiveOutbox {
   using Owner = ::pal::native_v1::persistence::archive_outbox::Owner;
   using Receipt = ::pal::native_v1::persistence::archive_outbox::Receipt;
@@ -189,6 +196,10 @@ public:
   Receipt stage(::pal::native_v1::persistence::archive_outbox::Stage value) const noexcept {
     WithoutGil unlock;
     return owner_->stage(std::move(value));
+  }
+  Receipt stage_prepared(::pal::native_v1::persistence::archive_outbox::PreparedStage value) const noexcept {
+    WithoutGil unlock;
+    return owner_->stage_prepared(std::move(value));
   }
   Receipt set_reset_target(::pal::native_v1::persistence::archive_outbox::ResetTarget value) const noexcept {
     WithoutGil unlock;
@@ -1025,6 +1036,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::export_complete_frozen_source(*state->context, module, portal::pal_live::complete_frozen_source);
     portal::export_read_frozen_turn(*state->context, module, portal::pal_live::read_frozen_turn);
     portal::export_read_frozen_archive(*state->context, module, portal::pal_live::read_frozen_archive);
+    portal::export_prepare_frozen_archive(*state->context, module, portal::pal_live::prepare_frozen_archive);
     portal::export_read_diagnostic_right(*state->context, module, portal::pal_live::read_diagnostic_right);
     portal::export_read_frozen_ids(*state->context, module, portal::pal_live::read_frozen_ids);
     portal::export_project_frozen_compact(*state->context, module, portal::pal_live::project_frozen_compact);
@@ -1060,7 +1072,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "IDENTITY_REPOSITORY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "RUNTIME_CONFIG_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 2) != 0 ||
-       PyModule_AddIntConstant(object, "ARCHIVE_OUTBOX_ENABLED", 9) != 0 || PyModule_AddIntConstant(object, "ARCHIVE_RANGE_ENABLED", 2) != 0 ||
+       PyModule_AddIntConstant(object, "ARCHIVE_OUTBOX_ENABLED", 10) != 0 || PyModule_AddIntConstant(object, "ARCHIVE_RANGE_ENABLED", 2) != 0 ||
        PyModule_AddIntConstant(object, "RESIDENT_MANIFEST_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "REPLY_STREAM_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "FROZEN_MODEL_TOOLS_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_NOEXCEPT_ENABLED", model_noexcept) != 0 ||
@@ -1170,6 +1182,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_PINNED_RANGE_ENABLED", model_enabled && payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_FROZEN_SOURCE_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_FROZEN_ARCHIVE_ENABLED", payload_enabled ? 2 : 0) != 0 ||
+       PyModule_AddIntConstant(object, "HISTORY_ARCHIVE_REFERENCE_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_ARCHIVE_CHECKPOINT_ENABLED", payload_enabled ? 7 : 0) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_FROZEN_SPAN_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_DIAGNOSTIC_RIGHT_ENABLED", payload_enabled) != 0 ||
