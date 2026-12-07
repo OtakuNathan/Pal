@@ -8360,3 +8360,40 @@ build/native-cutover-channel-record:
   200 bytes still reachable in the existing two Lease cache allocations.
 - Cold preparation only. No Python API/extension version change, no new
   formal state relation, no full runtime restore claim or live activation.
+
+### Independent actual native ModelHostPort consumer
+
+Implementation 1fae21fc, source overlay
+build/native-cutover-source-f101cfff, rich checked build
+build/native-cutover-channel-record (same IR SONAME 32, host SONAME 129).
+
+- Focused pytest 52 passed, no skips, for actual model host and native
+  API-key access fixtures. Updated the stale request-metadata refusal
+  expectation to verify the actual identical provider body while keeping
+  the expected-wire and binding refusal cases. New independently authored
+  native ActiveInput fixture refused stale catalogue and missing measured
+  active pin, sent exactly one ordinary text request, and joined the
+  complete terminal receipt. Exact completion wire user text and
+  max_tokens=64 verified.
+- CTest 4/4: model settings store, usage ledger, catalogue view and actual
+  shared host delay lifecycle.
+- Independent Release build/native-cutover-bootstrap-recovery with
+  APP=OFF, LIVE=OFF, HTTP=ON, checked IR/model NOEXCEPT and Lease
+  enabled. The shared host and actual port driver, default/common
+  strategy and three required shape images built. Independent driver
+  CTest 1/1; selected provider/replacement/retry fixtures 5/5, synthetic
+  API-key standalone fixture 1/1. Both exact typed tests rerun on the final
+  fixture. Invalid Python paths in the independent typed driver process;
+  no libpython/undefined CPython symbols in driver or shared host.
+- Actual typed independent driver Memcheck: 6,910 allocations, 6,906
+  frees. Zero definite/indirect/possible loss and memory-access errors,
+  528 bytes still reachable (four Lease caches).
+- Independent driver SHA256
+  907d770a63289d70bede5cc030a14fd38f3a3b94e26dc75a396044a8c1715b29;
+  actual shared host SHA256
+  7625ebef38637cf70187f09bf85ee691a8e5045b37066f0b67fe37cc172a52b3.
+- Existing private socket host synthetic provider conversation,
+  think change, shutdown/restart and follow-up retain the observed
+  tuple (3, gpt-6.2-sol, effort=low). No new state topology, ABI change,
+  real provider operation or production activation. Whole resident
+  compatibility and independent graph are still incomplete.

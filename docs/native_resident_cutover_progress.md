@@ -3787,3 +3787,29 @@ with invalid Python paths. The existing minimal bootstrap profile
 continues to pass. The Python outer restore coordinator, global
 reference protection/publication, other module payloads, full resident
 startup/turn/shutdown and final release gates remain unclosed.
+
+## 2026-12-07 — Independent actual ModelHostPort build and consumer
+
+Implementation 1fae21fc. The native FF/Portal model host shared target is
+no longer conditional on BUILD_LIVE (the CPython bridge). With IR and
+HTTP enabled, the same model host/service ABI and typed IR dependency
+are available to independent native owners. The normal Python extension
+links this exact target; the standalone driver now also invokes the
+actual ModelHostPort and no longer compiles its own host lane or
+request-policy translation units.
+
+The new ordinary model-only generation fixture authors native
+ActiveInput directly, commits catalogue/effort/history rules, prepares
+the retained native request and budget, submits using the exact measured
+active pin, and observes the real shape response. Stale configuration
+and omitted measured active pin refuse before submission; exactly one
+request reaches the private provider with the expected text and output
+budget. No request JSON/portable model construction on the C++ caller
+side. The existing Portal fixture now verifies owner metadata is not
+part of the provider document, consistent with the earlier dual-track
+IR change, while still refusing an incorrect expected wire.
+
+Independent native build with APP/LIVE disabled, real synthetic provider
+tests, prior native socket/restart dogfood and focused regressions passed.
+The full native runtime graph, Python LLMRuntime outer orchestration
+and final phase-2 generation/compact/switch acceptance remain open.
