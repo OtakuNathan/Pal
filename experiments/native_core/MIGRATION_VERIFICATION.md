@@ -7689,3 +7689,73 @@ intermediate DTO from the actual ownership graph, then measure retained
 allocation and whole-resident effects) remains. No live runtime or
 deployment was touched, and the phase-4/overall cutover gate is not
 closed.
+
+### Native admitted history detachment at startup (40e4680a)
+
+`RESIDENT_MANIFEST_ENABLED=4` and `HISTORY_COLD_RECORD_ENABLED=4`
+join the actual mapped-journal recovery path to the native History
+candidate without decoding L1 into the Python module DTO. The manifest
+first checks the original authenticated sequence/digest and exact
+or compatible module inventory, then detaches the original record
+inventory as bounded bytes. The native reference inspector validates
+original messages and returns only explicit retention references, before
+draft normalization. The small legacy reference DTO converter preserves
+first-insertion/last-value ordering and legacy conversions; it also
+preserves the explicit historical replay identity check. The actual
+result-store reference validation and protection method is unchanged.
+The native history table consumes the same record bytes with the small
+saved-root value. All modules still prepare before install; no new
+state-machine topology, continuation admission, tool authorization or disk
+schema is introduced.
+
+Evidence from the rebuilt passive-owner overlay:
+- 390 focused Python tests passed, including 38 independent legacy
+  converter tests (both driver formats), original reference inventory
+  equality with the legacy-exact reference reader, and a standalone
+  reference inspector check.
+- The private startup fixture uses a real encrypted mapped journal and
+  native Memory/History candidates, with old and current memory schema.
+  It forbids whole native envelope reads, Python L1 construction/packing,
+  and the old Python reference scanner. It verifies the protection-before-
+  prepare order, restores an interrupted record, and durably rebases.
+  The fixture still has a Python outer runtime, not a full independent
+  resident acceptance.
+- The independent native manifest driver verifies an upgraded detached
+  shell, exact record bytes and refusal of a missing history inventory.
+  CTest passed. Unsuppressed Memcheck freed all manifest-driver heap
+  blocks (0 errors); the standalone original-reference inspector had
+  0 definite/indirect/possible loss and 0 errors, with 200 reachable
+  Lease registry bytes.
+- Actual snapshot transaction TLC: 2 safe configurations, 2 expected
+  counterexamples detected. Projected overlay mypy: 120 files passed.
+  Existing unrelated file-subsystem import/type debt remains open.
+
+Added a separate `--wire` workload to the cold benchmark. Unlike the
+previous DTO-only timings, it starts with an identical already encoded
+synthetic MessagePack snapshot in each process and measures envelope
+conversion, original reference inspection and prepare/install. It does
+not measure disk authentication/I/O or actual result-store operations.
+Three sequential pairs at 96 turns, 1,536 messages and 8,192 text bytes per
+message matched identical input wire and all 12,864,401 common output
+bytes. Legacy source `27874658`, native source `40e4680a`, isolated
+passive-owner extension SHA-256
+`eb081da4dcb11102822769c5131091f34d3a7d811cd2e13c4763d390a188d676`.
+
+| Median | Legacy wire | Native detached wire |
+| --- | ---: | ---: |
+| Wall ms | 24.07 | 114.51 |
+| CPU ms | 24.07 | 114.44 |
+| Baseline RSS KiB | 55164 | 69180 |
+| Settled RSS KiB | 70240 | 131544 |
+| Baseline PSS KiB | 38630 | 48916 |
+| Settled PSS KiB | 53652 | 111231 |
+| Settled minus baseline PSS KiB | 15022 | 62315 |
+
+This structural change does not establish a cold performance improvement.
+The manifest encodes separate values and the native reference inspector
+and table still each decode the detached inventory. Sharing a native
+prepared value through this boundary, and distinguishing live ownership
+from allocator retention, remains integration/performance debt.
+The wire workload cannot be compared directly to the prior DTO-only
+wall/CPU sample. No production activation, full-resident cutover or
+whole-resident memory/performance claim is made.
