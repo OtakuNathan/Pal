@@ -8238,3 +8238,25 @@ manifest feature 6 and History cold-record feature 5).
   Log: checkpoint-root-owner-private-restart.log.
 - Extension SHA256 2013d908f1702c8d1e6c23f256d698f8fa85a2a405765d2c7325e4d67d8f9334.
   No new state topology, no production activation.
+
+### Typed cold history reference receipt
+
+Implementation 04a28453, scoped source overlay
+build/native-cutover-source-f101cfff and extension in
+build/native-cutover-channel-record, Manifest feature 7.
+
+- Focused pytest 116 passed, no skips: native manifest, cold restore,
+  memory ledger, resident checkpoint, profile, complete history.
+  New actual native receipt test forbids legacy dictionary conversion
+  on canonical refs and checks original reference inventory parity,
+  dedup order and exclusion of unrelated structured fields.
+- Standalone cold record and independent legacy differential 39 passed,
+  no skips. Typed inspector legacy export preserves original values.
+- CTest 3/3: native table, cold checkpoint graph, real shape repair.
+- Native checkpoint graph Memcheck 15,221 allocs / 15,219 frees,
+  zero definite/indirect/possible loss and access errors, 200 reachable.
+- Scoped mypy contracts 120 files, zero errors. Existing private
+  socket restart harness passed native startup/two user turns/think/
+  shutdown/restart/third turn using only synthetic local fixture.
+- Extension SHA256 61c9b7e99c74ef703ae40433a8255de53c6060e8d9ae72d99facafe2a517330b.
+  No topology change, production activation, or full-resident claim.

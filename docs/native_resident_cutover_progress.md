@@ -3686,3 +3686,19 @@ and a real private legacy/native socket restart have passed.
 The outer RuntimeSnapshotCoordinator and remaining module callbacks
 still need native composition. This is not an independent full native
 resident startup or production activation.
+
+## 2026-12-07 — Typed original checkpoint reference receipt
+
+Implementation 04a28453. Original historical message scanning now owns
+typed ToolResult references and exact raw metadata values in a single
+native inventory. The canonical native recovery receipt deduplicates
+in first-position/last-value order and publishes typed values through
+Portal, without constructing a JSON reference list or requiring
+ResultSnapshotRef.from_dict on the normal path. Only noncanonical
+historical values retain the established cold conversion. Existing
+replay identity checks and result-store protection contracts are
+unchanged, and arbitrary structured/text paths still convey no reference.
+Manifest feature 7. No disk or model image ABI change.
+
+The next enclosing migration remains the actual runtime owner
+composition, not further tuning of the packed reference read.
