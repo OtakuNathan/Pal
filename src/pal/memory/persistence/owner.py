@@ -19,7 +19,7 @@ from pal.memory.persistence.reply_stream import PortableReplyStream, ReplyStream
 from pal.memory.persistence.checkpoint import RESIDENT_LOGICAL_COROUTINE_ID
 from pal.memory.persistence.journal import ResidentJournalStore
 from pal.memory.persistence.journal_wire import MappedJournalError, WriteExtent, materialize_reset_recovery, interrupt_active_resident_turns
-from pal.memory.persistence.contracts import RuntimeSnapshotCoordinatorPort, RuntimeSnapshotIdentity, ResidentJournalPort, NativeResidentJournalPort, AsyncResidentJournalPort, NativeArchiveRows
+from pal.memory.persistence.contracts import RuntimeSnapshotCoordinatorPort, RuntimeSnapshotIdentity, ResidentJournalPort, NativeResidentJournalPort, AsyncResidentJournalPort, NativeArchiveRows, NativeCheckpointShell
 from pal.llm.serde import message_from_payload
 from pal.memory.history_contracts import LeftSnapshot
 from pal.memory.contracts import MEMORY
@@ -204,7 +204,7 @@ class ResidentHistory:
         started = time.monotonic()
         snapshots = self.context.execution_runtime.result_snapshots
         prepared_owner = snapshots.new_owner()
-        snapshot = None
+        snapshot: dict[str, Any] | NativeCheckpointShell | None = None
         references = None
         try:
             native = self.native_history_store
@@ -228,16 +228,26 @@ class ResidentHistory:
             # Only L1 references belong to a persisted recovery point.
             # Transient inventory may also contain the previous point's
             # leases or a not-yet-delivered output; it is not durable L1.
-            execution = snapshot["modules"].get("execution")
-            if execution is not None:
-                execution["payload"]["result_snapshots"] = {"refs": [ref.to_dict() for ref in references]}
-            changed_spec = bool(self.store.runtime_spec_hash) and self.store.runtime_spec_hash != snapshot["runtime_spec_hash"]
+            if isinstance(snapshot, NativeCheckpointShell):
+                execution_payload = snapshot.module_payload("execution")
+                spec = snapshot.identity.runtime_spec_hash
+            else:
+                execution = snapshot["modules"].get("execution")
+                execution_payload = execution["payload"] if execution is not None else None
+                spec = snapshot["runtime_spec_hash"]
+            if execution_payload is not None:
+                execution_payload["result_snapshots"] = {"refs": [ref.to_dict() for ref in references]}
+            changed_spec = bool(self.store.runtime_spec_hash) and self.store.runtime_spec_hash != spec
             if native is not None and capture is not None:
+                if not isinstance(snapshot, NativeCheckpointShell):
+                    raise RuntimeError("native coordinator omitted its typed snapshot shell")
                 if self.native_async_store is not None:
                     await self.native_async_store.save_history_async(snapshot, capture, rebase=rebase or changed_spec)
                 else:
                     await asyncio.to_thread(native.save_history, snapshot, capture, rebase=rebase or changed_spec)
             else:
+                if isinstance(snapshot, NativeCheckpointShell):
+                    raise RuntimeError("native checkpoint is missing its selected journal capture")
                 await self._save_async(snapshot, rebase=rebase or changed_spec)
             self._protect_references(references)
             self.status = "degraded" if self.archive_error else "saved"
@@ -264,7 +274,7 @@ class ResidentHistory:
             self.last_save_ms = (time.monotonic() - started) * 1000
             snapshots.release(prepared_owner)
 
-    async def _publish_pending(self, snapshot: dict, *, archive: NativeArchiveRows | None = None,
+    async def _publish_pending(self, snapshot: dict | NativeCheckpointShell, *, archive: NativeArchiveRows | None = None,
                                native_incarnation: str | None = None) -> bool:
         try:
             if archive is None:

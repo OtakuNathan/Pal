@@ -86,6 +86,36 @@ def validate_runtime_snapshot(
     return value
 
 
+@dataclass(frozen=True)
+class SnapshotModuleContribution:
+    module_id: str
+    schema_version: str
+    payload: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class NativeCheckpointShell:
+    """Detached typed header and scoped module values, not a snapshot DTO."""
+    identity: RuntimeSnapshotIdentity
+    modules: tuple[SnapshotModuleContribution, ...]
+
+    def module_payload(self, module_id: str) -> dict[str, Any] | None:
+        return next((part.payload for part in self.modules if part.module_id == module_id), None)
+
+    def require_payload(self, module_id: str) -> dict[str, Any]:
+        payload = self.module_payload(module_id)
+        if payload is None:
+            raise ValueError(f"checkpoint has no {module_id} contribution")
+        return payload
+
+    def portable_snapshot(self) -> dict[str, Any]:
+        # Explicit DTO path for portable snapshot/restore callers. The native
+        # history journal never consumes this representation.
+        return {"schema_version": RUNTIME_SNAPSHOT_SCHEMA_VERSION, **self.identity.to_dict(),
+                "modules": {part.module_id: {"schema_version": part.schema_version, "payload": part.payload}
+                            for part in self.modules}}
+
+
 HistoryCursor = tuple[int, tuple[tuple[str, int], ...]]
 EMPTY_HISTORY_CURSOR: HistoryCursor = (0, ())
 
@@ -207,8 +237,8 @@ class RuntimeSnapshotCoordinatorPort(Protocol):
     async def snapshot(self, identity: RuntimeSnapshotIdentity) -> dict[str, Any]: ...
     async def snapshot_archive(self, identity: RuntimeSnapshotIdentity) -> tuple[dict[str, Any], NativeArchiveRows | None]: ...
     async def snapshot_reset_archive(self, identity: RuntimeSnapshotIdentity, operation: str, timezone: str) -> tuple[dict[str, Any], NativeResetArchiveCapture | None]: ...
-    async def snapshot_native_history(self, identity: RuntimeSnapshotIdentity, prior: HistoryCursor) -> tuple[dict[str, Any], NativeHistoryCapture]: ...
-    async def snapshot_native_archive(self, identity: RuntimeSnapshotIdentity, prior: HistoryCursor) -> tuple[dict[str, Any], NativeArchiveCapture]: ...
+    async def snapshot_native_history(self, identity: RuntimeSnapshotIdentity, prior: HistoryCursor) -> tuple[NativeCheckpointShell, NativeHistoryCapture]: ...
+    async def snapshot_native_archive(self, identity: RuntimeSnapshotIdentity, prior: HistoryCursor) -> tuple[NativeCheckpointShell, NativeArchiveCapture]: ...
     async def restore(self, snapshot: Mapping[str, Any]) -> None: ...
     async def reset(self, reason: str) -> tuple[str, ...]: ...
 
@@ -228,14 +258,14 @@ class NativeResidentJournalPort(ResidentJournalPort, Protocol):
     def read_recovery(self) -> dict[str, Any] | None: ...
     @property
     def history_cursor(self) -> HistoryCursor: ...
-    def save_history(self, shell: dict[str, Any], capture: NativeHistoryCapture, *, rebase: bool = False) -> bool: ...
+    def save_history(self, shell: NativeCheckpointShell | dict[str, Any], capture: NativeHistoryCapture, *, rebase: bool = False) -> bool: ...
 
 
 class AsyncResidentJournalPort(NativeResidentJournalPort, Protocol):
     async def read_async(self) -> dict[str, Any] | None: ...
     async def read_recovery_async(self) -> dict[str, Any] | None: ...
     async def save_async(self, snapshot: dict[str, Any], *, rebase: bool = False) -> bool: ...
-    async def save_history_async(self, shell: dict[str, Any], capture: NativeHistoryCapture, *, rebase: bool = False) -> bool: ...
+    async def save_history_async(self, shell: NativeCheckpointShell | dict[str, Any], capture: NativeHistoryCapture, *, rebase: bool = False) -> bool: ...
     async def reset_async(self, snapshot: dict[str, Any]) -> bool: ...
 
 

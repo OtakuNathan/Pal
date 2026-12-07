@@ -12,6 +12,46 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::PackedVa
     return PyBytes_FromStringAndSize(reinterpret_cast<char const*>(value.bytes.data()), value.bytes.size());
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::persistence::HistoryShellValue> {
+  using Value = ::pal::native_v1::persistence::HistoryShellValue;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    using namespace ::pal::native_v1::persistence;
+    if(PyBytes_CheckExact(raw)) {
+      auto legacy = converter<PackedValue>::from(ctx, raw);
+      if(!legacy) return {};
+      return Value(std::move(*legacy));
+    }
+    if(!PyTuple_CheckExact(raw) || PyTuple_GET_SIZE(raw) != 7) return {};
+    auto text = [&](Py_ssize_t i) -> optional<std::string> {
+      auto* field = PyTuple_GET_ITEM(raw, i);
+      return PyUnicode_CheckExact(field) ? converter<std::string>::from(ctx, field) : optional<std::string>{};
+    };
+    auto logical = text(0), workflow = text(1), stage = text(2), spec = text(5);
+    auto sequence = history_py_detail::integer(PyTuple_GET_ITEM(raw, 3));
+    auto fence = history_py_detail::integer(PyTuple_GET_ITEM(raw, 4));
+    auto* modules = PyTuple_GET_ITEM(raw, 6);
+    if(!logical || !workflow || !stage || !spec || !sequence || !fence || !PyTuple_CheckExact(modules) ||
+       static_cast<std::size_t>(PyTuple_GET_SIZE(modules)) > max_nodes)
+      return {};
+    SnapshotShellQuery out{{std::move(*logical), std::move(*workflow), std::move(*stage), *sequence, *fence, std::move(*spec)}, {}};
+    out.modules.reserve(PyTuple_GET_SIZE(modules));
+    std::size_t total = 0;
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(modules); ++i) {
+      auto* record = PyTuple_GET_ITEM(modules, i);
+      if(!PyTuple_CheckExact(record) || PyTuple_GET_SIZE(record) != 3) return {};
+      if(!PyUnicode_CheckExact(PyTuple_GET_ITEM(record, 0)) || !PyUnicode_CheckExact(PyTuple_GET_ITEM(record, 1))) return {};
+      auto id = converter<std::string>::from(ctx, PyTuple_GET_ITEM(record, 0));
+      auto schema = converter<std::string>::from(ctx, PyTuple_GET_ITEM(record, 1));
+      auto* packed = PyTuple_GET_ITEM(record, 2);
+      if(!id || !schema || !PyBytes_CheckExact(packed) || static_cast<std::size_t>(PyBytes_GET_SIZE(packed)) > max_record - total) return {};
+      auto payload = converter<PackedValue>::from(ctx, packed);
+      if(!payload) return {};
+      total += payload->bytes.size();
+      out.modules.push_back({std::move(*id), std::move(*schema), std::move(*payload)});
+    }
+    return Value(std::move(out));
+  }
+};
 namespace checkpoint_payload_py_detail {
 using Packed = ::pal::native_v1::persistence::PackedValue;
 inline constexpr char name[] = "pal.native.checkpoint_payload.v1";

@@ -5,13 +5,26 @@ import asyncio
 from pathlib import Path
 from typing import Any, Callable, Protocol, cast
 
-from pal.memory.persistence.contracts import EMPTY_HISTORY_CURSOR, HistoryCursor, NativeHistoryCapture, MemoryMetadataWrite
+from pal.memory.persistence.contracts import EMPTY_HISTORY_CURSOR, HistoryCursor, NativeHistoryCapture, MemoryMetadataWrite, NativeCheckpointShell
 from pal.memory.persistence.journal_fence import HEAD_NAME
 from pal.memory.persistence.journal_wire import JournalCode, MappedJournalError, WriteExtent, _pack_native, _unpack_native
 
 Receipt = tuple[int, int, int, int, int, int, str, bool, bytes]
 AdmissionReceipt = tuple[int, int, int]
 CompletionReceipt = tuple[int, int, bool, Receipt]
+HistoryShellWire = tuple[str, str, str, int, int, str, tuple[tuple[str, str, bytes], ...]]
+
+
+def _history_shell_wire(shell: NativeCheckpointShell | dict[str, Any]) -> HistoryShellWire | bytes:
+    if isinstance(shell, dict):
+        return _pack_native(shell)  # Explicit legacy packed-value caller.
+    if not isinstance(shell, NativeCheckpointShell):
+        raise TypeError("invalid native checkpoint shell")
+    identity = shell.identity
+    return (identity.logical_coroutine_id, identity.workflow_id, identity.stage_key, identity.sequence,
+            identity.producer_fencing_token, identity.runtime_spec_hash,
+            tuple((part.module_id, part.schema_version, _pack_native(part.payload)) for part in shell.modules))
+
 
 
 class BlockingBinding(Protocol):
@@ -20,8 +33,8 @@ class BlockingBinding(Protocol):
     def read_recovery(self) -> Receipt: ...
     def save(self, snapshot: bytes, rebase: bool) -> Receipt: ...
     def reset(self, snapshot: bytes) -> Receipt: ...
-    def save_history(self, shell: bytes, capture: object, rebase: bool) -> Receipt: ...
-    def save_history_metadata(self, shell: bytes, capture: object, metadata: MemoryMetadataWrite, rebase: bool) -> Receipt: ...
+    def save_history(self, shell: HistoryShellWire | bytes, capture: object, rebase: bool) -> Receipt: ...
+    def save_history_metadata(self, shell: HistoryShellWire | bytes, capture: object, metadata: MemoryMetadataWrite, rebase: bool) -> Receipt: ...
 
 
 class AsyncBinding(Protocol):
@@ -30,8 +43,8 @@ class AsyncBinding(Protocol):
     def submit_read(self) -> AdmissionReceipt: ...
     def submit_read_recovery(self) -> AdmissionReceipt: ...
     def submit_save(self, snapshot: bytes, rebase: bool) -> AdmissionReceipt: ...
-    def submit_history(self, shell: bytes, capture: object, rebase: bool) -> AdmissionReceipt: ...
-    def submit_history_metadata(self, shell: bytes, capture: object, metadata: MemoryMetadataWrite, rebase: bool) -> AdmissionReceipt: ...
+    def submit_history(self, shell: HistoryShellWire | bytes, capture: object, rebase: bool) -> AdmissionReceipt: ...
+    def submit_history_metadata(self, shell: HistoryShellWire | bytes, capture: object, metadata: MemoryMetadataWrite, rebase: bool) -> AdmissionReceipt: ...
     def submit_reset(self, snapshot: bytes) -> AdmissionReceipt: ...
     def take(self, ticket: int) -> CompletionReceipt: ...
     def close_async(self) -> Receipt: ...
@@ -42,6 +55,7 @@ class NativeJournalModule(Protocol):
     PERSISTENCE_NATIVE_MASTER_KEY_ENABLED: int
     PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED: int
     PERSISTENCE_RECOVERY_VIEW_ENABLED: int
+    PERSISTENCE_TYPED_SHELL_ENABLED: int
     HISTORY_CHECKPOINT_DELTA_ENABLED: int
     HISTORY_CHECKPOINT_PIN_ENABLED: int
     PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED: int
@@ -68,6 +82,8 @@ class NativeMappedJournalStore:
         if getattr(module, "PERSISTENCE_RECOVERY_VIEW_ENABLED", 0) != 1:
             raise RuntimeError("native persistence requires the resident recovery view contract")
         if history_delta:
+            if getattr(module, "PERSISTENCE_TYPED_SHELL_ENABLED", 0) != 1:
+                raise RuntimeError("native persistence requires the typed snapshot shell contract")
             try:
                 history_enabled = module.HISTORY_CHECKPOINT_DELTA_ENABLED
             except AttributeError as exc:
@@ -218,10 +234,10 @@ class NativeMappedJournalStore:
         changed, _ = self._receipt(binding.save(_pack_native(snapshot), rebase))
         return changed
 
-    def save_history(self, shell: dict[str, Any], capture: NativeHistoryCapture, *, rebase: bool = False) -> bool:
+    def save_history(self, shell: NativeCheckpointShell | dict[str, Any], capture: NativeHistoryCapture, *, rebase: bool = False) -> bool:
         binding = self._require_blocking()
         self._history_cursor = EMPTY_HISTORY_CURSOR
-        packed = _pack_native(shell)
+        packed = _history_shell_wire(shell)
         metadata = capture.memory_metadata
         receipt = (binding.save_history(packed, capture.storage_payload(), rebase) if metadata is None
                    else binding.save_history_metadata(packed, capture.storage_payload(), metadata, rebase))
@@ -262,9 +278,9 @@ class NativeMappedJournalStore:
         changed, _ = await self._submit(lambda binding: binding.submit_save(packed, rebase))
         return changed
 
-    async def save_history_async(self, shell: dict[str, Any], capture: NativeHistoryCapture, *, rebase: bool = False) -> bool:
+    async def save_history_async(self, shell: NativeCheckpointShell | dict[str, Any], capture: NativeHistoryCapture, *, rebase: bool = False) -> bool:
         self._history_cursor = EMPTY_HISTORY_CURSOR
-        packed = _pack_native(shell)
+        packed = _history_shell_wire(shell)
         metadata = capture.memory_metadata
         if metadata is None:
             changed, _ = await self._submit(lambda binding: binding.submit_history(packed, capture.storage_payload(), rebase))

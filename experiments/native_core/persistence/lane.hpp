@@ -124,12 +124,12 @@ public:
   [[nodiscard]] Reply save(PackedValue value, bool rebase) noexcept {
     return dispatch([value = std::move(value), rebase](Journal& journal) mutable { return journal.save(std::move(value), rebase); });
   }
-  [[nodiscard]] Reply save_history(PackedValue shell, PackedValue history, bool rebase) noexcept {
+  [[nodiscard]] Reply save_history(HistoryShellValue shell, PackedValue history, bool rebase) noexcept {
     return dispatch([shell = std::move(shell), history = std::move(history), rebase](Journal& journal) mutable {
       return journal.save_history(std::move(shell), std::move(history), rebase);
     });
   }
-  [[nodiscard]] Reply save_history_metadata(PackedValue shell, PackedValue history, memory_metadata::WriteQuery metadata, bool rebase) noexcept {
+  [[nodiscard]] Reply save_history_metadata(HistoryShellValue shell, PackedValue history, memory_metadata::WriteQuery metadata, bool rebase) noexcept {
     return dispatch([shell = std::move(shell), history = std::move(history), metadata = std::move(metadata), rebase](Journal& journal) mutable {
       return journal.save_history(std::move(shell), std::move(history), rebase, std::move(metadata));
     });
@@ -143,12 +143,12 @@ public:
   [[nodiscard]] Admission submit_save(PackedValue value, bool rebase) noexcept {
     return submit([value = std::move(value), rebase](Journal& journal) mutable { return journal.save(std::move(value), rebase); });
   }
-  [[nodiscard]] Admission submit_history(PackedValue shell, PackedValue history, bool rebase) noexcept {
+  [[nodiscard]] Admission submit_history(HistoryShellValue shell, PackedValue history, bool rebase) noexcept {
     return submit([shell = std::move(shell), history = std::move(history), rebase](Journal& journal) mutable {
       return journal.save_history(std::move(shell), std::move(history), rebase);
     });
   }
-  [[nodiscard]] Admission submit_history_metadata(PackedValue shell, PackedValue history, memory_metadata::WriteQuery metadata, bool rebase) noexcept {
+  [[nodiscard]] Admission submit_history_metadata(HistoryShellValue shell, PackedValue history, memory_metadata::WriteQuery metadata, bool rebase) noexcept {
     return submit([shell = std::move(shell), history = std::move(history), metadata = std::move(metadata), rebase](Journal& journal) mutable {
       return journal.save_history(std::move(shell), std::move(history), rebase, std::move(metadata));
     });

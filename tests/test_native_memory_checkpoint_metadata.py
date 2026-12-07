@@ -175,7 +175,7 @@ def test_typed_memory_metadata_written_directly_on_journal_lane(native_module, t
     from pal.memory.contracts import CompactionReceipt
     from pal.memory.turn_ir import L1TurnIR, L1TurnState
     from pal.memory.persistence.native_journal import NativeMappedJournalStore
-    from pal.memory.persistence.contracts import NativeHistoryCapture
+    from pal.memory.persistence.contracts import NativeHistoryCapture, NativeCheckpointShell
     from pal.memory.persistence.mapped_journal import MappedJournalStore
     from pal.memory.persistence.journal_wire import MappedJournalError
 
@@ -206,12 +206,23 @@ def test_typed_memory_metadata_written_directly_on_journal_lane(native_module, t
     monkeypatch.setattr("pal.memory.runtime_state._receipt_to_payload", forbidden)
     monkeypatch.setattr(service.history_root, "owner_state", forbidden)
     monkeypatch.setattr(service.history_root._owner, "read", forbidden)
+    monkeypatch.setattr(NativeCheckpointShell, "portable_snapshot", forbidden)
+    monkeypatch.setattr(RuntimeSnapshotIdentity, "to_dict", forbidden)
+    from pal.memory.persistence import native_journal
+    pack_scoped = native_journal._pack_native
+
+    def scoped_only(value):
+        assert "modules" not in value and "logical_coroutine_id" not in value
+        return pack_scoped(value)
+
+    monkeypatch.setattr(native_journal, "_pack_native", scoped_only)
     async def capture_once():
         if archive:
             shell, capture = await coordinator.snapshot_native_archive(identity, store.history_cursor)
             return shell, capture.history
         return await coordinator.snapshot_native_history(identity, store.history_cursor)
     async def save(shell, capture, *, rebase=False):
+        assert isinstance(shell, NativeCheckpointShell)
         assert not isinstance(capture.storage_payload(), bytes)
         with monkeypatch.context() as patch:
             patch.setattr(NativeHistoryCapture, "read_payload", forbidden)
@@ -220,7 +231,7 @@ def test_typed_memory_metadata_written_directly_on_journal_lane(native_module, t
             return store.save_history(shell, capture, rebase=rebase)
     async def run():
         shell, capture = await capture_once()
-        memory = shell["modules"]["memory"]["payload"]
+        memory = shell.require_payload("memory")
         assert not set(memory).intersection({"context_epoch", "background_handoff_ids", "compaction_receipts", "history_root"})
         assert capture.memory_metadata is not None
         assert capture.history_incarnation == expected["history_root"]["incarnation"]
@@ -246,7 +257,7 @@ def test_typed_memory_metadata_written_directly_on_journal_lane(native_module, t
         before = store.sequence
         for field, value in (("context_epoch", 99), ("history_root", actual["history_root"])):
             shell, capture = await capture_once()
-            shell["modules"]["memory"]["payload"][field] = value
+            shell.require_payload("memory")[field] = value
             with pytest.raises(MappedJournalError, match="invalid"):
                 await save(shell, capture)
             assert store.sequence == before

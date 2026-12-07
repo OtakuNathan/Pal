@@ -123,7 +123,7 @@ def select_native_profile(module: object | None, root: Path, environment: Mappin
         mapped = mapped_present(directory)
         legacy = entry_exists(directory, "resident_checkpoint.json") or entry_exists(directory, "resident_journal.jsonl")
     journal_available = all(_native_flag(declarations, feature) for feature in (
-        "PERSISTENCE_V2_ENABLED", "PERSISTENCE_NATIVE_MASTER_KEY_ENABLED", "PERSISTENCE_ASYNC_ENABLED", "PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED", "PERSISTENCE_RECOVERY_VIEW_ENABLED",
+        "PERSISTENCE_V2_ENABLED", "PERSISTENCE_NATIVE_MASTER_KEY_ENABLED", "PERSISTENCE_ASYNC_ENABLED", "PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED", "PERSISTENCE_RECOVERY_VIEW_ENABLED", "PERSISTENCE_TYPED_SHELL_ENABLED",
     ))
     selected["persistence"] = journal_available and (mapped or not legacy)
     if legacy and not mapped:

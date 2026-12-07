@@ -683,3 +683,54 @@ def test_resident_startup_consumes_native_recovery_view(native_module, tmp_path,
         asyncio.run(run())
     finally:
         store.close()
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+def test_typed_checkpoint_shell_admits_one_exact_snapshot(native_module, tmp_path, async_mode):
+    import asyncio
+    from dataclasses import replace
+    from pal.memory.native_turn_storage import native_turn_table_factory
+    from pal.memory.persistence.contracts import (
+        NativeCheckpointShell, RuntimeSnapshotIdentity, SnapshotModuleContribution,
+    )
+    from pal.memory.persistence.journal_wire import unpack_complete_history
+    from pal.memory.turn_ir import L1TurnStore
+
+    history = L1TurnStore(table_factory=native_turn_table_factory(native_module))
+    history.begin("record", user_text="checkpoint")
+    shell = NativeCheckpointShell(
+        RuntimeSnapshotIdentity("pal:resident", "pal:resident", "typed", 1, 1, "spec"),
+        (SnapshotModuleContribution("memory", "6", {"l1_turns": [], "opaque": {"text": "中文\0"}}),
+         SnapshotModuleContribution("custom", "1", {"numbers": [-(2**63), 2**64-1, 1.5], "nested": [None, True]})),
+    )
+    store = NativeMappedJournalStore(tmp_path, native_module, history_delta=True, async_mode=async_mode)
+    capture = history.capture_complete_native_history()
+    expected = deepcopy(shell.portable_snapshot())
+    expected["modules"]["memory"]["payload"]["l1_turns"] = unpack_complete_history(capture)
+
+    async def save(value, captured):
+        if async_mode:
+            return await store.save_history_async(value, captured)
+        return store.save_history(value, captured)
+
+    async def run():
+        assert await save(shell, capture)
+        point = MappedJournalStore(tmp_path, read_only=True).read()
+        assert point == expected
+        before = disk_head(tmp_path)
+        for invalid in (
+            replace(shell, modules=shell.modules + (shell.modules[0],)),
+            replace(shell, modules=(replace(shell.modules[0], schema_version=""), shell.modules[1])),
+            replace(shell, modules=(shell.modules[0], replace(shell.modules[1], payload=[]))),
+            replace(shell, identity=replace(shell.identity, logical_coroutine_id="foreign")),
+        ):
+            with pytest.raises(MappedJournalError, match="invalid"):
+                await save(invalid, history.capture_complete_native_history())
+            assert store.sequence == 1 and disk_head(tmp_path) == before
+            assert MappedJournalStore(tmp_path, read_only=True).read() == expected
+        assert not await save(shell, history.capture_complete_native_history())
+
+    try:
+        asyncio.run(run())
+    finally:
+        store.close()

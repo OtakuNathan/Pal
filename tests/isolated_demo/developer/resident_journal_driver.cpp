@@ -43,6 +43,45 @@ struct FailOnceSync {
     return ::fsync(dir);
   }
 };
+SnapshotShellQuery typed_shell(Json value) {
+  SnapshotShellQuery query{{value["logical_coroutine_id"].get<std::string>(), value["workflow_id"].get<std::string>(), value["stage_key"].get<std::string>(),
+                            value["sequence"].get<std::uint64_t>(), value["producer_fencing_token"].get<std::uint64_t>(),
+                            value["runtime_spec_hash"].get<std::string>()},
+                           {}};
+  for(auto it = value["modules"].begin(); it != value["modules"].end(); ++it)
+    query.modules.push_back({it.key(), it.value()["schema_version"].get<std::string>(), packed(it.value()["payload"])});
+  return query;
+}
+void typed_shell_contract() {
+  auto value = snapshot("persistent metadata");
+  value["modules"]["memory"]["schema_version"] = "6";
+  value["modules"]["custom"] = {{"schema_version", "opaque"}, {"payload", {{"large", 9223372036854775808ULL}, {"text", "中"}, {"null", nullptr}}}};
+  auto query = typed_shell(value);
+  auto decoded = decode_history_shell(query);
+  check(decoded.failure.ok() && decoded.value == value);
+  auto duplicate = query;
+  duplicate.modules.push_back(duplicate.modules.front());
+  check(decode_history_shell(std::move(duplicate)).failure.code == Code::invalid);
+  auto invalid = query;
+  invalid.modules.front().payload = packed(Json::array());
+  check(decode_history_shell(std::move(invalid)).failure.code == Code::invalid);
+  invalid = query;
+  invalid.identity.producer_fencing_token = 0;
+  check(decode_history_shell(std::move(invalid)).failure.code == Code::invalid);
+  invalid = query;
+  invalid.modules.front().schema_version = "";
+  check(decode_history_shell(std::move(invalid)).failure.code == Code::invalid);
+  invalid = query;
+  invalid.modules.front().payload = {Bytes{0x81, 0xa1, 'x', 0xc4, 1, 0}};
+  check(decode_history_shell(std::move(invalid)).failure.code == Code::invalid);
+  // Nested module value may be valid independently yet exceed the global
+  // snapshot depth limit after insertion under modules/record/payload.
+  invalid = query;
+  Json nested = nullptr;
+  for(unsigned i = 0; i < 126; ++i) nested = Json::array({std::move(nested)});
+  invalid.modules.front().payload = packed(Json{{"nested", std::move(nested)}});
+  check(decode_history_shell(std::move(invalid)).failure.code == Code::invalid);
+}
 void recovery_view_contract() {
   auto value = snapshot("preserved message");
   auto& turn = value["modules"]["memory"]["payload"]["l1_turns"][0];
@@ -59,6 +98,7 @@ void recovery_view_contract() {
   check(recovery.value == value);
 }
 int main() {
+  typed_shell_contract();
   recovery_view_contract();
   std::array<char, 48> scratch{};
   std::snprintf(scratch.data(), scratch.size(), "/tmp/pal-mapped-journal-XXXXXX");
@@ -70,6 +110,7 @@ int main() {
   check(a.read().failure.ok());
   auto value = snapshot(std::string(20000, 'q') + "secret-plaintext-marker");
   value["modules"]["memory"]["payload"]["l1_turns"][0]["state"] = "active";
+  value["modules"]["memory"]["schema_version"] = "6";
   auto base = a.save(packed(value), false);
   check(base.failure.ok() && base.failure.extent == Extent::committed && base.sequence == 1 && base.changed);
   Journal b(root, Key(key), false);
@@ -158,7 +199,7 @@ int main() {
     auto unknown = owner.save_history(packed(shell), partial, false);
     check(unknown.failure.extent == Extent::unknown && unknown.sequence == 7);
     check(owner.save_history(packed(shell), std::move(partial), false).failure.code == Code::stale);
-    auto resumed = owner.save_history(packed(shell), full(key2, turn), false);
+    auto resumed = owner.save_history(typed_shell(shell), full(key2, turn), false);
     check(resumed.failure.ok() && resumed.sequence == 9);
     auto restored = decode_value(owner.read().snapshot);
     check(restored.failure.ok() && restored.value["modules"]["memory"]["payload"]["l1_turns"][0] == turn);

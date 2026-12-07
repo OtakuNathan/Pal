@@ -2,6 +2,7 @@
 #include "io.hpp"
 #include "history_patch.hpp"
 #include "memory_checkpoint_value.hpp"
+#include <variant>
 #define SM_DEF "journal_phase.inc"
 #include "jacquard/machine.hpp"
 
@@ -16,6 +17,65 @@ static_assert(JournalMachine::validate_rulebook());
 struct PackedValue {
   Bytes bytes;
 };
+// The selected checkpoint coordinator contributes scoped module payloads
+// and one identity value. Only the journal owner authors the snapshot map.
+struct SnapshotIdentityValue {
+  std::string logical_coroutine_id, workflow_id, stage_key;
+  std::uint64_t sequence{}, producer_fencing_token{};
+  std::string runtime_spec_hash;
+};
+struct ModuleContribution {
+  std::string module_id, schema_version;
+  PackedValue payload;
+};
+struct SnapshotShellQuery {
+  SnapshotIdentityValue identity;
+  std::vector<ModuleContribution> modules;
+};
+struct HistoryShellValue {
+  std::variant<PackedValue, SnapshotShellQuery> value;
+  HistoryShellValue(PackedValue packed) : value(std::move(packed)) {}
+  HistoryShellValue(SnapshotShellQuery query) : value(std::move(query)) {}
+};
+inline Outcome<Json> decode_history_shell(HistoryShellValue input) {
+  if(auto* legacy = std::get_if<PackedValue>(&input.value)) return decode_value(std::move(legacy->bytes));
+  auto query = std::get<SnapshotShellQuery>(std::move(input.value));
+  auto& id = query.identity;
+  Json shell = {{"schema_version", "1"},
+                {"logical_coroutine_id", std::move(id.logical_coroutine_id)},
+                {"workflow_id", std::move(id.workflow_id)},
+                {"stage_key", std::move(id.stage_key)},
+                {"sequence", id.sequence},
+                {"producer_fencing_token", id.producer_fencing_token},
+                {"runtime_spec_hash", std::move(id.runtime_spec_hash)},
+                {"modules", Json::object()}};
+  auto& modules = shell["modules"];
+  std::size_t payload_bytes = 0;
+  for(auto const& part : query.modules) {
+    if(!snapshot_identity_text(part.module_id) || !snapshot_identity_text(part.schema_version) || modules.contains(part.module_id) ||
+       part.payload.bytes.empty())
+      return {{Code::invalid}};
+    if(part.payload.bytes.size() > max_record - payload_bytes) return {{Code::overflow}};
+    payload_bytes += part.payload.bytes.size();
+    modules[part.module_id] = {{"schema_version", part.schema_version}, {"payload", Json::object()}};
+  }
+  if(!identity(shell, false)) return {{Code::invalid}};
+  // Account for the full original packed-value bound without serializing
+  // any contributed body twice. Each placeholder is an empty map (1 byte).
+  auto header = encode_value(shell);
+  if(!header.failure.ok()) return {header.failure};
+  if(header.value.size() < query.modules.size() || payload_bytes > max_record - (header.value.size() - query.modules.size())) return {{Code::overflow}};
+  for(auto& part : query.modules) {
+    auto payload = decode_value(std::move(part.payload.bytes));
+    if(!payload.failure.ok()) return payload;
+    if(!payload.value.is_object()) return {{Code::invalid}};
+    modules[part.module_id]["payload"] = std::move(payload.value);
+  }
+  // The per-module parser bounds standalone DTOs. Also enforce the
+  // aggregate node/depth/UTF-8 invariant of the original whole value.
+  if(!plain_json(shell)) return {{Code::invalid}};
+  return {{}, std::move(shell)};
+}
 // Only the history payload argument accepts a detached native capture.
 // Shells and ordinary snapshots retain their distinct packed value contract.
 struct HistoryPackedValue {
@@ -173,10 +233,10 @@ public:
       history_ = {};
     });
   }
-  [[nodiscard]] Reply save_history(PackedValue shell, PackedValue capture, bool rebase, std::optional<memory_metadata::WriteQuery> metadata = {}) {
+  [[nodiscard]] Reply save_history(HistoryShellValue shell, PackedValue capture, bool rebase, std::optional<memory_metadata::WriteQuery> metadata = {}) {
     if(read_only_ || phase_.state() == JournalMachine::State::Closed) return reply({Code::unavailable});
     if(phase_.state() == JournalMachine::State::Faulted) return reply(fault_);
-    auto raw = decode_value(std::move(shell.bytes));
+    auto raw = decode_history_shell(std::move(shell));
     if(!raw.failure.ok()) return reply(raw.failure);
     if(metadata && !memory_metadata::attach_payload(raw.value, std::move(*metadata))) return reply({Code::invalid});
     auto candidate = index_snapshot(std::move(raw.value));

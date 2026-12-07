@@ -245,6 +245,9 @@ def test_native_archive_save_uses_packed_capture_and_retains_journal_cursor(
     monkeypatch.setattr("pal.memory.persistence.owner.snapshot_references", forbidden)
     monkeypatch.setattr("pal.memory.persistence.owner.finalize_native_archive_rows", forbidden)
     monkeypatch.setattr(owner, "_save_async", forbidden)
+    from pal.memory.persistence.contracts import NativeCheckpointShell, RuntimeSnapshotIdentity
+    monkeypatch.setattr(NativeCheckpointShell, "portable_snapshot", forbidden)
+    monkeypatch.setattr(RuntimeSnapshotIdentity, "to_dict", forbidden)
     if typed_metadata:
         monkeypatch.setattr(memory.history_root, "owner_state", forbidden)
     calls = []

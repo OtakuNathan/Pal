@@ -14,6 +14,7 @@ from pal.memory.persistence.contracts import (
     RUNTIME_SNAPSHOT_SCHEMA_VERSION as RUNTIME_SNAPSHOT_SCHEMA_VERSION,
     RuntimeSnapshotIdentity as RuntimeSnapshotIdentity,
     HistoryCursor, NativeHistoryCapture, NativeArchiveRows, NativeArchiveCapture, NativeResetArchiveCapture,
+    NativeCheckpointShell, SnapshotModuleContribution,
     validate_runtime_snapshot as validate_runtime_snapshot,
 )
 
@@ -47,19 +48,19 @@ class RuntimeSnapshotCoordinator:
 
     async def snapshot(self, identity: RuntimeSnapshotIdentity) -> dict[str, Any]:
         snapshot, _, _, _ = await self._snapshot(identity, None)
-        return snapshot
+        return snapshot.portable_snapshot()
 
     async def snapshot_archive(self, identity: RuntimeSnapshotIdentity) -> tuple[dict[str, Any], NativeArchiveRows | None]:
         snapshot, _, rows, _ = await self._snapshot(identity, None, archive=True)
-        return snapshot, rows
+        return snapshot.portable_snapshot(), rows
 
-    async def snapshot_native_history(self, identity: RuntimeSnapshotIdentity, prior: HistoryCursor) -> tuple[dict[str, Any], NativeHistoryCapture]:
+    async def snapshot_native_history(self, identity: RuntimeSnapshotIdentity, prior: HistoryCursor) -> tuple[NativeCheckpointShell, NativeHistoryCapture]:
         snapshot, capture, _, _ = await self._snapshot(identity, prior)
         if capture is None:
             raise RuntimeError("native checkpoint requires the memory state owner")
         return snapshot, capture
 
-    async def snapshot_native_archive(self, identity: RuntimeSnapshotIdentity, prior: HistoryCursor) -> tuple[dict[str, Any], NativeArchiveCapture]:
+    async def snapshot_native_archive(self, identity: RuntimeSnapshotIdentity, prior: HistoryCursor) -> tuple[NativeCheckpointShell, NativeArchiveCapture]:
         snapshot, capture, rows, _ = await self._snapshot(identity, prior, archive=True)
         if capture is None or rows is None:
             raise RuntimeError("native archive checkpoint requires the memory state owner")
@@ -67,13 +68,13 @@ class RuntimeSnapshotCoordinator:
 
     async def snapshot_reset_archive(self, identity: RuntimeSnapshotIdentity, operation: str, timezone: str) -> tuple[dict[str, Any], NativeResetArchiveCapture | None]:
         snapshot, _, _, prepared = await self._snapshot(identity, None, reset_archive=(operation, timezone))
-        return snapshot, prepared
+        return snapshot.portable_snapshot(), prepared
 
     async def _snapshot(self, identity: RuntimeSnapshotIdentity, prior: HistoryCursor | None, *, archive: bool = False,
-                        reset_archive: tuple[str, str] | None = None) -> tuple[dict[str, Any], NativeHistoryCapture | None, NativeArchiveRows | None, NativeResetArchiveCapture | None]:
+                        reset_archive: tuple[str, str] | None = None) -> tuple[NativeCheckpointShell, NativeHistoryCapture | None, NativeArchiveRows | None, NativeResetArchiveCapture | None]:
         from pal.memory.runtime_state import MemoryRuntimeStatePort
 
-        modules: dict[str, dict[str, Any]] = {}
+        modules: list[SnapshotModuleContribution] = []
         capture = None
         archive_rows = None
         prepared_reset = None
@@ -94,15 +95,8 @@ class RuntimeSnapshotCoordinator:
                 payload = await _maybe_await(port.snapshot_state())
             if not isinstance(payload, Mapping):
                 raise TypeError(f"runtime state for {port.module_id} is not an object")
-            modules[port.module_id] = {
-                "schema_version": str(port.schema_version),
-                "payload": dict(payload),
-            }
-        return {
-            "schema_version": RUNTIME_SNAPSHOT_SCHEMA_VERSION,
-            **identity.to_dict(),
-            "modules": modules,
-        }, capture, archive_rows, prepared_reset
+            modules.append(SnapshotModuleContribution(port.module_id, str(port.schema_version), dict(payload)))
+        return NativeCheckpointShell(identity, tuple(modules)), capture, archive_rows, prepared_reset
 
     async def restore(
         self,

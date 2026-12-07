@@ -1032,10 +1032,10 @@ BEGIN_CLASS(pal_live, ResidentJournal)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply, ::pal::native_v1::persistence::PackedValue)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(save_history)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply, ::pal::native_v1::persistence::PackedValue, ::pal::native_v1::persistence::HistoryPackedValue, bool)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply, ::pal::native_v1::persistence::HistoryShellValue, ::pal::native_v1::persistence::HistoryPackedValue, bool)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(save_history_metadata)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply, ::pal::native_v1::persistence::PackedValue, ::pal::native_v1::persistence::HistoryPackedValue, ::pal::native_v1::persistence::memory_metadata::WriteQuery, bool)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply, ::pal::native_v1::persistence::HistoryShellValue, ::pal::native_v1::persistence::HistoryPackedValue, ::pal::native_v1::persistence::memory_metadata::WriteQuery, bool)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(save)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Reply, ::pal::native_v1::persistence::PackedValue, bool)
@@ -1060,10 +1060,10 @@ BEGIN_CLASS(pal_live, AsyncResidentJournal)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission, ::pal::native_v1::persistence::PackedValue, bool)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(submit_history)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission, ::pal::native_v1::persistence::PackedValue, ::pal::native_v1::persistence::HistoryPackedValue, bool)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission, ::pal::native_v1::persistence::HistoryShellValue, ::pal::native_v1::persistence::HistoryPackedValue, bool)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(submit_history_metadata)
-        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission, ::pal::native_v1::persistence::PackedValue, ::pal::native_v1::persistence::HistoryPackedValue, ::pal::native_v1::persistence::memory_metadata::WriteQuery, bool)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission, ::pal::native_v1::persistence::HistoryShellValue, ::pal::native_v1::persistence::HistoryPackedValue, ::pal::native_v1::persistence::memory_metadata::WriteQuery, bool)
     END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(submit_reset)
         DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::Admission, ::pal::native_v1::persistence::PackedValue)

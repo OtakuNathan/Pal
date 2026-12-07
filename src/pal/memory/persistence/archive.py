@@ -10,6 +10,7 @@ from typing import Any, Sequence
 
 from pal.foundation.encryption import EncryptedJsonEnvelopeCodec
 from pal.memory.persistence.checkpoint import atomic_json
+from pal.memory.persistence.contracts import NativeCheckpointShell
 from pal.memory.persistence.conversation import ConversationTextJournal, records_from_memory_payload
 from pal.memory.persistence.migration import migrate_history
 from pal.memory.persistence.native_archive_plan import ArchiveDecision, ArchiveDisposition, NativeArchivePlanner, RecordKey
@@ -27,8 +28,8 @@ def _sync_directory(path: Path) -> None:
         os.close(descriptor)
 
 
-def memory_payload(snapshot: dict) -> dict:
-    return snapshot["modules"]["memory"]["payload"]
+def memory_payload(snapshot: dict | NativeCheckpointShell) -> dict:
+    return snapshot.require_payload("memory") if isinstance(snapshot, NativeCheckpointShell) else snapshot["modules"]["memory"]["payload"]
 
 
 def record_keys(payload: dict) -> set[tuple[str, str]]:
@@ -179,7 +180,7 @@ class HistoryArchiveStore:
         path.unlink()
         _sync_directory(self.directory)
 
-    def reconcile(self, snapshot: dict, *, live_rows: list[dict] | None = None,
+    def reconcile(self, snapshot: dict | NativeCheckpointShell, *, live_rows: list[dict] | None = None,
                   live_ids: frozenset[str] | None = None,
                   compact_ids: frozenset[str] | None = None,
                   native_incarnation: str | None = None) -> None:

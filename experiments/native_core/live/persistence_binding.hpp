@@ -8,6 +8,7 @@ class ResidentJournal {
   using Lane = ::pal::native_v1::persistence::Lane;
   using Packed = ::pal::native_v1::persistence::PackedValue;
   using HistoryPacked = ::pal::native_v1::persistence::HistoryPackedValue;
+  using HistoryShell = ::pal::native_v1::persistence::HistoryShellValue;
   using Reply = ::pal::native_v1::persistence::Reply;
   using Code = ::pal::native_v1::persistence::Code;
   using Admission = ::pal::native_v1::persistence::Admission;
@@ -55,11 +56,12 @@ public:
     Unlock unlock;
     return lane_ ? lane_->reset(std::move(value)) : Reply{initial_failure_};
   }
-  Reply save_history(Packed shell, HistoryPacked history, bool rebase) noexcept {
+  Reply save_history(HistoryShell shell, HistoryPacked history, bool rebase) noexcept {
     Unlock unlock;
     return lane_ ? lane_->save_history(std::move(shell), std::move(history.packed), rebase) : Reply{initial_failure_};
   }
-  Reply save_history_metadata(Packed shell, HistoryPacked history, ::pal::native_v1::persistence::memory_metadata::WriteQuery metadata, bool rebase) noexcept {
+  Reply save_history_metadata(HistoryShell shell, HistoryPacked history, ::pal::native_v1::persistence::memory_metadata::WriteQuery metadata,
+                              bool rebase) noexcept {
     Unlock unlock;
     return lane_ ? lane_->save_history_metadata(std::move(shell), std::move(history.packed), std::move(metadata), rebase) : Reply{initial_failure_};
   }
@@ -69,10 +71,10 @@ public:
     return lane_ ? lane_->submit_read(::pal::native_v1::persistence::SnapshotReadView::resident_recovery) : Admission{initial_failure_};
   }
   Admission submit_save(Packed value, bool rebase) noexcept { return lane_ ? lane_->submit_save(std::move(value), rebase) : Admission{initial_failure_}; }
-  Admission submit_history(Packed shell, HistoryPacked history, bool rebase) noexcept {
+  Admission submit_history(HistoryShell shell, HistoryPacked history, bool rebase) noexcept {
     return lane_ ? lane_->submit_history(std::move(shell), std::move(history.packed), rebase) : Admission{initial_failure_};
   }
-  Admission submit_history_metadata(Packed shell, HistoryPacked history, ::pal::native_v1::persistence::memory_metadata::WriteQuery metadata,
+  Admission submit_history_metadata(HistoryShell shell, HistoryPacked history, ::pal::native_v1::persistence::memory_metadata::WriteQuery metadata,
                                     bool rebase) noexcept {
     return lane_ ? lane_->submit_history_metadata(std::move(shell), std::move(history.packed), std::move(metadata), rebase) : Admission{initial_failure_};
   }
