@@ -291,6 +291,7 @@ def test_catalogue_effort_commit_refuses_stale_and_unregistered_levels(native_mo
         invalid, selected, declared, _ = settings.write_catalogue_effort(generation, "a", "invalid")
         assert invalid == NativeCatalogCode.INVALID and selected == "a" and declared == choices
         assert rows(path) == before
+        frozen_cache = runtime.cache_policy_snapshot()
         candidate = runtime._endpoint_by_id("b")
         preparation = host.prepare_selection("default_assembly", LLMEndpointSpec.from_value(candidate), "a",
             "high", runtime._endpoint_config_digest(candidate), generation)
@@ -298,6 +299,7 @@ def test_catalogue_effort_commit_refuses_stale_and_unregistered_levels(native_mo
         busy, _, _, _ = settings.write_catalogue_effort(generation, "a", "high")
         assert busy == NativeCatalogCode.BUSY and rows(path) == before
         assert settings.capture_catalogue_settings(generation, inventory=True)[0] == NativeCatalogCode.BUSY
+        assert runtime.cache_policy_snapshot() == frozen_cache
         assert host.finish_selection(preparation.ticket, "", 0, abort=True).code is NativeSelectionCode.OK
 
         def forbidden(*args, **kwargs):
@@ -422,7 +424,7 @@ def test_catalogue_settings_capture_owns_order_and_generation(native_module, tmp
         publication = host.configure_catalog(runtime.cache_profile_generation, tuple(invalid))
         assert publication.code is NativeCatalogCode.OK
         runtime.cache_profile_generation = publication.generation
-        code, refused, allowed = settings.capture_catalogue_settings(publication.generation, inventory=True)
+        code, refused, allowed, cache = settings.capture_catalogue_settings(publication.generation, inventory=True)
         assert code == NativeCatalogCode.OK and refused[2] == "b" and allowed == ("low",)
         with pytest.raises(ValueError, match="endpoint b declares unsupported thinking levels; allowed: low"):
             runtime.snapshot_turn_settings()
@@ -597,6 +599,100 @@ finally:
         runtime.endpoint_resolver.endpoints = sources[:1]
         with pytest.raises(LLMEndpointSpecStaleError, match="presentation"):
             runtime.catalogue_snapshot()
+    finally:
+        runtime.close()
+        host.close()
+
+
+def test_native_cache_policy_is_frozen_with_catalogue_and_joined_turn_settings(native_module, tmp_path, monkeypatch):
+    from pal.llm.native_model_service import NativeBudgetError, BudgetCode
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("native cache snapshot recomputed Python policy or invoked a provider")
+
+    path = prepare_database(tmp_path / "cache.sqlite")
+    host = NativeModelHost(native_module)
+    host.configure_secrets(tmp_path)
+    settings = NativeRuntimeSettingsRepository(host, path)
+    settings.set_active_llm_endpoint_id("a")
+    sources = (endpoint("b", capabilities_blob={}),
+               endpoint("a", capabilities_blob={"prompt_cache": {"enabled": False}}))
+    invoker = ShapeEndpointInvoker(
+        transport=DirectEndpointTransport(credential_resolver=forbidden),
+        native_model_host=host, native_model_auto=True, native_model_required=True,
+        native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    runtime = LLMRuntime(EndpointResolver(endpoints=sources), settings, endpoint_invoker=invoker,
+                         config=RuntimeConfig(runtime_root=tmp_path))
+    try:
+        generation = runtime.cache_profile_generation
+        assert host.owns_catalogue_cache_snapshot
+        first = runtime.cache_policy_snapshot()
+        assert tuple(first) == ("b", "a")
+        assert first["b"]["policy"] == {"origin": "default", "generation": str(generation)}
+        assert first["a"]["policy"] == {"enabled": False, "origin": "endpoint", "generation": str(generation)}
+        assert first["a"]["model_id"] == sources[1].model_id
+        with pytest.raises(NativeBudgetError) as error:
+            host.read_catalogue_cache_snapshot(generation + 1)
+        assert error.value.code is BudgetCode.STALE_CATALOG
+
+        declared = runtime._native_catalog_facts(sources, runtime.model_adapters,
+                                                runtime.model_hooks, runtime.provider_response_hooks)
+        invalid = tuple((*row[:14], (*row[14][:2], "[]")) if row[0] == "a" else row for row in declared)
+        assert host.configure_catalog(generation, invalid).code is NativeCatalogCode.INVALID
+        assert runtime.cache_policy_snapshot() == first
+
+        changed = runtime.cache_policy_snapshot()
+        changed["a"]["policy"]["enabled"] = True
+        assert runtime.cache_policy_snapshot() == first
+        # A mutable fixture projection cannot re-author a frozen generation.
+        sources[0].capabilities_blob = {"prompt_cache": {"enabled": False}}
+        assert runtime.cache_policy_snapshot() == first
+        with monkeypatch.context() as patch:
+            patch.setattr(runtime, "cache_policy_snapshot", forbidden)
+            patch.setattr(host, "read_catalogue_cache_snapshot", forbidden)
+            snapshot = runtime.snapshot_turn_settings()
+            assert snapshot.cache_policy == first and tuple(snapshot.thinking_levels) == ("b", "a")
+
+        # Explicit committed refresh replaces only the new generation.
+        runtime.refresh_llm_endpoints()
+        assert runtime.cache_profile_generation > generation
+        next_snapshot = runtime.cache_policy_snapshot()
+        assert next_snapshot["b"]["policy"]["enabled"] is False
+        assert next_snapshot["b"]["policy"]["generation"] == str(runtime.cache_profile_generation)
+        assert first["b"]["policy"]["origin"] == "default"
+        with pytest.raises(NativeBudgetError) as stale:
+            host.read_catalogue_cache_snapshot(generation)
+        assert stale.value.code is BudgetCode.STALE_CATALOG
+
+        import os
+        if legacy_root := os.environ.get("PAL_NATIVE_CATALOGUE_LEGACY_ROOT"):
+            import json
+            import subprocess
+            import sys
+            from pathlib import Path
+            legacy = Path(legacy_root).resolve()
+            program = """
+import json, sys
+from pathlib import Path
+from pal.llm.endpoint_spec import LLMEndpointSpec
+from pal.llm import runtime as module
+from tests.test_llm_usage import _Settings
+assert Path(module.__file__).resolve().is_relative_to(Path(sys.argv[1]) / "src")
+value = json.load(sys.stdin)
+runtime = module.LLMRuntime(module.EndpointResolver(endpoints=tuple(LLMEndpointSpec.from_value(row) for row in value["endpoints"])),
+                            _Settings(active_endpoint_id="a", think_level="low"))
+try:
+    runtime.cache_profile_generation = value["generation"]
+    print(json.dumps(runtime.cache_policy_snapshot()))
+finally:
+    runtime.close()
+"""
+            result = subprocess.run([sys.executable, "-c", program, str(legacy)], cwd=legacy,
+                env={**os.environ, "PYTHONPATH": os.pathsep.join((str(legacy / "src"), str(legacy)))},
+                input=json.dumps({"generation": runtime.cache_profile_generation,
+                                  "endpoints": [LLMEndpointSpec.from_value(item).to_payload() for item in sources]}),
+                text=True, capture_output=True, check=True, timeout=10)
+            assert json.loads(result.stdout) == next_snapshot
     finally:
         runtime.close()
         host.close()

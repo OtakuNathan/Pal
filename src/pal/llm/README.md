@@ -45,13 +45,24 @@ refresh prepares the entire candidate before publication. CLI/provisioning
 edits continue to use the existing administrative database contract.
 
 Passive LLM inspection reads one committed catalogue receipt from the
-model owner lane (`MODEL_CATALOGUE_VIEW_ENABLED=1`, model-host ABI 124).
+model owner lane (`MODEL_CATALOGUE_VIEW_ENABLED=1`).
 It supplies the exact generation, selected/effective identity and ordered
 endpoint/model/shape identities. A pending publication or stale generation
 is an explicit refusal. The Python presentation facade joins the already
 validated endpoint DTOs to that receipt; it does not resolve the active
 model or order the native inventory independently. Status reads do not
 refresh settings, activate endpoints, or perform provider I/O.
+
+Model-host ABI 125 also freezes the declared cache policy when preparing
+a catalogue generation (`MODEL_CATALOGUE_CACHE_SNAPSHOT_ENABLED=1`).
+The owner publishes the complete snapshot only with the catalogue
+commit. Native turn-settings capture returns that same snapshot with
+its effort receipt; no repeated Python cache-policy selection or second
+native read is needed. Direct read-only cache snapshots remain available
+during pending model selection since selection cannot change a committed
+catalogue. The portable model-hook precedence remains confined to the
+portable profile. Actual cache semantics and provider-specific strategy
+are unchanged and still belong to the selected model assembly/shape.
 
 The strict resident also binds the native usage ledger on the existing
 model FF lane. Successful logical requests, separate provider attempts,

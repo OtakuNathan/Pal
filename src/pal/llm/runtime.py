@@ -336,7 +336,8 @@ class LLMRuntime:
             host = self.endpoint_invoker.native_model_host
             if (host is None or not host.owns_terminal_selection or not host.owns_catalogue_effort
                     or not host.owns_catalogue_output or not host.owns_catalogue_settings or not host.owns_catalogue_switch
-                    or not host.owns_catalogue_effort_read or not host.owns_catalogue_view):
+                    or not host.owns_catalogue_effort_read or not host.owns_catalogue_view
+                    or not host.owns_catalogue_cache_snapshot):
                 raise RuntimeError("native terminal model settings owner unavailable")
             if type(self.usage_ledger) is LLMUsageLedger:
                 self.usage_ledger = NativeUsageLedger(host, scope=self.usage_ledger.scope)
@@ -362,6 +363,7 @@ class LLMRuntime:
         self.refresh_runtime_settings()
 
     def _native_catalog_facts(self, endpoints, adapters, models, responses) -> tuple[CatalogEndpointFacts, ...]:
+        from pal.shared.json_values import thaw_json
         invoker = self.endpoint_invoker
         assert isinstance(invoker, ShapeEndpointInvoker)
         host = invoker.native_model_host
@@ -399,7 +401,10 @@ class LLMRuntime:
             rows.append((endpoint.endpoint_id,
                 self._endpoint_config_digest(endpoint, adapter_identity=adapters[endpoint.endpoint_id].identity,
                     replay_bindings=bindings), origin, stub, supports, supports, append, levels, replay_policy, rules, budget_rules, native_history_admission(host, binding, policy).wire(), bool(endpoint.supports_vision),
-                    recovery_rules(endpoint, default_attempts=self._default_recovery_attempts())))
+                    recovery_rules(endpoint, default_attempts=self._default_recovery_attempts()),
+                    (str(endpoint.provider), str(endpoint.base_url or ""),
+                     json.dumps(thaw_json((endpoint.capabilities_blob or {}).get("prompt_cache") or {}),
+                                ensure_ascii=False, allow_nan=False, separators=(",", ":")))))
         return tuple(rows)
 
     @staticmethod
@@ -1429,8 +1434,9 @@ class LLMRuntime:
             raise ValueError(f"endpoint {rejected} declares unsupported thinking levels; allowed: {', '.join(allowed or ())}")
         return dict(levels)
 
-    def _capture_native_selection(self, settings: NativeRuntimeSettingsRepository, *, inventory: bool) -> dict[str, str]:
-        code, receipt, allowed = settings.capture_catalogue_settings(self.cache_profile_generation, inventory=inventory)
+    def _capture_native_selection(self, settings: NativeRuntimeSettingsRepository, *, inventory: bool) -> tuple[dict[str, str], dict[str, Any] | None]:
+        from pal.llm.native_model_service import decode_catalogue_cache_snapshot
+        code, receipt, allowed, cache = settings.capture_catalogue_settings(self.cache_profile_generation, inventory=inventory)
         status = NativeCatalogCode(code)
         if status is NativeCatalogCode.STALE:
             raise LLMEndpointSpecStaleError("native settings catalogue generation is stale")
@@ -1439,7 +1445,10 @@ class LLMRuntime:
         rejected = receipt[2]
         # Only diagnostic facts for a refused declaration cross back.
         entries = ((rejected, (), allowed, ""),) if rejected is not None else ()
-        return self._accept_selection_receipt(receipt, entries)
+        levels = self._accept_selection_receipt(receipt, entries)
+        if (cache is not None) != inventory:
+            raise LLMRequestPreparationError("native catalogue settings omitted its committed cache snapshot")
+        return levels, decode_catalogue_cache_snapshot(cache, self.cache_profile_generation) if cache is not None else None
 
     def _publish_native_selection(self, endpoint: str, effort: str, *, endpoint_changed: bool) -> bool:
         settings = self._selection_store()
@@ -2217,11 +2226,12 @@ class LLMRuntime:
     def snapshot_turn_settings(self) -> LLMTurnSettings:
         settings = self._selection_store()
         if settings is not None:
-            levels = self._capture_native_selection(settings, inventory=True)
-        else:
-            self.refresh_runtime_settings()
-            levels = self.thinking_levels_snapshot()
-        return LLMTurnSettings(thinking_levels=levels, cache_policy=self.cache_policy_snapshot())
+            levels, cache = self._capture_native_selection(settings, inventory=True)
+            if cache is None:
+                raise LLMRequestPreparationError("native committed turn settings unavailable")
+            return LLMTurnSettings(thinking_levels=levels, cache_policy=cache)
+        self.refresh_runtime_settings()
+        return LLMTurnSettings(thinking_levels=self.thinking_levels_snapshot(), cache_policy=self.cache_policy_snapshot())
 
     def _catalogue_output(self, preferred_endpoint_id: str | None, requested: int | None) -> tuple[int | None, int]:
         invoker = self.endpoint_invoker
@@ -3526,6 +3536,18 @@ class LLMRuntime:
         )
 
     def cache_policy_snapshot(self) -> dict[str, Any]:
+        if self._selection_store() is not None:
+            invoker = self.endpoint_invoker
+            assert isinstance(invoker, ShapeEndpointInvoker)
+            host = invoker.native_model_host
+            if host is None:
+                raise LLMRequestPreparationError("native committed cache owner unavailable")
+            try:
+                return host.read_catalogue_cache_snapshot(self.cache_profile_generation)
+            except NativeBudgetError as exc:
+                if exc.code is BudgetCode.STALE_CATALOG:
+                    raise LLMEndpointSpecStaleError(exc.diagnostic) from exc
+                raise LLMRequestPreparationError(exc.diagnostic) from exc
         from pal.shared.json_values import thaw_json
         snapshots = {}
         for endpoint in self.endpoint_resolver.endpoints:

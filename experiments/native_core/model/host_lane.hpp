@@ -892,15 +892,27 @@ public:
     if(pending_catalog_ || pending_selection_) return {HostCatalogCode::busy};
     return endpoint_configuration_.catalogue_view(value, selection_.active());
   }
+  HostCatalogueCacheReceipt read_catalogue_cache_snapshot(HostCatalogueViewQuery value) noexcept {
+    // Cache declarations belong to the committed catalogue, not selection.
+    // A pending model/effort transaction cannot alter this value.
+    if(pending_catalog_) return {HostCatalogCode::busy};
+    return endpoint_configuration_.cache_snapshot(value);
+  }
   std::optional<std::string> active_catalogue_model() const { return endpoint_configuration_.model_identity(selection_.active()); }
   HostCatalogueSettingsReceipt capture_catalogue_settings(HostCatalogueSettingsQuery value) noexcept {
     if(pending_catalog_ || pending_selection_) return {HostCatalogCode::busy};
     if(value.generation != endpoint_configuration_.generation()) return {HostCatalogCode::stale};
+    std::optional<std::string> cache;
+    if(value.inventory) {
+      auto frozen = endpoint_configuration_.cache_snapshot({value.generation});
+      if(frozen.code != HostCatalogCode::ok) return {frozen.code};
+      cache.emplace(std::move(frozen.snapshot));
+    }
     auto query = endpoint_configuration_.settings_capture(value.inventory, std::move(value.timestamp));
     if(!query) return {HostCatalogCode::invalid};
     auto receipt = selection_.apply(settings_, std::move(*query));
     auto allowed = receipt.rejected_declaration ? endpoint_configuration_.selection_allowed(*receipt.rejected_declaration) : std::vector<std::string>{};
-    return {HostCatalogCode::ok, std::move(receipt), std::move(allowed)};
+    return {HostCatalogCode::ok, std::move(receipt), std::move(allowed), std::move(cache)};
   }
   HostCatalogueOutputReceipt read_catalogue_output(HostCatalogueOutputQuery value) noexcept {
     if(pending_catalog_) return {HostCatalogCode::busy};
@@ -3623,8 +3635,12 @@ public:
         {HostCatalogCode::closed}, {HostCatalogCode::busy});
   }
   HostCatalogueViewReceipt read_catalogue_view(HostCatalogueViewQuery value) noexcept {
-    return wait<HostCatalogueViewReceipt>(
-        [value](ModelHostState& state, auto done) { done(state.read_catalogue_view(value)); },
+    return wait<HostCatalogueViewReceipt>([value](ModelHostState& state, auto done) { done(state.read_catalogue_view(value)); }, {HostCatalogCode::closed},
+                                          {HostCatalogCode::busy});
+  }
+  HostCatalogueCacheReceipt read_catalogue_cache_snapshot(HostCatalogueViewQuery value) noexcept {
+    return wait<HostCatalogueCacheReceipt>(
+        [value](ModelHostState& state, auto done) { done(state.read_catalogue_cache_snapshot(value)); },
         {HostCatalogCode::closed}, {HostCatalogCode::busy});
   }
   GenerationCallReceipt generation_call(GenerationCallCommand value) noexcept {

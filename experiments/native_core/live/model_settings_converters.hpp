@@ -404,7 +404,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogUpd
     for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(entries); ++i) {
       auto* row = PyTuple_GET_ITEM(entries, i);
       if(!catalog_py_detail::tuple(row, 8) && !catalog_py_detail::tuple(row, 9) && !catalog_py_detail::tuple(row, 10) && !catalog_py_detail::tuple(row, 11) &&
-         !catalog_py_detail::tuple(row, 12) && !catalog_py_detail::tuple(row, 13) && !catalog_py_detail::tuple(row, 14))
+         !catalog_py_detail::tuple(row, 12) && !catalog_py_detail::tuple(row, 13) && !catalog_py_detail::tuple(row, 14) && !catalog_py_detail::tuple(row, 15))
         return {};
       auto endpoint = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(row, 0));
       auto digest = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(row, 1));
@@ -456,7 +456,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogUpd
         if(!PyBool_Check(vision)) return {};
         facts.supports_vision = vision == Py_True;
       }
-      if(PyTuple_GET_SIZE(row) == 14) {
+      if(PyTuple_GET_SIZE(row) >= 14) {
         auto* raw = PyTuple_GET_ITEM(row, 13);
         if(!catalog_py_detail::tuple(raw, 4) || !PyBool_Check(PyTuple_GET_ITEM(raw, 0))) return {};
         auto endpoint_default = history_py_detail::integer(PyTuple_GET_ITEM(raw, 1));
@@ -464,6 +464,17 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogUpd
         auto continuations = history_py_detail::integer(PyTuple_GET_ITEM(raw, 3));
         if(!endpoint_default || !upper || !continuations) return {};
         facts.recovery_rules = HostRecoveryRules{PyTuple_GET_ITEM(raw, 0) == Py_True, *endpoint_default, *upper, *continuations};
+      }
+      if(PyTuple_GET_SIZE(row) == 15) {
+        auto* raw = PyTuple_GET_ITEM(row, 14);
+        if(!catalog_py_detail::tuple(raw, 3)) return {};
+        auto provider = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 0));
+        auto url = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 1));
+        auto options = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 2));
+        if(!provider || !url || !options) return {};
+        auto parsed = ::pal::native_v1::ir::parse_json(*options);
+        if(std::holds_alternative<::pal::native_v1::ir::Error>(parsed)) return {};
+        facts.cache_declaration = HostCacheDeclaration{std::move(*provider), std::move(*url), std::get<::pal::native_v1::ir::Json>(std::move(parsed))};
       }
       result.endpoints.push_back(std::move(facts));
     }
@@ -521,6 +532,13 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueV
         value.effective ? converter<std::string>::to(ctx, std::move(*value.effective)) : Py_NewRef(Py_None), rows));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueCacheReceipt> {
+  using Value = ::pal::native_v1::model::HostCatalogueCacheReceipt;
+  static PyObject* to(context_t& ctx, Value value) {
+    return history_py_detail::checked(Py_BuildValue("(iKN)", static_cast<int>(value.code),
+        static_cast<unsigned long long>(value.generation), converter<std::string>::to(ctx, std::move(value.snapshot))));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueSettingsQuery> {
   using Value = ::pal::native_v1::model::HostCatalogueSettingsQuery;
   static optional<Value> from(context_t& ctx, PyObject* raw) {
@@ -549,7 +567,8 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueS
       Py_DECREF(levels);
       return nullptr;
     }
-    return history_py_detail::checked(Py_BuildValue("(iNN)", static_cast<int>(value.code), setting, levels));
+    return history_py_detail::checked(Py_BuildValue("(iNNN)", static_cast<int>(value.code), setting, levels,
+        value.cache_snapshot ? converter<std::string>::to(ctx, std::move(*value.cache_snapshot)) : Py_NewRef(Py_None)));
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogueOutputQuery> {

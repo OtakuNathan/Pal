@@ -66,6 +66,12 @@ struct HostRecoveryRules {
   bool enabled;
   std::uint64_t endpoint_default, upper, continuations;
 };
+// Cold declaration only. Native assembly/shape policy still interprets
+// the open cache options; the catalogue merely freezes their exact values.
+struct HostCacheDeclaration {
+  std::string provider, base_url;
+  ir::Json options;
+};
 struct HostEndpointFacts {
   std::string endpoint, digest, replay_origin;
   bool stub = false, supports_effort_updates = false, portable_effort_updates = false;
@@ -76,6 +82,7 @@ struct HostEndpointFacts {
   std::optional<HostBudgetRules> budget_rules{};
   std::optional<bool> supports_vision{};
   std::optional<HostRecoveryRules> recovery_rules{};
+  std::optional<HostCacheDeclaration> cache_declaration{};
 };
 struct HostCatalogUpdate {
   std::uint64_t expected_generation = 0;
@@ -113,6 +120,11 @@ struct HostCatalogueViewReceipt {
   std::optional<std::string> selected, effective;
   std::vector<HostCatalogueViewEntry> entries;
 };
+struct HostCatalogueCacheReceipt {
+  HostCatalogCode code = HostCatalogCode::ok;
+  std::uint64_t generation = 0;
+  std::string snapshot;
+};
 struct HostCatalogueSettingsQuery {
   std::uint64_t generation;
   bool inventory;
@@ -122,6 +134,7 @@ struct HostCatalogueSettingsReceipt {
   HostCatalogCode code = HostCatalogCode::ok;
   settings::SelectionReceipt setting{};
   std::vector<std::string> rejected_allowed{};
+  std::optional<std::string> cache_snapshot{};
 };
 struct HostCatalogueOutputQuery {
   std::uint64_t generation;

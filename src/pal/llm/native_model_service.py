@@ -414,7 +414,8 @@ class NativeCatalogCode(IntEnum):
 CatalogGenerationRules = tuple[int, int, tuple[str, ...] | None, str]
 CatalogBudgetRules = tuple[int, int, int, int, bool]
 CatalogEndpointFacts = (
-    tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules, CatalogBudgetRules, HistoryAdmissionValue, bool, RecoveryRules]
+    tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules, CatalogBudgetRules, HistoryAdmissionValue, bool, RecoveryRules, tuple[str, str, str]]
+    | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules, CatalogBudgetRules, HistoryAdmissionValue, bool, RecoveryRules]
     | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...]]
     | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue]
     | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules]
@@ -426,6 +427,24 @@ CatalogueRouteQuery = tuple[int, str | None, bool]
 CatalogueRouteReceipt = tuple[int, str | None]
 CatalogueViewEntry = tuple[str, str, str]
 CatalogueViewReceipt = tuple[int, int, str | None, str | None, tuple[CatalogueViewEntry, ...]]
+CatalogueCacheReceipt = tuple[int, int, str]
+
+
+def decode_catalogue_cache_snapshot(payload: str, generation: int) -> dict[str, Any]:
+    """Convert only the already committed owner receipt to a value DTO."""
+    try:
+        value = json.loads(payload)
+    except (TypeError, ValueError) as error:
+        raise NativeBudgetError(BudgetCode.INVALID, "invalid native cache snapshot receipt") from error
+    if not isinstance(value, dict):
+        raise NativeBudgetError(BudgetCode.INVALID, "invalid native cache snapshot receipt")
+    for identity, entry in value.items():
+        if (type(identity) is not str or not identity or not isinstance(entry, dict)
+                or not isinstance(entry.get("policy"), dict)
+                or entry["policy"].get("generation") != str(generation)):
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native cache snapshot generation")
+    return value
+
 
 
 @dataclass(frozen=True, slots=True)
@@ -1235,6 +1254,7 @@ class NativeModelBinding(Protocol):
     def catalog_replay_policy(self, value: CatalogReplayQuery) -> CatalogReplayReceipt: ...
     def select_catalogue_route(self, value: CatalogueRouteQuery) -> CatalogueRouteReceipt: ...
     def read_catalogue_view(self, generation: int) -> CatalogueViewReceipt: ...
+    def read_catalogue_cache_snapshot(self, generation: int) -> CatalogueCacheReceipt: ...
     def capture_catalogue_settings(self, value: CatalogueSettingsQuery) -> CatalogueSettingsReceipt: ...
     def read_catalogue_output(self, value: CatalogueOutputQuery) -> CatalogueOutputReceipt: ...
     def read_catalogue_effort(self, value: CatalogueEffortRead) -> CatalogueEffortReadReceipt: ...
@@ -1387,6 +1407,7 @@ class NativeModelModule(Protocol):
     MODEL_SETTINGS_STORE_ENABLED: int
     MODEL_ENDPOINT_CATALOG_ENABLED: int
     MODEL_CATALOGUE_VIEW_ENABLED: int
+    MODEL_CATALOGUE_CACHE_SNAPSHOT_ENABLED: int
     MODEL_ENDPOINT_CATALOG_REVISION_ENABLED: int
     MODEL_USAGE_LEDGER_ENABLED: int
     MODEL_SWITCH_ASSESSMENT_ENABLED: int
@@ -1739,6 +1760,8 @@ class NativeModelHost:
         self.owns_catalogue_settings = self.owns_selection_settings and callable(getattr(self._binding, "capture_catalogue_settings", None))
         self.owns_catalogue_view = (getattr(binding_module, "MODEL_CATALOGUE_VIEW_ENABLED", 0) == 1
                                     and callable(getattr(self._binding, "read_catalogue_view", None)))
+        self.owns_catalogue_cache_snapshot = (getattr(binding_module, "MODEL_CATALOGUE_CACHE_SNAPSHOT_ENABLED", 0) == 1
+            and callable(getattr(self._binding, "read_catalogue_cache_snapshot", None)))
         self.owns_catalogue_switch = self.owns_selection_settings and callable(getattr(self._binding, "assess_catalogue_switch", None))
         try:
             self.owns_endpoint_configuration = binding_module.MODEL_ENDPOINT_CONFIGURATION_ENABLED == 1
@@ -3568,6 +3591,19 @@ class NativeModelHost:
                 or effective != (selected if selected in identities else None)):
             raise NativeBudgetError(BudgetCode.INVALID, "invalid native committed catalogue view")
         return NativeCatalogueView(observed, selected, effective, entries)
+
+    def read_catalogue_cache_snapshot(self, generation: int) -> dict[str, Any]:
+        if not self.owns_catalogue_cache_snapshot:
+            raise LLMTransportError("native committed cache snapshot unavailable")
+        code, observed, payload = self._require().read_catalogue_cache_snapshot(generation)
+        status = NativeCatalogCode(code)
+        if status in (NativeCatalogCode.STALE, NativeCatalogCode.BUSY):
+            raise NativeBudgetError(BudgetCode.STALE_CATALOG, f"native cache snapshot {status.name.lower()}")
+        if status is not NativeCatalogCode.OK:
+            raise NativeBudgetError(BudgetCode.INVALID, f"native cache snapshot {status.name.lower()}")
+        if observed != generation:
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native committed cache receipt")
+        return decode_catalogue_cache_snapshot(payload, generation)
 
     def configure_catalog(self, expected_generation: int, entries: tuple[CatalogEndpointFacts, ...]) -> NativeCatalogReceipt:
         if not self.owns_endpoint_configuration:

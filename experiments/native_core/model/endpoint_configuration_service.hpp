@@ -1,5 +1,6 @@
 #pragma once
 #include "pal_native/model_host_values.hpp"
+#include "pal_native/json_values.hpp"
 #include "request_policy.hpp"
 #include <algorithm>
 #include <limits>
@@ -11,6 +12,7 @@ class EndpointConfigurationService {
   std::uint64_t owner_, generation_ = 0;
   std::map<std::string, HostEndpointFacts, std::less<>> entries_;
   std::vector<std::string> order_;
+  std::optional<std::string> cache_snapshot_{"{}"};
   static bool compatible(HostEndpointFacts const& before, HostEndpointFacts const& after) {
     if(before.replay_origin != after.replay_origin) return false;
     if(before.stub || after.stub) {
@@ -20,6 +22,11 @@ class EndpointConfigurationService {
   }
   static bool normalize(HostEndpointFacts& row) {
     if(row.endpoint.empty() || row.digest.empty() || row.replay_origin.empty()) return false;
+    if(row.cache_declaration && (!row.replay_policy || row.cache_declaration->provider.empty() || !row.cache_declaration->options.is_object() ||
+                                !ir::valid_utf8(row.cache_declaration->provider) || !ir::valid_utf8(row.cache_declaration->base_url) ||
+                                !ir::valid_utf8(row.endpoint) || !ir::valid_utf8(row.replay_policy->target.model) ||
+                                !ir::valid_utf8(row.replay_policy->target.shape) || ir::validate_wire_json(row.cache_declaration->options)))
+      return false;
     if(row.generation_rules) row.generation_rules->declared = row.declared_levels;
     std::sort(row.declared_levels.begin(), row.declared_levels.end());
     row.declared_levels.erase(std::unique(row.declared_levels.begin(), row.declared_levels.end()), row.declared_levels.end());
@@ -43,6 +50,7 @@ public:
     HostCatalogReceipt receipt;
     std::map<std::string, HostEndpointFacts, std::less<>> entries;
     std::vector<std::string> order;
+    std::optional<std::string> cache_snapshot;
   };
   [[nodiscard]] std::uint64_t generation() const noexcept { return generation_; }
   [[nodiscard]] std::optional<std::string> model_identity(std::optional<std::string> endpoint) const {
@@ -115,6 +123,11 @@ public:
       if(!*it->second.supports_vision) return {};
     }
     return {HostCatalogCode::ok, std::move(selected)};
+  }
+  [[nodiscard]] HostCatalogueCacheReceipt cache_snapshot(HostCatalogueViewQuery query) const {
+    if(query.generation != generation_) return {HostCatalogCode::stale};
+    if(!cache_snapshot_) return {HostCatalogCode::invalid};
+    return {HostCatalogCode::ok, generation_, *cache_snapshot_};
   }
   [[nodiscard]] HostCatalogueViewReceipt catalogue_view(HostCatalogueViewQuery query, std::optional<std::string> active) const {
     if(query.generation != generation_) return {HostCatalogCode::stale};
@@ -233,6 +246,25 @@ public:
       candidate.order.push_back(key);
       candidate.entries.emplace(std::move(key), std::move(row));
     }
+    // Compile once with the candidate generation. Older explicit catalogue
+    // fixtures lacking the cold declaration cannot author a cache snapshot.
+    auto cache = ir::Json::object();
+    bool complete = true;
+    for(auto const& endpoint : candidate.order) {
+      auto const& row = candidate.entries.find(endpoint)->second;
+      if(!row.cache_declaration) {
+        complete = false;
+        break;
+      }
+      auto const& declaration = *row.cache_declaration;
+      auto options = declaration.options;
+      auto origin = options.empty() ? "default" : "endpoint";
+      options["origin"] = origin;
+      options["generation"] = std::to_string(generation_ + 1);
+      cache[endpoint] = {{"model_id", row.replay_policy->target.model}, {"provider", declaration.provider},
+                         {"wire_shape", row.replay_policy->target.shape}, {"base_url", declaration.base_url}, {"policy", std::move(options)}};
+    }
+    if(complete) candidate.cache_snapshot.emplace(cache.dump());
     for(auto const& [id, row] : entries_)
       if(!candidate.entries.contains(id)) receipt.removed.push_back(id);
     std::sort(receipt.added.begin(), receipt.added.end());
@@ -245,6 +277,7 @@ public:
     }
     entries_ = std::move(plan.entries);
     order_ = std::move(plan.order);
+    cache_snapshot_ = std::move(plan.cache_snapshot);
     plan.receipt.generation = ++generation_;
     plan.receipt.count = entries_.size();
     return std::move(plan.receipt);
