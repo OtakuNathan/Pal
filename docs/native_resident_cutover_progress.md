@@ -1955,3 +1955,40 @@ The adapter still maps the calendar (ZoneInfo), canonicalizes row JSON,
 and validates an externally changed legacy file before a first plan;
 checkpoint admission and offload remain Python-owned. No stage-wide
 acceptance, remote CI, activation or independent resident claim.
+
+## 2026-12-07 — Native authenticated row-span archive grouping
+
+Implementation 989ed108; exact isolated integration 71973cc0 on c96a5371.
+The selected normal archive operation now receives a calendar-only
+Portal command (ARCHIVE_OUTBOX_ENABLED=4). It carries the authenticated
+predecessor proof, one date per row and ordered date boundaries, not
+re-encoded dialogue bytes. Native scans the canonical authenticated
+record's array once to capture row spans and typed identity/source
+facts, checks cardinality, identity uniqueness within this task and
+partition membership, and appends the original span bytes in stable
+per-day order. Opaque nested data is neither reserialized nor parsed
+into a second JSON DOM. This removes the Python row encoding, grouping
+body lists and body-bearing archive commands from the selected
+publication path; low-level native receipt fixtures remain available
+without separate Portal publication authority. The existing versioned
+range plan and FF receipt topology are unchanged.
+
+- Actual Portal extension and drivers rebuilt in
+  build/native-cutover-channel-record. 106 exact isolated focused
+  pytest cases pass without skips, including interleaved per-day rows,
+  opaque nested values, exact portable bytes, explicit existing
+  versioned-plan replay and legacy unmarked ledger compatibility.
+  The new path forbids Python row encoding on both first write and retry.
+- Five selected CTests pass; standalone driver checks date cardinality,
+  absent partitions, duplicate identities, wrong incarnation, exact
+  arbitrary-precision/escaped rows and empty task retirement.
+  Valgrind reports zero errors and zero definite/indirect/possible loss
+  (200 bytes still reachable). Isolated mypy 116 sources clean.
+- Existing ArchiveRangeReceipt TLC positive and both negative mutants
+  passed their declared expectations; no new state topology.
+
+The Python archive coordinator still reads the cold authenticated
+inventory as objects, persists prepared-to-committed admission, supplies
+ZoneInfo date facts and cold layout validation, and owns the existing
+offload. Native row-span publication is not completion of stage 4 or
+independent resident. No whole-stage gate, remote CI or activation.

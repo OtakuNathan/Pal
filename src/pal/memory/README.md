@@ -225,12 +225,13 @@ deduplicate historical messages. Existing pre-task ledger records retain
 their explicit compatibility path. The Python adapter still prepares
 date partitions and carries the checkpoint admission receipt.
 
-For a new versioned task, the language adapter now supplies calendar
-groups of canonical row bytes and the freshly validated boundary (no
-boundary on retry). Native authenticates the predecessor and its timezone,
-authors the header and digest once, then persists the typed plan through
-the same receipt pipeline. A retry consumes the native plan's original
-boundary and recorded-at value and proves the reconstructed bytes before
-publication. Existing unmarked tasks still use their explicit older
-codec. Calendar conversion and cold validation of externally changed
-daily files remain at the adapter boundary.
+For a new versioned task, the language adapter now supplies only the
+date of each row and freshly validated boundaries (no boundaries on
+retry). Native extracts canonical row spans directly from the
+authenticated predecessor, checks their identities/source and stable
+group order, authors the header and digest once, and persists the typed
+plan through the same receipt pipeline. A retry consumes the native
+plan's original boundary and recorded-at value and proves the
+reconstructed bytes before publication. Existing unmarked tasks still
+use their explicit older codec. Calendar conversion and cold validation
+of externally changed daily files remain at the adapter boundary.
