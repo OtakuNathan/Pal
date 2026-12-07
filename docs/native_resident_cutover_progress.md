@@ -4076,3 +4076,32 @@ Memcheck on valid and refused reads zero loss/access errors. Host SONAME
 machine. The decoded inventory must still be consumed by the actual
 assembly policy compiler and bound catalogue publication to complete
 native endpoint startup. No live activation.
+
+## 2026-12-07 — Native selected assembly policy inventory
+
+Implementation c23563e9. The actual Model port now consumes its typed
+persisted declarations and the trusted deployment shape/assembly/
+strategy artifact inventory on the existing lane. Exact endpoint image
+selection is required, including agreement with a persisted explicit
+image declaration. The loader checks actual assembly entry, ABI and
+registered identity before constructing the selected descriptor; the
+SO's strict describe_binding and typed descriptor checks own policy,
+with actual physical capacity and effort vocabulary validated. The
+complete inventory is returned or a typed refusal with no partial
+rows. No transport/access invocation, settings write or catalogue
+publication occurs in this read.
+
+Replay origin matches the independent legacy JSON/ASCII/SHA256
+encoding (and the later explicit image replay contract). Exact raw
+declaration and semantic model policy stamps are separate: metadata/
+discovery-only edits change the raw stamp but not the model policy
+stamp, while image revision changes the affected binding identity.
+All four shape declarations, real SO route/effort facts, missing/
+duplicate/conflicting registration, wrong image kind and wrong assembly
+identity, invalid actual effort/physical budget and unknown policy
+refusal pass. Independent 9 pytest and 6 CTest; rich 417 focused pytest
+and 5 CTest. Memcheck on complete/refused selected descriptor reads
+zero loss/access errors. Host SONAME 134, no image/IR layout changes.
+Full native bound catalogue publication from these actual policy
+records, including cross-endpoint replay and exact mount/access facts,
+remains open. No live activation.

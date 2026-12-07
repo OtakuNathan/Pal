@@ -8668,3 +8668,35 @@ SONAME 129 (additive native port symbols).
 - No new state machine or transition topology. Structural configuration
   read only; full assembly policy compilation, catalogue publication
   from persisted declarations, and production startup not yet claimed.
+
+### 2026-12-07 — Selected native endpoint policy inventory (c23563e9)
+
+- Independent actual APP/LIVE-off Model/Dialogue 9 pytest, 6 CTest
+  (including rebuilt registry no-exceptions driver). Rich focused
+  actual model/endpoint declaration, binding policy/cache, selection,
+  settings, strict/history and dialogue tests: 417 passed, no skips;
+  CTest 5/5. Rich extension links host SONAME 134.
+- Separate pinned legacy repository creates real schema and four
+  shape rows. Actual native selected SO route window, input maximum
+  and standard allowance and durable replay origins agree with
+  legacy; explicit image replay contract matches the later current
+  Python contract. Exact raw stamp changes for discovery/display
+  edits while semantic binding stamp stays constant. Registered
+  assembly revision changes only affected policy stamps.
+- Missing/duplicate registration and persisted selection mismatch
+  refuse. Wrong image kind and wrong declared assembly identity
+  refuse before description; actual SO refusal preserves its safe
+  diagnostic. Disallowed effort vocabulary and output beyond actual
+  physical capacity refuse the entire candidate. No settings writes
+  or provider I/O. No new state transition.
+- Unsuppressed Memcheck complete selected inventory 9,478 allocations,
+  9,474 frees, 927,032 bytes allocated; refused inventory 8,362
+  allocations, 8,358 frees, 850,200 bytes allocated. Both zero
+  definite/indirect/possible loss and access errors, 528 bytes still
+  reachable in four caches. Native driver SHA256
+  354ba14ed36987bd3d92999d789d8808fde6be191ca4f3eac6e3c768b0096b16;
+  rich extension SHA256
+  b62b13323e291f4e022355e8ab81a890803ede5526eab54e599573328f5194d9.
+  This is the actual cold compiler inventory; complete bound
+  catalogue publication and independent production startup are
+  separate remaining gates.
