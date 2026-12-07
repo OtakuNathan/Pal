@@ -148,6 +148,15 @@ def test_frozen_archive_preparation_contract_refuses_missing_native_stage_input(
         native_turn_table_factory(module)
 
 
+def test_reset_archive_contract_refuses_missing_native_preparation():
+    from pal.memory.native_turn_storage import native_turn_table_factory
+    module = SimpleNamespace(HISTORY_PAYLOAD_ENABLED=1, HISTORY_ROUND_ENABLED=1, HistoryTable=lambda *_: None,
+                             HISTORY_ARCHIVE_CHECKPOINT_ENABLED=7, HISTORY_FROZEN_ARCHIVE_ENABLED=2,
+                             HISTORY_ARCHIVE_REFERENCE_ENABLED=1, HISTORY_RESET_ARCHIVE_ENABLED=0)
+    with pytest.raises(RuntimeError, match="native reset archive preparation unavailable"):
+        native_turn_table_factory(module)
+
+
 def test_archive_refusal_is_not_a_checkpoint_save_failure(tmp_path, monkeypatch):
     instance = app(tmp_path)
     begin(instance)
@@ -492,3 +501,118 @@ def test_native_archive_rows_have_canonical_order_before_python(table_factory, u
     )
     from pal.memory.persistence.conversation import conversation_records
     assert raw == conversation_records(turns)
+
+
+def test_native_reset_archive_stages_exact_capture_before_clearing_history(
+    native_module, table_factory, tmp_path, monkeypatch,
+):
+    import json
+    from pal.memory.persistence.checkpoint import atomic_json
+    from pal.memory.persistence.native_archive_outbox import NativeArchiveOutbox
+    from pal.memory.persistence.native_archive_plan import NativeArchivePlanner
+    from pal.memory.persistence.native_archive_range import NativeArchiveBatchWriter
+    from pal.memory.persistence.native_journal import NativeMappedJournalStore
+    from pal.memory.persistence.owner import ResidentHistory, snapshot_references
+    from pal.shared.result_snapshot import ResultSnapshotRef
+
+    assert native_module.HISTORY_RESET_ARCHIVE_ENABLED == 1
+    memory = _memory(table_factory)
+    ref = ResultSnapshotRef("fixture-reference", "opaque-fixture-path", "digest", 1)
+    memory.l1_store.turns.append(L1TurnIR("reference-turn", (
+        LLMMessageIR(MessageRole.USER, (TextPartIR("another visible message"),),
+                     message_id="reference-message", semantic_kind="user_request",
+                     metadata={"result_snapshots": [ref.to_dict()]}),
+    ), L1TurnState.SETTLED))
+    memory.history_root.owner_state()
+    port = MemoryRuntimeStatePort(memory)
+    coordinator = RuntimeSnapshotCoordinator(SimpleNamespace(modules={"memory": SimpleNamespace(runtime_state_port=port)}))
+    expected = port.snapshot_state()
+    expected_rows = records_from_memory_payload(expected)
+    incarnation = expected["history_root"]["incarnation"]
+    owned = []
+    references = SimpleNamespace(new_owner=object, own=lambda _, values: owned.append(tuple(values)), release=lambda *_: None)
+    context = SimpleNamespace(require_port=lambda _: memory, execution_runtime=SimpleNamespace(result_snapshots=references))
+    journal = NativeMappedJournalStore(tmp_path, native_module)
+    outbox = NativeArchiveOutbox(tmp_path, native_module)
+    atomic_json(tmp_path / "data/core/history-layout.json", {"schema_version": 1, "phase": "done"})
+    owner = ResidentHistory(tmp_path, context, [], coordinator=coordinator, spec_hash=lambda: "spec",
+                            journal_store=journal, archive_planner=NativeArchivePlanner(native_module),
+                            archive_range_writer=NativeArchiveBatchWriter(tmp_path, native_module), archive_outbox=outbox)
+    def forbidden(*args, **kwargs):
+        pytest.fail("native reset materialized or reconstructed searchable archive rows")
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(owner, "_capture_archive", forbidden)
+            patch.setattr(owner.archives, "stage", forbidden)
+            patch.setattr("pal.memory.persistence.owner.records_from_memory_payload", forbidden)
+            patch.setattr("pal.memory.persistence.owner.finalize_native_archive_rows", forbidden)
+            def only_empty_recovery(snapshot):
+                if snapshot["modules"]["memory"]["payload"]["l1_turns"]:
+                    pytest.fail("native reset re-read complete recovery references")
+                return snapshot_references(snapshot)
+            patch.setattr("pal.memory.persistence.owner.snapshot_references", only_empty_recovery)
+            # The reset capture is native, but rollback's recovery payload
+            # intentionally retains the pre-existing portable representation.
+            with monkeypatch.context() as fail:
+                fail.setattr(owner.archives, "stage_prepared", lambda _: (_ for _ in ()).throw(OSError("stage refused")))
+                with pytest.raises(OSError, match="stage refused"):
+                    asyncio.run(owner.reset_async())
+            assert port.snapshot_state() == expected
+            assert not outbox.inventory()
+            actual_stage = owner.archives.stage_prepared
+            staged = []
+            def stage(prepared):
+                assert not isinstance(prepared, (str, bytes, list, tuple, dict))
+                actual_stage(prepared)
+                name, = outbox.inventory()
+                staged.append(outbox.read(name))
+            patch.setattr(owner.archives, "stage_prepared", stage)
+            reset = coordinator.reset
+            async def reset_after_receipt(reason):
+                assert len(staged) == 1
+                assert memory.history_root.owner_state()["incarnation"] == incarnation
+                return await reset(reason)
+            patch.setattr(coordinator, "reset", reset_after_receipt)
+            asyncio.run(owner.reset_async())
+        saved, = staged
+        assert saved["kind"] == "reset" and saved["source_incarnation"] == incarnation
+        operation = saved["operation_id"]
+        expected_batch_rows = [{**row, "conversation_id": incarnation, "archive_op_id": operation} for row in expected_rows]
+        assert saved["records"] == expected_batch_rows
+        assert saved["state"] == "prepared" and saved["range_task_version"] == 1
+        assert (ref,) in owned
+        assert port.snapshot_state()["l1_turns"] == []
+        assert port.snapshot_state()["history_root"]["incarnation"] != incarnation
+        assert not outbox.inventory()
+        lines = (tmp_path / "data/conversation-history/undated.jsonl").read_text().splitlines()
+        assert [json.loads(line) for line in lines[1:]] == expected_batch_rows
+    finally:
+        journal.close()
+
+
+def test_native_reset_archive_refusal_retains_same_recovery_capture(table_factory):
+    memory = _memory(table_factory, malformed=True)
+    memory.history_root.owner_state()
+    port = MemoryRuntimeStatePort(memory)
+    expected = port.snapshot_state()
+    payload, archive = port.snapshot_reset_archive_state("reset-fixture", "UTC")
+    assert payload == expected
+    assert archive is not None and archive.prepared is None and archive.legacy_rows is None
+    with pytest.raises(ValueError, match="invalid conversation reply ledger"):
+        archive.require_stage()
+
+
+def test_native_reset_archive_legacy_comparison_is_explicit(table_factory):
+    turns = tuple(L1TurnIR(f"legacy-{i}", (
+        LLMMessageIR(MessageRole.USER, (TextPartIR(f"legacy {i}"),),
+                     message_id=f"legacy-message-{i}", semantic_kind="user_request",
+                     metadata={"conversation_timestamp": stamp}),
+    ), L1TurnState.SETTLED) for i, stamp in enumerate((2, 1)))
+    store = L1TurnStore(turns, table_factory=table_factory)
+    result = store.capture_native_reset_archive(("reset-legacy", "incarnation", "UTC"))
+    assert result is not None
+    assert result.archive.require_stage() is None
+    assert result.archive.legacy_rows is not None
+    assert [row["timestamp"] for row in finalize_native_archive_rows(result.archive.legacy_rows)] == [1, 2]
+    assert msgpack.unpackb(result.history.payload, raw=False)["changed"]

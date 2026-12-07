@@ -24,6 +24,10 @@ bool truthy(Json const& value) {
   if(value.is_string()) return !value.get_ref<std::string const&>().empty();
   return !value.empty();
 }
+bool valid_row(Json const& row) {
+  return row.is_object() && row.contains("message_id") && row["message_id"].is_string() && row.contains("timestamp") && row.contains("redacted") &&
+         row["redacted"].is_boolean() && row.contains("text") && row["text"].is_string();
+}
 // Exact portable compact sorted JSON spelling for finite binary64.
 // Use shortest round-trip digits, with Python's fixed/exponent cutoffs.
 bool append_float(double value, std::string& out) {
@@ -155,9 +159,7 @@ Prepared prepare(Request request, Json rows) noexcept {
   query.timestamps.reserve(rows.size());
   bool all_known = !rows.empty(), legacy = false;
   for(auto const& row : rows) {
-    if(!row.is_object() || !row.contains("message_id") || !row["message_id"].is_string() || !row.contains("timestamp") || !row.contains("redacted") ||
-       !row["redacted"].is_boolean() || !row.contains("text") || !row["text"].is_string())
-      return {Code::invalid, {}, {}};
+    if(!valid_row(row)) return {Code::invalid, {}, {}};
     auto const& stamp = row["timestamp"];
     all_known &= truthy(stamp);
     legacy |= !stamp.is_string();
@@ -215,4 +217,34 @@ Prepared prepare(Request request, Json rows) noexcept {
   if(metadata.size() > transfer_limit) return {Code::limit, {}, {}};
   return {Code::ok, std::move(metadata), archive_outbox::PreparedBatch{std::move(request.operation), std::move(authored)}};
 }
+ResetPrepared prepare_reset(ResetRequest request, Json rows) noexcept {
+  if(request.operation.empty() || request.incarnation.empty() || request.timezone.empty() || !rows.is_array() || !valid_utf8(request.operation) ||
+     !valid_utf8(request.incarnation) || !valid_utf8(request.timezone))
+    return {Code::invalid, {}, {}};
+  bool all_known = !rows.empty(), legacy = false;
+  for(auto const& row : rows) {
+    if(!valid_row(row)) return {Code::invalid, {}, {}};
+    auto const& stamp = row["timestamp"];
+    all_known &= truthy(stamp);
+    legacy |= !stamp.is_string();
+  }
+  if(all_known && legacy) {
+    auto encoded = rows.dump();
+    if(encoded.size() > transfer_limit) return {Code::limit, {}, {}};
+    return {Code::legacy_comparison, {}, std::move(encoded)};
+  }
+  for(auto& row : rows) {
+    row["conversation_id"] = request.incarnation;
+    row["archive_op_id"] = request.operation;
+  }
+  Json batch{{"operation_id", request.operation},
+             {"kind", "reset"},
+             {"source_incarnation", request.incarnation},
+             {"timezone", request.timezone},
+             {"records", std::move(rows)}};
+  std::string authored;
+  if(!append_canonical(batch, authored)) return {authored.size() > transfer_limit ? Code::limit : Code::invalid, {}, {}};
+  return {Code::ok, archive_outbox::PreparedBatch{std::move(request.operation), std::move(authored)}, {}};
+}
+
 }

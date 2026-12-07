@@ -155,9 +155,30 @@ class NativeArchiveCapture:
     archive: NativeArchiveRows
 
 
+@dataclass(frozen=True)
+class NativeResetArchive:
+    code: int
+    diagnostic: str
+    prepared: object | None
+    legacy_rows: list[dict[str, Any]] | None = None
+    references: tuple[ResultSnapshotRef, ...] = ()
+
+    def require_stage(self) -> object | None:
+        if self.code != 0 or (self.prepared is None) == (self.legacy_rows is None):
+            raise ValueError(f"native reset archive preparation refused ({self.code}): {self.diagnostic}")
+        return self.prepared
+
+
+@dataclass(frozen=True)
+class NativeResetArchiveCapture:
+    history: NativeHistoryCapture
+    archive: NativeResetArchive
+
+
 class RuntimeSnapshotCoordinatorPort(Protocol):
     async def snapshot(self, identity: RuntimeSnapshotIdentity) -> dict[str, Any]: ...
     async def snapshot_archive(self, identity: RuntimeSnapshotIdentity) -> tuple[dict[str, Any], NativeArchiveRows | None]: ...
+    async def snapshot_reset_archive(self, identity: RuntimeSnapshotIdentity, operation: str, timezone: str) -> tuple[dict[str, Any], NativeResetArchive | None]: ...
     async def snapshot_native_history(self, identity: RuntimeSnapshotIdentity, prior: HistoryCursor) -> tuple[dict[str, Any], NativeHistoryCapture]: ...
     async def snapshot_native_archive(self, identity: RuntimeSnapshotIdentity, prior: HistoryCursor) -> tuple[dict[str, Any], NativeArchiveCapture]: ...
     async def restore(self, snapshot: Mapping[str, Any]) -> None: ...

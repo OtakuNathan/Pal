@@ -99,6 +99,9 @@ public:
   auto checkpoint(::pal::native_v1::history::CheckpointCursor prior) {
     return write_owner([prior = std::move(prior)](Table& table) mutable { return table.checkpoint(std::move(prior)); });
   }
+  auto checkpoint_reset_archive(::pal::native_v1::persistence::archive_reference::ResetRequest request) {
+    return write_owner([request = std::move(request)](Table& table) mutable { return table.checkpoint_reset_archive(std::move(request)); });
+  }
   auto checkpoint_archive(::pal::native_v1::history::CheckpointCursor prior, bool identities_only) {
     return write_owner(
         [prior = std::move(prior), identities_only](Table& table) mutable { return table.checkpoint_archive(std::move(prior), identities_only); });

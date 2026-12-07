@@ -109,6 +109,27 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableCheckpo
     return out.release();
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::persistence::archive_reference::ResetRequest> {
+  using Value = ::pal::native_v1::persistence::archive_reference::ResetRequest;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    auto fields = table_py_detail::route_strings(ctx, raw);
+    if(!fields || fields->size() != 3) return {};
+    return Value{std::move((*fields)[0]), std::move((*fields)[1]), std::move((*fields)[2])};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::history::TableResetArchiveCheckpoint> {
+  using Value = ::pal::native_v1::history::TableResetArchiveCheckpoint;
+  static PyObject* to(context_t& ctx, Value value) {
+    using namespace ::pal::native_v1::history;
+    auto* prepared = value.batch
+                         ? history_py_detail::checked(converter<::pal::native_v1::persistence::archive_outbox::PreparedBatch>::to(ctx, std::move(*value.batch)))
+                         : Py_NewRef(Py_None);
+    auto archive = history_py_detail::checked(Py_BuildValue("(iNNN)", static_cast<int>(value.archive_outcome.code),
+                                                            table_py_detail::diagnostic(ctx, value.archive_outcome),
+                                                            converter<std::string>::to(ctx, std::move(value.legacy_rows)), prepared));
+    return history_py_detail::checked(Py_BuildValue("(NN)", converter<TableCheckpoint>::to(ctx, value.checkpoint), archive));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::TableArchiveCheckpoint> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableArchiveCheckpoint value) {
     using namespace ::pal::native_v1::history;

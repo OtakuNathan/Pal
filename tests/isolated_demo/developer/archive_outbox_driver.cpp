@@ -68,9 +68,18 @@ int main() {
     check(names.size() == 1);
     auto stored = Json::parse(receiver.read(names.front()).records.front().plaintext, nullptr, false);
     check(stored["records"][0]["archive_op_id"] == "reference" && stored["records"][0]["conversation_id"] == "incarnation");
+    auto reset = reference::prepare_reset({"reset-opaque", "incarnation", "UTC"}, rows);
+    check(reset.code == reference::Code::ok && reset.batch.has_value() && reset.legacy_rows.empty());
+    check(receiver.stage_prepared({*reset.batch, true}).extent == Extent::committed);
+    check(receiver.stage_prepared({*reset.batch, true}).extent == Extent::committed);
+    auto reset_record = Json::parse(receiver.read(fingerprint("reset-opaque") + ".json").records.front().plaintext, nullptr, false);
+    check(reset_record["kind"] == "reset" && reset_record["source_incarnation"] == "incarnation" && !reset_record.contains("source_stamp") &&
+          reset_record["records"][0]["archive_op_id"] == "reset-opaque");
     request.timezone = "Invalid/Zone";
     check(reference::prepare(request, rows).code == reference::Code::invalid_zone);
     rows[0]["timestamp"] = 2;
+    auto legacy_reset = reference::prepare_reset({"reset-legacy", "incarnation", "UTC"}, rows);
+    check(legacy_reset.code == reference::Code::legacy_comparison && !legacy_reset.batch && !legacy_reset.legacy_rows.empty());
     check(reference::prepare(request, std::move(rows)).code == reference::Code::legacy_comparison);
   }
   Fixture fixture;

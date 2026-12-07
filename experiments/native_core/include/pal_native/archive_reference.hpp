@@ -17,4 +17,15 @@ struct Prepared {
 // Rows are the detached, finalized native visibility projection. This
 // operation authors only the searchable archive and its lookup metadata.
 [[nodiscard]] Prepared prepare(Request request, nlohmann::ordered_json rows) noexcept;
+struct ResetRequest {
+  std::string operation, incarnation, timezone;
+};
+struct ResetPrepared {
+  Code code{};
+  std::optional<archive_outbox::PreparedBatch> batch;
+  std::string legacy_rows;
+};
+// Reset needs no calendar preview; it binds the same finalized rows to
+// the old incarnation and defers all date work to authenticated publication.
+[[nodiscard]] ResetPrepared prepare_reset(ResetRequest request, nlohmann::ordered_json rows) noexcept;
 }

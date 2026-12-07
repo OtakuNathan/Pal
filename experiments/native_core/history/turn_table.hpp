@@ -9,6 +9,7 @@
 #include "round_phase.hpp"
 #include "submission.hpp"
 #include "archive_projection.hpp"
+#include "pal_native/archive_reference.hpp"
 #include "frozen_text_stamp.hpp"
 #include "interjection.hpp"
 #include "replay_repair_loader.hpp"
@@ -53,6 +54,12 @@ struct TableArchiveCheckpoint {
   std::string archive_identities{};
   std::size_t index_projected{}, index_reused{};
   bool index_cache_hit{};
+};
+struct TableResetArchiveCheckpoint {
+  TableCheckpoint checkpoint;
+  TableOutcome archive_outcome;
+  std::optional<persistence::archive_outbox::PreparedBatch> batch{};
+  std::string legacy_rows{};
 };
 struct TableCutExtent {
   TableOutcome outcome;
@@ -2388,10 +2395,46 @@ public:
   }
   // Both detached views are captured in one native owner call. No caller
   // reconstitutes a history IR or observes a later turn between the views.
+  // Shared full projection for detached diagnostic rows and reset staging.
+  // Index-only reconciliation still never creates a body.
+  [[nodiscard]] std::variant<ArchiveProjection, TableOutcome> project_complete_archive() {
+    ArchiveProjection projection;
+    projection.compact_ids.emplace();
+    for(auto& record : current_.records) {
+      auto visible = visible_series(record);
+      if(auto* error = std::get_if<TableOutcome>(&visible)) return *error;
+      auto series = std::move(std::get<MessageSeries>(visible));
+      auto extent = series->size();
+      auto outcome = project_archive_turn(projection, record.turn.id, record.turn.metadata, {std::move(series), 0, extent, {}});
+      if(!outcome) return outcome;
+    }
+    auto finalized = projection.finalize();
+    if(!finalized) return finalized;
+    return projection;
+  }
+  [[nodiscard]] TableResetArchiveCheckpoint checkpoint_reset_archive(persistence::archive_reference::ResetRequest request) {
+    auto captured = checkpoint({});
+    if(!captured.outcome) return {std::move(captured), {TableCode::invalid, "checkpoint capture refused"}};
+    auto projected = project_complete_archive();
+    if(auto* error = std::get_if<TableOutcome>(&projected)) return {std::move(captured), *error};
+    auto prepared = persistence::archive_reference::prepare_reset(std::move(request), std::move(std::get<ArchiveProjection>(projected).rows));
+    using Code = persistence::archive_reference::Code;
+    if(prepared.code == Code::ok) return {std::move(captured), {}, std::move(prepared.batch), {}};
+    if(prepared.code == Code::legacy_comparison) return {std::move(captured), {}, {}, std::move(prepared.legacy_rows)};
+    return {std::move(captured), {prepared.code == Code::limit ? TableCode::limit : TableCode::schema, "reset archive preparation refused"}};
+  }
   [[nodiscard]] TableArchiveCheckpoint checkpoint_archive(CheckpointCursor prior, bool identities_only) {
     auto captured = checkpoint(std::move(prior));
     if(!captured.outcome) return {std::move(captured), {TableCode::invalid, "checkpoint capture refused"}, {}};
-    if(identities_only && merged_archive_index_) {
+    if(!identities_only) {
+      auto projected = project_complete_archive();
+      if(auto* error = std::get_if<TableOutcome>(&projected)) return {std::move(captured), *error, {}};
+      auto projection = std::move(std::get<ArchiveProjection>(projected));
+      auto encoded = projection.rows.dump();
+      if(encoded.size() > 256ull * 1024 * 1024) return {std::move(captured), {TableCode::limit, "archive capture exceeds transfer bound"}, {}};
+      return {std::move(captured), {}, std::move(encoded), {projection.compact_ids->begin(), projection.compact_ids->end()}};
+    }
+    if(merged_archive_index_) {
       if(merged_archive_index_->keys == captured.cursor.keys) {
         auto reused = captured.cursor.keys.size();
         return {std::move(captured), {}, {}, merged_archive_index_->compact_ids, merged_archive_index_->encoded, 0, reused, true};
@@ -2401,72 +2444,50 @@ public:
     }
     ArchiveProjection projection;
     projection.compact_ids.emplace();
-    projection.identities_only = identities_only;
+    projection.identities_only = true;
     std::size_t projected = 0, reused = 0;
     for(auto& record : current_.records) {
-      if(identities_only) {
-        if(!record.archive_index || record.archive_index->token != record.token) {
-          auto visible = visible_series(record);
-          if(auto* error = std::get_if<TableOutcome>(&visible)) return {std::move(captured), *error, {}};
-          auto series = std::move(std::get<MessageSeries>(visible));
-          auto extent = series->size();
-          ArchiveProjection one;
-          one.identities_only = true;
-          one.compact_ids.emplace();
-          auto outcome = project_archive_turn(one, record.turn.id, record.turn.metadata, {std::move(series), 0, extent, {}});
-          if(!outcome) return {std::move(captured), outcome, {}};
-          record.archive_index = std::make_unique<ArchiveRecordIndex>(
-              ArchiveRecordIndex{record.token, std::move(one.identities), {one.compact_ids->begin(), one.compact_ids->end()}});
-          ++projected;
-        } else ++reused;
-        // Global first-occurrence order is recomposed from record facts.
-        // The record owner retains the small immutable derived cache.
-        for(auto const& item : record.archive_index->identities) projection.emit_identity(item.id, item.timestamp);
-        projection.compact_ids->insert(record.archive_index->compact_ids.begin(), record.archive_index->compact_ids.end());
-        continue;
-      }
-      auto visible = visible_series(record);
-      if(auto* error = std::get_if<TableOutcome>(&visible)) return {std::move(captured), *error, {}};
-      auto series = std::move(std::get<MessageSeries>(visible));
-      auto extent = series->size();
-      auto outcome = project_archive_turn(projection, record.turn.id, record.turn.metadata, {std::move(series), 0, extent, {}});
-      if(!outcome) return {std::move(captured), outcome, {}};
+      if(!record.archive_index || record.archive_index->token != record.token) {
+        auto visible = visible_series(record);
+        if(auto* error = std::get_if<TableOutcome>(&visible)) return {std::move(captured), *error, {}};
+        auto series = std::move(std::get<MessageSeries>(visible));
+        auto extent = series->size();
+        ArchiveProjection one;
+        one.identities_only = true;
+        one.compact_ids.emplace();
+        auto outcome = project_archive_turn(one, record.turn.id, record.turn.metadata, {std::move(series), 0, extent, {}});
+        if(!outcome) return {std::move(captured), outcome, {}};
+        record.archive_index = std::make_unique<ArchiveRecordIndex>(
+            ArchiveRecordIndex{record.token, std::move(one.identities), {one.compact_ids->begin(), one.compact_ids->end()}});
+        ++projected;
+      } else ++reused;
+      // Global first-occurrence order is recomposed from record facts.
+      // The record owner retains the small immutable derived cache.
+      for(auto const& item : record.archive_index->identities) projection.emit_identity(item.id, item.timestamp);
+      projection.compact_ids->insert(record.archive_index->compact_ids.begin(), record.archive_index->compact_ids.end());
     }
     auto indices = ir::Json::array();
-    if(identities_only) {
-      indices.get_ref<ir::Json::array_t&>().reserve(projection.identities.size());
-      for(auto& item : projection.identities) indices.push_back(ir::Json::array({std::move(item.id), std::move(item.timestamp)}));
-    } else {
-      auto finalized = projection.finalize();
-      if(!finalized) return {std::move(captured), finalized, {}};
-    }
-    auto encoded = identities_only ? indices.dump() : projection.rows.dump();
+    indices.get_ref<ir::Json::array_t&>().reserve(projection.identities.size());
+    for(auto& item : projection.identities) indices.push_back(ir::Json::array({std::move(item.id), std::move(item.timestamp)}));
+    auto encoded = indices.dump();
     if(encoded.size() > 256ull * 1024 * 1024) return {std::move(captured), {TableCode::limit, "archive capture exceeds transfer bound"}, {}};
     std::vector<std::string> compact_ids{projection.compact_ids->begin(), projection.compact_ids->end()};
-    if(identities_only) {
-      // Cap the extra detached cache, including key/ID storage. Large
-      // indices still produce identical receipts without retention.
-      auto remaining = max_merged_archive_cache_bytes;
-      auto charge = [&](std::size_t bytes) {
-        if(bytes > remaining) return false;
-        remaining -= bytes;
-        return true;
-      };
-      auto fits = charge(sizeof(MergedArchiveIndex)) && charge(encoded.size());
-      for(auto const& key : captured.cursor.keys)
-        if(fits) fits = charge(sizeof(TurnKey)) && charge(key.id.size());
-      for(auto const& id : compact_ids)
-        if(fits) fits = charge(sizeof(std::string)) && charge(id.size());
-      if(fits) merged_archive_index_.emplace(MergedArchiveIndex{captured.cursor.keys, encoded, compact_ids});
-    }
-    return {std::move(captured),
-            {},
-            identities_only ? std::string{} : std::move(encoded),
-            std::move(compact_ids),
-            identities_only ? std::move(encoded) : std::string{},
-            projected,
-            reused,
-            false};
+    // Cap the extra detached cache, including key/ID storage. Large
+    // indices still produce identical receipts without retention.
+    auto remaining = max_merged_archive_cache_bytes;
+    auto charge = [&](std::size_t bytes) {
+      if(bytes > remaining) return false;
+      remaining -= bytes;
+      return true;
+    };
+    auto fits = charge(sizeof(MergedArchiveIndex)) && charge(encoded.size());
+    for(auto const& key : captured.cursor.keys)
+      if(fits) fits = charge(sizeof(TurnKey)) && charge(key.id.size());
+    for(auto const& id : compact_ids)
+      if(fits) fits = charge(sizeof(std::string)) && charge(id.size());
+    if(fits) merged_archive_index_.emplace(MergedArchiveIndex{captured.cursor.keys, encoded, compact_ids});
+
+    return {std::move(captured), {}, {}, std::move(compact_ids), std::move(encoded), projected, reused, false};
   }
   [[nodiscard]] TablePosition restrict_compact_cut(FrozenSpanPin pin, SubmissionPosition floor) const {
     if(!pin.value) return {{TableCode::invalid, "missing frozen compact span"}};

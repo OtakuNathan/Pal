@@ -328,6 +328,9 @@ BEGIN_CLASS(pal_live, HistoryTable)
     BEGIN_MEMBER_CALLABLE_GROUP(checkpoint)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableCheckpoint, ::pal::native_v1::history::CheckpointCursor)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(checkpoint_reset_archive)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableResetArchiveCheckpoint, ::pal::native_v1::persistence::archive_reference::ResetRequest)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(checkpoint_archive)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::TableArchiveCheckpoint, ::pal::native_v1::history::CheckpointCursor, bool)
     END_MEMBER_CALLABLE_GROUP

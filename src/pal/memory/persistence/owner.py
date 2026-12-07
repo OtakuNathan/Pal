@@ -313,22 +313,36 @@ class ResidentHistory:
             for turn_id in self._streams.pending():
                 self.finish_partial_stream(turn_id)
             coordinator = self.coordinator
-            before, archive_rows = await self._capture_archive("before_reset")
+            operation_id = "reset-" + uuid4().hex
+            prepared_reset = None
+            archive_rows = None
+            if self.archives.native_preparation:
+                before, prepared_reset = await coordinator.snapshot_reset_archive(
+                    self._capture_identity("before_reset"), operation_id, str(self.text_store.timezone))
+            else:
+                before, archive_rows = await self._capture_archive("before_reset")
             snapshots = self.context.execution_runtime.result_snapshots
             owner = snapshots.new_owner()
-            snapshots.own(owner, snapshot_references(before))
+            snapshots.own(owner, prepared_reset.references if prepared_reset is not None else snapshot_references(before))
             previous_sequence = self.store.sequence
-            operation_id = "reset-" + uuid4().hex
             reset_started = False
             try:
                 payload = before["modules"]["memory"]["payload"]
                 incarnation = payload["history_root"]["incarnation"]
-                await asyncio.to_thread(self.archives.stage, {
-                    "operation_id": operation_id, "kind": "reset", "source_incarnation": incarnation,
-                    "timezone": str(self.text_store.timezone),
-                    "records": [{**row, "conversation_id": incarnation, "archive_op_id": operation_id}
-                                for row in (records_from_memory_payload(payload) if archive_rows is None else finalize_native_archive_rows(archive_rows.require_rows()))],
-                })
+                prepared = prepared_reset.require_stage() if prepared_reset is not None else None
+                if prepared is not None:
+                    await asyncio.to_thread(self.archives.stage_prepared, prepared)
+                else:
+                    if prepared_reset is not None:
+                        assert prepared_reset.legacy_rows is not None
+                        rows = finalize_native_archive_rows(prepared_reset.legacy_rows)
+                    else:
+                        rows = records_from_memory_payload(payload) if archive_rows is None else finalize_native_archive_rows(archive_rows.require_rows())
+                    await asyncio.to_thread(self.archives.stage, {
+                        "operation_id": operation_id, "kind": "reset", "source_incarnation": incarnation,
+                        "timezone": str(self.text_store.timezone),
+                        "records": [{**row, "conversation_id": incarnation, "archive_op_id": operation_id} for row in rows],
+                    })
                 reset_started = True
                 await coordinator.reset("soft_reset")
                 empty = await self._capture("reset")

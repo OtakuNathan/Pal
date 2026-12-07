@@ -27,7 +27,7 @@ from pal.shared.json_values import thaw_json
 from pal.shared.result_snapshot import NativeHistoryReplacementFacts, NativeHistoryReferenceFacts, ResultSnapshotRef, turn_snapshot_refs
 from pal.shared.tool_protocol import EffectOutcome, ToolContextMessageIR, ToolResultIR, ToolSuccessHint
 from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind
-from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture, NativeArchiveCapture, NativeArchiveRows
+from pal.memory.persistence.contracts import HistoryCursor, NativeHistoryCapture, NativeArchiveCapture, NativeArchiveRows, NativeResetArchive, NativeResetArchiveCapture
 from pal.memory.native_selection import NativeActiveMetadata, NativeActiveRead, NativeActiveSelection, NativeActiveTurn, NativeSelectedTurn, NativeSettledHistory
 from pal.memory.native_ingress import InterjectionMemberWire, _interjection_member, _metadata_payload, _plain_user_text
 from pal.memory.native_prompt_inputs import PromptPlanWire, encode_candidate, encode_checklist, encode_stable, _encode_message
@@ -197,6 +197,7 @@ class NativeTableBinding(Protocol):
     def restored_cut_extent(self, position: int, include_boundary: bool) -> tuple[int, str, int, int]: ...
     def prepare_restored_root(self, original: tuple[str, ...], payload: str) -> tuple[int, str, StampTuple | None]: ...
     def checkpoint(self, prior: HistoryCursor) -> tuple[int, str, int, tuple[tuple[str, int], ...], bytes, str]: ...
+    def checkpoint_reset_archive(self, request: tuple[str, str, str]) -> tuple[tuple[int, str, int, tuple[tuple[str, int], ...], bytes, str], tuple[int, str, str, object | None]]: ...
     def checkpoint_archive(self, prior: HistoryCursor, identities_only: bool) -> tuple[tuple[int, str, int, tuple[tuple[str, int], ...], bytes, str], tuple[int, str, str, tuple[str, ...], str, int, int, bool]]: ...
     def index(self) -> tuple[int, str, tuple[tuple[str, int], ...]]: ...
     def is_active(self, turn_id: str) -> tuple[int, str, bool]: ...
@@ -284,6 +285,7 @@ class NativeTableModule(Protocol):
     HISTORY_ARCHIVE_CHECKPOINT_ENABLED: int
     HISTORY_FROZEN_ARCHIVE_ENABLED: int
     HISTORY_ARCHIVE_REFERENCE_ENABLED: int
+    HISTORY_RESET_ARCHIVE_ENABLED: int
     read_frozen_archive: Callable[[object], tuple[int, str, str]]
     prepare_frozen_archive: Callable[[object, tuple[str, str, str, str, str]], tuple[int, str, bool, str, object | None]]
     read_frozen_turn: Callable[[object, int], tuple[int, str, str]]
@@ -1192,6 +1194,26 @@ class NativeTurnTable(SnapshotReferenceSource, CompactReferenceSource, EffortHis
     def checkpoint_native(self, prior: HistoryCursor) -> NativeHistoryCapture:
         return self._checkpoint_receipt(self._native.checkpoint(prior))
 
+    def checkpoint_reset_archive(self, request: tuple[str, str, str]) -> NativeResetArchiveCapture:
+        receipt, (code, diagnostic, raw_legacy, prepared) = self._native.checkpoint_reset_archive(request)
+        capture = self._checkpoint_receipt(receipt)
+        legacy = None
+        if code == TableCode.OK:
+            if raw_legacy:
+                try:
+                    decoded = json.loads(raw_legacy)
+                except (ValueError, TypeError):
+                    decoded = None
+                if prepared is not None or not isinstance(decoded, list) or not all(_archive_row(row) for row in decoded):
+                    code, diagnostic = TableCode.INVALID, "invalid native reset archive legacy receipt"
+                else:
+                    legacy = decoded
+            elif prepared is None:
+                code, diagnostic = TableCode.INVALID, "native reset archive omitted preparation"
+        if code != TableCode.OK:
+            prepared, legacy = None, None
+        return NativeResetArchiveCapture(capture, NativeResetArchive(code, diagnostic, prepared, legacy, capture.references))
+
     def checkpoint_archive(self, prior: HistoryCursor, identities_only: bool) -> NativeArchiveCapture | None:
         if not self._archive_checkpoint:
             return None
@@ -1752,6 +1774,8 @@ def native_turn_table_factory(module: object) -> TurnTableFactory:
         raise RuntimeError("unsupported native frozen archive receipt version")
     if getattr(binding, "HISTORY_ARCHIVE_REFERENCE_ENABLED", 0) != 1:
         raise RuntimeError("native frozen archive preparation unavailable")
+    if getattr(binding, "HISTORY_RESET_ARCHIVE_ENABLED", 0) != 1:
+        raise RuntimeError("native reset archive preparation unavailable")
     try:
         projection_facts = binding.HISTORY_PROJECTION_FACTS_ENABLED == 1
     except AttributeError:
