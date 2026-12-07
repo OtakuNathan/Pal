@@ -218,6 +218,9 @@ inline bool message_equal_with(ir::Message const& a, ir::Message const& b, Equal
            conversation_equal(a.owner.conversation.origin, b.owner.conversation.origin, equal) &&
            conversation_equal(a.owner.conversation.timestamp, b.owner.conversation.timestamp, equal) &&
            conversation_equal(a.owner.conversation.continuity_id, b.owner.conversation.continuity_id, equal) &&
+           a.owner.conversation.prompt.fields.size() == b.owner.conversation.prompt.fields.size() &&
+           std::equal(a.owner.conversation.prompt.fields.begin(), a.owner.conversation.prompt.fields.end(), b.owner.conversation.prompt.fields.begin(),
+                      [&](auto const& x, auto const& y) { return x.field == y.field && conversation_equal(x.value, y.value, equal); }) &&
            optional_equal(a.owner.conversation.legacy_sender, b.owner.conversation.legacy_sender, equal) &&
            optional_equal(a.owner.conversation.source_metadata, b.owner.conversation.source_metadata, equal) &&
            optional_equal(a.owner.conversation.legacy_control, b.owner.conversation.legacy_control, equal) &&

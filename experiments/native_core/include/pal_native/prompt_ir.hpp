@@ -154,6 +154,33 @@ inline bool text_summary_document_field(std::string_view key) noexcept {
   return key == "summary" || key == "continuity" || key == "memory_candidates" || key == "compaction_diagnostics";
 }
 inline bool text_summary_field(std::string_view key) noexcept { return key == "schema" || key == "kind" || text_summary_document_field(key); }
+// Historical display provenance, never a source of instruction or tool
+// authority. Non-string legacy spellings remain lossless archival values.
+enum class PromptProvenanceField { skill_id, skill_title, provider, section, title };
+struct PromptProvenanceAnnotation {
+  PromptProvenanceField field;
+  ConversationAnnotation value;
+};
+inline constexpr char const* prompt_provenance_key(PromptProvenanceField field) noexcept {
+  switch(field) {
+  case PromptProvenanceField::skill_id:
+    return "skill_id";
+  case PromptProvenanceField::skill_title:
+    return "title";
+  case PromptProvenanceField::provider:
+    return "source_provider";
+  case PromptProvenanceField::section:
+    return "source_section";
+  case PromptProvenanceField::title:
+    return "source_title";
+  }
+  return nullptr;
+}
+struct PromptProvenanceRecord {
+  // Most messages have no prompt provenance; allocate only when present.
+  std::vector<PromptProvenanceAnnotation> fields;
+  [[nodiscard]] bool present() const noexcept { return !fields.empty(); }
+};
 struct ConversationRecord {
   ConversationAnnotation origin, timestamp, continuity_id;
   InterjectionSources sources;
@@ -162,9 +189,10 @@ struct ConversationRecord {
   std::optional<Json> legacy_sender, source_metadata, legacy_control;
   SummaryArchiveReference archive_reference;
   std::optional<TextSummaryRecord> text_summary;
+  PromptProvenanceRecord prompt;
   [[nodiscard]] bool present() const noexcept {
     return origin.index() != 0 || timestamp.index() != 0 || continuity_id.index() != 0 || sources.index() != 0 || legacy_sender || source_metadata ||
-           legacy_control || archive_reference.index() != 0 || text_summary;
+           legacy_control || archive_reference.index() != 0 || text_summary || prompt.present();
   }
 };
 inline ConversationAnnotation conversation_annotation(Json value) {
@@ -243,6 +271,8 @@ inline void export_conversation_record(Json& fields, ConversationRecord const& r
   if(record.source_metadata) fields["source_metadata"] = *record.source_metadata;
   if(record.legacy_control) fields["control_payload"] = *record.legacy_control;
   export_summary_archive_reference(fields, record.archive_reference);
+  for(auto const& annotation : record.prompt.fields)
+    if(auto key = prompt_provenance_key(annotation.field)) export_conversation_annotation(fields, key, annotation.value);
   if(record.text_summary) {
     fields["schema"] = text_summary_schema;
     fields["kind"] = record.text_summary->kind == TextSummaryKind::pal ? "pal" : "bunshin";
@@ -287,6 +317,9 @@ inline SemanticLocal semantic_local_kind(Message const& message) noexcept {
     return SemanticLocal::none;
   return SemanticLocal::text_summary;
 }
+inline bool prompt_provenance_kind(std::string_view kind) noexcept {
+  return kind == "runtime_context_skill" || kind == "pal_prompt_context" || kind == "reference";
+}
 // The legacy metadata map is the input of this converter only.
 inline Status import_conversation_record(Message& message) {
   auto import = [&](char const* key, ConversationAnnotation& destination) -> Status {
@@ -300,6 +333,26 @@ inline Status import_conversation_record(Message& message) {
   if(auto error = import("conversation_origin", message.owner.conversation.origin)) return error;
   if(auto error = import("conversation_timestamp", message.owner.conversation.timestamp)) return error;
   if(auto error = import("continuity_id", message.owner.conversation.continuity_id)) return error;
+  auto& prompt = message.owner.conversation.prompt.fields;
+  auto import_prompt = [&](PromptProvenanceField field) -> Status {
+    auto found = message.metadata.find(prompt_provenance_key(field));
+    if(found == message.metadata.end()) return {};
+    if(std::any_of(prompt.begin(), prompt.end(), [field](auto const& entry) { return entry.field == field; }))
+      return Error{ErrorKind::schema, "duplicate prompt provenance record"};
+    prompt.push_back({field, conversation_annotation(std::move(*found))});
+    message.metadata.erase(found);
+    return {};
+  };
+  if(message.semantic_kind == "runtime_context_skill") {
+    if(auto error = import_prompt(PromptProvenanceField::skill_id)) return error;
+    if(auto error = import_prompt(PromptProvenanceField::skill_title)) return error;
+  }
+  if(prompt_provenance_kind(message.semantic_kind)) {
+    if(auto error = import_prompt(PromptProvenanceField::provider)) return error;
+    if(auto error = import_prompt(PromptProvenanceField::section)) return error;
+    if(auto error = import_prompt(PromptProvenanceField::title)) return error;
+  }
+  std::sort(prompt.begin(), prompt.end(), [](auto const& a, auto const& b) { return a.field < b.field; });
   auto import_legacy = [&](char const* key, std::optional<Json>& destination) -> Status {
     auto found = message.metadata.find(key);
     if(found == message.metadata.end()) return {};
@@ -639,6 +692,19 @@ struct MessageView {
     return metadata.read_message([](Message const& message) {
       return !message.owner.provider_diagnostics ||
              (message.role == Role::assistant && message.owner.provider_diagnostics->is_object() && !message.metadata.contains("provider_response_metadata"));
+    });
+  }
+  [[nodiscard]] bool valid_owner_prompt_provenance() const noexcept {
+    return metadata.read_message([](Message const& message) {
+      std::optional<PromptProvenanceField> prior;
+      for(auto const& entry : message.owner.conversation.prompt.fields) {
+        auto key = prompt_provenance_key(entry.field);
+        if(!key || entry.value.index() == 0 || (prior && entry.field <= *prior) || message.metadata.contains(key)) return false;
+        bool skill = entry.field == PromptProvenanceField::skill_id || entry.field == PromptProvenanceField::skill_title;
+        if(skill ? message.semantic_kind != "runtime_context_skill" : !prompt_provenance_kind(message.semantic_kind)) return false;
+        prior = entry.field;
+      }
+      return true;
     });
   }
   [[nodiscard]] bool valid_owner_summary() const noexcept {

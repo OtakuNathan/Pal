@@ -245,6 +245,35 @@ def test_unclassified_summary_document_remains_unmodified(driver):
         assert run(driver, "messages", [record]) == [record]
 
 
+@pytest.mark.parametrize("kind,owned", [
+    ("runtime_context_skill", {"skill_id", "title", "source_provider", "source_section", "source_title"}),
+    ("pal_prompt_context", {"source_provider", "source_section", "source_title"}),
+    ("reference", {"source_provider", "source_section", "source_title"}),
+    ("ordinary", set()),
+])
+@pytest.mark.parametrize("metadata", [
+    {"skill_id": "example", "title": "例", "source_provider": "module", "source_section": "scope", "source_title": ""},
+    {"skill_id": None, "title": ["legacy"], "source_provider": {"old": 2**64 - 1}, "source_section": False, "source_title": 0},
+    {"skill_id": "example", "unknown_record": {"value": True}},
+])
+def test_prompt_provenance_detached_losslessly(driver, kind, owned, metadata):
+    msg = LLMMessageIR(MessageRole.USER, (TextPartIR("same text"),), message_id="prompt", semantic_kind=kind)
+    base = message_to_payload(msg)
+    record = {**base, "metadata": metadata}
+    result = run(driver, "prompt_provenance_owner", [record])
+    assert result == [{"metadata": {k: v for k, v in metadata.items() if k not in owned},
+                       "record": {k: v for k, v in metadata.items() if k in owned}}]
+    assert run(driver, "messages", [record]) == [record]
+    request = request_to_payload(LLMRequestIR((msg,), (), GenerationPolicyIR(128)))
+    # Unclassified legacy metadata remains in the explicit semantic-record
+    # envelope; the trusted model projection is separately tested.
+    request["messages"][0]["metadata"] = {k: v for k, v in metadata.items() if k not in owned}
+    expected = run(driver, "semantic_request", request)
+    request["messages"][0] = record
+    assert run(driver, "request", request) == request
+    assert run(driver, "semantic_request", request) == expected
+
+
 def test_native_boundary_rejects_invalid_authority_and_numeric_loss(driver):
     source = message_to_payload(messages()[3]); source["role"] = "user"
     run(driver, "messages", [source], valid=False)

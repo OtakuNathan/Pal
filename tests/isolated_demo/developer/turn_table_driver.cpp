@@ -1041,6 +1041,27 @@ void summary_owner_equality() {
   check(message_equal_with(original, changed, json_equal, json_equal, MessageEquality::model));
   check(message_equal(original, original));
 }
+void prompt_provenance_owner_equality() {
+  using namespace submission_detail;
+  ir::Message message;
+  message.role = ir::Role::user;
+  message.semantic_kind = "runtime_context_skill";
+  message.message_id = "skill";
+  message.parts.emplace_back(ir::Text{"same rendered skill body"});
+  message.metadata = {{"skill_id", "example"}, {"title", "Title"}, {"source_provider", "module"}, {"source_section", "context"}, {"source_title", "Source"}};
+  auto sealed = ir::NativeValues::seal_messages({std::move(message)});
+  check(std::holds_alternative<ir::MessageBatch>(sealed));
+  auto const original = std::get<ir::MessageBatch>(std::move(sealed))->front();
+  check(original.metadata.empty() && original.owner.conversation.prompt.present());
+  auto changed = original;
+  changed.owner.conversation.prompt.fields.front().value = std::string("different");
+  check(!message_equal(original, changed) && !frozen_message_equal(original, changed));
+  check(message_equal_with(original, changed, json_equal, json_equal, MessageEquality::model));
+  changed = original;
+  changed.owner.conversation.prompt.fields.back().value = ir::Json(nullptr);
+  check(!message_equal(original, changed) && !frozen_message_equal(original, changed));
+  check(message_equal_with(original, changed, json_equal, json_equal, MessageEquality::model));
+}
 void restored_stamp_contract() {
   TurnTable table;
   auto original = turn("settled", "settled", 2, "text");
@@ -1302,6 +1323,7 @@ int main(int argc, char** argv) {
   }
 #endif
   summary_owner_equality();
+  prompt_provenance_owner_equality();
   checkpoint_streaming_parity();
   reset_recovery_proof_parity();
   restored_stamp_contract();

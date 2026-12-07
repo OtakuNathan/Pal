@@ -341,6 +341,17 @@ def test_detached_wire_cache_respects_metadata_selection(build, shape):
     assert [row["admissions"] for row in rows] == [1, 1, 1, 1, 0]
     assert len(bodies) == 4 and all(body == bodies[0] for body in bodies)
 
+    skill = replace(user, semantic_kind="runtime_context_skill",
+                    metadata={"skill_id": "first", "title": "Skill", "source_provider": "module",
+                              "source_section": "context", "source_title": "first title"})
+    renamed = replace(skill, metadata={**skill.metadata, "skill_id": "second", "source_title": "second title"})
+    rows, bodies = exchange(build, shape, [
+        step((skill,)), step(model=False), step(), step(), step((renamed,)), step(model=False),
+    ])
+    assert [row["admissions"] for row in rows] == [1, 1, 1, 1, 1, 1]
+    assert len(bodies) == 6 and all(body == bodies[0] for body in bodies)
+    assert rows[3]["reused"] >= 100_000 and rows[3]["sealed"] < 10_000
+
     summary = replace(text(MessageRole.ASSISTANT, "summary", "summary"),
                       semantic_kind="runtime_context_summary",
                       metadata={"schema": "pal.compaction.continuity.v1", "kind": "pal"})

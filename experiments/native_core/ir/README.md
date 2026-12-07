@@ -272,3 +272,14 @@ budget, retained generation and effective-left compatibility publication.
 It decodes only the authored JSON shell and attaches the semantic values
 natively. Old compact output slots and native history range shells use
 the same validation. No new state machine is introduced.
+
+Recognized skill identity/title and prompt contribution provenance
+(`source_provider`, `source_section`, `source_title`) now occupy the typed
+`PromptProvenanceRecord` in the owner track. Recognized context kinds
+are explicit. Noncanonical legacy annotation values remain lossless,
+and unclassified metadata remains untouched. Ordinary messages allocate
+no provenance vector storage. Exact durable export restores the old
+fields; model projection does not consume them. Changing only these
+values is an owner-record change, not a change in model equality.
+Existing authored-context identity and protocol checks are unchanged.
+The Message layout requires image ABI 92 / IR SONAME 32 / host SONAME 129.

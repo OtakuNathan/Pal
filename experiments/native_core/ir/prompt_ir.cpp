@@ -417,6 +417,7 @@ std::optional<EffortBindingIdentity> legacy_effort_binding(Json const& raw);
 Status validate_message_record(MessageView m) {
   IR_REQUIRE(m.valid_owner_diagnostics(), "invalid provider diagnostic record");
   IR_REQUIRE(m.valid_owner_summary(), "invalid owner text summary record");
+  IR_REQUIRE(m.valid_owner_prompt_provenance(), "invalid owner prompt provenance record");
   IR_REQUIRE(m.valid_legacy_effort_spelling([](EffortEvent const& event, Json const& raw) {
     auto decoded = parse_effort_record(raw);
     if(auto* typed = std::get_if<EffortUpdate>(&event)) return decoded && *decoded == *typed;
