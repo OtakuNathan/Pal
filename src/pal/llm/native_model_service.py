@@ -413,8 +413,10 @@ class NativeCatalogCode(IntEnum):
 
 CatalogGenerationRules = tuple[int, int, tuple[str, ...] | None, str]
 CatalogBudgetRules = tuple[int, int, int, int, bool]
+CatalogueMetadataDeclaration = tuple[tuple[bool, bool, bool, bool, bool], bool, ReplayBindings]
 CatalogEndpointFacts = (
-    tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules, CatalogBudgetRules, HistoryAdmissionValue, bool, RecoveryRules, tuple[str, str, str]]
+    tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules, CatalogBudgetRules, HistoryAdmissionValue, bool, RecoveryRules, tuple[str, str, str], CatalogueMetadataDeclaration]
+    | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules, CatalogBudgetRules, HistoryAdmissionValue, bool, RecoveryRules, tuple[str, str, str]]
     | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules, CatalogBudgetRules, HistoryAdmissionValue, bool, RecoveryRules]
     | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...]]
     | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue]
@@ -428,6 +430,13 @@ CatalogueRouteReceipt = tuple[int, str | None]
 CatalogueViewEntry = tuple[str, str, str]
 CatalogueViewReceipt = tuple[int, int, str | None, str | None, tuple[CatalogueViewEntry, ...]]
 CatalogueCacheReceipt = tuple[int, int, str]
+CatalogueMetadataReceipt = tuple[int, int, str | None, str | None]
+PUBLIC_INSTRUCTION_FACTS = (
+    "supports_request_instructions", "supports_response_instructions",
+    "supports_suffix_instructions", "supports_turn_scoped_instructions",
+    "supports_interaction_instructions",
+)
+
 
 
 def decode_catalogue_cache_snapshot(payload: str, generation: int) -> dict[str, Any]:
@@ -1255,6 +1264,7 @@ class NativeModelBinding(Protocol):
     def select_catalogue_route(self, value: CatalogueRouteQuery) -> CatalogueRouteReceipt: ...
     def read_catalogue_view(self, generation: int) -> CatalogueViewReceipt: ...
     def read_catalogue_cache_snapshot(self, generation: int) -> CatalogueCacheReceipt: ...
+    def read_catalogue_metadata(self, value: CatalogueRouteQuery) -> CatalogueMetadataReceipt: ...
     def capture_catalogue_settings(self, value: CatalogueSettingsQuery) -> CatalogueSettingsReceipt: ...
     def read_catalogue_output(self, value: CatalogueOutputQuery) -> CatalogueOutputReceipt: ...
     def read_catalogue_effort(self, value: CatalogueEffortRead) -> CatalogueEffortReadReceipt: ...
@@ -1408,6 +1418,7 @@ class NativeModelModule(Protocol):
     MODEL_ENDPOINT_CATALOG_ENABLED: int
     MODEL_CATALOGUE_VIEW_ENABLED: int
     MODEL_CATALOGUE_CACHE_SNAPSHOT_ENABLED: int
+    MODEL_CATALOGUE_METADATA_ENABLED: int
     MODEL_ENDPOINT_CATALOG_REVISION_ENABLED: int
     MODEL_USAGE_LEDGER_ENABLED: int
     MODEL_SWITCH_ASSESSMENT_ENABLED: int
@@ -1762,6 +1773,8 @@ class NativeModelHost:
                                     and callable(getattr(self._binding, "read_catalogue_view", None)))
         self.owns_catalogue_cache_snapshot = (getattr(binding_module, "MODEL_CATALOGUE_CACHE_SNAPSHOT_ENABLED", 0) == 1
             and callable(getattr(self._binding, "read_catalogue_cache_snapshot", None)))
+        self.owns_catalogue_metadata = (getattr(binding_module, "MODEL_CATALOGUE_METADATA_ENABLED", 0) == 1
+            and callable(getattr(self._binding, "read_catalogue_metadata", None)))
         self.owns_catalogue_switch = self.owns_selection_settings and callable(getattr(self._binding, "assess_catalogue_switch", None))
         try:
             self.owns_endpoint_configuration = binding_module.MODEL_ENDPOINT_CONFIGURATION_ENABLED == 1
@@ -3604,6 +3617,39 @@ class NativeModelHost:
         if observed != generation:
             raise NativeBudgetError(BudgetCode.INVALID, "invalid native committed cache receipt")
         return decode_catalogue_cache_snapshot(payload, generation)
+
+    def read_catalogue_metadata(self, generation: int, preferred: str | None) -> tuple[str | None, dict[str, Any] | None]:
+        if not self.owns_catalogue_metadata:
+            raise LLMTransportError("native committed model metadata unavailable")
+        code, observed, selected, payload = self._require().read_catalogue_metadata((generation, preferred, False))
+        status = NativeCatalogCode(code)
+        if status in (NativeCatalogCode.STALE, NativeCatalogCode.BUSY):
+            raise NativeBudgetError(BudgetCode.STALE_CATALOG, f"native model metadata {status.name.lower()}")
+        if status is not NativeCatalogCode.OK:
+            raise NativeBudgetError(BudgetCode.INVALID, f"native model metadata {status.name.lower()}")
+        if observed != generation or (selected is not None and (type(selected) is not str or not selected)):
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native model metadata generation")
+        if payload is None:
+            return selected, None
+        try:
+            facts = json.loads(payload)
+        except (TypeError, ValueError) as error:
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native model metadata receipt") from error
+        if (not isinstance(facts, dict)
+                or facts.get("endpoint_id") != (preferred or selected)
+                or any(type(facts.get(name)) is not str or not facts[name] for name in ("endpoint_id", "model_id", "wire_shape", "route_origin"))
+                or any(type(facts.get(name)) is not bool for name in (*PUBLIC_INSTRUCTION_FACTS, "supports_effort_updates"))
+                or not isinstance(facts.get("replay_compatible_bindings"), list)
+                or any(not isinstance(row, list) or len(row) != 3 or any(type(item) is not str for item in row)
+                       for row in facts["replay_compatible_bindings"])):
+            raise NativeBudgetError(BudgetCode.INVALID, "invalid native model metadata receipt")
+        if "effort_append_from" in facts:
+            relation = facts["effort_append_from"]
+            if (not isinstance(relation, dict) or any(not isinstance(levels, list) or any(type(level) is not str for level in levels)
+                    for levels in relation.values())):
+                raise NativeBudgetError(BudgetCode.INVALID, "invalid native model metadata effort receipt")
+            facts["effort_append_from"] = {key: tuple(levels) for key, levels in relation.items()}
+        return selected, facts
 
     def configure_catalog(self, expected_generation: int, entries: tuple[CatalogEndpointFacts, ...]) -> NativeCatalogReceipt:
         if not self.owns_endpoint_configuration:

@@ -20,12 +20,41 @@ class EndpointConfigurationService {
     } else if(before.supports_effort_updates != after.supports_effort_updates || before.effort_append != after.effort_append) return false;
     return std::includes(after.declared_levels.begin(), after.declared_levels.end(), before.declared_levels.begin(), before.declared_levels.end());
   }
+  static bool freeze_public_metadata(HostEndpointFacts& row) {
+    row.public_metadata.reset();
+    if(!row.public_declaration) return true;
+    if(!row.replay_policy) return false;
+    auto const& declaration = *row.public_declaration;
+    auto const& policy = *row.replay_policy;
+    // Preserve the previous presentation order without deriving permission
+    // from it. The admitted guard's exact set remains the authority.
+    std::set<replay::Binding> displayed(declaration.ordered_bindings.begin(), declaration.ordered_bindings.end());
+    if(displayed != policy.accepted || displayed.size() != declaration.ordered_bindings.size()) return false;
+    auto bindings = ir::Json::array();
+    for(auto const& binding : declaration.ordered_bindings)
+      bindings.push_back(ir::Json::array({binding.shape, binding.endpoint, binding.model}));
+    auto const& flags = declaration.instructions;
+    auto facts = ir::Json{{"endpoint_id", row.endpoint}, {"model_id", policy.target.model}, {"wire_shape", policy.target.shape},
+                         {"route_origin", row.replay_origin}, {"replay_compatible_bindings", std::move(bindings)},
+                         {"supports_effort_updates", row.supports_effort_updates},
+                         {"supports_request_instructions", flags[0]}, {"supports_response_instructions", flags[1]},
+                         {"supports_suffix_instructions", flags[2]}, {"supports_turn_scoped_instructions", flags[3]},
+                         {"supports_interaction_instructions", flags[4]}};
+    if(declaration.effort_relation) {
+      auto relation = ir::Json::object();
+      for(auto const& [target, sources] : row.effort_append) relation[target] = sources;
+      facts["effort_append_from"] = std::move(relation);
+    }
+    if(ir::validate_wire_json(facts)) return false;
+    row.public_metadata.emplace(facts.dump());
+    return true;
+  }
   static bool normalize(HostEndpointFacts& row) {
     if(row.endpoint.empty() || row.digest.empty() || row.replay_origin.empty()) return false;
     if(row.cache_declaration && (!row.replay_policy || row.cache_declaration->provider.empty() || !row.cache_declaration->options.is_object() ||
-                                !ir::valid_utf8(row.cache_declaration->provider) || !ir::valid_utf8(row.cache_declaration->base_url) ||
-                                !ir::valid_utf8(row.endpoint) || !ir::valid_utf8(row.replay_policy->target.model) ||
-                                !ir::valid_utf8(row.replay_policy->target.shape) || ir::validate_wire_json(row.cache_declaration->options)))
+                                 !ir::valid_utf8(row.cache_declaration->provider) || !ir::valid_utf8(row.cache_declaration->base_url) ||
+                                 !ir::valid_utf8(row.endpoint) || !ir::valid_utf8(row.replay_policy->target.model) ||
+                                 !ir::valid_utf8(row.replay_policy->target.shape) || ir::validate_wire_json(row.cache_declaration->options)))
       return false;
     if(row.generation_rules) row.generation_rules->declared = row.declared_levels;
     std::sort(row.declared_levels.begin(), row.declared_levels.end());
@@ -40,8 +69,9 @@ class EndpointConfigurationService {
     // Relation dictionary key order is not semantically relevant. Per-target
     // source ordering retains the same exact descriptor semantics as Python.
     std::sort(row.effort_append.begin(), row.effort_append.end());
-    return std::adjacent_find(row.effort_append.begin(), row.effort_append.end(), [](auto const& a, auto const& b) { return a.first == b.first; }) ==
-           row.effort_append.end();
+    if(std::adjacent_find(row.effort_append.begin(), row.effort_append.end(), [](auto const& a, auto const& b) { return a.first == b.first; }) !=
+       row.effort_append.end()) return false;
+    return freeze_public_metadata(row);
   }
 
 public:
@@ -123,6 +153,15 @@ public:
       if(!*it->second.supports_vision) return {};
     }
     return {HostCatalogCode::ok, std::move(selected)};
+  }
+  [[nodiscard]] HostCatalogueMetadataReceipt metadata_snapshot(HostCatalogueRouteQuery query, std::optional<std::string> active) const {
+    if(query.requires_vision) return {HostCatalogCode::invalid};
+    auto route = select_route(std::move(query), active);
+    if(route.code != HostCatalogCode::ok) return {route.code};
+    if(!route.endpoint) return {HostCatalogCode::ok, generation_, std::move(active), {}};
+    auto const& row = entries_.find(*route.endpoint)->second;
+    if(!row.public_metadata) return {HostCatalogCode::invalid};
+    return {HostCatalogCode::ok, generation_, std::move(active), row.public_metadata};
   }
   [[nodiscard]] HostCatalogueCacheReceipt cache_snapshot(HostCatalogueViewQuery query) const {
     if(query.generation != generation_) return {HostCatalogCode::stale};
@@ -261,8 +300,11 @@ public:
       auto origin = options.empty() ? "default" : "endpoint";
       options["origin"] = origin;
       options["generation"] = std::to_string(generation_ + 1);
-      cache[endpoint] = {{"model_id", row.replay_policy->target.model}, {"provider", declaration.provider},
-                         {"wire_shape", row.replay_policy->target.shape}, {"base_url", declaration.base_url}, {"policy", std::move(options)}};
+      cache[endpoint] = {{"model_id", row.replay_policy->target.model},
+                         {"provider", declaration.provider},
+                         {"wire_shape", row.replay_policy->target.shape},
+                         {"base_url", declaration.base_url},
+                         {"policy", std::move(options)}};
     }
     if(complete) candidate.cache_snapshot.emplace(cache.dump());
     for(auto const& [id, row] : entries_)

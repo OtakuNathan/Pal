@@ -337,7 +337,7 @@ class LLMRuntime:
             if (host is None or not host.owns_terminal_selection or not host.owns_catalogue_effort
                     or not host.owns_catalogue_output or not host.owns_catalogue_settings or not host.owns_catalogue_switch
                     or not host.owns_catalogue_effort_read or not host.owns_catalogue_view
-                    or not host.owns_catalogue_cache_snapshot):
+                    or not host.owns_catalogue_cache_snapshot or not host.owns_catalogue_metadata):
                 raise RuntimeError("native terminal model settings owner unavailable")
             if type(self.usage_ledger) is LLMUsageLedger:
                 self.usage_ledger = NativeUsageLedger(host, scope=self.usage_ledger.scope)
@@ -379,7 +379,9 @@ class LLMRuntime:
                 supports = self._effort_policy_facts(endpoint)["supports_effort_updates"]
                 append = ()
                 allowed = None
+                instructions = self._portable_instruction_facts(endpoint)
             else:
+                instructions = policy.instruction_facts(endpoint.wire_shape)
                 supports = policy.supports_effort_updates
                 append = tuple(policy.effort_append_from.items())
                 allowed = policy.effort_allowed_levels
@@ -404,7 +406,10 @@ class LLMRuntime:
                     recovery_rules(endpoint, default_attempts=self._default_recovery_attempts()),
                     (str(endpoint.provider), str(endpoint.base_url or ""),
                      json.dumps(thaw_json((endpoint.capabilities_blob or {}).get("prompt_cache") or {}),
-                                ensure_ascii=False, allow_nan=False, separators=(",", ":")))))
+                                ensure_ascii=False, allow_nan=False, separators=(",", ":"))),
+                    ((instructions["supports_request_instructions"], instructions["supports_response_instructions"],
+                      instructions["supports_suffix_instructions"], instructions["supports_turn_scoped_instructions"],
+                      instructions["supports_interaction_instructions"]), not stub, replay_policy[4])))
         return tuple(rows)
 
     @staticmethod
@@ -2152,20 +2157,54 @@ class LLMRuntime:
         return LLMMetadata(**self._endpoint_facts(preferred_endpoint_id=preferred_endpoint_id,
             preferred_endpoint_source=preferred_endpoint_source))
 
+    @staticmethod
+    def _portable_instruction_facts(endpoint) -> dict[str, bool]:
+        from pal.llm.cache_capabilities import supports_request_instructions, supports_response_instructions, supports_suffix_instructions, supports_turn_scoped_instructions, supports_interaction_instructions
+        return {
+            "supports_request_instructions": supports_request_instructions(endpoint.wire_shape, endpoint.model_id, endpoint.base_url, endpoint.capabilities_blob),
+            "supports_response_instructions": supports_response_instructions(endpoint.wire_shape, endpoint.capabilities_blob),
+            "supports_suffix_instructions": endpoint.capabilities_blob.get("request_instruction_mode") != "chronological" and supports_suffix_instructions(endpoint.wire_shape, endpoint.model_id, endpoint.base_url),
+            "supports_turn_scoped_instructions": supports_turn_scoped_instructions(endpoint.wire_shape, endpoint.model_id, endpoint.base_url, endpoint.capabilities_blob),
+            "supports_interaction_instructions": supports_interaction_instructions(endpoint.wire_shape, endpoint.model_id, endpoint.base_url, endpoint.capabilities_blob),
+        }
+
     def _endpoint_facts(
         self,
         *,
         preferred_endpoint_id: str | None = None,
         preferred_endpoint_source: str | None = None,
     ) -> dict[str, Any]:
-        endpoints = self._enabled_endpoints_for_preference(
-            preferred_endpoint_id=preferred_endpoint_id,
-            preferred_endpoint_source=preferred_endpoint_source,
-        )
-        endpoint = endpoints[0] if endpoints else None
+        native_facts = None
+        if self._selection_store() is not None:
+            invoker = self.endpoint_invoker
+            assert isinstance(invoker, ShapeEndpointInvoker)
+            host = invoker.native_model_host
+            if host is None:
+                raise LLMRequestPreparationError("native committed model metadata unavailable")
+            preferred = str(preferred_endpoint_id).strip() if preferred_endpoint_id else None
+            if preferred == "":
+                selected, endpoint = None, None
+            else:
+                try:
+                    selected, native_facts = host.read_catalogue_metadata(self.cache_profile_generation, preferred)
+                except NativeBudgetError as exc:
+                    if exc.code is BudgetCode.STALE_CATALOG:
+                        raise LLMEndpointSpecStaleError(exc.diagnostic) from exc
+                    raise LLMRequestPreparationError(exc.diagnostic) from exc
+                endpoint = self._endpoint_by_id(native_facts["endpoint_id"]) if native_facts is not None else None
+                if native_facts is not None and (endpoint is None or endpoint.model_id != native_facts["model_id"]
+                        or endpoint.wire_shape != native_facts["wire_shape"]):
+                    raise LLMEndpointSpecStaleError("native model metadata presentation identity changed")
+        else:
+            endpoints = self._enabled_endpoints_for_preference(
+                preferred_endpoint_id=preferred_endpoint_id,
+                preferred_endpoint_source=preferred_endpoint_source,
+            )
+            selected = self.active_endpoint_id
+            endpoint = endpoints[0] if endpoints else None
         if endpoint is None:
             return {
-                "endpoint_id": str(preferred_endpoint_id or self.active_endpoint_id or "") or None,
+                "endpoint_id": str(preferred_endpoint_id or selected or "") or None,
                 "model_id": None,
                 "wire_shape": None,
                 "context_window": None,
@@ -2179,28 +2218,23 @@ class LLMRuntime:
                 "thinking_levels": [],
                 "default_thinking_level": None,
             }
-        if self._native_model_required() and not _is_stub_endpoint(endpoint):
+        policy_facts: dict[str, Any]
+        if native_facts is not None:
+            policy_facts = native_facts
+        elif self._native_model_required() and not _is_stub_endpoint(endpoint):
             # The same selected assembly that admits the codec options is
             # authoritative for the public prompt capability facts.
             assert isinstance(self.endpoint_invoker, ShapeEndpointInvoker)
             policy = self.endpoint_invoker.model_binding_policy(endpoint, {}, require_hook=False)
-            policy_facts: dict[str, Any] = {
+            policy_facts = {
                 "supports_effort_updates": policy.supports_effort_updates,
                 "effort_append_from": dict(policy.effort_append_from),
                 **policy.instruction_facts(endpoint.wire_shape),
             }
         else:
-            from pal.llm.cache_capabilities import supports_request_instructions, supports_response_instructions, supports_suffix_instructions, supports_turn_scoped_instructions, supports_interaction_instructions
-            policy_facts = {
-                **self._effort_policy_facts(endpoint),
-                "supports_request_instructions": supports_request_instructions(endpoint.wire_shape, endpoint.model_id, endpoint.base_url, endpoint.capabilities_blob),
-                "supports_response_instructions": supports_response_instructions(endpoint.wire_shape, endpoint.capabilities_blob),
-                "supports_suffix_instructions": endpoint.capabilities_blob.get("request_instruction_mode") != "chronological" and supports_suffix_instructions(endpoint.wire_shape, endpoint.model_id, endpoint.base_url),
-                "supports_turn_scoped_instructions": supports_turn_scoped_instructions(endpoint.wire_shape, endpoint.model_id, endpoint.base_url, endpoint.capabilities_blob),
-                "supports_interaction_instructions": supports_interaction_instructions(endpoint.wire_shape, endpoint.model_id, endpoint.base_url, endpoint.capabilities_blob),
-            }
+            policy_facts = {**self._effort_policy_facts(endpoint), **self._portable_instruction_facts(endpoint)}
         return {
-            "route_origin": native_origin(endpoint),
+            "route_origin": native_facts["route_origin"] if native_facts is not None else native_origin(endpoint),
             **policy_facts,
             "endpoint_id": endpoint.endpoint_id,
             "model_id": endpoint.model_id,
@@ -2218,7 +2252,7 @@ class LLMRuntime:
                 **({"_pal_native_direct_projection": True}
                    if self._native_direct_for(endpoint) else {}),
             },
-            "replay_compatible_bindings": compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints),
+            "replay_compatible_bindings": native_facts["replay_compatible_bindings"] if native_facts is not None else compatible_replay_bindings(endpoint, self.endpoint_resolver.endpoints),
             "thinking_levels": list(endpoint.thinking_levels_blob or ()),
             "default_thinking_level": endpoint.default_thinking_level,
         }

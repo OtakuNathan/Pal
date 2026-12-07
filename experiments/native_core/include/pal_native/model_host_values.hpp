@@ -16,6 +16,7 @@
 #include "pal_native/endpoint_catalog_values.hpp"
 #include "pal_native/model_usage_values.hpp"
 #include "pal_native/model_retry_values.hpp"
+#include <array>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -72,6 +73,12 @@ struct HostCacheDeclaration {
   std::string provider, base_url;
   ir::Json options;
 };
+// Presentation of existing bound policy facts, not another replay guard.
+struct HostPublicMetadataDeclaration {
+  std::array<bool, 5> instructions;
+  bool effort_relation;
+  std::vector<replay::Binding> ordered_bindings;
+};
 struct HostEndpointFacts {
   std::string endpoint, digest, replay_origin;
   bool stub = false, supports_effort_updates = false, portable_effort_updates = false;
@@ -83,6 +90,8 @@ struct HostEndpointFacts {
   std::optional<bool> supports_vision{};
   std::optional<HostRecoveryRules> recovery_rules{};
   std::optional<HostCacheDeclaration> cache_declaration{};
+  std::optional<HostPublicMetadataDeclaration> public_declaration{};
+  std::optional<std::string> public_metadata{};
 };
 struct HostCatalogUpdate {
   std::uint64_t expected_generation = 0;
@@ -119,6 +128,12 @@ struct HostCatalogueViewReceipt {
   std::uint64_t generation = 0;
   std::optional<std::string> selected, effective;
   std::vector<HostCatalogueViewEntry> entries;
+};
+struct HostCatalogueMetadataReceipt {
+  HostCatalogCode code = HostCatalogCode::ok;
+  std::uint64_t generation = 0;
+  std::optional<std::string> selected;
+  std::optional<std::string> snapshot;
 };
 struct HostCatalogueCacheReceipt {
   HostCatalogCode code = HostCatalogCode::ok;

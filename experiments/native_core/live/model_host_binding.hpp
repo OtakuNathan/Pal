@@ -223,6 +223,10 @@ public:
     Unlock unlock;
     return lane_->read_catalogue_cache_snapshot(value);
   }
+  auto read_catalogue_metadata(::pal::native_v1::model::HostCatalogueRouteQuery value) noexcept {
+    Unlock unlock;
+    return lane_->read_catalogue_metadata(std::move(value));
+  }
   auto catalog_replay_policy(::pal::native_v1::model::HostCatalogReplayQuery value) noexcept {
     Unlock unlock;
     return lane_->catalog_replay_policy(std::move(value));

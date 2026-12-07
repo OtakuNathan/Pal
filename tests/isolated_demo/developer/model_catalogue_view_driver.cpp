@@ -15,8 +15,13 @@ int main() {
   auto a = endpoint("a", "fixture-shape", "first");
   auto b = endpoint("b", "other-shape", "second");
   a.cache_declaration = m::HostCacheDeclaration{"fixture", "", ir::Json::object()};
-  b.cache_declaration = m::HostCacheDeclaration{"fixture", "https://fixture.invalid",
-      {{"enabled", false}, {"origin", "old"}, {"generation", "old"}, {"opaque", {{"wide", std::uint64_t(1) << 63}}}}};
+  b.cache_declaration = m::HostCacheDeclaration{
+      "fixture", "https://fixture.invalid", {{"enabled", false}, {"origin", "old"}, {"generation", "old"}, {"opaque", {{"wide", std::uint64_t(1) << 63}}}}};
+  a.replay_policy->accepted.insert(a.replay_policy->target);
+  a.replay_policy->accepted.insert(b.replay_policy->target);
+  a.public_declaration = m::HostPublicMetadataDeclaration{{true, false, true, false, false}, true,
+      {b.replay_policy->target, a.replay_policy->target}};
+  b.public_declaration = m::HostPublicMetadataDeclaration{{false, false, false, false, false}, false, {}};
   auto pending = owner.prepare({0, {b, a}});
   if(owner.cache_snapshot({0}).snapshot != "{}") return 8;
   auto empty = owner.catalogue_view({0}, "a");
@@ -32,9 +37,26 @@ int main() {
   if(cache.code != m::HostCatalogCode::ok || cache.generation != 1 || std::holds_alternative<ir::Error>(parsed)) return 9;
   auto policy = std::get<ir::Json>(std::move(parsed));
   if(policy.begin().key() != "b" || policy["a"]["policy"] != ir::Json{{"origin", "default"}, {"generation", "1"}} ||
-     policy["b"]["policy"]["origin"] != "endpoint" || policy["b"]["policy"]["generation"] != "1" ||
-     policy["b"]["policy"]["enabled"] != false || policy["b"]["policy"]["opaque"]["wide"] != (std::uint64_t(1) << 63))
+     policy["b"]["policy"]["origin"] != "endpoint" || policy["b"]["policy"]["generation"] != "1" || policy["b"]["policy"]["enabled"] != false ||
+     policy["b"]["policy"]["opaque"]["wide"] != (std::uint64_t(1) << 63))
     return 10;
+  auto metadata = owner.metadata_snapshot({1, std::nullopt, false}, "a");
+  if(metadata.code != m::HostCatalogCode::ok || metadata.generation != 1 || metadata.selected != "a" || !metadata.snapshot) return 16;
+  auto decoded = ir::parse_json(*metadata.snapshot);
+  if(std::holds_alternative<ir::Error>(decoded)) return 17;
+  auto public_facts = std::get<ir::Json>(std::move(decoded));
+  if(public_facts["endpoint_id"] != "a" || public_facts["route_origin"] != "origin-a" ||
+     public_facts["supports_request_instructions"] != true || public_facts["supports_response_instructions"] != false ||
+     public_facts["effort_append_from"] != ir::Json::object() ||
+     public_facts["replay_compatible_bindings"] != ir::Json::array({ir::Json::array({"other-shape", "b", "second"}),
+                                                                  ir::Json::array({"fixture-shape", "a", "first"})})) return 18;
+  auto wrong = a;
+  wrong.public_declaration->ordered_bindings.pop_back();
+  if(owner.prepare({1, {wrong}}).receipt.code != m::HostCatalogCode::invalid ||
+     owner.metadata_snapshot({1, std::nullopt, false}, "a").snapshot != metadata.snapshot) return 19;
+  auto absent = owner.metadata_snapshot({1, "missing", false}, "a");
+  if(absent.code != m::HostCatalogCode::ok || absent.selected != "a" || absent.snapshot ||
+     owner.metadata_snapshot({0, std::nullopt, false}, "a").code != m::HostCatalogCode::stale) return 20;
   auto bad = a;
   bad.cache_declaration->options = ir::Json::array();
   if(owner.prepare({1, {bad}}).receipt.code != m::HostCatalogCode::invalid || owner.cache_snapshot({1}).snapshot != cache.snapshot) return 11;
@@ -56,6 +78,6 @@ int main() {
   auto snapshot = std::get<ir::Json>(std::move(value));
   if(snapshot.contains("a") || snapshot["b"]["policy"]["generation"] != "2") return 14;
   b.cache_declaration.reset();
-  if(owner.commit(owner.prepare({2, {b}})).code != m::HostCatalogCode::ok || owner.cache_snapshot({3}).code != m::HostCatalogCode::invalid)
-    return 15;
+  b.public_declaration.reset();
+  if(owner.commit(owner.prepare({2, {b}})).code != m::HostCatalogCode::ok || owner.cache_snapshot({3}).code != m::HostCatalogCode::invalid) return 15;
 }

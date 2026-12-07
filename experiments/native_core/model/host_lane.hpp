@@ -898,6 +898,10 @@ public:
     if(pending_catalog_) return {HostCatalogCode::busy};
     return endpoint_configuration_.cache_snapshot(value);
   }
+  HostCatalogueMetadataReceipt read_catalogue_metadata(HostCatalogueRouteQuery value) noexcept {
+    if(pending_catalog_) return {HostCatalogCode::busy};
+    return endpoint_configuration_.metadata_snapshot(std::move(value), selection_.active());
+  }
   std::optional<std::string> active_catalogue_model() const { return endpoint_configuration_.model_identity(selection_.active()); }
   HostCatalogueSettingsReceipt capture_catalogue_settings(HostCatalogueSettingsQuery value) noexcept {
     if(pending_catalog_ || pending_selection_) return {HostCatalogCode::busy};
@@ -3639,8 +3643,12 @@ public:
                                           {HostCatalogCode::busy});
   }
   HostCatalogueCacheReceipt read_catalogue_cache_snapshot(HostCatalogueViewQuery value) noexcept {
-    return wait<HostCatalogueCacheReceipt>(
-        [value](ModelHostState& state, auto done) { done(state.read_catalogue_cache_snapshot(value)); },
+    return wait<HostCatalogueCacheReceipt>([value](ModelHostState& state, auto done) { done(state.read_catalogue_cache_snapshot(value)); },
+                                           {HostCatalogCode::closed}, {HostCatalogCode::busy});
+  }
+  HostCatalogueMetadataReceipt read_catalogue_metadata(HostCatalogueRouteQuery value) noexcept {
+    return wait<HostCatalogueMetadataReceipt>(
+        [value = std::move(value)](ModelHostState& state, auto done) mutable { done(state.read_catalogue_metadata(std::move(value))); },
         {HostCatalogCode::closed}, {HostCatalogCode::busy});
   }
   GenerationCallReceipt generation_call(GenerationCallCommand value) noexcept {

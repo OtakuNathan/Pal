@@ -637,7 +637,7 @@ def test_native_cache_policy_is_frozen_with_catalogue_and_joined_turn_settings(n
 
         declared = runtime._native_catalog_facts(sources, runtime.model_adapters,
                                                 runtime.model_hooks, runtime.provider_response_hooks)
-        invalid = tuple((*row[:14], (*row[14][:2], "[]")) if row[0] == "a" else row for row in declared)
+        invalid = tuple((*row[:14], (*row[14][:2], "[]"), *row[15:]) if row[0] == "a" else row for row in declared)
         assert host.configure_catalog(generation, invalid).code is NativeCatalogCode.INVALID
         assert runtime.cache_policy_snapshot() == first
 
@@ -693,6 +693,107 @@ finally:
                                   "endpoints": [LLMEndpointSpec.from_value(item).to_payload() for item in sources]}),
                 text=True, capture_output=True, check=True, timeout=10)
             assert json.loads(result.stdout) == next_snapshot
+    finally:
+        runtime.close()
+        host.close()
+
+def test_committed_public_metadata_uses_native_catalogue(native_module, tmp_path, monkeypatch):
+    from pal.llm import runtime as runtime_module
+    from pal.llm.native_model_service import NativeBudgetError, BudgetCode
+    from pal.llm.transport_contracts import LLMEndpointSpecStaleError
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("committed metadata recomputed policy or invoked a provider")
+
+    path = prepare_database(tmp_path / "metadata.sqlite")
+    host = NativeModelHost(native_module)
+    host.configure_secrets(tmp_path)
+    settings = NativeRuntimeSettingsRepository(host, path)
+    settings.set_active_llm_endpoint_id("a")
+    sources = (endpoint("b"), endpoint("a"), endpoint("c", model="gpt-5.6-sol"))
+    invoker = ShapeEndpointInvoker(
+        transport=DirectEndpointTransport(credential_resolver=forbidden),
+        native_model_host=host, native_model_auto=True, native_model_required=True,
+        native_projection_bridge=NativeProjectionBridge(host, direct=True))
+    runtime = LLMRuntime(EndpointResolver(endpoints=sources), settings, endpoint_invoker=invoker,
+                         config=RuntimeConfig(runtime_root=tmp_path))
+    try:
+        assert host.owns_catalogue_metadata
+        generation = runtime.cache_profile_generation
+        declared = runtime._native_catalog_facts(sources, runtime.model_adapters,
+                                                runtime.model_hooks, runtime.provider_response_hooks)
+        before = rows(path)
+        preferred = (None, "a", "b", "c", "missing", " ")
+        expected = [runtime.metadata(preferred_endpoint_id=key).to_payload() for key in preferred]
+        assert expected[0]["endpoint_id"] == "a"
+        assert expected[1] == expected[0]
+        assert expected[4]["model_id"] is None and expected[5]["model_id"] is None
+        selected, facts = host.read_catalogue_metadata(generation, "a")
+        assert selected == "a" and facts is not None
+        row = next(row for row in declared if row[0] == "a")
+        assert facts["replay_compatible_bindings"] == [list(item) for item in row[15][2]]
+        assert facts["replay_compatible_bindings"]
+        invalid = tuple((*row[:15], (*row[15][:2], ())) if row[0] == "a" else row for row in declared)
+        assert host.configure_catalog(generation, invalid).code is NativeCatalogCode.INVALID
+        assert host.read_catalogue_metadata(generation, "a") == (selected, facts)
+        with pytest.raises(NativeBudgetError) as stale:
+            host.read_catalogue_metadata(generation + 1, None)
+        assert stale.value.code is BudgetCode.STALE_CATALOG
+
+        # Deliberately poison the previous policy and route readers after
+        # a committed publication: the native owner must answer instead.
+        runtime.endpoint_resolver.endpoints = tuple(reversed(sources))
+        runtime.active_endpoint_id = "foreign-facade"
+        with monkeypatch.context() as patch:
+            patch.setattr(runtime_module, "compatible_replay_bindings", forbidden)
+            patch.setattr(runtime_module, "native_origin", forbidden)
+            patch.setattr(invoker, "model_binding_policy", forbidden)
+            patch.setattr(runtime, "_enabled_endpoints_for_preference", forbidden)
+            patch.setattr(runtime, "_effort_policy_facts", forbidden)
+            assert [runtime.metadata(preferred_endpoint_id=key).to_payload()
+                    for key in preferred] == expected
+        assert rows(path) == before
+
+        import os
+        if legacy_root := os.environ.get("PAL_NATIVE_CATALOGUE_LEGACY_ROOT"):
+            import json
+            import subprocess
+            import sys
+            from pathlib import Path
+            legacy = Path(legacy_root).resolve()
+            program = """
+import json, sys
+from pathlib import Path
+from pal.llm.endpoint_spec import LLMEndpointSpec
+from pal.llm import runtime as module
+from tests.test_llm_usage import _Settings
+assert Path(module.__file__).resolve().is_relative_to(Path(sys.argv[1]) / "src")
+value = json.load(sys.stdin)
+runtime = module.LLMRuntime(module.EndpointResolver(endpoints=tuple(LLMEndpointSpec.from_value(row) for row in value["endpoints"])),
+                            _Settings(active_endpoint_id="a", think_level="low"))
+try:
+    print(json.dumps([runtime.metadata(preferred_endpoint_id=key).to_payload() for key in value["preferred"]]))
+finally:
+    runtime.close()
+"""
+            result = subprocess.run([sys.executable, "-c", program, str(legacy)], cwd=legacy,
+                env={**os.environ, "PYTHONPATH": os.pathsep.join((str(legacy / "src"), str(legacy)))},
+                input=json.dumps({"preferred": preferred,
+                                  "endpoints": [LLMEndpointSpec.from_value(item).to_payload() for item in sources]}),
+                text=True, capture_output=True, check=True, timeout=10)
+            actual = json.loads(json.dumps(expected))
+            oracle = json.loads(result.stdout)
+            for left, right in zip(actual, oracle, strict=True):
+                left["capabilities"].pop("_pal_native_direct_projection", None)
+                # The earlier portable layout had no explicit append
+                # relation; native's bound model policy supplies it.
+                if "effort_append_from" not in right:
+                    left.pop("effort_append_from", None)
+                assert left == right
+
+        runtime.endpoint_resolver.endpoints = sources[:1]
+        with pytest.raises(LLMEndpointSpecStaleError, match="presentation"):
+            runtime.metadata(preferred_endpoint_id="a")
     finally:
         runtime.close()
         host.close()
