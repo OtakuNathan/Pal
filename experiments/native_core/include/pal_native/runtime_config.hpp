@@ -33,4 +33,14 @@ struct LoadReceipt {
 // objects are required. Missing and malformed files are distinguishable
 // even though the legacy configuration policy uses defaults for both.
 [[nodiscard]] LoadReceipt load_runtime_config(std::string path) noexcept;
+// Startup owns one immutable typed value and its original load evidence.
+// Consumers obtain detached values; they cannot mutate or reload this owner.
+class Owner {
+  const LoadReceipt receipt_;
+
+public:
+  explicit Owner(std::string path) noexcept;
+  [[nodiscard]] LoadReceipt read() const;
+  [[nodiscard]] RuntimeConfig value() const;
+};
 }

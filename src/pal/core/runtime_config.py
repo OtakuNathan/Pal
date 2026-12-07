@@ -5,9 +5,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-@dataclass
+@dataclass(frozen=True)
 class RuntimeConfig:
-    """Runtime tuning constants. Loaded from {runtime_root}/config.toml, fallback to defaults."""
+    """Immutable startup tuning values; native composition retains the native owner."""
 
     runtime_root: Path | None = None
 

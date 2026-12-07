@@ -104,3 +104,42 @@ def test_native_config_reports_parse_and_field_refusal(native_module, tmp_path, 
     assert actual.llm_request_timeout_seconds == RuntimeConfig.defaults().llm_request_timeout_seconds
     assert actual.llm_endpoint_retry_attempts == RuntimeConfig.defaults().llm_endpoint_retry_attempts
     assert "invalid_value" in caplog.text
+
+
+def test_native_runtime_configuration_owns_one_startup_revision(native_module, tmp_path, monkeypatch):
+    from dataclasses import FrozenInstanceError
+    from pal.core.native_runtime_config import NativeRuntimeConfiguration
+
+    path = tmp_path / "config.toml"
+    path.write_text('[read]\nmax_lines_to_read = 123\n[budget]\ncontext_margin_min = "invalid"\n')
+    owner = NativeRuntimeConfiguration(native_module, str(path))
+    original = owner.receipt()
+    assert original[0] == ConfigLoadCode.LOADED
+    assert original[3]["max_lines_to_read"] == 123
+    assert original[4] == (("budget.context_margin_min", ConfigFieldCode.INVALID_VALUE),)
+    view = RuntimeConfig(runtime_root=tmp_path, **owner.values())
+    with pytest.raises(FrozenInstanceError):
+        view.max_lines_to_read = 999
+    detached = owner.values()
+    detached["max_lines_to_read"] = 999
+    path.write_text('[read]\nmax_lines_to_read = 456\n')
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("startup configuration attempted a new file parse or portable fallback")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(tomllib, "load", forbidden)
+        patch.setattr(native_module, "load_runtime_config", forbidden)
+        assert owner.receipt() == original
+        assert owner.values()["max_lines_to_read"] == 123
+        assert view.max_lines_to_read == 123
+    next_owner = NativeRuntimeConfiguration(native_module, str(path))
+    assert next_owner.values()["max_lines_to_read"] == 456
+
+
+def test_native_runtime_configuration_owner_is_required():
+    from types import SimpleNamespace
+    from pal.core.native_runtime_config import NativeRuntimeConfiguration
+
+    with pytest.raises(RuntimeError, match="configuration owner contract"):
+        NativeRuntimeConfiguration(SimpleNamespace(RUNTIME_CONFIG_ENABLED=1), "")

@@ -19,6 +19,7 @@ from pal.core.native_host import NativeCoreHost
 from pal.core.native_profile import NativeCompositionProfile, select_native_profile
 from pal.core.capabilities import register_with_core as register_core_with_core, register_native_with_core
 from pal.core.runtime_config import RuntimeConfig
+from pal.core.native_runtime_config import NativeRuntimeConfiguration
 from pal.execution import register_with_core as register_execution_with_core
 from pal.failure import FailureRuntime, register_with_core as register_failure_with_core
 from pal.foundation import PalV2Database
@@ -60,6 +61,7 @@ class StubRuntimeHandle:
     failure_runtime: FailureRuntime
     configuration_service: CoreConfigurationService | None = None
     native_profile: NativeCompositionProfile | None = None
+    native_configuration: NativeRuntimeConfiguration | None = field(default=None, repr=False)
     _quiesced: bool = field(default=False, init=False, repr=False)
 
     def _optional_port(self, key: str):
@@ -135,8 +137,10 @@ def compose_runtime(
     require_completed_migration(registration.runtime.runtime_root)
     from pal.core.native_backend import load_native_extension
     native_module = load_native_extension() if native_core else None
-    config = (RuntimeConfig.load_native(registration.runtime.runtime_root, native_module)
-              if native_module is not None else RuntimeConfig.load(registration.runtime.runtime_root))
+    native_configuration = (NativeRuntimeConfiguration(native_module, str(registration.runtime.runtime_root / "config.toml"))
+                            if native_module is not None else None)
+    config = (RuntimeConfig(runtime_root=registration.runtime.runtime_root, **native_configuration.values())
+              if native_configuration is not None else RuntimeConfig.load(registration.runtime.runtime_root))
     from pal.memory.storage import MemoryStorage
     memory_storage = MemoryStorage(registration.runtime.runtime_root)
     if memory_storage.catalog_path.exists():
@@ -366,6 +370,7 @@ def compose_runtime(
             registration.runtime.runtime_root, core.context.execution_runtime.lifecycle_gate,
             core.context.configuration_operations),
         native_profile=native_profile,
+        native_configuration=native_configuration,
     )
 
 

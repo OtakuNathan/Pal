@@ -273,6 +273,16 @@ inline ::pal::native_v1::config::LoadReceipt load_runtime_config(std::string pat
   WithoutGil unlock;
   return ::pal::native_v1::config::load_runtime_config(std::move(path));
 }
+class RuntimeConfiguration {
+  std::unique_ptr<::pal::native_v1::config::Owner> owner_;
+
+public:
+  explicit RuntimeConfiguration(std::string path) {
+    WithoutGil unlock;
+    owner_ = std::make_unique<::pal::native_v1::config::Owner>(std::move(path));
+  }
+  ::pal::native_v1::config::LoadReceipt read() const { return owner_->read(); }
+};
 using Foreground = ::pal::native_v1::ForegroundLoop;
 using ForegroundRef = std::shared_ptr<Foreground>;
 constexpr char foreground_capsule[] = "pal.resident.foreground.v1";
@@ -981,6 +991,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::IdentityRepository::register_all(*state->context, module);
     portal::exports::ResidentIdentity::register_all(*state->context, module);
     portal::export_load_runtime_config(*state->context, module, portal::pal_live::load_runtime_config);
+    portal::exports::RuntimeConfiguration::register_all(*state->context, module);
     portal::exports::ResidentManifest::register_all(*state->context, module);
     portal::exports::ResidentSnapshotTransaction::register_all(*state->context, module);
     portal::export_plan_resident_manifest(*state->context, module, portal::pal_live::plan_resident_manifest);
@@ -1079,7 +1090,8 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "PERSISTENCE_V2_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_NATIVE_MASTER_KEY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_ASYNC_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "IDENTITY_PROJECTION_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "IDENTITY_REPOSITORY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "RESIDENT_IDENTITY_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "RUNTIME_CONFIG_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "RUNTIME_CONFIG_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "RUNTIME_CONFIG_OWNER_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_RECOVERY_VIEW_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_SHELL_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 2) != 0 ||

@@ -242,4 +242,7 @@ LoadReceipt load_runtime_config(std::string path) noexcept {
   }
   return Loader(std::move(parsed).table()).load();
 }
+Owner::Owner(std::string path) noexcept : receipt_(load_runtime_config(std::move(path))) {}
+LoadReceipt Owner::read() const { return receipt_; }
+RuntimeConfig Owner::value() const { return receipt_.value; }
 }

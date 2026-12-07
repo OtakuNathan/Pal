@@ -25,16 +25,42 @@ ConfigValue = int | float | str | tuple[float, ...] | tuple[str, ...]
 ConfigReceipt = tuple[int, int, int, dict[str, ConfigValue], tuple[tuple[str, int], ...]]
 
 
+class ConfigBinding(Protocol):
+    def read(self) -> ConfigReceipt: ...
+
+
 class ConfigModule(Protocol):
     RUNTIME_CONFIG_ENABLED: int
-    def load_runtime_config(self, path: str) -> ConfigReceipt: ...
+    RUNTIME_CONFIG_OWNER_ENABLED: int
+    def RuntimeConfiguration(self, path: str) -> ConfigBinding: ...
+
+
+class NativeRuntimeConfiguration:
+    """Owns a single immutable native startup configuration for this resident."""
+
+    def __init__(self, module: object, path: str) -> None:
+        native = cast(ConfigModule, module)
+        if (getattr(native, "RUNTIME_CONFIG_ENABLED", 0) != 1
+                or getattr(native, "RUNTIME_CONFIG_OWNER_ENABLED", 0) != 1
+                or not callable(getattr(native, "RuntimeConfiguration", None))):
+            raise RuntimeError("native runtime configuration owner contract unavailable")
+        self._owner = native.RuntimeConfiguration(path)
+
+    def receipt(self) -> ConfigReceipt:
+        return self._owner.read()
+
+    def values(self) -> dict[str, Any]:
+        return _config_values(self.receipt())
 
 
 def native_config_values(module: object, path: str) -> dict[str, Any]:
-    native = cast(ConfigModule, module)
-    if getattr(native, "RUNTIME_CONFIG_ENABLED", 0) != 1:
-        raise RuntimeError("native runtime configuration contract unavailable")
-    code, line, column, values, diagnostics = native.load_runtime_config(path)
+    # Explicit one-shot detached value converter for callers that do not own
+    # a resident lifetime. Production composition retains the native owner.
+    return NativeRuntimeConfiguration(module, path).values()
+
+
+def _config_values(receipt: ConfigReceipt) -> dict[str, Any]:
+    code, line, column, values, diagnostics = receipt
     status = ConfigLoadCode(code)
     # The existing configuration policy permits missing/corrupt documents to
     # use defaults; the native receipt makes that decision visible instead
