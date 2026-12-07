@@ -11,7 +11,7 @@ from pal.llm.native_model_invocation import NativeProjectionBridge
 from pal.llm.ir import GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageRole, TextPartIR, ThinkingLevel
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.native_model_service import (
-    BudgetCode, NativeBudgetError, NativeBudgetLimits, NativeCatalogCode, NativeEndpointConfig,
+    BudgetCode, NativeBudgetError, NativeBudgetLimits, NativeCatalogueBudgetLimits, NativeCatalogCode, NativeEndpointConfig,
     NativeModelError, NativeModelHost, SubmissionExtent,
 )
 from pal.llm.native_settings import NativeRuntimeSettingsRepository
@@ -59,7 +59,9 @@ def test_catalog_issued_guard_and_retained_inputs_are_generation_bound(native_mo
                            (), GenerationPolicyIR(128))
     policy = ("openai_response", "a", "model", "origin", (("openai_response", "a", "model"),),
               (), ("low", "high"), False)
-    row = (*facts("a"), policy)
+    generation_rules = (4096, 0, None, "low")
+    budget_rules = (4096, 0, 1, 1, True)
+    row = (*facts("a"), policy, generation_rules, budget_rules)
     config = NativeEndpointConfig("a", "model", "http://127.0.0.1:1/v1", "openai_response", "fixture", direct=True)
     try:
         for owner in (host, other):
@@ -75,11 +77,20 @@ def test_catalog_issued_guard_and_retained_inputs_are_generation_bound(native_mo
         with pytest.raises(NativeBudgetError) as effort:
             host.prepare_catalog_replay_guard("a", "d", 1, check_route=True, effort_updates=True)
         assert effort.value.code is BudgetCode.INVALID
-        prepared = host.measure_budget("a", "", "", request, replay_policy=guard,
+        with pytest.raises(NativeBudgetError) as unbound:
+            host.measure_budget("a", "", "", request, limits=NativeCatalogueBudgetLimits(0, True, False))
+        assert unbound.value.code is BudgetCode.INVALID
+        oracle = host.measure_budget("a", "", "", request, replay_policy=guard,
             limits=NativeBudgetLimits(4096, 0, 128, 0, 1, 1, True, True, False), retain_generate=True)
+        prepared = host.measure_budget("a", "", "", request, replay_policy=guard,
+            limits=NativeCatalogueBudgetLimits(0, True, False), retain_generate=True)
+        assert prepared.estimate == oracle.estimate
+        assert (prepared.plan.physical, prepared.plan.target, prepared.plan.action) == (
+            oracle.plan.physical, oracle.plan.target, oracle.plan.action)
+        assert prepared.plan.physical == 3968
         assert prepared.generation_input is not None
         assert prepared.plan is not None and prepared.plan.terms is not None
-        assert host.configure_catalog(1, ((*facts("a", digest="d2"), policy),)).code is NativeCatalogCode.OK
+        assert host.configure_catalog(1, ((*facts("a", digest="d2"), policy, generation_rules, (8192, 0, 100, 100, True)),)).code is NativeCatalogCode.OK
         with pytest.raises(NativeBudgetError) as stale:
             host.measure_budget("a", "", "", request, replay_policy=guard)
         assert stale.value.code is BudgetCode.STALE_CATALOG
@@ -94,7 +105,10 @@ def test_catalog_issued_guard_and_retained_inputs_are_generation_bound(native_mo
         assert count.value.failure.extent is SubmissionExtent.NOT_SUBMITTED
         assert count.value.failure.diagnostic == "stale retained endpoint catalogue generation"
         fresh = host.prepare_catalog_replay_guard("a", "d2", 2, check_route=True)
-        assert host.measure_budget("a", "", "", request, replay_policy=fresh).estimate > 0
+        fresh_budget = host.measure_budget("a", "", "", request, replay_policy=fresh,
+            limits=NativeCatalogueBudgetLimits(0, False, False))
+        assert fresh_budget.estimate > 0
+        assert (fresh_budget.plan.physical, fresh_budget.plan.target) == (8064, 100)
     finally:
         host.close()
         other.close()

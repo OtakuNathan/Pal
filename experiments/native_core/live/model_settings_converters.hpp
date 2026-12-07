@@ -303,7 +303,8 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogUpd
     Value result{*generation};
     for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(entries); ++i) {
       auto* row = PyTuple_GET_ITEM(entries, i);
-      if(!catalog_py_detail::tuple(row, 8) && !catalog_py_detail::tuple(row, 9) && !catalog_py_detail::tuple(row, 10)) return {};
+      if(!catalog_py_detail::tuple(row, 8) && !catalog_py_detail::tuple(row, 9) && !catalog_py_detail::tuple(row, 10) && !catalog_py_detail::tuple(row, 11))
+        return {};
       auto endpoint = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(row, 0));
       auto digest = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(row, 1));
       auto origin = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(row, 2));
@@ -330,10 +331,19 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCatalogUpd
         if(!policy) return {};
         facts.replay_policy = std::move(*policy);
       }
-      if(PyTuple_GET_SIZE(row) == 10) {
+      if(PyTuple_GET_SIZE(row) >= 10) {
         auto rules = converter<HostGenerationRules>::from(ctx, PyTuple_GET_ITEM(row, 9));
         if(!rules) return {};
         facts.generation_rules = std::move(*rules);
+      }
+      if(PyTuple_GET_SIZE(row) == 11) {
+        auto* raw = PyTuple_GET_ITEM(row, 10);
+        if(!catalog_py_detail::tuple(raw, 5)) return {};
+        auto read = [raw](auto i) { return history_py_detail::integer(PyTuple_GET_ITEM(raw, i)); };
+        auto window = read(0), maximum = read(1), standard = read(2), watermark = read(3);
+        auto* counter = PyTuple_GET_ITEM(raw, 4);
+        if(!window || !maximum || !standard || !watermark || !PyBool_Check(counter)) return {};
+        facts.budget_rules = HostBudgetRules{*window, *maximum, *standard, *watermark, counter == Py_True};
       }
       result.endpoints.push_back(std::move(facts));
     }

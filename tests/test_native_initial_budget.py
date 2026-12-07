@@ -15,15 +15,18 @@ from pal.llm.ir import (GenerationPolicyIR, LLMMessageIR, LLMRequestIR, MessageR
 from pal.llm.native_model_invocation import NativeProjectionBridge
 from pal.llm.native_model_service import NativeModelError, NativeModelHost, FailureKind, SubmissionExtent
 from pal.llm.runtime import EndpointResolver, LLMRuntime
+from pal.llm.native_settings import NativeRuntimeSettingsRepository
+from tests.test_native_model_settings import prepare_database
 from pal.llm.transport import DirectEndpointTransport
 from tests.test_model_compaction_strategies import OperationTransport
 from tests.test_model_switch import endpoint, Settings
 from tests.test_native_live_bridge import native_module  # noqa: F401
 
 
+@pytest.mark.parametrize("catalogue", [False, True])
 @pytest.mark.parametrize("poll", [False, True])
 @pytest.mark.parametrize("kind", ["provider", "optional_failure", "required_failure"])
-def test_strict_initial_budget_count_settlement(native_module, monkeypatch, tmp_path, poll, kind):
+def test_strict_initial_budget_count_settlement(native_module, monkeypatch, tmp_path, poll, kind, catalogue):
     sent = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -78,7 +81,10 @@ def test_strict_initial_budget_count_settlement(native_module, monkeypatch, tmp_
     mount = host.prepare_endpoint_plan
     monkeypatch.setattr(host, "prepare_endpoint_plan", lambda config: mount(
         replace(config, base_url=f"http://127.0.0.1:{server.server_port}/v1")))
-    runtime = LLMRuntime(EndpointResolver(endpoints=(spec,)), Settings("budget"), endpoint_invoker=invoker)
+    settings = (NativeRuntimeSettingsRepository(host, prepare_database(tmp_path / "settings.sqlite"))
+                if catalogue else Settings("budget"))
+    settings.set_active_llm_endpoint_id("budget")
+    runtime = LLMRuntime(EndpointResolver(endpoints=(spec,)), settings, endpoint_invoker=invoker)
     try:
         monkeypatch.setattr(host, "settle_budget", forbidden)
         monkeypatch.setattr(runtime, "_count_native_input_legacy", forbidden)

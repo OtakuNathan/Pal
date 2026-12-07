@@ -327,3 +327,27 @@ Focused 97 passed, additional 362 passed (some overlapping), no skips;
 budget driver and mypy 120 source files passed. The Python facade still
 assembles request-level cache snapshots, invokes budget/count and
 orchestrates the final preparation; those remain migration scope.
+
+### Catalogue-owned budget limits
+
+Production request preparation now passes only the runtime safety margin,
+permission to verify by count, and the compact intent. The model host binds
+the physical window, provider maximum, standard-price limit, watermark and
+count support to the admitted catalogue generation. Reserved output comes
+from the measured native IR policy, not a second facade-provided value.
+The same native resolved limits feed the constexpr FF budget policy, count
+seed, compact source/successor and output-recovery facts. Raw standalone
+budget limits remain an explicit independent fixture surface.
+
+Host SONAME 98. The production catalogue and legacy count fixture both
+exercise synchronous/poll paths, optional provider failure and required
+count failure against the portable oracle. A direct host fixture verifies
+that catalogue budget requires an owner-issued guard, produces identical
+budget terms to the standalone fixture, rejects old retained count and
+generation openings and observes new window/price values after publication.
+
+Focused 99 passed without skips; mypy 120 files and exception-disabled
+budget driver passed. Additional recovery/compact/auxiliary run initially
+had two standalone failures at registry publication from an old auxiliary
+driver; rebuilt that exact driver and reran its full suite: 44 passed,
+8 intended skips (compact is specific to Responses). No deployment.

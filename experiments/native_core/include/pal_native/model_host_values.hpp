@@ -53,6 +53,10 @@ struct HostGenerationRules {
   std::string default_level;
   std::vector<std::string> declared{};
 };
+struct HostBudgetRules {
+  std::uint64_t window, max_input, standard, watermark;
+  bool counter;
+};
 struct HostEndpointFacts {
   std::string endpoint, digest, replay_origin;
   bool stub = false, supports_effort_updates = false, portable_effort_updates = false;
@@ -60,6 +64,7 @@ struct HostEndpointFacts {
   std::vector<std::string> declared_levels;
   std::optional<replay::Policy> replay_policy{};
   std::optional<HostGenerationRules> generation_rules{};
+  std::optional<HostBudgetRules> budget_rules{};
 };
 struct HostCatalogUpdate {
   std::uint64_t expected_generation = 0;
@@ -264,6 +269,7 @@ using Tokens = std::uint64_t;
 struct Limits {
   Tokens window, max_input, reserved_output, safety_margin, standard, watermark;
   bool verify, counter, compact;
+  bool catalogue_owned = false;
 };
 struct RecoveryFacts;
 using RecoveryFactsRef = std::shared_ptr<RecoveryFacts const>;

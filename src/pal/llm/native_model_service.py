@@ -160,6 +160,15 @@ class NativeBudgetLimits(NamedTuple):
     compact: bool
 
 
+class NativeCatalogueBudgetLimits(NamedTuple):
+    safety_margin: int
+    verify: bool
+    compact: bool
+
+
+BudgetLimits = NativeBudgetLimits | NativeCatalogueBudgetLimits
+
+
 ReplayPinValue = NewType("ReplayPinValue", object)
 ReplayBindings = tuple[tuple[str, str, str], ...]
 ReplayPolicyValue = tuple[str, str, str, str, ReplayBindings, tuple[str, ...], tuple[str, ...], bool]
@@ -211,7 +220,7 @@ class NativeCompactSuccessorContext:
     scope: str
     boundary: NativeBoundaryValue
     guard: ReplayGuard
-    limits: NativeBudgetLimits
+    limits: BudgetLimits
 
 
 OwnedSuccessorQuery = tuple[int, NativeCompactSuccessorContext]
@@ -358,10 +367,12 @@ class NativeCatalogCode(IntEnum):
 
 
 CatalogGenerationRules = tuple[int, int, tuple[str, ...] | None, str]
+CatalogBudgetRules = tuple[int, int, int, int, bool]
 CatalogEndpointFacts = (
     tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...]]
     | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue]
     | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules]
+    | tuple[str, str, str, bool, bool, bool, tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], ReplayPolicyValue, CatalogGenerationRules, CatalogBudgetRules]
 )
 CatalogReplayQuery = tuple[str, str, int, bool | None]
 CatalogReplayReceipt = tuple[int, ReplayPinValue | None]
@@ -1128,14 +1139,14 @@ class NativeModelBinding(Protocol):
     def generate_recovery(self, value: tuple[RecoveryOptionsWire, str, bool, int, bool, CacheScopeWireValue | None, GenerationContextWire]) -> Tagged: ...
     def generate(self, value: tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue | None, GenerationContextWire] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue | None, GenerationContextWire, tuple[int, int]] | tuple[RequestValue, str, bool, str, MountWireValue | None, bool, tuple[str, str, int] | None, CacheScopeWireValue | None, GenerationContextWire, tuple[int, int], RecoveryOptionsWire]) -> Tagged: ...
     def prepare_aux(self, value: AuxiliaryValue) -> Tagged: ...
-    def prepare_generation(self, value: tuple[tuple[BudgetValue, NativeBudgetLimits], bool]) -> tuple[tuple[BudgetPlanValue, object | None], object | None]: ...
-    def prepare_compact_generation(self, value: tuple[tuple[BudgetValue, NativeBudgetLimits], bool, bool] |
-                                   tuple[tuple[BudgetValue, NativeBudgetLimits], bool, bool, tuple[str, str, str]]) -> Tagged: ...
+    def prepare_generation(self, value: tuple[tuple[BudgetValue, BudgetLimits], bool]) -> tuple[tuple[BudgetPlanValue, object | None], object | None]: ...
+    def prepare_compact_generation(self, value: tuple[tuple[BudgetValue, BudgetLimits], bool, bool] |
+                                   tuple[tuple[BudgetValue, BudgetLimits], bool, bool, tuple[str, str, str]]) -> Tagged: ...
     def describe_retained_input(self, value: OpeningValue) -> Tagged: ...
     def begin_compact(self, value: tuple[object, bool, bool]) -> Tagged: ...
     def open_owned_compact(self, value: tuple[OpeningValue, int, int]) -> Tagged: ...
     def open_compact_count(self, value: tuple[OpeningValue, int, int]) -> Tagged: ...
-    def open_owned_successor(self, value: tuple[int, MountWireValue, tuple[str, NativeBoundaryValue, ReplayGuardWire, NativeBudgetLimits], int, bool]) -> Tagged: ...
+    def open_owned_successor(self, value: tuple[int, MountWireValue, tuple[str, NativeBoundaryValue, ReplayGuardWire, BudgetLimits], int, bool]) -> Tagged: ...
     def control_compact(self, value: tuple[int, int, bool]) -> CompactStep: ...
     def complete_compact_replay(self, value: tuple[int, bool]) -> Tagged: ...
     def finish_compact(self, value: tuple[int, bool]) -> bool: ...
@@ -1148,9 +1159,9 @@ class NativeModelBinding(Protocol):
     def forget_left(self, value: tuple[str, str, int]) -> tuple[int, str, int, int]: ...
     def measure_budget(self, value: BudgetValue) -> BudgetReceiptValue: ...
     def measure_switch_advice(self, value: SwitchAssessmentValue) -> SwitchAssessmentReceipt: ...
-    def plan_budget(self, value: tuple[BudgetValue, NativeBudgetLimits]) -> BudgetPlanValue: ...
-    def plan_count_request(self, value: tuple[BudgetValue, NativeBudgetLimits]) -> BudgetPlanValue: ...
-    def plan_generation_budget(self, value: tuple[BudgetValue, NativeBudgetLimits]) -> tuple[BudgetPlanValue, object | None]: ...
+    def plan_budget(self, value: tuple[BudgetValue, BudgetLimits]) -> BudgetPlanValue: ...
+    def plan_count_request(self, value: tuple[BudgetValue, BudgetLimits]) -> BudgetPlanValue: ...
+    def plan_generation_budget(self, value: tuple[BudgetValue, BudgetLimits]) -> tuple[BudgetPlanValue, object | None]: ...
     def remember_usage(self, value: tuple[object, object, int, NativeBoundaryValue]) -> BudgetReceiptValue: ...
     def remember_budget(self, value: tuple[BudgetValue, object, int]) -> BudgetReceiptValue: ...
     def synchronize_left(self, value: tuple[tuple[str, str, int], str, tuple[object, ...]]) -> tuple[int, str, int, int]: ...
@@ -2036,14 +2047,14 @@ class NativeModelHost:
         return NativeBudgetReceipt(estimate, growth, baseline, matched, uncertain, native_window, prepared, plan, usage_prefix, generation_input)
 
     def measure_budget(self, endpoint: str, scope: str, boundary: NativeBoundaryValue, request: LLMRequestIR,
-                       *, replay_policy: ReplayGuard | None = None, limits: NativeBudgetLimits | None = None,
+                       *, replay_policy: ReplayGuard | None = None, limits: BudgetLimits | None = None,
                        retain_usage: bool = False, retain_generate: bool = False,
                        compact_preparation: NativeCompactPreparation | None = None) -> NativeBudgetReceipt:
         binding = self._require()
         if limits is not None:
             if not self.plans_budget:
                 raise NativeBudgetError(BudgetCode.INVALID, "model image does not provide budget planning")
-            if any(type(n) is not int or not 0 <= n < 2**64 for n in limits[:6]):
+            if any(type(n) is not int or not 0 <= n < 2**64 for n in (limits[:1] if isinstance(limits, NativeCatalogueBudgetLimits) else limits[:6])):
                 raise NativeBudgetError(BudgetCode.LIMIT, "native budget limit outside token range")
         if compact_preparation is not None and (
             not self.prepares_compact or not self.retains_generate_input or limits is None
@@ -2561,7 +2572,7 @@ class NativeModelHost:
                              config: EndpointConfiguration, *, timeout_ms: int, poll: bool) -> NativeStreamReceipt | NativeCompactCount:
         if not self.reuses_compact_successor or context.limits.verify or not 0 < timeout_ms <= 0xFFFFFFFF:
             raise NativeBudgetError(BudgetCode.INVALID, "invalid native successor preparation")
-        if any(type(n) is not int or not 0 <= n < 2**64 for n in context.limits[:6]):
+        if any(type(n) is not int or not 0 <= n < 2**64 for n in (context.limits[:1] if isinstance(context.limits, NativeCatalogueBudgetLimits) else context.limits[:6])):
             raise NativeBudgetError(BudgetCode.LIMIT, "native budget limit outside token range")
         guard = self._guard_value(context.guard)
         tagged = self._require().open_owned_successor((attempt, self._mount_value(config),

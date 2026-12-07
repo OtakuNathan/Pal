@@ -35,7 +35,7 @@ from pal.llm.native_model_invocation import _failure as native_failure_exception
 from pal.llm.native_model_service import NativeSwitchAdviceError, SwitchAssessmentStage, NativeSelectionTransaction, NativeSelectionCode, NativeCatalogReceipt, NativeCatalogCode, CatalogEndpointFacts, NativeHistoryAdmission, CatalogPolicyRequest
 from pal.llm.native_settings import NativeRuntimeSettingsRepository, NativeSettingsError, SettingsCode, SettingsExtent, EffortDeclaration, SelectionReceipt
 from pal.llm.native_endpoint_catalog import NativeLLMEndpointRepository
-from pal.llm.native_model_service import RecoveryAction, NativeRecoveryBudgetReceipt, NativeStreamReceipt, NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeRoutePolicy, NativeModelMountError, NativePollError, SubmissionExtent
+from pal.llm.native_model_service import RecoveryAction, NativeRecoveryBudgetReceipt, NativeStreamReceipt, NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeCatalogueBudgetLimits, BudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeRoutePolicy, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import CacheTurnInvokerPort, KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort, SemanticRequestInvokerPort, SemanticCompactInvokerPort, SemanticRetryInvokerPort, SemanticGenerationInvokerPort
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.request_contracts import NativeGenerationInput, NativeUsagePrefix, LLMPreparedPlan, PreparedLLMRequest, LLMProgressEvent, NativeSwitchPrompt
@@ -367,9 +367,14 @@ class LLMRuntime:
             rules = (min(endpoint.max_output_tokens or 0, (1 << 64) - 1),
                      _POLICY_CONTEXTS.index(endpoint.capabilities_blob.get("reasoning_context")),
                      allowed, str(endpoint.default_thinking_level or ""))
+            route = adapters[endpoint.endpoint_id].native_route
+            if route is None:
+                raise LLMTransportError("native endpoint omitted its budget rules")
+            budget_rules = (route.physical_window, route.max_input or 0, route.standard_input or 0,
+                            endpoint.context_window or 0, bool(route.counter))
             rows.append((endpoint.endpoint_id,
                 self._endpoint_config_digest(endpoint, adapter_identity=adapters[endpoint.endpoint_id].identity,
-                    replay_bindings=bindings), origin, stub, supports, supports, append, levels, replay_policy, rules))
+                    replay_bindings=bindings), origin, stub, supports, supports, append, levels, replay_policy, rules, budget_rules))
         return tuple(rows)
 
     @staticmethod
@@ -3452,12 +3457,15 @@ class LLMRuntime:
             "check_route": check_replay, "check_payload": True,
         }
 
-    def _native_budget_limits(self, endpoint, request, *, verify: bool, price, counter) -> NativeBudgetLimits:
+    def _native_budget_limits(self, endpoint, request, *, verify: bool, price, counter) -> BudgetLimits:
+        compact = request.metadata.get("purpose") == "memory_compaction_engine" and bool(request.metadata.get("compaction_policy"))
+        if self._selection_store() is not None:
+            return NativeCatalogueBudgetLimits(self.safety_margin_tokens, verify, compact)
         return NativeBudgetLimits(
             window=self._route_physical_window(endpoint), max_input=self._route_max_input(endpoint) or 0,
             reserved_output=min(request.policy.max_output_tokens, OUTPUT_LIMIT), safety_margin=self.safety_margin_tokens,
             standard=price or 0, watermark=endpoint.context_window or 0, verify=verify, counter=bool(counter),
-            compact=request.metadata.get("purpose") == "memory_compaction_engine" and bool(request.metadata.get("compaction_policy")),
+            compact=compact,
         )
 
     def _compact_successor_context(self, endpoint: LLMEndpointSpec, original: LLMRequestIR, compiled: LLMRequestIR,
@@ -3525,7 +3533,7 @@ class LLMRuntime:
         return str(key[0]), json.dumps(key, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
     def _measure_native_budget(self, endpoint, request, *, replay_policy=None, host: NativeModelHost | None = None,
-                               limits: NativeBudgetLimits | None = None, retain_usage: bool = False, retain_generate: bool = False,
+                               limits: BudgetLimits | None = None, retain_usage: bool = False, retain_generate: bool = False,
                                compact_preparation: NativeCompactPreparation | None = None, switch_advice: bool = False):
         if switch_advice and (retain_usage or retain_generate or compact_preparation is not None):
             raise LLMRequestPreparationError("Native switch measurement cannot retain a generation or usage boundary")

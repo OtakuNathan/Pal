@@ -1103,7 +1103,15 @@ inline PyObject* count_terms(std::optional<m::budget::CountTerms> const& terms) 
 }
 namespace model_host_py_detail {
 inline optional<m::budget::Limits> read_budget_limits(PyObject* policy) {
-  if(!PyTuple_Check(policy) || PyTuple_GET_SIZE(policy) != 9) return {};
+  if(!PyTuple_Check(policy)) return {};
+  if(PyTuple_GET_SIZE(policy) == 3) {
+    auto margin = history_py_detail::integer(PyTuple_GET_ITEM(policy, 0));
+    auto* verify = PyTuple_GET_ITEM(policy, 1);
+    auto* compact = PyTuple_GET_ITEM(policy, 2);
+    if(!margin || !PyBool_Check(verify) || !PyBool_Check(compact)) return {};
+    return m::budget::Limits{0, 0, 0, *margin, 0, 0, verify == Py_True, false, compact == Py_True, true};
+  }
+  if(PyTuple_GET_SIZE(policy) != 9) return {};
   std::array<std::uint64_t, 6> limits{};
   for(std::size_t i = 0; i < limits.size(); ++i) {
     auto n = history_py_detail::integer(PyTuple_GET_ITEM(policy, i));

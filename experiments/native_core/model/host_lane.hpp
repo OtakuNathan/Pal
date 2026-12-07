@@ -1010,6 +1010,18 @@ public:
     if(result.reply) result.catalog = std::move(catalogue);
     return result;
   }
+  using BoundBudgetLimits = std::variant<budget::Limits, budget::Reply>;
+  BoundBudgetLimits bind_budget_limits(budget::Limits limits, std::optional<replay::CatalogBinding> binding, ir::RequestRef request) const noexcept {
+    if(!limits.catalogue_owned) return limits;
+    if(!binding || !request) return budget::Reply{budget::Code::invalid, "catalogue budget requires an admitted request"};
+    if(pending_catalog_ || !endpoint_configuration_.matches(*binding))
+      return budget::Reply{budget::Code::stale_catalog, "native endpoint catalogue generation changed"};
+    auto rules = endpoint_configuration_.budget_rules(std::move(*binding));
+    if(!rules) return budget::Reply{budget::Code::invalid, "native endpoint catalogue omitted budget rules"};
+    return budget::Limits{rules->window,        rules->max_input, std::min<std::uint64_t>(request->policy.max_output_tokens, 65535),
+                          limits.safety_margin, rules->standard,  rules->watermark,
+                          limits.verify,        rules->counter,   limits.compact};
+  }
   budget::Reply remember_budget(budget::Remember input) {
     auto admission = registry_.bind(input.input.key.endpoint).status();
     if(!admission && admission.code != RegistryCode::missing) return {budget::Code::closed, "native model registry not accepting budget"};
@@ -1473,9 +1485,14 @@ public:
       done(OwnedSuccessorResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native successor measurement lost its exact input")));
       return;
     }
+    auto bound = bind_budget_limits(input.limits, measured.catalog, measured.right);
+    if(auto* refused = std::get_if<budget::Reply>(&bound)) {
+      done(OwnedSuccessorResult(*refused));
+      return;
+    }
     // The constexpr budget runner settles synchronously; only owning
     // values are transferred to the subsequent I/O effect.
-    budget::plan_budget(measured.reply, input.limits, [this, &input, &request, &candidate, &done](budget::Planned plan) noexcept {
+    budget::plan_budget(measured.reply, std::get<budget::Limits>(bound), [this, &input, &request, &candidate, &done](budget::Planned plan) noexcept {
       if(!plan.measured || plan.policy.count != budget::CountAction::local) {
         done(OwnedSuccessorResult(budget::Reply{budget::Code::invalid, "invalid native successor budget plan"}));
         return;
@@ -2454,8 +2471,17 @@ public:
 private:
   template <class Done> static void measure_planned(ModelHostState& state, budget::PlanningInput input, bool retain_usage, bool retain_input, Done done) {
     auto measured = state.measure_request(std::move(input.request), retain_usage, {}, retain_input);
+    auto limits = input.limits;
+    if(measured.reply) {
+      auto bound = state.bind_budget_limits(limits, measured.catalog, measured.right);
+      if(auto* refused = std::get_if<budget::Reply>(&bound)) {
+        done(budget::PreparedGeneration(refused->code, refused->diagnostic));
+        return;
+      }
+      limits = std::get<budget::Limits>(bound);
+    }
     // The constexpr policy runs to completion in this stack frame.
-    budget::plan_budget(measured.reply, input.limits, [&measured, &done, retain_input, limits = input.limits](budget::Planned plan) noexcept {
+    budget::plan_budget(measured.reply, limits, [&measured, &done, retain_input, limits](budget::Planned plan) noexcept {
       std::optional<budget::GenerateSeed> generation;
       if(retain_input && plan.measured)
         generation.emplace(
