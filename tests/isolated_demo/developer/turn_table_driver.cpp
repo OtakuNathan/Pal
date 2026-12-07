@@ -1059,6 +1059,80 @@ void restored_stamp_contract() {
   check(exhausted.outcome.code == TableCode::exhausted && !exhausted.stamp);
   check(table.index().keys == keys);
 }
+void checkpoint_streaming_parity() {
+  CheckpointCursor cursor{7, {{"turn", 1}}};
+  CheckpointCursor prior{7, {{"previous", 2}}};
+  for(auto count : {0u, 1u, 15u, 16u, 65535u, 65536u}) {
+    auto rows = ir::Json::array();
+    rows.get_ref<ir::Json::array_t&>().resize(count);
+    auto expected = ir::Json::to_msgpack(checkpoint_payload(cursor, prior, rows));
+    CheckpointBufferSink exact(expected.size());
+    check(exact.begin(cursor, prior, count));
+    for(auto const& row : rows) check(exact.append(row));
+    check(exact.size() == expected.size() && exact.finish() == expected);
+    CheckpointBufferSink short_buffer(expected.size() - 1);
+    auto ok = short_buffer.begin(cursor, prior, count);
+    for(auto const& row : rows) {
+      if(!ok) break;
+      ok = short_buffer.append(row);
+    }
+    check(!ok && short_buffer.exceeded() && short_buffer.size() < expected.size());
+  }
+  // Header's direct string/integer codecs cover each size class, with
+  // embedded NUL/non-ASCII bytes and the greatest unsigned token.
+  CheckpointCursor wide{std::numeric_limits<std::uint64_t>::max(), {}};
+  for(auto size : {0u, 1u, 31u, 32u, 255u, 256u, 65535u, 65536u})
+    for(auto token : {std::uint64_t{0}, std::uint64_t{127}, std::uint64_t{128}, std::uint64_t{255}, std::uint64_t{256}, std::uint64_t{65535},
+                      std::uint64_t{65536}, std::uint64_t{0xffffffff}, std::uint64_t{0x100000000}, std::numeric_limits<std::uint64_t>::max()}) {
+      std::string name(size, 'x');
+      if(size >= 4) name.replace(0, 4, std::string("中\0", 4));
+      wide.keys.push_back({std::move(name), token});
+    }
+  auto expected_header = ir::Json::to_msgpack(checkpoint_payload(wide, wide, ir::Json::array()));
+  CheckpointBufferSink wide_header(expected_header.size());
+  check(wide_header.begin(wide, wide, 0));
+  check(wide_header.finish() == expected_header);
+  CheckpointCursor foreign{wide.table - 1, wide.keys};
+  auto expected_foreign = ir::Json::to_msgpack(checkpoint_payload(wide, foreign, ir::Json::array()));
+  CheckpointBufferSink foreign_header(expected_foreign.size());
+  check(foreign_header.begin(wide, foreign, 0));
+  check(foreign_header.finish() == expected_foreign);
+  // Independent legacy whole-DOM oracle, with exact changed-row ordering.
+  TurnTable table;
+  auto oracle = [&](CheckpointCursor base) {
+    auto capture = table.checkpoint(base);
+    check(bool(capture.outcome));
+    auto rows = ir::Json::array();
+    for(auto const& key : capture.cursor.keys) {
+      if(base.table == capture.cursor.table && std::ranges::find(base.keys, key) != base.keys.end()) continue;
+      auto record = table.read(key.id, {key.token});
+      check(bool(record.outcome));
+      rows.push_back(ir::Json::parse(record.payload, nullptr, false));
+    }
+    check(capture.payload == ir::Json::to_msgpack(checkpoint_payload(capture.cursor, base, std::move(rows))));
+    return capture.cursor;
+  };
+  auto base = oracle({});
+  TurnInputs inputs;
+  for(unsigned i = 0; i < 20; ++i) inputs.payloads.push_back(turn("stream-" + std::to_string(i), "settled", i, "中文 testing"));
+  auto initial = table.prepare(TableChange::replace_all, std::move(inputs));
+  check(bool(initial.outcome) && bool(table.publish(initial.ticket)));
+  base = oracle(base);
+  check(oracle(base).keys == base.keys);
+  auto changed = table.prepare(TableChange::replace, {{turn("stream-5", "settled", 6, "new content")}});
+  check(bool(changed.outcome) && bool(table.publish(changed.ticket)));
+  auto delta = oracle(base);
+  auto appended = table.prepare(TableChange::append, {{turn("new", "active", 0, "tail")}});
+  check(bool(appended.outcome) && bool(table.publish(appended.ticket)));
+  delta = oracle(delta);
+  check(bool(table.stream_assistant("new", fragment("draft", "active draft")).outcome));
+  oracle(delta);
+  auto removed = table.prepare(TableChange::replace_all, {{turn("stream-6", "settled", 6, "retained")}});
+  check(bool(removed.outcome) && bool(table.publish(removed.ticket)));
+  oracle(delta);
+  base.table += 1;
+  oracle(base);
+}
 void reset_recovery_proof_parity() {
   auto value = ir::Json{{"unicode", "中文"}, {"numbers", {-33, -32, 127, 128, 65536, 1.5, 1e100}}, {"null", nullptr}};
   auto bytes = ir::Json::to_msgpack(value).size();
@@ -1107,6 +1181,7 @@ void reset_recovery_proof_parity() {
 }
 int main(int argc, char** argv) {
   summary_owner_equality();
+  checkpoint_streaming_parity();
   reset_recovery_proof_parity();
   restored_stamp_contract();
   if(argc == 2 && std::string_view(argv[1]) == "--diagnostic-right") {

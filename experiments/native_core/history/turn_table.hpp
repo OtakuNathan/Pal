@@ -671,6 +671,108 @@ inline ir::Json checkpoint_payload(CheckpointCursor const& current, CheckpointCu
           {"keys", checkpoint_keys(current.keys)},
           {"changed", std::move(changed)}};
 }
+// The output sink owns its byte buffer and never allocates beyond the
+// transfer limit, even when a single encoded field would exceed it.
+class CheckpointBufferSink final : public std::streambuf {
+  std::vector<std::uint8_t> packed_;
+  std::size_t limit_;
+  bool exceeded_{};
+
+protected:
+  std::streamsize xsputn(char const* source, std::streamsize count) override {
+    if(count < 0) return 0;
+    auto size = static_cast<std::size_t>(count);
+    if(!size) return 0;
+    if(exceeded_ || size > limit_ - packed_.size()) {
+      exceeded_ = true;
+      return 0;
+    }
+    auto required = packed_.size() + size;
+    if(required > packed_.capacity()) {
+      auto capacity = packed_.capacity();
+      auto growth = capacity > limit_ / 2 ? limit_ : capacity * 2;
+      packed_.reserve(std::max(required, std::max(growth, std::min(limit_, std::size_t{4096}))));
+    }
+    auto first = reinterpret_cast<std::uint8_t const*>(source);
+    packed_.insert(packed_.end(), first, first + size);
+    return count;
+  }
+  int_type overflow(int_type ch) override {
+    if(traits_type::eq_int_type(ch, traits_type::eof())) return traits_type::not_eof(ch);
+    char byte = traits_type::to_char_type(ch);
+    return xsputn(&byte, 1) == 1 ? ch : traits_type::eof();
+  }
+
+  bool bytes(std::string_view value) {
+    if(exceeded_ || value.size() > limit_ - packed_.size()) {
+      exceeded_ = true;
+      return false;
+    }
+    return xsputn(value.data(), static_cast<std::streamsize>(value.size())) == static_cast<std::streamsize>(value.size());
+  }
+  bool number(std::uint8_t tag, std::uint64_t value, unsigned extent) {
+    std::array<char, 9> data{};
+    data[0] = static_cast<char>(tag);
+    for(unsigned i = 0; i < extent; ++i) data[i + 1] = static_cast<char>(value >> (8 * (extent - 1 - i)));
+    return bytes({data.data(), extent + 1});
+  }
+  bool integer(std::uint64_t value) {
+    if(value <= 0x7f) return number(static_cast<std::uint8_t>(value), 0, 0);
+    if(value <= 0xff) return number(0xcc, value, 1);
+    if(value <= 0xffff) return number(0xcd, value, 2);
+    if(value <= 0xffffffff) return number(0xce, value, 4);
+    return number(0xcf, value, 8);
+  }
+  bool array(std::size_t count) {
+    if(count <= 15) return number(static_cast<std::uint8_t>(0x90 | count), 0, 0);
+    if(count <= 65535) return number(0xdc, count, 2);
+    if(count <= std::numeric_limits<std::uint32_t>::max()) return number(0xdd, count, 4);
+    exceeded_ = true;
+    return false;
+  }
+  bool string(std::string_view value) {
+    auto size = value.size();
+    if(size <= 31) {
+      if(!number(static_cast<std::uint8_t>(0xa0 | size), 0, 0)) return false;
+    } else if(size <= 255) {
+      if(!number(0xd9, size, 1)) return false;
+    } else if(size <= 65535) {
+      if(!number(0xda, size, 2)) return false;
+    } else if(size <= std::numeric_limits<std::uint32_t>::max()) {
+      if(!number(0xdb, size, 4)) return false;
+    } else {
+      exceeded_ = true;
+      return false;
+    }
+    return bytes(value);
+  }
+  bool keys(std::vector<TurnKey> const& value) {
+    if(!array(value.size())) return false;
+    for(auto const& key : value)
+      if(!array(2) || !string(key.id) || !integer(key.token)) return false;
+    return true;
+  }
+
+public:
+  explicit CheckpointBufferSink(std::size_t limit, std::size_t initial = 0) : limit_(limit) { packed_.reserve(std::min(limit, initial)); }
+  bool append(ir::Json const& value) {
+    std::ostream stream(this);
+    ir::Json::to_msgpack(value, stream);
+    return stream.good() && !exceeded_;
+  }
+  bool begin(CheckpointCursor const& current, CheckpointCursor const& prior, std::size_t count) {
+    if(!packed_.empty() || exceeded_) return false;
+    // Only this fixed ordered envelope is directly encoded; arbitrary
+    // record values still use the canonical library writer. The independent
+    // whole-DOM oracle checks bytes, including all MessagePack size classes.
+    bool same = current.table == prior.table;
+    return number(0x85, 0, 0) && string("table") && integer(current.table) && string("prior_table") && integer(same ? current.table : 0) && string("prior") &&
+           (same ? keys(prior.keys) : array(0)) && string("keys") && keys(current.keys) && string("changed") && array(count);
+  }
+  bool exceeded() const noexcept { return exceeded_; }
+  std::size_t size() const noexcept { return packed_.size(); }
+  std::vector<std::uint8_t> finish() { return std::move(packed_); }
+};
 inline TableCheckpoint read_reset_recovery(ResetRecoveryRead value) {
   auto& proof = value.checkpoint;
   if(!proof.outcome) return {proof.outcome};
@@ -678,32 +780,15 @@ inline TableCheckpoint read_reset_recovery(ResetRecoveryRead value) {
   if(!proof.packed_size || proof.packed_size > max_checkpoint_capture_bytes || count != proof.cursor.keys.size() ||
      count > std::numeric_limits<std::uint32_t>::max())
     return {{TableCode::invalid, "invalid reset recovery extent"}};
-  std::vector<std::uint8_t> packed;
-  packed.reserve(proof.packed_size);
-  // The shared envelope has changed as its final field. Replace its empty
-  // array marker with the measured extent, then append each canonical row
-  // through the same MessagePack writer. Even cold read needs no full DOM.
-  ir::Json::to_msgpack(checkpoint_payload(proof.cursor, {}, ir::Json::array()), packed);
-  if(packed.empty() || packed.back() != 0x90) return {{TableCode::invalid, "reset recovery envelope changed"}};
-  packed.pop_back();
-  if(count <= 15) packed.push_back(static_cast<std::uint8_t>(0x90 | count));
-  else if(count <= 65535) {
-    packed.push_back(0xdc);
-    packed.push_back(static_cast<std::uint8_t>(count >> 8));
-    packed.push_back(static_cast<std::uint8_t>(count));
-  } else {
-    packed.push_back(0xdd);
-    for(unsigned shift : {24u, 16u, 8u, 0u}) packed.push_back(static_cast<std::uint8_t>(count >> shift));
-  }
+  CheckpointBufferSink packed(proof.packed_size, proof.packed_size);
+  if(!packed.begin(proof.cursor, {}, count)) return {{TableCode::invalid, "reset recovery envelope changed"}};
   for(auto const& turn : proof.turns) {
     auto encoded = encode_turn_value(turn);
     if(auto* failure = std::get_if<TableOutcome>(&encoded)) return {*failure};
-    ir::Json::to_msgpack(std::get<ir::Json>(encoded), packed);
-    if(packed.size() > proof.packed_size) return {{TableCode::invalid, "reset recovery encoding extent changed"}};
+    if(!packed.append(std::get<ir::Json>(encoded))) return {{TableCode::invalid, "reset recovery encoding extent changed"}};
   }
-  if(packed.size() != proof.packed_size || packed.size() > max_checkpoint_capture_bytes)
-    return {{TableCode::invalid, "reset recovery encoding extent changed"}};
-  return {{}, std::move(proof.cursor), std::move(packed), std::move(proof.references)};
+  if(packed.size() != proof.packed_size) return {{TableCode::invalid, "reset recovery encoding extent changed"}};
+  return {{}, std::move(proof.cursor), packed.finish(), std::move(proof.references)};
 }
 // Only explicit IR references acquire durable snapshot ownership.
 [[nodiscard]] inline std::variant<ir::Json, TableOutcome> checkpoint_references(ir::Json const& turn) {
@@ -2445,10 +2530,26 @@ public:
         if(!key.token || !old.emplace(key.id, key.token).second) return {{TableCode::invalid, "invalid checkpoint cursor"}};
     }
     auto current = index();
-    auto changed = ir::Json::array(), refs = ir::Json::array();
+    std::vector<bool> changes;
+    changes.reserve(current.keys.size());
+    std::size_t changed_count = 0;
+    for(auto const& key : current.keys) {
+      auto previous = old.find(key.id);
+      bool modified = previous == old.end() || previous->second != key.token;
+      changes.push_back(modified);
+      changed_count += modified;
+    }
+    // A different table identity starts a new full capture. A same-table
+    // delta retains its exact base and only emits the modified rows.
+    CheckpointCursor cursor{table_id_, std::move(current.keys)};
+    CheckpointBufferSink packed(max_checkpoint_capture_bytes);
+    if(!packed.begin(cursor, prior, changed_count))
+      return {{packed.exceeded() || changed_count > std::numeric_limits<std::uint32_t>::max() ? TableCode::limit : TableCode::invalid,
+               "checkpoint envelope refused"}};
+    auto refs = ir::Json::array();
+    std::size_t position = 0;
     for(auto& record : current_.records) {
-      auto previous = old.find(record.turn.id);
-      bool modified = previous == old.end() || previous->second != record.token;
+      bool modified = changes[position++];
       if(modified || record.refs_token != record.token) {
         EncodedTurn encoded;
         if(record.draft) {
@@ -2465,18 +2566,13 @@ public:
           record.references = std::move(std::get<ir::Json>(references));
           record.refs_token = record.token;
         }
-        if(modified) changed.push_back(std::move(value));
+        if(modified && !packed.append(value)) return {{TableCode::limit, "checkpoint capture exceeds transfer bound"}};
       }
       for(auto const& reference : record.references) refs.push_back(reference);
     }
-    // A mismatched table identity explicitly starts a full capture, including
-    // after restore/reset. Same-table partial captures carry the exact base.
-    CheckpointCursor cursor{table_id_, std::move(current.keys)};
-    auto packed = ir::Json::to_msgpack(checkpoint_payload(cursor, prior, std::move(changed)));
     auto references = refs.dump();
-    if(packed.size() > max_checkpoint_capture_bytes || references.size() > max_checkpoint_capture_bytes)
-      return {{TableCode::limit, "checkpoint capture exceeds transfer bound"}};
-    return {{}, std::move(cursor), std::move(packed), std::move(references)};
+    if(references.size() > max_checkpoint_capture_bytes) return {{TableCode::limit, "checkpoint capture exceeds transfer bound"}};
+    return {{}, std::move(cursor), packed.finish(), std::move(references)};
   }
   // Both detached views are captured in one native owner call. No caller
   // reconstitutes a history IR or observes a later turn between the views.
