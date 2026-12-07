@@ -1822,3 +1822,20 @@ erased control operation; unsupported model services refuse it. The
 failure receipt carries typed access evidence, including pause
 persistence status. An actual first WebSocket payload has a separate
 activity receipt, preserving timing without fabricating HTTP status.
+
+
+### Explicit portable handoff (host SO 138)
+
+A semantic compact request may carry a typed target catalogue binding
+and measured target history budget. This is distinct from the selected
+assembly's ordinary compact mode: an explicit human-confirmed portable
+checkpoint may use semantic continuity on an opaque-mode source, without
+changing that endpoint's normal compact policy. The native host checks
+current owner/generation, distinct endpoint, committed target route and
+mount at preparation and bound generation. The unchanged source
+catalogue/active-route and exact detached compact seal remain required.
+The resulting seed is semantic generation authority only, not an opaque
+compact attempt or a model selection token. The ordinary model policy,
+shape SO and access mechanisms continue to supply the actual request.
+The Dialogue owner alone composes the durable compact receipt and fresh
+target assessment before the original selection CAS. Image ABI is unchanged.

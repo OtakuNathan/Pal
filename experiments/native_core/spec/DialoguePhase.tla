@@ -4,8 +4,8 @@
 
 VARIABLES state, event
 
-States == {"Boot", "Restoring", "RestoreReconciling", "Ready", "Controlling", "Preparing", "Opening", "Observing", "Joining", "Saving", "CompactBinding", "CompactPreparing", "CompactOpening", "CompactObserving", "CompactJoining", "OpaqueDriving", "OpaqueObserving", "OpaqueJoining", "OpaqueFinishing", "CompactArchiving", "CompactSaving", "CompactReconciling", "Faulted", "Closed"}
-Events == {"Restore", "Restored", "ReconcileRestored", "Control", "Begin", "Measure", "Open", "Observe", "Join", "Save", "BindCompact", "MeasureCompact", "OpenCompact", "ObserveCompact", "JoinCompact", "DriveOpaque", "ObserveOpaque", "JoinOpaque", "FinishOpaque", "ArchiveCompact", "SaveCompact", "ReconcileCompact", "Finish", "Fault", "Close"}
+States == {"Boot", "Restoring", "RestoreReconciling", "Ready", "Controlling", "Preparing", "Opening", "Observing", "Joining", "Saving", "HandoffChecking", "CompactBinding", "CompactPreparing", "CompactOpening", "CompactObserving", "CompactJoining", "OpaqueDriving", "OpaqueObserving", "OpaqueJoining", "OpaqueFinishing", "CompactArchiving", "CompactSaving", "CompactReconciling", "HandoffAdvising", "HandoffSelecting", "Faulted", "Closed"}
+Events == {"Restore", "Restored", "ReconcileRestored", "Control", "Begin", "Measure", "Open", "Observe", "Join", "Save", "CheckHandoff", "BindCompact", "MeasureCompact", "OpenCompact", "ObserveCompact", "JoinCompact", "DriveOpaque", "ObserveOpaque", "JoinOpaque", "FinishOpaque", "ArchiveCompact", "SaveCompact", "ReconcileCompact", "AdviseHandoff", "SelectHandoff", "Finish", "Fault", "Close"}
 AllowedTerminals == {"Closed"}
 
 Init == state = "Boot" /\ event = "NONE"
@@ -39,6 +39,10 @@ Next ==
   \/ /\ state = "Observing" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "Joining" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "Saving" /\ state' = "Faulted" /\ event' = "Fault"
+  \/ /\ state = "Ready" /\ state' = "HandoffChecking" /\ event' = "CheckHandoff"
+  \/ /\ state = "HandoffChecking" /\ state' = "CompactBinding" /\ event' = "BindCompact"
+  \/ /\ state = "HandoffChecking" /\ state' = "Ready" /\ event' = "Finish"
+  \/ /\ state = "HandoffChecking" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "Ready" /\ state' = "CompactBinding" /\ event' = "BindCompact"
   \/ /\ state = "CompactBinding" /\ state' = "CompactPreparing" /\ event' = "MeasureCompact"
   \/ /\ state = "CompactPreparing" /\ state' = "CompactOpening" /\ event' = "OpenCompact"
@@ -70,6 +74,12 @@ Next ==
   \/ /\ state = "CompactPreparing" /\ state' = "Ready" /\ event' = "Finish"
   \/ /\ state = "CompactOpening" /\ state' = "Ready" /\ event' = "Finish"
   \/ /\ state = "CompactJoining" /\ state' = "Ready" /\ event' = "Finish"
+  \/ /\ state = "CompactReconciling" /\ state' = "HandoffAdvising" /\ event' = "AdviseHandoff"
+  \/ /\ state = "HandoffAdvising" /\ state' = "HandoffSelecting" /\ event' = "SelectHandoff"
+  \/ /\ state = "HandoffAdvising" /\ state' = "Ready" /\ event' = "Finish"
+  \/ /\ state = "HandoffSelecting" /\ state' = "Ready" /\ event' = "Finish"
+  \/ /\ state = "HandoffAdvising" /\ state' = "Faulted" /\ event' = "Fault"
+  \/ /\ state = "HandoffSelecting" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "CompactReconciling" /\ state' = "Ready" /\ event' = "Finish"
   \/ /\ state = "CompactBinding" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "CompactPreparing" /\ state' = "Faulted" /\ event' = "Fault"

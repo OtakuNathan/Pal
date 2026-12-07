@@ -1005,6 +1005,11 @@ public:
   bool catalog_current(std::optional<replay::CatalogBinding> value, std::string_view endpoint) const noexcept {
     return !value || (!pending_catalog_ && value->endpoint == endpoint && endpoint_configuration_.matches(std::move(*value)));
   }
+  [[nodiscard]] bool valid_handoff(replay::CatalogBinding const& source, HostPortableHandoff const& handoff) const noexcept {
+    auto const& target = handoff.target;
+    return source.owner == target.owner && source.generation == target.generation && source.endpoint != target.endpoint &&
+           catalog_current(target, target.endpoint) && compact_route(target).has_value() && bound_mount(target).has_value();
+  }
   [[nodiscard]] std::optional<HostCompactRoute> compact_route(replay::CatalogBinding binding) const noexcept {
     if(pending_catalog_) return {};
     return endpoint_configuration_.compact_route(std::move(binding));
@@ -3644,8 +3649,8 @@ private:
     auto* empty_guard = std::get_if<std::string>(&request.replay_policy);
     auto* profile = std::get_if<budget::BoundaryProfile>(&request.boundary);
     if(((input.semantic_checkpoint || input.opaque_checkpoint) && input.policy.persist) || (input.semantic_checkpoint && input.opaque_checkpoint) ||
-       request.key.endpoint != input.policy.endpoint || !input.budget.limits.catalogue_owned || !empty_guard || !empty_guard->empty() ||
-       request.resolved_policy || (request.surface && request.surface->policy.max_output_tokens) ||
+       (input.portable_handoff && !input.semantic_checkpoint) || request.key.endpoint != input.policy.endpoint || !input.budget.limits.catalogue_owned ||
+       !empty_guard || !empty_guard->empty() || request.resolved_policy || (request.surface && request.surface->policy.max_output_tokens) ||
        (profile && (profile->generation != input.policy.generation || profile->configuration != input.policy.digest)) ||
        (input.compact && (!input.retain_input || input.retain_usage || input.budget.limits.verify)) ||
        (input.generation_call.value &&
@@ -3674,11 +3679,13 @@ private:
     if(input.semantic_checkpoint) {
       auto const& policy = admission.replay_pin->policy();
       auto route = policy.catalog ? state.compact_route(*policy.catalog) : std::nullopt;
-      if(!route || route->mode != HostCompactMode::semantic_checkpoint || !input.require_active_route || !input.retain_input || input.retain_usage ||
-         !input.check_route || !input.check_history || input.compact || input.generation_call.value || !request.frozen_input || request.active_input ||
-         request.right_batch || request.frozen_tools || !request.stable.empty() || !request.right.empty() || request.preamble != "[]" || !request.surface ||
-         request.surface->policy.tool_choice != "none" || !request.key.scope.starts_with("compact:") ||
-         request.surface->logical_scope_id != request.key.scope || !request.surface->request_instructions.empty()) {
+      auto handoff = input.portable_handoff && policy.catalog && state.valid_handoff(*policy.catalog, *input.portable_handoff);
+      if(!route || (route->mode != HostCompactMode::semantic_checkpoint && !handoff) || (input.portable_handoff && !handoff) || !input.require_active_route ||
+         !input.retain_input || input.retain_usage || !input.check_route || !input.check_history || input.compact || input.generation_call.value ||
+         !request.frozen_input || request.active_input || request.right_batch || request.frozen_tools || !request.stable.empty() || !request.right.empty() ||
+         request.preamble != "[]" || !request.surface || request.surface->policy.tool_choice != "none" || !request.key.scope.starts_with("compact:") ||
+         request.surface->logical_scope_id != request.key.scope || !request.surface->request_instructions.empty() ||
+         !replay::ordinary_compact_source(request.frozen_input)) {
         done(HostCataloguePrepared{{HostCatalogCode::invalid}});
         return;
       }
@@ -3720,11 +3727,12 @@ private:
     measure_planned(
         state, std::move(input.budget), input.retain_usage, input.retain_input,
         [&state, call = input.generation_call, admission = std::move(admission), compact = std::move(input.compact),
-         semantic_prefix = std::move(semantic_prefix), opaque_prefix = std::move(opaque_prefix),
+         semantic_prefix = std::move(semantic_prefix), opaque_prefix = std::move(opaque_prefix), handoff = std::move(input.portable_handoff),
          done = std::move(done)](budget::PreparedGeneration prepared) mutable {
           if(opaque_prefix && prepared.input) prepared.input->opaque_prefix = std::move(opaque_prefix);
           if(semantic_prefix && prepared.input) {
             prepared.input->semantic_prefix = std::move(semantic_prefix);
+            prepared.input->semantic_handoff = std::move(handoff);
             prepared.input->recovery.reset();
           }
           if(call.value && !state.seal_generation_budget(call, prepared)) {
@@ -4239,8 +4247,8 @@ private:
 
   template <class Done> static void generate_bound_on_lane(ModelHostState& state, BoundRetainedGenerate value, Done done) {
     auto& opening = value.opening;
-    if(opening.seed.opaque_prefix) {
-      done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "opaque compact seed is not generation authority")));
+    if(opening.seed.opaque_prefix || (opening.seed.semantic_handoff && !opening.seed.semantic_prefix)) {
+      done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid compact seed generation authority")));
       return;
     }
     if(!opening.seed.catalog || opening.seed.catalog->endpoint != opening.seed.endpoint) {
@@ -4250,9 +4258,11 @@ private:
     if(opening.seed.semantic_prefix) {
       auto route = state.compact_route(*opening.seed.catalog);
       auto selected = state.select_catalogue_route({opening.seed.catalog->generation, {}, false});
-      if(!route || route->mode != HostCompactMode::semantic_checkpoint || selected.code != HostCatalogCode::ok ||
-         selected.endpoint != std::optional<std::string>(opening.seed.endpoint) || opening.projection.detached != opening.seed.semantic_prefix ||
-         !opening.seed.right || !ir::tool_definitions(opening.seed.right->tools).empty() || opening.seed.right->policy.tool_choice != "none") {
+      auto handoff = opening.seed.semantic_handoff && state.valid_handoff(*opening.seed.catalog, *opening.seed.semantic_handoff);
+      if(!route || (route->mode != HostCompactMode::semantic_checkpoint && !handoff) || (opening.seed.semantic_handoff && !handoff) ||
+         selected.code != HostCatalogCode::ok || selected.endpoint != std::optional<std::string>(opening.seed.endpoint) ||
+         opening.projection.detached != opening.seed.semantic_prefix || !opening.seed.right || !ir::tool_definitions(opening.seed.right->tools).empty() ||
+         opening.seed.right->policy.tool_choice != "none") {
         done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "semantic compact binding changed")));
         return;
       }

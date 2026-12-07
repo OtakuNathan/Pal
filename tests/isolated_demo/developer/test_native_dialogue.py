@@ -309,7 +309,7 @@ def test_native_dialogue_owner(mode, tmp_path):
         thread.join(2)
 
 
-@pytest.mark.parametrize("refuse", ["submit", "successor"])
+@pytest.mark.parametrize("refuse", ["submit", "successor", "handoff", "handoff-refusal", "handoff-cas"])
 def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
     build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
     if not build:
@@ -323,6 +323,7 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
     authorizations = []
     compacts = 0
     ordinary = 0
+    semantic = 0
 
     def output(number):
         texts = ["first question"] if number == 1 else ["first question", "second question"]
@@ -331,7 +332,7 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
-            nonlocal compacts, ordinary
+            nonlocal compacts, ordinary, semantic
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             seen.append((self.path, body))
             authorizations.append(self.headers.get("Authorization"))
@@ -348,13 +349,33 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
                     result = {"error": {"code": "fixture_limit", "message": "fixture refusal"}}
                 else:
                     result = {"output": output(1 if compacts < 3 else 2), "usage": {"input_tokens": 80, "output_tokens": 41}}
-            else:
+            elif self.path.endswith("/chat/completions"):
                 ordinary += 1
-                text = {1: "private first answer", 2: "private second answer", 3: "private third answer"}[ordinary]
+                result = {"id": f"chat_{ordinary}", "model": body["model"], "choices": [{
+                    "index": 0, "message": {"role": "assistant", "content": f"portable answer {ordinary}"},
+                    "finish_reason": "stop"}], "usage": {"prompt_tokens": 20, "completion_tokens": 4}}
+            else:
+                if "Produce a bounded continuity checkpoint" in json.dumps(body):
+                    semantic += 1
+                    text = json.dumps({"schema": "pal.compaction.continuity.v1", "kind": "pal",
+                        "summary": {"summary": "Portable continuity fixture."},
+                        "continuity": {"constraints": [], "state": ["An ordinary question was answered"],
+                                       "decisions": [], "references": []}, "retained_result_refs": []})
+                else:
+                    ordinary += 1
+                    text = {1: "private first answer", 2: "private second answer", 3: "private third answer"}[ordinary]
                 result = {"id": f"resp_{ordinary}", "object": "response", "model": body["model"], "status": "completed",
                           "output": [{"type": "message", "id": f"msg_{ordinary}", "role": "assistant", "status": "completed",
                                       "content": [{"type": "output_text", "text": text, "annotations": []}]}],
                           "usage": {"input_tokens": 20, "output_tokens": 4}}
+                if semantic == 1 and refuse == "handoff-refusal" and "Produce a bounded continuity checkpoint" in json.dumps(body):
+                    status = 429
+                    result = {"error": {"code": "fixture_limit", "message": "fixture refusal"}}
+                if semantic == 1 and refuse == "handoff-cas" and "Produce a bounded continuity checkpoint" in json.dumps(body):
+                    # External human settings edit while the source compact
+                    # is in flight. The original CAS cannot overwrite it.
+                    with sqlite3.connect(db) as connection:
+                        connection.execute("UPDATE pal_runtime_settings SET setting_value='fixture-offline' WHERE setting_key='active_llm_endpoint_id'")
             data = json.dumps(result).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
@@ -401,17 +422,57 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
                            {"endpoint": "fixture-offline", "assembly": "default_assembly",
                             "strategy": "common_strategies", "ca": "", "direct": True}]}))
         (tmp_path / "config.toml").write_text("[budget]\ncontext_margin_min=16\nfallback_max_output_tokens=64\n[llm]\nrequest_timeout_seconds=3\ncompaction_timeout_seconds=3\n")
-        def invoke(text):
+        def invoke(text, expected_exit=0):
             command = [str(cli), "dialogue", "--runtime-root", str(tmp_path), "--deployment", str(manifest)]
             if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
                 command = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--show-leak-kinds=all", *command]
             result = subprocess.run(command, input=text, capture_output=True, text=True, timeout=60,
                                     env={**os.environ, "PYTHONHOME": "/pal-fixture-no-python", "PYTHONPATH": "/pal-fixture-no-python",
                                          "PAL_SYNTHETIC_HOST_KEY": "private-fixture-key"})
-            assert result.returncode == 0, (result.stdout, result.stderr, seen)
+            assert result.returncode == expected_exit, (result.stdout, result.stderr, seen)
             if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
                 print(result.stderr)
             return [json.loads(line) for line in result.stdout.splitlines()]
+        if refuse.startswith("handoff"):
+            first = invoke("first question\n/compact\n/quit\n")
+            assert [event["event"] for event in first] == ["ready", "reply", "compacted", "closed"], first
+            assert first[2]["checkpoint"] == 2
+            commands = "/model fixture-offline off\n/confirm\n/quit\n"
+            second = invoke(commands, expected_exit=1 if refuse == "handoff-cas" else 0)
+            assert second[0]["restored"] and second[0]["checkpoint"] == 2
+            assert second[1]["compact_required"] and second[1]["compact_confirmable"] and not second[1]["confirmable"], second
+            if refuse == "handoff-refusal":
+                assert second[2]["event"] == "handoff_failed" and second[2]["ready"], second
+                assert not second[2]["compact_installed"] and second[2]["compact_checkpoint"] is None and second[2]["compact_extent"] != 0
+                with sqlite3.connect(db) as connection:
+                    assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='active_llm_endpoint_id'").fetchone() == ("fixture-gpt-6.2-sol",)
+                second = invoke(commands)
+            if refuse == "handoff-cas":
+                assert second[2]["event"] == "handoff_failed" and not second[2]["ready"], second
+                assert second[2]["compact_installed"] and second[2]["compact_checkpoint"] == 3, second
+                assert not second[2]["settings_committed"], second
+            else:
+                assert second[2] == {"event": "selected", "endpoint": "fixture-offline", "effort": "off", "compact_checkpoint": 3}, second
+            with sqlite3.connect(db) as connection:
+                assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='active_llm_endpoint_id'").fetchone() == ("fixture-offline",)
+            third = invoke("second question\n/quit\n")
+            assert third[0]["restored"] and third[0]["checkpoint"] == 3
+            assert third[1] == {"event": "reply", "text": "portable answer 2", "checkpoint": 4}, third
+            fourth = invoke("third question\n/quit\n")
+            assert fourth[0]["restored"] and fourth[0]["checkpoint"] == 4
+            assert fourth[1] == {"event": "reply", "text": "portable answer 3", "checkpoint": 5}, fourth
+            assert compacts == 1 and ordinary == 3 and semantic == (2 if refuse == "handoff-refusal" else 1)
+            source = [body for path, body in seen if path.endswith("/responses") and "Produce a bounded continuity checkpoint" in json.dumps(body)]
+            assert all(sum(item.get("type") == "compaction" and item.get("id") == "cmp_1" for item in body["input"]) == 1 for body in source)
+            target = [body for path, body in seen if path.endswith("/chat/completions")]
+            assert len(target) == 2 and all(json.dumps(body).count("Portable continuity fixture.") == 1 and "SYNTHETIC_WINDOW" not in json.dumps(body) for body in target)
+            assert all(not body.get("tools") for _, body in seen)
+            assert authorizations == ["Bearer private-fixture-key"] * len(seen)
+            assert not list((tmp_path / "data/core/history-outbox").glob("*.json"))
+            archived = [json.loads(line) for file in (tmp_path / "data/conversation-history").glob("*.jsonl") for line in file.read_text().splitlines()]
+            messages = [row for row in archived if row["type"] == "message"]
+            assert len(messages) == len({row["message_id"] for row in messages}) == 2
+            return
         first = invoke("/compact\nfirst question\n/compact\n/compact\n/quit\n")
         assert [event["event"] for event in first] == ["ready", "compact_refused", "reply", "compact_failed", "compacted", "closed"], first
         assert first[2]["checkpoint"] == 1

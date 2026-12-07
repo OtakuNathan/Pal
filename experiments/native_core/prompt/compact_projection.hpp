@@ -17,7 +17,8 @@ struct CompactProjection {
   history::CompactSuccessorPin successor;
 };
 using CompactProjectionResult = std::variant<CompactProjection, history::TableOutcome, EpochFailure>;
-[[nodiscard]] inline CompactProjectionResult capture_compact_projection(history::TurnTable const& table, history::CutAuthority const& cut) {
+[[nodiscard]] inline CompactProjectionResult capture_compact_projection(history::TurnTable const& table, history::CutAuthority const& cut,
+                                                                        std::optional<ir::MessageBatch> fixed_handoff = {}, bool handoff = false) {
   namespace h = history;
   auto current = cut.read();
   if(current.status != h::Status::ok || !current.stamp)
@@ -35,16 +36,23 @@ using CompactProjectionResult = std::variant<CompactProjection, history::TableOu
   auto observed = observe_epoch(table, cut);
   if(auto* failure = std::get_if<EpochFailure>(&observed)) return *failure;
   auto epoch = std::get<EpochObservation>(std::move(observed));
-  if(epoch.cold()) return h::TableOutcome{h::TableCode::missing, "compact preamble not committed"};
-  auto preamble = table.preamble_batch(epoch.epoch, epoch.preamble);
-  if(!preamble.outcome) return preamble.outcome;
-  if(!preamble.messages) return h::TableOutcome{h::TableCode::missing, "compact preamble missing"};
+  ir::MessageBatch preamble;
+  if(epoch.cold()) {
+    if(!handoff || !fixed_handoff || !*fixed_handoff) return h::TableOutcome{h::TableCode::missing, "compact preamble not committed"};
+    preamble = std::move(*fixed_handoff);
+  } else {
+    if(fixed_handoff) return h::TableOutcome{h::TableCode::invalid, "warm compact cannot replace fixed preamble"};
+    auto observed_preamble = table.preamble_batch(epoch.epoch, epoch.preamble);
+    if(!observed_preamble.outcome) return observed_preamble.outcome;
+    preamble = std::move(observed_preamble.messages);
+  }
+  if(!preamble) return h::TableOutcome{h::TableCode::missing, "compact preamble missing"};
   auto captured = table.capture_owned_compact_source(stamp);
   if(!captured.outcome) return captured.outcome;
-  if(captured.summary_only) return h::TableOutcome{h::TableCode::missing, "left is already the compact summary"};
-  auto source = h::project_owned_frozen_compact(captured.pin, preamble.messages, true, model::replay::window_schema);
+  if(captured.summary_only && !handoff) return h::TableOutcome{h::TableCode::missing, "left is already the compact summary"};
+  auto source = h::project_owned_frozen_compact(captured.pin, preamble, true, model::replay::window_schema);
   if(!source.outcome) return source.outcome;
-  auto successor = h::project_owned_compact_successor(table, captured.pin, std::move(preamble.messages), model::replay::window_schema);
+  auto successor = h::project_owned_compact_successor(table, captured.pin, std::move(preamble), model::replay::window_schema);
   if(!successor.outcome) return successor.outcome;
   return CompactProjection{std::move(stamp), std::move(epoch), std::move(captured.pin), std::move(source), std::move(successor.pin)};
 }

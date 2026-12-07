@@ -4437,3 +4437,30 @@ The ordinary-text independent path now composes both compact strategies.
 Explicit portable handoff to an incompatible endpoint, production
 resident graph and remaining release gates are still unclosed. No live
 activation, no model host/image ABI change.
+
+
+### Explicit portable handoff between incompatible model endpoints
+
+Standalone human model selection now supports a second, compact-required
+confirmation permit, distinct from direct switch advice. The existing
+source selected in durable settings is reobserved before any model effect.
+The source performs one bounded semantic checkpoint request even when
+its default compact strategy is opaque. The measured target binding and
+history budget are retained as typed host preparation/seed values (host
+SO 138). Shape selection and provider request construction remain in the
+model SO. The exact closed L, including a restored opaque-summary-only
+window, is consumed through the existing native compact transaction.
+Original archived message IDs are not duplicated.
+
+The checkpoint and its archive must reconcile before fresh target
+advice. Only a current target binding and compatible measured history
+can proceed to the old-source selection CAS. A submitted refusal has no
+automatic retry and leaves the old checkpoint. A competing external
+settings update after compact submission cannot be overwritten: the
+successful durable compact survives, and selection failure is reported
+separately. Actual private CLI fixtures run the source Responses and
+target Completion implementations with loopback-only synthetic provider
+responses; the target wire contains the portable continuity once, no
+opaque source replay. Restart continues on the persisted target. This
+closes the explicit ordinary-human portable handoff composition, not the
+full production owner graph or release gates. No live activation.

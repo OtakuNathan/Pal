@@ -9038,3 +9038,35 @@ SONAME 129 (additive native port symbols).
   650b770e33b0ff8d13c7be148e1498ae66f2f8e948bf2c643dba81a857fc9675.
   Portable cross-shape handoff and full production native owner graph
   remain separate unclosed gates. No production activation.
+
+### Explicit incompatible model handoff (host SO 138)
+
+- Human advice/confirmation now distinguishes direct selection and
+  portable compact-required selection. Actual durable source settings
+  must match the original advice before model submission. A semantic
+  request on an otherwise opaque-mode source retains the exact source
+  seal and target catalogue binding/budget; host preparation and bound
+  generation revalidate the target. The portable history installation,
+  archive reconciliation and post-commit fresh target assessment
+  precede the original native selection CAS. Shape/image ABI unchanged.
+- Independent loopback Responses-to-Completion CLI fixtures cover
+  summary-only restored opaque history, source provider 429 (no retry
+  unless explicitly confirmed again), and an external settings edit
+  after submission (no overwrite, committed checkpoint retained).
+  Target wire includes portable continuity once and no source opaque
+  replay; actual target generation and restart both work. No duplicate
+  archived original messages. No official-provider or production run.
+- Focused independent exception-disabled Release: 18 pytest, 6 CTest.
+  Generated relation conformance and actual pinned TLC: 7 safe models,
+  28 expected counterexamples (5 new explicit handoff guard mutants).
+  Rich checked edge rebuilt: 408 focused model tests and 16 pinned
+  portable-compaction differential cases, no skips.
+- Unsuppressed Valgrind Memcheck of 13 actual CLI processes spanning
+  those three handoff scenarios: zero definite, indirect or possible
+  lost bytes and zero access errors. Final independent CLI dynamically
+  loads model host 138 and IR 32, no libpython. CLI SHA256
+  1ea0f7e2622cb1912b5cc431f5e9a7fbf503b0062042451e91f63b03173974ae;
+  native dialogue driver SHA256
+  6168dca6d633ba644e5afc3d52b60ff19494ad5cc6779b8b81f45cd88c1c395f.
+  This verifies the explicit ordinary-human handoff; the complete
+  production graph and final release gates are still unclosed.

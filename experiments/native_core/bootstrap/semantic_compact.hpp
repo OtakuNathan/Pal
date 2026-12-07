@@ -34,23 +34,23 @@ class SemanticCompactProjection {
 public:
   using Prepared = std::variant<SemanticCompactProjection, history::TableOutcome>;
   [[nodiscard]] static Prepared prepare(prompt::CompactProjection const& source, model::HostCatalogueBindingReceipt selected,
-                                        model::HostGenerationPolicyQuery policy, model::budget::Limits limits, std::string run) {
+                                        model::HostGenerationPolicyQuery policy, model::budget::Limits limits, std::string run,
+                                        std::optional<model::HostPortableHandoff> handoff = {}) {
     namespace h = history;
     if(selected.code != model::HostCatalogCode::ok || !selected.binding || !selected.compact_route ||
-       selected.compact_route->mode != model::HostCompactMode::semantic_checkpoint || !selected.compact_route->visible_tokens)
+       (selected.compact_route->mode != model::HostCompactMode::semantic_checkpoint && !handoff) || !selected.compact_route->visible_tokens)
       return h::TableOutcome{h::TableCode::unsupported, "selected assembly requires a different compact strategy"};
     auto binding = std::move(*selected.binding);
+    auto route = *selected.compact_route;
+    if(handoff && (handoff->target.owner != binding.owner || handoff->target.generation != binding.generation || handoff->target.endpoint == binding.endpoint))
+      return h::TableOutcome{h::TableCode::invalid, "invalid portable compact handoff binding"};
+    if(handoff && handoff->history_budget) route.visible_tokens = std::max<std::uint64_t>(1, std::min(route.visible_tokens, handoff->history_budget / 2));
     if(binding.endpoint != policy.endpoint || binding.digest != policy.digest || binding.generation != policy.generation || policy.persist ||
        !limits.catalogue_owned || limits.verify || run.empty() || !ir::valid_utf8(run) || run.find('\0') != run.npos || !source.source.wire ||
        !source.source.raw || source.source.wire->count != source.source.ids.size())
       return h::TableOutcome{h::TableCode::invalid, "invalid semantic compact source or policy"};
-    // This resident composition handles ordinary dialogue only. Never
-    // expose a tool/reference-bearing history via this new entrypoint.
-    for(auto const& slice : source.source.raw->slices())
-      for(auto const& message : slice.messages())
-        for(auto const& part : message.parts)
-          if(!std::holds_alternative<ir::Text>(part) && !std::holds_alternative<ir::Reasoning>(part))
-            return h::TableOutcome{h::TableCode::unsupported, "semantic compact requires ordinary text history"};
+    if(!model::replay::ordinary_compact_source(source.source.raw))
+      return h::TableOutcome{h::TableCode::unsupported, "semantic compact requires ordinary text history"};
     std::string instruction =
         "Produce a bounded continuity checkpoint for the preceding closed conversation as JSON only. "
         "Do not call tools or continue any task. Frozen L is the only source; preserve the user's relevant intent, "
@@ -59,7 +59,7 @@ public:
         R"({"schema":"pal.compaction.continuity.v1","kind":"pal","summary":{"summary":"Non-empty current context"},"continuity":{"constraints":[],"state":[],"decisions":[],"references":[]},"retained_result_refs":[]})"
         "\nNo external snapshots are available. Retained references must be empty. "
         "The final visible JSON checkpoint must not exceed " +
-        std::to_string(selected.compact_route->visible_tokens) + " tokens.";
+        std::to_string(route.visible_tokens) + " tokens.";
     auto scope = "compact:" + run;
     ir::Message tail{ir::Role::user, {ir::Text{std::move(instruction)}}, scope + ":request"};
     tail.semantic_kind = "compaction_request";
@@ -73,7 +73,8 @@ public:
     model::HostCataloguePreparation input{std::move(policy), {std::move(budget), limits}, false, true, true, true};
     input.require_active_route = true;
     input.semantic_checkpoint = true;
-    return SemanticCompactProjection(std::move(binding), *selected.compact_route, source.source.wire, std::move(input));
+    input.portable_handoff = std::move(handoff);
+    return SemanticCompactProjection(std::move(binding), route, source.source.wire, std::move(input));
   }
   [[nodiscard]] model::HostCataloguePreparation preparation() const { return preparation_; }
   using Binding = std::variant<model::BoundGenerateOpening, model::HostCataloguePrepared, model::Failure>;
@@ -86,6 +87,12 @@ public:
     if(!plan.measured || plan.policy.count != m::budget::CountAction::local || (plan.policy.admission && plan.policy.admission->compact_required))
       return receipt;
     auto seed = std::move(*receipt.prepared->input);
+    auto const& expected = preparation_.portable_handoff;
+    if(bool(seed.semantic_handoff) != bool(expected) ||
+       (expected && (seed.semantic_handoff->target.owner != expected->target.owner || seed.semantic_handoff->target.generation != expected->target.generation ||
+                     seed.semantic_handoff->target.endpoint != expected->target.endpoint || seed.semantic_handoff->target.digest != expected->target.digest ||
+                     seed.semantic_handoff->history_budget != expected->history_budget)))
+      return m::host_failure(m::FailureKind::invalid_request, m::Extent::not_submitted, "portable compact measured target changed");
     if(!timeout || !seed.catalog || seed.catalog->owner != binding_.owner || seed.catalog->generation != binding_.generation ||
        seed.catalog->endpoint != binding_.endpoint || seed.catalog->digest != binding_.digest || seed.endpoint != binding_.endpoint ||
        seed.semantic_prefix != prefix_ || seed.active_input || seed.recovery || !seed.right || !ir::tool_definitions(seed.right->tools).empty() ||

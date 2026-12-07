@@ -148,6 +148,12 @@ struct HostCompactRoute {
   std::uint64_t visible_tokens;
   bool operator==(HostCompactRoute const&) const = default;
 };
+// Explicit human-approved portable semantic export. The target is a
+// current committed catalogue binding, never provider submission authority.
+struct HostPortableHandoff {
+  replay::CatalogBinding target;
+  std::uint64_t history_budget;
+};
 struct HostEndpointFacts {
   std::string endpoint, digest, replay_origin;
   bool stub = false, supports_effort_updates = false, portable_effort_updates = false;
@@ -605,6 +611,7 @@ struct GenerateSeed {
   // catalogue lane. Ordinary/opaque legacy openings leave it empty.
   ir::FrozenInput semantic_prefix{};
   ir::FrozenInput opaque_prefix{};
+  std::optional<HostPortableHandoff> semantic_handoff{};
 };
 struct PrepareGeneration {
   PlanningInput budget;
@@ -994,6 +1001,7 @@ struct HostCataloguePreparation {
   bool require_active_route = false;
   bool semantic_checkpoint = false;
   bool opaque_checkpoint = false;
+  std::optional<HostPortableHandoff> portable_handoff{};
 };
 struct HostCataloguePrepared {
   HostGenerationPolicyReceipt admission;

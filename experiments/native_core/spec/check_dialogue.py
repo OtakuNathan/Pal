@@ -148,6 +148,25 @@ def main() -> int:
             guard, r"/\ attempt /\ credit /\ ~carrier /\ ~failed", 1))
         module.with_suffix(".cfg").write_text("SPECIFICATION SafetySpec\nINVARIANT SingleSubmission\nCHECK_DEADLOCK FALSE\n")
         check(module, mutant.name, True, "SingleSubmission")
+        handoff = SPEC / "DialogueHandoffSafety.tla"
+        check(handoff, "handoff", True)
+        source = handoff.read_text()
+        for name, before, after, invariant in (
+            ("handoff_wrong_confirmation", r"/\ token=permit /\ claimed'=token", r"/\ claimed'=token", "ExactConfirmation"),
+            ("handoff_stale_source", r'/\ sourceCurrent /\ last' + "'=\"bound\"", r'/\ last' + "'=\"bound\"", "SourceBeforeCompact"),
+            ("handoff_archive_without_join", r'/\ joined /\ Next /\ event' + "'=\"ArchiveCompact\"", r'/\ Next /\ event' + "'=\"ArchiveCompact\"", "JoinedBeforeInstall"),
+            ("handoff_advice_before_reconcile", r"/\ installed /\ durable /\ reconciled", r"/\ installed /\ durable", "DurableBeforeAdvice"),
+            ("handoff_select_without_fresh_fit", r"/\ targetCurrent /\ fits", r"/\ targetCurrent", "FreshBeforeSelect"),
+        ):
+            # The last guard is a standalone line; other occurrences belong to invariants.
+            assert before in source
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / handoff.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, True, invariant)
     return 0
 
 

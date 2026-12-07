@@ -267,6 +267,33 @@ bool compact_result(DialogueCompactReport value) {
   }
   return emit(std::move(event)) && value.ready;
 }
+bool handoff_result(DialogueHandoffReport value) {
+  auto checkpoint = value.compact && value.compact->checkpoint && value.compact->checkpoint->transport.ok() && value.compact->checkpoint->reply.failure.ok()
+                        ? Json(value.compact->checkpoint->reply.sequence)
+                        : Json(nullptr);
+  auto* selection = value.selection ? &*value.selection : nullptr;
+  if(value.ready && !value.failure && selection && selection->code == m::HostSelectionCode::ok && selection->settings_committed && selection->published &&
+     selection->setting.view && checkpoint.is_number())
+    return emit({{"event", "selected"},
+                 {"endpoint", selection->setting.view->active.value_or("")},
+                 {"effort", selection->setting.view->effort},
+                 {"compact_checkpoint", std::move(checkpoint)}});
+  Json result{{"event", "handoff_failed"}, {"ready", value.ready}, {"compact_checkpoint", std::move(checkpoint)}, {"failure", fault_json(value.failure)}};
+  if(value.compact) {
+    result["compact_installed"] = value.compact->installed;
+    result["compact_extent"] = static_cast<int>(value.compact->extent);
+    result["compact_failure"] = fault_json(value.compact->failure);
+    result["compact_cleanup"] = fault_json(value.compact->cleanup);
+    if(value.compact->candidate_failure) result["candidate_code"] = static_cast<int>(value.compact->candidate_failure->code);
+  }
+  if(value.reassessment && value.reassessment->assessment) result["still_requires_compact"] = value.reassessment->assessment->advice.compact_required;
+  if(selection) {
+    result["selection_code"] = static_cast<int>(selection->code);
+    result["settings_committed"] = selection->settings_committed;
+    result["settings_extent"] = static_cast<int>(selection->setting.storage.extent);
+  }
+  return emit(std::move(result)) && value.ready;
+}
 enum class InputEnd { eof, invalid };
 std::variant<std::string, InputEnd> line() {
   std::string result;
@@ -359,7 +386,7 @@ int run_dialogue(std::string root, std::string manifest) {
               {"endpoint", captured->setting.view->active.value_or("")},
               {"effort", captured->setting.view->effort}}))
       return 1;
-    std::optional<DialogueTicket> confirmation;
+    std::optional<std::pair<DialogueTicket, bool>> confirmation;
     for(;;) {
       auto next = line();
       if(std::holds_alternative<InputEnd>(next)) {
@@ -378,8 +405,21 @@ int run_dialogue(std::string root, std::string manifest) {
             if(!emit({{"event", "refused"}, {"reason", "no_confirmation"}})) return 1;
             continue;
           }
-          auto receipt = consumer.control(owner, DialogueConfirmSelection{*confirmation, *now});
+          DialogueConfirmSelection confirmed{confirmation->first, *now};
+          if(confirmation->second) {
+            auto id = identifier();
+            auto compact_ms = cfg.llm_compaction_timeout_seconds * 1000;
+            if(!id || !std::isfinite(compact_ms) || compact_ms < 1 || compact_ms > UINT32_MAX) return error("handoff_prepare");
+            confirmed.handoff.emplace(DialogueHandoffOptions{std::move(*id), "UTC", static_cast<std::uint32_t>(compact_ms)});
+          }
           confirmation.reset();
+          auto step = consumer.finish(owner, owner.control(std::move(confirmed)));
+          if(!step) return error("selection_wait");
+          if(auto* handoff = std::get_if<DialogueHandoffReport>(&*step)) {
+            if(!handoff_result(std::move(*handoff))) return 1;
+            continue;
+          }
+          auto* receipt = std::get_if<DialogueControlReceipt>(&*step);
           auto* result = receipt ? std::get_if<m::HostSelectionReceipt>(&receipt->value) : nullptr;
           if(!result || result->code != m::HostSelectionCode::ok || !result->settings_committed || !result->published || !result->setting.view ||
              !result->setting.storage || result->setting.storage.extent != m::settings::Extent::committed)
@@ -459,12 +499,14 @@ int run_dialogue(std::string root, std::string manifest) {
           if(!result || result->admission.code != m::HostCatalogCode::ok || !result->assessment || result->assessment->code != m::budget::Code::ok) {
             if(!emit({{"event", "refused"}, {"reason", "switch_advice"}})) return 1;
           } else {
-            if(receipt->confirmable && !receipt->confirmation_refusal) confirmation = receipt->ticket;
-            if(!emit({{"event", "advice"},
-                      {"confirmable", bool(confirmation)},
-                      {"compact_required", result->assessment->advice.compact_required},
-                      {"fixed_fits", result->assessment->advice.fixed_fits}}))
-              return 1;
+            if((receipt->confirmable || receipt->compact_confirmable) && !receipt->confirmation_refusal)
+              confirmation.emplace(receipt->ticket, receipt->compact_confirmable);
+            Json advice{{"event", "advice"},
+                        {"confirmable", receipt->confirmable && bool(confirmation)},
+                        {"compact_required", result->assessment->advice.compact_required},
+                        {"fixed_fits", result->assessment->advice.fixed_fits}};
+            if(receipt->compact_confirmable && confirmation) advice["compact_confirmable"] = true;
+            if(!emit(std::move(advice))) return 1;
           }
           continue;
         }

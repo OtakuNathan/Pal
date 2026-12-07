@@ -62,7 +62,10 @@ enum class DialogueOperation {
   opaque_finish,
   compact_archive,
   compact_save,
-  compact_reconcile
+  compact_reconcile,
+  handoff_check,
+  handoff_advice,
+  handoff_select
 };
 struct DialogueTicket {
   std::uint64_t session{}, sequence{};
@@ -104,9 +107,14 @@ struct DialogueSwitchRequest {
   model::budget::Limits limits;
   std::optional<ir::MessageBatch> fixed_if_cold;
 };
+struct DialogueHandoffOptions {
+  std::string run, timezone;
+  std::uint32_t timeout_ms;
+};
 struct DialogueConfirmSelection {
   DialogueTicket advice;
   std::string timestamp;
+  std::optional<DialogueHandoffOptions> handoff{};
 };
 using DialogueControlInput =
     std::variant<model::settings::Configure, model::HostCatalogueSettingsQuery, model::HostCatalogueViewQuery, model::HostCatalogueRouteQuery,
@@ -116,6 +124,7 @@ struct DialogueControlReceipt {
   model::ModelControlResult value;
   bool confirmable = false;
   std::optional<DialogueFault> confirmation_refusal;
+  bool compact_confirmable = false;
 };
 // One human-selected semantic checkpoint request, no tools or automatic retry.
 struct DialogueCompactInput {
@@ -144,7 +153,15 @@ struct DialogueCompactReport {
   std::optional<MemorySaveJoin> checkpoint;
   std::optional<MemoryArchiveReconcileJoin> reconciliation;
 };
-using DialogueStep = std::variant<DialogueWait, DialogueStarted, DialogueTurn, DialogueFault, DialogueControlReceipt, DialogueCompactReport>;
+struct DialogueHandoffReport {
+  bool ready = false;
+  std::optional<DialogueCompactReport> compact;
+  std::optional<model::HostCatalogueSwitchReceipt> reassessment;
+  std::optional<model::HostSelectionReceipt> selection;
+  std::optional<DialogueFault> failure;
+};
+using DialogueStep =
+    std::variant<DialogueWait, DialogueStarted, DialogueTurn, DialogueFault, DialogueControlReceipt, DialogueCompactReport, DialogueHandoffReport>;
 struct DialogueInput {
   std::string turn, message, text, timestamp, response_id, boundary;
   prompt::EpochObservation epoch;

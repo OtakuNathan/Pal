@@ -468,10 +468,32 @@ refusal without implicit resubmission or history mutation. An explicit
 retry after 429 reuses the exact joined source count. The subsequent
 wire retains the installed opaque window exactly once, suppresses
 retired assistant history, and preserves the currently selected effort.
-An incompatible cross-shape switch returns nonconfirmable compact advice
-without contacting the target. Actual `/think high` after the first
+An incompatible cross-shape switch returns compact-required advice
+without contacting the target (direct selection is not confirmable). Actual `/think high` after the first
 opaque compact survives subsequent compaction and restart. Four original
 daily message IDs are archived exactly once. This is a private fixture
 of the native owner lifecycle, not an official provider network test or
-production resident admission; portable cross-shape handoff is still
-a separate outstanding composition.
+production resident admission.
+
+The human model control can now separately confirm a portable handoff.
+The exact ticket binds the target catalogue and measured history budget;
+ordinary direct confirmation cannot consume it. Before any request,
+Dialogue reobserves the actual durable source selection. It compacts
+through the still-selected source model using semantic continuity even
+if that assembly ordinarily chooses opaque compaction. A summary-only
+closed epoch is allowed only on this route, including a restored cold
+preamble and an empty original-message archive batch. The target
+binding is carried into the exact semantic generation seed and checked
+again before submission. The model owner still supplies the mechanism;
+Dialogue does not choose a wire shape or reassemble provider requests.
+
+Only a joined, installed, durably saved and archive-reconciled candidate
+enables fresh target advice. Selection uses the original expected
+active endpoint CAS and the exact fresh target binding/effort. Failure
+before compact leaves the old history and source selection. Failure
+after durable compact retains the new history, separately reports the
+failed selection and never overwrites a competing settings edit.
+Standalone loopback tests exercise actual Responses-to-Completion
+handoff from restored opaque history, submitted provider refusal,
+explicit retry, settings conflict after submission and target replay
+across restart. No new tool surface or live activation.
