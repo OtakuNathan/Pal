@@ -8700,3 +8700,46 @@ SONAME 129 (additive native port symbols).
   This is the actual cold compiler inventory; complete bound
   catalogue publication and independent production startup are
   separate remaining gates.
+
+### 2026-12-07 — Persisted bound native catalogue (2d0565ec)
+
+- Independent real APP/LIVE-off Model/Dialogue 11 pytest, 6 CTest
+  (rebuilt registry no-exceptions test), 220 rebuilt offline SDK/DFA
+  cases. Rich 47 driver plus 372 binding policy/cache, strict model,
+  settings, selection and catalogue/history regressions (419 total),
+  no skips, CTest 6/6. The initial rich mixed-artifact run started
+  before the extension finished linking and correctly refused old
+  ABI 92/93 image mismatch; the complete coherent rebuilt run passes.
+  Actual extension links host SONAME 135; model images 93, IR 32.
+- Actual stored catalogue publication: three SO descriptors checked,
+  selected model's real cold strategy compiles access-reference options,
+  cache policy, history/instruction facts and replay family. Native
+  catalogue matches independent legacy accepted identities for same
+  model, cross-model reviewed GPT family, credential isolation and
+  historical alias, including active endpoint precedence. Invalid
+  candidate preserves previous generation, stale update refuses,
+  replacement invalidates old exact binding. Public wide-capability
+  JSON remains exact.
+- Actual private persisted Dialogue: C++ reads the same DB schema,
+  sets existing synthetic secret-store access, commits bound sources,
+  obtains current native binding, sends two ordinary local mock
+  requests and observes exact synthetic Authorization and high/low
+  effort. User confirmation of compatible endpoint switch after first
+  generation persists, authenticated restart uses the selected endpoint
+  and previous history prefix. No Python runtime business owner,
+  model-generated tool call, automatic resend or external provider.
+- Generated DialoguePhase conformance and actual TLC 3 safe bounded
+  models/9 expected mutants rerun. No new state topology. Runtime
+  payload/descriptor validation and publication tested independently.
+- Unsuppressed Memcheck actual persisted dialogue/selection/restart:
+  29,394 allocations, 29,386 frees, 3,244,486 bytes allocated; zero
+  definite/indirect/possible loss/access errors, 2,548 bytes still
+  reachable. Actual cold accepted/refused descriptor inventory:
+  10,536/9,191 allocations, 10,532/9,187 frees, zero loss/access errors,
+  528 bytes still reachable in each.
+  Driver SHA256 86cfade80bea4547b8eaaafe2c9b6bc86c7edbd8e1f5f0f2593632b10224ccf3;
+  model host driver
+  f89058876fbb0e2461389d566b3b24f1e748b0a567055a116cd83cedfce9502f;
+  rich extension
+  000f207034f94390adae5670167e485c585c6b34828a3befedd25e216b002273.
+  No production whole-resident activation or performance claim.

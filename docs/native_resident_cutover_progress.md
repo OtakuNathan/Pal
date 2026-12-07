@@ -4105,3 +4105,37 @@ zero loss/access errors. Host SONAME 134, no image/IR layout changes.
 Full native bound catalogue publication from these actual policy
 records, including cross-endpoint replay and exact mount/access facts,
 remains open. No live activation.
+
+## 2026-12-07 — End-to-end persisted native model catalogue
+
+Implementation 2d0565ec. The selected assembly now emits its actual
+data-only cold plan (existing access references, cache mount options,
+instruction/history/recovery facts and reviewed replay family).
+The common native compiler combines that policy with stored rows,
+trusted deployment registration and exact replay identity, including
+current endpoint precedence over historical aliases. All three actual
+SO descriptor identities/ABI are checked cold. Candidate creation
+produces the complete bound HostEndpointFacts and mount/access;
+publication uses the existing Model owner generation transaction,
+without caller-authored facts, per-turn paths or provider switches in
+the common compiler. An exact catalogue binding query returns the
+committed identity to the native consumer.
+
+The independent actual DialogueOwner now configures its existing
+secret store, reads SQLite, compiles SOs, commits the persisted
+catalogue and captures actual settings/binding. Private synthetic
+provider sequence completes two ordinary requests, changes effort
+high, explicitly confirms a compatible selected endpoint/low effort,
+then restores encrypted history and selection across process-owner
+restart. Exact prior prefix and actual synthetic authorization header
+are verified, no tools or implicit generation. Actual persisted
+catalogue replay relation matches pinned legacy same-model,
+reviewed GPT family, credential boundaries and historical aliases;
+invalid candidate preserves committed generation and stale replacement
+refuses. Independent 11 pytest, 220 SDK/DFA tests, 6 CTest; rich
+419 focused pytest and 6 CTest, generated phase relation and actual
+TLC 3 models/9 expected mutants. Unsuppressed Memcheck zero loss/access
+errors. Host SONAME 135, image ABI 93 (all relevant SOs rebuilt), IR
+SONAME 32. Full native production executable startup composition,
+compact and remaining production stages are still open. No live
+activation.
