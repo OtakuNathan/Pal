@@ -8119,3 +8119,43 @@ extension SHA-256
 This closes the read-only public model metadata join, not the whole
 native model invocation/turn owner. No live activation or performance
 claim.
+
+### Complete passive native catalogue inventory (75ca3f97, model host ABI 128)
+
+`MODEL_CATALOGUE_VIEW_ENABLED=2` and
+`MODEL_CATALOGUE_METADATA_ENABLED=3` publish the complete public
+inventory and detailed metadata in one admitted catalogue generation.
+The native descriptor validates the public list-only fields and joins
+them to the already checked model identity and presentation limits.
+The inventory receipt contains only the previously exposed inspection
+fields, not URLs, credential references, authentication or opaque
+capabilities. Python constructs a detached NativeEndpointPresentation
+DTO, which is deliberately not a usable endpoint binding. It no longer
+joins, orders or filters the Python resolver inventory on this read.
+This does not change any provider invocation, route admission or
+replay guard.
+
+- **405 focused tests passed** (selection, native binding/effort,
+  endpoint configuration and usage); **320 strict/independent shape
+  corpus tests passed**. An additional 4 focused final regressions
+  passed with non-default display name, signed priority, vision flag,
+  missing/mutated Python resolver inventory and explicit generation
+  refresh, verifying updated metadata and list together. Independent
+  Python legacy 27874658 matches the public inspection payloads.
+- Exception-disabled standalone catalogue CTest passed with exact
+  signed priority and no credential/URL/capability fields in list.
+  Unsuppressed Memcheck reports 0 memory errors and 0 definite,
+  indirect or possible loss; 200 bytes remain reachable in the
+  existing Lease-backed JSON reader.
+- Projected domain mypy: 120 files passed. Actual import/port gates:
+  13 passed, 1 existing File cycle failed; complete SCC inventory
+  unchanged (9 nodes, 21 internal edges). No formal topology change.
+
+Actual extension depends on `libpal_native_model_host.so.128`.
+Host SHA-256
+`cc84d32f5d7c06607d2e619fd0d4a3797b2dd31499d3ea7dbed5cae0d1ce2df3`;
+extension SHA-256
+`f9b9059e1301de69ccd306605d513da8675c6ed44adfbdaebf198ab15ef795db`.
+This completes the passive metadata/list read boundary, not the
+remaining high-level Model Service generation/compaction owner.
+No live activation, full-resident acceptance or performance claim.

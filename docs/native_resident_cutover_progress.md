@@ -3607,3 +3607,16 @@ corpus tests, independent pinned legacy parity and native CTest/
 Memcheck passed; generation replacement verified in a focused rerun
 (290d2131). The full high-level native Model Service owner/cutover gate
 is still open.
+
+## 2026-12-07 — Public model catalogue inventory ownership
+
+Model-host ABI 128 completes the passive committed public model
+inventory alongside the detailed metadata receipt. Python now decodes
+a display-only DTO from the native catalogue owner, without joining
+its resolver inventory. No URL/credentials or usable endpoint binding
+cross the display contract; actual admission is unchanged. 405 focused
+tests, 320 shape tests, four final targeted cases, independent legacy
+parity, CTest and standalone zero-loss Memcheck passed (75ca3f97).
+The File SCC remains unchanged at 9 nodes / 21 edges. Stage 2 actual
+high-level native service and remaining independent Resident gates
+remain open.
