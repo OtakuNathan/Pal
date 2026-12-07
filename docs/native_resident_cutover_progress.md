@@ -2796,3 +2796,34 @@ selection establish full four-shape, independently running legacy,
 real socket dogfood, whole-resident exception-disabled or leak-free
 acceptance. No release or activation. The original exit criteria remain
 unchanged.
+
+## 2026-12-07 — Native service-log masking boundary
+
+Implementation `bd6b64b8`, isolated source `53af845d`. Native CLI startup
+binds the complete four-rule service-log policy in the existing
+exception-disabled native redaction library through Portal
+(`SERVICE_LOG_REDACTION_ENABLED=1`). The archive projector and the service
+log function share those rules rather than maintaining two native
+implementations. The Python logging formatter and macOS text-stream
+adapter receive one bound value converter; the explicit portable mode
+retains its old policy. This does not change log destinations, runtime
+permissions, or execution behavior.
+
+The native typed masking refusal, malformed Portal receipt and conversion
+failure publish static diagnostic codes, not original log text or exception
+content. Failed formatting likewise cannot pass a raw LogRecord to the
+standard logging error handler. This does not claim that all existing
+diagnostic producers use the same sink, or that all credential syntaxes
+are recognized.
+
+Actual extension and exception-disabled driver rebuilt. 75 focused pytest
+passed without skips, including the portable service-policy oracle,
+384 Unicode/token boundary combinations, actual native formatter and
+syslog-adapter binding, malformed receipt/format refusal, archive corpus
+and checkpoint/frozen archive regression. macOS sink tested with a detached
+adapter fixture, not on macOS. Native redaction CTest 1/1 and Memcheck zero
+errors/zero live blocks. Mypy contract suite 117 sources clean; direct
+checking of service_logging.py still reports its pre-existing read-only
+TextIOBase.encoding property override. No new lifecycle state machine,
+performance optimization, remote CI, or activation. The independent
+resident/old business-owner gates in the preceding audit remain open.
