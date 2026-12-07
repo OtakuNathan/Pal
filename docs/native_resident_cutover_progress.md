@@ -2990,3 +2990,24 @@ native_llm_service_cutover.md. They do not establish a complete release
 gate, especially whole-process memory acceptance, all CI batches against
 one final artifact, or independent startup without Python. The original
 exit condition remains open. No release, push or runtime change.
+
+## 2026-12-07 — Cold checkpoint container refusal
+
+The remaining legacy cold history converter formerly coerced a present
+false-valued L1 container into an empty list. An invalid checkpoint
+could therefore prepare an empty replacement rather than fail closed.
+The converter now distinguishes an absent legacy field or a real empty
+array from a malformed present value, before building a private history
+candidate. This does not change valid historical record semantics or the
+native journal format (the indexed native journal already checks the
+array type). It does not retire the Python L1 converter.
+
+The new regression reproduced five silently accepted malformed values
+and two wrongly classified non-array values on the preceding source.
+After the correction, 50 focused passive checkpoint metadata/owner and
+history visibility pytest cases passed on the private ABI 123 overlay
+(one bootstrap case deliberately deselected); contract mypy passed
+120 files. Both portable and actual native-table restore candidates
+refuse the malformed container and preserve the prior nonempty history.
+No state topology or activation change. Original stages 1 and 4 remain
+open.

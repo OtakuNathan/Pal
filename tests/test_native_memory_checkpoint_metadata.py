@@ -83,6 +83,33 @@ def test_native_memory_metadata_refuses_before_history_decode(native_module, tab
     assert service.compaction_receipts == {}
 
 
+@pytest.mark.parametrize("invalid", [None, False, 0, "", {}, {"turn": {}}, "turn"])
+def test_invalid_history_container_refuses_without_replacing_current_history(
+    native_module, table_factory, invalid,
+):
+    from pal.llm.ir import LLMMessageIR, MessageRole, TextPartIR
+    from pal.memory.turn_ir import L1TurnIR, L1TurnState
+
+    for service, codec in (
+        (MemoryService(), None),
+        (MemoryService(l1_store=InMemoryL1Store(L1TurnStore(table_factory=table_factory))),
+         NativeMemoryCheckpointMetadata(native_module)),
+    ):
+        service.l1_store.turns.append(L1TurnIR(
+            "saved", (LLMMessageIR(MessageRole.USER, (TextPartIR("keep me"),), message_id="u"),),
+            L1TurnState.SETTLED,
+        ))
+        port = MemoryRuntimeStatePort(service, native_checkpoint_metadata=codec)
+        before = port.snapshot_state()
+        with pytest.raises(ValueError, match="l1_turns must be a list"):
+            port.prepare_restore_state({**before, "l1_turns": invalid})
+        assert port.snapshot_state() == before
+        # The old schema's omitted history and an explicit empty list are
+        # different from a malformed present field.
+        assert not port.prepare_restore_state({}).turns.turns
+        assert not port.prepare_restore_state({"l1_turns": []}).turns.turns
+
+
 def test_native_metadata_wire_errors_are_typed_and_empty(native_module):
     decode = native_module.decode_memory_checkpoint_metadata
     packed = msgpack.packb({"context_epoch": 7})

@@ -342,7 +342,12 @@ class MemoryRuntimeStatePort:
         restored_turns: list[L1TurnIR] = []
         turn_ids: set[str] = set()
         conversation_turns: set[str] = set()
-        original_turns = list(value.get("l1_turns") or ())
+        # Absent history is an explicit legacy default. A present malformed
+        # container is not an empty history: refusing it must precede any
+        # candidate publication, otherwise recovery can discard the old L1.
+        original_turns = value.get("l1_turns", [])
+        if not isinstance(original_turns, list):
+            raise ValueError("memory runtime snapshot l1_turns must be a list")
         for raw in original_turns:
             if not isinstance(raw, Mapping):
                 raise ValueError("memory runtime snapshot contains an invalid L1 turn")
