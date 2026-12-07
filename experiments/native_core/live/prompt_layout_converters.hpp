@@ -192,4 +192,69 @@ template <> struct py_backend::converter<::pal::native_v1::prompt::ContextTextRe
   static PyObject* to(context_t& ctx, ::pal::native_v1::prompt::ContextTextResult value) { return catalog_py_detail::strings_to(ctx, value.parts); }
 };
 
+template <> struct py_backend::converter<::pal::native_v1::prompt::UserTextInput> {
+  static optional<::pal::native_v1::prompt::UserTextInput> from(context_t& ctx, PyObject* value) {
+    using namespace ::pal::native_v1::prompt;
+    using namespace catalog_py_detail;
+    if(!PyTuple_CheckExact(value)) return {};
+    UserTextInput input;
+    input.rows.reserve(PyTuple_GET_SIZE(value));
+    for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(value); ++i) {
+      auto* row = PyTuple_GET_ITEM(value, i);
+      if(!tuple(row, 2)) return {};
+      auto* user = PyTuple_GET_ITEM(row, 0);
+      auto* body = PyTuple_GET_ITEM(row, 1);
+      if(!PyBool_Check(user)) return {};
+      if(PyUnicode_CheckExact(body)) {
+        auto string = text(ctx, body);
+        if(!string) return {};
+        input.rows.push_back({user == Py_True, std::move(*string)});
+      } else if(PyTuple_CheckExact(body)) {
+        UserTextParts parts;
+        parts.reserve(PyTuple_GET_SIZE(body));
+        for(Py_ssize_t j = 0; j < PyTuple_GET_SIZE(body); ++j) {
+          auto* part = PyTuple_GET_ITEM(body, j);
+          if(PyLong_CheckExact(part)) {
+            auto n = PyLong_AsSize_t(part);
+            if(PyErr_Occurred()) return {};
+            parts.emplace_back(n);
+          } else {
+            auto string = text(ctx, part);
+            if(!string) return {};
+            parts.emplace_back(std::move(*string));
+          }
+        }
+        input.rows.push_back({user == Py_True, std::move(parts)});
+      } else return {};
+    }
+    return optional<UserTextInput>(std::move(input));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::prompt::UserTextResult> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::prompt::UserTextResult result) {
+    using namespace ::pal::native_v1::prompt;
+    using history_py_detail::checked;
+    py_backend::object_ref out(checked(PyTuple_New(result.groups.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < result.groups.size(); ++i) {
+      auto& group = result.groups[i];
+      PyObject* content;
+      if(!group.merged) content = Py_NewRef(Py_None);
+      else if(auto* text = std::get_if<std::string>(&*group.merged)) content = checked(converter<std::string>::to(ctx, std::move(*text)));
+      else {
+        auto parts = std::get<UserTextParts>(std::move(*group.merged));
+        py_backend::object_ref values(checked(PyTuple_New(parts.size())), py_backend::ref_policy::owned);
+        for(std::size_t j = 0; j < parts.size(); ++j) {
+          auto* ordinal = std::get_if<std::size_t>(&parts[j]);
+          PyTuple_SET_ITEM(values.get(), j,
+                           ordinal ? checked(PyLong_FromSize_t(*ordinal))
+                                   : checked(converter<std::string>::to(ctx, std::get<std::string>(std::move(parts[j])))));
+        }
+        content = values.release();
+      }
+      PyTuple_SET_ITEM(out.get(), i, checked(Py_BuildValue("(KN)", static_cast<unsigned long long>(group.count), content)));
+    }
+    return out.release();
+  }
+};
+
 }

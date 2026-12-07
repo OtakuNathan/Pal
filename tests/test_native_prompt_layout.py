@@ -106,6 +106,7 @@ def test_native_surface_candidates_and_reminder_match_portable(layout, freeze, m
         monkeypatch.setattr(compiler, "_context_candidates", forbidden)
         monkeypatch.setattr(compiler, "_render_runtime_reminder_guidance", forbidden)
         monkeypatch.setattr("pal.core.prompt_compiler.render_runtime_reminder", forbidden)
+        monkeypatch.setattr("pal.core.prompt_compiler.normalize_prompt_messages", forbidden)
         monkeypatch.setattr(layout, "plan_surface", forbidden)  # no resend of native-owned placement
         actual = compiler.build_canonical_prompt(assembly)
         assert actual.metadata == portable.metadata
@@ -179,8 +180,9 @@ def test_native_context_text_matches_portable_and_does_not_call_python_renderer(
     assert native._render_user_context_parts(block) == expected
 
 
-def test_native_layout_refuses_old_text_renderer_contract():
-    module = SimpleNamespace(PROMPT_LAYOUT_ENABLED=1)
+@pytest.mark.parametrize("version", [0, 1])
+def test_native_layout_refuses_old_text_renderer_contract(version):
+    module = SimpleNamespace(PROMPT_LAYOUT_ENABLED=1, PROMPT_TEXT_RENDER_ENABLED=version)
     with pytest.raises(RuntimeError, match="native prompt text render contract unavailable"):
         NativePromptLayout(module)
 
@@ -192,3 +194,59 @@ def test_native_render_trim_matches_python_unicode_edge_scalars(layout):
     for body in (whitespace, whitespace + "𐐀中文🙂" + whitespace,
                  whitespace + "\0" + whitespace, "𐐀" + whitespace + "🙂", "\ufeff" + whitespace):
         assert layout.render_reminder(body) == render_runtime_reminder(body)
+
+
+def test_native_user_document_normalization_matches_portable(layout):
+    from pal.core.prompt_compiler import normalize_prompt_messages
+    import copy
+    import random
+
+    parts = [
+        "",
+        "　",
+        "  hello  ",
+        "　中文🙂\n",
+        "a\0b",
+        [],
+        [{"type": "text", "text": " literal　"}, None],
+        [{"type": "image", "id": "sample", "details": {"opaque": 2**90}}],
+        None,
+        42,
+        True,
+    ]
+    roles = ["user", " user　", "assistant", "system", "developer", None]
+    rng = random.Random(20261207)
+    fixtures = [
+        [{"role": "user", "content": value}, {"role": "user", "content": tail},
+         {"role": "user", "content": third, "extra": "opaque"}]
+        for value in parts for tail in parts for third in ("tail", parts[6])
+    ]
+    for _ in range(150):
+        fixtures.append([{"role": rng.choice(roles), "content": rng.choice(parts), "index": i}
+                         for i in range(rng.randrange(12))])
+    fixtures.extend([[], [None, {"role": "user", "content": "text"}],
+                     [{"role": "user", "content": [{"type": "text", "text": str(i)}]} for i in range(500)]])
+    for rows in fixtures:
+        original = copy.deepcopy(rows)
+        assert layout.normalize_messages(rows) == normalize_prompt_messages(rows)
+        assert rows == original
+
+
+def test_native_user_document_receipt_rejects_foreign_part_and_wrong_extent(layout, monkeypatch):
+    messages = [{"role": "user", "content": [{"type": "text", "text": "first"}]},
+                {"role": "user", "content": "next"},
+                {"role": "assistant", "content": "barrier"},
+                {"role": "user", "content": [{"type": "text", "text": "last"}]}]
+    class Refusal:
+        def __init__(self, result):
+            self.result = result
+        def normalize_user_text(self, rows):
+            return self.result
+    for result, diagnostic in [
+        (((2, (1,)), (1, None), (1, None)), "part identity"),
+        (((5, "changed"),), "invalid extent"),
+        (((2, "changed"),), "incomplete extent"),
+    ]:
+        monkeypatch.setattr(layout, "_native", Refusal(result))
+        with pytest.raises(RuntimeError, match=diagnostic):
+            layout.normalize_messages(messages)

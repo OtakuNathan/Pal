@@ -799,6 +799,9 @@ BEGIN_CLASS(pal_live, PromptLayout)
     BEGIN_MEMBER_CALLABLE_GROUP(render_context_text)
         DECL_MEMBER_FUNCTION(::pal::native_v1::prompt::ContextTextResult, ::pal::native_v1::prompt::ContextText)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(normalize_user_text)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::prompt::UserTextResult, ::pal::native_v1::prompt::UserTextInput)
+    END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
 // Immutable native lexical/purpose/intent ranking, with author-tokenized facts.

@@ -202,11 +202,12 @@ class PromptCompiler:
         if native_l1 and (not native_surface or not assembly_context.metadata.get("active_l1_owns_primary_input")
                           or prompt_ir.primary_input):
             raise RuntimeError("native L1 prompt surface requires the admitted input owner")
+        authored_messages = self._compile_prompt_ir_messages(prompt_ir,
+            include_stable=not bool(assembly_context.metadata.get("prompt_epoch_warm")),
+            include_context=not native_l1)
         messages = self._resolve_artifact_images(
-            normalize_prompt_messages(self._compile_prompt_ir_messages(prompt_ir,
-                include_stable=not bool(assembly_context.metadata.get("prompt_epoch_warm")),
-                include_context=not native_l1))
-        )
+            self._layout.normalize_messages(authored_messages) if self._layout is not None
+            else normalize_prompt_messages(authored_messages))
         if native_surface:
             assert self._layout is not None
             if surface is None:

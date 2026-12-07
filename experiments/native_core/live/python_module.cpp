@@ -20,6 +20,7 @@
 #include "pal_native/reply_stream.hpp"
 #include "../prompt/layout.hpp"
 #include "../prompt/render.hpp"
+#include "../prompt/user_text.hpp"
 #include "../prompt/surface.hpp"
 #include "execution_rank_binding.hpp"
 #include "execution_gate_binding.hpp"
@@ -102,6 +103,9 @@ public:
   }
   ::pal::native_v1::prompt::ContextTextResult render_context_text(::pal::native_v1::prompt::ContextText input) const {
     return ::pal::native_v1::prompt::render_context_text(std::move(input));
+  }
+  ::pal::native_v1::prompt::UserTextResult normalize_user_text(::pal::native_v1::prompt::UserTextInput input) const {
+    return ::pal::native_v1::prompt::normalize_user_text(std::move(input));
   }
 };
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
@@ -1096,7 +1100,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "TURN_STAGNATION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "TURN_STAGNATION_AUTHORED_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "TURN_STAGNATION_ACCEPTED_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "FROZEN_TOOL_SURFACE_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PROMPT_LAYOUT_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "PROMPT_SURFACE_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PROMPT_TEXT_RENDER_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "PROMPT_SURFACE_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PROMPT_TEXT_RENDER_ENABLED", 2) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_RANK_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_LOGICAL_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_FILE_REGISTRY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_FILE_REGISTRY_SCOPE_ENABLED", 1) != 0 ||

@@ -1,5 +1,6 @@
 #include "layout.hpp"
 #include "render.hpp"
+#include "user_text.hpp"
 #include "surface.hpp"
 #if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && defined(__cpp_exceptions)
 #error Prompt layout must compile without exceptions
@@ -55,4 +56,15 @@ int main() {
   if(raw.parts.size() != 1 || raw.parts[0] != "body") return 13;
   auto attachment = render_context_text({"Title", "", "", "", false, false, true});
   if(attachment.parts.size() != 1 || attachment.parts[0] != "<system-reminder>\nTitle: attached artifact content is included.\n</system-reminder>") return 14;
+  auto normalized = normalize_user_text({{{true, std::string("  中文　")},
+                                          {true, std::string("　body  ")},
+                                          {true, UserTextParts{std::size_t(3)}},
+                                          {false, std::string("opaque barrier")},
+                                          {true, std::string("　")},
+                                          {true, std::string("ignored")}}});
+  if(normalized.groups.size() != 3 || normalized.groups[0].count != 3 || normalized.groups[1].count != 1 || normalized.groups[1].merged ||
+     normalized.groups[2].count != 2 || std::get<std::string>(*normalized.groups[2].merged) != "　")
+    return 15;
+  auto parts = std::get<UserTextParts>(*normalized.groups[0].merged);
+  if(parts.size() != 2 || std::get<std::string>(parts[0]) != "  中文\n\nbody  " || std::get<std::size_t>(parts[1]) != 3) return 16;
 }

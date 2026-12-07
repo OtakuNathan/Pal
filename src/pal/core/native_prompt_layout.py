@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import Callable, Protocol, cast
+from typing import Any, Callable, Protocol, cast
 
 from pal.shared.prompting import PromptFragment, PromptIR, PromptIRBlock
 
@@ -11,6 +11,9 @@ FragmentRow = tuple[str, str, str, str, int, int, bool, bool, bool]
 BlockReceipt = tuple[int, int, str, str]
 Groups = tuple[tuple[PromptIRBlock, ...], tuple[PromptIRBlock, ...],
                tuple[PromptIRBlock, ...], tuple[PromptIRBlock, ...]]
+UserContent = str | tuple[int | str, ...]
+UserTextRows = tuple[tuple[bool, UserContent], ...]
+UserTextReceipt = tuple[tuple[int, UserContent | None], ...]
 
 
 SurfaceRow = tuple[int, str, str, str, str, bool]
@@ -58,6 +61,7 @@ class PromptLayoutPort(Protocol):
     def render_reminder(self, body: str, priority: str = "high") -> str: ...
     def render_context_text(self, title: str, body: str, update_kind: str, update_body: str,
                             *, has_body: bool, raw: bool, has_parts: bool) -> tuple[str, ...]: ...
+    def normalize_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]: ...
 
 
 class NativeLayoutBinding(Protocol):
@@ -68,6 +72,7 @@ class NativeLayoutBinding(Protocol):
     def render(self, groups: tuple[tuple[str, str], ...]) -> tuple[int, int, str]: ...
     def render_reminder(self, body: str, priority: str) -> str: ...
     def render_context_text(self, value: tuple[str, str, str, str, bool, bool, bool]) -> tuple[str, ...]: ...
+    def normalize_user_text(self, rows: UserTextRows) -> UserTextReceipt: ...
 
 
 class NativeLayoutModule(Protocol):
@@ -82,7 +87,7 @@ class NativePromptLayout:
         binding = cast(NativeLayoutModule, module)
         if binding.PROMPT_LAYOUT_ENABLED != 1:
             raise RuntimeError("native prompt layout capability unavailable")
-        if getattr(binding, "PROMPT_TEXT_RENDER_ENABLED", 0) != 1:
+        if getattr(binding, "PROMPT_TEXT_RENDER_ENABLED", 0) != 2:
             raise RuntimeError("native prompt text render contract unavailable")
         self._native = binding.PromptLayout(1)
         try:
@@ -214,3 +219,52 @@ class NativePromptLayout:
     def render_context_text(self, title: str, body: str, update_kind: str, update_body: str,
                             *, has_body: bool, raw: bool, has_parts: bool) -> tuple[str, ...]:
         return self._native.render_context_text((title, body, update_kind, update_body, has_body, raw, has_parts))
+
+
+    def normalize_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        authors = [dict(message) for message in messages if isinstance(message, dict)]
+        opaque: list[tuple[int, dict[str, Any]]] = []
+        rows: list[tuple[bool, UserContent]] = []
+        for index, message in enumerate(authors):
+            user = str(message.get("role") or "").strip() == "user"
+            body: UserContent = ""
+            if user:
+                content = message.get("content")
+                if isinstance(content, str):
+                    body = content
+                elif isinstance(content, list):
+                    first = len(opaque)
+                    opaque.extend((index, item) for item in content if isinstance(item, dict))
+                    body = tuple(range(first, len(opaque)))
+                else:
+                    text = str(content or "")
+                    body = (text,) if text else ()
+            rows.append((user, body))
+        output = []
+        start = 0
+        for count, merged in self._native.normalize_user_text(tuple(rows)):
+            if type(count) is not int or count < 1:
+                raise RuntimeError("native user-text receipt has invalid extent")
+            end = start + count
+            if end > len(authors) or ((merged is None) != (count == 1)):
+                raise RuntimeError("native user-text receipt has invalid extent")
+            message = authors[start]
+            if isinstance(merged, str):
+                message["content"] = merged
+            elif isinstance(merged, tuple):
+                parts = []
+                for part in merged:
+                    if isinstance(part, str):
+                        parts.append({"type": "text", "text": part})
+                    elif type(part) is int and 0 <= part < len(opaque) and start <= opaque[part][0] < end:
+                        parts.append(dict(opaque[part][1]))
+                    else:
+                        raise RuntimeError("native user-text receipt has invalid part identity")
+                message["content"] = parts
+            elif merged is not None:
+                raise RuntimeError("native user-text receipt has invalid content")
+            output.append(message)
+            start = end
+        if start != len(authors):
+            raise RuntimeError("native user-text receipt has incomplete extent")
+        return output
