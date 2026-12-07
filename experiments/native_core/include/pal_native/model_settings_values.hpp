@@ -72,5 +72,24 @@ struct EffortBatchResolution {
   Reply dispatch;
   std::vector<EffortResolution> entries;
 };
+struct SelectionCapture {
+  bool inventory = false;
+  std::vector<EffortQuery> entries;
+};
+struct SelectionPublication {
+  bool endpoint_changed = false;
+  std::string endpoint, effort;
+};
+using SelectionCommand = std::variant<SelectionCapture, SelectionPublication, Commit, Write>;
+struct SelectionView {
+  std::optional<std::string> active, observed;
+  std::string effort;
+};
+struct SelectionReceipt {
+  Reply storage;
+  std::optional<SelectionView> view;
+  std::optional<std::string> rejected_declaration;
+  std::vector<Entry> levels;
+};
 using Command = std::variant<Configure, Read, Write, Commit, Batch>;
 }

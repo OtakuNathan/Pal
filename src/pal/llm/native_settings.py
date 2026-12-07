@@ -44,16 +44,22 @@ EffortDeclaration = tuple[str, tuple[str, ...], tuple[str, ...] | None, str]
 EffortBatchReceipt = tuple[SettingsReceipt, tuple[EffortReceipt, ...]]
 EffortSelectionInput = tuple[tuple[str, ...], tuple[str, ...] | None, str, str]
 EffortSelection = tuple[int, str | None, bool]
+SelectionCommand = (tuple[int, tuple[EffortQuery, ...]] | tuple[int, str, str]
+                    | tuple[int, str | None, str, str, str] | tuple[int, str, str, str])
+SelectionView = tuple[str | None, str | None, str]
+SelectionReceipt = tuple[SettingsReceipt, SelectionView | None, str | None, tuple[tuple[str, str], ...]]
 
 
 class ModelSettingsHost(Protocol):
     owns_settings_store: bool
     owns_effort_resolution: bool
     owns_effort_batch: bool
+    owns_selection_settings: bool
     resolve_effort_setting: Callable[[EffortSelectionInput], EffortSelection] | None
     def resolve_configured_effort(self, value: EffortQuery) -> EffortReceipt: ...
     def resolve_configured_effort_batch(self, value: tuple[EffortQuery, ...]) -> EffortBatchReceipt: ...
     def apply_settings(self, value: SettingsCommand) -> SettingsReceipt: ...
+    def selection_settings(self, value: SelectionCommand) -> SelectionReceipt: ...
 
 
 class NativeSettingsError(RuntimeError):
@@ -82,6 +88,7 @@ class NativeRuntimeSettingsRepository:
         self._host = host
         self.owns_effort_resolution = getattr(host, "owns_effort_resolution", False)
         self.owns_effort_batch = getattr(host, "owns_effort_batch", False)
+        self.owns_selection_settings = getattr(host, "owns_selection_settings", False)
         # The old plugin transaction context contributes detached values.
         # It has no ownership of the SQLite connection or any durable state.
         self._batches: ContextVar[tuple[_PendingBatch, ...]] = ContextVar("native_settings_batch", default=())
@@ -218,6 +225,29 @@ class NativeRuntimeSettingsRepository:
                 or len(decisions) != len(entries) and (not decisions or decisions[-1][0] == 0)):
             raise NativeSettingsError(SettingsCode.INVALID, sqlite_code, cleanup, extent)
         return decisions
+
+    def capture_selection(self, entries: tuple[EffortDeclaration, ...], *, inventory: bool) -> SelectionReceipt:
+        if self._batches.get():
+            raise RuntimeError("selection capture cannot run inside a plugin settings batch")
+        stamp = utc_now()
+        return self._host.selection_settings((int(inventory), tuple(
+            (self._endpoint(endpoint), declared, allowed, default, True, stamp)
+            for endpoint, declared, allowed, default in entries)))
+
+    def publish_selection(self, endpoint: str, effort: str, *, endpoint_changed: bool) -> SelectionReceipt:
+        if self._batches.get():
+            raise RuntimeError("selection publication cannot run inside a plugin settings batch")
+        return self._host.selection_settings((2 if endpoint_changed else 3, endpoint, effort))
+
+    def commit_admitted_selection(self, expected: str | None, endpoint: str, effort: str) -> SelectionReceipt:
+        if self._batches.get():
+            raise RuntimeError("model selection cannot commit inside a plugin settings batch")
+        return self._host.selection_settings((4, expected, self._endpoint(endpoint), effort, utc_now()))
+
+    def write_admitted_effort(self, endpoint: str, effort: str) -> SelectionReceipt:
+        if self._batches.get():
+            raise RuntimeError("selection effort cannot commit inside a plugin settings batch")
+        return self._host.selection_settings((5, self._endpoint(endpoint), effort, utc_now()))
 
     def get_think_level(self, endpoint_id: str) -> str | None:
         endpoint = self._endpoint(endpoint_id)

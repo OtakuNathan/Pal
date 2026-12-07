@@ -1248,6 +1248,9 @@ BEGIN_CLASS(pal_live, ModelHost)
     BEGIN_MEMBER_CALLABLE_GROUP(resolve_configured_effort)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::settings::EffortResolution, ::pal::native_v1::model::settings::EffortQuery)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(selection_settings)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::model::settings::SelectionReceipt, ::pal::native_v1::model::settings::SelectionCommand)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(apply_settings)
         DECL_MEMBER_FUNCTION(::pal::native_v1::model::settings::Reply, ::pal::native_v1::model::settings::Command)
     END_MEMBER_CALLABLE_GROUP

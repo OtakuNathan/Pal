@@ -19,7 +19,7 @@ from pal.foundation.native_ir_pin import NativeIRPin, NativeIRPinKind, NativeRec
 from pal.llm.compaction import native_origin
 from pal.llm.native_message_envelope import NativeMessageEnvelopeError, native_message_shell
 from pal.llm.native_selection_commit import NativeSelectionCommit, compile_switch_advice
-from pal.llm.native_settings import SettingsCommand, SettingsReceipt, EffortQuery, EffortReceipt, EffortBatchReceipt
+from pal.llm.native_settings import SettingsCommand, SettingsReceipt, EffortQuery, EffortReceipt, EffortBatchReceipt, SelectionCommand, SelectionReceipt
 from pal.llm.native_endpoint_catalog import EndpointCatalogReceipt, EndpointRevisionQuery, EndpointRevisionReceipt
 from pal.llm.native_usage import UsageCommand, UsageReceipt
 from pal.llm.endpoint_spec import LLMEndpointSpec
@@ -1008,6 +1008,7 @@ class NativeModelBinding(Protocol):
     def resolve_configured_effort(self, value: EffortQuery) -> EffortReceipt: ...
     def resolve_configured_effort_batch(self, value: tuple[EffortQuery, ...]) -> EffortBatchReceipt: ...
     def apply_settings(self, value: SettingsCommand) -> SettingsReceipt: ...
+    def selection_settings(self, value: SelectionCommand) -> SelectionReceipt: ...
     def read_endpoint_catalog(self, enabled_only: bool) -> EndpointCatalogReceipt: ...
     def read_endpoint_catalog_revision(self, query: EndpointRevisionQuery) -> EndpointRevisionReceipt: ...
     def apply_usage(self, value: UsageCommand) -> UsageReceipt: ...
@@ -1443,6 +1444,7 @@ class NativeModelHost:
         self.owns_settings_store = getattr(binding_module, "MODEL_SETTINGS_STORE_ENABLED", 0) == 1
         self.owns_effort_resolution = getattr(binding_module, "MODEL_EFFORT_SETTINGS_OWNER_ENABLED", 0) == 1
         self.owns_effort_batch = getattr(binding_module, "MODEL_EFFORT_SETTINGS_BATCH_ENABLED", 0) == 1
+        self.owns_selection_settings = getattr(binding_module, "MODEL_SELECTION_SETTINGS_ENABLED", 0) == 1
         self.owns_endpoint_catalog = getattr(binding_module, "MODEL_ENDPOINT_CATALOG_ENABLED", 0) == 1
         self.owns_endpoint_catalog_revision = getattr(binding_module, "MODEL_ENDPOINT_CATALOG_REVISION_ENABLED", 0) == 1
         self.owns_usage_ledger = getattr(binding_module, "MODEL_USAGE_LEDGER_ENABLED", 0) == 1
@@ -2857,6 +2859,11 @@ class NativeModelHost:
         if not self.owns_effort_resolution:
             raise LLMTransportError("native effort settings owner unavailable")
         return self._require().resolve_configured_effort(value)
+
+    def selection_settings(self, value: SelectionCommand) -> SelectionReceipt:
+        if not self.owns_selection_settings:
+            raise LLMTransportError("native selection service unavailable")
+        return self._require().selection_settings(value)
 
     def apply_settings(self, value: SettingsCommand) -> SettingsReceipt:
         if not self.owns_settings_store:

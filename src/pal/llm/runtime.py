@@ -33,7 +33,7 @@ from pal.llm.endpoint_factory import build_default_endpoint_invoker
 from pal.llm.endpoint import ShapeEndpointInvoker
 from pal.llm.native_model_invocation import _failure as native_failure_exception, NativeDelay, NativePull, NativeProgramItem, materialize_presentation, join_native_recovery_count, native_binding_policy, NativeRouteReason
 from pal.llm.native_model_service import NativeSwitchAdviceError, SwitchAssessmentStage
-from pal.llm.native_settings import NativeRuntimeSettingsRepository, NativeSettingsError, SettingsExtent, EffortDeclaration
+from pal.llm.native_settings import NativeRuntimeSettingsRepository, NativeSettingsError, SettingsCode, SettingsExtent, EffortDeclaration, SelectionReceipt
 from pal.llm.native_endpoint_catalog import NativeLLMEndpointRepository
 from pal.llm.native_model_service import RecoveryAction, NativeRecoveryBudgetReceipt, NativeStreamReceipt, NativeAttemptRejected, NativeBoundaryValue, ReplayGuard, without_replay_payload, CompactAction, CompactStep, NativeCompactAdmission, NativeCompactAdmissionError, NativeCompactPreparation, NativeCompactSuccessorContext, CompactControl, CompactCountStage, OwnedCompactOp, NativeCompactCount, RequestPolicyCode, RequestPolicyValue, RequestPolicyDecision, RetainedPolicyDecision, BudgetCode, BudgetCountAction, NativeBudgetLimits, NativeBudgetCounted, NativeBudgetPlan, FailureKind, LeftCode, NativeAuxKind, NativeBudgetError, NativeCompactionEvidence, NativeCompactDescription, NativeCompactionProposal, NativeCounted, NativeSourceTier, NativeCountMode, NativeLeftError, NativeModelError, NativeModelHost, NativeRoutePolicy, NativeModelMountError, NativePollError, SubmissionExtent
 from pal.llm.invocation_contracts import CacheTurnInvokerPort, KeepaliveInvokerPort, LLMEndpointInvokerPort, ManagedEndpointInvokerPort, SemanticRequestInvokerPort, SemanticCompactInvokerPort, SemanticRetryInvokerPort, SemanticGenerationInvokerPort
@@ -1215,6 +1215,46 @@ class LLMRuntime:
 
         return self._binding_is_current(plan.binding, endpoint)
 
+    def _selection_store(self) -> NativeRuntimeSettingsRepository | None:
+        settings = self.settings_repository
+        if self._native_model_required() and isinstance(settings, NativeRuntimeSettingsRepository):
+            if not settings.owns_selection_settings:
+                raise RuntimeError("native selection service unavailable")
+            return settings
+        return None
+
+    def _accept_selection_receipt(self, receipt: SelectionReceipt,
+                                  entries: tuple[EffortDeclaration, ...] = (), *,
+                                  commit: bool = False, selection: bool = False) -> dict[str, str]:
+        storage, view, rejected, levels = receipt
+        # Readback is a detached facade view, including observed settings on
+        # partial failures. A dispatch failure has no authoritative view.
+        if view is not None:
+            self.active_endpoint_id, self._observed_configured_selection, self.think_level = view
+            self._selection_loaded = True
+        code, sqlite_code, cleanup, applied, _ = storage
+        status, extent = SettingsCode(code), SettingsExtent(applied)
+        if status is not SettingsCode.OK:
+            raise NativeSettingsError(status, sqlite_code, cleanup, extent, selection=selection)
+        expected_extent = SettingsExtent.COMMITTED if commit else SettingsExtent.NOT_APPLIED
+        if extent is not expected_extent or view is None:
+            raise NativeSettingsError(SettingsCode.INVALID, sqlite_code, cleanup, extent)
+        if rejected is not None:
+            allowed = next((item[2] for item in entries if item[0] == rejected), None)
+            raise ValueError(f"endpoint {rejected} declares unsupported thinking levels; allowed: {', '.join(allowed or ())}")
+        return dict(levels)
+
+    def _capture_native_selection(self, settings: NativeRuntimeSettingsRepository, *, inventory: bool) -> dict[str, str]:
+        entries = tuple(self._effort_declaration(endpoint) for endpoint in self.endpoint_resolver.enabled())
+        return self._accept_selection_receipt(settings.capture_selection(entries, inventory=inventory), entries)
+
+    def _publish_native_selection(self, endpoint: str, effort: str, *, endpoint_changed: bool) -> bool:
+        settings = self._selection_store()
+        if settings is None:
+            return False
+        self._accept_selection_receipt(settings.publish_selection(endpoint, effort, endpoint_changed=endpoint_changed))
+        return True
+
     def _observe_runtime_selection(self) -> None:
         configured = self.settings_repository.get_active_llm_endpoint_id()
         self._observed_configured_selection = configured
@@ -1226,10 +1266,14 @@ class LLMRuntime:
 
     def refresh_runtime_settings(self) -> None:
         previous = self.active_endpoint()
-        self._observe_runtime_selection()
-        endpoint = self.active_endpoint()
-        level = self._effective_thinking_level(endpoint) or ""
-        self.think_level = level
+        settings = self._selection_store()
+        if settings is not None:
+            self._capture_native_selection(settings, inventory=False)
+            endpoint = self.active_endpoint()
+        else:
+            self._observe_runtime_selection()
+            endpoint = self.active_endpoint()
+            self.think_level = self._effective_thinking_level(endpoint) or ""
         if endpoint is not None and (
             previous is None or previous.endpoint_id != endpoint.endpoint_id
         ):
@@ -1330,9 +1374,12 @@ class LLMRuntime:
         if self.active_endpoint_id != normalized:
             self.clear_keepalive()
             self._usage_boundaries.clear()
-        self.active_endpoint_id = normalized
-        self._observed_configured_selection = normalized
-        self.think_level = self._effective_thinking_level(self.active_endpoint()) or ""
+        if not self._publish_native_selection(normalized, self.think_level, endpoint_changed=True):
+            self.active_endpoint_id = normalized
+            self._observed_configured_selection = normalized
+        effective = self._effective_thinking_level(self.active_endpoint()) or ""
+        if not self._publish_native_selection(normalized, effective, endpoint_changed=False):
+            self.think_level = effective
         activate = getattr(self.endpoint_invoker, "activate_endpoint", None)
         if callable(activate):
             activate(normalized)
@@ -1380,11 +1427,17 @@ class LLMRuntime:
         digest = self._endpoint_config_digest(endpoint)
         ledger = host.selection_commit(observed, target, think_level, digest, self.cache_profile_generation)
         storage_committed = False
+        publication_attempted = False
 
         def publish_local() -> None:
-            self.active_endpoint_id = target
-            self._observed_configured_selection = target
-            self.think_level = think_level
+            nonlocal publication_attempted
+            publication_attempted = True
+            # Native durable selection has already installed its view.
+            # Only the explicit legacy settings fixture needs publication.
+            if self._selection_store() is None:
+                self.active_endpoint_id = target
+                self._observed_configured_selection = target
+                self.think_level = think_level
             self._usage_boundaries.clear()
 
         try:
@@ -1402,7 +1455,9 @@ class LLMRuntime:
                 ledger.authorize(self.settings_repository.get_active_llm_endpoint_id(),
                                  self._endpoint_config_digest(actual) if actual is not None else "",
                                  self.cache_profile_generation)
-                self.settings_repository.commit_selection(observed, target, think_level)
+                receipt = self.settings_repository.commit_admitted_selection(observed, target, think_level)
+                storage_committed = receipt[0][3] == int(SettingsExtent.COMMITTED)
+                self._accept_selection_receipt(receipt, commit=True, selection=True)
             else:
                 with self.settings_repository.selection_transaction():
                     actual = self._endpoint_by_id(target)
@@ -1417,8 +1472,12 @@ class LLMRuntime:
             ledger.settle(SelectionEffect.PUBLISHED)
         except Exception as exc:
             # A committed DB write cannot be undone by a later receipt failure.
-            if storage_committed:
-                publish_local()
+            publication_failure = ""
+            if storage_committed and not publication_attempted:
+                try:
+                    publish_local()
+                except Exception as publication_error:
+                    publication_failure = f"; publication failed: {exception_reason(publication_error)}"
             settings_unknown = isinstance(exc, NativeSettingsError) and exc.extent is SettingsExtent.UNKNOWN
             settings_extent = "unknown" if settings_unknown else ("committed" if storage_committed else "not_applied")
             try:
@@ -1426,12 +1485,12 @@ class LLMRuntime:
             except Exception as ledger_error:
                 raise RuntimeError(
                     f"Model selection failed: {exception_reason(exc)}; "
-                    f"settings committed={storage_committed}; settings extent={settings_extent}; terminal receipt unavailable: {exception_reason(ledger_error)}"
+                    f"settings committed={storage_committed}; settings extent={settings_extent}; terminal receipt unavailable: {exception_reason(ledger_error)}{publication_failure}"
                 ) from exc
             if partial.access_rearmed or partial.transport_retired or storage_committed or settings_unknown:
                 raise RuntimeError(
                     f"{exception_reason(exc)}; access rearmed={partial.access_rearmed}; "
-                    f"transport retired={partial.transport_retired}; settings committed={storage_committed}; settings extent={settings_extent}"
+                    f"transport retired={partial.transport_retired}; settings committed={storage_committed}; settings extent={settings_extent}{publication_failure}"
                 ) from exc
             raise
 
@@ -1619,9 +1678,13 @@ class LLMRuntime:
         # Consult the selected model image before publishing the setting.
         # This is a cold policy lookup; it performs no generation/auth I/O.
         self._effort_policy_facts(endpoint)
-        self.settings_repository.set_think_level(endpoint.endpoint_id, normalized)
-        if endpoint.endpoint_id == self.active_endpoint_id:
-            self.think_level = normalized
+        settings = self._selection_store()
+        if settings is not None:
+            self._accept_selection_receipt(settings.write_admitted_effort(endpoint.endpoint_id, normalized), commit=True)
+        else:
+            self.settings_repository.set_think_level(endpoint.endpoint_id, normalized)
+            if endpoint.endpoint_id == self.active_endpoint_id:
+                self.think_level = normalized
         return normalized
 
     def _preflight_endpoint(self, request: LLMPreflightRequest) -> LLMEndpointModel:
@@ -1741,17 +1804,9 @@ class LLMRuntime:
         }
 
     def snapshot_turn_settings(self) -> LLMTurnSettings:
-        settings = self.settings_repository
-        if (self._selection_loaded and self._native_model_required()
-                and isinstance(settings, NativeRuntimeSettingsRepository)
-                and settings.owns_effort_batch):
-            # Selection is already admitted. Observe external configuration
-            # but derive active effort and inventory from the same result.
-            self._observe_runtime_selection()
-            active = self.active_endpoint()
-            active_id = active.endpoint_id if active is not None else None
-            levels = self._native_effort_batch_snapshot(settings, active_first=active_id)
-            self.think_level = levels.get(active_id, "") if active_id is not None else ""
+        settings = self._selection_store()
+        if settings is not None:
+            levels = self._capture_native_selection(settings, inventory=True)
         else:
             self.refresh_runtime_settings()
             levels = self.thinking_levels_snapshot()

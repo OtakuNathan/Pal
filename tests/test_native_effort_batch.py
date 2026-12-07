@@ -81,14 +81,22 @@ def test_strict_runtime_snapshot_uses_one_batch_without_split_settings_reads(nat
     runtime = LLMRuntime(EndpointResolver(endpoints=(endpoint("a"), endpoint("b"), endpoint("c"))), settings,
                          config=RuntimeConfig(runtime_root=tmp_path), endpoint_invoker=invoker)
     try:
-        original = host.resolve_configured_effort_batch
+        original_batch = host.resolve_configured_effort_batch
+        original_selection = host.selection_settings
         calls = []
+        selections = []
 
         def batch(queries):
             calls.append(tuple(q[0] for q in queries))
-            return original(queries)
+            return original_batch(queries)
+
+        def selection(command):
+            selections.append(command)
+            return original_selection(command)
 
         monkeypatch.setattr(host, "resolve_configured_effort_batch", batch)
+        monkeypatch.setattr(host, "selection_settings", selection)
+        monkeypatch.setattr(settings, "get_active_llm_endpoint_id", forbidden)
         monkeypatch.setattr(settings, "resolve_model_effort", forbidden)
         monkeypatch.setattr(settings, "get_think_level", forbidden)
         monkeypatch.setattr(settings, "set_think_level", forbidden)
@@ -106,7 +114,10 @@ def test_strict_runtime_snapshot_uses_one_batch_without_split_settings_reads(nat
         assert runtime.think_level == "high"
         assert runtime.active_endpoint_id == "b"
         assert runtime._observed_configured_selection == "c"
-        assert calls == [("a", "b", "c"), ("b", "a", "c")]
+        assert calls == [("a", "b", "c")]
+        assert len(selections) == 1
+        assert selections[0][0] == 1
+        assert tuple(q[0] for q in selections[0][1]) == ("a", "b", "c")
 
         # A refused later setting never publishes a partial in-memory
         # snapshot. The active model's default repair still precedes it.
@@ -119,6 +130,7 @@ def test_strict_runtime_snapshot_uses_one_batch_without_split_settings_reads(nat
         assert runtime.think_level == "high"
         with sqlite3.connect(path) as db:
             assert db.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='think_level:b'").fetchone() == ("low",)
-        assert calls[-1] == ("b", "a", "c")
+        assert len(selections) == 2
+        assert calls == [("a", "b", "c")]
     finally:
         runtime.close()

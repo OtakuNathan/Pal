@@ -130,4 +130,67 @@ template <> struct py_backend::converter<::pal::native_v1::model::settings::Effo
     return history_py_detail::checked(Py_BuildValue("(NN)", converter<Reply>::to(ctx, std::move(value.dispatch)), rows.release()));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::model::settings::SelectionCommand> {
+  using Value = ::pal::native_v1::model::settings::SelectionCommand;
+  static optional<Value> from(context_t& ctx, PyObject* raw) {
+    using namespace ::pal::native_v1::model::settings;
+    if(!PyTuple_CheckExact(raw) || PyTuple_GET_SIZE(raw) < 1) return {};
+    auto code = history_py_detail::integer(PyTuple_GET_ITEM(raw, 0));
+    if(!code) return {};
+    if(*code < 2 && catalog_py_detail::tuple(raw, 2)) {
+      auto entries = converter<EffortBatchQuery>::from(ctx, PyTuple_GET_ITEM(raw, 1));
+      if(!entries) return {};
+      return Value(SelectionCapture{*code == 1, std::move(entries->entries)});
+    }
+    if((*code == 2 || *code == 3) && catalog_py_detail::tuple(raw, 3)) {
+      auto endpoint = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 1));
+      auto effort = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 2));
+      if(!endpoint || !effort) return {};
+      return Value(SelectionPublication{*code == 2, std::move(*endpoint), std::move(*effort)});
+    }
+    if((*code == 4 || *code == 5) && catalog_py_detail::tuple(raw, *code == 4 ? 5 : 4)) {
+      if(*code == 4) {
+        std::optional<std::string> expected;
+        if(auto* value = PyTuple_GET_ITEM(raw, 1); value != Py_None) {
+          auto text = catalog_py_detail::text(ctx, value);
+          if(!text) return {};
+          expected = std::move(*text);
+        }
+        auto target = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 2));
+        auto effort = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 3));
+        auto stamp = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 4));
+        if(!target || !effort || !stamp) return {};
+        return Value(Commit{std::move(expected), std::move(*target), std::move(*effort), std::move(*stamp)});
+      }
+      auto target = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 1));
+      auto effort = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 2));
+      auto stamp = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 3));
+      if(!target || !effort || !stamp) return {};
+      return Value(Write{{Kind::effort, std::move(*target)}, std::move(*effort), std::move(*stamp)});
+    }
+    return {};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::model::settings::SelectionReceipt> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::model::settings::SelectionReceipt value) {
+    using namespace ::pal::native_v1::model::settings;
+    auto optional_text = [&](std::optional<std::string> text) {
+      return text ? history_py_detail::checked(converter<std::string>::to(ctx, std::move(*text))) : Py_NewRef(Py_None);
+    };
+    py_backend::object_ref rows(history_py_detail::checked(PyTuple_New(value.levels.size())), py_backend::ref_policy::owned);
+    for(std::size_t i = 0; i < value.levels.size(); ++i) {
+      auto& row = value.levels[i];
+      PyTuple_SET_ITEM(rows.get(), i,
+                       history_py_detail::checked(
+                           Py_BuildValue("(NN)", converter<std::string>::to(ctx, std::move(row.key)), converter<std::string>::to(ctx, std::move(row.value)))));
+    }
+    auto* view =
+        value.view
+            ? history_py_detail::checked(Py_BuildValue("(NNN)", optional_text(std::move(value.view->active)), optional_text(std::move(value.view->observed)),
+                                                       converter<std::string>::to(ctx, std::move(value.view->effort))))
+            : Py_NewRef(Py_None);
+    return history_py_detail::checked(Py_BuildValue("(NNNN)", converter<Reply>::to(ctx, std::move(value.storage)), view,
+                                                    optional_text(std::move(value.rejected_declaration)), rows.release()));
+  }
+};
 }
