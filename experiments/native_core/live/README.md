@@ -14,6 +14,7 @@ cmake -S experiments/native_core -B build/native-live -G Ninja \
   -DPAL_NATIVE_JACQUARD_INCLUDE_DIR=<jacquard-headers> \
   -DPAL_NATIVE_PORTAL_INCLUDE_DIR=<portal-headers> \
   -DPAL_NATIVE_LEASE_INCLUDE_DIR=<lease-headers> \
+  -DPAL_NATIVE_CCTZ_SOURCE_DIR=<cctz-v2.4-source-root> \
   -DPAL_NATIVE_PYTHON_EXECUTABLE=<pal-python>
 cmake --build build/native-live --target _pal_native_resident
 ctest --test-dir build/native-live -R 'native_live_' --output-on-failure
@@ -26,7 +27,7 @@ use `pal run --native-core --runtime-root <private-root>`.
 ## Native wheel
 
 The native wheel incorporates the same extension and defaults to this resident.
-Set the local header roots to the revisions declared in the parent CMake file;
+Set the local header/source roots to the revisions declared in the parent CMake file;
 the build requires CMake, a C++20 compiler, libuv and the selected CPython's
 development headers, and performs no dependency checkout or service changes.
 
@@ -36,6 +37,7 @@ PAL_NATIVE_FF_INCLUDE_DIR=<ff-headers> \
 PAL_NATIVE_JACQUARD_INCLUDE_DIR=<jacquard-headers> \
 PAL_NATIVE_PORTAL_INCLUDE_DIR=<portal-headers> \
 PAL_NATIVE_LEASE_INCLUDE_DIR=<lease-headers> \
+PAL_NATIVE_CCTZ_SOURCE_DIR=<cctz-v2.4-source-root> \
 python -m pip wheel . --no-deps --no-build-isolation -w <wheel-directory>
 ```
 

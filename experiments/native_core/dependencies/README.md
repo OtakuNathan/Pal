@@ -9,6 +9,7 @@ automatic network fetches:
 | Jacquard (smgen) | d5296bb0dff255f929968d741efe7b69e44f3f0c |
 | Portal | 7ae55b01a82ee6acb0fe97ef1990abd32b1d30e0 |
 | Lease (native owner-cell access and frozen IR read authority) | ae70c326c767a299570a26b8e49def6907d7b3a2 |
+| CCTZ v2.4 (system IANA calendar) | 981dc6b192121ebbae8431c26069cadbb86b5930 |
 
 Use clean local source exports. The previous native candidate used a local
 Portal Python ownership/converter extension. The exact two-file patch it
@@ -29,3 +30,17 @@ On a new machine supply equivalent
 development dependencies, re-run the build and tests, and record the actual
 architecture, compiler and runtime library versions. Do not reuse AArch64
 binaries on x86_64. This is not a claim that the new platform has been tested.
+
+
+Full resident and live builds also require a verified local
+`PAL_NATIVE_CCTZ_SOURCE_DIR` export of the CCTZ v2.4 pin
+([upstream](https://github.com/google/cctz/tree/981dc6b192121ebbae8431c26069cadbb86b5930)).
+Pal builds only its upstream library translation units as a private PIC
+static archive with exceptions disabled on GNU/Clang. It does not fetch
+sources or build CCTZ tools/tests. The applicable Apache 2.0 license is
+included in `licenses/CCTZ-LICENSE.txt` and the distribution metadata.
+CCTZ loads the system IANA zoneinfo data (normally
+`/usr/share/zoneinfo`, or the process' explicit `TZDIR`); parity with
+Python's ZoneInfo assumes the same timezone database. Invalid or
+synthetic timezone identifiers refuse instead of silently falling back
+to UTC. No CCTZ input is needed for the independent shapes-only profile.

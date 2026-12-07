@@ -267,3 +267,14 @@ opaque numbers, and refuses invalid headers, unhashable identities or
 an incomplete tail. The original plan is used on retry without probing
 or adopting a fresh boundary. Old unmarked range tasks retain their
 explicit compatibility codec.
+
+
+Normal archive publication now crosses Portal with only the operation ID
+and exact authenticated predecessor digest. Native derives the calendar
+from the ledger's actual timezone and timestamps using the pinned
+system-IANA CCTZ library, then authors the UTC recorded-at clock itself.
+Naive or invalid historical timestamps remain undated; unknown timezone
+or unrepresentable civil conversion refuses the task. The normal path
+does not decode timestamps in Python or instantiate a Python ZoneInfo
+for the task's timezone. The old reader, migration and late-cancellation
+compatibility paths retain their separate date adapter.

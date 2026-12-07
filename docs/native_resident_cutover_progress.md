@@ -2130,3 +2130,55 @@ archive rows, provisions the runtime master key, supplies checkpoint
 facts and existing offload. Explicit pre-range layout migration remains
 a cold compatibility path. No whole-stage gate, independent native
 resident acceptance, runtime activation or remote CI.
+
+## 2026-12-07 — Native authenticated archive calendar
+
+Implementation bddb15eb; exact isolated integration 9c2795d1 on
+7ee0c06d. Normal calendar publication Portal command now contains only
+(operation ID, authenticated predecessor digest)
+(ARCHIVE_OUTBOX_ENABLED=8). Classification no longer exports a row
+timestamp array. The native owner derives date partitions directly
+from authenticated timestamps and timezone, and authors the UTC
+recorded-at wall clock. Invalid/naive historical clocks stay undated;
+unknown named zones and unrepresentable civil dates refuse explicitly.
+Python only consumes the detached exact range receipt; it does not
+instantiate a timezone or compute dates for selected calendar tasks.
+Explicit old-layout/late-cancellation payloads retain their cold codec.
+
+Timezone rules are provided by CCTZ v2.4 pinned at
+981dc6b192121ebbae8431c26069cadbb86b5930. The actual dependency is a
+verified private local source export, built into a hidden PIC static
+archive with -fno-exceptions, with no automatic download or new
+runtime dynamic dependency. The build archive is 220 KiB on this
+machine; this is not an end-to-end PSS or latency result. CCTZ reads
+system IANA zoneinfo; parity assumes equivalent timezone data to
+Python's ZoneInfo. Native wheel/live and independent resident builds
+now require PAL_NATIVE_CCTZ_SOURCE_DIR alongside the existing local
+dependencies. Upstream license is included and a portable wheel
+metadata build confirmed its distribution entry.
+
+- Actual Portal extension and three archive drivers rebuilt in
+  build/native-cutover-channel-record; 122 focused isolated pytest
+  passed without skips. Independent calendar differential checks
+  6,424 input/zone combinations, including eight timezones, 1850–2099
+  historical/future TZif rules, midnight fractions, explicit offset
+  seconds, basic and week dates, permissive legacy separators,
+  malformed/naive timestamps and overflow/invalid zone refusal.
+  Selected archive fixture forbids Python ZoneInfo and record_path
+  even when a task's authenticated timezone differs from the writer.
+- Six native CTests passed. All three archive drivers Valgrind zero
+  errors and zero definite/indirect/possible loss. Range driver zero
+  live blocks; calendar 51,800 reachable bytes in 17 blocks and outbox
+  1,312 reachable bytes in 10 blocks, including CCTZ's process
+  cache; no whole-process leak-freedom claim. Isolated mypy 116 clean.
+- Generated admission relation conformance and eight existing
+  admission/range TLC positive and expected negative cases passed.
+  No changed durable state topology. The calendar grammar/zone data
+  remain runtime payload obligations checked by differential fixtures.
+
+Remaining archive work: runtime master-key provisioning, initial
+archive capture/redaction and existing checkpoint/offload owner,
+explicit legacy layout/late-cancellation import. New CCTZ dependency
+checked on the current Linux x86_64 build; macOS/AArch64 not claimed.
+Independent resident and whole stage acceptance remain incomplete.
+No remote CI, production activation or human release snapshot.
