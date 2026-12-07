@@ -3323,3 +3323,34 @@ errors and zero live blocks (26 allocations, 26 frees).
 The bootstrap-only build no longer registers tests requiring an absent
 manifest library; three independent entry/configuration CTests pass.
 No new state machine and no full resident cutover or deployment claim.
+
+
+## 2026-12-07 — Passive file-edit contract dependency separation
+
+The shared edit-input validator, error spellings and failure DTO
+constructor now live in a dependency-neutral contract module. The prior
+portable imports remain compatibility aliases. Native file-text adapter
+consumes the same definitions directly, eliminating its direct runtime
+dependency on the portable file-edit implementation. No change to file
+operation behavior, access, authorization, transport, or dispatch.
+
+56 focused contract and local-file regression tests passed, including
+malformed input, read-before-edit refusal and post-commit failure extent.
+The repository import gate now passes three of four cases; the first
+reported cycle is no longer the direct file_edit/native_file_text pair,
+but the broader dependency through native_logical_state/native_file_async.
+A complete SCC walk using the same AST import rules identifies one
+13-module file subsystem SCC: file_edit, file_read, file_registry,
+file_write, native_file_async, native_file_commit, native_file_io,
+native_file_mutation, native_file_operations, native_file_read,
+native_file_registry, native_file_text, native_logical_state. The
+original architecture gate remains red; its remaining cycles are not
+masked by changing tests or moving runtime imports under TYPE_CHECKING.
+
+The authoritative checkout contract mypy still reports three pre-existing
+typing failures in native_logical_state.py and native_file_registry.py.
+All three reproduced against a fresh source archive at ba54355a,
+independent of this edit. The prior projected overlay's passing mypy
+is not sufficient evidence of the current full checkout gate. No
+native ABI or state-machine changes, deployment, or whole-resident
+acceptance.

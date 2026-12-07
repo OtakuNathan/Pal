@@ -14,6 +14,18 @@ from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
 from pal.execution.contracts import CapabilityResult
+from pal.execution.file_edit_contracts import (
+    ERR_NOT_READ,
+    ERR_PARTIAL_READ,
+    ERR_STALE_FILE,
+    ERR_MULTIPLE_MATCHES,
+    ERR_NOT_FOUND_MATCH,
+    ERR_EMPTY_OLD_STRING,
+    ERR_NO_CHANGE,
+    EDIT_ERROR_MESSAGES as _ERROR_LLMS,
+    validate_edit_input as _validate_edit,
+    edit_error_result as _err,
+)
 from pal.execution.tool_facade import EffectOutcome, ToolExecutionError
 from pal.execution.file_state import (
     FileContentChangedError,
@@ -39,27 +51,6 @@ from pal.shared.diagnostics import exception_reason
 
 if TYPE_CHECKING:
     from pal.execution.native_file_text import Plan
-
-
-# Error codes
-ERR_NOT_READ = "NOT_READ"
-ERR_PARTIAL_READ = "PARTIAL_READ"
-ERR_STALE_FILE = "STALE_FILE"
-ERR_MULTIPLE_MATCHES = "MULTIPLE_MATCHES"
-ERR_NOT_FOUND_MATCH = "NOT_FOUND_MATCH"
-ERR_EMPTY_OLD_STRING = "EMPTY_OLD_STRING"
-ERR_NO_CHANGE = "NO_CHANGE"
-
-# LLM-friendly short descriptions for each error code
-_ERROR_LLMS: dict[str, str] = {
-    ERR_NOT_READ: "File has not been read yet. Read it first before editing.",
-    ERR_PARTIAL_READ: "The requested edit is outside the line ranges already read. Read the exact affected range before editing.",
-    ERR_STALE_FILE: "The current file version could not be confirmed against the read snapshot. Read it again before editing.",
-    ERR_MULTIPLE_MATCHES: "old_string appears multiple times in the file. Provide more context to uniquely identify the match.",
-    ERR_NOT_FOUND_MATCH: "old_string was not found in the file.",
-    ERR_EMPTY_OLD_STRING: "old_string must not be empty.",
-    ERR_NO_CHANGE: "new_string must be different from old_string.",
-}
 
 
 @dataclass
@@ -359,22 +350,6 @@ def _applied_failure(exc: ToolExecutionError, applied: list[int], failures: dict
         }, separators=(",", ":"))
 
 
-def _validate_edit(edit: Any) -> tuple[str, str] | None:
-    if not isinstance(edit, dict) or set(edit) - {"old_string", "new_string", "replace_all"}:
-        return "INVALID_EDIT", "Expected old_string, new_string and optional replace_all."
-    if not isinstance(edit.get("old_string"), str):
-        return "INVALID_EDIT", "old_string must be a string"
-    if not isinstance(edit.get("new_string"), str):
-        return "INVALID_EDIT", "new_string must be a string"
-    if not isinstance(edit.get("replace_all", False), bool):
-        return "INVALID_EDIT", "replace_all must be a boolean"
-    if not edit["old_string"]:
-        return ERR_EMPTY_OLD_STRING, _ERROR_LLMS[ERR_EMPTY_OLD_STRING]
-    if edit["old_string"] == edit["new_string"]:
-        return ERR_NO_CHANGE, _ERROR_LLMS[ERR_NO_CHANGE]
-    return None
-
-
 def _plan_exact_edit(content, state, edit):
     """Internal single-edit planner. Never mutates a file or its read authority."""
     matches = _match_offsets(content, edit["old_string"])
@@ -496,15 +471,6 @@ def _unified_diff(file_path: str, old: str, new: str, context: int = 3) -> str:
     new_lines = new.splitlines(keepends=True)
     diff = difflib.unified_diff(old_lines, new_lines, fromfile=file_path, tofile=file_path, n=context)
     return "".join(diff)
-
-
-def _err(status: str, text: str, *, reason: str = "", **structured: Any) -> CapabilityResult:
-    payload: dict[str, Any] = {"reason": reason} if reason else {}
-    payload.update(structured)
-    # A durability error can occur after os.replace has already committed.
-    if payload.get("error_code") != "WRITE_FAILED":
-        payload.setdefault("applied_edit_indices", [])
-    return CapabilityResult(status=status, text=text, llm_text=text, structured=payload)
 
 
 def _prepare_edit(args: dict[str, Any]) -> tuple[str, list[Any], dict[int, CapabilityResult]] | CapabilityResult:

@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Protocol, TypeAlias, cast
 
 from pal.execution.contracts import CapabilityResult
+from pal.execution.file_edit_contracts import EDIT_ERROR_MESSAGES, edit_error_result, validate_edit_input
 from pal.execution.file_state import FileState, SessionFileStateCache
 from pal.execution.native_logical_state import NativeLogicalState
 from pal.shared import RuntimeStatus
@@ -42,7 +43,6 @@ class Plan:
     inherited: Ranges
 
     def errors(self, covered: Ranges) -> dict[int, CapabilityResult]:
-        from pal.execution.file_edit import _err, _ERROR_LLMS
         result = {}
         codes = ('', 'NOT_FOUND_MATCH', 'MULTIPLE_MATCHES', 'PARTIAL_READ', 'OVERLAPPING_EDITS', 'NO_CHANGE')
         statuses = ('', RuntimeStatus.ERROR, RuntimeStatus.ERROR, RuntimeStatus.FORBIDDEN, RuntimeStatus.INVALID, RuntimeStatus.INVALID)
@@ -60,22 +60,21 @@ class Plan:
             if kind == 4:
                 fields.update(conflicting_edit_indices=list(conflicts), conflicting_edit_index=min(conflicts))
             text = ('Overlapping edits were not applied.' if kind == 4 else
-                    'These edits together make no change.' if kind == 5 else _ERROR_LLMS[code])
-            result[index] = _err(statuses[kind], text, **fields)
+                    'These edits together make no change.' if kind == 5 else EDIT_ERROR_MESSAGES[code])
+            result[index] = edit_error_result(statuses[kind], text, **fields)
         return result
 
 
 def _prepare(cache: object, path: Path, before: str, after: str, edits: list[Any] | None, state: FileState | None) -> Plan | None:
     if not isinstance(cache, SessionFileStateCache) or not isinstance(cache.backend, NativeLogicalState):
         return None
-    from pal.execution.file_edit import _validate_edit
     def text_field(item: Any, key: str) -> bytes:
         value = item.get(key) if isinstance(item, dict) else None
         return value.encode('utf-8') if isinstance(value, str) else b''
     wire: tuple[EditWire, ...] = () if edits is None else tuple((
         text_field(item, 'old_string'), text_field(item, 'new_string'),
         bool(item.get('replace_all', False)) if isinstance(item, dict) else False,
-        _validate_edit(item) is None,
+        validate_edit_input(item) is None,
     ) for item in edits)
     request: Request = (int(edits is not None), str(path), before.encode('utf-8'), after.encode('utf-8'),
         bool(state and state.full_view), state.covered_ranges if state else (), wire)

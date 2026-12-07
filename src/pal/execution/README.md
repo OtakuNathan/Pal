@@ -39,6 +39,10 @@ remove it. L3 providers are owned and selected by Memory rather than registered
 again as Execution infrastructure.
 
 Notes:
+- Portable and native file-text adapters share the passive input validation,
+  error codes and result construction in `file_edit_contracts.py`. The
+  contract does not read files or grant any access; the legacy imports in
+  `file_edit.py` remain aliases for compatibility.
 - The native wheel selects the highest declared execution-owner prefix and
   supported snapshot owners at composition. Explicit native pilot variables
   select the differential matrix instead, including intentional zeroes.
