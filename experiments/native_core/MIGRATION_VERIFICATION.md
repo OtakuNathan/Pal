@@ -8458,3 +8458,28 @@ SONAME 129 (additive native port symbols).
   (3, gpt-6.2-sol, effort=low). Scope is Memory-only and no-reference
   persistence plus existing compatibility facade; full resident graph
   checkpoint and production activation remain open.
+
+### 2026-12-07 — Native retained prompt / model / memory (30f8a917)
+
+- Rich targeted pytest 353 passed, no skips: History, frozen span,
+  prompt fragment/layout, cold history, profile, visibility, authority,
+  boundary/admission, Memory metadata and resident checkpoint.
+  Rich CTest 5/5; independent CTest 2/2. Independent selected model host
+  and actual new composition JSON/SSE tests 5 passed.
+- Actual independent ModelHostPort, History owner and FF checkpoint
+  libraries, APP/LIVE disabled, exception-disabled compilation and no
+  CPython link. Private explicit text conversation verifies exact
+  settled pin reuse across R replacement, wrong table/selection and
+  mismatched active pin refusals, preservation of model refusal,
+  authenticated restart and unchanged prior provider wire prefix.
+  Exactly two provider requests; no tools and no automatic resubmission.
+- TurnPublication generated relation conformance, actual pinned TLC
+  five existing bounded models and fifteen expected mutants; new
+  projection freshness guards are directly exercised by the C++
+  consumer, not claimed as arbitrary C++ verification by TLC.
+- Independent stream restart Memcheck: 22,261 allocs, 22,257 frees, 2,119,681 bytes allocated.
+  Zero definite/indirect/possible loss or access errors;
+  528 bytes still reachable in four caches (unsuppressed).
+  Driver SHA256 312fc8190368d43149d95751e55b5eef22b883db4587a2426ffc07e4048289dd;
+  rich extension 4a777e3e77c25d82685a51180730bb65770039a80a616a750139f3025f0aed06.
+  This is not whole-resident acceptance or production activation.

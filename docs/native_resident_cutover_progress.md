@@ -3872,3 +3872,31 @@ models and fourteen expected guard mutants. Independent native Memcheck
 has zero loss/access errors; private socket/restart synthetic conversation
 also passed. The independent graph is still not the full resident module
 coordinator. No live activation, dispatch contract or sidecar change.
+
+## 2026-12-07 — Native retained History/Prompt/Model composition
+
+Implementation 30f8a917. A History owner projection now returns the active
+record's exact committed prompt epoch, cached settled sealed batch series,
+and native active input. An R-only mutation reuses the stable selection;
+closed publication invalidates it. The native Prompt projection supplies
+the model catalogue measurement and retained opening from the same pins,
+with current table/selection/active-token validation and typed refusal
+for stale history or mismatched catalogue/active pin. Count/compact and
+model refusal receipts are preserved for the enclosing owner.
+
+The independent exception-disabled C++ consumer now connects real
+History, ModelHostPort and MemoryCheckpoint owners via actual FF/libuv
+receipts. It tests ordinary JSON and SSE, user clarification superseding
+an unsubmitted measurement, warm stable pin reuse, terminal text
+publication, encrypted checkpoint, owner teardown, authenticated restore
+and the next request with the original prompt/history. Two actual
+provider requests, no request JSON or Python business objects supplied,
+no CPython link and no tools exposed. The main resident TurnProgram,
+full model transactions and plugin contribution integration are not yet
+switched to this independent composition.
+
+Focused rich regressions 353 passed, rich CTest 5/5; independent focused
+5 passed and CTest 2/2. Actual TurnPublication generated relation and
+five bounded companion models, fifteen expected mutants. Native SSE
+restart Memcheck zero loss/access errors. No change to external tool or
+plugin authority, no live activation.
