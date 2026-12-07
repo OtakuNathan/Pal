@@ -881,3 +881,84 @@ the service contract. The lower host retains physical stream join
 authority; the facade still drives typed physical effects. Full
 module-level independent private-resident and memory acceptance is
 not yet certified. No live activation or performance claim.
+
+## Generation physical credit and compatibility-route exit
+
+The native Generation call now retains an opening credit until the FF
+generation opening settles, then the exact host stream identity until its
+physical join. The host-stream entry carries the logical call identity;
+the actual close receipt releases the root credit, not a Python claim.
+A joined root can transfer a second credit to its recovery program,
+which remains held across count/submit/transform effects until native
+completion or explicit abort. Failure settlement and retirement refuse
+while either credit is outstanding, including before the opening is
+published. The existing generated GenerationCall topology remains the
+lifecycle authority. The new bounded carrier product model checks the
+payload guards. Host ABI 115, unchanged shape ABI.
+
+Strict catalogue generation, count, compact and switch advice no longer
+call the Python compatibility route classifier. The selected native
+binding policy still supplies the required observer facts, and actual
+shape/policy/history/budget admission remains native. Mixed and portable
+routes preserve their own explicit classifier. The explicit opaque
+`catalog_extension` envelope is retained in the endpoint catalogue but
+excluded from request capabilities; arbitrary unknown top-level provider
+capabilities continue to fail strict image admission.
+
+### Module-level validation (private source overlay, no live activation)
+
+- Exception-disabled native host and resident binding rebuilt. Initial
+  focused carrier cases 38 passed; the first large LLM suite found three
+  bound-policy tests that exposed the catalogue extension issue
+  (960 passed). Corrected at the endpoint boundary; 355 targeted binding,
+  catalogue and preparation cases passed, then the expanded final
+  LLM suite passed **1,257 tests**, including four-shape SDK/independent
+  protocol and frozen legacy wire comparisons, cache, admission,
+  settings, retry, recovery and compact. Mypy passed all 120 contract
+  files. Native budget-book, usage-ledger and host-delay CTests passed.
+- Ran the complete native model registry formal checker, not just
+  inventory: all 335 reports passed (81 positive safety checks and 254
+  expected mutant counterexamples), including generated-relation
+  conformance and the new carrier product and its four mutants.
+- Private resident operator dogfood passed both portable and native
+  variants: real runtime startup, socket/CLI turns, SSE, all four
+  shapes, think changes, cross-model compact, checkpoint and shutdown.
+  The isolated preflight failure/next-turn test and harmless fixture
+  tool round passed as well. The independent legacy process harness
+  also passed both CLI/think/restart and cross-shape/restart matrices
+  against frozen clean legacy commit `278746586f47da59a16db6e36b60e8378a3792bf`.
+  The candidate was the private build overlay, not a release-clean
+  checkout; the process harness was invoked explicitly rather than
+  certifying the clean-checkout pytest fixture.
+- Standalone model host Valgrind checks (success, cancellation and
+  accepted provider failure) all passed with zero definite, indirect
+  or possible loss and zero errors. The actual private resident
+  operator test also passed under unsuppressed Memcheck, but Valgrind
+  returned 99: 304 definite bytes in four blocks, zero indirect,
+  1,216 possible bytes; allocation stacks show pydantic_core (240
+  definite, independently reproduced exactly by import-only baseline),
+  glibc `resize_scopes` (64 definite, loader stack; not independently
+  reproduced in this run), and pydantic_core/rpds possible-loss stacks.
+  No invalid read/write/free was reported in that run. Do not certify
+  whole-process leak freedom or assume every loader loss is proven
+  benign. The real private fixture tool round also passed under
+  unsuppressed Memcheck (105.21 seconds); exit 99 with 2,664 definite
+  bytes in 23 blocks, zero indirect, 1,264 possible bytes and no
+  reported invalid read/write/free. The definite stacks comprise
+  240 pydantic_core, 2,360 cryptography and 64 glibc resize_scopes
+  bytes. An independent Python import/AESGCM initialization baseline
+  reproduced the same 2,600 dependency bytes without running Pal.
+  The remaining 64-byte loader allocation is reported explicitly.
+
+### Remaining completion audit
+
+The caller-facing Python facade remains in use by the surrounding
+resident until its integration contract is migrated. In particular, an
+ordinary native logical call's retained generation input still needs an
+owner-side seal of the *final* initial budget verdict (including the
+exact physical count join); the facade observes the native advice but
+the retained generation opening itself presently checks the call and
+catalogue identities rather than consuming that budget seal. This is an
+ownership correctness gate, not a microbenchmark. The broader resident
+plan's no-Python-LLMRuntime-import gate remains unproved. Do not mark the
+full LLM Service migration or release qualification complete yet.

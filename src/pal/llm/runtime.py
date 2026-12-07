@@ -1754,9 +1754,10 @@ class LLMRuntime:
         if self._native_model_required():
             invoker = self.endpoint_invoker
             assert isinstance(invoker, ShapeEndpointInvoker)
-            reason = invoker.native_model_route(endpoint, self._native_route_request(endpoint, fixed), check_semantics=False)
-            if reason is not NativeRouteReason.DIRECT:
-                raise LLMRequestPreparationError(f"native-only request route is not admitted ({reason.value})")
+            if self._selection_store() is None:
+                reason = invoker.native_model_route(endpoint, self._native_route_request(endpoint, fixed), check_semantics=False)
+                if reason is not NativeRouteReason.DIRECT:
+                    raise LLMRequestPreparationError(f"native-only request route is not admitted ({reason.value})")
             host = invoker.native_model_host
         else:
             host = self._native_budget_host(endpoint, fixed)
@@ -3436,10 +3437,9 @@ class LLMRuntime:
             authored = replace(hooked, model_hint=endpoint.model_id, metadata={
                 **dict(hooked.metadata), REPLAY_BINDINGS_KEY: replay_bindings,
             })
-            if not _is_stub_endpoint(endpoint):
-                reason = invoker.native_model_route(endpoint, authored, check_semantics=False)
-                if reason is not NativeRouteReason.DIRECT:
-                    raise LLMRequestPreparationError(f"native-only request route is not admitted ({reason.value})")
+            # The binding policy above supplies the observer's cache facts.
+            # Catalogue preparation owns semantic and generation admission;
+            # it does not re-enter the compatibility route classifier.
             return (yield from self._prepare_catalogue_request_program(
                 endpoint, authored, request, host, settings, check_replay=check_replay,
                 count_native=count_native, poll_native=poll_native, retain_for=retain_for, control=stream_control,
@@ -3771,6 +3771,8 @@ class LLMRuntime:
         if not invoker.native_model_auto:
             return True
         if invoker.native_model_required:
+            if self._selection_store() is not None:
+                return invoker.native_model_host is not None
             return invoker.native_model_route(endpoint, self._native_route_request(endpoint, request),
                 allow_marker_generation=allow_marker_generation, check_semantics=False) is NativeRouteReason.DIRECT
         return invoker.native_direct_for(endpoint, self._native_route_request(endpoint, request), allow_marker_generation=allow_marker_generation)
@@ -3880,6 +3882,8 @@ class LLMRuntime:
     def _native_budget_host(self, endpoint, request: LLMRequestIR | None = None) -> NativeModelHost | None:
         invoker = self.endpoint_invoker
         if self._native_model_required() and isinstance(invoker, ShapeEndpointInvoker):
+            if self._selection_store() is not None:
+                return invoker.native_model_host
             if invoker.native_model_route(endpoint, self._native_route_request(endpoint, request), check_semantics=False) is NativeRouteReason.DIRECT:
                 return invoker.native_model_host
             return None

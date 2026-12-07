@@ -462,7 +462,7 @@ struct GenerationCallRetire {
   HostNumber id;
 };
 using GenerationCallCommand = std::variant<GenerationCallBegin, GenerationCallFailure, GenerationCallResume, GenerationCallRetire>;
-enum class GenerationCallCode : std::uint8_t { ok, no_endpoint, stale, invalid, capacity, accounting, closed };
+enum class GenerationCallCode : std::uint8_t { ok, no_endpoint, stale, invalid, capacity, accounting, closed, busy };
 enum class GenerationCallAction : std::uint8_t { none, admitted, refresh, failed, retired };
 struct GenerationCallReceipt {
   GenerationCallCode code = GenerationCallCode::ok;

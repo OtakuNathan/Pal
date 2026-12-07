@@ -380,6 +380,7 @@ class GenerationCallCode(IntEnum):
     CAPACITY = 4
     ACCOUNTING = 5
     CLOSED = 6
+    BUSY = 7
 
 
 class GenerationCallAction(IntEnum):

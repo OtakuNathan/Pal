@@ -760,7 +760,7 @@ class ShapeEndpointInvoker:
         opening: Callable[[], NativeStreamReceipt] | None = None,
     ) -> Generator[NativePull, None, NativeCounted | NativeSourceTier | NativeCompactCount | NativeCompactionProposal | NativeCompactionEvidence | NativeCompactDescription]:
         if (self.native_model_host is None or not self.native_direct_projection or
-                self.native_model_route(endpoint, request, check_semantics=not self.native_model_required) is not NativeRouteReason.DIRECT):
+                (not self.native_model_required and self.native_model_route(endpoint, request) is not NativeRouteReason.DIRECT)):
             raise RuntimeError("native auxiliary program requires the admitted direct model host")
         binding = self._binding(endpoint)
         marker_count: int | None = None

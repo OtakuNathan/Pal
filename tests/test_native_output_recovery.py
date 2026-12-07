@@ -684,13 +684,16 @@ def test_native_recovery_budget_count_is_pinned_and_physically_joined(native_mod
         if catalogue:
             real_advance = host.advance_recovery_program
             identities = []
+            from pal.llm.native_model_service import GenerationCallCode, NativeRecoveryProposal
+            from pal.llm.native_retry import retry_input
             roots = []
-            if count_mode == "wrong_receipt":
-                original_terminal = host.finish_catalogue_generation
-                def capture_terminal(first, *args, **kwargs):
-                    roots.append(first)
-                    return original_terminal(first, *args, **kwargs)
-                monkeypatch.setattr(host, "finish_catalogue_generation", capture_terminal)
+            calls = []
+            original_terminal = host.finish_catalogue_generation
+            def capture_terminal(first, *args, **kwargs):
+                roots.append(first)
+                calls.append(kwargs["generation_call"])
+                return original_terminal(first, *args, **kwargs)
+            monkeypatch.setattr(host, "finish_catalogue_generation", capture_terminal)
             def observe_advance(identity, **kwargs):
                 identities.append(identity)
                 if not decisions:
@@ -704,6 +707,13 @@ def test_native_recovery_budget_count_is_pinned_and_physically_joined(native_mod
                     assert "submission receipt refused" in refusal.value.failure.diagnostic
                     raise refusal.value
                 result = real_advance(identity, **kwargs)
+                if isinstance(result, (NativeStreamReceipt, NativeRecoveryProposal)):
+                    assert len(calls) == 1
+                    facts = retry_input(RuntimeError("fixture recovery outstanding"), attempt=0, limit=1, accepted=True,
+                                        semantic=True, fallback=lambda: "provider_started", entropy=0)
+                    assert host.generation_call((1, calls[0], facts, True, None)).code is GenerationCallCode.BUSY
+                    assert host.generation_call((3, calls[0])).code is GenerationCallCode.BUSY
+                    assert runtime.usage_ledger.snapshot()["request_count"] == 0
                 if isinstance(result, NativeStreamReceipt):
                     with pytest.raises(NativeModelError) as early:
                         real_advance(identity, timeout_ms=3000, poll=False)

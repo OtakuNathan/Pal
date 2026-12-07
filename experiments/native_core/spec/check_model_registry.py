@@ -134,6 +134,25 @@ def main() -> int:
             "--check", "--terminals", '{"Closed"}')
         check(call_phase, call_phase.stem)
         check(call_safety, call_safety.stem, extra_support=call_phase)
+        carrier_safety = SPEC / "ModelGenerationCallCarrierSafety.tla"
+        check(carrier_safety, carrier_safety.stem, extra_support=call_phase)
+        carrier_mutants = (
+            ("generation_carrier_close_busy", r'/\ root="none" /\ ~recovery', r'/\ ~recovery', "NoClosedOutstanding"),
+            ("generation_carrier_close_recovery", r'/\ root="none" /\ ~recovery', r'/\ root="none"', "NoClosedOutstanding"),
+            ("generation_carrier_foreign_join", r"/\ receipt'=1", "", "ExactJoin"),
+            ("generation_carrier_recovery_before_join", r"/\ joined /\ ~recoveryStarted", r"/\ ~recoveryStarted", "RecoveryAfterJoin"),
+        )
+        for name, before, after, invariant in carrier_mutants:
+            path = work / name
+            path.mkdir()
+            source = carrier_safety.read_text()
+            if before not in source:
+                raise AssertionError(f"mutant {name} did not match the model")
+            module = path / carrier_safety.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, extra_support=call_phase)
         call_mutants = (
             ("generation_call_unpermitted_refresh", r"/\ permitted /\ ~observed", r"/\ ~observed", "RefreshAuthorized"),
             ("generation_call_after_observation", r"/\ permitted /\ ~observed", r"/\ permitted", "NoRefreshAfterObservation"),

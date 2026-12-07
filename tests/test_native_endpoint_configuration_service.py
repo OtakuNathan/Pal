@@ -304,6 +304,7 @@ def test_catalog_policy_matches_portable_runtime(native_module, tmp_path, monkey
                                 config=RuntimeConfig(runtime_root=tmp_path))
             native = LLMRuntime(EndpointResolver(endpoints=(source,)), native_settings, endpoint_invoker=native_invoker,
                                 config=RuntimeConfig(runtime_root=tmp_path))
+            monkeypatch.setattr(native_invoker, "native_model_route", forbidden)
             spec = LLMEndpointSpec.from_value(source)
             base = LLMRequestIR((LLMMessageIR(MessageRole.USER, (TextPartIR("hello"),), message_id="hello"),),
                                 (), GenerationPolicyIR(8000))
@@ -448,6 +449,7 @@ def test_catalogue_compact_preparation_matches_portable(native_module, tmp_path,
                               native_history_projection=NativeHistoryProjection(1, selected.batches, view))
         monkeypatch.setattr(host, "compile_catalog_admission", forbidden)
         monkeypatch.setattr(host, "measure_budget", forbidden)
+        monkeypatch.setattr(invoker, "native_model_route", forbidden)
         monkeypatch.setattr(invoker, "encode_request", forbidden)
         monkeypatch.setattr(invoker, "invoke_operation", forbidden)
         monkeypatch.setattr(native, "_compact_successor_context", forbidden)
@@ -627,7 +629,7 @@ def test_catalogue_generation_compact_verdict_is_native(native_module, tmp_path,
      ("openai_response", "openai", False, True, False, True, False, None),
      ("openai_response", "openai", False, True, False, False, True, None)] +
     [("openai_response", "openai", False, asynchronous, False, False, False, fault)
-     for asynchronous in (False, True) for fault in ("refresh", "refresh_twice", "wrong_call", "post_stale")])
+     for asynchronous in (False, True) for fault in ("refresh", "refresh_twice", "wrong_call", "post_stale", "premature_settle")])
 def test_catalogue_terminal_usage_matches_portable(native_module, tmp_path, monkeypatch, shape, provider, omit_usage, async_generation, early_reject, stale_catalog, missing_attempt, call_fault):
     from dataclasses import replace
     from pal.llm.ir import LLMFinishReason, WireShape
@@ -690,6 +692,7 @@ def test_catalogue_terminal_usage_matches_portable(native_module, tmp_path, monk
             assert receipt.usage_prefix is None
             return receipt
         monkeypatch.setattr(host, "catalogue_budget_receipt", observe_budget)
+        monkeypatch.setattr(invoker, "native_model_route", forbidden)
         monkeypatch.setattr(host, "start_recovery_program", forbidden)
         monkeypatch.setattr(native, "_recover_length_program", forbidden)
         settlements = []
@@ -721,21 +724,30 @@ def test_catalogue_terminal_usage_matches_portable(native_module, tmp_path, monk
             return result
         monkeypatch.setattr(host, "finish_catalogue_generation", settle)
         left = oracle._generate_response(request)
-        if early_reject:
+        rejected = []
+        if early_reject or call_fault == "premature_settle":
             from pal.llm.native_model_service import NativeComplete
+            from pal.llm.native_retry import retry_input
             from pal.llm.output_recovery import recovery_intent
             take = host.take_poll
-            rejected = []
             def early(stream, ticket):
                 value, error = take(stream, ticket)
                 if isinstance(value, NativeComplete) and value.response.native_generation_terminal is not None:
-                    first = replace(value.response, attempt_ids=("early",))
-                    with pytest.raises(NativeModelError) as refused:
-                        finish(first, recovery_intent(request, None), allow_discarded_retry=False)
-                    assert "joined generation terminal" in refused.value.failure.diagnostic
+                    identity = next(r.identity for r in receipts if r.action is GenerationCallAction.ADMITTED)
+                    facts = retry_input(RuntimeError("fixture before join"), attempt=0, limit=1, accepted=True,
+                                        semantic=True, fallback=lambda: "provider_started", entropy=0)
+                    assert real_call((1, identity, facts, True, None)).code is GenerationCallCode.BUSY
+                    assert real_call((3, identity)).code is GenerationCallCode.BUSY
+                    assert native.usage_ledger.snapshot()["request_count"] == 0
+                    if early_reject:
+                        first = replace(value.response, attempt_ids=("early",))
+                        with pytest.raises(NativeModelError) as refused:
+                            finish(first, recovery_intent(request, None), allow_discarded_retry=False)
+                        assert "joined generation terminal" in refused.value.failure.diagnostic
                     rejected.append(stream)
                 return value, error
             monkeypatch.setattr(host, "take_poll", early)
+        if early_reject:
             before = len(fixture.requests)
             failed = asyncio.run(collect_generation(native.generate(request)))
             assert failed.response.finish_reason is LLMFinishReason.ERROR
@@ -764,6 +776,8 @@ def test_catalogue_terminal_usage_matches_portable(native_module, tmp_path, monk
             assert sum(r.action is GenerationCallAction.REFRESH for r in receipts) == (1 if call_fault == "refresh_twice" else 0)
             assert sum(r.action is GenerationCallAction.FAILED for r in receipts) == 1
             return
+        if call_fault == "premature_settle":
+            assert len(rejected) == 1
         if call_fault == "refresh":
             assert starts == [1, 1]
             assert len(fixture.requests) == before + 1

@@ -17,6 +17,7 @@ def _binding():
     raw = endpoint(model="gpt-6.2-sol", capabilities_blob={
         "prompt_cache": {"enabled": False},
         "catalog_extension": {"nested": [{"key": "value" * 30}] * 40},
+        "replay_endpoint_aliases": {f"former-{i}": "a" * 64 for i in range(40)},
     })
     return compile_endpoint_codec(LLMEndpointSpec.from_value(raw), native_only=True)
 
@@ -28,11 +29,14 @@ def test_bound_native_policy_reuses_full_sealed_command_and_exact_overlay(native
     calls = []
 
     def inspect(value):
-        calls.append("full" if "catalog_extension" in value else "overlay")
+        assert "catalog_extension" not in value
+        calls.append("full" if "replay_endpoint_aliases" in value else "overlay")
         return original(value)
 
     monkeypatch.setattr(host, "_policy_json", inspect)
     try:
+        assert "catalog_extension" in binding.spec.capabilities_blob
+        assert "catalog_extension" not in binding.spec.request_capabilities
         first = native_binding_policy(host, binding, {})
         assert first.mode == "disabled"
         assert calls == ["full"]
