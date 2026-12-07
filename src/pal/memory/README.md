@@ -386,8 +386,11 @@ receipts and recorded handoff identifiers. These are passive metadata
 values; this owner neither dispatches work nor grants execution rights.
 The Python memory service retains its attribute-based value facade,
 but native mode no longer retains a parallel mutable dictionary or set.
-Each mutation prepares a detached candidate and the native Owner checks
-its identities and typed fields before replacing the complete value.
+The version 2 capability submits scoped epoch, receipt replace/merge/
+erase, and identifier-set replace/union/subtract commands to the live
+native owner. The owner validates each complete incoming batch before
+publication, preserves unrelated fields, and returns a typed status.
+Ordinary edits do not export or replace the full ledger in Python.
 A checkpoint restore creates a separate metadata candidate during
 prepare; installation transfers that candidate together with the other
 prepared memory values. The checkpoint schema is unchanged.

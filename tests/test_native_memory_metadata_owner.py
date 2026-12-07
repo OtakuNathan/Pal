@@ -54,6 +54,7 @@ def test_foreign_thread_refuses_without_mutating(native_module):
     with ThreadPoolExecutor(max_workers=1) as executor:
         assert executor.submit(owner.read).result()[0] == 10
         assert executor.submit(owner.replace, (99, (), (), None)).result()[0] == 10
+        assert executor.submit(owner.apply, (1, (99, (), (), None), "")).result()[0] == 10
     assert owner.read() == (0, "", 42, ("data",), ())
     assert native_module.MemoryMetadataOwner(2).read()[0] == 7
 
@@ -111,3 +112,60 @@ def test_native_bootstrap_binds_metadata_owner_without_starting_runtime(native_m
         finally:
             await handle.stop_async()
     asyncio.run(run())
+
+
+def test_native_mutations_do_not_recreate_the_owner_ledger(native_module, monkeypatch):
+    store = NativeMemoryMetadataState(native_module)
+    store.epoch = 11
+    store.receipts["first"] = record("first")
+    store.handoffs.add("old")
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("scoped metadata edit exported or replaced the whole ledger")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "snapshot", forbidden)
+        patch.setattr(store, "_replace", forbidden)
+        store.epoch = 12
+        store.receipts.update({"first": record("first"), "second": record("second")})
+        store.receipts["third"] = record("third")
+        del store.receipts["second"]
+        with pytest.raises(KeyError, match="missing"):
+            del store.receipts["missing"]
+        store.handoffs.update(("new", "中文"), ("old",))
+        store.handoffs.difference_update(("old", "missing"))
+        store.handoffs.discard("")
+    assert store.snapshot().context_epoch == 12
+    assert store.snapshot().background_handoff_ids == {"new", "中文"}
+    assert list(store.snapshot().compaction_receipts) == ["first", "third"]
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "snapshot", forbidden)
+        store.receipts.clear()
+        store.set_receipts({"fourth": record("fourth")})
+        store.handoffs.clear()
+        store.set_handoffs(("only", "only"))
+    assert store.snapshot().compaction_receipts == {"fourth": record("fourth")}
+    assert store.snapshot().background_handoff_ids == {"only"}
+    assert store.snapshot().context_epoch == 12
+
+
+def test_native_mutation_refusal_is_all_or_nothing(native_module):
+    from dataclasses import replace
+    from pal.memory.native_checkpoint_metadata import NativeMemoryCheckpointMetadata
+
+    store = NativeMemoryMetadataState(native_module)
+    store.epoch = 17
+    store.receipts["first"] = record("first")
+    store.handoffs.add("old")
+    owner = store._owner
+    prior = owner.read()
+    bad = replace(record("bad"), cleanup_status="invalid")
+    with pytest.raises(ValueError, match="refused"):
+        store.receipts.update({"valid": record("valid"), "bad": bad})
+    with pytest.raises(ValueError, match="refused"):
+        store.handoffs.update(("new", ""))
+    query = NativeMemoryCheckpointMetadata.write_query(99, (), (record("new"),))
+    assert owner.apply((3, query, ""))[:2] == (7, "mutation")
+    query = NativeMemoryCheckpointMetadata.write_query(0, (), (record("duplicate"), record("duplicate")))
+    assert owner.apply((3, query, ""))[0] == 8
+    assert owner.read() == prior

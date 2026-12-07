@@ -31,7 +31,8 @@ enum class Code {
   invalid_field,
   identity_mismatch,
   invalid_legacy_projection,
-  wrong_owner
+  wrong_owner,
+  missing_receipt
 };
 struct Receipt {
   Code code = Code::ok;
@@ -62,6 +63,15 @@ struct Encoded {
 };
 [[nodiscard]] Encoded encode(WriteQuery query) noexcept;
 
+// All edits apply to the current resident-owned value. Unrelated fields in
+// the command must be empty; a refusal leaves the complete ledger unchanged.
+enum class MutationKind { epoch = 1, replace_receipts, merge_receipts, erase_receipt, replace_background, union_background, subtract_background };
+struct Mutation {
+  MutationKind kind;
+  WriteQuery values;
+  std::string receipt_id;
+};
+
 // Resident-affine passive metadata. No execution, history or archive effects.
 class Owner {
   const std::thread::id thread_ = std::this_thread::get_id();
@@ -74,5 +84,6 @@ public:
   Owner& operator=(Owner const&) = delete;
   [[nodiscard]] Receipt read() const noexcept;
   [[nodiscard]] Receipt replace(WriteQuery query) noexcept;
+  [[nodiscard]] Receipt apply(Mutation query) noexcept;
 };
 }

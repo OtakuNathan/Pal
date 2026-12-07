@@ -3,6 +3,7 @@
 #include "memory_checkpoint_value.hpp"
 #include <array>
 #include <algorithm>
+#include <iterator>
 #if defined(PAL_NATIVE_REQUIRE_MANIFEST_NOEXCEPT) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
 #error Resident metadata codec must compile without exceptions
 #endif
@@ -187,24 +188,92 @@ Receipt Owner::read() const noexcept {
   return state_;
 }
 
-Receipt Owner::replace(WriteQuery query) noexcept {
-  if(thread_ != std::this_thread::get_id()) return refuse(Code::wrong_owner);
-  if(version_ != 1) return refuse(Code::invalid_field, "owner_version");
-  if(query.history_root) return refuse(Code::invalid_field, "history_root");
+namespace {
+Receipt normalize_background(std::vector<std::string>& ids, bool permit_absent) {
+  if(!permit_absent && std::any_of(ids.begin(), ids.end(), [](auto const& id) { return id.empty(); })) return refuse(Code::invalid_background);
+  std::sort(ids.begin(), ids.end());
+  ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+  return {};
+}
+Receipt validate_receipts(std::vector<CompactionRecord> const& records) {
   std::set<std::string> ids;
-  for(auto const& id : query.background_ids)
-    if(id.empty()) return refuse(Code::invalid_background);
-  std::sort(query.background_ids.begin(), query.background_ids.end());
-  query.background_ids.erase(std::unique(query.background_ids.begin(), query.background_ids.end()), query.background_ids.end());
-  for(auto const& row : query.receipts) {
+  for(auto const& row : records) {
     if(row.op_id.empty() || text::strip(row.op_id) != row.op_id || row.status.empty() || text::strip(row.status) != row.status || row.source_stamp.empty() ||
        text::strip(row.source_stamp) != row.source_stamp)
       return refuse(Code::invalid_receipt);
     if(row.cleanup_status != "ok" && row.cleanup_status != "pending") return refuse(Code::invalid_field, "cleanup_status");
     if(!ids.insert(row.op_id).second) return refuse(Code::identity_mismatch);
   }
+  return {};
+}
+}
+
+Receipt Owner::replace(WriteQuery query) noexcept {
+  if(thread_ != std::this_thread::get_id()) return refuse(Code::wrong_owner);
+  if(version_ != 1) return refuse(Code::invalid_field, "owner_version");
+  if(query.history_root) return refuse(Code::invalid_field, "history_root");
+  if(auto status = normalize_background(query.background_ids, false); status.code != Code::ok) return status;
+  if(auto status = validate_receipts(query.receipts); status.code != Code::ok) return status;
   Receipt candidate{Code::ok, {}, query.context_epoch, std::move(query.background_ids), std::move(query.receipts)};
   state_ = std::move(candidate);
+  return {};
+}
+
+Receipt Owner::apply(Mutation query) noexcept {
+  if(thread_ != std::this_thread::get_id()) return refuse(Code::wrong_owner);
+  if(version_ != 1) return refuse(Code::invalid_field, "owner_version");
+  using Kind = MutationKind;
+  auto& values = query.values;
+  bool records = query.kind == Kind::replace_receipts || query.kind == Kind::merge_receipts;
+  bool background = query.kind == Kind::replace_background || query.kind == Kind::union_background || query.kind == Kind::subtract_background;
+  if(values.history_root || (query.kind != Kind::epoch && values.context_epoch) || (!records && !values.receipts.empty()) ||
+     (!background && !values.background_ids.empty()) || (query.kind != Kind::erase_receipt && !query.receipt_id.empty()))
+    return refuse(Code::invalid_field, "mutation");
+  if(records) {
+    if(auto status = validate_receipts(values.receipts); status.code != Code::ok) return status;
+  }
+  if(background) {
+    if(auto status = normalize_background(values.background_ids, query.kind == Kind::subtract_background); status.code != Code::ok) return status;
+  }
+  switch(query.kind) {
+  case Kind::epoch:
+    state_.context_epoch = values.context_epoch;
+    break;
+  case Kind::replace_receipts:
+    state_.receipts = std::move(values.receipts);
+    break;
+  case Kind::merge_receipts: {
+    auto candidate = state_.receipts;
+    for(auto& row : values.receipts) {
+      auto found = std::find_if(candidate.begin(), candidate.end(), [&](auto const& prior) { return prior.op_id == row.op_id; });
+      if(found == candidate.end()) candidate.push_back(std::move(row));
+      else *found = std::move(row);
+    }
+    state_.receipts = std::move(candidate);
+    break;
+  }
+  case Kind::erase_receipt: {
+    auto found = std::find_if(state_.receipts.begin(), state_.receipts.end(), [&](auto const& row) { return row.op_id == query.receipt_id; });
+    if(found == state_.receipts.end()) return refuse(Code::missing_receipt);
+    state_.receipts.erase(found);
+    break;
+  }
+  case Kind::replace_background:
+    state_.background_ids = std::move(values.background_ids);
+    break;
+  case Kind::union_background:
+  case Kind::subtract_background: {
+    std::vector<std::string> candidate;
+    auto const& current = state_.background_ids;
+    auto const& incoming = values.background_ids;
+    if(query.kind == Kind::union_background) std::set_union(current.begin(), current.end(), incoming.begin(), incoming.end(), std::back_inserter(candidate));
+    else std::set_difference(current.begin(), current.end(), incoming.begin(), incoming.end(), std::back_inserter(candidate));
+    state_.background_ids = std::move(candidate);
+    break;
+  }
+  default:
+    return refuse(Code::invalid_field, "mutation");
+  }
   return {};
 }
 

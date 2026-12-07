@@ -157,6 +157,9 @@ public:
   ::pal::native_v1::persistence::memory_metadata::Receipt replace(::pal::native_v1::persistence::memory_metadata::WriteQuery value) noexcept {
     return owner_.replace(std::move(value));
   }
+  ::pal::native_v1::persistence::memory_metadata::Receipt apply(::pal::native_v1::persistence::memory_metadata::Mutation value) noexcept {
+    return owner_.apply(std::move(value));
+  }
 };
 inline ::pal::native_v1::persistence::memory_metadata::Receipt decode_memory_checkpoint_metadata(::pal::native_v1::persistence::memory_metadata::Query value) {
   WithoutGil unlock;
@@ -1125,7 +1128,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_RECOVERY_VIEW_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_SHELL_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED", 2) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 2) != 0 ||
        PyModule_AddIntConstant(object, "ARCHIVE_MEMBERSHIP_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "ARCHIVE_OUTBOX_ENABLED", 11) != 0 ||
        PyModule_AddIntConstant(object, "ARCHIVE_RANGE_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "RESIDENT_MANIFEST_ENABLED", 2) != 0 ||

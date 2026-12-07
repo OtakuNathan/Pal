@@ -80,6 +80,19 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::memory_m
     return optional<WriteQuery>(std::move(query));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::persistence::memory_metadata::Mutation> {
+  static optional<::pal::native_v1::persistence::memory_metadata::Mutation> from(context_t& ctx, PyObject* value) {
+    using namespace ::pal::native_v1::persistence::memory_metadata;
+    using namespace catalog_py_detail;
+    if(!tuple(value, 3)) return {};
+    auto kind = history_py_detail::integer(PyTuple_GET_ITEM(value, 0));
+    auto query = converter<WriteQuery>::from(ctx, PyTuple_GET_ITEM(value, 1));
+    auto identity = text(ctx, PyTuple_GET_ITEM(value, 2));
+    if(!kind || *kind < static_cast<unsigned>(MutationKind::epoch) || *kind > static_cast<unsigned>(MutationKind::subtract_background) || !query || !identity)
+      return {};
+    return Mutation{static_cast<MutationKind>(*kind), std::move(*query), std::move(*identity)};
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::persistence::memory_metadata::Encoded> {
   static PyObject* to(context_t&, ::pal::native_v1::persistence::memory_metadata::Encoded value) {
     return history_py_detail::checked(

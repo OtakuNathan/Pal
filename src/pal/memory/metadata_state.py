@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, ItemsView, Iterator, Mapping, MutableMapping, MutableSet, ValuesView
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
+from enum import IntEnum
 from typing import TYPE_CHECKING, Protocol, cast
 
 if TYPE_CHECKING:
@@ -10,7 +11,7 @@ if TYPE_CHECKING:
 
 from pal.memory.contracts import CompactionReceipt, HandoffIds
 from pal.memory.native_checkpoint_metadata import (
-    MemoryCheckpointFacts, MetadataReceipt, NativeMemoryCheckpointMetadata,
+    MemoryCheckpointFacts, MetadataCode, MetadataReceipt, NativeMemoryCheckpointMetadata,
 )
 from pal.memory.persistence.contracts import MemoryMetadataWrite
 
@@ -53,6 +54,7 @@ class PortableMemoryMetadataState:
 class MetadataOwnerBinding(Protocol):
     def read(self) -> MetadataReceipt: ...
     def replace(self, value: MemoryMetadataWrite) -> MetadataReceipt: ...
+    def apply(self, command: tuple[int, MemoryMetadataWrite, str]) -> MetadataReceipt: ...
 
 
 class MetadataOwnerModule(Protocol):
@@ -60,12 +62,22 @@ class MetadataOwnerModule(Protocol):
     def MemoryMetadataOwner(self, version: int) -> MetadataOwnerBinding: ...
 
 
+class MutationKind(IntEnum):
+    EPOCH = 1
+    REPLACE_RECEIPTS = 2
+    MERGE_RECEIPTS = 3
+    ERASE_RECEIPT = 4
+    REPLACE_BACKGROUND = 5
+    UNION_BACKGROUND = 6
+    SUBTRACT_BACKGROUND = 7
+
+
 class NativeMemoryMetadataState:
     """The native cell owns the values; all Python reads are detached DTOs."""
 
     def __init__(self, module: object) -> None:
         native = cast(MetadataOwnerModule, module)
-        if (getattr(native, "PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED", 0) != 1
+        if (getattr(native, "PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED", 0) != 2
                 or not callable(getattr(native, "MemoryMetadataOwner", None))):
             raise RuntimeError("native memory metadata owner contract unavailable")
         self._module = native
@@ -90,6 +102,18 @@ class NativeMemoryMetadataState:
             facts.context_epoch, facts.background_handoff_ids, facts.compaction_receipts.values())
         self._check(self._owner.replace(query))
 
+    def _mutate(self, kind: MutationKind, *, epoch: int = 0,
+                ids: Iterable[str] = (), records: Mapping[str, CompactionReceipt] | None = None,
+                identity: str = "") -> None:
+        incoming = {} if records is None else records
+        if any(key != record.op_id for key, record in incoming.items()):
+            raise ValueError("memory metadata receipt identity mismatch")
+        query = NativeMemoryCheckpointMetadata.write_query(epoch, ids, incoming.values())
+        reply = self._owner.apply((int(kind), query, identity))
+        if reply[0] == MetadataCode.MISSING_RECEIPT:
+            raise KeyError(identity)
+        self._check(reply)
+
     def with_snapshot(self, value: MemoryCheckpointFacts) -> MemoryMetadataState:
         candidate = NativeMemoryMetadataState(self._module)
         candidate._replace(value)
@@ -101,7 +125,7 @@ class NativeMemoryMetadataState:
 
     @epoch.setter
     def epoch(self, value: int) -> None:
-        self._replace(replace(self.snapshot(), context_epoch=value))
+        self._mutate(MutationKind.EPOCH, epoch=value)
 
     @property
     def receipts(self) -> MutableMapping[str, CompactionReceipt]:
@@ -112,10 +136,10 @@ class NativeMemoryMetadataState:
         return _HandoffSet(self)
 
     def set_receipts(self, value: Mapping[str, CompactionReceipt]) -> None:
-        self._replace(replace(self.snapshot(), compaction_receipts=dict(value)))
+        self._mutate(MutationKind.REPLACE_RECEIPTS, records=value)
 
     def set_handoffs(self, value: Iterable[str]) -> None:
-        self._replace(replace(self.snapshot(), background_handoff_ids=frozenset(value)))
+        self._mutate(MutationKind.REPLACE_BACKGROUND, ids=frozenset(value))
 
 
 class _ReceiptMap(MutableMapping[str, CompactionReceipt]):
@@ -132,20 +156,16 @@ class _ReceiptMap(MutableMapping[str, CompactionReceipt]):
         return len(self._owner.snapshot().compaction_receipts)
 
     def __setitem__(self, identity: str, record: CompactionReceipt) -> None:
-        facts = self._owner.snapshot()
-        facts.compaction_receipts[identity] = record
-        self._owner._replace(facts)
+        self._owner._mutate(MutationKind.MERGE_RECEIPTS, records={identity: record})
 
     def __delitem__(self, identity: str) -> None:
-        facts = self._owner.snapshot()
-        del facts.compaction_receipts[identity]
-        self._owner._replace(facts)
+        self._owner._mutate(MutationKind.ERASE_RECEIPT, identity=identity)
 
     def update(self, other: SupportsKeysAndGetItem[str, CompactionReceipt] | Iterable[tuple[str, CompactionReceipt]] = (),
                /, **kwargs: CompactionReceipt) -> None:
-        candidate = self._owner.snapshot().compaction_receipts
-        candidate.update(other, **kwargs)
-        self._owner.set_receipts(candidate)
+        incoming: dict[str, CompactionReceipt] = {}
+        incoming.update(other, **kwargs)
+        self._owner._mutate(MutationKind.MERGE_RECEIPTS, records=incoming)
 
     def clear(self) -> None:
         self._owner.set_receipts({})
@@ -177,12 +197,12 @@ class _HandoffSet(MutableSet[str]):
         self.difference_update((value,))
 
     def update(self, *values: Iterable[str]) -> None:
-        facts = self._owner.snapshot()
-        self._owner._replace(replace(facts, background_handoff_ids=facts.background_handoff_ids.union(*values)))
+        self._owner._mutate(MutationKind.UNION_BACKGROUND, ids=frozenset().union(*values))
 
     def difference_update(self, *values: Iterable[str]) -> None:
-        facts = self._owner.snapshot()
-        self._owner._replace(replace(facts, background_handoff_ids=facts.background_handoff_ids.difference(*values)))
+        incoming = frozenset().union(*values)
+        self._owner._mutate(MutationKind.SUBTRACT_BACKGROUND,
+                            ids=(value for value in incoming if isinstance(value, str)))
 
     def clear(self) -> None:
         self._owner.set_handoffs(())

@@ -3295,3 +3295,31 @@ No production startup, restore installation or generation is claimed.
 This is independent cold checkpoint admission evidence, not full
 semantic module compatibility, runtime graph composition, deployment
 or the final plan gate.
+
+## 2026-12-07 — Scoped native memory metadata mutations
+
+`PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED=2` now gives the resident
+passive metadata owner seven explicit typed mutation operations: epoch
+assignment, receipt replace/merge/erase, and identifier set
+replace/union/subtract. Input shape, all receipt identities and fields,
+and set values are checked before publication. A rejected batch leaves
+all previous metadata unchanged; missing erase has its own outcome.
+Whole-value replacement remains only the detached restore preparation
+contract. The Python value facade no longer reads or builds the complete
+current ledger before ordinary mutations. A successful command returns
+status rather than exporting the new ledger. No dispatch, permissions,
+history transition, archive effects or persistent schema changes.
+
+Rebuilt the actual Portal extension and exception-disabled native
+metadata owner/journal drivers. 88 focused pytest cases and two native
+CTests passed, including the native bootstrap binding, foreign owner
+refusal, invalid mixed batches, missing erase and fences against
+full-ledger read/replacement during mutations. Independently compared
+256 deterministic passive metadata operations against the original
+Python baseline 27874658 in a separate process; all intermediate
+epoch, ordered receipt and identifier values match exactly. Contract
+mypy 120 source files clean. Standalone metadata driver Memcheck zero
+errors and zero live blocks (26 allocations, 26 frees).
+The bootstrap-only build no longer registers tests requiring an absent
+manifest library; three independent entry/configuration CTests pass.
+No new state machine and no full resident cutover or deployment claim.
