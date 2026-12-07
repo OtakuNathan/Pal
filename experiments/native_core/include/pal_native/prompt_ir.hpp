@@ -140,6 +140,20 @@ struct SummaryArchiveRecord {
   ConversationAnnotation compact_op_id;
 };
 using SummaryArchiveReference = std::variant<std::monostate, SummaryArchiveRecord, Json>;
+// The summary's model input is already in parts. These legacy document
+// fields belong to the durable owner and are not provider grammar. Only
+// the recognized summary kind has native authority; optional document
+// values remain opaque to preserve old checkpoint spelling and precision.
+enum class TextSummaryKind { pal, bunshin };
+struct TextSummaryRecord {
+  TextSummaryKind kind;
+  Json document;
+};
+inline constexpr std::string_view text_summary_schema = "pal.compaction.continuity.v1";
+inline bool text_summary_document_field(std::string_view key) noexcept {
+  return key == "summary" || key == "continuity" || key == "memory_candidates" || key == "compaction_diagnostics";
+}
+inline bool text_summary_field(std::string_view key) noexcept { return key == "schema" || key == "kind" || text_summary_document_field(key); }
 struct ConversationRecord {
   ConversationAnnotation origin, timestamp, continuity_id;
   InterjectionSources sources;
@@ -147,9 +161,10 @@ struct ConversationRecord {
   // normalized the envelope. They remain opaque archival data.
   std::optional<Json> legacy_sender, source_metadata, legacy_control;
   SummaryArchiveReference archive_reference;
+  std::optional<TextSummaryRecord> text_summary;
   [[nodiscard]] bool present() const noexcept {
     return origin.index() != 0 || timestamp.index() != 0 || continuity_id.index() != 0 || sources.index() != 0 || legacy_sender || source_metadata ||
-           legacy_control || archive_reference.index() != 0;
+           legacy_control || archive_reference.index() != 0 || text_summary;
   }
 };
 inline ConversationAnnotation conversation_annotation(Json value) {
@@ -228,6 +243,11 @@ inline void export_conversation_record(Json& fields, ConversationRecord const& r
   if(record.source_metadata) fields["source_metadata"] = *record.source_metadata;
   if(record.legacy_control) fields["control_payload"] = *record.legacy_control;
   export_summary_archive_reference(fields, record.archive_reference);
+  if(record.text_summary) {
+    fields["schema"] = text_summary_schema;
+    fields["kind"] = record.text_summary->kind == TextSummaryKind::pal ? "pal" : "bunshin";
+    for(auto it = record.text_summary->document.begin(); it != record.text_summary->document.end(); ++it) fields[it.key()] = *it;
+  }
 }
 // Diagnostics and noncanonical old record spelling are not wire authority.
 struct MessageOwnerRecord {
@@ -260,9 +280,10 @@ inline SemanticLocal semantic_local_kind(Message const& message) noexcept {
   }
   if(message.role != Role::assistant || message.semantic_kind != "runtime_context_summary") return SemanticLocal::none;
   if(message.replay) return message.replay->payload.contains("_pal_compaction") ? SemanticLocal::native_window : SemanticLocal::none;
+  if(message.owner.conversation.text_summary) return SemanticLocal::text_summary;
   auto schema = message.metadata.find("schema"), kind = message.metadata.find("kind");
-  if(schema == message.metadata.end() || !schema->is_string() || *schema != "pal.compaction.continuity.v1" || kind == message.metadata.end() ||
-     !kind->is_string() || (*kind != "pal" && *kind != "bunshin"))
+  if(schema == message.metadata.end() || !schema->is_string() || *schema != text_summary_schema || kind == message.metadata.end() || !kind->is_string() ||
+     (*kind != "pal" && *kind != "bunshin"))
     return SemanticLocal::none;
   return SemanticLocal::text_summary;
 }
@@ -291,6 +312,23 @@ inline Status import_conversation_record(Message& message) {
   if(auto error = import_legacy("source_metadata", message.owner.conversation.source_metadata)) return error;
   if(auto error = import_legacy("control_payload", message.owner.conversation.legacy_control)) return error;
   auto kind = semantic_local_kind(message);
+  if(message.owner.conversation.text_summary) {
+    for(auto it = message.metadata.begin(); it != message.metadata.end(); ++it)
+      if(text_summary_field(it.key())) return Error{ErrorKind::schema, "duplicate text summary record"};
+  } else if(kind == SemanticLocal::text_summary) {
+    TextSummaryRecord record{message.metadata.at("kind") == "pal" ? TextSummaryKind::pal : TextSummaryKind::bunshin, Json::object()};
+    for(auto it = message.metadata.begin(); it != message.metadata.end();) {
+      if(text_summary_document_field(it.key())) {
+        record.document[it.key()] = std::move(*it);
+        it = message.metadata.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    message.metadata.erase("schema");
+    message.metadata.erase("kind");
+    message.owner.conversation.text_summary.emplace(std::move(record));
+  }
   if(kind == SemanticLocal::text_summary || kind == SemanticLocal::native_window) {
     if(auto found = message.metadata.find("conversation_history"); found != message.metadata.end()) {
       if(message.owner.conversation.archive_reference.index() != 0) return Error{ErrorKind::schema, "duplicate conversation archive reference"};
@@ -363,9 +401,7 @@ inline bool runtime_artifact_field(std::string_view key) noexcept {
 }
 inline bool semantic_local_field(SemanticLocal kind, std::string_view key) noexcept {
   if(kind == SemanticLocal::generated_closure) return key == "pal_authored";
-  if(kind == SemanticLocal::text_summary)
-    return key == "schema" || key == "kind" || key == "summary" || key == "continuity" || key == "memory_candidates" || key == "compaction_diagnostics" ||
-           key == "conversation_history";
+  if(kind == SemanticLocal::text_summary) return text_summary_field(key) || key == "conversation_history";
   if(kind == SemanticLocal::native_window) return key == "compact_source_ids" || key == "retained_result_refs" || key == "conversation_history";
   return false;
 }
@@ -628,6 +664,20 @@ struct MessageView {
     return metadata.read_message([](Message const& message) {
       return !message.owner.provider_diagnostics ||
              (message.role == Role::assistant && message.owner.provider_diagnostics->is_object() && !message.metadata.contains("provider_response_metadata"));
+    });
+  }
+  [[nodiscard]] bool valid_owner_summary() const noexcept {
+    return metadata.read_message([](Message const& message) {
+      auto const& record = message.owner.conversation.text_summary;
+      if(!record) return true;
+      if(message.role != Role::assistant || message.semantic_kind != "runtime_context_summary" || message.replay || !record->document.is_object() ||
+         (record->kind != TextSummaryKind::pal && record->kind != TextSummaryKind::bunshin))
+        return false;
+      for(auto it = record->document.begin(); it != record->document.end(); ++it)
+        if(!text_summary_document_field(it.key())) return false;
+      for(auto it = message.metadata.begin(); it != message.metadata.end(); ++it)
+        if(text_summary_field(it.key())) return false;
+      return true;
     });
   }
   [[nodiscard]] bool same_replay_storage(MessageView other) const noexcept {

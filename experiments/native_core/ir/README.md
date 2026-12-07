@@ -108,6 +108,18 @@ index reads the typed identity; malformed reference values remain
 detached archive errors. Unclassified summaries retain the previous
 metadata and admission behavior.
 
+## Text summary document (IR 30 / model ABI 89)
+
+The recognized text-summary schema and kind are now a `TextSummaryRecord`
+inside the conversation owner, not fields in its model metadata. The
+kind is a closed native enum. Optional summary/continuity/candidate and
+diagnostic document values remain opaque for old checkpoint roundtrip,
+including null versus absent and nested value precision. Only the cold
+record export reconstructs the original document fields. Unrecognized
+summary schemas, message roles and unrelated metadata retain their previous
+admission behavior. Record equality includes this typed document and the
+separate summary archive reference; model equality excludes both.
+
 ## Frozen effective L and current R
 
 A native `Request` optionally carries a `FrozenLeftRef`; when present its

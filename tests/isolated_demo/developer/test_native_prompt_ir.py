@@ -203,6 +203,48 @@ def test_summary_archive_reference_is_a_durable_owner_record(driver, archive, na
     assert run(driver, "semantic_request", payload)["messages"][0]["metadata"] == unclassified["metadata"]
 
 
+@pytest.mark.parametrize("kind", ["pal", "bunshin"])
+@pytest.mark.parametrize("document", [
+    {}, {"summary": "摘要", "continuity": {"z": 1, "a": [2**64 - 1, False]}},
+    {"summary": None, "continuity": None, "memory_candidates": None, "compaction_diagnostics": None},
+    {"summary": ["old form"], "memory_candidates": [{"title": "example", "note": "文"}],
+     "compaction_diagnostics": ["old diagnostic"]},
+])
+def test_recognized_text_summary_document_is_physically_detached(driver, kind, document):
+    msg = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("rendered summary"),), message_id="summary",
+                       semantic_kind="runtime_context_summary")
+    base = message_to_payload(msg)
+    metadata = {"schema": "pal.compaction.continuity.v1", "kind": kind, **document}
+    record = {**base, "metadata": metadata}
+    assert run(driver, "text_summary_owner", [record]) == [{"metadata": {}, "record": {"kind": kind, "document": document}}]
+    assert run(driver, "messages", [record]) == [record]
+    request = request_to_payload(LLMRequestIR((msg,), (), GenerationPolicyIR(128)))
+    expected = run(driver, "semantic_request", request)
+    request["messages"][0] = record
+    assert run(driver, "request", request) == request
+    assert run(driver, "semantic_request", request) == expected
+    # A real unknown provider feature is not reclassified as a summary field.
+    unknown = {**record, "metadata": {**metadata, "future_policy": {"value": True}}}
+    assert run(driver, "text_summary_owner", [unknown])[0]["metadata"] == {"future_policy": {"value": True}}
+    assert run(driver, "messages", [unknown]) == [unknown]
+
+
+def test_unclassified_summary_document_remains_unmodified(driver):
+    msg = LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("body"),), message_id="summary",
+                       semantic_kind="runtime_context_summary")
+    base = message_to_payload(msg)
+    fields = {"schema": "pal.compaction.continuity.v1", "kind": "pal", "summary": "old", "compaction_diagnostics": []}
+    for record in (
+        {**base, "metadata": {**fields, "kind": "future"}},
+        {**base, "metadata": {**fields, "schema": "other"}},
+        {**base, "metadata": {"summary": "no schema", "compaction_diagnostics": []}},
+        {**base, "role": "user", "metadata": fields},
+        {**base, "semantic_kind": "ordinary", "metadata": fields},
+    ):
+        assert run(driver, "text_summary_owner", [record]) == [{"metadata": record["metadata"], "record": None}]
+        assert run(driver, "messages", [record]) == [record]
+
+
 def test_native_boundary_rejects_invalid_authority_and_numeric_loss(driver):
     source = message_to_payload(messages()[3]); source["role"] = "user"
     run(driver, "messages", [source], valid=False)

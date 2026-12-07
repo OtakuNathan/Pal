@@ -163,10 +163,14 @@ def test_native_archive_save_uses_packed_capture_and_retains_journal_cursor(
         "data-turn", (LLMMessageIR(MessageRole.USER, (TextPartIR("persisted data"),),
                                    message_id="data", metadata={"result_snapshots": [reference.to_dict()]}),),
         L1TurnState.SETTLED))
+    summary_metadata = {"schema": "pal.compaction.continuity.v1", "kind": "pal",
+                        "summary": {"summary": "中文"}, "continuity": {"state": ["old"]},
+                        "memory_candidates": None, "compaction_diagnostics": ["local diagnostic"],
+                        "conversation_history": {"compact_op_id": "packed-op"}}
     memory.l1_store.turns.append(L1TurnIR(
         "summary-turn", (LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("summary"),),
                                      message_id="summary", semantic_kind="runtime_context_summary",
-                                     metadata={"conversation_history": {"compact_op_id": "packed-op"}}),),
+                                     metadata=summary_metadata),),
         L1TurnState.SETTLED))
     if typed_metadata:
         from pal.memory.history_owner import native_history_owner_factory
@@ -178,6 +182,7 @@ def test_native_archive_save_uses_packed_capture_and_retains_journal_cursor(
     registry = SimpleNamespace(modules={"memory": SimpleNamespace(runtime_state_port=port)})
     coordinator = RuntimeSnapshotCoordinator(registry)
     expected_memory = port.snapshot_state()
+    assert expected_memory["l1_turns"][-1]["messages"][0]["metadata"] == summary_metadata
     refs = []
     # The unchanged reference-protection interface consumes detached data;
     # no file authority or actual tool execution is involved in this fixture.

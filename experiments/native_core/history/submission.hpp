@@ -195,6 +195,15 @@ template <class Equal> inline bool interjection_sources_equal(ir::InterjectionSo
   }
   return true;
 }
+template <class Equal> inline bool summary_archive_equal(ir::SummaryArchiveReference const& a, ir::SummaryArchiveReference const& b, Equal equal) noexcept {
+  if(a.index() != b.index()) return false;
+  if(auto* legacy = std::get_if<ir::Json>(&a)) return equal(*legacy, std::get<ir::Json>(b));
+  if(auto* record = std::get_if<ir::SummaryArchiveRecord>(&a)) {
+    auto const& other = std::get<ir::SummaryArchiveRecord>(b);
+    return conversation_equal(record->compact_op_id, other.compact_op_id, equal) && equal(record->fields, other.fields);
+  }
+  return true;
+}
 enum class MessageEquality { record, model };
 template <class Equal, class MetadataEqual>
 inline bool message_equal_with(ir::Message const& a, ir::Message const& b, Equal equal, MetadataEqual metadata_equal,
@@ -202,16 +211,20 @@ inline bool message_equal_with(ir::Message const& a, ir::Message const& b, Equal
   if(&a == &b) return true;
   return a.role == b.role && a.message_id == b.message_id && a.state == b.state && a.semantic_kind == b.semantic_kind && a.prompt_region == b.prompt_region &&
          a.instruction_scope == b.instruction_scope && a.controls == b.controls && metadata_equal(a.metadata, b.metadata) &&
-         (scope == MessageEquality::model || (optional_equal(a.owner.provider_diagnostics, b.owner.provider_diagnostics, equal) &&
-                                              optional_equal(a.owner.legacy_effort_record, b.owner.legacy_effort_record, equal) &&
-                                              optional_equal(a.owner.legacy_continuity_record, b.owner.legacy_continuity_record, equal) &&
-                                              conversation_equal(a.owner.conversation.origin, b.owner.conversation.origin, equal) &&
-                                              conversation_equal(a.owner.conversation.timestamp, b.owner.conversation.timestamp, equal) &&
-                                              conversation_equal(a.owner.conversation.continuity_id, b.owner.conversation.continuity_id, equal) &&
-                                              optional_equal(a.owner.conversation.legacy_sender, b.owner.conversation.legacy_sender, equal) &&
-                                              optional_equal(a.owner.conversation.source_metadata, b.owner.conversation.source_metadata, equal) &&
-                                              optional_equal(a.owner.conversation.legacy_control, b.owner.conversation.legacy_control, equal) &&
-                                              interjection_sources_equal(a.owner.conversation.sources, b.owner.conversation.sources, equal))) &&
+         (scope == MessageEquality::model ||
+          (optional_equal(a.owner.provider_diagnostics, b.owner.provider_diagnostics, equal) &&
+           optional_equal(a.owner.legacy_effort_record, b.owner.legacy_effort_record, equal) &&
+           optional_equal(a.owner.legacy_continuity_record, b.owner.legacy_continuity_record, equal) &&
+           conversation_equal(a.owner.conversation.origin, b.owner.conversation.origin, equal) &&
+           conversation_equal(a.owner.conversation.timestamp, b.owner.conversation.timestamp, equal) &&
+           conversation_equal(a.owner.conversation.continuity_id, b.owner.conversation.continuity_id, equal) &&
+           optional_equal(a.owner.conversation.legacy_sender, b.owner.conversation.legacy_sender, equal) &&
+           optional_equal(a.owner.conversation.source_metadata, b.owner.conversation.source_metadata, equal) &&
+           optional_equal(a.owner.conversation.legacy_control, b.owner.conversation.legacy_control, equal) &&
+           interjection_sources_equal(a.owner.conversation.sources, b.owner.conversation.sources, equal) &&
+           summary_archive_equal(a.owner.conversation.archive_reference, b.owner.conversation.archive_reference, equal) &&
+           optional_equal(a.owner.conversation.text_summary, b.owner.conversation.text_summary,
+                          [&](auto const& x, auto const& y) { return x.kind == y.kind && equal(x.document, y.document); }))) &&
          optional_equal(a.replay, b.replay, [&](auto const& x, auto const& y) { return replay_equal_with(x, y, equal); }) && a.parts.size() == b.parts.size() &&
          std::equal(a.parts.begin(), a.parts.end(), b.parts.begin(), [&](auto const& x, auto const& y) { return part_equal_with(x, y, equal); });
 }

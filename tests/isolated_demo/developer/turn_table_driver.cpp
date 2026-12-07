@@ -999,6 +999,38 @@ void pinned_history_range_contract() {
   refused = compose_history_ranges({{PinnedHistoryMessage{wire.dump(), wire.dump(), owner, owner}}});
   check(!refused.outcome && !refused.raw && !refused.wire);
 }
+void summary_owner_equality() {
+  using namespace submission_detail;
+  ir::Message message;
+  message.role = ir::Role::assistant;
+  message.message_id = "summary";
+  message.semantic_kind = "runtime_context_summary";
+  message.parts.emplace_back(ir::Text{"rendered summary"});
+  message.metadata = {{"schema", "pal.compaction.continuity.v1"},
+                      {"kind", "pal"},
+                      {"summary", "old"},
+                      {"conversation_history", {{"compact_op_id", "operation"}, {"other", 1}}}};
+  auto sealed = ir::NativeValues::seal_messages({std::move(message)});
+  check(std::holds_alternative<ir::MessageBatch>(sealed));
+  auto const original = std::get<ir::MessageBatch>(std::move(sealed))->front();
+  check(original.metadata.empty() && original.owner.conversation.text_summary.has_value());
+  auto changed = original;
+  changed.owner.conversation.text_summary->document["summary"] = "different";
+  check(!message_equal(original, changed) && !frozen_message_equal(original, changed));
+  check(message_equal_with(original, changed, json_equal, json_equal, MessageEquality::model));
+  changed = original;
+  std::get<ir::SummaryArchiveRecord>(changed.owner.conversation.archive_reference).compact_op_id = std::string("different-op");
+  check(!message_equal(original, changed) && !frozen_message_equal(original, changed));
+  check(message_equal_with(original, changed, json_equal, json_equal, MessageEquality::model));
+  changed = original;
+  changed.owner.conversation.archive_reference = ir::Json(nullptr);
+  check(!message_equal(original, changed));
+  changed = original;
+  changed.owner.conversation.text_summary->kind = ir::TextSummaryKind::bunshin;
+  check(!message_equal(original, changed) && !frozen_message_equal(original, changed));
+  check(message_equal_with(original, changed, json_equal, json_equal, MessageEquality::model));
+  check(message_equal(original, original));
+}
 void restored_stamp_contract() {
   TurnTable table;
   auto original = turn("settled", "settled", 2, "text");
@@ -1028,6 +1060,7 @@ void restored_stamp_contract() {
   check(table.index().keys == keys);
 }
 int main(int argc, char** argv) {
+  summary_owner_equality();
   restored_stamp_contract();
   if(argc == 2 && std::string_view(argv[1]) == "--diagnostic-right") {
     diagnostic_right_contract();

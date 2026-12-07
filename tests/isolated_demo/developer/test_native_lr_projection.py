@@ -345,9 +345,13 @@ def test_detached_wire_cache_respects_metadata_selection(build, shape):
                       metadata={"schema": "pal.compaction.continuity.v1", "kind": "pal"})
     archive = replace(summary, metadata={**summary.metadata, "conversation_history": {"compact_op_id": "local", "extra": "opaque"}})
     unclassified = replace(summary, metadata={"conversation_history": {"compact_op_id": "not a classified summary"}})
-    rows, bodies = exchange(build, shape, [step((summary,)), step((archive,)), step((unclassified,), refused=True)])
-    assert [row["admissions"] for row in rows] == [1, 1, 0]
-    assert len(bodies) == 2 and bodies[0] == bodies[1]
+    document = replace(summary, metadata={**summary.metadata, "summary": "different owner copy", "continuity": {"local": True},
+                                          "memory_candidates": [{"title": "candidate"}], "compaction_diagnostics": ["old diagnostic"]})
+    unknown = replace(document, metadata={**document.metadata, "future_policy": True})
+    rows, bodies = exchange(build, shape, [step((summary,)), step((archive,)), step((document,)),
+                                          step((unclassified,), refused=True), step((unknown,), refused=True)])
+    assert [row["admissions"] for row in rows] == [1, 1, 1, 0, 0]
+    assert len(bodies) == 3 and bodies[0] == bodies[1] == bodies[2]
 
 
 @pytest.mark.parametrize("shape", list(WireShape))
