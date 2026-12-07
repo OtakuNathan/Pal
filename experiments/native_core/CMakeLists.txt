@@ -638,6 +638,17 @@ if(PAL_NATIVE_BUILD_TESTS)
         endif()
         add_test(NAME native_resident_journal_test COMMAND native_resident_journal_driver)
 
+        add_executable(native_snapshot_transaction_driver
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/snapshot_transaction_driver.cpp)
+        target_include_directories(native_snapshot_transaction_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/persistence
+            ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+        target_link_libraries(native_snapshot_transaction_driver PRIVATE pthread)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(native_snapshot_transaction_driver PRIVATE -fno-exceptions)
+        endif()
+        add_test(NAME native_snapshot_transaction_test COMMAND native_snapshot_transaction_driver)
+
+
         add_executable(native_fernet_envelope_driver
             ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/fernet_envelope_driver.cpp)
         target_include_directories(native_fernet_envelope_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/security)

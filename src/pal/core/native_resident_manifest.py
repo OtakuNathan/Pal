@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import Any, Mapping, Protocol, TYPE_CHECKING, cast
+from typing import Any, Awaitable, Callable, Mapping, Protocol, TYPE_CHECKING, cast
 
 from pal.memory.persistence.checkpoint import ResidentCheckpointError
 from pal.memory.persistence.contracts import RuntimeSnapshotIdentity, RUNTIME_SNAPSHOT_SCHEMA_VERSION
@@ -37,6 +37,31 @@ class HeaderCode(IntEnum):
     IDENTITY_MISMATCH = 2
 
 
+class SnapshotOperation(IntEnum):
+    CAPTURE = 0
+    RESTORE = 1
+    RESET = 2
+
+
+class SnapshotAction(IntEnum):
+    CAPTURE = 1
+    PREPARE = 2
+    INSTALL = 3
+    FINISH = 4
+    RESET = 5
+    DONE = 6
+    FAILED = 7
+
+
+SnapshotStep = tuple[int, int, int, int, str, tuple[str, ...]]
+SnapshotReceipt = tuple[int, int, int, str, int, str]
+
+
+class SnapshotTransactionBinding(Protocol):
+    def next(self) -> SnapshotStep: ...
+    def acknowledge(self, receipt: SnapshotReceipt) -> tuple[int, bool]: ...
+
+
 ModuleValue = tuple[str, str, tuple[str, ...], int]
 StoredValue = tuple[str, str, bool, bool]
 ManifestQuery = tuple[str, tuple[ModuleValue, ...], int, str, tuple[StoredValue, ...]]
@@ -49,6 +74,8 @@ class ManifestBinding(Protocol):
 
 class ManifestModule(Protocol):
     RESIDENT_MANIFEST_ENABLED: int
+    RESIDENT_SNAPSHOT_TRANSACTION_ENABLED: int
+    def ResidentSnapshotTransaction(self, query: tuple[int, tuple[str, ...]]) -> SnapshotTransactionBinding: ...
     def ResidentManifest(self, version: int) -> ManifestBinding: ...
     def validate_resident_header(self, value: tuple[bytes, bytes]) -> int: ...
 
@@ -69,6 +96,9 @@ class NativeResidentManifest:
                 or not callable(getattr(native, "ResidentManifest", None))
                 or not callable(getattr(native, "validate_resident_header", None))):
             raise RuntimeError("native resident manifest contract unavailable")
+        if (getattr(native, "RESIDENT_SNAPSHOT_TRANSACTION_ENABLED", 0) != 1
+                or not callable(getattr(native, "ResidentSnapshotTransaction", None))):
+            raise RuntimeError("native resident snapshot transaction contract unavailable")
         self._module = native
         self._owner = native.ResidentManifest(1)
         self._host = host
@@ -162,3 +192,43 @@ class NativeResidentManifest:
 
     def upgrade(self, registry: Any, modules: Mapping[str, Any], stored_digest: str) -> ManifestPlan:
         return self._plan(self._ports(registry), ManifestMode.UPGRADE, modules, stored_digest)
+
+    async def transact(self, operation: SnapshotOperation, ports: list[RuntimeStatePort],
+                       callback: Callable[[SnapshotAction, RuntimeStatePort], Awaitable[None]]) -> tuple[str, ...]:
+        identities = tuple(str(port.module_id) for port in ports)
+        transaction = self._module.ResidentSnapshotTransaction((int(operation), identities))
+        visited: list[str] = []
+        while True:
+            code, raw_action, ticket, index, module, failures = transaction.next()
+            if code != 0:
+                raise RuntimeError(f"native snapshot transaction refused ({code})")
+            action = SnapshotAction(raw_action)
+            if action is SnapshotAction.DONE:
+                return tuple(visited)
+            if action is SnapshotAction.FAILED:
+                prefix = "runtime reset failed: " if operation is SnapshotOperation.RESET else "native snapshot transaction failed: "
+                raise RuntimeError(prefix + "; ".join(failures))
+            if not ticket or not 0 <= index < len(ports) or module != identities[index]:
+                raise RuntimeError("native snapshot transaction returned an invalid callback receipt")
+            try:
+                port = ports[index]
+                if str(port.module_id) != module:
+                    raise RuntimeError("snapshot module identity changed before callback")
+                await callback(action, port)
+                if str(port.module_id) != module:
+                    raise RuntimeError("snapshot module identity changed during callback")
+            except BaseException as exc:
+                # A normal failed reset callback may be joined and the owner
+                # can request the next independent reset. Cancellation never
+                # starts another callback. Other phases fail closed.
+                code, continue_after_failure = transaction.acknowledge(
+                    (int(action), ticket, index, module, 1 if isinstance(exc, Exception) else 2, str(exc)))
+                if code != 0:
+                    raise RuntimeError(f"native snapshot failure receipt refused ({code})") from exc
+                if not continue_after_failure:
+                    raise
+            else:
+                code, continue_after_failure = transaction.acknowledge((int(action), ticket, index, module, 0, ""))
+                if code != 0 or continue_after_failure:
+                    raise RuntimeError(f"native snapshot callback receipt refused ({code})")
+            visited.append(module)

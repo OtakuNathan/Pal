@@ -71,4 +71,48 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::manifest
                                                     strings_to(ctx, value.missing), strings_to(ctx, value.extra), strings_to(ctx, value.duplicates)));
   }
 };
+
+template <> struct py_backend::converter<::pal::native_v1::persistence::snapshot_transaction::Query> {
+  using Value = ::pal::native_v1::persistence::snapshot_transaction::Query;
+  static optional<Value> from(context_t& ctx, PyObject* value) {
+    using namespace ::pal::native_v1::persistence::snapshot_transaction;
+    if(!catalog_py_detail::tuple(value, 2)) return {};
+    auto mode = history_py_detail::integer(PyTuple_GET_ITEM(value, 0));
+    auto modules = catalog_py_detail::strings(ctx, PyTuple_GET_ITEM(value, 1));
+    if(!mode || *mode > 2 || !modules) return {};
+    return Value{static_cast<Mode>(*mode), std::move(*modules)};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::persistence::snapshot_transaction::Step> {
+  using Value = ::pal::native_v1::persistence::snapshot_transaction::Step;
+  static PyObject* to(context_t& ctx, Value value) {
+    return history_py_detail::checked(Py_BuildValue("(iiKKNN)", static_cast<int>(value.code), static_cast<int>(value.action),
+                                                    static_cast<unsigned long long>(value.ticket), static_cast<unsigned long long>(value.index),
+                                                    converter<std::string>::to(ctx, std::move(value.module)),
+                                                    catalog_py_detail::strings_to(ctx, value.failures)));
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::persistence::snapshot_transaction::Receipt> {
+  using Value = ::pal::native_v1::persistence::snapshot_transaction::Receipt;
+  static optional<Value> from(context_t& ctx, PyObject* value) {
+    using namespace ::pal::native_v1::persistence::snapshot_transaction;
+    if(!catalog_py_detail::tuple(value, 6)) return {};
+    auto action = history_py_detail::integer(PyTuple_GET_ITEM(value, 0));
+    auto ticket = history_py_detail::integer(PyTuple_GET_ITEM(value, 1));
+    auto index = history_py_detail::integer(PyTuple_GET_ITEM(value, 2));
+    auto module = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(value, 3));
+    auto result = history_py_detail::integer(PyTuple_GET_ITEM(value, 4));
+    auto diagnostic = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(value, 5));
+    if(!action || *action < 1 || *action > 5 || !ticket || !index || *index > std::numeric_limits<std::size_t>::max() || !module || !result || *result > 2 ||
+       !diagnostic)
+      return {};
+    return Value{static_cast<Action>(*action), *ticket, static_cast<std::size_t>(*index), std::move(*module), static_cast<Result>(*result),
+                 std::move(*diagnostic)};
+  }
+};
+template <> struct py_backend::converter<::pal::native_v1::persistence::snapshot_transaction::Ack> {
+  static PyObject* to(context_t&, ::pal::native_v1::persistence::snapshot_transaction::Ack value) {
+    return history_py_detail::checked(Py_BuildValue("(iO)", static_cast<int>(value.code), value.continue_after_failure ? Py_True : Py_False));
+  }
+};
 }

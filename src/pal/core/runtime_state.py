@@ -6,7 +6,7 @@ import json
 from dataclasses import dataclass
 from typing import Any, Awaitable, Mapping, Protocol, Sequence
 
-from pal.core.native_resident_manifest import NativeResidentManifest
+from pal.core.native_resident_manifest import NativeResidentManifest, SnapshotOperation, SnapshotAction
 
 from pal.memory.persistence.journal_wire import interrupt_active_resident_turns as interrupt_active_resident_turns
 
@@ -78,7 +78,11 @@ class RuntimeSnapshotCoordinator:
         capture = None
         archive_rows = None
         prepared_reset = None
-        for port in self._ports():
+
+        async def capture_port(action: SnapshotAction, port: RuntimeStatePort) -> None:
+            nonlocal capture, archive_rows, prepared_reset
+            if action is not SnapshotAction.CAPTURE:
+                raise RuntimeError("invalid snapshot capture action")
             if reset_archive is not None and port.module_id == "memory" and isinstance(port, MemoryRuntimeStatePort):
                 payload, prepared_reset = port.snapshot_reset_archive_state(*reset_archive)
             elif prior is not None and port.module_id == "memory":
@@ -96,6 +100,13 @@ class RuntimeSnapshotCoordinator:
             if not isinstance(payload, Mapping):
                 raise TypeError(f"runtime state for {port.module_id} is not an object")
             modules.append(SnapshotModuleContribution(port.module_id, str(port.schema_version), dict(payload)))
+
+        ports = self._ports()
+        if self.native_manifest is not None:
+            await self.native_manifest.transact(SnapshotOperation.CAPTURE, ports, capture_port)
+        else:
+            for port in ports:
+                await capture_port(SnapshotAction.CAPTURE, port)
         return NativeCheckpointShell(identity, tuple(modules)), capture, archive_rows, prepared_reset
 
     async def restore(
@@ -109,6 +120,21 @@ class RuntimeSnapshotCoordinator:
             self.native_manifest.validate_header(value, expected_identity=expected_identity)
             modules = dict(value["modules"])
             ports = self.native_manifest.validate_exact(self.module_registry, modules)
+            prepared_native: dict[str, Any] = {}
+
+            async def apply(action: SnapshotAction, port: RuntimeStatePort) -> None:
+                if action is SnapshotAction.PREPARE:
+                    prepared_native[port.module_id] = await _maybe_await(port.prepare_restore_state(
+                        dict(modules[port.module_id]["payload"])))
+                elif action is SnapshotAction.INSTALL:
+                    await _maybe_await(port.install_prepared_state(prepared_native[port.module_id]))
+                elif action is SnapshotAction.FINISH:
+                    await _maybe_await(port.finish_restore_state(ports))
+                else:
+                    raise RuntimeError("invalid native snapshot restore action")
+
+            await self.native_manifest.transact(SnapshotOperation.RESTORE, ports, apply)
+            return
         else:
             value = validate_runtime_snapshot(snapshot, expected_identity=expected_identity)
             modules = dict(value["modules"])
@@ -124,12 +150,11 @@ class RuntimeSnapshotCoordinator:
         for port in ports:
             record = dict(modules[port.module_id])
             payload = record.get("payload")
-            if self.native_manifest is None:
-                readable_versions = port.readable_schema_versions
-                if str(record.get("schema_version") or "") not in readable_versions:
-                    raise ValueError(f"runtime snapshot schema mismatch for {port.module_id}")
-                if not isinstance(payload, Mapping):
-                    raise ValueError(f"runtime snapshot payload for {port.module_id} is invalid")
+            readable_versions = port.readable_schema_versions
+            if str(record.get("schema_version") or "") not in readable_versions:
+                raise ValueError(f"runtime snapshot schema mismatch for {port.module_id}")
+            if not isinstance(payload, Mapping):
+                raise ValueError(f"runtime snapshot payload for {port.module_id} is invalid")
             candidate = await _maybe_await(port.prepare_restore_state(dict(payload)))
             prepared.append((port, candidate))
         # Every payload has been decoded and validated. Implementations must
@@ -140,6 +165,13 @@ class RuntimeSnapshotCoordinator:
             await _maybe_await(port.finish_restore_state(ports))
 
     async def reset(self, reason: str) -> tuple[str, ...]:
+        if self.native_manifest is not None:
+            async def apply(action: SnapshotAction, port: RuntimeStatePort) -> None:
+                if action is not SnapshotAction.RESET:
+                    raise RuntimeError("invalid native snapshot reset action")
+                await _maybe_await(port.reset_state(str(reason)))
+
+            return await self.native_manifest.transact(SnapshotOperation.RESET, self._ports(), apply)
         failures: list[str] = []
         for port in reversed(self._ports()):
             try:

@@ -15,6 +15,7 @@
 #include "identity_repository_binding.hpp"
 #include "pal_native/runtime_config.hpp"
 #include "pal_native/resident_manifest.hpp"
+#include "../persistence/snapshot_transaction.hpp"
 #include "pal_native/memory_checkpoint_metadata.hpp"
 #include "pal_native/archive_plan.hpp"
 #include "pal_native/archive_range.hpp"
@@ -85,6 +86,10 @@ public:
 class ResidentManifest : public ::pal::native_v1::persistence::manifest::Owner {
 public:
   using ::pal::native_v1::persistence::manifest::Owner::Owner;
+};
+class ResidentSnapshotTransaction : public ::pal::native_v1::persistence::snapshot_transaction::Transaction {
+public:
+  using ::pal::native_v1::persistence::snapshot_transaction::Transaction::Transaction;
 };
 class PromptLayout {
   const ::pal::native_v1::prompt::Layout layout_;
@@ -977,6 +982,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::ResidentIdentity::register_all(*state->context, module);
     portal::export_load_runtime_config(*state->context, module, portal::pal_live::load_runtime_config);
     portal::exports::ResidentManifest::register_all(*state->context, module);
+    portal::exports::ResidentSnapshotTransaction::register_all(*state->context, module);
     portal::export_plan_resident_manifest(*state->context, module, portal::pal_live::plan_resident_manifest);
     portal::export_validate_resident_header(*state->context, module, portal::pal_live::validate_resident_header);
     portal::export_decode_memory_checkpoint_metadata(*state->context, module, portal::pal_live::decode_memory_checkpoint_metadata);
@@ -1078,7 +1084,8 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_SHELL_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 2) != 0 ||
        PyModule_AddIntConstant(object, "ARCHIVE_OUTBOX_ENABLED", 10) != 0 || PyModule_AddIntConstant(object, "ARCHIVE_RANGE_ENABLED", 2) != 0 ||
-       PyModule_AddIntConstant(object, "RESIDENT_MANIFEST_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "REPLY_STREAM_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "RESIDENT_MANIFEST_ENABLED", 2) != 0 ||
+       PyModule_AddIntConstant(object, "RESIDENT_SNAPSHOT_TRANSACTION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "REPLY_STREAM_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "FROZEN_MODEL_TOOLS_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_NOEXCEPT_ENABLED", model_noexcept) != 0 ||
        PyModule_AddIntConstant(object, "MODEL_BATCH_SERIES_ENABLED", model_enabled) != 0 ||

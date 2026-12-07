@@ -238,3 +238,103 @@ def test_native_header_wire_refuses_nonheader_data(native_module):
     assert command((msgpack.packb({**header, "modules": {"unwanted": {}}}), b"")) == HeaderCode.INVALID
     duplicate = bytes([0x89]) + packed[1:] + msgpack.packb("sequence") + msgpack.packb(1)
     assert command((duplicate, b"")) == HeaderCode.INVALID
+
+
+def test_native_snapshot_transaction_orders_callbacks_and_joins_failures(native):
+    events = []
+
+    class Module(Port):
+        async def snapshot_state(self):
+            events.append(("capture", self.module_id))
+            await asyncio.sleep(0)
+            return {"value": self.module_id}
+
+        async def prepare_restore_state(self, payload):
+            events.append(("prepare", self.module_id))
+            await asyncio.sleep(0)
+            if getattr(self, "fail", "") == "prepare":
+                raise ValueError("prepare refused")
+            return payload
+
+        async def install_prepared_state(self, payload):
+            events.append(("install", payload["value"]))
+            if getattr(self, "fail", "") == "install":
+                raise ValueError("install refused")
+
+        async def finish_restore_state(self, ports):
+            events.append(("finish", self.module_id))
+
+        async def reset_state(self, reason):
+            events.append(("reset", self.module_id, reason))
+            if getattr(self, "fail", "") == "reset":
+                raise ValueError("reset refused")
+            if getattr(self, "fail", "") == "cancel":
+                raise asyncio.CancelledError
+
+    a, b, c = (Module(name, "1", ("1",), order) for name, order in (("a", 1), ("b", 2), ("c", 3)))
+    coordinator = RuntimeSnapshotCoordinator(registry(c, a, b), native_manifest=native)
+    identity = RuntimeSnapshotIdentity(HOST, HOST, "round", 1, 1, "spec")
+
+    async def run():
+        snapshot = await coordinator.snapshot(identity)
+        assert events == [("capture", name) for name in "abc"]
+        events.clear()
+        await coordinator.restore(snapshot)
+        assert events == [(phase, name) for phase in ("prepare", "install", "finish") for name in "abc"]
+        events.clear()
+        b.fail = "prepare"
+        with pytest.raises(ValueError, match="prepare refused"):
+            await coordinator.restore(snapshot)
+        assert events == [("prepare", "a"), ("prepare", "b")]
+        events.clear()
+        b.fail = "install"
+        with pytest.raises(ValueError, match="install refused"):
+            await coordinator.restore(snapshot)
+        assert events == [("prepare", name) for name in "abc"] + [("install", "a"), ("install", "b")]
+        events.clear()
+        b.fail = "reset"
+        with pytest.raises(RuntimeError, match="runtime reset failed: b: reset refused"):
+            await coordinator.reset("reset")
+        assert events == [("reset", name, "reset") for name in "cba"]
+        events.clear()
+        b.fail = "cancel"
+        with pytest.raises(asyncio.CancelledError):
+            await coordinator.reset("cancel")
+        assert events == [("reset", name, "cancel") for name in "cb"]
+        events.clear()
+        b.fail = ""
+        assert await coordinator.reset("ok") == ("c", "b", "a")
+        assert events == [("reset", name, "ok") for name in "cba"]
+
+    asyncio.run(run())
+
+
+def test_native_snapshot_transaction_receipts_refuse_wrong_or_duplicate_identity(native_module):
+    transaction = native_module.ResidentSnapshotTransaction((1, ("a", "b")))
+    assert transaction.next() == (0, 2, 1, 0, "a", ())
+    assert transaction.acknowledge((2, 1, 0, "b", 0, "")) == (2, False)
+    assert transaction.acknowledge((2, 1, 0, "a", 0, "")) == (0, False)
+    assert transaction.acknowledge((2, 1, 0, "a", 0, "")) == (2, False)
+    assert transaction.next() == (0, 2, 2, 1, "b", ())
+    assert transaction.acknowledge((2, 2, 1, "b", 1, "refused")) == (0, False)
+    assert transaction.next() == (0, 7, 0, 0, "", ("b: refused",))
+
+
+def test_native_snapshot_transaction_refuses_changed_module_identity(native):
+    class MutatingPort(Port):
+        def prepare_restore_state(self, payload):
+            self.events.append(("prepare", self.module_id))
+            self.module_id = "other"
+            return payload
+
+    port = MutatingPort("memory", "1", ("1",), 1)
+    coordinator = RuntimeSnapshotCoordinator(registry(port), native_manifest=native)
+    identity = RuntimeSnapshotIdentity(HOST, HOST, "round", 1, 1, "spec")
+
+    async def run():
+        snapshot = await coordinator.snapshot(identity)
+        with pytest.raises(RuntimeError, match="identity changed during callback"):
+            await coordinator.restore(snapshot)
+        assert port.events == [("prepare", "memory")]
+
+    asyncio.run(run())

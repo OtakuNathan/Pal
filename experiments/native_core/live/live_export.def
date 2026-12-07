@@ -748,6 +748,17 @@ BEGIN_CLASS(pal_live, ResidentManifest)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+BEGIN_CLASS(pal_live, ResidentSnapshotTransaction)
+    DECL_CONSTRUCTOR(::pal::native_v1::persistence::snapshot_transaction::Query)
+    BEGIN_MEMBER_CALLABLE_GROUP(next)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::snapshot_transaction::Step)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(acknowledge)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::persistence::snapshot_transaction::Ack, ::pal::native_v1::persistence::snapshot_transaction::Receipt)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
+
 BEGIN_CALLABLE_GROUP(plan_resident_manifest)
     DECL_CALLABLE(::pal::native_v1::persistence::manifest::Receipt, ::pal::native_v1::persistence::manifest::Query)
 END_CALLABLE_GROUP
