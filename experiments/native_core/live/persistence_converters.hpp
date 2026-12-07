@@ -118,11 +118,19 @@ template <> struct py_backend::converter<::pal::native_v1::persistence::Taken> {
 template <> struct py_backend::converter<::pal::native_v1::persistence::ArchiveTaken> {
   using Value = ::pal::native_v1::persistence::ArchiveTaken;
   static PyObject* to(context_t& ctx, Value value) {
-    return history_py_detail::checked(
-        Py_BuildValue("(iiON)", static_cast<int>(value.transport.code), value.transport.system, value.ready ? Py_True : Py_False,
-                      history_py_detail::checked(Py_BuildValue(
-                          "(iN)", static_cast<int>(value.reply.index()),
-                          std::visit([&](auto item) { return converter<std::decay_t<decltype(item)>>::to(ctx, std::move(item)); }, std::move(value.reply))))));
+    return history_py_detail::checked(Py_BuildValue(
+        "(iiON)", static_cast<int>(value.transport.code), value.transport.system, value.ready ? Py_True : Py_False,
+        history_py_detail::checked(Py_BuildValue("(iN)", static_cast<int>(value.reply.index()),
+                                                 std::visit(
+                                                     [&](auto item) -> PyObject* {
+                                                       using T = std::decay_t<decltype(item)>;
+                                                       if constexpr(std::is_same_v<T, ::pal::native_v1::persistence::BoundArchiveReceipt>) {
+                                                         // No legacy facade method submits the bound native operation.
+                                                         PyErr_SetString(PyExc_RuntimeError, "native checkpoint-bound archive receipt has no legacy converter");
+                                                         return nullptr;
+                                                       } else return converter<T>::to(ctx, std::move(item));
+                                                     },
+                                                     std::move(value.reply))))));
   }
 };
 }

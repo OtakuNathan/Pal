@@ -76,6 +76,12 @@ struct MemoryCompactInstall {
   std::vector<std::string> retired{};
   bool history_published = false;
 };
+struct MemoryArchiveReconcileJoin {
+  persistence::Failure transport{};
+  bool ready = false;
+  persistence::Failure checkpoint{};
+  std::optional<persistence::archive_outbox::ReconcileReceipt> archive{};
+};
 struct MemoryCheckpointView {
   MemoryCheckpointCode code = MemoryCheckpointCode::ok;
   std::optional<std::uint64_t> sequence;
@@ -92,12 +98,17 @@ class MemoryCheckpoint final {
   std::uint64_t bound_table_ = 0;
   std::string stored_spec_;
   history::CheckpointCursor cursor_;
-  enum class Operation { read, save, archive_stage };
+  // Only joined saves/current-format restores can authorize archive effects.
+  // A restored table keeps its separate key baseline until the first save.
+  std::optional<history::OwnerStamp> durable_cut_;
+  std::optional<history::CheckpointCursor> restored_archive_cursor_;
+  enum class Operation { read, save, archive_stage, archive_reconcile };
   struct Pending {
     Operation operation;
     std::uint64_t ticket;
     history::CheckpointCursor candidate;
     std::optional<MemoryArchiveStaged> archive{};
+    std::optional<history::OwnerStamp> cut{};
   };
   std::optional<Pending> pending_;
   std::optional<MemoryArchiveStaged> staged_;
@@ -130,6 +141,11 @@ public:
   // checked, not accepted as an arbitrary caller-authored history seed.
   [[nodiscard]] MemoryCompactInstall begin_install_compact_text(ColdMemory&, MemoryArchiveSource, std::string run, std::string candidate, std::string document,
                                                                 std::string timestamp) noexcept;
+  // Reconciliation accepts only the current joined checkpoint's exact
+  // table/cut and closed identity membership. The storage lane retains
+  // the authenticated journal head guard through the archive effect.
+  [[nodiscard]] MemoryCheckpointAdmission begin_archive_reconcile(ColdMemory&) noexcept;
+  [[nodiscard]] MemoryArchiveReconcileJoin take_archive_reconcile(std::uint64_t ticket) noexcept;
   [[nodiscard]] MemoryCheckpointView view() const;
   [[nodiscard]] persistence::Failure close() noexcept;
 };

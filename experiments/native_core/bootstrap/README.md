@@ -365,3 +365,36 @@ restarts and performs another actual ordinary model request containing
 only the one compacted continuity seed and the new user message.
 Provider generation of the compact candidate, native opaque compact
 install and checkpoint-bound archive reconciliation are not yet composed.
+
+The native Memory checkpoint owner now derives archive membership directly
+from its exact joined table-key/cut observation, without serializing the
+checkpoint or using a facade JSON index. Native current-format restore
+retains an independent key baseline until the next successful save.
+Synthesized legacy cuts/upgraded snapshots do not authorize reconciliation.
+The storage producer checks its exact authenticated journal cursor/head
+and retains the existing shared core-directory fence through archive
+effects. A stale/unauthenticated head refuses before archive mutation;
+busy remains a not-applied retryable observation. The physical transport,
+checkpoint guard (including release) and archive reconciliation receipt
+are separate. A failed archive effect retains its real partial result;
+no implicit retry or successful empty result.
+
+The current-only archive stage initializes the existing done-layout
+marker only for a strictly fresh archive with no prior daily directory,
+outbox record, migration staging/backup/cursor evidence, or incomplete
+marker. Atomic no-replace marker publication and fsync precede current
+range staging. Existing daily-layout markers are rechecked; older/
+ambiguous layouts and legacy staged records are explicit refusals,
+not a portable fallback. Legacy archive stage APIs retain their old
+contract for separately selected cold migration. This does not permit
+concurrent independent Compact owners: the embedding runtime must still
+own the root exclusively for a complete stage/install sequence. The
+journal head fence protects cooperating journal writers during each
+checkpoint-bound reconciliation.
+
+The actual native private fixture joins compaction save, exercises a
+competing journal writer and the stale-head refusal, reobserves the
+authenticated checkpoint, joins an injected calendar failure and then
+an explicit successful archive reconciliation. The resulting four daily
+rows occur once, the outbox is gone, repeated reconciliation leaves
+bytes unchanged, and the native summary still resumes ordinary dialogue.

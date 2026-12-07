@@ -59,6 +59,10 @@ struct TableArchiveCheckpoint {
   std::size_t index_projected{}, index_reused{};
   bool index_cache_hit{};
 };
+struct TableArchiveMembership {
+  TableOutcome outcome{};
+  std::vector<std::string> live, compact_ids;
+};
 struct TableCutExtent {
   TableOutcome outcome;
   std::size_t total{}, boundary_messages{};
@@ -2872,6 +2876,60 @@ public:
     if(prepared.code == Code::legacy_comparison) return {std::move(captured), {}, {}, std::move(prepared.legacy_rows)};
     return {std::move(captured), {prepared.code == Code::limit ? TableCode::limit : TableCode::schema, "reset archive preparation refused"}};
   }
+
+private:
+  struct ArchiveMembershipProjection {
+    ArchiveProjection value;
+    std::size_t projected, reused;
+  };
+  [[nodiscard]] std::variant<ArchiveMembershipProjection, TableOutcome> collect_archive_membership() {
+    ArchiveProjection projection;
+    projection.compact_ids.emplace();
+    projection.identities_only = true;
+    std::size_t projected = 0, reused = 0;
+    for(auto& record : current_.records) {
+      if(!record.archive_index || record.archive_index->token != record.token) {
+        auto visible = visible_series(record);
+        if(auto* error = std::get_if<TableOutcome>(&visible)) return *error;
+        auto series = std::move(std::get<MessageSeries>(visible));
+        auto extent = series->size();
+        ArchiveProjection one;
+        one.identities_only = true;
+        one.compact_ids.emplace();
+        auto outcome = project_archive_turn(one, record.turn.id, record.turn.metadata, {std::move(series), 0, extent, {}});
+        if(!outcome) return outcome;
+        record.archive_index = std::make_unique<ArchiveRecordIndex>(
+            ArchiveRecordIndex{record.token, std::move(one.identities), {one.compact_ids->begin(), one.compact_ids->end()}});
+        ++projected;
+      } else ++reused;
+      // Global first-occurrence order is recomposed from record facts.
+      // The record owner retains the small immutable derived cache.
+      for(auto const& item : record.archive_index->identities) projection.emit_identity(item.id, item.timestamp);
+      projection.compact_ids->insert(record.archive_index->compact_ids.begin(), record.archive_index->compact_ids.end());
+    }
+
+    return ArchiveMembershipProjection{std::move(projection), projected, reused};
+  }
+
+public:
+  [[nodiscard]] TableArchiveMembership archive_membership(CheckpointCursor const& observed) {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign archive membership owner"}};
+    if(!observed.table || observed.table != table_id_) return {{TableCode::stale, "foreign archive checkpoint table"}};
+    auto keys = index();
+    if(!keys.outcome) return {keys.outcome};
+    if(keys.keys != observed.keys) return {{TableCode::stale, "archive membership differs from checkpoint"}};
+    auto closed = promotable({0, 0}, false);
+    if(!closed.outcome) return {closed.outcome};
+    if(closed.position.whole != keys.keys.size() || closed.position.intra) return {{TableCode::unsupported, "archive membership requires closed records"}};
+    auto projected = collect_archive_membership();
+    if(auto* error = std::get_if<TableOutcome>(&projected)) return {*error};
+    auto value = std::get<ArchiveMembershipProjection>(std::move(projected));
+    TableArchiveMembership result;
+    result.live.reserve(value.value.identities.size());
+    for(auto& item : value.value.identities) result.live.push_back(std::move(item.id));
+    result.compact_ids.assign(value.value.compact_ids->begin(), value.value.compact_ids->end());
+    return result;
+  }
   [[nodiscard]] TableArchiveCheckpoint checkpoint_archive(CheckpointCursor prior, bool identities_only) {
     auto captured = checkpoint(std::move(prior));
     if(!captured.outcome) return {std::move(captured), {TableCode::invalid, "checkpoint capture refused"}, {}};
@@ -2891,30 +2949,11 @@ public:
       // A changed order or record revision never publishes the former merge.
       merged_archive_index_.reset();
     }
-    ArchiveProjection projection;
-    projection.compact_ids.emplace();
-    projection.identities_only = true;
-    std::size_t projected = 0, reused = 0;
-    for(auto& record : current_.records) {
-      if(!record.archive_index || record.archive_index->token != record.token) {
-        auto visible = visible_series(record);
-        if(auto* error = std::get_if<TableOutcome>(&visible)) return {std::move(captured), *error, {}};
-        auto series = std::move(std::get<MessageSeries>(visible));
-        auto extent = series->size();
-        ArchiveProjection one;
-        one.identities_only = true;
-        one.compact_ids.emplace();
-        auto outcome = project_archive_turn(one, record.turn.id, record.turn.metadata, {std::move(series), 0, extent, {}});
-        if(!outcome) return {std::move(captured), outcome, {}};
-        record.archive_index = std::make_unique<ArchiveRecordIndex>(
-            ArchiveRecordIndex{record.token, std::move(one.identities), {one.compact_ids->begin(), one.compact_ids->end()}});
-        ++projected;
-      } else ++reused;
-      // Global first-occurrence order is recomposed from record facts.
-      // The record owner retains the small immutable derived cache.
-      for(auto const& item : record.archive_index->identities) projection.emit_identity(item.id, item.timestamp);
-      projection.compact_ids->insert(record.archive_index->compact_ids.begin(), record.archive_index->compact_ids.end());
-    }
+    auto collected = collect_archive_membership();
+    if(auto* error = std::get_if<TableOutcome>(&collected)) return {std::move(captured), *error, {}};
+    auto facts = std::get<ArchiveMembershipProjection>(std::move(collected));
+    auto& projection = facts.value;
+    auto projected = facts.projected, reused = facts.reused;
     auto indices = ir::Json::array();
     indices.get_ref<ir::Json::array_t&>().reserve(projection.identities.size());
     for(auto& item : projection.identities) indices.push_back(ir::Json::array({std::move(item.id), std::move(item.timestamp)}));

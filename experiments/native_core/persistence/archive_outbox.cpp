@@ -437,6 +437,91 @@ std::variant<bool, Receipt> layout_ready(int core) noexcept {
   if(parsed.is_discarded()) return Receipt{Code::invalid};
   return parsed.is_object() && parsed.contains("schema_version") && parsed["schema_version"] == 1 && parsed.contains("phase") && parsed["phase"] == "done";
 }
+// Fresh-layout creation is a cold archive owner effect. Keep the same
+// core-directory fence used by the journal, and never reinterpret a
+// legacy archive, an unfinished migration or an existing layout marker.
+Receipt ensure_current_layout(std::string const& root) noexcept {
+  auto core = persistence::directory(root, true);
+  if(!core.failure.ok()) return failure(core.failure);
+  if(!core.value.valid()) return {Code::invalid};
+  auto ready = layout_ready(core.value.get());
+  if(auto* error = std::get_if<Receipt>(&ready)) return *error;
+  if(std::get<bool>(ready)) return ::fsync(core.value.get()) == 0 ? Receipt{} : io(errno, Extent::unknown);
+  for(auto name : {"history-layout.json", "history-archive-cursors"}) {
+    auto found = entry_exists(core.value.get(), name);
+    if(!found.failure.ok()) return failure(found.failure);
+    if(found.value) return {Code::invalid};
+  }
+  Descriptor data(::openat(core.value.get(), "..", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  if(!data.valid()) return io();
+  for(auto name : {"conversation-history", "history-backups"}) {
+    auto found = entry_exists(data.get(), name);
+    if(!found.failure.ok()) return failure(found.failure);
+    if(found.value) return {Code::invalid};
+  }
+  auto scan = [](int dir, bool all) -> Receipt {
+    int copy = ::openat(dir, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if(copy < 0) return io();
+    auto* stream = ::fdopendir(copy);
+    if(!stream) {
+      auto result = io();
+      ::close(copy);
+      return result;
+    }
+    Receipt result;
+    for(;;) {
+      errno = 0;
+      auto* entry = ::readdir(stream);
+      if(!entry) {
+        if(errno) result = io();
+        break;
+      }
+      std::string_view name(entry->d_name);
+      if(name == "." || name == "..") continue;
+      if(all || name.starts_with(".history-migration-") || name.starts_with(".history-layout.")) {
+        result = {Code::invalid};
+        break;
+      }
+    }
+    if(::closedir(stream) != 0 && result.code == Code::ok) return io();
+    return result;
+  };
+  auto clean = scan(data.get(), false);
+  if(clean.code != Code::ok) return clean;
+  clean = scan(core.value.get(), false);
+  if(clean.code != Code::ok) return clean;
+  auto outbox = open_child(core.value.get(), "history-outbox", false);
+  if(!outbox.failure.ok()) return failure(outbox.failure);
+  if(outbox.value.valid()) {
+    if(::flock(outbox.value.get(), LOCK_SH | LOCK_NB) != 0)
+      return errno == EWOULDBLOCK || errno == EAGAIN ? Receipt{Code::busy, Extent::not_applied, errno} : io();
+    auto empty = scan(outbox.value.get(), true);
+    if(empty.code != Code::ok) return empty;
+  }
+  // Atomic no-replace publication; a competing marker author never loses
+  // its state. The tiny current-layout marker has the existing schema.
+  constexpr std::string_view marker = R"({"schema_version":1,"phase":"done"})";
+  auto nonce = random_hash();
+  if(!nonce.failure.ok()) return failure(nonce.failure);
+  auto temporary = ".history-layout." + hex(nonce.value) + ".tmp";
+  auto dir = core.value.get();
+  Descriptor output(::openat(dir, temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
+  if(!output.valid()) return io();
+  Receipt result;
+  if(!write_all(output.get(), std::span(reinterpret_cast<unsigned char const*>(marker.data()), marker.size()), 0) || ::fsync(output.get()) != 0) result = io();
+  if(auto error = output.close(); error && result.code == Code::ok) result = io(error);
+  bool linked = false;
+  if(result.code == Code::ok) {
+    if(::linkat(dir, temporary.c_str(), dir, "history-layout.json", 0) != 0) result = errno == EEXIST ? Receipt{Code::stale} : io();
+    else linked = true;
+  }
+  if(::unlinkat(dir, temporary.c_str(), 0) != 0) {
+    if(result.code == Code::ok) result = io(errno, linked ? Extent::unknown : Extent::not_applied);
+    else result.cleanup = errno;
+  }
+  if(linked && ::fsync(dir) != 0 && result.code == Code::ok) result = io(errno, Extent::unknown);
+  return result;
+}
 // Map the persisted owner state onto the generated Jacquard relation.
 using AdmissionPhase = jacquard::ArchiveAdmissionPhase;
 constexpr bool authorizing_edge(archive::State state) noexcept {
@@ -1010,13 +1095,21 @@ Receipt Owner::stage(Stage value) const noexcept {
   auto name = *hashed + ".json";
   auto opened = directory(root_, true, true);
   if(!opened.failure.ok()) return failure(opened.failure);
+  if(value.require_current) {
+    if(!value.ranges) return {Code::invalid};
+    auto ready = layout_ready(opened.value.core.get());
+    if(auto* error = std::get_if<Receipt>(&ready)) return *error;
+    if(!std::get<bool>(ready)) return {Code::invalid};
+  }
   auto key = lease::access::make_ro(std::as_const(key_->value));
   auto previous = key.read([name, dir = opened.value.outbox.get()](fern::Key const& value) mutable { return read_opened(dir, std::move(name), value); });
   if(previous.receipt.code == Code::ok) {
     fern::Cleansed raw(std::move(previous.records.front().plaintext));
     auto existing = admit_record(name, raw.value, {}, true);
     if(auto* error = std::get_if<Receipt>(&existing)) return *error;
-    if(!same_authored(raw.value, std::get<AdmittedRecord>(existing).authored, authored.value, fields->authored)) return {Code::conflict};
+    auto const& admitted = std::get<AdmittedRecord>(existing);
+    if(value.require_current && admitted.pending.mode != Mode::calendar) return {Code::invalid};
+    if(!same_authored(raw.value, admitted.authored, authored.value, fields->authored)) return {Code::conflict};
     // A prior uncertain rename receipt is not acknowledged by equality
     // alone; join the actual directory synchronization before returning.
     return synchronize_opened(opened.value);
@@ -1028,6 +1121,7 @@ Receipt Owner::stage(Stage value) const noexcept {
     auto ready = layout_ready(opened.value.core.get());
     if(auto* error = std::get_if<Receipt>(&ready)) return *error;
     if(std::get<bool>(ready)) extra += ",\"range_version\":1,\"range_task_version\":1";
+    else if(value.require_current) return {Code::invalid};
   }
   authored.value.insert(fields->end, extra);
   if(fields->state) authored.value.replace(fields->state->first, fields->state->last - fields->state->first, "\"prepared\"");
@@ -1043,6 +1137,15 @@ Receipt Owner::stage_prepared(PreparedStage value) const noexcept {
   auto timestamp = archive_calendar::now();
   if(!timestamp) return {Code::unavailable};
   return stage({std::move(value.batch.operation), std::move(value.batch.authored), timestamp->epoch_seconds, value.ranges});
+}
+Receipt Owner::stage_current(PreparedStage value) const noexcept {
+  if(status_.code != Code::ok) return status_;
+  if(!value.ranges) return {Code::invalid};
+  auto layout = ensure_current_layout(root_);
+  if(layout.code != Code::ok) return layout;
+  auto timestamp = archive_calendar::now();
+  if(!timestamp) return {Code::unavailable};
+  return stage({std::move(value.batch.operation), std::move(value.batch.authored), timestamp->epoch_seconds, true, true});
 }
 Receipt Owner::set_reset_target(ResetTarget value) const noexcept {
   if(status_.code != Code::ok) return status_;

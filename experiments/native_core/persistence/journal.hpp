@@ -311,6 +311,21 @@ public:
     history_ = {};
     return reply(result.failure, true, result.value.bytes);
   }
+  // An archive effect may depend on exactly the last authenticated
+  // checkpoint. Keep the existing shared core-directory fence alive
+  // until that effect physically joins on the same storage lane.
+  [[nodiscard]] Outcome<Descriptor> guard_checkpoint(std::uint64_t sequence) {
+    if(phase_.state() != JournalMachine::State::Ready || !cursor_ || !sequence || cursor_->sequence != sequence) return {{Code::stale}};
+    auto dir = directory(root_, false);
+    if(!dir.failure.ok()) return dir;
+    if(!dir.value.valid()) return {{Code::stale}};
+    auto head = read_head(dir.value.get(), key_);
+    if(!head.failure.ok()) return {head.failure};
+    if(head.value != cursor_) return {{Code::stale}};
+    auto verified = verify_current(dir.value.get(), false);
+    if(!verified.ok()) return {verified};
+    return dir;
+  }
   [[nodiscard]] Reply inspect() const { return reply(); }
   void close() noexcept { (void)phase_.dispatch<JournalMachine::Event::Close>(); }
 };

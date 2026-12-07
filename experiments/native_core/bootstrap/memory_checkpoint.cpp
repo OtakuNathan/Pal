@@ -36,6 +36,8 @@ void MemoryCheckpoint::invalidate() noexcept {
   stored_spec_.clear();
   cursor_ = {};
   staged_.reset();
+  durable_cut_.reset();
+  restored_archive_cursor_.reset();
 }
 MemoryCheckpointAdmission MemoryCheckpoint::status() const noexcept {
   if(!on_owner()) return {MemoryCheckpointCode::wrong_owner};
@@ -74,7 +76,19 @@ MemoryRestoreJoin MemoryCheckpoint::take_restore(std::uint64_t ticket) noexcept 
       restored.history_failure = identity.outcome;
       restored.memory.reset();
       restored.module_shell.clear();
-    } else if(value.transport.ok()) bound_table_ = identity.table;
+    } else if(value.transport.ok()) {
+      bound_table_ = identity.table;
+      // The new native archive effect may not consume a synthesized
+      // legacy cut or unpersisted upgraded snapshot.
+      if(restored.persisted_cut && !restored.upgraded && spec == manifest_.digest && restored.memory->cut) {
+        auto cut = restored.memory->cut->read();
+        auto keys = restored.memory->records->index();
+        if(cut.status == Status::ok && cut.stamp && keys.outcome) {
+          durable_cut_ = std::move(cut.stamp);
+          restored_archive_cursor_.emplace(CheckpointCursor{identity.table, std::move(keys.keys)});
+        }
+      }
+    }
   }
   if(value.transport.ok() && (restored.code == ColdRestoreCode::prepared || restored.code == ColdRestoreCode::absent)) {
     sequence_ = sequence;
@@ -148,7 +162,7 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_save(ColdMemory& memory, std::
   if(!stored_spec_.empty() && stored_spec_ != manifest_.digest) rebase = true;
   auto receipt = lane_->submit_history_metadata(HistoryShellValue(std::move(shell)), {std::move(capture.payload)}, std::move(*metadata.value), rebase);
   if(!receipt.failure.ok()) return storage_failure(receipt.failure);
-  pending_.emplace(Pending{Operation::save, receipt.ticket.value, std::move(capture.cursor)});
+  pending_.emplace(Pending{Operation::save, receipt.ticket.value, std::move(capture.cursor), {}, stamp});
   admitted.ticket = receipt.ticket.value;
   admitted.fd = lane_->wake_fd();
   return admitted;
@@ -159,6 +173,7 @@ MemorySaveJoin MemoryCheckpoint::take_save(std::uint64_t ticket) noexcept {
   auto value = lane_->take({ticket});
   if(!value.ready) return {value.transport};
   auto capture = std::move(pending_->candidate);
+  auto observed_cut = std::move(pending_->cut);
   pending_.reset();
   if(value.transport.ok() && value.reply.failure.ok()) {
     // A no-op durable receipt may advance the exact capture cursor without
@@ -167,6 +182,8 @@ MemorySaveJoin MemoryCheckpoint::take_save(std::uint64_t ticket) noexcept {
     stored_spec_ = value.reply.runtime_spec_hash;
     bound_table_ = capture.table;
     cursor_ = std::move(capture);
+    durable_cut_ = std::move(observed_cut);
+    restored_archive_cursor_.reset();
   } else {
     // In particular an unknown/committed-with-error extent is never
     // automatically resubmitted. Preserve the physical receipt below and
@@ -202,7 +219,7 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_compact_archive(ColdMemory con
   if(!prepared.outcome) return {MemoryCheckpointCode::history, {}, prepared.outcome};
   if(prepared.legacy || !prepared.batch || prepared.header.empty())
     return {MemoryCheckpointCode::archive, {}, {TableCode::unsupported, "compact archive requires current calendar format"}};
-  auto receipt = lane_->submit_archive_prepared({std::move(*prepared.batch), true});
+  auto receipt = lane_->submit_archive_current({std::move(*prepared.batch), true});
   if(!receipt.failure.ok()) return storage_failure(receipt.failure);
   staged_.reset();
   pending_.emplace(
@@ -354,6 +371,47 @@ MemoryCompactInstall MemoryCheckpoint::begin_install_compact_text(ColdMemory& me
   result.retired = std::move(prepared.retired);
   result.admission = begin_save(memory, "resident_checkpoint");
   return result;
+}
+MemoryCheckpointAdmission MemoryCheckpoint::begin_archive_reconcile(ColdMemory& memory) noexcept {
+  auto admitted = status();
+  if(admitted.code != MemoryCheckpointCode::ok) return admitted;
+  if(pending_) return {MemoryCheckpointCode::busy};
+  if(!sequence_ || !*sequence_ || !bound_table_ || !durable_cut_) return {MemoryCheckpointCode::unobserved};
+  if(!memory.records || !memory.cut || !memory.metadata) return {MemoryCheckpointCode::unavailable};
+  auto table = memory.records->identity();
+  if(!table.outcome) return {MemoryCheckpointCode::history, {}, table.outcome};
+  if(table.table != bound_table_) return {MemoryCheckpointCode::graph_mismatch};
+  auto cut = memory.cut->checkpoint_facts();
+  if(cut.status != Status::ok || !cut.stamp || *cut.stamp != *durable_cut_)
+    return {MemoryCheckpointCode::cut, {}, {}, cut.status == Status::ok ? Status::stale : cut.status};
+  // An in-flight compact stage must not be retired as stale checkpoint
+  // coverage. Normal startup reconciliation uses a closed restored graph.
+  if(cut.abandoned) return {MemoryCheckpointCode::cut, {}, {}, Status::busy};
+  auto const& observed = restored_archive_cursor_ ? *restored_archive_cursor_ : cursor_;
+  auto membership = memory.records->archive_membership(observed);
+  if(!membership.outcome) return {MemoryCheckpointCode::history, {}, membership.outcome};
+  archive_outbox::Checkpoint checkpoint{durable_cut_->incarnation, {}, std::move(membership.compact_ids)};
+  checkpoint.live.reserve(membership.live.size());
+  for(auto& id : membership.live) checkpoint.live.emplace_back(checkpoint.incarnation, std::move(id));
+  auto receipt = lane_->submit_bound_archive(*sequence_, {std::move(checkpoint), true});
+  if(!receipt.failure.ok()) return storage_failure(receipt.failure);
+  pending_.emplace(Pending{Operation::archive_reconcile, receipt.ticket.value, {}});
+  admitted.ticket = receipt.ticket.value;
+  admitted.fd = lane_->archive_wake_fd();
+  return admitted;
+}
+MemoryArchiveReconcileJoin MemoryCheckpoint::take_archive_reconcile(std::uint64_t ticket) noexcept {
+  if(!on_owner() || !lane_) return {{Code::unavailable}};
+  if(!pending_ || pending_->operation != Operation::archive_reconcile || pending_->ticket != ticket) return {{Code::stale}};
+  auto value = lane_->take_archive({ticket});
+  if(!value.ready) return {value.transport};
+  pending_.reset();
+  auto* receipt = std::get_if<BoundArchiveReceipt>(&value.reply);
+  if(!receipt) return {{Code::invalid}, true};
+  // A stale/authentication/uncertain head cannot authorize another archive
+  // effect or journal save without a new authenticated observation.
+  if(!value.transport.ok() || (!receipt->checkpoint.ok() && receipt->checkpoint.code != Code::busy)) invalidate();
+  return {value.transport, true, receipt->checkpoint, std::move(receipt->archive)};
 }
 MemoryCheckpointView MemoryCheckpoint::view() const {
   if(!on_owner()) return {MemoryCheckpointCode::wrong_owner};

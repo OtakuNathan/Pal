@@ -40,6 +40,7 @@ struct Stage {
   std::string operation, authored;
   std::uint64_t timestamp{};
   bool ranges{};
+  bool require_current{};
 };
 // An immutable authored batch can be held in a native preparation capsule
 // until the caller's existing durable stage boundary. The stage command
@@ -156,6 +157,9 @@ public:
   [[nodiscard]] Receipt write(Write value) const noexcept;
   [[nodiscard]] Receipt stage(Stage value) const noexcept;
   [[nodiscard]] Receipt stage_prepared(PreparedStage value) const noexcept;
+  // Current native layout only. A genuinely fresh archive can initialize
+  // its marker; existing/ambiguous legacy layout is an explicit refusal.
+  [[nodiscard]] Receipt stage_current(PreparedStage value) const noexcept;
   [[nodiscard]] Receipt set_reset_target(ResetTarget value) const noexcept;
   [[nodiscard]] PlanReceipt classify(Checkpoint value) const noexcept;
   [[nodiscard]] ReconcileReceipt reconcile_current(ReconcileQuery value) const noexcept;

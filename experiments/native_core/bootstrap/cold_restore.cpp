@@ -160,6 +160,7 @@ ColdRestoreResult prepare_cold_restore(persistence::Reply journal, ColdRestoreIn
 
   result.code = ColdRestoreCode::prepared;
   result.upgraded = admitted.upgraded;
+  result.persisted_cut = had_root;
   result.module_shell = std::move(admitted.snapshot);
   result.memory = std::move(candidate);
   return result;

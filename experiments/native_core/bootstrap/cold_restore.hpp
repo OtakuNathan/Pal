@@ -48,6 +48,7 @@ struct ColdRestoreResult {
   history::TableOutcome history_failure{};
   history::Status cut_failure{};
   bool upgraded{};
+  bool persisted_cut{};
   // Only after all Memory/History owners have been prepared. The opaque
   // shell carries the other module state for the enclosing transaction.
   persistence::Bytes module_shell;

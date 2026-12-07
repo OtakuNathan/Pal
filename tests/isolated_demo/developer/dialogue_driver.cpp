@@ -442,6 +442,8 @@ void compact_archive_stage(std::string directory) {
   check(memory->cut->open_run(run, source.stamp) == h::Status::ok);
   check(storage.begin_compact_archive(*memory, source, run, candidate, "UTC").code == b::MemoryCheckpointCode::cut);
   check(memory->cut->ready_run(run, candidate) == h::Status::ok);
+  auto active_archive = storage.begin_archive_reconcile(*memory);
+  check(active_archive.code == b::MemoryCheckpointCode::cut && active_archive.cut == h::Status::busy);
   check(storage.begin_compact_archive(*memory, source, run, "foreign-candidate", "UTC").cut == h::Status::candidate_conflict);
   auto foreign = source;
   foreign.stamp.cut_id += "-wrong";
@@ -456,6 +458,27 @@ void compact_archive_stage(std::string directory) {
   auto nonexistent = std::filesystem::path(directory) / "data/core/history-outbox";
   std::error_code ec;
   check(std::filesystem::exists(nonexistent.parent_path(), ec) && !ec && !std::filesystem::exists(nonexistent, ec) && !ec);
+  auto marker = nonexistent.parent_path() / "history-layout.json";
+  {
+    std::ofstream unfinished(marker);
+    unfinished << R"({"schema_version":1,"phase":"prepared"})";
+    check(bool(unfinished));
+  }
+  auto unfinished = storage.begin_compact_archive(*memory, source, run, candidate, "UTC");
+  wait(unfinished);
+  auto old_layout = storage.take_compact_archive(unfinished.ticket);
+  check(old_layout.ready && old_layout.transport.ok() && old_layout.storage && old_layout.storage->code == archive::Code::invalid && !old_layout.staged &&
+        !std::filesystem::exists(nonexistent, ec) && !ec);
+  check(std::filesystem::remove(marker, ec) && !ec);
+  auto legacy_directory = std::filesystem::path(directory) / "data/conversation-history";
+  check(std::filesystem::create_directory(legacy_directory, ec) && !ec);
+  auto old_archive = storage.begin_compact_archive(*memory, source, run, candidate, "UTC");
+  wait(old_archive);
+  auto legacy_refused = storage.take_compact_archive(old_archive.ticket);
+  check(legacy_refused.ready && legacy_refused.transport.ok() && legacy_refused.storage && legacy_refused.storage->code == archive::Code::invalid &&
+        !legacy_refused.staged && !std::filesystem::exists(marker, ec) && !ec);
+  check(std::filesystem::remove(legacy_directory, ec) && !ec);
+
   {
     // Private fixture obstruction, not a mocked owner or synthetic receipt.
     std::ofstream obstacle(nonexistent);
@@ -494,7 +517,9 @@ void compact_archive_stage(std::string directory) {
   auto read = receiver.read(inventory.names.front());
   check(read.receipt.code == archive::Code::ok && read.records.size() == 1);
   auto authored = take<ir::Json>(ir::parse_json(read.records.front().plaintext));
-  check(authored["state"] == "prepared" && authored["operation_id"] == run && authored["source_stamp"] == source.pin.stamp && authored["records"].size() == 4);
+  check(authored["state"] == "prepared" && authored["operation_id"] == run && authored["source_stamp"] == source.pin.stamp && authored["records"].size() == 4 &&
+        authored["range_version"] == 1 && authored["range_task_version"] == 1);
+  check(std::filesystem::is_regular_file(marker, ec) && !ec);
   std::vector<std::string> contents;
   for(auto const& row : authored["records"]) {
     check(row["conversation_id"] == source.stamp.incarnation && row["archive_op_id"] == run);
@@ -528,9 +553,113 @@ void compact_archive_stage(std::string directory) {
   check(durable.ready && durable.transport.ok() && durable.reply.failure.ok() && durable.reply.sequence == 3 && storage.view().sequence == 3);
   auto stale = storage.begin_install_compact_text(*memory, source, run, candidate, document, std::string(when));
   check(!stale.installed && stale.admission.code == b::MemoryCheckpointCode::archive);
-  check(storage.close().ok());
+  // The exact current journal fence must physically be acquired before
+  // any archive effect. Another writer holding the core lock is a
+  // known not-applied busy refusal, not a retry or partial publish.
+  auto exclusive = p::directory(directory, true);
+  check(exclusive.failure.ok() && exclusive.value.valid());
+  auto locked = storage.begin_archive_reconcile(*memory);
+  wait(locked);
+  auto refused_lock = storage.take_archive_reconcile(locked.ticket);
+  check(refused_lock.ready && refused_lock.transport.ok() && refused_lock.checkpoint.code == p::Code::busy && !refused_lock.archive &&
+        storage.view().sequence == 3 && exclusive.value.close() == 0);
+  // A separate private writer advances exactly the same durable journal.
+  // The original owner has valid old in-memory membership, but its
+  // archive task must refuse the now-stale authenticated head.
+  {
+    auto external_key = p::runtime_key::resolve(directory, p::runtime_key::Policy::require_existing);
+    check(external_key.failure.ok() && external_key.key);
+    b::MemoryCheckpoint external(directory, std::move(*external_key.key), descriptors());
+    auto reading = external.begin_restore();
+    wait(reading);
+    auto fresh = external.take_restore(reading.ticket);
+    check(fresh.ready && fresh.transport.ok() && fresh.recovery && fresh.recovery->sequence == 3 && fresh.recovery->memory);
+    auto changed = fresh.recovery->memory->metadata->read();
+    changed.background_ids.push_back("private-concurrent-checkpoint");
+    check(fresh.recovery->memory->metadata->replace({changed.context_epoch, std::move(changed.background_ids), std::move(changed.receipts), {}}).code ==
+          p::memory_metadata::Code::ok);
+    auto saving = external.begin_save(*fresh.recovery->memory, "resident_checkpoint");
+    wait(saving);
+    auto saved = external.take_save(saving.ticket);
+    check(saved.ready && saved.transport.ok() && saved.reply.failure.ok() && saved.reply.sequence == 4 && external.close().ok());
+  }
+  auto obsolete = storage.begin_archive_reconcile(*memory);
+  wait(obsolete);
+  auto mismatched = storage.take_archive_reconcile(obsolete.ticket);
+  check(mismatched.ready && mismatched.transport.ok() && mismatched.checkpoint.code == p::Code::stale && !mismatched.archive && !storage.view().sequence);
+  check(storage.begin_archive_reconcile(*memory).code == b::MemoryCheckpointCode::unobserved);
+  check(archive::inventory(directory).names.size() == 1);
+  auto reread = storage.begin_restore();
+  wait(reread);
+  auto reobserved = storage.take_restore(reread.ticket);
+  check(reobserved.ready && reobserved.transport.ok() && reobserved.recovery && reobserved.recovery->sequence == 4 && reobserved.recovery->memory);
+  memory = std::move(reobserved.recovery->memory);
+  // Fail the real calendar directory operation after durable compaction.
+  // The authenticated archive stays queued; explicit subsequent join
+  // publishes exactly once from the still-current checkpoint.
+  auto calendar = std::filesystem::path(directory) / "data/conversation-history";
+  {
+    std::ofstream obstacle(calendar);
+    obstacle << "fixture calendar obstruction";
+    check(bool(obstacle));
+  }
+  auto failing = storage.begin_archive_reconcile(*memory);
+  check(failing.code == b::MemoryCheckpointCode::ok && storage.close().code == p::Code::busy &&
+        storage.begin_save(*memory, "resident_checkpoint").code == b::MemoryCheckpointCode::busy &&
+        storage.take_archive_reconcile(failing.ticket + 1).transport.code == p::Code::stale);
+  wait(failing);
+  auto failed = storage.take_archive_reconcile(failing.ticket);
+  check(failed.ready && failed.transport.ok() && failed.checkpoint.ok() && failed.archive && failed.archive->stage != archive::ReconcileStage::complete &&
+        archive::inventory(directory).names.size() == 1);
+  check(std::filesystem::remove(calendar, ec) && !ec);
+  auto publishing = storage.begin_archive_reconcile(*memory);
+  wait(publishing);
+  auto completed = storage.take_archive_reconcile(publishing.ticket);
+  if(completed.archive && completed.archive->stage != archive::ReconcileStage::complete) {
+    std::cerr << "archive reconcile stage " << static_cast<int>(completed.archive->stage) << " receipt " << static_cast<int>(completed.archive->receipt.code)
+              << '\n';
+    for(auto const& attempt : completed.archive->joined)
+      std::cerr << "archive task " << static_cast<int>(attempt.receipt.stage) << " outbox " << static_cast<int>(attempt.receipt.outbox.code) << " system "
+                << attempt.receipt.outbox.system << " ranges " << static_cast<int>(attempt.receipt.ranges.stage) << " refusal "
+                << static_cast<int>(attempt.receipt.ranges.refusal.code) << " system " << attempt.receipt.ranges.refusal.system << '\n';
+  }
+
+  check(completed.ready && completed.transport.ok() && completed.checkpoint.ok() && completed.archive &&
+        completed.archive->stage == archive::ReconcileStage::complete && completed.archive->receipt.code == archive::Code::ok &&
+        completed.archive->joined.size() == 1 && archive::inventory(directory).names.empty());
+  check(storage.take_archive_reconcile(publishing.ticket).transport.code == p::Code::stale);
+  std::vector<std::pair<std::string, std::string>> daily;
+  std::set<std::string> daily_ids;
+  for(auto const& range : header["ranges"]) {
+    auto path = range["path"].get<std::string>();
+    std::ifstream file(path);
+    check(bool(file));
+    std::string bytes{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+    daily.emplace_back(path, bytes);
+    std::size_t offset = 0;
+    while(offset < bytes.size()) {
+      auto end = bytes.find('\n', offset);
+      check(end != bytes.npos);
+      auto row = take<ir::Json>(ir::parse_json(std::string_view(bytes).substr(offset, end - offset)));
+      offset = end + 1;
+      if(row.find("type") == row.end() || row["type"] != "message") continue;
+      check(row["archive_op_id"] == run && row["conversation_id"] == source.stamp.incarnation);
+      check(daily_ids.insert(row["message_id"].get<std::string>()).second);
+    }
+  }
+  check(daily_ids == std::set<std::string>{"first-user", "first-assistant", "second-user", "second-assistant"});
+  auto repeated = storage.begin_archive_reconcile(*memory);
+  wait(repeated);
+  auto no_change = storage.take_archive_reconcile(repeated.ticket);
+  check(no_change.ready && no_change.transport.ok() && no_change.checkpoint.ok() && no_change.archive &&
+        no_change.archive->stage == archive::ReconcileStage::complete && no_change.archive->joined.empty());
+  for(auto const& [path, bytes] : daily) {
+    std::ifstream file(path);
+    check(std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()) == bytes);
+  }
+  check(storage.view().sequence == 4 && storage.close().ok());
   auto recovered = b::read_cold_restore(directory, descriptors());
-  check(recovered.code == b::ColdRestoreCode::prepared && recovered.sequence == 3 && recovered.memory && recovered.memory->records->index().keys.size() == 1 &&
+  check(recovered.code == b::ColdRestoreCode::prepared && recovered.sequence == 4 && recovered.memory && recovered.memory->records->index().keys.size() == 1 &&
         recovered.memory->cut->read().stamp == installed.cut);
   auto summary = recovered.memory->records->summary_identity();
   check(bool(summary.outcome) && summary.value.turn_id == "compact-summary" && summary.value.source_id == "compact-summary:" + run);
@@ -672,7 +801,7 @@ void persisted_dialogue(std::string directory, std::string db, std::string image
   check(key.failure.ok() && key.key);
   b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
   auto started = take<b::DialogueStarted>(consumer.finish(owner, owner.start()));
-  check(started.restored && started.sequence == 3);
+  check(started.restored && started.sequence == 4);
   check(std::holds_alternative<m::Joined>(take<m::CloseResult>(owner.configure_secret_store({directory, "fixture", "fixture-host"}))));
   check(bool(control<m::settings::Reply>(consumer, owner, m::settings::Configure{db})));
   auto committed = take<m::HostCatalogReceipt>(take<m::HostPersistedCatalogueReceipt>(owner.configure_persisted({0, query})));
@@ -692,7 +821,7 @@ void persisted_dialogue(std::string directory, std::string db, std::string image
   auto request = input(owner, 1, "third", "third question", false);
   request.policy.endpoint = binding.binding->endpoint;
   request.policy.digest = binding.binding->digest;
-  successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(std::move(request)))), 4, "private third answer");
+  successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(std::move(request)))), 5, "private third answer");
   check(owner.close().closed);
 }
 int main(int argc, char** argv) {

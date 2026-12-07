@@ -140,6 +140,22 @@ def main() -> int:
             module.write_text(lane_source.replace(before, after, 1))
             (path / lane.with_suffix(".cfg").name).write_text(f"SPECIFICATION Spec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, invariant=invariant, support_module=slot)
+        bound = SPEC / "ArchiveCheckpointFence.tla"
+        check(bound, bound.stem, support_module=slot)
+        bound_source = bound.read_text()
+        for name, before, after, invariant in (
+            ("archive_stale_head", r' /\ ~held /\ pending = head', r' /\ ~held', "FenceExact"),
+            ("archive_writer_during_effect", r'/\ ~held /\ head < 3', r'/\ head < 3', "FenceExact"),
+            ("archive_effect_without_guard", "  /\\ held\n", "  /\\ TRUE\n", "ArchiveExact"),
+        ):
+            path = work / name
+            path.mkdir()
+            assert bound_source.count(before) == 1
+            module = path / bound.name
+            module.write_text(bound_source.replace(before, after, 1))
+            (path / bound.with_suffix(".cfg").name).write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, invariant=invariant, support_module=slot)
     return 0
 
 

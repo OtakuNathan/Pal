@@ -13,7 +13,11 @@
 #include <semaphore>
 
 namespace pal::native_v1::persistence {
-using ArchiveValue = std::variant<archive_outbox::ReconcileReceipt, archive_outbox::Receipt, archive_outbox::Inventory>;
+struct BoundArchiveReceipt {
+  Failure checkpoint{};
+  std::optional<archive_outbox::ReconcileReceipt> archive{};
+};
+using ArchiveValue = std::variant<archive_outbox::ReconcileReceipt, archive_outbox::Receipt, archive_outbox::Inventory, BoundArchiveReceipt>;
 using ArchiveTaken = TypedTaken<ArchiveValue>;
 // Dedicated FF storage lane: disk fsync and mmap replay cannot stall the
 // resident or execution owner. All journal values and the scoped Lease
@@ -201,17 +205,30 @@ private:
     return admission;
   }
 
+  archive_outbox::ReconcileReceipt reconcile_archive(archive_outbox::ReconcileQuery input) {
+    if(!archive_owner_) {
+      auto found = archive_outbox::inventory(archive_root_);
+      if(found.receipt.code != archive_outbox::Code::ok) return {archive_outbox::ReconcileStage::admission, found.receipt};
+      if(found.names.empty()) return {};
+      auto status = bind_archive(false);
+      if(status.code != archive_outbox::Code::ok) return {archive_outbox::ReconcileStage::admission, status};
+    }
+    return archive_owner_->reconcile_current(std::move(input));
+  }
+
 public:
   [[nodiscard]] Admission submit_archive(archive_outbox::ReconcileQuery query) noexcept {
-    return submit_archive_effect([this, input = std::move(query)]() mutable -> archive_outbox::ReconcileReceipt {
-      if(!archive_owner_) {
-        auto found = archive_outbox::inventory(archive_root_);
-        if(found.receipt.code != archive_outbox::Code::ok) return {archive_outbox::ReconcileStage::admission, found.receipt};
-        if(found.names.empty()) return {};
-        auto status = bind_archive(false);
-        if(status.code != archive_outbox::Code::ok) return {archive_outbox::ReconcileStage::admission, status};
-      }
-      return archive_owner_->reconcile_current(std::move(input));
+    return submit_archive_effect([this, input = std::move(query)]() mutable { return reconcile_archive(std::move(input)); });
+  }
+  [[nodiscard]] Admission submit_bound_archive(std::uint64_t sequence, archive_outbox::ReconcileQuery query) noexcept {
+    return submit_archive_effect([this, sequence, input = std::move(query)]() mutable -> BoundArchiveReceipt {
+      return cell_->write([this, sequence, input = std::move(input)](Journal& journal) mutable -> BoundArchiveReceipt {
+        auto guard = journal.guard_checkpoint(sequence);
+        if(!guard.failure.ok()) return {guard.failure};
+        auto joined = reconcile_archive(std::move(input));
+        auto released = guard.value.close();
+        return {released ? Failure{Code::cleanup, released, Extent::not_applied, released} : Failure{}, std::move(joined)};
+      });
     });
   }
   [[nodiscard]] Admission submit_archive_stage(archive_outbox::Stage command) noexcept {
@@ -224,6 +241,12 @@ public:
     return submit_archive_effect([this, value = std::move(command)]() mutable {
       auto status = bind_archive(true);
       return status.code == archive_outbox::Code::ok ? archive_owner_->stage_prepared(std::move(value)) : status;
+    });
+  }
+  [[nodiscard]] Admission submit_archive_current(archive_outbox::PreparedStage command) noexcept {
+    return submit_archive_effect([this, value = std::move(command)]() mutable {
+      auto status = bind_archive(true);
+      return status.code == archive_outbox::Code::ok ? archive_owner_->stage_current(std::move(value)) : status;
     });
   }
   [[nodiscard]] Admission submit_archive_target(archive_outbox::ResetTarget command) noexcept {
