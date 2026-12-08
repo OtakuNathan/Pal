@@ -1,0 +1,118 @@
+"""Typed Portal receipts for native memory generation job persistence."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import IntEnum
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any, Protocol, cast
+
+from pal.foundation import utc_now
+from pal.foundation.native_contracts import bind_native_factory
+from pal.memory.swap_state import SwapEvent, SwapFacts, SwapLaunch, SwapPhase
+
+
+class SwapOperation(IntEnum):
+    INITIALIZE = 0
+    CREATE = 1
+    SAVE = 2
+    LOAD = 3
+    PENDING = 4
+    RESERVE = 5
+    ADVANCE = 6
+    PUBLISH = 7
+
+
+class SwapStage(IntEnum):
+    COMPLETE = 0
+    INPUT = 1
+    OPEN = 2
+    BEGIN = 3
+    SCHEMA = 4
+    READ = 5
+    STALE = 6
+    GUARD = 7
+    CANDIDATE = 8
+    WRITE = 9
+    ARCHIVE = 10
+    COMMIT = 11
+    CLEANUP = 12
+
+
+class SwapExtent(IntEnum):
+    NOT_APPLIED = 0
+    COMMITTED = 1
+    UNKNOWN = 2
+
+
+@dataclass(frozen=True, slots=True)
+class SwapReceipt:
+    stage: SwapStage
+    system: int
+    sqlite: int
+    cleanup: int
+    extent: SwapExtent
+    jobs: tuple[str, ...]
+
+
+class NativeSwapStoreError(RuntimeError):
+    def __init__(self, receipt: SwapReceipt) -> None:
+        self.receipt = receipt
+        super().__init__(f"native memory swap refused at {receipt.stage.name.lower()} "
+                         f"(system={receipt.system}, sqlite={receipt.sqlite}, cleanup={receipt.cleanup}, "
+                         f"extent={receipt.extent.name.lower()})")
+
+
+class _Module(Protocol):
+    MEMORY_SWAP_STORE_ENABLED: int
+    def memory_swap_store(self, root: str, operation: int, payload: str, stamp: str,
+                          event: int, facts: int) -> tuple[int, int, int, int, int, tuple[str, ...]]: ...
+    def memory_swap_policy(self, operation: int, phase: int, mask: int) -> int: ...
+
+
+def _mask(facts: SwapFacts) -> int:
+    return (int(facts.source_current) | int(facts.caught_up) << 1 | int(facts.fenced) << 2
+            | int(facts.published) << 3 | int(facts.indexed) << 4)
+
+
+class NativeMemorySwapStore:
+    def __init__(self, module: object) -> None:
+        declared = cast(_Module, module)
+        diagnostic = "native memory swap store contract unavailable"
+        self._call = bind_native_factory(
+            lambda: ((declared.MEMORY_SWAP_STORE_ENABLED,), declared.memory_swap_store), (1,), diagnostic)
+        self._policy = bind_native_factory(
+            lambda: ((declared.MEMORY_SWAP_STORE_ENABLED,), declared.memory_swap_policy), (1,), diagnostic)
+
+    def perform(self, root: Path, operation: SwapOperation, payload: str = "", *,
+                event: SwapEvent = SwapEvent.SNAPSHOT, facts: SwapFacts = SwapFacts()) -> tuple[dict[str, Any], ...]:
+        # The durable store derives source/current and published from its
+        # catalogue snapshot; these are provider-owned observations only.
+        provider_facts = int(facts.caught_up) | int(facts.fenced) << 1 | int(facts.indexed) << 2
+        stage, system, sqlite, cleanup, extent, jobs = self._call(
+            str(root.resolve()), int(operation), payload, utc_now(), tuple(SwapEvent).index(event), provider_facts)
+        receipt = SwapReceipt(SwapStage(stage), system, sqlite, cleanup, SwapExtent(extent), jobs)
+        read = operation in (SwapOperation.LOAD, SwapOperation.PENDING)
+        if operation is SwapOperation.LOAD and receipt.stage is SwapStage.READ and sqlite == sqlite3.SQLITE_NOTFOUND and not system and not cleanup:
+            raise ValueError(f"Unknown memory swap job: {payload}")
+        accepted_extent = (SwapExtent.NOT_APPLIED, SwapExtent.COMMITTED) if operation is SwapOperation.INITIALIZE else (
+            SwapExtent.NOT_APPLIED if read else SwapExtent.COMMITTED,)
+        if (receipt.stage is not SwapStage.COMPLETE or system or sqlite or cleanup
+                or receipt.extent not in accepted_extent):
+            raise NativeSwapStoreError(receipt)
+        if operation is not SwapOperation.PENDING and len(jobs) != (0 if operation is SwapOperation.INITIALIZE else 1):
+            raise NativeSwapStoreError(receipt)
+        return tuple(cast(dict[str, Any], json.loads(job)) for job in jobs)
+
+    def can_publish(self, phase: SwapPhase, facts: SwapFacts) -> bool:
+        result = self._policy(0, tuple(SwapPhase).index(phase), _mask(facts))
+        if result not in (0, 1):
+            raise RuntimeError("native swap publication policy returned an invalid receipt")
+        return bool(result)
+
+    def launch(self, phase: SwapPhase, facts: SwapFacts, *, paused: bool) -> SwapLaunch:
+        result = self._policy(1, tuple(SwapPhase).index(phase), _mask(facts) | int(paused) << 5)
+        if not 0 <= result < len(SwapLaunch):
+            raise RuntimeError("native swap launch policy returned an invalid receipt")
+        return tuple(SwapLaunch)[result]

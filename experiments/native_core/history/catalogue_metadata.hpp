@@ -50,7 +50,10 @@ struct Connection {
 #endif
     code = sqlite3_open_v2((path + "/memory/archive.sqlite3").c_str(), &raw, flags, nullptr);
     db.reset(raw);
-    if(code == SQLITE_OK) code = sqlite3_busy_timeout(raw, 0);
+    // WAL open/admission may contend with a concurrent catalogue writer
+    // or recovery. Bound the cold storage seam's admission wait. The write
+    // owners disable the wait once BEGIN IMMEDIATE succeeds.
+    if(code == SQLITE_OK) code = sqlite3_busy_timeout(raw, 250);
     if(code == SQLITE_OK) code = exec(raw, writable ? "PRAGMA foreign_keys=ON" : "PRAGMA query_only=ON");
     return code == SQLITE_OK;
   }
@@ -234,6 +237,7 @@ inline Receipt claim(std::string root, std::string generation, std::string provi
   auto raw = connection.db.get();
   auto code = exec(raw, "BEGIN IMMEDIATE");
   if(code != SQLITE_OK) return connection.finish(std::move(result), Stage::begin, code);
+  if((code = sqlite3_busy_timeout(raw, 0)) != SQLITE_OK) return connection.finish(std::move(result), Stage::begin, code);
   auto incoming = parse_profile(raw, json);
   if(auto* error = std::get_if<int>(&incoming)) return connection.finish(std::move(result), Stage::profile, *error);
   auto binding = read_binding(raw, generation);

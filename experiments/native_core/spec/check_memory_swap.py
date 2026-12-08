@@ -1,0 +1,73 @@
+"""Verify native generated phase relation and finite guards against the portable oracle."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+SPEC = Path(__file__).resolve().parent
+ROOT = SPEC.parents[2]
+DSL = SPEC.parent / "history"
+
+
+def compare(driver: Path) -> None:
+    from pal.memory.swap_state import SwapEvent, SwapFacts, SwapLaunch, SwapPhase, can_publish, decide_launch, reduce_swap
+    states, events, launches = tuple(SwapPhase), tuple(SwapEvent), tuple(SwapLaunch)
+    expected = []
+    for si, phase in enumerate(states):
+        for mask in range(32):
+            facts = SwapFacts(*(bool(mask & (1 << i)) for i in range(5)))
+            expected.append(f"P {si} {mask} {int(can_publish(phase, facts))} "
+                            f"{launches.index(decide_launch(phase, facts, paused=False))} "
+                            f"{launches.index(decide_launch(phase, facts, paused=True))}")
+            for ei, event in enumerate(events):
+                try:
+                    target = states.index(reduce_swap(phase, event, facts))
+                except ValueError:
+                    target = -1
+                expected.append(f"E {si} {mask} {ei} {target}")
+    actual = subprocess.check_output([str(driver), "--relation"], text=True).splitlines()
+    if expected != actual:
+        raise RuntimeError("native generated swap relation or guard parity mismatch")
+    print(f"Verified {len(actual)} exact native transition/guard observations")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--jacquard", type=Path, required=True)
+    parser.add_argument("--jar", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--driver", type=Path, required=True)
+    parser.add_argument("--cxx", default="c++")
+    args = parser.parse_args()
+    jacquard, jar, output = args.jacquard.resolve(), args.jar.resolve(), args.output.resolve()
+    expected = json.loads((ROOT / "spec/tlc-suite.json").read_text())["tool"]["sha256"]
+    if hashlib.sha256(jar.read_bytes()).hexdigest() != expected:
+        parser.error("TLC jar does not match project pin")
+    tool = jacquard / "tools/tla.py"
+    def run(*values):
+        subprocess.run([str(value) for value in values], check=True)
+    with tempfile.TemporaryDirectory(prefix="pal-memory-swap-") as work:
+        emitter = Path(work) / "phase"
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="memory_swap_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", emitter)
+        run(sys.executable, tool, "generate", "--emitter", emitter, "--output", SPEC, "--check",
+            "--terminals", '{"Complete", "Superseded"}')
+        run(sys.executable, tool, "check", "--module", SPEC / "MemorySwapPhase.tla", "--jar", jar,
+            "--output", output / "phase", "--workers", "1", "--heap", "128m", "--timeout", "60")
+    sys.path.insert(0, str(ROOT / "src"))
+    compare(args.driver.resolve())
+    # The existing generated portable relation covers the exact guard domain
+    # just compared; run the real bounded publication/recovery properties.
+    run(sys.executable, ROOT / "scripts/run_tlc.py", "--jar", jar,
+        "--case", "spec/memory/MemoryBackendSwap.cfg", "--case", "spec/memory/MemorySwapLateWriter.cfg",
+        "--case", "spec/memory/MemorySwapRecovery.cfg", "--output", output / "business")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

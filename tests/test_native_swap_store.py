@@ -1,0 +1,162 @@
+"""Native durable memory swap state and atomic publication transactions."""
+from __future__ import annotations
+
+from contextlib import closing
+from dataclasses import asdict
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import threading
+import time
+
+import pytest
+
+from pal.memory.contracts import L3CommitRequest
+from pal.memory.embedding import HashingEmbedder
+from pal.memory.native_catalogue import NativeMemoryCatalogueInitialization
+from pal.memory.native_swap_store import NativeSwapStoreError, SwapExtent, SwapOperation, SwapStage
+from pal.memory.service import MemoryService
+from pal.memory.storage import MemoryStorage
+from pal.memory.swap_state import SwapEvent, SwapPhase
+from pal.memory.swap_store import SwapStore
+from pal.plugins.l3.sqlite_vec import SQLiteVecL3Plugin
+from pal.shared.text_search import jieba_fts_text
+from tests.test_native_live_bridge import native_module  # noqa: F401
+
+
+def test_native_job_state_without_python_catalogue_or_reducer(native_module, tmp_path, monkeypatch):
+    storage = MemoryStorage(tmp_path)
+    storage.create_initial()
+    owner = NativeMemoryCatalogueInitialization(native_module)
+    storage = MemoryStorage(tmp_path, catalogue_initializer=owner)
+    def unexpected(*args, **kwargs):
+        pytest.fail("native durable job called a portable authority")
+    monkeypatch.setattr(MemoryStorage, "connection", unexpected)
+    import pal.memory.swap_store as module
+    monkeypatch.setattr(module, "reduce_swap", unexpected)
+    store = SwapStore(storage)
+    job = store.create("sqlite_vec_l3", "replacement", {}, source_generation="initial")
+    assert store.load(job.job_id) == job
+    assert store.pending() == [job]
+    # Re-attaching an existing schema while another writer holds the
+    # catalogue is read-only, not a needless writer admission.
+    with closing(sqlite3.connect(storage.catalog_path)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        assert SwapStore(storage).load(job.job_id) == job
+        with pytest.raises(NativeSwapStoreError) as failed:
+            store.advance(job, SwapEvent.SNAPSHOT)
+        assert failed.value.receipt.stage is SwapStage.BEGIN
+        assert job.phase is SwapPhase.PREPARING
+    stale = store.load(job.job_id)
+    held = threading.Event()
+    def transient_writer():
+        with closing(sqlite3.connect(storage.catalog_path)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            held.set()
+            time.sleep(0.04)
+            db.rollback()
+    competing = threading.Thread(target=transient_writer)
+    competing.start()
+    try:
+        assert held.wait(2)
+        store.advance(job, SwapEvent.SNAPSHOT)
+    finally:
+        competing.join(timeout=2)
+    assert not competing.is_alive() and job.phase is SwapPhase.COPYING
+    with pytest.raises(NativeSwapStoreError) as failed:
+        store.save(stale)
+    assert failed.value.receipt.stage is SwapStage.STALE
+    with pytest.raises(NativeSwapStoreError) as failed:
+        store.advance(job, SwapEvent.VERIFIED)
+    assert failed.value.receipt.stage is SwapStage.GUARD
+    assert store.load(job.job_id).phase is SwapPhase.COPYING
+    store.advance(job, SwapEvent.ABANDON)
+    assert store.pending() == []
+    with pytest.raises(ValueError, match="Unknown memory swap job"):
+        store.load("missing")
+
+
+@pytest.mark.parametrize("kind", ["publish", "trigger", "stale", "unfenced", "busy"])
+def test_noexcept_swap_publication_driver(tmp_path, kind):
+    build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
+    driver = Path(build) / "native_memory_swap_store_driver" if build else None
+    if driver is None or not driver.exists():
+        pytest.skip("native swap store driver not built")
+    storage = MemoryStorage(tmp_path)
+    storage.create_initial()
+    source = storage.open()
+    candidate = None
+    other = None
+    provider = SQLiteVecL3Plugin(MemoryService(), repository=source, embedder=HashingEmbedder())
+    memcheck = os.environ.get("PAL_NATIVE_SWAP_STORE_MEMCHECK") == "1"
+    try:
+        saved = provider.commit(L3CommitRequest(kind="fact", title="fixture", summary="fixture summary", search_text="fixture"))
+        # A historic revision, deliberately unrelated to live tool effects.
+        doc = json.dumps({"title": "old fixture", "summary": "old summary"})
+        source.database.execute_sql("INSERT INTO memory_revisions VALUES(?,?,?,?,?,0)",
+                                    ("fact:historical", 1, doc, "[]", "fixture"))
+        storage.pin("old-reader")
+        store = SwapStore(storage)
+        job = store.create(provider.provider_id, provider.provider_id, provider.migration_identity,
+                           source_generation="initial")
+        store.advance(job, SwapEvent.SNAPSHOT)
+        candidate = store.capture(job)
+        provider.prepare_generation(candidate)
+        store.advance(job, SwapEvent.COPIED)
+        source.freeze()
+        documents = store.catch_up(job, candidate)
+        provider.prepare_generation(candidate, tuple(documents))
+        store.verify(job, source, candidate)
+        rows = candidate.database.execute_sql("SELECT document_id,revision,document_json,successors_json,reason FROM memory_revisions WHERE archived=0").fetchall()
+        job.indexes_ready = candidate.inventory()["retryable_embeddings"] == 0
+        storage.seal(candidate)
+        if kind == "trigger":
+            with storage.connection(write=True) as db:
+                db.execute("CREATE TRIGGER fail_publish BEFORE UPDATE ON memory_head BEGIN SELECT RAISE(ABORT,'fixture'); END")
+        elif kind == "stale":
+            job.cursor += 1
+        elif kind == "unfenced":
+            source.thaw()
+        elif kind == "busy":
+            other = sqlite3.connect(storage.catalog_path)
+            other.execute("BEGIN IMMEDIATE")
+        archive = [[*row, jieba_fts_text("old fixture\nold summary\n\n")] for row in rows]
+        payload = json.dumps({"job": asdict(job), "revisions": archive, "profile_json": json.dumps(job.profile, sort_keys=True)})
+        command = [str(driver), str(tmp_path), str(int(SwapOperation.PUBLISH)), payload, "stamp", "0", "3"]
+        if memcheck:
+            command = ["valgrind", "--error-exitcode=99", "--leak-check=full",
+                       "--errors-for-leak-kinds=definite,indirect,possible", *command]
+        result = subprocess.run(command, text=True, capture_output=True, timeout=40)
+        assert result.returncode == (0 if kind == "publish" else 1), result.stderr
+        if memcheck:
+            assert "ERROR SUMMARY: 0 errors" in result.stderr
+        stage, system, sqlite, cleanup, extent = map(int, result.stdout.splitlines()[0].split())
+        assert not system and not cleanup
+        if other is not None:
+            other.close()
+            other = None
+        with storage.connection() as db:
+            archive_count = db.execute("SELECT count(*) FROM archive_records").fetchone()[0]
+            fts_count = db.execute("SELECT count(*) FROM archive_fts").fetchone()[0]
+        if kind == "publish":
+            assert stage == 0 and extent == SwapExtent.COMMITTED
+            assert archive_count == fts_count == 1
+            assert storage.current() == job.candidate_generation
+            assert store.load(job.job_id).phase is SwapPhase.COMMITTED
+            assert storage.pinned("old-reader") == "initial"
+            with closing(storage.open(read_only=True)) as mounted:
+                assert mounted.get_document(saved.document_id) is not None
+        else:
+            assert stage and sqlite and extent == SwapExtent.NOT_APPLIED
+            assert storage.current() == "initial" and archive_count == fts_count == 0
+            assert store.load(job.job_id).phase is SwapPhase.READY
+    finally:
+        if other is not None:
+            other.close()
+        if source.owns_write_fence:
+            source.thaw()
+        if candidate is not None:
+            candidate.close()
+        source.close()

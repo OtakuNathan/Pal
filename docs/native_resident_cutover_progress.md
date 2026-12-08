@@ -8149,3 +8149,53 @@ contract mypy passed. Existing MemoryBackendSwap/Recovery positive and
 LateWriter negative TLC cases pass; no new lifecycle topology.
 Full resident release and 20 existing production construction sites still
 remain. No deployment or remote CI.
+
+
+### Native Memory generation swap job owner and atomic publication
+
+The Native catalogue now admits the durable swap store before provisioning.
+The existing provider-side facade consumes one typed Portal contract for
+job create/load/pending/progress save, candidate reservation, transition and
+publication. Phase topology comes from the Jacquard MemorySwapPhase
+declaration. The actual Native reducer consumes the generated relation
+and explicit runtime guards, not a parallel handwritten phase table.
+Launch and pre-publication policy queries use the same Native guards.
+The durable modification uses one writer transaction, validates the exact
+old phase and stable job identity/profile, and publishes the actual returned
+job only after commit; a progress save cannot invent a transition.
+Existing-schema admission uses a read observation, avoiding competing
+unnecessary writer transactions; pending returns one consistent snapshot.
+
+The publication owner rechecks the actual ready row, source head, physical
+source fence/cursor and candidate identity, holds the candidate's existing
+reader/writer exclusion locks, and updates revision archive/FTS, generation
+retirement, head, provider/profile settings, reviewed Dreaming status and
+committed job in one catalogue transaction. The committed-state receipt is read back from the actual row before
+settling commit, not synthesized by the Python caller.
+The provider retains SQLite-specific snapshot/replay, content/embedding
+verification, lexical tokenization and sealing before publication; this
+change does not claim native orchestration of those effects. The cold
+synchronous SQLite calls release the GIL. Actual concurrent fixture runs
+revealed transient WAL recovery/read and writer admission contention;
+the final implementation allows at most 250 ms at admission, disables
+waiting once a writer transaction has begun, and never replays a write.
+The existing portable path and its reducer remain independent.
+
+The generated Jacquard model and topology check pass; 2816 exact finite
+transition/guard observations match the existing portable reducer,
+including all boolean guard combinations and both launch pause values.
+The existing MemoryBackendSwap/Recovery TLC positives and LateWriter
+negative passed. The actual Portal extension and no-exception
+driver rebuilt. 36 actual native and portable swap regressions passed,
+including concurrent changes, precommit failure/resume, lost commit
+acknowledgement, indexing failure, cancellation, restart, later generation
+supersession, and reviewed Dreaming publication. The native job test
+poisons the Python SQL/reducer, checks stale saves/illegal transitions,
+held and transient writer contention, and read-only schema attachment.
+Twelve no-exception publication and catalogue metadata cases ran under
+Memcheck on the final drivers with zero definite/indirect/possible loss
+or memory errors. An additional 240 focused catalogue, startup,
+generation, L3, Dreaming and architecture cases passed (nine existing
+croniter deprecation warnings). Strict binding and domain mypy passed.
+Full independent resident, provider data effects and release gates remain
+open; no production activation or remote CI.

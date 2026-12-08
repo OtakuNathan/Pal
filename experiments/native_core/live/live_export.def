@@ -1247,6 +1247,14 @@ BEGIN_CALLABLE_GROUP(claim_memory_generation_profile)
     DECL_CALLABLE(::pal::native_v1::memory::metadata::Receipt, std::string, std::string, std::string, std::string)
 END_CALLABLE_GROUP
 
+BEGIN_CALLABLE_GROUP(memory_swap_store)
+    DECL_CALLABLE(::pal::native_v1::memory::swap::Receipt, std::string, unsigned, std::string, std::string, unsigned, unsigned)
+END_CALLABLE_GROUP
+
+BEGIN_CALLABLE_GROUP(memory_swap_policy)
+    DECL_CALLABLE(int, unsigned, unsigned, unsigned)
+END_CALLABLE_GROUP
+
 BEGIN_CALLABLE_GROUP(initialize_memory_catalogue)
     DECL_CALLABLE(::pal::native_v1::memory::catalogue::Receipt, std::string)
 END_CALLABLE_GROUP

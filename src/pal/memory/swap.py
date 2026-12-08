@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 from pal.foundation.diagnostics import exception_report
 from pal.memory.backend_contracts import SqliteGenerationPort
 from pal.memory.repository import MemoryDurableRepository
-from pal.memory.swap_state import PRECOMMIT_PHASES, SwapEvent, SwapLaunch, SwapPhase, can_wake, decide_launch
+from pal.memory.swap_state import PRECOMMIT_PHASES, SwapEvent, SwapLaunch, SwapPhase, can_wake
 from pal.memory.generation_maintenance import BACKEND_SLEEP_NOTICE, GenerationMaintenance
 from pal.memory.swap_store import SwapJob, SwapStore
 from pal.foundation.workers import join_owned_task, run_worker
@@ -97,7 +97,7 @@ class MemorySwapManager:
         if job.job_id in self.tasks or job.job_id in self._pausing:
             return
         facts = store.facts(job)
-        decision = decide_launch(job.phase, facts, paused=job.paused and not resume)
+        decision = store.launch_decision(job, facts, paused=job.paused and not resume)
         if decision is SwapLaunch.IGNORE:
             return
         if decision is SwapLaunch.SUPERSEDE:

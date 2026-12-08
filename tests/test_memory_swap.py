@@ -21,11 +21,19 @@ from pal.memory.capabilities import register_with_core as register_memory
 from pal.plugins.l3.capabilities import register_with_core as register_l3
 from pal.plugins.l3.sqlite_vec import SQLiteVecL3Plugin
 from tests.core_factory import build_core
+from tests.test_native_live_bridge import native_module  # noqa: F401
 
 
-@pytest.fixture
-def swap_runtime(tmp_path):
-    storage = MemoryStorage(tmp_path)
+@pytest.fixture(params=["portable", "native"])
+def swap_runtime(tmp_path, request):
+    if request.param == "native":
+        from pal.memory.native_catalogue import NativeMemoryCatalogueInitialization
+        from pal.memory.native_generation import NativeMemoryGeneration
+        module = request.getfixturevalue("native_module")
+        storage = MemoryStorage(tmp_path, catalogue_initializer=NativeMemoryCatalogueInitialization(module),
+                                generation_owner=NativeMemoryGeneration(module))
+    else:
+        storage = MemoryStorage(tmp_path)
     storage.create_initial()
     core = build_core()
     memory = MemoryService()

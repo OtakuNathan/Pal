@@ -13,7 +13,8 @@ import pal.memory.change_capture as change_capture
 from pal.memory.repository import MemoryDurableRepository
 from pal.memory.embedding_space import read_space
 from pal.memory.storage import MemoryStorage
-from pal.memory.swap_state import SwapEvent, SwapFacts, SwapPhase, can_publish, reduce_swap
+from pal.memory.swap_state import SwapEvent, SwapFacts, SwapPhase, SwapLaunch, can_publish, decide_launch, reduce_swap
+from pal.memory.native_swap_store import SwapOperation
 
 
 @dataclass
@@ -42,6 +43,10 @@ class SwapJob:
 class SwapStore:
     def __init__(self, storage: MemoryStorage):
         self.storage = storage
+        self.native = storage.catalogue_initializer.swap_store if storage.catalogue_initializer is not None else None
+        if self.native is not None:
+            self.native.perform(storage.root.parent, SwapOperation.INITIALIZE)
+            return
         with storage.connection(write=True) as connection:
             connection.execute("""CREATE TABLE IF NOT EXISTS memory_swap_jobs (
                 job_id TEXT PRIMARY KEY, phase TEXT NOT NULL, source_generation TEXT NOT NULL,
@@ -51,6 +56,8 @@ class SwapStore:
                *, source_generation: str) -> SwapJob:
         job = SwapJob(f"swap_{uuid4().hex}", source_provider, target_provider,
                       source_generation, profile=dict(profile))
+        if self.native is not None:
+            return self._job(self.native.perform(self.storage.root.parent, SwapOperation.CREATE, self._encode(job))[0])
         with self.storage.connection(write=True) as connection:
             head = connection.execute("SELECT generation_id FROM memory_head WHERE singleton=1").fetchone()[0]
             if head != source_generation:
@@ -62,16 +69,30 @@ class SwapStore:
         return job
 
     @staticmethod
+    def _encode(job: SwapJob) -> str:
+        return json.dumps(asdict(job), ensure_ascii=False)
+
+    @staticmethod
+    def _job(value: dict[str, Any]) -> SwapJob:
+        value["phase"] = SwapPhase(value["phase"])
+        return SwapJob(**value)
+
+    @staticmethod
     def _save(connection: sqlite3.Connection, job: SwapJob) -> None:
         connection.execute("INSERT OR REPLACE INTO memory_swap_jobs VALUES (?,?,?,?,?,?)", (
             job.job_id, job.phase.value, job.source_generation, job.candidate_generation,
             json.dumps(asdict(job), ensure_ascii=False), utc_now()))
 
     def save(self, job: SwapJob) -> None:
+        if self.native is not None:
+            self.native.perform(self.storage.root.parent, SwapOperation.SAVE, self._encode(job))
+            return
         with self.storage.connection(write=True) as connection:
             self._save(connection, job)
 
     def load(self, job_id: str) -> SwapJob:
+        if self.native is not None:
+            return self._job(self.native.perform(self.storage.root.parent, SwapOperation.LOAD, job_id)[0])
         with self.storage.connection() as connection:
             row = connection.execute("SELECT state_json FROM memory_swap_jobs WHERE job_id=?", (job_id,)).fetchone()
         if row is None:
@@ -81,6 +102,8 @@ class SwapStore:
         return SwapJob(**value)
 
     def pending(self) -> list[SwapJob]:
+        if self.native is not None:
+            return [self._job(value) for value in self.native.perform(self.storage.root.parent, SwapOperation.PENDING)]
         with self.storage.connection() as connection:
             ids = [row[0] for row in connection.execute(
                 "SELECT job_id FROM memory_swap_jobs WHERE phase NOT IN ('complete','superseded') ORDER BY updated_at")]
@@ -95,7 +118,17 @@ class SwapStore:
                          bool(source is not None and source.owns_write_fence),
                          bool(job.candidate_generation and head == job.candidate_generation), indexed)
 
+    def launch_decision(self, job: SwapJob, facts: SwapFacts, *, paused: bool) -> SwapLaunch:
+        if self.native is not None:
+            return self.native.launch(job.phase, facts, paused=paused)
+        return decide_launch(job.phase, facts, paused=paused)
+
     def advance(self, job: SwapJob, event: SwapEvent, source: MemoryDurableRepository | None = None, *, indexed: bool = False) -> None:
+        if self.native is not None:
+            receipt = self._job(self.native.perform(self.storage.root.parent, SwapOperation.ADVANCE, self._encode(job),
+                                                     event=event, facts=self.facts(job, source, indexed=indexed))[0])
+            job.phase, job.error = receipt.phase, receipt.error
+            return
         job.phase = reduce_swap(job.phase, event, self.facts(job, source, indexed=indexed))
         job.error = ""
         self.save(job)
@@ -103,16 +136,18 @@ class SwapStore:
     def capture(self, job: SwapJob) -> MemoryDurableRepository:
         job.candidate_generation = f"gen_{uuid4().hex}"
         path = self.storage.path(job.candidate_generation)
-        with self.storage.connection(write=True) as connection:
-            connection.execute("INSERT INTO generations VALUES (?,?,NULL,NULL,0)", (job.candidate_generation, utc_now()))
-            self._save(connection, job)
+        if self.native is not None:
+            self.native.perform(self.storage.root.parent, SwapOperation.RESERVE, self._encode(job))
+        else:
+            with self.storage.connection(write=True) as connection:
+                connection.execute("INSERT INTO generations VALUES (?,?,NULL,NULL,0)", (job.candidate_generation, utc_now()))
+                self._save(connection, job)
         job.cursor = change_capture.snapshot(self.storage.path(job.source_generation), path)
         # A snapshot can contain a source fence from a competing publication.
         # The candidate is private; source-current CAS still controls publication.
         with closing(sqlite3.connect(path)) as connection, connection:
             connection.execute("UPDATE memory_generation_guard SET writable=1 WHERE singleton=1")
-        with self.storage.connection(write=True) as connection:
-            self._save(connection, job)
+        self.save(job)
         return self.storage.open(job.candidate_generation)
 
     def catch_up(self, job: SwapJob, candidate: MemoryDurableRepository) -> set[str]:
@@ -139,7 +174,11 @@ class SwapStore:
         self.advance(job, SwapEvent.VERIFIED, source)
 
     def publish(self, job: SwapJob, source: MemoryDurableRepository, candidate: MemoryDurableRepository) -> None:
-        if not can_publish(job.phase, self.facts(job, source)) or not job.verified_digest:
+        if source.generation_id != job.source_generation or candidate.generation_id != job.candidate_generation:
+            raise RuntimeError("Memory publication repository identity differs from the declared job")
+        facts = self.facts(job, source)
+        allowed = self.native.can_publish(job.phase, facts) if self.native is not None else can_publish(job.phase, facts)
+        if not allowed or not job.verified_digest:
             raise RuntimeError("Memory candidate is not authorized to publish")
         self._verify_space(job, candidate)
         if (change_capture.content_digest(source.database.connection()) != job.source_digest
@@ -148,6 +187,23 @@ class SwapStore:
         revisions = candidate.database.execute_sql("SELECT document_id,revision,document_json,successors_json,reason FROM memory_revisions WHERE archived=0").fetchall()
         job.indexes_ready = candidate.inventory()["retryable_embeddings"] == 0
         self.storage.seal(candidate)
+        if self.native is not None:
+            from pal.shared.text_search import jieba_fts_text
+            rows = []
+            for row in revisions:
+                # The backend retains the lexical tokenizer. Native owns
+                # deletion/identity checks and the atomic archive write.
+                try:
+                    doc = json.loads(row[2])
+                    body = jieba_fts_text("\n".join(str(doc.get(key) or "") for key in ("title", "summary", "search_text", "rendered"))) if isinstance(doc, dict) else None
+                except (TypeError, ValueError):
+                    body = None
+                rows.append([*row, body])
+            payload = json.dumps({"job": asdict(job), "revisions": rows,
+                                  "profile_json": json.dumps(job.profile, sort_keys=True)}, ensure_ascii=False)
+            receipt = self._job(self.native.perform(self.storage.root.parent, SwapOperation.PUBLISH, payload, facts=facts)[0])
+            job.phase = receipt.phase
+            return
         with self.storage.connection(write=True) as connection:
             head = connection.execute("SELECT generation_id FROM memory_head WHERE singleton=1").fetchone()[0]
             phase = connection.execute("SELECT phase FROM memory_swap_jobs WHERE job_id=?", (job.job_id,)).fetchone()[0]

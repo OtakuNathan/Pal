@@ -317,8 +317,11 @@ Profile claim uses a native writer transaction with an exact empty-profile
 precondition, verifies the resulting row and returns its actual profile
 with a separate commit extent. Missing private bindings retain their
 existing absent/default semantics. Native queries do not create catalogue
-files, and lock contention or invalid persisted profile data refuses
-instead of falling back to Python. The legacy storage and provider-specific
+files. These synchronous cold storage calls release the GIL and allow
+a bounded 250 ms SQLite admission wait for transient WAL/lock contention;
+after acquiring a writer transaction the wait is disabled. An occupied
+writer or invalid persisted profile refuses instead of falling back to
+Python. The legacy storage and provider-specific
 repository retain their independent implementations.
 
 On Native startup and built-in SQLite L3 attachment, abandoned generation
@@ -334,7 +337,19 @@ implementation remains authoritative.
 
 Backend changes use Memory-owned generation migration and catalog CAS, with
 transactional change capture, a final write fence, stable references and deferred
-indexing. Provider identities are qualified by the L3 domain and validated before
+indexing. On the Native adapter the durable swap job store owns the generated
+Jacquard phase relation, runtime guards, job schema/reservation/capture of
+persisted progress and the atomic catalogue publication. Existing-schema
+admission and pending-job observation are read-only snapshots. A job cannot
+replace its phase through a plain progress save. Native publication checks
+the exact persisted ready job, source head, physical source fence/cursor and
+unpublished private candidate while holding the candidate's existing ownership
+locks; archive rows, retired/current generation identities, binding/settings,
+Dreaming receipt and committed job phase settle in one database transaction.
+The provider still performs snapshot/replay, content-digest/embedding verification,
+lexical tokenization and candidate sealing. The portable store retains its
+independent oracle. No invocation or external provider authority is added.
+ Provider identities are qualified by the L3 domain and validated before
 module publication. Plugin cleanup preserves the committed selection. Dreaming and
 backend migration share `GenerationMaintenance`, the production generation reducer,
 and the single `SwapStore.publish` transaction. Semantic review may transform a

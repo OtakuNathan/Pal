@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Protocol, cast
 
 from pal.foundation.native_contracts import bind_native_factory
+from pal.memory.native_swap_store import NativeMemorySwapStore
 
 
 class CatalogueStage(IntEnum):
@@ -128,6 +129,7 @@ class NativeMemoryCatalogueInitialization:
         self._claim = bind_native_factory(
             lambda: ((declared.MEMORY_CATALOGUE_METADATA_ENABLED,), declared.claim_memory_generation_profile),
             (1,), metadata_diagnostic)
+        self.swap_store = NativeMemorySwapStore(module)
 
     def initialize(self, root: Path) -> CatalogueReceipt:
         stage, system, sqlite, cleanup, extent, wal, head = self._initialize(str(root.resolve()))
