@@ -21,15 +21,20 @@ class _NativeLexerPort(Protocol):
 class NativeCommandLexer:
     def __init__(self, module: object) -> None:
         port = cast(_NativeLexerPort, module)
-        if port.CONTROL_LEXER_ENABLED != 1:
+        try:
+            admitted = (port.CONTROL_LEXER_ENABLED, port.is_control_candidate,
+                        port.lex_control_text, port.lex_explicit_control)
+        except AttributeError as error:
+            raise RuntimeError("native human-control lexer unavailable") from error
+        if admitted[0] != 1 or not all(callable(method) for method in admitted[1:]):
             raise RuntimeError("native human-control lexer unavailable")
-        self._port = port
+        _, self._candidate, self._text, self._explicit = admitted
 
     def candidate(self, text: str, explicit_slash: bool) -> bool:
-        return self._port.is_control_candidate(text, explicit_slash)
+        return self._candidate(text, explicit_slash)
 
     def text(self, text: str) -> _Command | None:
-        return self._port.lex_control_text(text)
+        return self._text(text)
 
     def explicit(self, name: str, argv: tuple[str, ...], raw: str) -> _Command:
-        return self._port.lex_explicit_control((name, argv, raw))
+        return self._explicit((name, argv, raw))

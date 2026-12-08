@@ -23,13 +23,16 @@ PluginHost with its explicit L3 dependency, rather than by backend inspection in
 Bootstrap. Configuration RPC receives the live operation registry; each resident
 module contributes its own operations.
 
-Native-profile cold composition binds the required passive owner bundle
-(`NativePassiveOwners`) before memory storage reconciliation. Configuration,
-identity, channel directory and route, registries (including a separate
-native roster for configuration operations), and passive memory state
-are transferred as the same object identities into their consuming facades.
-Checklist and hub buffer factories retain the admitted constructor rather
-than probing the module again on future creation. This is a passive ABI
+Native-profile cold startup binds the required passive owner bundle
+(`NativePassiveOwners`) before public provisioning. Configuration, channel
+directory and route, registries (including human-control grammar/routes
+and a separate native roster for configuration operations), and passive
+memory state are transferred as the same object identities into their
+consuming facades. The identity SQLite owner is opened only after
+provisioning using its already admitted constructor. Checklist, identity
+and hub buffer factories retain the admitted constructor; native command
+lexing retains its exact admitted methods rather than probing the module
+again on future creation or parsing. This is a passive ABI
 boundary, not the complete independent resident bootstrap; remaining
 business owner composition is tracked in the cutover plan.
 
@@ -50,7 +53,7 @@ transactions. Explicit experimental pilots retain their declared selection;
 this is not yet independent Native LLM or resident composition.
 
 `NativeStartupSelection` transfers the one selected ABI inventory and
-already-bound persistence, Prompt, History and Model data owners across
+already-bound persistence, Prompt, History, passive and Model data owners across
 provisioning into composition. Both public startup and direct composition
 use this same entry, with no second owner selection. The selected History
 table and model data contract are created without opening provider access

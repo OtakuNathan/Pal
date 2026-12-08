@@ -173,9 +173,14 @@ def test_actual_native_runtime_app_consumes_one_admitted_persistence_bundle(nati
     ("HISTORY_CONVERSATION_STAMPS_ENABLED", "conversation stamp owner contract unavailable"),
     ("MODEL_SETTINGS_STORE_ENABLED", "model data contract unavailable: settings_store"),
     ("MODEL_CACHE_CONFIGURATION_ENABLED", "model data contract unavailable: cache_configuration"),
+    ("RESIDENT_IDENTITY_ENABLED", "native resident identity owner unavailable"),
+    ("RUNTIME_CONFIG_OWNER_ENABLED", "native runtime configuration owner contract unavailable"),
+    ("CONTROL_LEXER_ENABLED", "native human-control lexer unavailable"),
+    ("CONTROL_ROUTES_ENABLED", "native human-control routes unavailable"),
+    ("PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED", "memory metadata owner contract unavailable"),
     ("MODEL_SERVICE_ENABLED", "requires the complete model service declaration"),
 ])
-def test_public_startup_rejects_incomplete_history_and_model_before_provisioning(
+def test_public_startup_rejects_incomplete_data_owners_before_provisioning(
         native_module, tmp_path, monkeypatch, existing_database, field, diagnostic):
     from pal.runtime_app import open_runtime
     from pal.wizard import WizardService
@@ -188,7 +193,7 @@ def test_public_startup_rejects_incomplete_history_and_model_before_provisioning
     monkeypatch.setattr(native_module, field, 0)
 
     def unexpected(*args, **kwargs):
-        pytest.fail("provisioning entered without required History/Model ABI")
+        pytest.fail("provisioning entered without required native data ABI")
 
     monkeypatch.setattr(WizardService, "provision_runtime", unexpected)
     monkeypatch.setattr(WizardService, "provision_stub_runtime", unexpected)
@@ -204,6 +209,7 @@ def test_public_startup_rejects_incomplete_history_and_model_before_provisioning
 def test_open_runtime_selects_and_binds_data_owners_only_once(native_module, tmp_path, monkeypatch):
     from pal.bootstrap import native_startup
     from pal.bootstrap.native_history import NativeHistoryBindings
+    from pal.bootstrap.native_passive import NativePassiveOwners
     from pal.llm.native_model_service import NativeModelDataContract, NativeModelHost
     from pal.runtime_app import open_runtime
 
@@ -223,6 +229,14 @@ def test_open_runtime_selects_and_binds_data_owners_only_once(native_module, tmp
         monkeypatch.setattr(native_startup, "select_native_profile", unexpected)
         monkeypatch.setattr(NativeHistoryBindings, "bind", staticmethod(unexpected))
         monkeypatch.setattr(NativeModelDataContract, "bind", staticmethod(unexpected))
+        monkeypatch.setattr(NativePassiveOwners, "bind", staticmethod(unexpected))
+        # Actual identity construction occurs only after provisioning,
+        # through the captured constructor and not this mutable declaration.
+        monkeypatch.setattr(native_module, "ResidentIdentity", None)
+        monkeypatch.setattr(native_module, "RESIDENT_IDENTITY_ENABLED", 0)
+        monkeypatch.setattr(native_module, "RuntimeConfiguration", None)
+        for field in ("is_control_candidate", "lex_control_text", "lex_explicit_control", "HumanControlRoutes"):
+            monkeypatch.setattr(native_module, field, None)
         return selection
 
     def capture_host(self, module, **kwargs):
@@ -240,6 +254,15 @@ def test_open_runtime_selects_and_binds_data_owners_only_once(native_module, tmp
             assert handle.native_profile is selection.profile
             assert handle.native_persistence is selection.persistence
             assert handle.core.context.prompt_layout is selection.prompt_layout
+            assert handle.native_configuration is selection.passive.configuration
+            assert handle.core.context.port_registry is selection.passive.ports
+            assert handle.core.context.module_registry is selection.passive.modules
+            assert handle.channel_runtime.native_user_route is selection.passive.user_route
+            assert handle.core.context.native_control_routes is selection.passive.control_routes
+            assert handle.control_plane.lexer is selection.passive.control_lexer
+            assert selection.passive.control_lexer.candidate("/model", False)
+            assert selection.passive.control_lexer.text("/model")[0] == "model"
+            assert handle.identity_service.get_persona() is not None
             assert handle.memory_service.l1_store.turns is selection.history.turns
             assert handle.memory_service.history_owner_factory is selection.history.history_owner_factory
             assert handle.core.context.module_registry.require(

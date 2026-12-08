@@ -7930,3 +7930,32 @@ TLC models and 92 expected mutant counterexamples. No new lifecycle
 state machine. 20 old production source sites, independent timer
 composition and full production run remain open. No live deployment or
 remote CI.
+
+### Admit all passive startup owners before provisioning
+
+The one NativeStartupSelection now also carries the actual passive
+configuration, module/lifecycle/publication and configuration rosters,
+native human-control lexer and routes, route/hub directory, memory
+policy owners and detached checklist/identity factories. Nothing
+opens the identity database before provisioning. The exact retained
+identity constructor opens the existing database after provisioning,
+before memory recovery/migration, without rereading its declaration.
+The same configuration snapshot and passive owner instances reach the
+consumers. Native human command lexing binds its three declared
+callables once; registry method validation uses explicit typed
+members instead of dynamic access. The existing Python extension
+callbacks and portable runtime behavior are unchanged.
+
+20 public negative startup cases cover incomplete model, History,
+configuration, identity, memory and human-control declarations in
+new and existing roots. They all refuse before wizard provisioning.
+An actual Native startup deliberately removes the original constructor
+and lexer module attributes after binding; consumers still receive
+the exact admitted objects and identity is opened and read correctly.
+142 focused startup, identity, registry, channel, lexer/control and
+boundary cases passed. Contract mypy (120 files) and strict mypy for
+five changed owner-binding files passed. The dynamic access inventory
+falls from 31 to 30 unreviewed existing occurrences, zero new ones
+and no whitelist changes. No C++ state machine changed, no deployment
+or remote CI. 20 production source sites and independent full
+resident composition remain open.

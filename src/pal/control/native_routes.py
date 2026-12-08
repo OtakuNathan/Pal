@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 from enum import IntEnum
 from typing import Callable, Protocol, cast
 from pal.control.native_lexer import NativeCommandLexer
+from pal.foundation.native_contracts import bind_native_factory
 
 from pal.control.contracts import CommandRegistryStatus, ControlCommandSpec, ControlInteractionSpec
 
@@ -47,10 +48,15 @@ class BoundControlRoute:
 class NativeControlRoutes:
     def __init__(self, module: object) -> None:
         port = cast(_ModulePort, module)
-        if port.CONTROL_ROUTES_ENABLED != 2:
-            raise RuntimeError("native human-control routes unavailable")
-        self._owner = port.HumanControlRoutes(2)
-        if not all(callable(getattr(self._owner, method, None)) for method in ("command_catalogue", "project_panel", "status")):
+        factory = bind_native_factory(lambda: ((port.CONTROL_ROUTES_ENABLED,), port.HumanControlRoutes),
+                                      (2,), "native human-control routes unavailable")
+        self._owner = factory(2)
+        try:
+            methods = (self._owner.install, self._owner.withdraw, self._owner.resolve, self._owner.matches,
+                       self._owner.command_catalogue, self._owner.project_panel, self._owner.status)
+        except AttributeError as error:
+            raise RuntimeError("native human-control command catalogue unavailable") from error
+        if not all(callable(method) for method in methods):
             raise RuntimeError("native human-control command catalogue unavailable")
         self._payloads: dict[int, tuple[tuple[ControlRouteKind, object], ...]] = {}
         self.generation = 0

@@ -1,6 +1,7 @@
 """Thin Portal facade for the complete native resident identity owner."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol, cast
 
@@ -29,11 +30,16 @@ class IdentityModule(Protocol):
 class NativeIdentityService:
     native_prompt_supported = True
 
-    def __init__(self, module: object, database: Path) -> None:
+    @staticmethod
+    def bind_factory(module: object) -> Callable[[str], IdentityBinding]:
         native = cast(IdentityModule, module)
-        factory = bind_native_factory(lambda: ((native.RESIDENT_IDENTITY_ENABLED,), native.ResidentIdentity),
-                                      (1,), "native resident identity owner unavailable")
-        owner = factory(str(database.resolve()))
+        return bind_native_factory(lambda: ((native.RESIDENT_IDENTITY_ENABLED,), native.ResidentIdentity),
+                                   (1,), "native resident identity owner unavailable")
+
+    def __init__(self, module: object, database: Path, *,
+                 factory: Callable[[str], IdentityBinding] | None = None) -> None:
+        admitted = factory if factory is not None else self.bind_factory(module)
+        owner = admitted(str(database.resolve()))
         NativeIdentityRepository._unpack(owner.status(), committed=False)
         self._owner: IdentityBinding | None = owner
 
@@ -73,3 +79,14 @@ class NativeIdentityService:
 
     def close(self) -> None:
         self._owner = None
+
+
+def native_identity_service_factory(module: object) -> Callable[[Path], NativeIdentityService]:
+    # Only this declaration is admitted before provisioning. Opening the
+    # actual SQLite owner remains an explicit construction after provisioning.
+    constructor = NativeIdentityService.bind_factory(module)
+
+    def build(database: Path) -> NativeIdentityService:
+        return NativeIdentityService(module, database, factory=constructor)
+
+    return build

@@ -154,10 +154,8 @@ def compose_runtime(
     prompt_layout = _native_startup.prompt_layout if _native_startup is not None else None
     history_bindings = _native_startup.history if _native_startup is not None else None
     model_data_contract = _native_startup.model_data if _native_startup is not None else None
-    passive = None
-    if native_module is not None:
-        from pal.bootstrap.native_passive import NativePassiveOwners
-        passive = NativePassiveOwners.bind(native_module, registration.runtime.runtime_root, registration.runtime.db_path)
+    passive = _native_startup.passive if _native_startup is not None else None
+    native_identity = passive.identity_factory(registration.runtime.db_path) if passive is not None else None
     native_configuration = passive.configuration if passive is not None else None
     config = (RuntimeConfig(runtime_root=registration.runtime.runtime_root, **native_configuration.values())
               if native_configuration is not None else RuntimeConfig.load(registration.runtime.runtime_root))
@@ -171,7 +169,7 @@ def compose_runtime(
     from pal.core.main_context import MainContext
     from pal.execution.backend import build_execution_runtime
     identity_service: IdentityServicePort = (
-        passive.identity if passive is not None else IdentityService(IdentityRepository())
+        native_identity if native_identity is not None else IdentityService(IdentityRepository())
     )
     if native_core:
         logging.getLogger(__name__).info("native resident composition %s", asdict(native_profile))
@@ -340,11 +338,10 @@ def compose_runtime(
         runtime_root=registration.runtime.runtime_root,
         services=plugin_services,
     )
-    if native_core:
-        from pal.control.native_lexer import NativeCommandLexer
-        from pal.control.native_routes import NativeControlRoutes, NativeCommandRegistry
-        control_lexer = NativeCommandLexer(native_module)
-        control_routes = NativeControlRoutes(native_module)
+    if passive is not None:
+        from pal.control.native_routes import NativeCommandRegistry
+        control_lexer = passive.control_lexer
+        control_routes = passive.control_routes
         control_plane = ControlPlane(registry=NativeCommandRegistry(control_routes, control_lexer),
                                      lexer=control_lexer)
         context.native_control_routes = control_routes

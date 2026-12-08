@@ -111,11 +111,27 @@ def test_native_bootstrap_selects_durable_route_owner(native_module, tmp_path, m
     for variable in _PILOTS.values():
         monkeypatch.delenv(variable, raising=False)
 
-    bundles = []
-    bind = NativePassiveOwners.bind
+    from pal.bootstrap import native_passive
 
-    def capture(module, root, database):
-        bundle = bind(module, root, database)
+    bundles = []
+    identities = []
+    bind = NativePassiveOwners.bind
+    bind_identity = native_passive.native_identity_service_factory
+
+    def capture_identity(module):
+        factory = bind_identity(module)
+
+        def build(database):
+            identity = factory(database)
+            identities.append(identity)
+            return identity
+
+        return build
+
+    monkeypatch.setattr(native_passive, "native_identity_service_factory", capture_identity)
+
+    def capture(module, root):
+        bundle = bind(module, root)
         bundles.append(bundle)
         return bundle
 
@@ -156,7 +172,7 @@ def test_native_bootstrap_selects_durable_route_owner(native_module, tmp_path, m
             bundle = bundles[0]
             runtime = handle.channel_runtime
             assert handle.native_configuration is bundle.configuration
-            assert handle.identity_service is bundle.identity
+            assert len(identities) == 1 and handle.identity_service is identities[0]
             assert runtime.native_hub_directory is bundle.hubs
             assert runtime.native_user_route is bundle.user_route
             assert handle.memory_service.metadata_state is bundle.memory_metadata

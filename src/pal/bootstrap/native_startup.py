@@ -7,6 +7,7 @@ from pathlib import Path
 from types import ModuleType
 
 from pal.bootstrap.native_history import NativeHistoryBindings
+from pal.bootstrap.native_passive import NativePassiveOwners
 from pal.bootstrap.native_persistence import NativePersistenceBindings
 from pal.core.native_backend import load_native_extension
 from pal.core.native_profile import NativeCompositionProfile, select_native_profile
@@ -23,6 +24,7 @@ class NativeStartupSelection:
     prompt_layout: NativePromptLayout | None
     history: NativeHistoryBindings
     model_data: NativeModelDataContract | None
+    passive: NativePassiveOwners
 
     @classmethod
     def bind(cls, root: Path, module: ModuleType, profile: NativeCompositionProfile) -> NativeStartupSelection:
@@ -36,7 +38,8 @@ class NativeStartupSelection:
             raise RuntimeError("native resident requires the complete model service declaration")
         model_data = (NativeModelDataContract.bind(module, required=profile.mode == "default")
                       if profile.model else None)
-        return cls(canonical, module, profile, persistence, layout, history, model_data)
+        passive = NativePassiveOwners.bind(module, canonical)
+        return cls(canonical, module, profile, persistence, layout, history, model_data, passive)
 
     @classmethod
     def select(cls, root: Path) -> NativeStartupSelection:
