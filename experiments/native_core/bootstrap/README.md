@@ -341,7 +341,23 @@ Explicit user controls: `/think` reads effort and `/think <level>`
 commits effort, `/model` lists committed endpoints and
 `/model <endpoint> <level>` requests switch advice, `/confirm` consumes
 the current one-use advice ticket, `/compact` requests explicit
-compaction and `/quit` closes. Compact-required advice can grant a
+compaction, `/reset` offers a one-use 60-second reset confirmation,
+`/reset confirm <request_id>` consumes it, and `/quit` closes.
+The reset offer is bound to the exact durable checkpoint and epoch,
+invalidated by other human input, and cannot be triggered by model
+output. Reopening the same current offer renews its lifetime. Fresh
+authenticated absence returns an already-empty receipt. A confirmed
+durable reset prepares a new native auxiliary graph and uses the
+existing native reset storage transaction; only the verified durable
+successor permits Memory/auxiliary publication. The next ordinary turn
+uses the newly read cold identity and no retired history. If the
+checkpoint committed but archive publication failed, the CLI reports
+the committed sequence and failed readiness, closes the graph, and
+the next startup must join archive debt before admitting another turn.
+The independent host uses the same UTC default for local archive
+operations.
+
+Compact-required advice can grant a
 separate explicit portable-handoff confirmation, not direct selection.
 No implicit compact, retry or selection. Unknown slash commands are
 refused, and no model tool surface exists. All business lifecycle

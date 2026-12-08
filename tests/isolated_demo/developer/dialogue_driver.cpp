@@ -1303,7 +1303,19 @@ int main(int argc, char** argv) {
     {
       b::DialogueOwner owner(directory, key(), passive_descriptors(), 4);
       auto started = take<b::DialogueStarted>(consumer.finish(owner, owner.start()));
-      check(!started.restored && started.sequence == 0 && owner.close().closed);
+      check(!started.restored && started.sequence == 0);
+      auto offer = take<b::DialogueResetOffer>(owner.offer_reset());
+      check(offer.sequence == 0 && take<b::DialogueResetOffer>(owner.offer_reset()).ticket == offer.ticket);
+      auto foreign = offer.ticket;
+      ++foreign.sequence;
+      check(take<b::DialogueFault>(owner.reset({foreign, "reset-foreign", "UTC"})).code == b::DialogueCode::advice_required);
+      check(!owner.cancel_reset_offer());
+      check(take<b::DialogueFault>(owner.reset({offer.ticket, "reset-cancelled", "UTC"})).code == b::DialogueCode::advice_required);
+      offer = take<b::DialogueResetOffer>(owner.offer_reset());
+      auto reset = take<b::DialogueResetReport>(owner.reset({offer.ticket, "reset-empty", "UTC"}));
+      check(reset.ready && reset.already_empty && !reset.published && reset.checkpoint == 0 && !reset.storage);
+      check(take<b::DialogueFault>(owner.reset({offer.ticket, "reset-repeat", "UTC"})).code == b::DialogueCode::advice_required);
+      check(take<pr::EpochObservation>(owner.epoch()).cold() && owner.close().closed);
     }
     private_head(directory, false, true, true);
     {

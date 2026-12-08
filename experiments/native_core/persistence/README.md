@@ -287,7 +287,9 @@ The old graph remains intact up to the positive durable receipt. The
 enclosing resident must publish the matching fresh auxiliary owners
 together with the returned Memory graph. This is not the corrupt-head
 operator reset, and it neither executes commands nor bypasses confirmation.
-The human control entry still needs to consume this native contract.
+The independent native human control entry consumes this contract only
+after its exact one-use reset confirmation. It publishes the matching
+fresh auxiliary graph and refuses further ingress on a failed join.
 
 The full `check_resident_journal.py` gate includes the reset topology
 and receipt safety model. For a focused check:

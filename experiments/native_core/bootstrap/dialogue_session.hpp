@@ -26,7 +26,9 @@ enum class HumanError {
   fixed_prompt,
   turn_prepare,
   turn_wait,
-  turn
+  turn,
+  reset_prepare,
+  reset_wait
 };
 struct HumanControlEvidence {
   std::optional<DialogueControlReceipt> receipt;
@@ -44,13 +46,20 @@ struct HumanFailed {
 struct HumanCompactRefused {
   DialogueFault fault;
 };
+struct HumanResetOffered {
+  std::string request_id;
+  std::uint64_t sequence;
+};
+struct HumanResetRefused {
+  DialogueFault fault;
+};
 struct HumanAdvice {
   DialogueControlReceipt receipt;
   bool direct, compact;
 };
 using HumanReply = std::variant<HumanEmpty, HumanQuit, HumanRefused, HumanFailed, HumanCompactRefused, HumanAdvice, model::HostCatalogueEffortReadReceipt,
                                 model::HostCatalogueEffortReceipt, model::HostCatalogueViewReceipt, model::HostSelectionReceipt, DialogueCompactReport,
-                                DialogueHandoffReport, DialogueTurn>;
+                                DialogueHandoffReport, DialogueTurn, HumanResetOffered, HumanResetRefused, DialogueResetReport>;
 
 struct HumanSessionOptions {
   std::uint64_t fallback_output, context_margin;

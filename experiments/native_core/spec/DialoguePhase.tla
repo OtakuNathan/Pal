@@ -4,8 +4,8 @@
 
 VARIABLES state, event
 
-States == {"Boot", "Restoring", "RestoreReconciling", "Ready", "Controlling", "Preparing", "Opening", "Observing", "Joining", "Saving", "HandoffChecking", "CompactBinding", "CompactPreparing", "CompactOpening", "CompactObserving", "CompactJoining", "OpaqueDriving", "OpaqueObserving", "OpaqueJoining", "OpaqueFinishing", "CompactArchiving", "CompactSaving", "CompactReconciling", "HandoffAdvising", "HandoffSelecting", "Faulted", "Closed"}
-Events == {"Restore", "Restored", "ReconcileRestored", "Control", "Begin", "Measure", "Open", "Observe", "Join", "Save", "CheckHandoff", "BindCompact", "MeasureCompact", "OpenCompact", "ObserveCompact", "JoinCompact", "DriveOpaque", "ObserveOpaque", "JoinOpaque", "FinishOpaque", "ArchiveCompact", "SaveCompact", "ReconcileCompact", "AdviseHandoff", "SelectHandoff", "Finish", "Fault", "Close"}
+States == {"Boot", "Restoring", "RestoreReconciling", "Ready", "Controlling", "Resetting", "Preparing", "Opening", "Observing", "Joining", "Saving", "HandoffChecking", "CompactBinding", "CompactPreparing", "CompactOpening", "CompactObserving", "CompactJoining", "OpaqueDriving", "OpaqueObserving", "OpaqueJoining", "OpaqueFinishing", "CompactArchiving", "CompactSaving", "CompactReconciling", "HandoffAdvising", "HandoffSelecting", "Faulted", "Closed"}
+Events == {"Restore", "Restored", "ReconcileRestored", "Control", "Reset", "Begin", "Measure", "Open", "Observe", "Join", "Save", "CheckHandoff", "BindCompact", "MeasureCompact", "OpenCompact", "ObserveCompact", "JoinCompact", "DriveOpaque", "ObserveOpaque", "JoinOpaque", "FinishOpaque", "ArchiveCompact", "SaveCompact", "ReconcileCompact", "AdviseHandoff", "SelectHandoff", "Finish", "Fault", "Close"}
 AllowedTerminals == {"Closed"}
 
 Init == state = "Boot" /\ event = "NONE"
@@ -16,6 +16,9 @@ Next ==
   \/ /\ state = "Restoring" /\ state' = "RestoreReconciling" /\ event' = "ReconcileRestored"
   \/ /\ state = "RestoreReconciling" /\ state' = "Ready" /\ event' = "Restored"
   \/ /\ state = "RestoreReconciling" /\ state' = "Faulted" /\ event' = "Fault"
+  \/ /\ state = "Ready" /\ state' = "Resetting" /\ event' = "Reset"
+  \/ /\ state = "Resetting" /\ state' = "Ready" /\ event' = "Finish"
+  \/ /\ state = "Resetting" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "Ready" /\ state' = "Controlling" /\ event' = "Control"
   \/ /\ state = "Controlling" /\ state' = "Ready" /\ event' = "Finish"
   \/ /\ state = "Controlling" /\ state' = "Faulted" /\ event' = "Fault"

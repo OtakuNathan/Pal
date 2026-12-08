@@ -67,7 +67,9 @@ enum class DialogueOperation {
   compact_reconcile,
   handoff_check,
   handoff_advice,
-  handoff_select
+  handoff_select,
+  reset_offer,
+  reset_commit
 };
 struct DialogueTicket {
   std::uint64_t session{}, sequence{};
@@ -166,8 +168,23 @@ struct DialogueHandoffReport {
   std::optional<model::HostSelectionReceipt> selection;
   std::optional<DialogueFault> failure;
 };
-using DialogueStep =
-    std::variant<DialogueWait, DialogueStarted, DialogueTurn, DialogueFault, DialogueControlReceipt, DialogueCompactReport, DialogueHandoffReport>;
+// One-use human reset advice, bound to the current durable observation.
+struct DialogueResetOffer {
+  DialogueTicket ticket;
+  std::uint64_t sequence;
+};
+struct DialogueResetInput {
+  DialogueTicket offer;
+  std::string operation, timezone;
+};
+struct DialogueResetReport {
+  bool ready = false, published = false, already_empty = false;
+  std::optional<std::uint64_t> checkpoint;
+  std::optional<DialogueFault> failure;
+  std::optional<persistence::ResetStorageReceipt> storage;
+};
+using DialogueStep = std::variant<DialogueWait, DialogueStarted, DialogueTurn, DialogueFault, DialogueControlReceipt, DialogueCompactReport,
+                                  DialogueHandoffReport, DialogueResetReport>;
 struct DialogueInput {
   std::string turn, message, text, timestamp, response_id, boundary;
   prompt::EpochObservation epoch;
@@ -212,6 +229,9 @@ public:
   [[nodiscard]] DialogueStep begin(DialogueInput);
   [[nodiscard]] std::variant<prompt::CompactProjection, DialogueFault> capture_compact();
   [[nodiscard]] DialogueStep compact(DialogueCompactInput);
+  [[nodiscard]] std::variant<DialogueResetOffer, DialogueFault> offer_reset();
+  [[nodiscard]] std::optional<DialogueFault> cancel_reset_offer();
+  [[nodiscard]] DialogueStep reset(DialogueResetInput);
   // This separate explicit user entry cannot be reached through model
   // output. The existing native host executes the actual settings CAS.
   [[nodiscard]] DialogueStep control(DialogueControlInput);

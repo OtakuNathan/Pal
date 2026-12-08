@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 
-@pytest.mark.parametrize("control", ["effort", "model", "handoff", "responses", "anthropic", "gemini"])
+@pytest.mark.parametrize("control", ["effort", "model", "handoff", "responses", "anthropic", "gemini", "reset"])
 def test_ordinary_dialogue_legacy_oracle(tmp_path, control):
     legacy = os.environ.get("PAL_NATIVE_CATALOGUE_LEGACY_ROOT")
     build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
@@ -190,7 +190,7 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control):
         # The explicit settings command must not generate. Both runtimes
         # then close and reopen the same private storage.
         lines = ["first private question",
-                 "/think high" if control == "effort" else f"/model {target}",
+                 "/think high" if control == "effort" else "/reset" if control == "reset" else f"/model {target}",
                  "second private question"]
         legacy_first = old("dialogue", lines)
         legacy_second = old("dialogue", ["third private question"])
@@ -248,24 +248,34 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control):
                 receive("ready")
                 send(lines[0])
                 receive("reply")
-                send(f"/model {target} high")
-                advice = receive("advice")
-                if compacting:
-                    assert advice["compact_required"] and advice["compact_confirmable"] and not advice["confirmable"], advice
+                if control == "reset":
+                    send("/reset")
+                    advice = receive("reset_confirmation")
+                    assert advice["checkpoint"] == 1 and len(requests) == 1
+                    assert settings(new_root) == expected_settings("fixture-offline", "off")
+                    send("/reset confirm " + advice["request_id"])
+                    result = receive("reset")
+                    assert result["ready"] and result["published"] and result["checkpoint"] == 2
+                    assert len(requests) == 1 and settings(new_root) == expected_settings("fixture-offline", "off")
                 else:
-                    assert advice["confirmable"] and not advice["compact_required"], advice
-                assert len(requests) == 1
-                assert settings(new_root) == expected_settings("fixture-offline", "off")
-                send("/confirm")
-                if compacting:
-                    assert receive("selected") == {"event": "selected", "endpoint": target,
-                                                   "effort": "high", "compact_checkpoint": 2}
-                    assert len(requests) == 2
-                else:
-                    assert receive("selected") == {"event": "selected", "endpoint": target, "effort": "high"}
+                    send(f"/model {target} high")
+                    advice = receive("advice")
+                    if compacting:
+                        assert advice["compact_required"] and advice["compact_confirmable"] and not advice["confirmable"], advice
+                    else:
+                        assert advice["confirmable"] and not advice["compact_required"], advice
                     assert len(requests) == 1
-                assert settings(new_root)["active_llm_endpoint_id"] == target
-                assert settings(new_root)[f"think_level:{target}"] == "high"
+                    assert settings(new_root) == expected_settings("fixture-offline", "off")
+                    send("/confirm")
+                    if compacting:
+                        assert receive("selected") == {"event": "selected", "endpoint": target,
+                                                       "effort": "high", "compact_checkpoint": 2}
+                        assert len(requests) == 2
+                    else:
+                        assert receive("selected") == {"event": "selected", "endpoint": target, "effort": "high"}
+                        assert len(requests) == 1
+                    assert settings(new_root)["active_llm_endpoint_id"] == target
+                    assert settings(new_root)[f"think_level:{target}"] == "high"
                 send(lines[2])
                 receive("reply")
                 send("/quit")
@@ -284,12 +294,12 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control):
         second = native(["third private question"])
         assert [event["text"] for event in first + second if event["event"] == "reply"] == list(answers.values())
         assert first[-1]["event"] == second[-1]["event"] == "closed"
-        assert second[0]["restored"] and second[0]["checkpoint"] == (3 if compacting else 2)
+        assert second[0]["restored"] and second[0]["checkpoint"] == (3 if compacting or control == "reset" else 2)
         expected_models = ["offline", "offline", target_model, target_model] if compacting else ["offline"] * 3
         assert len(requests) == len(expected_models) and all(not body.get("tools") for body in requests)
         assert [body["model"] for body in legacy_requests] == [body["model"] for body in requests] == expected_models
         assert settings(old_root) == settings(new_root) == expected_settings(
-            "fixture-offline" if control == "effort" else target, "high")
+            "fixture-offline" if control in ("effort", "reset") else target, "off" if control == "reset" else "high")
         print(f"{control}: legacy/native generations={len(legacy_requests)}/{len(requests)}, "
               f"read-only counts={len(legacy_counts)}/{len(count_requests)}")
         for i, (previous, current) in enumerate(zip(legacy_requests, requests, strict=True)):
@@ -303,6 +313,18 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control):
             assert transcript(requests[-1]) == [
                 ("user", "second private question"), ("assistant", "second private answer"),
                 ("user", "third private question")]
+        elif control == "reset":
+            assert "Soft reset complete" in json.dumps(legacy_first["frames"][1])
+            assert transcript(requests[1]) == [("user", "second private question")]
+            assert transcript(requests[-1]) == [
+                ("user", "second private question"), ("assistant", "second private answer"),
+                ("user", "third private question")]
+            for root in (old_root, new_root):
+                rows = [json.loads(line) for file in (root / "data/conversation-history").glob("*.jsonl")
+                        for line in file.read_text().splitlines()]
+                archived = [row for row in rows if row.get("type") == "message"]
+                assert sum("first private question" in json.dumps(row) for row in archived) == 1
+                assert sum("first private answer" in json.dumps(row) for row in archived) == 1
         else:
             assert transcript(requests[-1]) == [
                 ("user", "first private question"), ("assistant", "first private answer"),

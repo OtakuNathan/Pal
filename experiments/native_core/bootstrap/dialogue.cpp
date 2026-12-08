@@ -6,6 +6,7 @@
 #include "../prompt/switch_projection.hpp"
 #include "pal_native/model_host_port.hpp"
 #include <atomic>
+#include <chrono>
 #include <limits>
 #define SM_DEF "dialogue_phase.inc"
 #include "jacquard/machine.hpp"
@@ -86,6 +87,13 @@ class DialogueOwner::Impl {
   std::unique_ptr<PassiveCheckpointPlan> passive_plan_;
   std::unique_ptr<PassiveCheckpointModules> passive_modules_;
   std::optional<DialogueFault> graph_fault_;
+  struct ResetPermit {
+    DialogueResetOffer offer;
+    pr::EpochObservation epoch;
+    std::chrono::steady_clock::time_point expires;
+  };
+  std::optional<ResetPermit> reset_offer_;
+  std::unique_ptr<PassiveCheckpointModules> reset_candidate_;
   std::variant<PassiveContributions, DialogueFault> capture_modules() {
     if(!passive_modules_) return fault(DialogueCode::invariant);
     auto captured = passive_modules_->capture();
@@ -796,7 +804,7 @@ class DialogueOwner::Impl {
     // graph; the resident phase still fences ingress until reconciliation.
     memory_ = std::make_unique<execution::OwnerCell<ColdMemory>>(std::move(*memory));
     passive_modules_ = std::get<std::unique_ptr<PassiveCheckpointModules>>(std::move(modules));
-    passive_plan_.reset();
+    // Keep the immutable plan for explicitly confirmed fresh graphs.
     // A validated current native checkpoint can settle crash-left archive
     // debt before admitting any new user request. Legacy/synthesized cut
     // migration has its own explicitly selected cold path.
@@ -867,6 +875,7 @@ public:
   std::variant<m::HostCatalogReceipt, DialogueFault> configure(m::HostCatalogUpdate input) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(phase_.state() != S::Ready || pending_) return fault(DialogueCode::busy);
+    reset_offer_.reset();
     // The independent owner only accepts fully bound catalogue entries.
     // A turn cannot supply or replace its endpoint configuration.
     input.require_bound_sources = true;
@@ -878,6 +887,7 @@ public:
   std::variant<m::HostPersistedCatalogueReceipt, DialogueFault> configure_persisted(m::HostPersistedCatalogueQuery input) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(phase_.state() != S::Ready || pending_) return fault(DialogueCode::busy);
+    reset_offer_.reset();
     advice_.reset();
     auto receipt = model_->configure_persisted_catalogue(std::move(input));
     if(settings_bound_) settings_observed_ = false;
@@ -886,6 +896,7 @@ public:
   std::variant<m::CloseResult, DialogueFault> configure_secret_store(security::SecretStoreSetup input) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(phase_.state() != S::Ready || pending_) return fault(DialogueCode::busy);
+    reset_offer_.reset();
     return model_->configure_secrets(std::move(input));
   }
   std::variant<pr::EpochObservation, DialogueFault> epoch() {
@@ -905,9 +916,88 @@ public:
     if(auto* failure = std::get_if<pr::EpochFailure>(&captured)) return fault(DialogueCode::prompt, *failure);
     return std::get<pr::CompactProjection>(std::move(captured));
   }
+  std::variant<DialogueResetOffer, DialogueFault> offer_reset() {
+    if(!on_owner()) return fault(DialogueCode::wrong_owner);
+    if(phase_.state() != S::Ready || pending_ || turn_ || compact_ || handoff_) return fault(DialogueCode::busy);
+    auto current = journal_->view();
+    if(current.code != MemoryCheckpointCode::ok || !current.sequence) return fault(DialogueCode::storage);
+    auto observed = epoch();
+    if(auto* failed = std::get_if<DialogueFault>(&observed)) return std::move(*failed);
+    auto epoch_value = std::get<pr::EpochObservation>(std::move(observed));
+    auto now = std::chrono::steady_clock::now();
+    if(reset_offer_ && reset_offer_->expires > now && reset_offer_->offer.sequence == *current.sequence && reset_offer_->epoch.same(epoch_value)) {
+      reset_offer_->expires = now + std::chrono::seconds(60);
+      return reset_offer_->offer;
+    }
+    if(!available_ticket()) return fault(DialogueCode::exhausted);
+    advice_.reset();
+    DialogueResetOffer offer{{session_, next_++, DialogueOperation::reset_offer}, *current.sequence};
+    reset_offer_.emplace(ResetPermit{offer, std::move(epoch_value), now + std::chrono::seconds(60)});
+    return offer;
+  }
+  std::optional<DialogueFault> cancel_reset_offer() {
+    if(!on_owner()) return fault(DialogueCode::wrong_owner);
+    reset_offer_.reset();
+    return {};
+  }
+  DialogueStep reset(DialogueResetInput input) {
+    if(!on_owner()) return fault(DialogueCode::wrong_owner);
+    if(phase_.state() != S::Ready || pending_ || turn_ || compact_ || handoff_ || reset_candidate_) return fault(DialogueCode::busy);
+    if(!reset_offer_ || reset_offer_->offer.ticket != input.offer) return fault(DialogueCode::advice_required);
+    auto permit = std::move(*reset_offer_);
+    reset_offer_.reset();
+    if(permit.expires <= std::chrono::steady_clock::now()) return fault(DialogueCode::stale);
+    auto current = journal_->view();
+    auto observed = epoch();
+    auto* epoch_value = std::get_if<pr::EpochObservation>(&observed);
+    if(current.code != MemoryCheckpointCode::ok || current.sequence != permit.offer.sequence || !epoch_value || !permit.epoch.same(*epoch_value))
+      return fault(DialogueCode::stale);
+    if(!valid_identity(input.operation) || !valid_identity(input.timezone) || input.operation.size() > 256) return fault(DialogueCode::invalid);
+    advice_.reset();
+    if(!permit.offer.sequence) {
+      // Authenticated absence is already a fresh complete graph.
+      if(!epoch_value->cold()) return fault(DialogueCode::invariant);
+      return DialogueResetReport{true, false, true, 0};
+    }
+    if(!available_ticket()) return fault(DialogueCode::exhausted);
+    if(!passive_plan_) return fault(DialogueCode::invariant);
+    auto prepared = passive_plan_->restore({}, false);
+    if(auto* failed = std::get_if<PassiveModuleFault>(&prepared)) return fault(DialogueCode::module_state, std::move(*failed));
+    auto fresh = std::get<std::unique_ptr<PassiveCheckpointModules>>(std::move(prepared));
+    auto captured = fresh->capture();
+    if(auto* failed = std::get_if<PassiveModuleFault>(&captured)) return fault(DialogueCode::module_state, std::move(*failed));
+    auto offered = memory_->write([&](ColdMemory& state) {
+      return journal_->begin_reset(state, std::move(input.operation), std::move(input.timezone), std::get<PassiveContributions>(std::move(captured)));
+    });
+    auto submitted = storage_operation<E::Reset>(DialogueOperation::reset_commit, offered);
+    if(auto* failed = std::get_if<DialogueFault>(&submitted)) return std::move(*failed);
+    reset_candidate_ = std::move(fresh);
+    return std::get<DialogueWait>(std::move(submitted));
+  }
+  DialogueStep reset_joined(MemoryResetJoin joined) {
+    if(!reset_candidate_) return fault(DialogueCode::invariant);
+    DialogueResetReport report;
+    report.storage = std::move(joined.receipt);
+    if(report.storage && report.storage->saved && report.storage->saved->failure.ok() && report.storage->saved->changed)
+      report.checkpoint = report.storage->saved->sequence;
+    if(joined.transport.ok() && joined.replacement && report.checkpoint) {
+      // Storage has positively authenticated the successor. Publish both
+      // owning values in the same resident callback, with no reentry.
+      memory_ = std::make_unique<execution::OwnerCell<ColdMemory>>(std::move(*joined.replacement));
+      passive_modules_ = std::move(reset_candidate_);
+      report.published = true;
+      report.ready =
+          report.storage->phase == p::ResetCommitMachine::State::Done && report.storage->reconciled && p::reset_archive_complete(*report.storage->reconciled);
+    }
+    reset_candidate_.reset();
+    if(!report.ready) report.failure = joined.transport.ok() ? fault(DialogueCode::storage) : fault(DialogueCode::storage, joined.transport);
+    if(!(report.ready ? phase_.dispatch<E::Finish>() : phase_.dispatch<E::Fault>())) return fault(DialogueCode::invariant);
+    return report;
+  }
   DialogueStep compact(DialogueCompactInput input) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(phase_.state() != S::Ready || pending_ || turn_ || compact_) return fault(DialogueCode::busy);
+    reset_offer_.reset();
     if(!available_ticket()) return fault(DialogueCode::exhausted);
     if(!settings_bound_ || !settings_observed_) return fault(DialogueCode::settings_unobserved);
     if(!valid_identity(input.run) || input.run.size() > 256 || !valid_identity(input.timestamp) || !valid_identity(input.timezone) || !input.timeout_ms ||
@@ -932,6 +1022,7 @@ public:
   DialogueStep begin(DialogueInput input) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(phase_.state() != S::Ready || pending_ || turn_) return fault(DialogueCode::busy);
+    reset_offer_.reset();
     if(!available_ticket()) return fault(DialogueCode::exhausted);
     if(settings_bound_ && !settings_observed_) return fault(DialogueCode::settings_unobserved);
     if(!valid_identity(input.turn) || !valid_identity(input.message) || !valid_identity(input.response_id) || !ir::valid_utf8(input.text) ||
@@ -1038,6 +1129,7 @@ public:
   DialogueStep control(DialogueControlInput input) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(phase_.state() != S::Ready || pending_ || turn_) return fault(DialogueCode::busy);
+    reset_offer_.reset();
     if(auto* confirm = std::get_if<DialogueConfirmSelection>(&input); confirm && advice_ && advice_->ticket == confirm->advice && advice_->handoff)
       return confirm_handoff(std::move(*confirm));
     std::optional<SwitchIntent> proposal;
@@ -1268,6 +1360,12 @@ public:
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(!exact(ticket)) return fault(DialogueCode::stale);
     if(auto* local = std::get_if<std::uint64_t>(&pending_->local)) {
+      if(ticket.operation == DialogueOperation::reset_commit) {
+        auto value = journal_->take_reset(*local);
+        if(!value.ready) return value.transport.ok() ? DialogueStep(pending_->wait) : DialogueStep(fault(DialogueCode::storage, value.transport));
+        pending_.reset();
+        return reset_joined(std::move(value));
+      }
       if(ticket.operation == DialogueOperation::restore) {
         auto value = journal_->take_restore(*local);
         if(!value.ready) return value.transport.ok() ? DialogueStep(pending_->wait) : DialogueStep(fault(DialogueCode::storage, value.transport));
@@ -1392,7 +1490,8 @@ public:
   DialogueClose close() {
     if(!on_owner()) return {false, fault(DialogueCode::wrong_owner)};
     if(phase_.state() == S::Closed) return {true, {}};
-    if(pending_ || starting_ || turn_ || compact_ || handoff_ || (phase_.state() != S::Boot && phase_.state() != S::Ready && phase_.state() != S::Faulted))
+    if(pending_ || starting_ || turn_ || compact_ || handoff_ || reset_candidate_ ||
+       (phase_.state() != S::Boot && phase_.state() != S::Ready && phase_.state() != S::Faulted))
       return {false, fault(DialogueCode::busy)};
     if(model_) {
       auto joined = model_->shutdown();
@@ -1410,6 +1509,7 @@ public:
       }
       journal_.reset();
     }
+    reset_offer_.reset();
     passive_modules_.reset();
     passive_plan_.reset();
     memory_.reset();
@@ -1431,6 +1531,9 @@ std::variant<m::CloseResult, DialogueFault> DialogueOwner::configure_secret_stor
 std::variant<pr::EpochObservation, DialogueFault> DialogueOwner::epoch() { return impl_->epoch(); }
 std::variant<pr::CompactProjection, DialogueFault> DialogueOwner::capture_compact() { return impl_->capture_compact(); }
 DialogueStep DialogueOwner::compact(DialogueCompactInput input) { return impl_->compact(std::move(input)); }
+std::variant<DialogueResetOffer, DialogueFault> DialogueOwner::offer_reset() { return impl_->offer_reset(); }
+std::optional<DialogueFault> DialogueOwner::cancel_reset_offer() { return impl_->cancel_reset_offer(); }
+DialogueStep DialogueOwner::reset(DialogueResetInput input) { return impl_->reset(std::move(input)); }
 DialogueStep DialogueOwner::begin(DialogueInput input) { return impl_->begin(std::move(input)); }
 DialogueStep DialogueOwner::control(DialogueControlInput input) { return impl_->control(std::move(input)); }
 DialogueStep DialogueOwner::advance(DialogueTicket ticket) { return impl_->advance(ticket); }

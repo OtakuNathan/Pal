@@ -59,6 +59,7 @@ public:
       return {};
     return std::move(projected.prompt);
   }
+  void install_reset(identity::PromptText value) { current_ = std::move(value); }
   void retire_cold() {
     if(owner_) current_ = {};
   }
@@ -93,7 +94,7 @@ std::optional<std::string> identifier() {
   return result;
 }
 
-enum class Command : std::uint64_t { confirm = 1, quit, compact, think, model };
+enum class Command : std::uint64_t { confirm = 1, quit, compact, think, model, reset };
 template <class T> T* receipt(HumanControlEvidence& result) { return result.receipt ? std::get_if<T>(&result.receipt->value) : nullptr; }
 HumanControlEvidence control(DialogueOwner& owner, DialogueJoiner& joiner, DialogueControlInput input) {
   auto step = joiner.finish(owner, owner.control(std::move(input)));
@@ -120,6 +121,11 @@ class HumanDialogueSession::Impl {
   control::RouteRegistry routes_;
   std::uint64_t generation_ = 0, mount_ = 0;
   std::optional<std::pair<DialogueTicket, bool>> confirmation_;
+  struct PendingReset {
+    std::string request;
+    DialogueTicket ticket;
+  };
+  std::optional<PendingReset> reset_confirmation_;
   bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
   m::policy::Request policy() const {
     return {options_.fallback_output, {}, {}, {}, ir::ThinkingSelection::configured, {m::policy::Configured::unresolved, {}}};
@@ -130,6 +136,51 @@ class HumanDialogueSession::Impl {
     return {std::move(value), {}, advice ? "" : "pal:resident", "", ""};
   }
   m::budget::Limits limits() const { return {0, 0, 0, options_.context_margin, 0, 0, false, false, false, true}; }
+
+  std::optional<DialogueFault> clear_reset(DialogueOwner& owner) {
+    reset_confirmation_.reset();
+    return owner.cancel_reset_offer();
+  }
+  HumanReply reset_control(DialogueOwner& owner, DialogueJoiner& joiner, std::vector<std::string> args) {
+    confirmation_.reset();
+    if(args.empty()) {
+      auto offered = owner.offer_reset();
+      if(auto* rejected = std::get_if<DialogueFault>(&offered)) return HumanResetRefused{std::move(*rejected)};
+      auto offer = std::get<DialogueResetOffer>(offered);
+      if(!reset_confirmation_ || reset_confirmation_->ticket != offer.ticket) {
+        auto id = identifier();
+        if(!id) {
+          auto cleanup = clear_reset(owner);
+          return HumanFailed{HumanError::reset_prepare, {}, std::move(cleanup)};
+        }
+        reset_confirmation_.emplace(PendingReset{"reset_" + std::move(*id), offer.ticket});
+      }
+      return HumanResetOffered{reset_confirmation_->request, offer.sequence};
+    }
+    if(args.size() != 2) return HumanRefused{HumanRefusal::unknown_command};
+    for(auto& ch : args[0])
+      if(ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch + ('a' - 'A'));
+    if(args[0] != "confirm") return HumanRefused{HumanRefusal::unknown_command};
+    if(!reset_confirmation_ || reset_confirmation_->request != args[1]) return HumanRefused{HumanRefusal::no_confirmation};
+    auto permit = std::move(*reset_confirmation_);
+    reset_confirmation_.reset();
+    // Validate the next cold prompt before accepting a destructive context
+    // change. A warm epoch may still use its existing committed profile.
+    auto profile = identity_->read();
+    if(!profile) {
+      if(auto cleanup = clear_reset(owner)) return HumanFailed{HumanError::reset_prepare, {}, std::move(cleanup)};
+      return HumanRefused{HumanRefusal::identity_profile};
+    }
+    auto submitted = owner.reset({permit.ticket, std::move(permit.request), "UTC"});
+    if(auto* rejected = std::get_if<DialogueFault>(&submitted)) return HumanResetRefused{std::move(*rejected)};
+    auto step = joiner.finish(owner, std::move(submitted));
+    if(!step) return HumanFailed{HumanError::reset_wait};
+    if(auto* rejected = std::get_if<DialogueFault>(&*step)) return HumanFailed{HumanError::reset_wait, {}, std::move(*rejected)};
+    auto* report = std::get_if<DialogueResetReport>(&*step);
+    if(!report) return HumanFailed{HumanError::reset_wait};
+    if(report->ready && (report->published || report->already_empty)) identity_->install_reset(std::move(*profile));
+    return std::move(*report);
+  }
 
   HumanReply confirm(DialogueOwner& owner, DialogueJoiner& joiner, std::string now) {
     if(!confirmation_) return HumanRefused{HumanRefusal::no_confirmation};
@@ -255,7 +306,8 @@ public:
                                      {K::command, "quit", static_cast<std::uint64_t>(Command::quit)},
                                      {K::command, "compact", static_cast<std::uint64_t>(Command::compact)},
                                      {K::command, "think", static_cast<std::uint64_t>(Command::think)},
-                                     {K::command, "model", static_cast<std::uint64_t>(Command::model)}}});
+                                     {K::command, "model", static_cast<std::uint64_t>(Command::model)},
+                                     {K::command, "reset", static_cast<std::uint64_t>(Command::reset)}}});
     if(mounted.code != execution::GateCode::ok || !mounted.mount) return false;
     mount_ = mounted.mount;
     generation_ = generation;
@@ -266,6 +318,7 @@ public:
     if(phase_.state() == S::Closed) return true;
     if(mount_ && routes_.withdraw(mount_).code != execution::GateCode::ok) return false;
     confirmation_.reset();
+    reset_confirmation_.reset();
     mount_ = generation_ = 0;
     identity_.reset();
     return phase_.dispatch<E::Close>();
@@ -281,6 +334,7 @@ private:
   HumanReply dispatch(DialogueOwner& owner, DialogueJoiner& joiner, HumanLine input) {
     if(input.text.size() > 1024 * 1024 || !ir::valid_utf8(input.text) || input.text.find('\0') != input.text.npos) {
       confirmation_.reset();
+      if(auto cleanup = clear_reset(owner)) return HumanFailed{HumanError::reset_prepare, {}, std::move(cleanup)};
       return HumanFailed{HumanError::invalid_input};
     }
     if(input.text.empty()) return HumanEmpty{};
@@ -292,9 +346,12 @@ private:
       auto pin = routes_.resolve({control::RouteKind::command, std::move(command.name)});
       if(pin.code != execution::GateCode::ok || pin.mount != mount_) {
         confirmation_.reset();
+        if(auto cleanup = clear_reset(owner)) return HumanFailed{HumanError::reset_prepare, {}, std::move(cleanup)};
         return HumanRefused{HumanRefusal::unknown_command};
       }
       auto kind = static_cast<Command>(pin.slot);
+      if(kind == Command::reset) return reset_control(owner, joiner, std::move(args));
+      if(auto cleanup = clear_reset(owner)) return HumanFailed{HumanError::reset_prepare, {}, std::move(cleanup)};
       if(kind == Command::confirm && args.empty()) return confirm(owner, joiner, std::move(*now));
       confirmation_.reset();
       switch(kind) {
@@ -316,6 +373,7 @@ private:
       return HumanRefused{HumanRefusal::unknown_command};
     }
     confirmation_.reset();
+    if(auto cleanup = clear_reset(owner)) return HumanFailed{HumanError::reset_prepare, {}, std::move(cleanup)};
     auto exchange = control(owner, joiner, m::HostCatalogueRouteQuery{generation_, {}, false});
     auto* route = receipt<m::HostCatalogueBindingReceipt>(exchange);
     auto observed = owner.epoch();

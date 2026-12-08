@@ -30,16 +30,16 @@ def update_identity_profile(db):
         connection.execute("UPDATE user_preferences SET style_preference='detailed' WHERE preference_id='default'")
 
 
-@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-mailbox", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
+@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
 def test_native_dialogue_owner(mode, tmp_path):
     root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
     if not root:
         pytest.skip("native model build not supplied")
     root = Path(root).resolve()
     driver = root / "native_dialogue_driver"
-    if mode not in ("cli", "cli-compact", "cli-profile", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-mailbox", "cli-human-session") and not driver.exists():
+    if mode not in ("cli", "cli-compact", "cli-profile", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-human-session") and not driver.exists():
         pytest.skip("independent dialogue owner not built")
-    if mode.startswith("cli-passive") and not driver.exists():
+    if (mode.startswith("cli-passive") or mode == "cli-reset") and not driver.exists():
         pytest.skip("native passive module fixture not built")
     seen = []
     bindings = []
@@ -63,6 +63,8 @@ def test_native_dialogue_owner(mode, tmp_path):
                 answer = {3: "cancelled answer", 4: "private first answer", 5: "private second answer"}.get(number, "")
             if mode in ("human-session", "cli-human-session"):
                 answer = "/think high"
+            if mode == "cli-reset":
+                answer = {1: "/reset", 2: "private second answer", 3: "private third answer"}[number]
             if mode == "controls":
                 answer = {1: "private first answer", 2: "private second answer", 3: "private third answer"}[number]
             if mode == "cli-compact":
@@ -141,8 +143,8 @@ def test_native_dialogue_owner(mode, tmp_path):
     try:
         command = [str(driver), str(root / "pal_model_openai_completion.so"),
                    f"http://127.0.0.1:{server.server_port}/v1", mode]
-        if mode in ("persisted", "cli", "cli-compact", "cli-profile", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-mailbox", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"):
-            db = tmp_path / ("pal.sqlite3" if mode in ("cli", "cli-compact", "cli-profile", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-mailbox", "cli-human-session", "human-host") else "fixture.sqlite")
+        if mode in ("persisted", "cli", "cli-compact", "cli-profile", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"):
+            db = tmp_path / ("pal.sqlite3" if mode in ("cli", "cli-compact", "cli-profile", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-human-session", "human-host") else "fixture.sqlite")
             # Private schema identical to the typed endpoint row and settings
             # storage contracts. No credential material is persisted.
             with sqlite3.connect(db) as connection:
@@ -166,7 +168,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                      f"http://127.0.0.1:{server.server_port}/v1","api_key_ref","PAL_SYNTHETIC_HOST_KEY",4096,64,
                      '["off","low","high"]',"off",0,1,0,'["text"]','["text"]',1,1,'{}',None))
             command.append(str(db))
-        if mode in ("cli", "cli-compact", "cli-profile", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-mailbox", "cli-human-session", "human-host"):
+        if mode in ("cli", "cli-compact", "cli-profile", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-human-session", "human-host"):
             cli = Path(os.environ.get("PAL_NATIVE_DIALOGUE_CLI", str(root / "pal-native")))
             if not cli.exists() or "--deployment" not in subprocess.check_output([cli, "--help"], text=True):
                 pytest.skip("independent dialogue executable not built")
@@ -179,11 +181,11 @@ def test_native_dialogue_owner(mode, tmp_path):
                     "selections": [{"endpoint": endpoint, "assembly": "default_assembly",
                                     "strategy": "common_strategies", "ca": "", "direct": True}
                                    for endpoint in ("fixture-offline", "mirror-offline")]}
-            if mode == "cli-profile" or mode.startswith("cli-passive"):
+            if mode in ("cli-profile", "cli-reset") or mode.startswith("cli-passive"):
                 create_identity_profile(db)
                 spec["schema"] = "pal.native.dialogue.v2"
                 del spec["system"]
-            if mode.startswith("cli-passive"):
+            if mode.startswith("cli-passive") or mode == "cli-reset":
                 spec["schema"] = "pal.native.dialogue.v3"
                 spec["modules"] = ["memory", "checklist"]
             manifest.write_text(json.dumps(spec))
@@ -349,6 +351,88 @@ def test_native_dialogue_owner(mode, tmp_path):
                     print(result.stderr.decode())
                 assert [json.loads(line)["event"] for line in result.stdout.splitlines()] == ["ready", "closed"]
                 assert len(seen) == 3
+                return
+            if mode == "cli-reset":
+                subprocess.run([driver, "--seed-passive", tmp_path], check=True, timeout=10)
+                invocation = command
+                if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                    invocation = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--show-leak-kinds=all", *command]
+                env = {**os.environ, "PYTHONHOME": "/pal-fixture-no-python", "PYTHONPATH": "/pal-fixture-no-python",
+                       "PAL_SYNTHETIC_HOST_KEY": "private-fixture-key"}
+                process = subprocess.Popen(invocation, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                           text=True, bufsize=1, env=env)
+                calendar = tmp_path / "data/conversation-history"
+                backup = tmp_path / "private-calendar-backup"
+                def receive(kind):
+                    assert select.select([process.stdout], [], [], 30)[0], kind
+                    line = process.stdout.readline()
+                    assert line, (kind, process.poll())
+                    event = json.loads(line)
+                    assert event["event"] == kind, event
+                    return event
+                def send(line, kind):
+                    process.stdin.write(line + "\n")
+                    process.stdin.flush()
+                    return receive(kind)
+                try:
+                    assert receive("ready")["checkpoint"] == 1
+                    offered = send("/reset", "reset_confirmation")
+                    assert offered["checkpoint"] == 1 and offered["expires_in"] == 60
+                    token = offered["request_id"]
+                    assert send("/reset", "reset_confirmation")["request_id"] == token
+                    assert send("/reset confirm wrong", "refused")["reason"] == "no_confirmation"
+                    assert send("/confirm", "refused")["reason"] == "no_confirmation"
+                    assert send("/reset confirm " + token, "refused")["reason"] == "no_confirmation"
+                    assert not seen
+                    reply = send("first question", "reply")
+                    assert reply["text"] == "/reset" and reply["checkpoint"] == 2
+                    # Provider output is merely text, never a reset request.
+                    assert send("/reset confirm " + token, "refused")["reason"] == "no_confirmation"
+                    update_identity_profile(db)
+                    offered = send("/reset", "reset_confirmation")
+                    assert offered["checkpoint"] == 2 and offered["request_id"] != token
+                    token = offered["request_id"]
+                    reset = send("/reset CONFIRM " + token, "reset")
+                    assert reset == {"event": "reset", "ready": True, "published": True, "already_empty": False, "checkpoint": 3}
+                    subprocess.run([driver, "--verify-empty-passive", tmp_path, "3"], check=True, timeout=10)
+                    assert send("/reset confirm " + token, "refused")["reason"] == "no_confirmation"
+                    assert send("second question", "reply")["checkpoint"] == 4
+                    assert len(seen) == 2
+                    # A real post-commit calendar failure is reported as
+                    # durable reset plus unresolved publication, not success
+                    # or a purported rollback of the already committed head.
+                    calendar.rename(backup)
+                    calendar.write_text("private fixture obstruction")
+                    offered = send("/reset", "reset_confirmation")
+                    failed = send("/reset confirm " + offered["request_id"], "reset_failed")
+                    assert failed["checkpoint"] == 5 and failed["published"] and not failed["ready"]
+                    assert failed["save_code"] == 0 and failed["archive_stage"] != 0
+                    process.stdin.close()
+                    assert process.wait(timeout=30) == 1
+                    stderr = process.stderr.read()
+                    if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                        print(stderr)
+                    subprocess.run([driver, "--verify-empty-passive", tmp_path, "5"], check=True, timeout=10)
+                finally:
+                    if process.poll() is None:
+                        process.terminate()
+                        process.wait(timeout=10)
+                    if backup.exists():
+                        calendar.unlink()
+                        backup.rename(calendar)
+                resumed = invoke("third question\n/quit\n")
+                assert resumed[0]["restored"] and resumed[0]["checkpoint"] == 5
+                assert resumed[1] == {"event": "reply", "text": "private third answer", "checkpoint": 6}
+                assert len(seen) == 3 and all(not body.get("tools") for _, body in seen)
+                wires = [json.dumps(body) for _, body in seen]
+                assert "Original Pal" in wires[0] and all("Updated Pal" in wire for wire in wires[1:])
+                assert "first question" not in wires[1] and "first question" not in wires[2] and "second question" not in wires[2]
+                assert not list((tmp_path / "data/core/history-outbox").glob("*.json"))
+                rows = [json.loads(line) for file in calendar.glob("*.jsonl") for line in file.read_text().splitlines()]
+                messages = [row for row in rows if row["type"] == "message"]
+                assert len(messages) == 4 and len({row["message_id"] for row in messages}) == 4
+                assert sum("first question" in json.dumps(row) for row in messages) == 1
+                assert sum("second question" in json.dumps(row) for row in messages) == 1
                 return
             if mode.startswith("cli-passive"):
                 populated = mode == "cli-passive"

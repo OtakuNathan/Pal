@@ -5038,3 +5038,47 @@ loss, zero errors; 1,312 bytes still reachable in dependency caches.
 The native human reset confirmation, matching fresh auxiliary graph
 publication, and UI failure handling still must consume this storage
 contract; no release activation.
+
+### Independent native human reset confirmation and owner publication
+
+The actual independent HumanDialogueSession now routes `/reset` and
+`/reset confirm <request_id>` through the existing native human command
+registry. The offer is bound to the resident's exact current epoch and
+durable sequence, valid for 60 seconds on a monotonic clock, refreshable
+while current, and consumed once. Other human input invalidates it;
+model output is never an input to this namespace. Authenticated fresh
+absence yields an explicit already-empty receipt. The separate model
+selection confirmation cannot authorize reset.
+
+The immutable passive binding plan is retained across the resident
+lifetime. Confirmed reset validates the next cold identity, prepares
+the actual fresh auxiliary graph, captures its detached module values,
+and calls the existing native Memory reset storage operation. The
+generated DialoguePhase admits one exact FF reset receipt. Only the
+positive durable successor proof publishes Memory and auxiliary owners
+together. A post-commit archive failure reports the known committed
+sequence and failed readiness; the host closes and a subsequent cold
+startup joins the durable archive debt before admitting another turn.
+No model submission is involved in the reset itself.
+
+Actual independent CLI tests exercise wrong/repeated/cancelled
+confirmation, provider text resembling a reset command, persisted
+identity change at the first new epoch, cleared native Checklist,
+no retired text in new requests, post-commit archive obstruction,
+failed readiness, and restart/reconciliation with exact searchable
+archive membership. The fresh direct owner fixture checks no-op and
+foreign/cancelled/replayed offers. Independent pinned legacy reset
+comparison verifies the same ordinary authored transcript after
+manual reset, unchanged model/effort settings, three generation
+requests, and the preserved first exchange on disk.
+
+Independent exception-disabled build, no libpython link. Native
+dialogue pytest 28/28; all seven actual pinned legacy dialogue/control
+comparisons passed; focused CTest 13/13. Generated relation conformance
+and TLC dialogue suite: 19 safe models, 55 expected mutants (six new
+reset authorization/join/publication mutants). Actual CLI reset,
+archive-failure shutdown and recovered startup under Memcheck: two
+processes with zero definite/indirect/possible loss and zero memory
+errors (3,404 bytes still reachable in each). This is the independent
+ordinary human graph, not the full production execution/channel graph;
+no live runtime reset or deployment.

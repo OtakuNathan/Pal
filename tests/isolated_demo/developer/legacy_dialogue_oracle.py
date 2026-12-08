@@ -135,6 +135,12 @@ async def dialogue(root: Path, lines: list[str]) -> dict:
                 frames.extend(selected)
                 assert settings.get_active_llm_endpoint_id() == target, frames
                 assert settings.get_think_level(target) == "high"
+            if line == "/reset":
+                tokens = set(re.findall(r"reset_[0-9a-f]{12}", json.dumps(frames)))
+                assert len(tokens) == 1, frames
+                _, confirmation = await command(f"/reset confirm {next(iter(tokens))}")
+                assert "Soft reset complete" in json.dumps(confirmation), confirmation
+                frames.extend(confirmation)
             results.append(frames)
         complete = True
     except BaseException:
@@ -172,6 +178,7 @@ def main() -> None:
                          ["first private question", "/model fixture-offline-response", "second private question"],
                          ["first private question", "/model fixture-offline-anthropic", "second private question"],
                          ["first private question", "/model fixture-offline-gemini", "second private question"],
+                         ["first private question", "/reset", "second private question"],
                          ["third private question"])
         result = asyncio.run(dialogue(Path(root), lines))
         print("PAL_ORACLE_RESULT=" + json.dumps(result))

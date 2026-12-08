@@ -103,6 +103,25 @@ def main() -> int:
             (mutant / compact.with_suffix(".cfg").name).write_text(
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, True, invariant)
+        reset = SPEC / "DialogueResetSafety.tla"
+        check(reset, "reset", True)
+        source = reset.read_text()
+        for name, before, after, invariant in (
+            ("reset_wrong_confirmation", r"/\ confirm=offer", r"/\ TRUE", "AuthorizedSubmit"),
+            ("reset_expired_confirmation", r"/\ offer#0 /\ alive /\ rev=offeredRev", r"/\ offer#0 /\ rev=offeredRev", "AuthorizedSubmit"),
+            ("reset_stale_confirmation", r"/\ alive /\ rev=offeredRev /\ next<=Limit", r"/\ alive /\ next<=Limit", "AuthorizedSubmit"),
+            ("reset_wrong_join", r"/\ claim=pending /\ claimed'=claim", r"/\ claimed'=claim", "ExactJoin"),
+            ("reset_publish_unverified", r"/\ published'=saved /\ pending'=0", r"/\ published'=TRUE /\ pending'=0", "KnownPublication"),
+            ("reset_ready_without_archive", r'IF saved /\ archive THEN "Finish"', r'IF saved THEN "Finish"', "ReadyAfterArchive"),
+        ):
+            assert source.count(before) == 1
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / reset.name
+            module.write_text(source.replace(before, after, 1))
+            (mutant / reset.with_suffix(".cfg").name).write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, True, invariant)
         restore_archive = SPEC / "DialogueRestoreArchiveSafety.tla"
         check(restore_archive, "restore_archive", True)
         source = restore_archive.read_text()

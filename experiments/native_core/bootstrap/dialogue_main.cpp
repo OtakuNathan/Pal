@@ -32,6 +32,18 @@ Json fault_json(std::optional<DialogueFault> const& fault) {
     result["system"] = journal->system;
     result["storage_cleanup"] = journal->cleanup;
   }
+  if(auto* admission = std::get_if<MemoryCheckpointAdmission>(&fault->evidence)) {
+    result["checkpoint_code"] = static_cast<int>(admission->code);
+    result["history_code"] = static_cast<int>(admission->history.code);
+    result["cut_code"] = static_cast<int>(admission->cut);
+    result["metadata_code"] = static_cast<int>(admission->metadata);
+    result["storage_code"] = static_cast<int>(admission->storage.code);
+    result["storage_extent"] = static_cast<int>(admission->storage.extent);
+    if(admission->contribution_failure) {
+      result["module"] = admission->contribution_failure->module;
+      result["manifest_code"] = static_cast<int>(admission->contribution_failure->code);
+    }
+  }
   if(auto* module = std::get_if<PassiveModuleFault>(&fault->evidence)) {
     result["module"] = module->module;
     result["module_stage"] = static_cast<int>(module->stage);
@@ -221,6 +233,43 @@ bool handoff_result(DialogueHandoffReport value) {
   }
   return emit(std::move(result)) && value.ready;
 }
+bool reset_result(DialogueResetReport value) {
+  Json event{{"event", value.ready ? "reset" : "reset_failed"},
+             {"ready", value.ready},
+             {"published", value.published},
+             {"already_empty", value.already_empty},
+             {"checkpoint", value.checkpoint ? Json(*value.checkpoint) : Json(nullptr)}};
+  if(!value.ready) {
+    event["fault"] = fault_json(value.failure);
+    if(value.storage) {
+      auto& storage = *value.storage;
+      event["storage_phase"] = static_cast<int>(storage.phase);
+      event["source_guard"] = static_cast<int>(storage.source_guard.code);
+      event["source_release"] = static_cast<int>(storage.source_release.code);
+      event["target_guard"] = static_cast<int>(storage.target_guard.code);
+      event["target_release"] = static_cast<int>(storage.target_release.code);
+      if(storage.prior) event["prior_archive_code"] = static_cast<int>(storage.prior->receipt.code);
+      if(storage.staged) {
+        event["archive_stage_code"] = static_cast<int>(storage.staged->code);
+        event["archive_stage_extent"] = static_cast<int>(storage.staged->extent);
+      }
+      if(storage.targeted) {
+        event["archive_target_code"] = static_cast<int>(storage.targeted->code);
+        event["archive_target_extent"] = static_cast<int>(storage.targeted->extent);
+      }
+      if(storage.saved) {
+        event["save_code"] = static_cast<int>(storage.saved->failure.code);
+        event["save_extent"] = static_cast<int>(storage.saved->failure.extent);
+      }
+      if(storage.reconciled) {
+        event["archive_code"] = static_cast<int>(storage.reconciled->receipt.code);
+        event["archive_stage"] = static_cast<int>(storage.reconciled->stage);
+        event["archive_extent"] = static_cast<int>(storage.reconciled->receipt.extent);
+      }
+    }
+  }
+  return emit(std::move(event)) && value.ready;
+}
 // CLI presentation is deliberately separate from the typed human
 // session. No model/control admission or identity selection lives here.
 enum class DisplayResult { more, quit, failed };
@@ -275,6 +324,10 @@ std::string_view error_stage(HumanError value) noexcept {
     return "turn_wait";
   case HumanError::turn:
     return "turn";
+  case HumanError::reset_prepare:
+    return "reset_prepare";
+  case HumanError::reset_wait:
+    return "reset_wait";
   }
   std::terminate();
 }
@@ -297,6 +350,15 @@ DisplayResult present(HumanReply value) {
           return DisplayResult::failed;
         } else if constexpr(std::is_same_v<T, HumanCompactRefused>) {
           return rendered(emit({{"event", "compact_refused"}, {"fault", fault_json(item.fault)}}));
+        } else if constexpr(std::is_same_v<T, HumanResetOffered>) {
+          return rendered(emit({{"event", "reset_confirmation"},
+                                {"request_id", item.request_id},
+                                {"checkpoint", item.sequence},
+                                {"expires_in", 60},
+                                {"confirm", "/reset confirm " + item.request_id},
+                                {"message", "Reset working dialogue? Searchable history is preserved in the archive."}}));
+        } else if constexpr(std::is_same_v<T, HumanResetRefused>) {
+          return rendered(emit({{"event", "reset_refused"}, {"fault", fault_json(item.fault)}}));
         } else if constexpr(std::is_same_v<T, HumanAdvice>) {
           auto* result = std::get_if<m::HostCatalogueSwitchReceipt>(&item.receipt.value);
           if(!result || !result->assessment) return DisplayResult::failed;
@@ -322,6 +384,7 @@ DisplayResult present(HumanReply value) {
         } else if constexpr(std::is_same_v<T, DialogueCompactReport>) return rendered(compact_result(std::move(item)));
         else if constexpr(std::is_same_v<T, DialogueHandoffReport>) return rendered(handoff_result(std::move(item)));
         else if constexpr(std::is_same_v<T, DialogueTurn>) return rendered(turn_result(std::move(item)));
+        else if constexpr(std::is_same_v<T, DialogueResetReport>) return rendered(reset_result(std::move(item)));
       },
       std::move(value));
 }
