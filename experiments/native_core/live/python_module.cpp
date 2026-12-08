@@ -1169,6 +1169,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::export_read_selected_turn(*state->context, module, portal::pal_live::read_selected_turn);
     portal::export_read_selected_metadata(*state->context, module, portal::pal_live::read_selected_metadata);
     portal::export_read_selected_message(*state->context, module, portal::pal_live::read_selected_message);
+    portal::export_read_control_seed(*state->context, module, portal::pal_live::read_control_seed);
     constexpr int payload_enabled = 1;
 #else
     constexpr int payload_enabled = 0;
@@ -1332,6 +1333,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_INTERJECTION_PROJECTION_ENABLED", payload_enabled && model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_ACTIVE_PROJECTION_ENABLED", payload_enabled && model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_SCOPED_PROJECTION_ENABLED", payload_enabled && model_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "HISTORY_CONTROL_PROJECTION_ENABLED", payload_enabled && model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "NATIVE_ACCEPTED_OUTPUT_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "TERMINAL_ANSWER_CLASSIFICATION_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "NATIVE_BATCH_PIN_ENABLED", model_enabled) != 0 ||

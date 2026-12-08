@@ -1438,7 +1438,57 @@ void reset_recovery_proof_parity() {
   auto restored = read_reset_recovery({std::move(proof)});
   check(bool(restored.outcome) && restored.payload == expected.payload && restored.references == expected.references);
 }
+void exact_control_projection() {
+  TurnTable table;
+  auto record = [](std::string id, std::vector<ir::Message> messages) {
+    auto out = ir::Json::parse(turn(std::move(id), "settled"), nullptr, false);
+    for(auto& message : messages) out["messages"].push_back(std::get<ir::Json>(ir::encode_message(message)));
+    return out.dump();
+  };
+  auto project = [](auto const& seed) { return compact_continuity(seed, pal::native_v1::model::replay::window_schema); };
+  ir::Message seed;
+  seed.role = ir::Role::assistant;
+  seed.message_id = "summary";
+  seed.semantic_kind = "runtime_context_summary";
+  seed.parts.emplace_back(ir::Text{"old summary"});
+  ir::Message user;
+  user.role = ir::Role::user;
+  user.message_id = "user";
+  user.parts.emplace_back(ir::Text{"question"});
+  ir::Message scoped;
+  scoped.role = ir::Role::developer;
+  scoped.message_id = "scope";
+  scoped.instruction_scope = ir::Scope::next_user_message;
+  scoped.parts.emplace_back(ir::Text{"scoped instruction"});
+  auto initial = table.prepare(TableChange::replace_all, {{record("summary", {seed}), record("ordinary", {user})}});
+  check(initial.outcome && table.publish(initial.ticket));
+  auto selected = table.select_history("", ProjectionScope::preserve);
+  check(bool(selected.outcome));
+  check(table.control_projection(selected.token, {0, 0}, project).outcome.code == TableCode::unsupported);
+  auto first = table.control_projection(selected.token, {1, 0}, project);
+  check(first.outcome && first.seed && first.seed->raw && first.seed->wire.ids == std::vector<std::string>{"continuity:summary"});
+  auto warm = table.control_projection(selected.token, {1, 0}, project);
+  check(warm.outcome && warm.seed && warm.seed->raw == first.seed->raw && warm.seed->wire.messages == first.seed->wire.messages);
+  auto active = table.prepare(TableChange::append, {{turn("active")}});
+  check(active.outcome && table.publish(active.ticket));
+  check(table.control_projection(selected.token, {1, 0}, project).outcome.code == TableCode::unsupported);
+  auto scoped_only = table.prepare(TableChange::replace_all, {{record("scoped", {scoped, user})}});
+  check(scoped_only.outcome && table.publish(scoped_only.ticket));
+  check(table.control_projection(selected.token, {0, 0}, project).outcome.code == TableCode::stale);
+  auto ordinary = table.select_history("");
+  check(table.control_selection(ordinary.token).outcome.code == TableCode::unsupported);
+  selected = table.select_history("", ProjectionScope::preserve);
+  check(selected.outcome && selected.records[0].projection.ids == std::vector<std::string>({"scope", "user"}));
+  auto preserved = table.control_projection(selected.token, {}, project);
+  check(preserved.outcome && !preserved.seed);
+  user.message_id = "continuity:summary";
+  auto duplicate = table.prepare(TableChange::replace_all, {{record("summary", {seed}), record("duplicate", {user})}});
+  check(duplicate.outcome && table.publish(duplicate.ticket));
+  selected = table.select_history("", ProjectionScope::preserve);
+  check(table.control_projection(selected.token, {1, 0}, project).outcome.code == TableCode::unsupported);
+}
 int main(int argc, char** argv) {
+  exact_control_projection();
 #ifdef PAL_NATIVE_CHECKPOINT_GRAPH_TEST
   if(argc == 2 && std::string_view(argv[1]) == "--checkpoint-graph") {
     checkpoint_owner_graph();

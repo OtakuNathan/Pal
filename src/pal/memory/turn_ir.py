@@ -14,7 +14,7 @@ from pal.memory.visibility_values import LegacyPreambleSource, IndexedMessages, 
 from pal.memory.native_submission import NativeDiagnosticRight, NativeCompactRestriction, NativeFrozenSource, NativeFrozenSpan
 from pal.foundation.native_ir_pin import NativeIRPin
 from pal.memory.contracts import InterjectionPublishedError
-from pal.memory.turn_storage import ConversationKeys, ContextAppend, InterjectionAppend, PromptPlanRequest, RecordAction, NativeRecordPublication, NativeColdRestore, L1TurnProtocolError, NativeToolMutation, NativeToolPublication, NativeControlSelectionPort, PythonTurnTable, TurnChange, TurnTableFactory, _protocol_ids
+from pal.memory.turn_storage import ConversationKeys, ContextAppend, InterjectionAppend, PromptPlanRequest, RecordAction, NativeRecordPublication, NativeColdRestore, L1TurnProtocolError, NativeToolMutation, NativeToolPublication, NativeControlSelectionPort, NativeControlProjectionPort, PythonTurnTable, TurnChange, TurnTableFactory, _protocol_ids
 from pal.shared.result_snapshot import NativeHistoryReferenceFacts, NativeHistoryReplacementFacts
 from pal.llm.compaction import is_native_window
 from pal.llm.serde import message_to_payload
@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     from pal.memory.native_submission import NativeSubmissionMessages, NativeSubmissionSelection, SubmissionFence
 
 from pal.llm.ir import (
-    LLMMessageIR, NativeAssistantDelta, NativeRightMessages, NativeHistoryBatch,
+    LLMMessageIR, NativeAssistantDelta, NativeRightMessages, NativeHistoryBatch, NativeControlHistory,
     MessageRole,
     MessageState,
     TextPartIR,
@@ -388,6 +388,15 @@ class L1TurnStore(SnapshotReferenceSource, CompactReferenceSource, EffortHistory
     def select_native_control_history(self) -> "tuple[NativeSettledHistory, bool, bool] | None":
         return (self._records.select_native_control_history()
                 if isinstance(self._records, NativeControlSelectionPort) else None)
+
+    @property
+    def supports_native_control_projection(self) -> bool:
+        return (isinstance(self._records, NativeControlProjectionPort)
+                and self._records.supports_native_control_projection)
+
+    def select_native_control_projection(self, cut: CutPosition) -> NativeControlHistory | None:
+        return (self._records.select_native_control_projection(cut)
+                if isinstance(self._records, NativeControlProjectionPort) else None)
 
     def native_promotable(self, whole: int, intra: int, include_active: bool) -> tuple[int, int] | None:
         return self._records.native_promotable(whole, intra, include_active)

@@ -991,6 +991,15 @@ template <> struct py_backend::converter<::pal::native_v1::history::TableControl
                                                     PyBool_FromLong(value.handoff), PyBool_FromLong(value.unbound_opaque)));
   }
 };
+template <> struct py_backend::converter<::pal::native_v1::history::TableControlProjection> {
+  static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableControlProjection const& value) {
+    using ::pal::native_v1::history::TableSeedProjection;
+    py_backend::object_ref seed(value.seed ? converter<TableSeedProjection>::to(ctx, *value.seed) : Py_NewRef(Py_None), py_backend::ref_policy::owned);
+    if(!seed.get()) return nullptr;
+    return history_py_detail::checked(Py_BuildValue("(iNNNN)", static_cast<int>(value.outcome.code), table_py_detail::diagnostic(ctx, value.outcome),
+                                                    PyBool_FromLong(value.handoff), PyBool_FromLong(value.unbound_opaque), seed.release()));
+  }
+};
 template <> struct py_backend::converter<::pal::native_v1::history::TableSelection> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::history::TableSelection const& value) {
     using namespace ::pal::native_v1::history;

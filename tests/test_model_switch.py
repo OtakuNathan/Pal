@@ -801,7 +801,7 @@ def test_native_model_switch_uses_exact_control_history_without_materializing(na
     from pal.llm.native_model_invocation import NativeProjectionBridge
     from pal.llm.request_contracts import NativeSwitchPrompt
     from pal.llm.control import LLMControl
-    from pal.llm.ir import ReasoningPartIR
+    from pal.llm.ir import ReasoningPartIR, InstructionScopeIR
     from pal.llm.compaction import native_origin
     from pal.memory.native_turn_storage import native_turn_table_factory, NativeTurnTable
     from pal.memory.native_selection import NativeSelectedTurn
@@ -839,7 +839,12 @@ def test_native_model_switch_uses_exact_control_history_without_materializing(na
     effort = L1TurnIR("effort", (replace(message("effort-u", "update"), metadata={"pal_effort_update": {
         "endpoint_id": source.endpoint_id, "model_id": source.model_id, "wire_shape": source.wire_shape,
         "route_origin": native_origin(source), "effort": "high"}}),), L1TurnState.SETTLED)
+    scoped = L1TurnIR("scoped", (LLMMessageIR(MessageRole.DEVELOPER,
+        (TextPartIR("Use the user's requested format."),), message_id="scope",
+        instruction_scope=InstructionScopeIR.NEXT_USER_MESSAGE), message("scoped-u", "hello")), L1TurnState.SETTLED)
     cases = ((), (ordinary,), (opaque,), (unbound,), (continuity_only,), (seed, ordinary), (effort,))
+    if getattr(native_module, "HISTORY_CONTROL_PROJECTION_ENABLED", False):
+        cases += ((scoped,),)
     try:
         for history in cases:
             store = L1TurnStore(history, table_factory=native_turn_table_factory(native_module))
@@ -855,6 +860,9 @@ def test_native_model_switch_uses_exact_control_history_without_materializing(na
                     with monkeypatch.context() as m:
                         m.setattr(NativeTurnTable, "get", fail)
                         m.setattr(NativeSelectedTurn, "materialize", fail)
+                        if store.supports_native_control_projection:
+                            m.setattr(MemoryService, "standalone_request_seed", fail)
+                            m.setattr(NativeTurnTable, "summary_presentation", fail)
                         m.setattr(runtime, "_count_native_program", fail)
                         m.setattr(runtime, "_count_payload", fail)
                         native = control._model_switch_prompt(destination, "low", runtime)
@@ -1083,7 +1091,7 @@ def test_strict_native_switch_refusal_is_compaction_advice_not_generate_admissio
         runtime.close()
 
 
-def test_native_control_selection_refuses_scoped_or_active_history_before_using_settled_pin(native_module):
+def test_native_control_selection_preserves_scoped_and_refuses_active_history(native_module):
     import pytest
     from pal.llm.ir import InstructionScopeIR
     from pal.memory.native_turn_storage import native_turn_table_factory, TableCode
@@ -1098,18 +1106,28 @@ def test_native_control_selection_refuses_scoped_or_active_history_before_using_
     store.append(base)
     selection = memory.native_control_history()
     assert selection is not None and selection.handoff and not selection.unbound_opaque
+    store.select_native_history("")
     token = store._records._selected_cache[1]
+    preserved_token = store._records._selected_scoped_cache[1] if store.supports_native_control_projection else None
     store.begin("R", user_text="active")
     # Normal settled read legitimately retains its warm token while R changes;
     # control may not omit an active record that the legacy capture includes.
     assert store._records._native.control_selection(token)[0] == TableCode.UNSUPPORTED
+    if preserved_token is not None:
+        assert store._records._native.control_projection(preserved_token, 0, 0)[0] == TableCode.UNSUPPORTED
     assert memory.native_control_history() is None
     store.replace_all((base,))
     assert memory.native_control_history() is not None
     scoped = LLMMessageIR(MessageRole.DEVELOPER, (TextPartIR("scoped"),), message_id="scope",
                           instruction_scope=InstructionScopeIR.NEXT_USER_MESSAGE)
     store.replace(replace(base, revision=1, messages=(scoped, *base.messages)))
-    assert memory.native_control_history() is None
+    preserved = memory.native_control_history()
+    if store.supports_native_control_projection:
+        assert preserved is not None
+        assert preserved.batches[0].message_ids == ("scope", "u")
+        assert tuple(m.message_id for m in preserved.read_left()) == ("scope", "u")
+    else:
+        assert preserved is None
     assert store.select_native_history("").batches[0].message_ids == ("u",)
     assert selection.read_left()[0].text == "fixed"
 
@@ -1204,3 +1222,59 @@ def test_native_model_selection_partial_receipts_preserve_durable_truth(native_m
         assert settings.get_think_level("b") == runtime.think_level == "high"
     finally:
         runtime.close()
+
+
+def test_native_control_continuity_is_a_detached_exact_seed(native_module, monkeypatch):
+    from pal.memory.native_turn_storage import native_turn_table_factory, NativeTurnTable, TableCode
+    from pal.memory.turn_ir import L1TurnStore, L1TurnIR, L1TurnState
+    from pal.memory.service import MemoryService, InMemoryL1Store
+    from pal.memory.native_selection import NativeSelectedTurn
+
+    if not getattr(native_module, "HISTORY_CONTROL_SELECTION_ENABLED", False):
+        pytest.skip("native control selection required")
+    summary = L1TurnIR("summary", (LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("old summary"),),
+        semantic_kind="runtime_context_summary", message_id="summary-source"),), L1TurnState.SETTLED)
+    ordinary = L1TurnIR("ordinary", (LLMMessageIR(MessageRole.USER, (TextPartIR("current user"),),
+        message_id="user-message"),), L1TurnState.SETTLED)
+    store = L1TurnStore((summary, ordinary), table_factory=native_turn_table_factory(native_module))
+    memory = MemoryService(l1_store=InMemoryL1Store(store))
+    if not getattr(native_module, "HISTORY_CONTROL_PROJECTION_ENABLED", False):
+        pytest.skip("preserved native control projection required")
+    assert store.supports_native_control_projection
+    from pal.memory.turn_storage import L1TurnProtocolError
+    with monkeypatch.context() as missing:
+        missing.setattr(native_module, "read_control_seed", None)
+        with pytest.raises(L1TurnProtocolError, match="advertised native control projection"):
+            L1TurnStore(table_factory=native_turn_table_factory(native_module))
+    # A read-only query may not manufacture the frozen placement or attach
+    # an owner for a text summary which has not been promoted.
+    assert memory.history_owner_state_if_attached() is None
+    assert memory.native_control_history() is None
+    assert memory.history_owner_state_if_attached() is None
+    memory.history_root.promote()
+    expected = store.continuity.standalone_message()
+
+    def fail(*args, **kwargs):
+        pytest.fail("native control seed materialized Python history")
+
+    with monkeypatch.context() as m:
+        m.setattr(NativeTurnTable, "summary_presentation", fail)
+        m.setattr(NativeTurnTable, "get", fail)
+        m.setattr(NativeSelectedTurn, "materialize", fail)
+        m.setattr(MemoryService, "standalone_request_seed", fail)
+        history = memory.native_control_history()
+        assert history is not None and history.batches[0].message_ids == (expected.message_id,)
+        again = memory.native_control_history()
+        assert again is not None and again.series is history.series
+        assert again.batches[0].record_token == history.batches[0].record_token
+    assert history.read_left()[0] == expected
+    # An actual table replacement cannot revoke the immutable cold reader.
+    store.replace_all((ordinary,))
+    assert history.read_left()[0] == expected
+    assert memory.native_control_history().read_left()[0].message_id == "user-message"
+
+    duplicate = replace(ordinary, messages=(LLMMessageIR(MessageRole.USER, (TextPartIR("duplicate"),),
+        message_id=expected.message_id),))
+    store.replace_all((summary, duplicate))
+    memory.history_root.promote()
+    assert memory.native_control_history() is None

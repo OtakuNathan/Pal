@@ -72,7 +72,7 @@ from pal.memory.repository import L3ProviderSelector
 from pal.memory.tool_protocol import l1_tool_protocol_validation_error
 from pal.memory.context_view import L1ContextView
 from pal.memory.visibility_values import LegacyStableInstructions, PreamblePin, RoundSafetyEvidence
-from pal.memory.history_contracts import HistoryCheckpointFacts, HistoryReadPort, HistoryRootPort, LeftSnapshot, CompactPhase, OpeningEffortPolicy
+from pal.memory.history_contracts import HistoryCheckpointFacts, HistoryReadPort, HistoryRootPort, LeftSnapshot, CompactPhase, OpeningEffortPolicy, CutPosition
 from pal.memory.history_owner import HistoryOwnerFactory
 from pal.shared.json_values import thaw_json
 from pal.memory.turn_storage import apply_tool_success_hint, ContextAppend, InterjectionAppend, ContextAppendKind, PromptPlanRequest, RecordDiscard, ConversationReply, CloseRecord, NativeToolPublication
@@ -936,7 +936,14 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
     def native_control_history(self) -> "NativeControlHistory | None":
         from pal.llm.ir import NativeControlHistory
         from pal.llm.compaction import is_native_window
-        selected = self.l1_store.turns.select_native_control_history()
+        store = self.l1_store.turns
+        if store.supports_native_control_projection:
+            # An unattached (or swapped) root has its original zero cut.
+            # Read-only advice does not attach or heal a history owner.
+            root = self._history_root
+            cut = root.cut if root is not None and root.store is store else CutPosition(0)
+            return store.select_native_control_projection(cut)
+        selected = store.select_native_control_history()
         if selected is None:
             return None
         history, handoff, unbound_opaque = selected

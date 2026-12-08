@@ -5,7 +5,7 @@ from dataclasses import dataclass, field, replace
 from enum import IntEnum
 from typing import Any, TYPE_CHECKING, Callable, Protocol, Mapping, Sequence, runtime_checkable
 
-from pal.llm.ir import LLMMessageIR, MessageRole, NativeAssistantDelta, NativeRightMessages, NativeHistoryBatch
+from pal.llm.ir import LLMMessageIR, MessageRole, NativeAssistantDelta, NativeRightMessages, NativeHistoryBatch, NativeControlHistory
 from pal.foundation.native_ir_pin import NativeIRPin
 from pal.llm.serde import message_from_payload
 from pal.shared.json_values import thaw_json, freeze_json_mapping
@@ -202,6 +202,12 @@ def portable_conversation_membership(keys: ConversationKeys, read: Callable[[str
 @runtime_checkable
 class NativeControlSelectionPort(Protocol):
     def select_native_control_history(self) -> tuple[NativeSettledHistory, bool, bool] | None: ...
+
+@runtime_checkable
+class NativeControlProjectionPort(Protocol):
+    @property
+    def supports_native_control_projection(self) -> bool: ...
+    def select_native_control_projection(self, cut: CutPosition) -> NativeControlHistory | None: ...
 
 
 class TurnTable(Protocol):

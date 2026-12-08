@@ -5728,3 +5728,44 @@ This supplements, not replaces, the actual old-root handoff refusal and
 the original required production graph, plugin, independent legacy,
 formal, performance and release gates. Do not read this as closure of
 phases 3, 5 or 6. Legacy remains usable.
+
+### Native preserved model-control History projection
+
+The actual existing Portal-backed Memory facade now takes the same
+preserved settled selection as the independent idle model advice,
+including next-user scoped instructions that the ordinary generation
+projection intentionally omits. The C++ table validates the exact
+selection token and closed extent and supplies the existing compact
+continuity projection as an immutable seed. The cold selection retains
+the first nonempty batch and duplicate seed fact only for preserved
+idle control; ordinary generation does not perform that additional
+scan. Text seed placement requires the committed frozen cut; opaque
+seed retains its actual replay validation. Nonstandalone/duplicate
+seeds, active records and stale selections still refuse exact capture.
+No cut publication or new request is introduced.
+
+The Python boundary converts the typed seed pin and handles explicit
+cold compatibility reads only. It no longer calls the Python
+`standalone_request_seed` or summary presentation when the current
+advertised capability is available. Missing parts of an advertised
+Portal contract refuse at construction. The initial extension build
+exposed a missing global export; the coherent final build and an
+explicit capability-refusal regression cover both exports. Genuine
+unsupported history placements and older images retain their explicit
+fallback; no complete production Memory or Turn Owner migration is
+claimed.
+
+Actual final checked-Lease exception-disabled native build and rich
+Portal extension built. The C++ table driver verifies stale/active
+refusals, immutable seed reuse, cut guards and scoped selection;
+CTest passed, Memcheck zero definite/indirect/possible loss and zero
+memory errors. Fifty model-switch, native history-admission and
+visibility cases and seven focused table selection/continuity cases
+passed. Twelve independent native control/compact dialogue cases
+passed. Existing generated TurnPublication verifier passed five safe
+models and fifteen expected counterexamples; no topology changed.
+The current full domain mypy gate remains red on three errors in the
+unchanged native_logical_state/native_file_registry files. Boundary
+tests pass 13/14; the previously recorded native_file_async/file_edit
+import cycle still fails. No unrelated execution or live runtime work
+was changed.

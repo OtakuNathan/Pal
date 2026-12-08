@@ -433,3 +433,11 @@ is required for this synchronous resident-affine value owner.
 TODO (after module migration): measure the cost of the remaining
 detached scalar/status reads and native owning-value copies. Do not
 maintain a second mutable facade cache for this.
+
+Native read-only model-control capture now uses the exact preserved
+settled selection and native continuity seed projection. The Python
+facade only converts the typed receipt and carries the detached cold
+reader; it does not construct the summary or scan the frozen history
+to decide seed placement. A query does not attach or repair a missing
+HistoryRoot; the original cut is zero until the real owner publishes
+one. Ordinary prompt generation retains its original L/R policy.

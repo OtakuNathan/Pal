@@ -557,6 +557,11 @@ struct TableControlSelection {
   TableOutcome outcome{};
   bool handoff = false, unbound_opaque = false;
 };
+struct TableControlProjection {
+  TableOutcome outcome{};
+  bool handoff = false, unbound_opaque = false;
+  std::optional<TableSeedProjection> seed;
+};
 struct TurnTxn final : jacquard::TurnPublication::Machine<TurnTxn> {
   struct Rules {
     template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, TurnTxn&) const noexcept { return true; }
@@ -1106,8 +1111,9 @@ class TurnTable final {
     std::uint64_t epoch = 0, token = 0;
     std::string input;
     std::size_t record_count = 0;
-    bool control_exact = false, control_handoff = false, control_unbound = false;
+    bool control_exact = false, control_handoff = false, control_unbound = false, control_seed_duplicate = false;
     ir::BatchSeries series;
+    ir::MessageBatch control_head{};
   };
   std::array<SelectionCache, 2> selections_{};
   struct SettledChecklistCache {
@@ -1992,9 +1998,9 @@ public:
         if(context_key != message.metadata.end() && *context_key == "reference:memory.prompt.default:memory_current_summary:Conversation summary") continue;
         if(message.role == ir::Role::developer && message.instruction_scope != ir::Scope::next_user_message) continue;
       }
-      if(message.instruction_scope == ir::Scope::next_user_message) {
+      if(message.instruction_scope == ir::Scope::next_user_message && scope == ProjectionScope::ordinary) {
         facts.control_exact = false;
-        if(scope == ProjectionScope::ordinary) continue;
+        continue;
       }
       facts.control_handoff |= (message.replay && message.replay->payload.contains("_pal_compaction")) ||
                                (message.semantic_kind != "conversation_continuity" && message.semantic_kind != "runtime_context_summary");
@@ -2217,6 +2223,17 @@ public:
     result.records.reserve(current_.records.size());
     std::vector<ir::MessageBatch> selected_batches;
     selected_batches.reserve(current_.records.size());
+    // Only the preserved idle control selection needs these facts.
+    // Ordinary generation selections do not scan IDs for a control seed.
+    const bool inspect_control = scope == ProjectionScope::preserve && input.empty();
+    std::string seed_id;
+    if(inspect_control) {
+      auto summary = summary_identity();
+      if(!summary.outcome) return {summary.outcome};
+      if(!summary.value.source_id.empty()) seed_id = "continuity:" + summary.value.source_id;
+    }
+    bool control_seed_duplicate = false;
+    ir::MessageBatch control_head;
     for(auto& record : current_.records) {
       auto include = select_record(record, input);
       if(auto* error = std::get_if<TableOutcome>(&include)) return {*error};
@@ -2232,6 +2249,8 @@ public:
       }
       if(batch.ids.size() > std::numeric_limits<std::size_t>::max() - result.message_count) return {{TableCode::limit, "selected series extent overflow"}};
       result.message_count += batch.ids.size();
+      if(inspect_control && !control_head && !batch.ids.empty()) control_head = batch.messages;
+      if(!seed_id.empty() && !control_seed_duplicate) control_seed_duplicate = std::find(batch.ids.begin(), batch.ids.end(), seed_id) != batch.ids.end();
       selected_batches.push_back(batch.messages);
       auto const& f = batch.facts;
       result.summary.image |= f.image;
@@ -2256,6 +2275,8 @@ public:
     cache.control_exact = result.summary.control_exact;
     cache.control_handoff = result.summary.control_handoff;
     cache.control_unbound = result.summary.control_unbound_opaque;
+    cache.control_seed_duplicate = control_seed_duplicate;
+    cache.control_head = std::move(control_head);
     result.token = {cache.token};
     return result;
   }
@@ -2310,14 +2331,44 @@ public:
     if(!cache.series) return {{TableCode::schema, "missing idle history projection"}};
     return {{}, {cache.token}, cache.series, cache.control_handoff, cache.control_unbound};
   }
-  [[nodiscard]] TableControlSelection control_selection(TableNumber token) const noexcept {
+  [[nodiscard]] TableControlSelection control_selection(TableNumber token, ProjectionScope scope = ProjectionScope::ordinary) const noexcept {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
-    auto const& cache = selections_[projection_index(ProjectionScope::ordinary)];
+    auto const& cache = selections_[projection_index(scope)];
     if(!token.value || token.value != cache.token || cache.epoch != settled_epoch_ || !cache.input.empty())
       return {{TableCode::stale, "control history selection changed"}};
     if(!cache.control_exact || cache.record_count != current_.records.size())
       return {{TableCode::unsupported, "control history differs from settled projection"}};
     return {{}, cache.control_handoff, cache.control_unbound};
+  }
+  // Capture the same preserved semantic series used by idle native
+  // advice, plus at most one exact compact seed. Never grant generation
+  // or publication authority. The selection cache already owns the
+  // leading batch and duplicate-seed observation from its cold scan.
+  template <class Project> [[nodiscard]] TableControlProjection control_projection(TableNumber token, SubmissionPosition cut, Project project) {
+    auto control = control_selection(token, ProjectionScope::preserve);
+    if(!control.outcome) return {control.outcome};
+    auto summary = summary_identity();
+    if(!summary.outcome) return {summary.outcome};
+    auto& identity = summary.value;
+    if(identity.source_id.empty()) return {{}, control.handoff, control.unbound_opaque};
+    auto const& cache = selections_[projection_index(ProjectionScope::preserve)];
+    if(cache.control_seed_duplicate) return {{TableCode::unsupported, "duplicate continuity in control projection"}};
+    auto const& record = *current_.index.find(identity.turn_id)->second;
+    if(identity.position != 0 || record.turn.messages->size() != 1) return {{TableCode::unsupported, "control continuity is not standalone"}};
+    auto const& source = record.turn.messages->front();
+    bool opaque = source.replay && source.replay->payload.contains("_pal_compaction");
+    if(!opaque) {
+      if(cut.whole > current_.records.size()) return {{TableCode::invalid, "control cut outside history"}};
+      auto included = prefix_contains_turn(identity.turn_id, cut);
+      if(!included.outcome) return {included.outcome};
+      if(!included.seen) return {{TableCode::unsupported, "control continuity is not in the frozen prefix"}};
+    }
+    if(!cache.series || !cache.series.size()) return {{TableCode::schema, "missing control selection head"}};
+    auto head = cache.control_head ? cache.control_head : cache.series.local(0);
+    auto seed = project_request_seed(identity.turn_id, {identity.token}, std::move(head), std::move(project));
+    if(!seed.wire.outcome) return {seed.wire.outcome};
+    if(!seed.raw || !seed.wire.messages || seed.wire.ids.size() != 1) return {{TableCode::schema, "invalid control continuity receipt"}};
+    return {{}, control.handoff || seed.wire.facts.native_window, control.unbound_opaque, std::move(seed)};
   }
   [[nodiscard]] TablePosition promotable(SubmissionPosition start, bool include_active) const {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};

@@ -32,6 +32,17 @@ inline ::pal::native_v1::history::TableRead read_selected_message(::pal::native_
   if(auto* e = std::get_if<::pal::native_v1::ir::Error>(&encoded)) return {table_error(*e), {}};
   return {{}, std::get<::pal::native_v1::ir::Json>(encoded).dump()};
 }
+// Detached raw seed pin is read only if a compatibility consumer
+// explicitly asks for its body, never during native advice preparation.
+inline ::pal::native_v1::history::TableRead read_control_seed(::pal::native_v1::ir::MessageBatch value) {
+  using namespace ::pal::native_v1::history;
+  namespace ir = ::pal::native_v1::ir;
+  if(!value || value->size() != 1 || value->front().semantic_kind != "conversation_continuity")
+    return {{TableCode::invalid, "invalid detached control seed"}, {}};
+  auto encoded = ir::encode_message(value->front());
+  if(auto* error = std::get_if<ir::Error>(&encoded)) return {table_error(*error), {}};
+  return {{}, std::get<ir::Json>(encoded).dump()};
+}
 inline ::pal::native_v1::history::TableRead read_submission(::pal::native_v1::history::SubmissionPin pin) {
   using namespace ::pal::native_v1::history;
   namespace ir = ::pal::native_v1::ir;
@@ -319,6 +330,13 @@ public:
   }
   auto control_selection(TableNumber token) const {
     return read_owner([token](Table const& table) { return table.control_selection(token); });
+  }
+  auto control_projection(TableNumber token, TableNumber whole, TableNumber intra) {
+    return write_owner([token, whole, intra](Table& table) {
+      return table.control_projection(token, {whole.value, intra.value}, [](auto const& seed) {
+        return ::pal::native_v1::history::compact_continuity(seed, ::pal::native_v1::model::replay::window_schema);
+      });
+    });
   }
   auto read(std::string const& id, TableNumber token) {
     return write_owner([&id, token](Table& table) { return table.read(id, token); });

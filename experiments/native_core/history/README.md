@@ -621,3 +621,29 @@ share the native frozen projection's single implementation. Legacy
 metadata display coercion and replay-envelope validation remain unchanged
 at the compatibility DTO edge. Portable storage retains its original
 behavior; the outer Memory service remains integration debt.
+
+### Native read-only model-control projection
+
+The Portal History owner exposes `control_projection` from the exact
+preserved idle selection. Ordinary generation keeps its existing
+projection and does not scan IDs for control continuity. The preserved
+selection retains next-user scoped instructions; the old ordinary
+control guard still rejects a view omitting them. An active record,
+foreign/stale selection, duplicate continuity, uninstalled text
+summary or nonstandalone seed cannot masquerade as an exact control
+view. The native owner projects the installed text/opaque seed using
+the existing compact-continuity codec and caches the immutable seal.
+Cold selection retains its first nonempty batch and duplicate-seed
+fact; warm advice only reads those cached facts and the exact summary
+identity. No provider call, publication, execution authority or cut
+mutation occurs.
+
+The Python facade receives typed pins and exact control facts. An
+explicit compatibility consumer can request the detached raw seed
+through `read_control_seed`; its immutable view remains valid after
+table replacement. This cold reader does not participate in native
+model-switch advice. The current advertised
+`HISTORY_CONTROL_PROJECTION_ENABLED` contract requires both Portal
+exports; a partial export refuses rather than falling back silently.
+Genuinely unsupported historical placements and older images retain
+their previously explicit compatibility path.
