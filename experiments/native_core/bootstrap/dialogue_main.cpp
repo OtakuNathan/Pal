@@ -1444,6 +1444,7 @@ public:
   LocalResidentChannelReport channel_close;
   bool joined = false;
   int signal_cleanup = 0;
+  std::optional<DialogueCode> unresolved_control;
   CommonTextService(DialogueTextEffects& effects, std::string root, std::optional<std::string> deployment)
       : effects_(effects), root_(std::move(root)), deployment_(std::move(deployment)) {}
   bool attach(uv_loop_s&) noexcept override { return false; }
@@ -1468,7 +1469,7 @@ public:
     ticket_ = transferred->ticket;
     auto sink = std::make_unique<LocalResidentTextChannel>();
     auto* socket = sink.get(); // synchronous startup-only borrow
-    if(!effects_.attach(loop, std::move(transferred->owner), std::move(transferred->recipe), std::move(sink))) {
+    if(!effects_.attach(loop, std::move(transferred->owner), transferred->generation, std::move(transferred->recipe), std::move(sink))) {
       dialogue_ = {false, DialogueFault{DialogueCode::invariant}};
       return false;
     }
@@ -1483,7 +1484,7 @@ public:
     }
     if(!socket->start(
            loop, root_, std::move(ingress), [this](HumanLine line, LocalCatalogueFrames done) { return catalogue(std::move(line), std::move(done)); },
-           [this](std::uint64_t scope) { return host_ && ticket_ && host_->retire_text_advice(*ticket_, scope); })) {
+           [this](std::uint64_t scope) { return host_ && ticket_ && host_->retire_text_advice(*ticket_, scope) && effects_.retire_reset_offer(); })) {
       emit({{"event", "error"}, {"stage", "common_socket_start"}});
       return false;
     }
@@ -1522,6 +1523,7 @@ public:
     if(attached_) {
       auto detached = effects_.detach_sink();
       dialogue_ = std::move(detached.dialogue);
+      unresolved_control = detached.unresolved_control;
       retired_sink_ = std::move(detached.sink);
       attached_ = false;
       if(retired_sink_) {
@@ -1550,12 +1552,14 @@ int run_common_dialogue(std::string root, std::optional<std::string> deployment)
   trace.wait();
   auto drained = resident->stop_and_join();
   if(!service.joined || !drained.clean || !service.channel_close.closed || !service.host_close.controls_closed || !service.host_close.dialogue.closed ||
-     service.signal_cleanup || !service.host_close.lease.ok() || !service.host_close.memory_inspection.ok() || service.host_close.configuration_directory) {
+     service.signal_cleanup || !service.host_close.lease.ok() || !service.host_close.memory_inspection.ok() || service.host_close.configuration_directory ||
+     service.unresolved_control) {
     emit({{"event", "error"},
           {"stage", "common_resident_close"},
           {"drain_clean", drained.clean},
           {"channel_closed", service.channel_close.closed},
-          {"signal_cleanup", service.signal_cleanup}});
+          {"signal_cleanup", service.signal_cleanup},
+          {"unresolved_control", service.unresolved_control ? Json(static_cast<int>(*service.unresolved_control)) : Json(nullptr)}});
     return 1;
   }
   return emit({{"event", "closed"},

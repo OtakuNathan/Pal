@@ -4,8 +4,8 @@
 
 VARIABLES state, event
 
-States == {"Idle", "Catalogue", "TargetRoute", "Advice", "Profile", "Compact", "Confirm", "Rebind", "Closed"}
-Events == {"CatalogueQuery", "SwitchQuery", "ConfirmQuery", "ProfileQuery", "ProfileConfirm", "ProfileCompact", "CompactCommitted", "RouteBound", "SelectionCommitted", "Finish", "Close"}
+States == {"Idle", "Catalogue", "TargetRoute", "Advice", "Profile", "Compact", "ResetOffer", "Reset", "ResetCleanup", "Confirm", "Rebind", "Closed"}
+Events == {"CatalogueQuery", "SwitchQuery", "ConfirmQuery", "ProfileQuery", "ProfileConfirm", "ProfileCompact", "ResetOfferQuery", "ProfileReset", "ResetCommitted", "DiscardReset", "CompactCommitted", "RouteBound", "SelectionCommitted", "Finish", "Close"}
 AllowedTerminals == {"Closed"}
 
 Init == state = "Idle" /\ event = "NONE"
@@ -15,8 +15,13 @@ Next ==
   \/ /\ state = "Idle" /\ state' = "TargetRoute" /\ event' = "SwitchQuery"
   \/ /\ state = "Idle" /\ state' = "Confirm" /\ event' = "ConfirmQuery"
   \/ /\ state = "Idle" /\ state' = "Profile" /\ event' = "ProfileQuery"
+  \/ /\ state = "Idle" /\ state' = "ResetOffer" /\ event' = "ResetOfferQuery"
   \/ /\ state = "Profile" /\ state' = "Confirm" /\ event' = "ProfileConfirm"
   \/ /\ state = "Profile" /\ state' = "Compact" /\ event' = "ProfileCompact"
+  \/ /\ state = "Profile" /\ state' = "Reset" /\ event' = "ProfileReset"
+  \/ /\ state = "Profile" /\ state' = "ResetCleanup" /\ event' = "DiscardReset"
+  \/ /\ state = "ResetOffer" /\ state' = "ResetCleanup" /\ event' = "DiscardReset"
+  \/ /\ state = "Reset" /\ state' = "Rebind" /\ event' = "ResetCommitted"
   \/ /\ state = "Compact" /\ state' = "Rebind" /\ event' = "CompactCommitted"
   \/ /\ state = "TargetRoute" /\ state' = "Advice" /\ event' = "RouteBound"
   \/ /\ state = "Confirm" /\ state' = "Rebind" /\ event' = "SelectionCommitted"
@@ -26,6 +31,9 @@ Next ==
   \/ /\ state = "Advice" /\ state' = "Idle" /\ event' = "Finish"
   \/ /\ state = "Profile" /\ state' = "Idle" /\ event' = "Finish"
   \/ /\ state = "Compact" /\ state' = "Idle" /\ event' = "Finish"
+  \/ /\ state = "ResetOffer" /\ state' = "Idle" /\ event' = "Finish"
+  \/ /\ state = "Reset" /\ state' = "Idle" /\ event' = "Finish"
+  \/ /\ state = "ResetCleanup" /\ state' = "Idle" /\ event' = "Finish"
   \/ /\ state = "Confirm" /\ state' = "Idle" /\ event' = "Finish"
   \/ /\ state = "Rebind" /\ state' = "Idle" /\ event' = "Finish"
   \/ /\ state = "Idle" /\ state' = "Closed" /\ event' = "Close"

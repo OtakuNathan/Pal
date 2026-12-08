@@ -131,16 +131,24 @@ struct HumanSwitchRoute {
 struct HumanSwitchAdvice {};
 struct HumanSwitchConfirm {};
 struct HumanProfileRead {
-  std::variant<DialogueConfirmSelection, DialogueCompactInput> operation;
+  std::variant<DialogueConfirmSelection, DialogueCompactInput, DialogueResetInput> operation;
   std::optional<IdentityPromptWait> waiting;
 };
 struct HumanCompactCompletion {};
+struct HumanResetOfferCompletion {};
+struct HumanResetCompletion {
+  identity::PromptText profile;
+};
+struct HumanResetCleanup {
+  HumanReply reply;
+};
 struct HumanRecipeRebind {
   HumanReply outcome;
   std::optional<std::string> expected_endpoint;
+  bool allow_absent = false;
 };
 using HumanResidentContinuation = std::variant<HumanCatalogueExpectation, HumanSwitchRoute, HumanSwitchAdvice, HumanProfileRead, HumanSwitchConfirm,
-                                               HumanCompactCompletion, HumanRecipeRebind>;
+                                               HumanCompactCompletion, HumanResetOfferCompletion, HumanResetCompletion, HumanResetCleanup, HumanRecipeRebind>;
 struct HumanResidentQuery {
   ResidentControlWork input;
   HumanResidentContinuation next;
@@ -239,6 +247,7 @@ public:
   [[nodiscard]] HumanResidentStep resume_resident_control(HumanResidentContinuation, CatalogueControlResult, DialogueEpochResult);
   [[nodiscard]] bool abandon_resident_control();
   [[nodiscard]] bool retire_resident_advice(std::uint64_t scope);
+  [[nodiscard]] std::uint64_t generation() const noexcept;
   [[nodiscard]] bool consuming() const noexcept;
 };
 [[nodiscard]] bool compact_complete(DialogueCompactReport const&) noexcept;

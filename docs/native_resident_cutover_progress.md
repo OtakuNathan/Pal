@@ -9218,3 +9218,51 @@ Remaining common-loop work includes reset, catalogue refresh,
 unselected startup, side question, stream preview and configuration
 socket; production composition gates remain open. No production
 activation, push or remote CI.
+
+### Reset and authentic absent model selection on the common Resident
+
+An actual admitted host graph may now have a committed absent model
+selection. Its catalogue generation is independent of the optional
+ordinary recipe. Until the user confirms a real selected model, the
+Open effect returns a typed no-active-model refusal with no History
+record/provider request; there is no default model or Python route.
+
+The common controller now supports reset offers, exact scope and
+one-use human confirmation, renewal of the same live offer, explicit
+domain permit retirement, and asynchronous validation of the next cold
+identity. The actual reset Storage checkpoint, passive module
+replacement and archive reconciliation join before new-epoch recipe
+binding. An invalid profile consumes the human permit and joins the
+domain permit cancellation, without resetting history. Already-empty
+reset preserves an authenticated absent selection. A durable reset
+with unresolved reconciliation drops the recipe and carries a separate
+recovery obligation through physical host shutdown: the process
+reports semantic failure without misrepresenting physical socket,
+domain or root-lease retirement.
+
+Generated HumanResidentControlPhase includes ResetOffer, Reset and
+ResetCleanup. HumanResidentResetSafety checks exact scope and one-use
+confirmation, validated profile before reset, no epoch change on bad
+profile, fresh recipe or explicit absence, no ordinary admission with
+unresolved reset/no model, and close after join. Focused generated
+relation conformance and TLC: four safe models and fourteen expected
+mutant counterexamples.
+
+Real private socket acceptance covers unselected startup, already-empty
+reset, explicit initial selection, refused unselected messages not
+entering history, same-scope renewal and cross-peer/duplicate reset
+refusal, model-produced slash text remaining plain text, invalid
+profile and fresh confirmation, actual multi-passive-module reset and
+new persona, plus an actual post-commit archive obstruction. The
+obstructed reset reports its durable checkpoint and unresolved
+reconciliation, refuses subsequent ordinary generation and exits with
+a clear semantic error after physical retirement. After removing the
+private fixture obstruction, a successor restores the exact committed
+reset and generates without either archived dialogue. Seventeen
+focused regressions passed. Three actual process Memchecks report
+zero definite, indirect or possible loss and zero errors;
+2,548–3,532 bytes remain reachable in dependency caches.
+
+Remaining common-loop work: catalogue refresh, side question, stream
+preview and configuration socket; broader production composition
+gates remain open. No deployment or push.

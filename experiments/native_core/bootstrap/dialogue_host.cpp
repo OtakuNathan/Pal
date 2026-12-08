@@ -253,11 +253,15 @@ HumanHostTextTransfer HumanDialogueHost::transfer_text_graph(DialogueJoiner& joi
     return HumanFailed{HumanError::not_ready};
   auto prepared = impl_->human->prepare_text_recipe(*impl_->owner, joiner);
   if(auto* failed = std::get_if<HumanFailed>(&prepared)) return std::move(*failed);
-  if(auto* refused = std::get_if<HumanRefused>(&prepared)) return std::move(*refused);
+  if(auto* refused = std::get_if<HumanRefused>(&prepared); refused && refused->reason != HumanRefusal::no_active_model) return std::move(*refused);
+  std::optional<DialogueTextRecipe> recipe;
+  if(auto* selected = std::get_if<DialogueTextRecipe>(&prepared)) recipe = std::move(*selected);
+  auto generation = impl_->human->generation();
+  if(!generation) return HumanFailed{HumanError::not_ready};
   std::uint64_t ticket = 0;
   if(RAND_bytes(reinterpret_cast<unsigned char*>(&ticket), sizeof(ticket)) != 1 || !ticket) return HumanFailed{HumanError::turn_prepare};
   impl_->text_loan = ticket;
-  return HumanHostTextGraph{ticket, std::move(impl_->owner), std::get<DialogueTextRecipe>(std::move(prepared))};
+  return HumanHostTextGraph{ticket, generation, std::move(impl_->owner), std::move(recipe)};
 }
 bool HumanDialogueHost::join_text_graph(std::uint64_t ticket, DialogueClose value) {
   if(!impl_->on_owner() || !impl_->text_loan || *impl_->text_loan != ticket || impl_->owner || impl_->text_close) return false;

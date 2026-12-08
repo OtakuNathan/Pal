@@ -117,6 +117,26 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, phase, invariant)
+        reset = SPEC / "HumanResidentResetSafety.tla"
+        check(reset, "resident_reset", phase)
+        for name, before, after, invariant in (
+            ("resident_reset_wrong_scope", r"/\ caller'=scope /\ priorScope'=scope", r"/\ priorScope'=scope", "ExactScope"),
+            ("resident_reset_duplicate_confirmation", r"/\ used'=[used EXCEPT ![permit]=@+1] /\ permit'=0",
+             r"/\ used'=[used EXCEPT ![permit]=@+1] /\ permit'=permit", "OneConfirmation"),
+            ("resident_reset_without_profile", r"/\ profileJoined /\ profileValid /\ domainPermit=claim", r"/\ domainPermit=claim", "ProfileBeforeReset"),
+            ("resident_reset_stale_recipe", r"/\ recipeEpoch'=(IF selected THEN epoch ELSE 0)", r"/\ recipeEpoch'=recipeEpoch", "IdleRecipe"),
+            ("resident_reset_unresolved_recipe", r"/\ recipeEpoch'=0 /\ unresolved'=TRUE", r"/\ recipeEpoch'=recipeEpoch /\ unresolved'=TRUE", "UnresolvedCannotClaimRecipe"),
+            ("resident_reset_unselected_ordinary", r"/\ ~unresolved /\ selected /\ recipeEpoch=epoch", r"/\ ~unresolved", "NoOrdinaryWithoutModel"),
+        ):
+            source = reset.read_text()
+            assert source.count(before) == 1
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / reset.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, phase, invariant)
 
     with tempfile.TemporaryDirectory(prefix="pal-dialogue-tlc-") as temp:
         work = Path(temp)

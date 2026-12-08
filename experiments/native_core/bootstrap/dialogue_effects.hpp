@@ -68,18 +68,40 @@ struct IdentityPromptWake {
   IdentityPromptWait wait;
   int system = 0;
 };
-using ResidentControlWork = std::variant<CatalogueControlInput, DialogueCompactInput, IdentityPromptRead, IdentityPromptWait>;
-using CatalogueControlResult = std::variant<DialogueStep, Fault, IdentityPromptRead, IdentityPromptWake>;
+struct ResetOfferRequest {
+  bool fresh;
+};
+struct ResetDiscardRequest {};
+struct ResetOfferObserved {
+  std::variant<DialogueResetOffer, DialogueFault> value;
+};
+struct ResetDiscarded {
+  std::optional<DialogueFault> failure;
+};
+struct ResetAdmissionRefused {
+  DialogueFault failure;
+};
+using ResidentControlWork = std::variant<CatalogueControlInput, DialogueCompactInput, IdentityPromptRead, IdentityPromptWait, ResetOfferRequest,
+                                         ResetDiscardRequest, DialogueResetInput>;
+using CatalogueControlResult =
+    std::variant<DialogueStep, Fault, IdentityPromptRead, IdentityPromptWake, ResetOfferObserved, ResetDiscarded, ResetAdmissionRefused>;
 using DialogueEpochResult = std::variant<prompt::EpochObservation, DialogueFault>;
 struct KeepDialogueRecipe {};
 struct DropDialogueRecipe {};
-using DialogueRecipeChange = std::variant<KeepDialogueRecipe, DialogueTextRecipe, DropDialogueRecipe>;
+struct NoSelectedDialogueRecipe {};
+struct UnresolvedDialogueRecipe {
+  DialogueCode code;
+};
+using DialogueRecipeChange = std::variant<KeepDialogueRecipe, DialogueTextRecipe, DropDialogueRecipe, NoSelectedDialogueRecipe, UnresolvedDialogueRecipe>;
 using CatalogueControlProgress = std::variant<ResidentControlWork, DialogueRecipeChange>;
 using CatalogueControlDone = std::function<CatalogueControlProgress(CatalogueControlResult, DialogueEpochResult)>;
 struct DialogueTextDetach {
   DialogueClose dialogue;
   std::unique_ptr<DialogueTextSink> sink;
   std::optional<DialogueTextDiagnostic> failure;
+  // Separate from physical close: a durable control may have published a
+  // checkpoint but still require recovery before it is semantically ready.
+  std::optional<DialogueCode> unresolved_control;
 };
 class DialogueTextEffects final : public EffectPort {
   class Impl;
@@ -90,7 +112,10 @@ public:
   ~DialogueTextEffects();
   DialogueTextEffects(DialogueTextEffects const&) = delete;
   [[nodiscard]] bool attach(uv_loop_s&, std::unique_ptr<DialogueOwner>, DialogueTextRecipe, std::unique_ptr<DialogueTextSink>) noexcept;
+  [[nodiscard]] bool attach(uv_loop_s&, std::unique_ptr<DialogueOwner>, std::uint64_t catalogue_generation, std::optional<DialogueTextRecipe>,
+                            std::unique_ptr<DialogueTextSink>) noexcept;
   [[nodiscard]] Enqueue catalogue(ResidentControlWork, CatalogueControlDone) noexcept;
+  [[nodiscard]] bool retire_reset_offer() noexcept;
   // Stop ingress first and defer physical detach until an admitted
   // catalogue receipt has been joined, even during Resident shutdown.
   void quiesce(std::function<void()> joined) noexcept;

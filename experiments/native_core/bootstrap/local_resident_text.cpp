@@ -28,6 +28,7 @@ std::vector<Json> control_reply(std::string text) {
 std::vector<Json> error_reply(std::string text) { return {{{"type", "error"}, {"error_text", std::move(text)}, {"finish_reason", "error"}}}; }
 std::string failure_text(DialogueTextDiagnostic const& value) {
   Json fault{{"code", static_cast<int>(value.domain)}, {"kind", static_cast<int>(value.kind)}};
+  if(value.domain == DialogueCode::settings_unobserved) fault["diagnostic"] = value.diagnostic;
   if(value.model_kind) fault["model_kind"] = static_cast<int>(*value.model_kind);
   if(value.submission) fault["model_extent"] = static_cast<int>(*value.submission);
   if(value.http_status) fault["http_status"] = *value.http_status;

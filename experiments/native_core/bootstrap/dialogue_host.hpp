@@ -70,9 +70,9 @@ using HumanHostStartup = std::variant<HumanHostReady, HumanStartupFailure>;
 // A unique native domain transfer for the common owner loop. The host
 // keeps its runtime lock and other owner lifetimes until exact return.
 struct HumanHostTextGraph {
-  std::uint64_t ticket;
+  std::uint64_t ticket, generation;
   std::unique_ptr<DialogueOwner> owner;
-  DialogueTextRecipe recipe;
+  std::optional<DialogueTextRecipe> recipe;
 };
 using HumanHostTextTransfer = std::variant<HumanHostTextGraph, HumanRefused, HumanFailed>;
 class HumanDialogueHost final : public ConfigurationPort {

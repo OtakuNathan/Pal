@@ -107,7 +107,8 @@ class DialogueTextEffects::Impl {
   std::function<void()> catalogue_join_;
   std::array<std::unique_ptr<Watch>, 8> watches_;
   std::uint64_t last_sequence_ = 0, catalogue_generation_ = 0;
-  bool poisoned_ = false;
+  bool poisoned_ = false, selection_absent_ = false;
+  std::optional<DialogueCode> unresolved_control_;
 
   bool on_owner() const noexcept { return owner_ && owner_thread_ == std::this_thread::get_id(); }
   template <class Op> void complete(Terminal<Op> value) {
@@ -143,8 +144,14 @@ class DialogueTextEffects::Impl {
   }
   void finish_catalogue(DialogueRecipeChange change) {
     catalogue_done_ = {};
-    if(auto* replacement = std::get_if<DialogueTextRecipe>(&change)) recipe_ = std::move(*replacement);
-    else if(std::holds_alternative<DropDialogueRecipe>(change)) recipe_.reset();
+    if(auto* replacement = std::get_if<DialogueTextRecipe>(&change)) {
+      recipe_ = std::move(*replacement);
+      selection_absent_ = false;
+    } else if(!std::holds_alternative<KeepDialogueRecipe>(change)) {
+      recipe_.reset();
+      selection_absent_ = std::holds_alternative<NoSelectedDialogueRecipe>(change);
+      if(auto* unresolved = std::get_if<UnresolvedDialogueRecipe>(&change)) unresolved_control_ = unresolved->code;
+    }
     if(catalogue_join_) {
       auto joined = std::exchange(catalogue_join_, {});
       joined();
@@ -376,7 +383,11 @@ class DialogueTextEffects::Impl {
     auto user = request.input.opening;
     auto lease = request.ticket.owner;
     active_.emplace(Active{lease, user.binding, user.message_id, NoRecord{}});
-    if(!recipe_) return complete<Open>(Fault{FaultKind::unavailable, Extent::not_applied, "native selected model recipe unavailable"});
+    if(!recipe_) {
+      auto diagnostic = selection_absent_ ? "No active model. Select one with /model." : "Native selected model recipe unavailable.";
+      sink_->diagnose({DialogueCode::settings_unobserved, FaultKind::unavailable, diagnostic});
+      return complete<Open>(Fault{FaultKind::unavailable, Extent::not_applied, diagnostic});
+    }
     auto now = dialogue_timestamp();
     auto epoch = owner_->epoch();
     if(!now || !std::holds_alternative<prompt::EpochObservation>(epoch) || !request.input.opening.text || request.input.opening.body ||
@@ -397,8 +408,10 @@ class DialogueTextEffects::Impl {
   }
 
 public:
-  bool attach(uv_loop_t& loop, std::unique_ptr<DialogueOwner> owner, DialogueTextRecipe recipe, std::unique_ptr<DialogueTextSink> sink) noexcept {
-    if(owner_ || !owner || !sink || recipe.surface.policy.tool_choice != "none" || !recipe.surface.suffix.empty() ||
+  bool attach(uv_loop_t& loop, std::unique_ptr<DialogueOwner> owner, std::uint64_t generation, std::optional<DialogueTextRecipe> recipe,
+              std::unique_ptr<DialogueTextSink> sink) noexcept {
+    if(owner_ || !owner || !sink || !generation ||
+       (recipe && (recipe->policy.generation != generation || recipe->surface.policy.tool_choice != "none" || !recipe->surface.suffix.empty())) ||
        !std::holds_alternative<prompt::EpochObservation>(owner->epoch()))
       return false;
     owner_thread_ = std::this_thread::get_id();
@@ -407,7 +420,8 @@ public:
     loop_ = &loop;
     owner_ = std::move(owner);
     sink_ = std::move(sink);
-    catalogue_generation_ = recipe.policy.generation;
+    catalogue_generation_ = generation;
+    selection_absent_ = !recipe;
     recipe_ = std::move(recipe);
     return true;
   }
@@ -419,9 +433,18 @@ public:
             consume(std::visit([this](auto request) { return owner_->control(std::move(request)); }, std::move(value)));
           else if constexpr(std::is_same_v<T, DialogueCompactInput>) consume(owner_->compact(std::move(value)));
           else if constexpr(std::is_same_v<T, IdentityPromptRead>) control_result(value);
-          else {
+          else if constexpr(std::is_same_v<T, IdentityPromptWait>) {
             identity_wait_ = value;
             watch_fd(value.fd);
+          } else if constexpr(std::is_same_v<T, ResetOfferRequest>) {
+            if(value.fresh)
+              if(auto refusal = owner_->cancel_reset_offer()) return control_result(ResetOfferObserved{std::move(*refusal)});
+            control_result(ResetOfferObserved{owner_->offer_reset()});
+          } else if constexpr(std::is_same_v<T, ResetDiscardRequest>) control_result(ResetDiscarded{owner_->cancel_reset_offer()});
+          else {
+            auto step = owner_->reset(std::move(value));
+            if(auto* refused = std::get_if<DialogueFault>(&step)) control_result(ResetAdmissionRefused{std::move(*refused)});
+            else consume(std::move(step));
           }
         },
         std::move(input));
@@ -440,7 +463,7 @@ public:
                             },
                             value);
                       else if constexpr(std::is_same_v<T, DialogueCompactInput>) return value.generation == catalogue_generation_;
-                      else return std::is_same_v<T, IdentityPromptRead>; // a wait is a continuation, never initial admission
+                      else return std::is_same_v<T, IdentityPromptRead> || std::is_same_v<T, ResetOfferRequest>; // other actions are continuations
                     },
                     input))
       return Enqueue::invalid;
@@ -449,6 +472,9 @@ public:
     catalogue_done_ = std::move(done);
     run_control(std::move(input));
     return Enqueue::queued;
+  }
+  bool retire_reset_offer() noexcept {
+    return on_owner() && !active_ && !pending_ && !waiting_ && !identity_wait_ && !catalogue_done_ && !owner_->cancel_reset_offer();
   }
   void quiesce(std::function<void()> joined) noexcept {
     if(!on_owner() || !joined) return;
@@ -545,18 +571,24 @@ public:
     }
     recipe_.reset();
     owner_.reset();
-    return {std::move(receipt), std::move(sink_), std::move(detached)};
+    return {std::move(receipt), std::move(sink_), std::move(detached), unresolved_control_};
   }
 };
 DialogueTextEffects::DialogueTextEffects() : impl_(std::make_unique<Impl>()) {}
 DialogueTextEffects::~DialogueTextEffects() = default;
 bool DialogueTextEffects::attach(uv_loop_s& loop, std::unique_ptr<DialogueOwner> owner, DialogueTextRecipe recipe,
                                  std::unique_ptr<DialogueTextSink> sink) noexcept {
-  return impl_->attach(loop, std::move(owner), std::move(recipe), std::move(sink));
+  auto generation = recipe.policy.generation;
+  return impl_->attach(loop, std::move(owner), generation, std::move(recipe), std::move(sink));
+}
+bool DialogueTextEffects::attach(uv_loop_s& loop, std::unique_ptr<DialogueOwner> owner, std::uint64_t generation, std::optional<DialogueTextRecipe> recipe,
+                                 std::unique_ptr<DialogueTextSink> sink) noexcept {
+  return impl_->attach(loop, std::move(owner), generation, std::move(recipe), std::move(sink));
 }
 Enqueue DialogueTextEffects::catalogue(ResidentControlWork input, CatalogueControlDone done) noexcept {
   return impl_->catalogue(std::move(input), std::move(done));
 }
+bool DialogueTextEffects::retire_reset_offer() noexcept { return impl_->retire_reset_offer(); }
 void DialogueTextEffects::quiesce(std::function<void()> joined) noexcept { impl_->quiesce(std::move(joined)); }
 DialogueTextDetach DialogueTextEffects::detach_sink() noexcept { return impl_->detach_sink(); }
 DialogueClose DialogueTextEffects::detach() noexcept { return detach_sink().dialogue; }

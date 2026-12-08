@@ -1787,9 +1787,19 @@ A failed profile or compact candidate remains an explicit terminal
 refusal. Shutdown joins the full identity/compact/selection/rebind
 chain before physical retirement.
 
-This private candidate still requires an already selected model at
-startup. The independent `dialogue-socket` remains a diagnostic
-comparison path, including remaining reset/refresh, stream preview,
-side question and configuration operations. Missing capabilities are
+The same common socket supports an explicit absent model selection:
+the actual catalogue generation is retained without fabricating a
+request recipe, ordinary generation is refused, and a human-selected
+model can be confirmed and bound later. Reset has a separate one-use
+scope-bound request and domain ticket. It first validates the next
+cold identity, commits and reconciles the actual reset checkpoint and
+passive roster, and binds the new epoch before ordinary admission.
+A durable reset with unresolved reconciliation is reported separately
+from the physical close and remains a recovery obligation; no stale
+recipe is reused.
+
+The independent `dialogue-socket` remains a diagnostic comparison
+path, including remaining catalogue refresh, stream preview, side
+question and configuration operations. Missing capabilities are
 explicitly refused, not silently redirected to Python. This is not a
 production `run` selection.
