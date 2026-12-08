@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass, replace
-from typing import Any, Literal
+from typing import Any, Literal, Mapping
 
 ChecklistStatus = Literal["pending", "in_progress", "completed"]
 _VALID_STATUSES = frozenset({"pending", "in_progress", "completed"})
@@ -112,6 +112,22 @@ class ChecklistService:
                 return False
             self._active = None
             return True
+
+    def prepare_restore_state(self, payload: Mapping[str, Any]) -> Any:
+        if set(payload) != {"plan"}:
+            raise ValueError("checklist snapshot must contain only plan")
+        plan = payload["plan"]
+        if plan is None:
+            return None
+        if not isinstance(plan, list) or not plan:
+            raise ValueError("checklist snapshot plan must be a non-empty array or null")
+        for item in plan:
+            if (not isinstance(item, dict) or set(item) != {"step", "status"}
+                    or not isinstance(item["step"], str) or not isinstance(item["status"], str)):
+                raise ValueError("checklist snapshot has an invalid item")
+        # Use the same size, status and non-empty-step checks as live edits.
+        validated = ChecklistService().upsert(plan)
+        return tuple(ChecklistItem(item["step"], item["status"]) for item in validated.plan)
 
     def install_restored_items(self, items: tuple[ChecklistItem, ...] | None) -> None:
         """Install an already validated snapshot without replaying tool mutations."""

@@ -30,9 +30,9 @@ struct Marked {
   std::optional<Snapshot> snapshot;
 };
 template <class T> using Outcome = std::variant<T, Failure>;
-class Owner;
+template <bool OwnerAffine> class BasicOwner;
 class Prepared {
-  friend class Owner;
+  template <bool> friend class BasicOwner;
   std::vector<Item> items_;
   bool valid_ = true;
   explicit Prepared(std::vector<Item> items) : items_(std::move(items)) {}
@@ -42,19 +42,19 @@ public:
   Prepared& operator=(Prepared&&) = delete;
   Prepared(Prepared const&) = delete;
 };
-class Owner final {
+template <bool OwnerAffine> class BasicOwner final {
   const std::thread::id owner_ = std::this_thread::get_id();
   // Empty means no active record. A completed plan is returned as detached
   // evidence, but is not retained in the owner.
   std::vector<Item> active_;
-  [[nodiscard]] bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
+  [[nodiscard]] bool on_owner() const noexcept { return !OwnerAffine || owner_ == std::this_thread::get_id(); }
   [[nodiscard]] static Snapshot render(std::vector<Item> items, bool active);
   [[nodiscard]] static Outcome<Prepared> prepare(std::vector<ProposedItem>);
 
 public:
-  Owner() = default;
-  Owner(Owner const&) = delete;
-  Owner& operator=(Owner const&) = delete;
+  BasicOwner() = default;
+  BasicOwner(BasicOwner const&) = delete;
+  BasicOwner& operator=(BasicOwner const&) = delete;
   [[nodiscard]] Outcome<Snapshot> replace(std::vector<ProposedItem>);
   [[nodiscard]] Outcome<Marked> mark(std::string step);
   [[nodiscard]] Outcome<std::optional<Snapshot>> show() const;
@@ -63,5 +63,9 @@ public:
   [[nodiscard]] static Outcome<Prepared> prepare_restore(persistence::ModuleContribution);
   [[nodiscard]] Outcome<bool> install(Prepared);
 };
+using Owner = BasicOwner<true>;
+// Only an explicitly serialized adapter may use this form. It must
+// hold exclusive access across every call and keep the same interpreter.
+using SerializedAdapterOwner = BasicOwner<false>;
 [[nodiscard]] std::string_view spelling(Status) noexcept;
 }

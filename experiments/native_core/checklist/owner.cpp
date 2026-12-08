@@ -32,7 +32,7 @@ std::size_t completed(std::vector<Item> const& items) noexcept {
   return std::count_if(items.begin(), items.end(), [](auto const& item) { return item.status == Status::completed; });
 }
 }
-Outcome<Prepared> Owner::prepare(std::vector<ProposedItem> plan) {
+template <bool OwnerAffine> Outcome<Prepared> BasicOwner<OwnerAffine>::prepare(std::vector<ProposedItem> plan) {
   if(plan.empty()) return Failure{Code::empty_plan};
   if(plan.size() > 64) return Failure{Code::too_many};
   std::vector<Item> items;
@@ -49,7 +49,7 @@ Outcome<Prepared> Owner::prepare(std::vector<ProposedItem> plan) {
   }
   return Prepared(std::move(items));
 }
-Snapshot Owner::render(std::vector<Item> items, bool active) {
+template <bool OwnerAffine> Snapshot BasicOwner<OwnerAffine>::render(std::vector<Item> items, bool active) {
   auto done = completed(items);
   std::string markdown = "Checklist progress " + std::to_string(done) + "/" + std::to_string(items.size());
   for(auto const& item : items) {
@@ -58,7 +58,7 @@ Snapshot Owner::render(std::vector<Item> items, bool active) {
   }
   return {std::move(items), done, std::move(markdown), active};
 }
-Outcome<Snapshot> Owner::replace(std::vector<ProposedItem> plan) {
+template <bool OwnerAffine> Outcome<Snapshot> BasicOwner<OwnerAffine>::replace(std::vector<ProposedItem> plan) {
   if(!on_owner()) return Failure{Code::wrong_owner};
   auto result = prepare(std::move(plan));
   if(auto* failure = std::get_if<Failure>(&result)) return *failure;
@@ -68,7 +68,7 @@ Outcome<Snapshot> Owner::replace(std::vector<ProposedItem> plan) {
   else active_.clear();
   return snapshot;
 }
-Outcome<Marked> Owner::mark(std::string step) {
+template <bool OwnerAffine> Outcome<Marked> BasicOwner<OwnerAffine>::mark(std::string step) {
   if(!on_owner()) return Failure{Code::wrong_owner};
   if(active_.empty()) return Marked{};
   step = text::strip(std::move(step));
@@ -83,17 +83,17 @@ Outcome<Marked> Owner::mark(std::string step) {
   else if(changed) active_ = std::move(candidate);
   return Marked{changed, present, cleared, std::move(snapshot)};
 }
-Outcome<std::optional<Snapshot>> Owner::show() const {
+template <bool OwnerAffine> Outcome<std::optional<Snapshot>> BasicOwner<OwnerAffine>::show() const {
   if(!on_owner()) return Failure{Code::wrong_owner};
   return active_.empty() ? std::optional<Snapshot>{} : std::optional<Snapshot>{render(active_, true)};
 }
-Outcome<bool> Owner::clear() {
+template <bool OwnerAffine> Outcome<bool> BasicOwner<OwnerAffine>::clear() {
   if(!on_owner()) return Failure{Code::wrong_owner};
   bool changed = !active_.empty();
   active_.clear();
   return changed;
 }
-Outcome<p::ModuleContribution> Owner::capture() const {
+template <bool OwnerAffine> Outcome<p::ModuleContribution> BasicOwner<OwnerAffine>::capture() const {
   if(!on_owner()) return Failure{Code::wrong_owner};
   p::Json plan = nullptr;
   if(!active_.empty()) {
@@ -104,7 +104,7 @@ Outcome<p::ModuleContribution> Owner::capture() const {
   if(!packed.failure.ok()) return Failure{Code::storage, 0, packed.failure};
   return p::ModuleContribution{"checklist", "1", {std::move(packed.value)}};
 }
-Outcome<Prepared> Owner::prepare_restore(p::ModuleContribution input) {
+template <bool OwnerAffine> Outcome<Prepared> BasicOwner<OwnerAffine>::prepare_restore(p::ModuleContribution input) {
   if(input.module_id != "checklist" || input.schema_version != "1") return Failure{Code::schema};
   auto decoded = p::decode_value(std::move(input.payload.bytes));
   if(!decoded.failure.ok()) return Failure{Code::storage, 0, decoded.failure};
@@ -124,11 +124,13 @@ Outcome<Prepared> Owner::prepare_restore(p::ModuleContribution input) {
   }
   return prepare(std::move(proposed));
 }
-Outcome<bool> Owner::install(Prepared value) {
+template <bool OwnerAffine> Outcome<bool> BasicOwner<OwnerAffine>::install(Prepared value) {
   if(!on_owner()) return Failure{Code::wrong_owner};
   if(!value.valid_) return Failure{Code::stale_prepared};
   if(completed(value.items_) == value.items_.size()) active_.clear();
   else active_ = std::move(value.items_);
   return true;
 }
+template class BasicOwner<true>;
+template class BasicOwner<false>;
 }

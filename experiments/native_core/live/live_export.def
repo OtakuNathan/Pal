@@ -952,6 +952,29 @@ BEGIN_CLASS(pal_live, ResidentIdentity)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
 
+// Passive Checklist state; no execution or authorization interface.
+BEGIN_CLASS(pal_live, ResidentChecklist)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(replace)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::checklist::Outcome<::pal::native_v1::checklist::Snapshot>, std::vector<::pal::native_v1::checklist::ProposedItem>)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(mark)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::checklist::Outcome<::pal::native_v1::checklist::Marked>, std::string)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(show)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::checklist::Outcome<std::optional<::pal::native_v1::checklist::Snapshot>>)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(clear)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::checklist::Outcome<bool>)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(prepare)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::checklist::Outcome<::pal::native_v1::checklist::Prepared>, ::pal::native_v1::persistence::ModuleContribution)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(install)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::checklist::Outcome<bool>, ::pal::native_v1::checklist::Prepared)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 // Passive prompt contribution identity registry.
 BEGIN_CLASS(pal_live, PromptFragmentRegistry)
     DECL_CONSTRUCTOR(unsigned)

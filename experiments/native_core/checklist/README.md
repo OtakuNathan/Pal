@@ -21,6 +21,14 @@ actual multi-module checkpoint driver captures this same owner and
 restores it from an authenticated native journal shell before further
 state mutation.
 
-The legacy Python plugin/facade is unchanged until its production
-composition is bound to this owner. This library does not register
-new tools, expose an execution interface or activate a runtime.
+The native resident composition now supplies a factory for the existing
+Python plugin. The plugin retains its existing capability declarations,
+presentation and checkpoint-state port, but its mutable plan lives in
+the Portal owner. The typed adapter uses the same passive value
+implementation, with an explicit shared Lease under one interpreter's
+GIL for existing synchronous Python worker calls. It does not add a
+thread, mutex, tool or execution interface. Independent C++ callers
+retain the resident-affine variant. Restore tokens cross Portal as
+one-use owning capsules; no Python business state is retained.
+The portable legacy composition still uses its own Python owner.
+No runtime activation is implied.

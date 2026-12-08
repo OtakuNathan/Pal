@@ -306,13 +306,17 @@ def compose_runtime(
         history_owner_factory=history_owner_factory,
     )
     runtime_settings_repository.ensure_defaults()
+    plugin_services: dict[str, object] = {
+        "memory_service": memory_service,
+        "runtime_db_path": registration.runtime.db_path,
+    }
+    if native_core:
+        from pal.checklist.native_service import native_checklist_factory
+        plugin_services["checklist_state_factory"] = native_checklist_factory(native_module)
     plugin_host = PluginHost(
         context=core.context,
         runtime_root=registration.runtime.runtime_root,
-        services={
-            "memory_service": memory_service,
-            "runtime_db_path": registration.runtime.db_path,
-        },
+        services=plugin_services,
     )
     if native_core:
         from pal.control.native_lexer import NativeCommandLexer

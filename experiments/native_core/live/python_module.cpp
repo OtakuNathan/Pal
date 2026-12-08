@@ -13,6 +13,7 @@
 #include "model_selection_commit_binding.hpp"
 #include "../identity/projection.hpp"
 #include "identity_repository_binding.hpp"
+#include "checklist_binding.hpp"
 #include "pal_native/runtime_config.hpp"
 #include "../security/archive_redaction.hpp"
 #include "pal_native/resident_manifest.hpp"
@@ -117,9 +118,8 @@ public:
   explicit PromptFragmentRegistry(unsigned version) : value_(version), access_(lease::access::make_rw<lease::access::shared>(value_)) {}
   Mutation insert(std::string provider, std::string module) noexcept {
     if(!caller()) return {Code::wrong_owner};
-    return access_.write([provider = std::move(provider), module = std::move(module)](Value& value) mutable {
-      return value.insert(std::move(provider), std::move(module));
-    });
+    return access_.write(
+        [provider = std::move(provider), module = std::move(module)](Value& value) mutable { return value.insert(std::move(provider), std::move(module)); });
   }
   Mutation remove(std::string provider) noexcept {
     if(!caller()) return {Code::wrong_owner};
@@ -528,6 +528,7 @@ template <> struct py_backend::converter<pal_live::SessionPlacement> {
 #include "prompt_fragment_registry_converters.hpp"
 #include "identity_projection_converters.hpp"
 #include "identity_repository_converters.hpp"
+#include "checklist_converters.hpp"
 #include "runtime_config_converters.hpp"
 #include "service_log_converters.hpp"
 #include "resident_manifest_converters.hpp"
@@ -1084,6 +1085,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::ReplyStream::register_all(*state->context, module);
     portal::exports::IdentityRepository::register_all(*state->context, module);
     portal::exports::ResidentIdentity::register_all(*state->context, module);
+    portal::exports::ResidentChecklist::register_all(*state->context, module);
     portal::export_redact_service_log(*state->context, module, portal::pal_live::redact_service_log);
     portal::export_load_runtime_config(*state->context, module, portal::pal_live::load_runtime_config);
     portal::exports::RuntimeConfiguration::register_all(*state->context, module);
@@ -1186,9 +1188,9 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "CONTROL_LEXER_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "REGISTERED_USER_INPUT_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "USER_ASYNC_ADMISSION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "CHANNEL_PREVIEW_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_V2_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_NATIVE_MASTER_KEY_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "PERSISTENCE_ARCHIVE_LANE_ENABLED", 2) != 0 ||
-       PyModule_AddIntConstant(object, "PERSISTENCE_ASYNC_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "IDENTITY_PROJECTION_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "IDENTITY_REPOSITORY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "RESIDENT_IDENTITY_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "PERSISTENCE_ARCHIVE_LANE_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "PERSISTENCE_ASYNC_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "IDENTITY_PROJECTION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "IDENTITY_REPOSITORY_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "RESIDENT_IDENTITY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "RESIDENT_CHECKLIST_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "SERVICE_LOG_REDACTION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "RUNTIME_CONFIG_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "RUNTIME_CONFIG_OWNER_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_SNAPSHOT_AUTHORITY_ENABLED", 1) != 0 ||
@@ -1291,8 +1293,8 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "MODEL_BUDGET_COUNT_ENABLED", model_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HTTP_IDLE_TIMEOUT_ENABLED", http_enabled) != 0 || PyModule_AddIntConstant(object, "HTTP_ENABLED", http_enabled) != 0 ||
        PyModule_AddIntConstant(object, "WS_ENABLED", http_enabled) != 0 || PyModule_AddIntConstant(object, "HISTORY_CUT_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_CUT_CHECKPOINT_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "HISTORY_RUN_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "HISTORY_PAYLOAD_ENABLED", payload_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "HISTORY_CUT_CHECKPOINT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "HISTORY_RUN_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "HISTORY_PAYLOAD_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_PROJECTION_FACTS_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_INITIAL_SNAPSHOT_REFERENCES_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_COMPACT_REFERENCES_ENABLED", payload_enabled) != 0 ||
@@ -1369,9 +1371,8 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "EXECUTION_FILE_REGISTRY_SCOPE_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_FILE_COMMIT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_FILE_IO_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_FILE_READ_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_FILE_TEXT_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "EXECUTION_FILE_ASYNC_ENABLED", 2) != 0 ||
-       PyModule_AddIntConstant(object, "EXECUTION_FILE_CANCEL_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_ENABLED", 1) != 0 ||
-       PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_CAPTURE_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "EXECUTION_FILE_ASYNC_ENABLED", 2) != 0 || PyModule_AddIntConstant(object, "EXECUTION_FILE_CANCEL_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_CAPTURE_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_REAP_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_SWEEP_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "EXECUTION_SNAPSHOT_PREVIEW_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "EXECUTION_GATE_ENABLED", 1) != 0 ||

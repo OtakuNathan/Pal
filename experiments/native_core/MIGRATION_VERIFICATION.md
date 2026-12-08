@@ -9442,3 +9442,36 @@ SONAME 129 (additive native port symbols).
   or possible lost bytes and zero memory access errors. No new
   transition topology or live activation. The production Python
   Checklist facade is not yet bound to this new owner.
+
+### Native Checklist Portal facade and selection
+
+- Actual rich Portal extension built with the existing isolated source
+  overlay excluding the unrelated incomplete File async edge. Host
+  ABI 139 / IR 32. Native facade has only its owning Portal object;
+  existing plugin creation selects its factory once. The actual
+  existing module registration, checkpoint-state port prepare/reset/
+  install, Unicode/value comparison, cross-Python-worker calls and
+  one-use capsule rejection passed. No change to tool capabilities.
+- 52 focused pytest passed against the actual rich extension,
+  including existing Checklist and checkpoint recovery regressions.
+  Independent native build: 3 CTest and 1 pinned legacy oracle passed.
+  Standalone Checklist value driver Memcheck clean. The ordinary
+  Python portable suite separately passed 49 tests.
+- Unsuppressed Python allocator Memcheck (PYTHONMALLOC=malloc)
+  cannot claim whole-process zero leaks. Actual facade exercise
+  reported 1,313,196 definitely lost bytes / 22,602 blocks; the
+  same extension and facade import-only baseline independently
+  reported 1,313,392 / 22,605. Direct extension import-only baseline
+  reported 174,470 definite bytes / 3,168 blocks and 432 possible
+  bytes / 6 blocks. Direct native Portal exercise with 20 and 200
+  complete create/replace/prepare/install/stale-token/destroy cycles
+  both reported exactly 174,611 definite bytes / 3,171 blocks and
+  432 possible bytes / 6 blocks. Stack comparison puts the fixed
+  delta in CPython allocations, no growth over 10x operation count.
+  These baseline losses are not suppressed or counted as a full
+  process pass.
+- Domain/port static tests: 13 passed; the remaining import-cycle
+  check failed on the existing file_edit / native_file_text /
+  native_logical_state / native_file_async cycle. Independently
+  reproduced the same cycle against a clean archived parent source.
+  Full production build/graph and release gates remain open.

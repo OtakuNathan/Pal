@@ -247,6 +247,15 @@ if(PAL_NATIVE_BUILD_LIVE OR PAL_NATIVE_BUILD_RESIDENT_OWNER OR PAL_NATIVE_BUILD_
         target_compile_definitions(pal_native_runtime_key PRIVATE PAL_NATIVE_REQUIRE_MANIFEST_NOEXCEPT=1)
     endif()
 endif()
+if(PAL_NATIVE_BUILD_LIVE OR (PAL_NATIVE_BUILD_IR AND PAL_NATIVE_MODEL_NOEXCEPT AND PAL_NATIVE_BUILD_RESIDENT_OWNER))
+    add_library(pal_native_checklist_owner STATIC checklist/owner.cpp)
+    set_target_properties(pal_native_checklist_owner PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_include_directories(pal_native_checklist_owner PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/checklist
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/persistence ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+    target_compile_definitions(pal_native_checklist_owner PRIVATE JSON_NOEXCEPTION)
+    target_compile_options(pal_native_checklist_owner PRIVATE -fno-exceptions)
+    target_link_libraries(pal_native_checklist_owner PUBLIC nlohmann_json::nlohmann_json PRIVATE OpenSSL::Crypto)
+endif()
 if(PAL_NATIVE_BUILD_BOOTSTRAP OR (PAL_NATIVE_MODEL_NOEXCEPT AND (PAL_NATIVE_BUILD_LIVE OR PAL_NATIVE_BUILD_RESIDENT_OWNER)))
     pal_native_require(PAL_NATIVE_JACQUARD_INCLUDE_DIR "${PAL_NATIVE_JACQUARD_PIN}" "Jacquard")
     add_library(pal_native_checkpoint_read STATIC bootstrap/checkpoint.cpp)
@@ -415,7 +424,7 @@ if(PAL_NATIVE_BUILD_LIVE)
         ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${PAL_NATIVE_FF_INCLUDE_DIR}
         ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_PORTAL_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_SOURCE_DIR}/execution ${CMAKE_CURRENT_SOURCE_DIR}/persistence ${CMAKE_CURRENT_SOURCE_DIR}/control)
-    target_link_libraries(_pal_native_resident PRIVATE pal_native_resident_owner ${PAL_NATIVE_LIBUV_LIBRARY} pthread OpenSSL::Crypto SQLite::SQLite3 nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
+    target_link_libraries(_pal_native_resident PRIVATE pal_native_checklist_owner pal_native_resident_owner ${PAL_NATIVE_LIBUV_LIBRARY} pthread OpenSSL::Crypto SQLite::SQLite3 nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
     if(TARGET pal_native_archive_redaction)
         target_link_libraries(_pal_native_resident PRIVATE pal_native_archive_redaction)
     endif()
@@ -962,13 +971,6 @@ if(PAL_NATIVE_BUILD_IR)
             PRIVATE ${PAL_NATIVE_FF_INCLUDE_DIR})
         target_link_libraries(pal_native_cold_restore PUBLIC pal_native_ir pal_native_manifest pal_native_checkpoint_read
             PRIVATE pal_native_archive_redaction pal_native_model_compile_mode OpenSSL::Crypto ${CMAKE_DL_LIBS} ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
-        add_library(pal_native_checklist_owner STATIC checklist/owner.cpp)
-        set_target_properties(pal_native_checklist_owner PROPERTIES POSITION_INDEPENDENT_CODE ON)
-        target_include_directories(pal_native_checklist_owner PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/checklist
-            PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/persistence ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
-        target_compile_definitions(pal_native_checklist_owner PRIVATE JSON_NOEXCEPTION)
-        target_link_libraries(pal_native_checklist_owner PUBLIC nlohmann_json::nlohmann_json
-            PRIVATE pal_native_model_compile_mode OpenSSL::Crypto)
         if(PAL_NATIVE_BUILD_TESTS)
             add_executable(native_memory_checkpoint_driver
                 ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/memory_checkpoint_driver.cpp)

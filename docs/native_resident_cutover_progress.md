@@ -4817,3 +4817,24 @@ rendered snapshots and terminal/restore behavior. No tool capability,
 execution routing or authorization was changed. Production Checklist
 plugin selection/Portal facade and the complete cross-module
 coordinator still require separate integration.
+
+### Native passive Checklist Portal facade
+
+The production native composition now selects a native passive
+Checklist factory at Bootstrap; the existing plugin uses that factory
+when mounted and retains its existing declarations/presentation.
+The Python service is a DTO adapter with no mutable plan; the
+runtime-state port delegates native restore preparation and consumes
+a one-use owning receipt. The same native value implementation has
+a resident-affine owner and an explicitly serialized Python adapter.
+The latter uses shared Lease access under the owning interpreter's
+GIL, matching existing passive registry conventions; no new thread,
+lock or execution capability.
+
+The actual rich Portal extension (existing isolated source overlay
+excluding unrelated file-async debt) built and passed native facade
+and real existing plugin registration/restore tests. Existing
+portable tests and independent native owner/legacy oracle remain
+green. The architecture-cycle gate still reproduces the existing
+file-async import cycle on the pristine parent source. Full mixed
+production composition and release acceptance remain open.
