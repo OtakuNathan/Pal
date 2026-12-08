@@ -376,6 +376,16 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     native_closures, native_replies = [], []
     native_context_plans, portable_context_plans = [], []
     native_prompt_surfaces = []
+    native_l1_surfaces = []
+    from pal.core.native_prompt_layout import NativePromptLayout
+    old_l1_surface = NativePromptLayout.compile_l1_surface
+
+    def compile_l1_surface(layout, fragments, overlays, **kwargs):
+        result = old_l1_surface(layout, fragments, overlays, **kwargs)
+        native_l1_surfaces.append((kwargs.get("project") is not None, result))
+        return result
+
+    monkeypatch.setattr(NativePromptLayout, "compile_l1_surface", compile_l1_surface)
     from pal.core.prompt_compiler import PromptCompiler
     original_compile_messages = PromptCompiler._compile_prompt_ir_messages
     def compile_messages(compiler, prompt_ir, **kwargs):
@@ -404,6 +414,9 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     old_native_write = NativeTurnTable.stream_native_response
     old_legacy_write = NativeTurnTable.stream_assistant
     old_remember = NativeModelHost.remember_budget
+    old_finish_catalogue = NativeModelHost.finish_catalogue_generation
+    catalogue_settlements = []
+    generation_terminal_owners = []
     old_preview_read = NativePreviewParts._materialize
     old_preview_update = TurnExecutor._preview_ir_stream_update
     from pal.llm.native_model_service import NativeComplete
@@ -435,6 +448,11 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
         budget_writes.append(response.native_response_pin)
         return old_remember(host, endpoint, scope, boundary, request, response, *args, **kwargs)
 
+    def finish_catalogue(host, first, intent, **kwargs):
+        receipt = old_finish_catalogue(host, first, intent, **kwargs)
+        catalogue_settlements.append((first.message.native_response_pin, receipt))
+        return receipt
+
     def read_preview(parts):
         preview_reads.append(parts.receipt.sequence)
         return old_preview_read(parts)
@@ -449,6 +467,7 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     monkeypatch.setattr(NativeTurnTable, "stream_native_response", write_native)
     monkeypatch.setattr(NativeTurnTable, "stream_assistant", write_legacy)
     monkeypatch.setattr(NativeModelHost, "remember_budget", remember)
+    monkeypatch.setattr(NativeModelHost, "finish_catalogue_generation", finish_catalogue)
     monkeypatch.setattr(NativePreviewParts, "_materialize", read_preview)
     monkeypatch.setattr(TurnExecutor, "_preview_ir_stream_update", preview_update)
     old_prepare = HistoryRoot.prepare_submission
@@ -597,6 +616,9 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     old_right = NativeRightMessages._materialize
     old_budget_value = NativeModelHost._budget_value
     old_request_value = NativeModelHost._request
+    old_catalogue_prepare = NativeModelHost.prepare_catalogue_request
+    old_catalogue_receipt = NativeModelHost.catalogue_budget_receipt
+    catalogue_preparations, catalogue_budget_receipts, deferred_budget_values = [], [], []
 
     def read_right(view):
         import traceback
@@ -606,7 +628,22 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
     def budget_value(host, endpoint, scope, boundary, request, *args, **kwargs):
         value = old_budget_value(host, endpoint, scope, boundary, request, *args, **kwargs)
         right_budgets.append((request, value))
+        if kwargs.get("defer_policy"):
+            deferred_budget_values.append((request, value))
+
         return value
+
+    def catalogue_prepare(host, endpoint, digest, generation, scope, boundary, request, *args, **kwargs):
+        if isinstance(request.messages, NativeProjectedMessages) and request.native_history_projection.batches:
+            selected_requests.append(request.messages)
+        decision, guard, raw = old_catalogue_prepare(host, endpoint, digest, generation, scope, boundary, request, *args, **kwargs)
+        catalogue_preparations.append((request, decision, guard, raw))
+        return decision, guard, raw
+
+    def catalogue_receipt(host, endpoint, scope, boundary, request, value, **kwargs):
+        receipt = old_catalogue_receipt(host, endpoint, scope, boundary, request, value, **kwargs)
+        catalogue_budget_receipts.append((request, value, receipt))
+        return receipt
 
     def request_value(host, endpoint, request, timeout_ms):
         value = old_request_value(host, endpoint, request, timeout_ms)
@@ -615,6 +652,8 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
 
     monkeypatch.setattr(NativeRightMessages, "_materialize", read_right)
     monkeypatch.setattr(NativeModelHost, "_budget_value", budget_value)
+    monkeypatch.setattr(NativeModelHost, "prepare_catalogue_request", catalogue_prepare)
+    monkeypatch.setattr(NativeModelHost, "catalogue_budget_receipt", catalogue_receipt)
     monkeypatch.setattr(NativeModelHost, "_request", request_value)
     monkeypatch.setattr(NativeModelHost, "measure_budget", measure)
     monkeypatch.setattr(NativeSelectedTurn, "materialize", materialize)
@@ -631,6 +670,7 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
 
     def generate(host, endpoint, request, response_id, **kwargs):
         native_calls.append((kwargs.get("poll"), kwargs.get("left")))
+        generation_terminal_owners.append(host.owns_generation_terminal)
         if host.retains_generate_input:
             seed = kwargs["generation_input"]
             assert seed.source() is request and seed.endpoint == endpoint
@@ -703,7 +743,16 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
         if getattr(native_module, "HISTORY_RESPONSE_PIN_ENABLED", False):
             assert len(native_writes) == 2 and all(ok and pin is not None and not provisional for ok, pin, provisional in native_writes)
             assert not legacy_writes
-            assert budget_writes == [pin for _, pin, _ in native_writes]
+            if any(generation_terminal_owners):
+                from pal.llm.native_model_service import BudgetCode, NativeGenerationSettled
+                assert all(generation_terminal_owners)
+                assert not budget_writes, "native terminal owns usage; do not publish it again through Python"
+                assert [pin for pin, _ in catalogue_settlements] == [pin for _, pin, _ in native_writes]
+                assert all(isinstance(receipt, NativeGenerationSettled) and receipt.accepted
+                           and receipt.usage.code is BudgetCode.OK and receipt.usage.published
+                           for _, receipt in catalogue_settlements)
+            else:
+                assert budget_writes == [pin for _, pin, _ in native_writes]
             assert len(preview_updates) == 4 and not preview_reads
             if getattr(native_module, "MODEL_PRESENTATION_POLL_ENABLED", False):
                 from pal.llm.native_model_invocation import materialize_presentation
@@ -771,7 +820,22 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
                            for request, value in right_budgets)
             if hasattr(native_module, "compile_retained_request_policy"):
                 retained = [(request, value[5]) for request, value in right_budgets if request.policy.native_policy_pin is not None]
-                assert retained
+                if catalogue_preparations:
+                    from pal.llm.native_model_service import RequestPolicyCode
+                    assert deferred_budget_values and catalogue_budget_receipts
+                    assert not retained, "the native catalogue owns policy compilation and the retained generation input"
+                    for request, value in deferred_budget_values:
+                        envelope = value[5]
+                        assert isinstance(envelope, tuple) and len(envelope) == 8
+                        assert envelope[2] is None
+                        assert envelope[3:] == (request.policy.temperature, request.policy.tool_choice,
+                                               request.model_hint, request.logical_scope_id, request.request_instructions)
+                    for authored, decision, guard, raw in catalogue_preparations:
+                        assert decision[0] == RequestPolicyCode.OK and guard is not None and raw is not None
+                        assert any(prepared.messages is authored.messages and prepared_raw is raw
+                                   for prepared, prepared_raw, _ in catalogue_budget_receipts)
+                else:
+                    assert retained
                 for request, envelope in retained:
                     assert isinstance(envelope, tuple)
                     if getattr(native_module, "MODEL_BUDGET_SURFACE_ENABLED", False) and pinned_tools:
@@ -810,7 +874,12 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
                 for request, layout in retained_sends:
                     right = request.messages.right
                     assert layout.active is right.batch.handle
-                    assert any(source is request for source, _ in right_budgets)
+                    if catalogue_preparations:
+                        assert any(source is request and receipt.generation_input is not None
+                                   and receipt.generation_input.source() is request
+                                   for source, _, receipt in catalogue_budget_receipts)
+                    else:
+                        assert any(source is request for source, _ in right_budgets)
             else:
                 assert len(right_sends) == 2 and all(len(value) == (5 if pinned_tools else 4) for _, value in right_sends)
                 if pinned_tools:
@@ -834,7 +903,10 @@ def test_default_native_composition_with_real_http_and_portable_restore(native_m
         if getattr(native_module, "HISTORY_PROMPT_PLAN_ENABLED", False):
             assert len(native_context_plans) >= 2 and not portable_context_plans
             if getattr(native_module, "PROMPT_SURFACE_ENABLED", False):
-                assert len(native_prompt_surfaces) >= 2
+                assert len(native_l1_surfaces) >= 2
+                assert not native_prompt_surfaces, "native L1 assembly must not rebuild Python PromptIR"
+                assert native_l1_surfaces[0][0] and native_l1_surfaces[0][1].preamble
+                assert any(not cold and not surface.preamble for cold, surface in native_l1_surfaces[1:])
         if getattr(native_module, "HISTORY_RECORD_ACTION_ENABLED", False):
             assert len(native_closures) == 2 and all(kind is L1CloseKind.SETTLE for _, kind in native_closures)
             assert native_replies  # delivered output was recorded without reconstructing L1

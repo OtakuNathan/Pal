@@ -5839,3 +5839,23 @@ against the same final native image reproduces both failures at the
 same assertion. This is an unresolved acceptance gate, not counted as
 passing or attributed to the timestamp change. No runtime activation,
 remote CI, or complete resident cutover is claimed.
+
+### Current model/prompt owner integration oracle
+
+The two real-local-HTTP ordinary dialogue and portable-restore cases
+now follow the actual bound owners instead of waiting for obsolete
+Python callbacks. The test joins the terminal response pin to the
+native catalogue terminal receipt, requires successful and published
+usage, and forbids the old Python budget publication on that branch.
+It verifies the deferred policy envelope (no Python policy pin),
+the exact native replay guard and prepared budget receipt, the
+effective request's retained generation source, and the selected
+history pin without materialization. It observes the native L1
+prompt surface directly, requiring the cold preamble and warm
+no-preamble path without a reconstructed Python PromptIR.
+
+Both previously failing local provider cases passed in full with
+all the remaining wire, history, restore and no-materialization
+assertions still enabled. This updates the integration oracle to
+the existing native implementation; it does not change business
+behavior or prove the remaining resident graph has migrated.
