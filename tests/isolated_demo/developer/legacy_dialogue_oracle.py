@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 import signal
 import sys
+import time
 import traceback
 from uuid import uuid4
 from urllib.parse import urlsplit
@@ -62,7 +63,28 @@ def provision(root: Path, url: str, target_shape: str = "") -> None:
         runtime.database.close()
 
 
-async def dialogue(root: Path, lines: list[str]) -> dict:
+def benchmark_lines() -> list[str]:
+    # Fixed ordinary text only; no tools, tasking or real provider access.
+    return [f"private benchmark question {index:03d}" for index in range(104)]
+
+
+def process_memory(pid: int) -> dict[str, int]:
+    # Linux KiB. Measure the actual resident process, excluding the
+    # separate HTTP fixture. Legacy's in-process oracle also contains its
+    # small TTY client; native's TTY client lives in the test process.
+    # Do not derive PSS from RSS.
+    proc = Path("/proc") / str(pid)
+    def fields(path: Path):
+        return {line.split(":", 1)[0]: int(line.split()[1])
+                for line in path.read_text().splitlines()
+                if ":" in line and len(line.split()) >= 3
+                and line.split()[2] == "kB" and line.split()[1].isdigit()}
+    rollup = fields(proc / "smaps_rollup")
+    status = fields(proc / "status")
+    return {"rss_kib": rollup["Rss"], "pss_kib": rollup["Pss"], "hwm_kib": status["VmHWM"]}
+
+
+async def dialogue(root: Path, lines: list[str], *, measure: bool = False) -> dict:
     from pal.bootstrap import compose_runtime
     from pal.channel.endpoints.socket_protocol import read_socket_message
     from pal.runtime_app import PalRuntimeApp
@@ -79,6 +101,8 @@ async def dialogue(root: Path, lines: list[str]) -> dict:
     session = None
     complete = False
     results = []
+    samples = []
+    ready_memory = None
     try:
         async with asyncio.timeout(20):
             while not (root / "pal.sock").is_socket():
@@ -87,13 +111,17 @@ async def dialogue(root: Path, lines: list[str]) -> dict:
                 await asyncio.sleep(.02)
         reader, writer = await asyncio.open_unix_connection(str(root / "pal.sock"))
         session = SocketSession(reader, writer, read_socket_message, lambda: str(uuid4()))
+        if measure:
+            ready_memory = process_memory(os.getpid())
         async def command(line, response_to=None):
+            started = time.perf_counter_ns()
             request = await session.send(line)
             frames = []
             try:
                 async with asyncio.timeout(20):
                     async for frame in session.stream_response(response_to or request):
                         frames.append(frame)
+                    terminal = time.perf_counter_ns()
                     while handle.core.state.active_turns:
                         if task.done():
                             task.result()
@@ -103,6 +131,10 @@ async def dialogue(root: Path, lines: list[str]) -> dict:
                     f"Private oracle timeout: {line.split()[0]}, frames={[f.get('type') for f in frames]}"
                 ) from exc
             assert not any(frame.get("type") in {"error", "llm_error"} for frame in frames), frames
+            if measure:
+                idle = time.perf_counter_ns()
+                samples.append({"terminal_ns": terminal - started, "idle_ns": idle - started,
+                                **process_memory(os.getpid())})
             return request, frames
 
         settings = RuntimeSettingRepository()
@@ -159,7 +191,10 @@ async def dialogue(root: Path, lines: list[str]) -> dict:
             if complete:
                 raise
     assert app.last_checkpoint_status == "l1_saved", app.last_checkpoint_error
-    return {"frames": results, "checkpoint": app.last_checkpoint_status}
+    result = {"frames": results, "checkpoint": app.last_checkpoint_status}
+    if measure:
+        result["measurement"] = {"ready": ready_memory, "turns": samples}
+    return result
 
 
 def main() -> None:
@@ -169,6 +204,10 @@ def main() -> None:
     mode, root, *args = sys.argv[1:]
     if mode == "prepare":
         provision(Path(root), args[0], *args[1:])
+    elif mode == "benchmark":
+        assert not args
+        result = asyncio.run(dialogue(Path(root), benchmark_lines(), measure=True))
+        print("PAL_ORACLE_RESULT=" + json.dumps(result))
     else:
         assert mode == "dialogue" and not args
         lines = json.load(sys.stdin)

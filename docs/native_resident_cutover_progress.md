@@ -5382,3 +5382,81 @@ Integrated generated relation checks and TLC: 23 safe models,
 scope. Same-connection input remains serialized, and no Compact or
 generic plugin cancellation is added. No production activation or
 claim of complete Turn/Channel/Control migration.
+
+### Actual ordinary-dialogue end-to-end performance evidence
+
+Measured the current independent native host at `9bd0d512` (Host ABI
+142, IR 32) versus the pinned independent Python resident
+`278746586f47da59a16db6e36b60e8378a3792bf` on this machine's
+Ryzen 5 7640HS, Debian Linux x86-64. Native build is Release
+`-O3 -DNDEBUG`, Lease checking ON, exception-disabled; no LTO or
+`-march=native` claimed. Each of two fresh-process, order-reversed
+trials sends 104 ordinary human questions through the real local
+Unix socket protocol. The same synthetic HTTP/1.1 loopback provider
+returns text-only nonstreaming completions without model compute,
+tool calls, real credentials or external network. Every request's human
+semantic transcript matches the other implementation and the
+explicit expected history. Native closes a durable checkpoint before
+each terminal; its final authenticated sequence is 104. The legacy
+ordinary runtime closes with its actual `l1_saved` receipt.
+Native process maps contain no libpython at initial readiness or after
+the final generation. Reports contain individual timings, memory
+snapshots, exact request body sizes and executable/host/IR/image
+SHA-256 values.
+
+Time is wall-clock from TTY send to terminal frame; four initial turns
+excluded from percentiles (100 warm samples per implementation,
+nearest-rank p95/p99). Memory is the measured resident process Linux
+`smaps_rollup` RSS/PSS, sampled after each turn, not the sum of child
+process memory. Legacy is the real full Python resident with its small
+in-process oracle TTY client. Native's TTY test client is external.
+The legacy full tool/identity prompt is intentionally not removed to
+make it look like a minimal runtime. First/last HTTP body sizes are
+60,621/75,659 bytes for legacy and 1,686/16,724 for the independent
+native ordinary graph; this is a concrete difference in scope, not
+identical complete graph wire equality.
+
+| Trial / implementation | p50 ms | p95 ms | p99 ms | Warm median RSS MiB | Warm median PSS MiB | Peak VmHWM MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Legacy first / Python | 218.174 | 409.759 | 481.105 | 214.01 | 191.64 | 219.21 |
+| Legacy first / Native | 1.148 | 1.996 | 2.441 | 27.13 | 15.88 | 29.41 |
+| Native first / Python | 221.137 | 414.620 | 472.670 | 214.22 | 191.81 | 219.20 |
+| Native first / Native | 1.167 | 2.061 | 2.285 | 27.06 | 15.88 | 29.33 |
+
+The ordinary-dialogue local p50 ratio is about 190x for these trials;
+warm RSS is about 87% lower and PSS about 92% lower. These are **not**
+full-production speedup claims or model inference measurements.
+Different prompt surfaces, modules, execution graph and durability
+schedule matter. The initial exploratory run had a roughly 40 ms
+HTTP fixture delayed-ACK/Nagle floor (native p50 43.35 ms); the final
+two trials apply TCP_NODELAY to the synthetic server only, not a
+change to Pal's transport. No measured allocation, I-cache or
+complete production process-tree result is inferred from this test.
+
+Reproduction (from the native development checkout, using the actual
+built artifacts and independent clean legacy source):
+
+```sh
+b="$PWD/build/native-cutover-bootstrap-recovery"
+export PYTHONPATH="$PWD/src:$PWD"
+export PAL_NATIVE_MODEL_BUILD="$b"
+export PAL_NATIVE_IR_DRIVER="$b/native_ir_noexcept_driver"
+export PAL_NATIVE_CATALOGUE_LEGACY_ROOT="$PWD/build/native-cutover-legacy-27874658"
+export PAL_NATIVE_DIALOGUE_BENCHMARK=1
+for order in legacy-first native-first; do
+  PAL_NATIVE_DIALOGUE_BENCHMARK_ORDER="$order" \
+  PAL_NATIVE_DIALOGUE_BENCHMARK_REPORT="$b/ordinary-benchmark-final-$order.json" \
+  .venv-native/bin/python -m pytest -q -s \
+    tests/isolated_demo/developer/test_native_dialogue_legacy_oracle.py -k benchmark
+done
+```
+
+Both explicitly selected Linux benchmark cases passed; all seven existing
+independent legacy/control comparisons also passed (63.10 s). Raw reports
+are in the specified ignored build directory. The measurement is an
+ordinary human-path contribution to the original performance gate,
+not full completion. The current production bootstrap still constructs
+`LLMRuntime` and `MemoryService` in `src/pal/bootstrap/service.py`,
+`NativeRoundEffects` in `src/pal/core/native_host.py`, and keeps
+`NativeRouteAdmission` in its mixed LLM path. No production code,
+runtime configuration, credentials, or installed process changed.

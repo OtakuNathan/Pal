@@ -6,15 +6,25 @@ import os
 from pathlib import Path
 import sqlite3
 import select
+import socket
 import subprocess
 import sys
 import threading
+import time
+import hashlib
+import platform
+import statistics
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
 
-@pytest.mark.parametrize("control", ["effort", "model", "handoff", "responses", "anthropic", "gemini", "reset"])
+@pytest.mark.parametrize("control", [
+    "effort", "model", "handoff", "responses", "anthropic", "gemini", "reset",
+    pytest.param("benchmark", marks=pytest.mark.skipif(
+        os.environ.get("PAL_NATIVE_DIALOGUE_BENCHMARK") != "1" or not sys.platform.startswith("linux"),
+        reason="explicit Linux ordinary-dialogue performance run")),
+])
 def test_ordinary_dialogue_legacy_oracle(tmp_path, control):
     legacy = os.environ.get("PAL_NATIVE_CATALOGUE_LEGACY_ROOT")
     build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
@@ -34,6 +44,9 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control):
         "anthropic": ("anthropic_messages", "offline-anthropic", "/messages"),
         "gemini": ("gemini_interactions", "offline-gemini", "/interactions"),
     }
+    benchmark = control == "benchmark"
+    if benchmark:
+        from legacy_dialogue_oracle import benchmark_lines, process_memory
     cross = cross_shapes.get(control)
     compacting = control == "handoff" or cross is not None
     target_model = cross[1] if cross else "offline-mirror" if control == "handoff" else "offline"
@@ -42,11 +55,14 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control):
     if cross:
         endpoints.append(target)
     requests = []
+    request_sizes = []
     count_requests = []
     compact_summary = "The first private exchange was summarized."
     answers = {"first private question": "first private answer",
                "second private question": "second private answer",
                "third private question": "third private answer"}
+    if benchmark:
+        answers = {line: f"private benchmark answer {index:03d}" for index, line in enumerate(benchmark_lines())}
 
     def content(value):
         if isinstance(value, str):
@@ -65,17 +81,28 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control):
         return rows
 
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1" if benchmark else "HTTP/1.0"
+
+        def setup(self):
+            super().setup()
+            if benchmark:
+                # Avoid injecting a ~40 ms delayed-ACK/Nagle floor while
+                # keeping the same real local HTTP transport for both.
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
         def log_message(self, *_):
             pass
 
         def do_POST(self):
-            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            raw = self.rfile.read(int(self.headers["Content-Length"]))
+            body = json.loads(raw)
             if self.path.endswith(("/input_tokens", "/count_tokens", ":countTokens")):
                 # A read-only budget operation is not a generation.
                 count_requests.append(self.path)
                 response = {"input_tokens": 35, "total_tokens": 35, "totalTokens": 35}
             else:
                 requests.append(body)
+                request_sizes.append(len(raw))
                 number = len(requests)
                 shape_path = "/chat/completions" if not cross or number <= 2 else cross[2]
                 assert self.path.endswith(shape_path), self.path
@@ -133,10 +160,10 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control):
     def old(mode, lines=None, *extra):
         result = subprocess.run([sys.executable, str(oracle), mode, str(old_root), *extra],
                                 input=None if lines is None else json.dumps(lines),
-                                text=True, capture_output=True, timeout=75, env=env, cwd=legacy)
+                                text=True, capture_output=True, timeout=180 if mode == "benchmark" else 75, env=env, cwd=legacy)
         if result.returncode != 0:
             pytest.fail(result.stdout + "\n" + result.stderr)
-        if mode == "dialogue":
+        if mode in ("dialogue", "benchmark"):
             marker = next(line for line in result.stdout.splitlines() if line.startswith("PAL_ORACLE_RESULT="))
             return json.loads(marker.split("=", 1)[1])
 
@@ -186,6 +213,142 @@ def test_ordinary_dialogue_legacy_oracle(tmp_path, control):
                             "strategy": "common_strategies", "ca": "", "direct": True}
                            for endpoint in endpoints],
         }))
+
+        if benchmark:
+            import asyncio
+            from itertools import count
+            from pal.channel.endpoints.socket_protocol import read_socket_message
+            from pal.tty.session import SocketSession
+
+            assert not os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK"), "benchmark must not use Memcheck"
+            new_root.chmod(0o700)
+            native_env = {**env, "PAL_HOME": str(new_root),
+                          "PYTHONPATH": "/pal-fixture-no-python", "PYTHONHOME": "/pal-fixture-no-python"}
+            native_command = [str(cli), "dialogue-socket", "--runtime-root", str(new_root),
+                              "--deployment", str(manifest)]
+
+            async def native_measure():
+                proc = await asyncio.create_subprocess_exec(
+                    *native_command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                    env=native_env)
+                errors = asyncio.create_task(proc.stderr.read())
+                session = None
+                samples = []
+                try:
+                    ready = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
+                    assert ready["event"] == "ready" and not ready["restored"], ready
+                    reader, writer = await asyncio.open_unix_connection(new_root / "pal.sock")
+                    numbers = count()
+                    session = SocketSession(reader, writer, read_socket_message, lambda: str(next(numbers)))
+                    ready_memory = process_memory(proc.pid)
+                    assert "libpython" not in Path(f"/proc/{proc.pid}/maps").read_text()
+                    for question, answer in answers.items():
+                        start = time.perf_counter_ns()
+                        request = await session.send(question)
+                        async def collect():
+                            return [frame async for frame in session.stream_response(request)]
+                        frames = await asyncio.wait_for(collect(), 20)
+                        terminal = time.perf_counter_ns()
+                        assert frames[-1]["type"] == "llm_done" and frames[-1]["finish_reason"] == "stop"
+                        assert "".join(frame.get("text", "") for frame in frames if frame["type"] == "text_delta") == answer
+                        assert all(frame["request_id"] == request for frame in frames)
+                        samples.append({"terminal_ns": terminal - start, **process_memory(proc.pid)})
+                    assert "libpython" not in Path(f"/proc/{proc.pid}/maps").read_text()
+                    request = await session.send("/quit")
+                    frames = await asyncio.wait_for(collect(), 20)
+                    assert frames[-1]["type"] == "done"
+                    assert json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))["event"] == "closed"
+                    assert await asyncio.wait_for(proc.wait(), 30) == 0, (await errors).decode()
+                    return {"ready": ready_memory, "turns": samples, "libpython_loaded": False}
+                finally:
+                    if session:
+                        await session.aclose()
+                    if proc.returncode is None:
+                        proc.kill()
+                        await proc.wait()
+                    await errors
+
+            def legacy_measure():
+                result = old("benchmark")
+                assert result["checkpoint"] == "l1_saved"
+                assert len(result["frames"]) == len(answers)
+                for frames, answer in zip(result["frames"], answers.values(), strict=True):
+                    assert frames[-1]["type"] == "llm_done" and frames[-1]["finish_reason"] == "stop"
+                    assert answer in json.dumps(frames), frames
+                return result["measurement"]
+
+            order = os.environ.get("PAL_NATIVE_DIALOGUE_BENCHMARK_ORDER", "legacy-first")
+            assert order in ("legacy-first", "native-first")
+            operations = [("legacy", legacy_measure), ("native", lambda: asyncio.run(native_measure()))]
+            if order == "native-first":
+                operations.reverse()
+            measurements = {}
+            wires = {}
+            wire_sizes = {}
+            for name, run in operations:
+                requests.clear()
+                request_sizes.clear()
+                count_requests.clear()
+                measurements[name] = run()
+                assert len(requests) == len(answers) and not count_requests
+                assert all(body["model"] == "offline" and not body.get("stream") for body in requests)
+                wires[name] = list(requests)
+                wire_sizes[name] = list(request_sizes)
+            checkpoint = subprocess.check_output([str(cli), "check-checkpoint", "--runtime-root", str(new_root)],
+                                                 text=True, env=native_env)
+            assert checkpoint == f"checkpoint: authenticated\nsequence: {len(answers)}\n", checkpoint
+            # Exact human semantic parity, not equality of the unrelated
+            # full legacy tool/identity prompt and the ordinary native prompt.
+            for i, (old_body, new_body) in enumerate(zip(wires["legacy"], wires["native"], strict=True)):
+                expected = []
+                for question, answer in list(answers.items())[:i]:
+                    expected.extend([("user", question), ("assistant", answer)])
+                expected.append(("user", list(answers)[i]))
+                assert transcript(old_body) == transcript(new_body) == expected
+            assert all(body.get("tools") for body in wires["legacy"])
+            assert all(not body.get("tools") for body in wires["native"])
+            assert settings(old_root) == settings(new_root) == expected_settings("fixture-offline", "off")
+
+            def stats(name, measurement):
+                turns = measurement["turns"]
+                warm = turns[4:]
+                values = sorted(row["terminal_ns"] / 1e6 for row in warm)
+                assert len(values) == 100
+                return {"p50_ms": statistics.median(values), "p95_ms": values[94], "p99_ms": values[98],
+                        "ready": measurement["ready"], "last": turns[-1],
+                        "median_warm_pss_kib": statistics.median(row["pss_kib"] for row in warm),
+                        "median_warm_rss_kib": statistics.median(row["rss_kib"] for row in warm),
+                        "peak_hwm_kib": max(row["hwm_kib"] for row in turns),
+                        "first_request_body_bytes": wire_sizes[name][0],
+                        "last_request_body_bytes": wire_sizes[name][-1]}
+            def digest(path):
+                return hashlib.sha256(path.read_bytes()).hexdigest()
+            build_keys = {"CMAKE_BUILD_TYPE", "CMAKE_CXX_COMPILER", "CMAKE_CXX_FLAGS",
+                          "CMAKE_CXX_FLAGS_RELEASE", "PAL_NATIVE_LEASE_CHECKING", "PAL_NATIVE_MODEL_NOEXCEPT"}
+            build_profile = {}
+            for line in (build / "CMakeCache.txt").read_text().splitlines():
+                key = line.split(":", 1)[0]
+                if key in build_keys:
+                    build_profile[key] = line.split("=", 1)[1]
+            cpu = next(line.partition(":")[2].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
+                       if line.startswith("model name"))
+            report = {"legacy_revision": revision,
+                      "native_revision": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+                      "native_executable_sha256": digest(cli),
+                      "native_model_host_sha256": digest(build / "libpal_native_model_host.so"),
+                      "native_ir_sha256": digest(build / "libpal_native_ir.so"),
+                      "shape_sha256": digest(build / "pal_model_openai_completion.so"),
+                      "assembly_sha256": digest(build / "pal_model_default_assembly.so"),
+                      "strategy_sha256": digest(build / "pal_model_common_strategies.so"),
+                      "build_profile": build_profile, "cpu": cpu,
+                      "python": sys.version, "platform": platform.platform(), "order": order,
+                      "turn_count": len(answers), "warmup_turns": 4,
+                      "measurements": measurements, "request_body_bytes": wire_sizes,
+                      "summary": {name: stats(name, data) for name, data in measurements.items()}}
+            path = Path(os.environ.get("PAL_NATIVE_DIALOGUE_BENCHMARK_REPORT", str(build / "ordinary-dialogue-benchmark.json")))
+            path.write_text(json.dumps(report, indent=2) + "\n")
+            print(json.dumps(report["summary"], indent=2))
+            return
 
         # The explicit settings command must not generate. Both runtimes
         # then close and reopen the same private storage.
