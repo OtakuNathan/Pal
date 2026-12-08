@@ -4597,3 +4597,37 @@ condition.
 Focused verification and private local fixtures must not be read as
 whole-production parity. Keep the original plan as the authoritative
 exit condition.
+
+### Persistent native local ingress and receipt loop
+
+The independent human dialogue entry no longer blocks on stdio input
+between model/storage receipts or waits for the entire loop to become
+idle for each receipt. One resident-affine libuv loop observes the
+bounded ordinary human input mailbox and each actual outstanding
+native receipt. During model I/O, the input callback may append bytes
+but cannot invoke the business owner. The consumer preserves one
+complete line/one ordinary turn or explicit human control in FIFO
+order; the existing generated business lifecycle remains the only
+mutation authority.
+
+The input owner uses a generated DialogueIngressPhase, a bounded
+byte buffer (1 MiB line limit plus 8 KiB of read headroom), and explicit
+full-buffer pause/resume. Pipe/TTY ingress retains original descriptor
+flags and physically closes its poll handle. Regular files use one
+libuv FS callback at a time; early exit joins the actual pending read
+even when cancellation cannot prevent it. The business receipt watch
+has its own explicit close receipt, independent of the long-lived
+input handle. Complete earlier lines are retained ahead of EOF or
+malformed later input. No input callback or provider output is
+interpreted as a command, and there is no tool surface.
+
+The actual loopback fixture holds the first model response while
+writing more data than the pipe can contain, observes bounded
+backpressure, and confirms no second request until the first joins.
+It verifies FIFO reply/control ordering and checkpoint sequence,
+regular-file UTF-8 split across read boundaries and EOF without
+newline, early file close, actual pseudo-TTY and status flag
+restoration, malformed UTF-8/NUL and empty input. Existing ordinary
+dialogue, compact and handoff paths are unchanged. This closes the
+local/native readiness composition, not the production MPSC Channel
+Hub, extension registration or full resident graph/activation gate.

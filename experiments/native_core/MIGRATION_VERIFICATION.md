@@ -9190,3 +9190,36 @@ SONAME 129 (additive native port symbols).
   prompt driver
   a9e25ac491910a1b4f64f9e376429761d390c705645c641dab04f36aabca2798.
   No full production graph acceptance or live activation.
+
+### Persistent independent native ingress loop
+
+- The ordinary human stdin adapter now has one bounded resident-affine
+  input mailbox on the same libuv loop that watches actual native
+  receipt fds. Input callbacks only collect bytes; one-line FIFO
+  consumption/classification remains outside the callbacks and behind
+  the existing business receipt join. No new tool or autonomous input
+  surface. No host/image/IR ABI change.
+- Actual delayed loopback provider fixture fills the mailbox beyond
+  the OS pipe capacity before releasing the first request, observes
+  finite backpressure, and verifies no overlap, FIFO reply/control
+  behavior and exact checkpoint sequence. Real regular file input
+  exercises UTF-8 split over an 8 KiB read boundary, EOF without newline
+  and early file-close settlement. Real pseudo-TTY fixture verifies
+  original descriptor status flag restoration, and malformed UTF-8,
+  NUL, over-limit input and empty /dev/null paths retain their
+  refusal/closure semantics.
+- Final independent exception-disabled Release: 24 focused pytest,
+  8 CTest, no skips. Actual generated DialogueIngressPhase conformance
+  plus existing Dialogue and CompactAdmission relations, pinned TLC:
+  16 safe models and 41 expected mutants. New ingress safety model
+  covers bounded FIFO, full-buffer resume, exclusive business consumer
+  and physical join; 270 distinct states. It abstracts the byte framing
+  and actual libuv effects, covered by the physical executable fixtures.
+- Unsuppressed Valgrind Memcheck of 14 actual CLI processes (pipe, TTY,
+  file/early exit, malformed input, semantic and opaque compact/restart):
+  zero definite, indirect or possible lost bytes and zero memory
+  access errors. Final CLI SHA256
+  9f471fb55b53a0e145ee69332ba327b77843b2636fde0de7571803c9bf121f69,
+  links host 139, IR 32 and no libpython. This is independent local
+  ingress acceptance, not production Channel Hub/MPSC or full native
+  graph acceptance. No live activation.

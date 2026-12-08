@@ -290,11 +290,17 @@ object (up to 1 MiB):
 The executable reads typed configuration, existing runtime key/secret
 owners and stored endpoints, publishes a complete catalogue, captures
 settings and restores native history. One human-authored stdin line is
-one ordinary dialogue turn. The main thread waits for actual ticket/fd
-readiness with libuv while the existing FF owners perform the model and
-checkpoint operations. The line reader is bounded and deliberately
-synchronous when idle; this is not a channel mailbox or concurrent
-production ingress. Standard output is NDJSON with ready, reply, advice,
+one ordinary dialogue turn. One resident-affine libuv loop owns both
+human input readiness and the exact model/storage receipt watches.
+A bounded byte mailbox accepts local input during an outstanding
+receipt, and applies backpressure when full. It validates complete
+UTF-8 lines in FIFO order only at the next ordinary owner boundary;
+the input callback never invokes a business owner or interprets a
+control. Pipe/TTY input uses polling and regular-file input uses one
+libuv FS read receipt at a time. Terminal input and outstanding
+reads/handles are explicitly joined before loop destruction. This is
+an independent local ingress composition, not a complete production
+Channel Hub. Standard output is NDJSON with ready, reply, advice,
 settings, refusal/failure and explicit close events. Successful replies
 are published only after join and durable checkpoint. No response is
 used as a command or subsequent input.
@@ -302,11 +308,14 @@ used as a command or subsequent input.
 Explicit user controls: `/think` reads effort and `/think <level>`
 commits effort, `/model` lists committed endpoints and
 `/model <endpoint> <level>` requests switch advice, `/confirm` consumes
-the current one-use advice ticket, `/quit` closes. Compact-required
-advice remains nonconfirmable; no implicit compact, retry or selection.
-Unknown slash commands are refused, and no model tool surface exists.
-All business lifecycle mutations remain within the existing generated
-DialoguePhase and Model/History owners. No new state machine is introduced.
+the current one-use advice ticket, `/compact` requests explicit
+compaction and `/quit` closes. Compact-required advice can grant a
+separate explicit portable-handoff confirmation, not direct selection.
+No implicit compact, retry or selection. Unknown slash commands are
+refused, and no model tool surface exists. All business lifecycle
+mutations remain within the existing generated DialoguePhase and
+Model/History owners; input readiness uses its own generated
+DialogueIngressPhase.
 
 This entrypoint provides a real ordinary-text process integration gate,
 not production replacement, auto-compact, execution, extension

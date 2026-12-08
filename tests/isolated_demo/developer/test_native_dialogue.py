@@ -6,6 +6,8 @@ from pathlib import Path
 import subprocess
 import sqlite3
 import threading
+import select
+import time
 
 import pytest
 
@@ -28,18 +30,20 @@ def update_identity_profile(db):
         connection.execute("UPDATE user_preferences SET style_preference='detailed' WHERE preference_id='default'")
 
 
-@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "controls", "persisted", "cli", "cli-compact", "cli-profile", "owner-compact"])
+@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-mailbox", "owner-compact"])
 def test_native_dialogue_owner(mode, tmp_path):
     root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
     if not root:
         pytest.skip("native model build not supplied")
     root = Path(root).resolve()
     driver = root / "native_dialogue_driver"
-    if mode not in ("cli", "cli-compact", "cli-profile") and not driver.exists():
+    if mode not in ("cli", "cli-compact", "cli-profile", "cli-mailbox") and not driver.exists():
         pytest.skip("independent dialogue owner not built")
     seen = []
     bindings = []
     authorizations = []
+    mailbox_entered = threading.Event()
+    mailbox_release = threading.Event()
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -48,6 +52,9 @@ def test_native_dialogue_owner(mode, tmp_path):
             bindings.append(self.headers.get("X-Fixture-Binding"))
             authorizations.append(self.headers.get("Authorization"))
             number = len(seen)
+            if mode == "cli-mailbox" and number == 1:
+                mailbox_entered.set()
+                assert mailbox_release.wait(10), "fixture failed to release the first model request"
             status = 200
             answer = ("private first answer" if number == 1 else "private second answer")
             if mode == "failures":
@@ -130,8 +137,8 @@ def test_native_dialogue_owner(mode, tmp_path):
     try:
         command = [str(driver), str(root / "pal_model_openai_completion.so"),
                    f"http://127.0.0.1:{server.server_port}/v1", mode]
-        if mode in ("persisted", "cli", "cli-compact", "cli-profile", "owner-compact"):
-            db = tmp_path / ("pal.sqlite3" if mode in ("cli", "cli-compact", "cli-profile") else "fixture.sqlite")
+        if mode in ("persisted", "cli", "cli-compact", "cli-profile", "cli-mailbox", "owner-compact"):
+            db = tmp_path / ("pal.sqlite3" if mode in ("cli", "cli-compact", "cli-profile", "cli-mailbox") else "fixture.sqlite")
             # Private schema identical to the typed endpoint row and settings
             # storage contracts. No credential material is persisted.
             with sqlite3.connect(db) as connection:
@@ -155,7 +162,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                      f"http://127.0.0.1:{server.server_port}/v1","api_key_ref","PAL_SYNTHETIC_HOST_KEY",4096,64,
                      '["off","low","high"]',"off",0,1,0,'["text"]','["text"]',1,1,'{}',None))
             command.append(str(db))
-        if mode in ("cli", "cli-compact", "cli-profile"):
+        if mode in ("cli", "cli-compact", "cli-profile", "cli-mailbox"):
             cli = root / "pal-native"
             if not cli.exists() or "--deployment" not in subprocess.check_output([cli, "--help"], text=True):
                 pytest.skip("independent dialogue executable not built")
@@ -188,6 +195,127 @@ def test_native_dialogue_owner(mode, tmp_path):
                 if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
                     print(result.stderr)
                 return [json.loads(line) for line in result.stdout.splitlines()]
+            if mode == "cli-mailbox":
+                env = {**os.environ, "PYTHONHOME": "/pal-fixture-no-python",
+                       "PYTHONPATH": "/pal-fixture-no-python", "PAL_SYNTHETIC_HOST_KEY": "private-fixture-key"}
+                invocation = command
+                if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                    invocation = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--show-leak-kinds=all", *command]
+                # Under Memcheck allow the real local model request to
+                # remain open long enough to fill the mailbox.
+                configuration.write_text(configuration.read_text().replace("request_timeout_seconds=3", "request_timeout_seconds=15"))
+                proc = subprocess.Popen(invocation, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, env=env)
+                try:
+                    assert select.select([proc.stdout], [], [], 30)[0], "native ready was not emitted"
+                    ready = json.loads(proc.stdout.readline())
+                    assert ready["event"] == "ready"
+                    proc.stdin.write(b"first question\n")
+                    proc.stdin.flush()
+                    assert mailbox_entered.wait(30), "actual first provider request did not arrive"
+                    # The producer must be able to enqueue while the
+                    # provider holds its response. Fill the bounded input
+                    # buffer, not the business owner; all blank lines will
+                    # be skipped by the ordinary stdin contract.
+                    fd = proc.stdin.fileno()
+                    os.set_blocking(fd, False)
+                    import fcntl
+                    capacity = fcntl.fcntl(fd, fcntl.F_GETPIPE_SZ) if hasattr(fcntl, "F_GETPIPE_SZ") else 64 * 1024
+                    payload = b"\n" * (4 * 1024 * 1024)
+                    accepted = 0
+                    deadline = time.monotonic() + 5
+                    while accepted < len(payload) and time.monotonic() < deadline:
+                        try:
+                            accepted += os.write(fd, payload[accepted:accepted + 64 * 1024])
+                        except BlockingIOError:
+                            if not select.select([], [fd], [], 0.25)[1]:
+                                break
+                    assert accepted > capacity + 128 * 1024, (accepted, capacity)
+                    assert accepted < len(payload), "unbounded input buffer admitted all bytes while busy"
+                    assert len(seen) == 1
+                    mailbox_release.set()
+                    os.set_blocking(fd, True)
+                    proc.stdin.write(b"second question\r\n/think\n/quit")
+                    proc.stdin.close()
+                    proc.stdin = None
+                    stdout, stderr = proc.communicate(timeout=60)
+                    assert proc.returncode == 0, (stdout, stderr, accepted)
+                    if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                        print(stderr.decode())
+                    events = [json.loads(line) for line in stdout.splitlines()]
+                    assert [item["event"] for item in events] == ["reply", "reply", "effort_view", "closed"], events
+                    assert events[0]["checkpoint"] == 1 and events[1]["checkpoint"] == 2
+                    assert len(seen) == 2
+                    assert "first question" in json.dumps(seen[0][1])
+                    assert "second question" in json.dumps(seen[1][1])
+                    assert "/think" not in json.dumps(seen) and "/quit" not in json.dumps(seen)
+                finally:
+                    mailbox_release.set()
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=10)
+                    for stream in (proc.stdin, proc.stdout, proc.stderr):
+                        if stream is not None:
+                            stream.close()
+
+                # Regular-file ingress uses the libuv fs receipt path;
+                # an unterminated final line is still one valid turn.
+                input_file = tmp_path / "human-input.txt"
+                input_file.write_text("\n" * 8191 + "汉字 third question")
+                with input_file.open("rb") as obj:
+                    result = subprocess.run(invocation, stdin=obj, capture_output=True, timeout=60, env=env)
+                assert result.returncode == 0, (result.stdout, result.stderr)
+                if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                    print(result.stderr.decode())
+                events = [json.loads(line) for line in result.stdout.splitlines()]
+                assert [item["event"] for item in events] == ["ready", "reply", "closed"], events
+                assert events[1]["checkpoint"] == 3 and len(seen) == 3
+                assert "汉字 third question" in json.dumps(seen[-1][1], ensure_ascii=False)
+                # /quit can close while the next file read is admitted.
+                input_file.write_text("/quit\n" + "\n" * 1024 * 1024)
+                with input_file.open("rb") as obj:
+                    result = subprocess.run(invocation, stdin=obj, capture_output=True, timeout=60, env=env)
+                assert result.returncode == 0, (result.stdout, result.stderr)
+                if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                    print(result.stderr.decode())
+                assert [json.loads(line)["event"] for line in result.stdout.splitlines()] == ["ready", "closed"]
+                assert len(seen) == 3
+
+                # Real TTY ingress restores the inherited descriptor's
+                # status flags and joins the poll handle at /quit.
+                import pty
+                master, slave = pty.openpty()
+                try:
+                    original_flags = fcntl.fcntl(slave, fcntl.F_GETFL)
+                    os.write(master, b"/think\n/quit\n")
+                    result = subprocess.run(invocation, stdin=slave, capture_output=True, timeout=60, env=env)
+                    assert result.returncode == 0, (result.stdout, result.stderr)
+                    assert fcntl.fcntl(slave, fcntl.F_GETFL) == original_flags
+                    if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                        print(result.stderr.decode())
+                    assert [json.loads(line)["event"] for line in result.stdout.splitlines()] == ["ready", "effort_view", "closed"]
+                    assert len(seen) == 3
+                finally:
+                    os.close(slave)
+                    os.close(master)
+
+                # Read errors and malformed lines are ordered behind
+                # already complete input, not reported as empty messages.
+                for bad in (b"/think\n\xff\n", b"/think\nbad\0line\n"):
+                    result = subprocess.run(invocation, input=bad, capture_output=True, timeout=60, env=env)
+                    assert result.returncode == 1, (result.stdout, result.stderr)
+                    if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                        print(result.stderr.decode())
+                    events = [json.loads(line) for line in result.stdout.splitlines()]
+                    assert [item["event"] for item in events] == ["ready", "effort_view", "error"], events
+                    assert events[-1]["stage"] == "stdin" and len(seen) == 3
+                result = subprocess.run(invocation, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, env=env)
+                assert result.returncode == 0, (result.stdout, result.stderr)
+                if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                    print(result.stderr.decode())
+                assert [json.loads(line)["event"] for line in result.stdout.splitlines()] == ["ready", "closed"]
+                assert len(seen) == 3
+                return
             if mode == "cli-profile":
                 # An invalid native persisted profile is rejected before
                 # the owning dialogue or its model request is opened.

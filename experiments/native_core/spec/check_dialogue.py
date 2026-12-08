@@ -214,6 +214,32 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, compact_phase, invariant)
+        ingress_phase = SPEC / "DialogueIngressPhase.tla"
+        ingress_emitter = work / "ingress-phase"
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="dialogue_ingress_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", ingress_emitter)
+        run(sys.executable, tool, "generate", "--emitter", ingress_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Closed"}')
+        check(ingress_phase, "ingress_phase")
+        ingress = SPEC / "DialogueIngressSafety.tla"
+        check(ingress, "ingress_safety", ingress_phase)
+        source = ingress.read_text()
+        for name, before, after, invariant in (
+            ("ingress_resume_full", r'/\ Len(queue)<Capacity /\ Next /\ event' + "'=\"Resume\"",
+             r'/\ Next /\ event' + "'=\"Resume\"", "ReadingHasRoom"),
+            ("ingress_wrong_fifo", "taken'=Append(taken,Head(queue))", "taken'=Append(taken,queue[Len(queue)])", "FIFO"),
+            ("ingress_overlapping_turn", r"/\ ~busy /\ Len(queue)>0", r"/\ Len(queue)>0", "NoBusinessOverlap"),
+            ("ingress_unjoined_close", r'/\ ~handle /\ ~pending /\ Next /\ event' + "'=\"Joined\"",
+             r'/\ Next /\ event' + "'=\"Joined\"", "ClosedPhysically"),
+        ):
+            assert source.count(before) == 1
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / ingress.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, ingress_phase, invariant)
     return 0
 
 

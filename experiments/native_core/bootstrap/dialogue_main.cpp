@@ -1,4 +1,5 @@
 #include "dialogue.hpp"
+#include "dialogue_ingress.hpp"
 #include "../control/command_lexer.hpp"
 #include "../persistence/runtime_key.hpp"
 #include "../identity/service.hpp"
@@ -213,18 +214,47 @@ std::optional<std::string> identifier() {
 class Consumer {
   uv_loop_t loop_{};
   bool ready_ = uv_loop_init(&loop_) == 0;
+  std::optional<DialogueIngress> ingress_;
   struct Waiter {
     DialogueOwner* owner;
     DialogueTicket ticket;
     std::optional<DialogueStep> result;
     int status = 0;
+    bool closed = false;
   };
+  static void receipt_closed(uv_handle_t* handle) noexcept { static_cast<Waiter*>(handle->data)->closed = true; }
 
 public:
   Consumer() = default;
   Consumer(Consumer const&) = delete;
   ~Consumer() {
-    if(ready_) uv_loop_close(&loop_);
+    if(!close_input()) std::fputs("native dialogue input cleanup failed\n", stderr);
+    if(ready_ && uv_loop_close(&loop_)) {
+      std::fputs("native dialogue libuv loop not physically closed\n", stderr);
+      std::terminate();
+    }
+  }
+  bool start_input() {
+    if(!ready_ || ingress_) return false;
+    ingress_.emplace(&loop_);
+    return ingress_->start(STDIN_FILENO);
+  }
+  bool close_input() noexcept {
+    if(!ingress_) return true;
+    auto ok = ingress_->close();
+    ingress_.reset();
+    return ok;
+  }
+  InputLine next_input() {
+    if(!ingress_) return InputEnd::invalid;
+    for(;;) {
+      auto value = ingress_->take();
+      if(!std::holds_alternative<InputPending>(value)) return value;
+      if(!uv_run(&loop_, UV_RUN_ONCE)) {
+        auto terminal = ingress_->take();
+        return std::holds_alternative<InputPending>(terminal) ? InputLine(InputEnd::invalid) : terminal;
+      }
+    }
   }
   std::optional<DialogueStep> finish(DialogueOwner& owner, DialogueStep step) {
     if(!ready_) return {};
@@ -243,10 +273,17 @@ public:
           pending->result.emplace(std::move(result));
         }
         uv_poll_stop(handle);
-        uv_close(reinterpret_cast<uv_handle_t*>(handle), nullptr);
+        uv_close(reinterpret_cast<uv_handle_t*>(handle), receipt_closed);
       });
-      if(code) uv_close(reinterpret_cast<uv_handle_t*>(&watch), nullptr);
-      uv_run(&loop_, UV_RUN_DEFAULT);
+      if(code) uv_close(reinterpret_cast<uv_handle_t*>(&watch), receipt_closed);
+      // Other owner-local handles can remain active, including ingress.
+      // Join only this receipt's physical watch, never wait for loop idle.
+      while(!pending.closed) {
+        if(!uv_run(&loop_, UV_RUN_ONCE) && !pending.closed) {
+          std::fputs("native dialogue receipt watch not joined\n", stderr);
+          std::terminate();
+        }
+      }
       if(code || pending.status || !pending.result) return {};
       step = std::move(*pending.result);
     }
@@ -360,20 +397,6 @@ bool handoff_result(DialogueHandoffReport value) {
   }
   return emit(std::move(result)) && value.ready;
 }
-enum class InputEnd { eof, invalid };
-std::variant<std::string, InputEnd> line() {
-  std::string result;
-  int ch;
-  while((ch = std::fgetc(stdin)) != EOF && ch != '\n') {
-    if(result.size() == max_line) return InputEnd::invalid;
-    result += static_cast<char>(ch);
-  }
-  if(std::ferror(stdin)) return InputEnd::invalid;
-  if(ch == EOF && result.empty()) return InputEnd::eof;
-  if(!ir::valid_utf8(result) || result.find('\0') != result.npos) return InputEnd::invalid;
-  if(!result.empty() && result.back() == '\r') result.pop_back();
-  return result;
-}
 } // namespace
 
 int run_dialogue(std::string root, std::string manifest) {
@@ -458,9 +481,10 @@ int run_dialogue(std::string root, std::string manifest) {
               {"endpoint", captured->setting.view->active.value_or("")},
               {"effort", captured->setting.view->effort}}))
       return 1;
+    if(!consumer.start_input()) return error("stdin");
     std::optional<std::pair<DialogueTicket, bool>> confirmation;
     for(;;) {
-      auto next = line();
+      auto next = consumer.next_input();
       if(std::holds_alternative<InputEnd>(next)) {
         if(std::get<InputEnd>(next) == InputEnd::invalid) { return error("stdin"); }
         break;
@@ -629,7 +653,7 @@ int run_dialogue(std::string root, std::string manifest) {
       if(turn->response && turn->memory_closed && turn->checkpoint && !turn->failure && !turn->cleanup && !turn->persistence) identity.retire_cold();
       if(!turn_result(std::move(*turn))) return 1;
     }
-    if(ferror(stdin)) return error("stdin");
+    if(!consumer.close_input()) return error("stdin_close");
     return 0;
   }();
   auto closed_owner = owner.close();
