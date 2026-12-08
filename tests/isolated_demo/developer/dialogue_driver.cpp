@@ -359,6 +359,91 @@ void selected(Consumer& consumer, b::DialogueOwner& owner, b::DialogueTicket tic
         result.settings_committed && result.published && result.setting.view && result.setting.view->active == endpoint &&
         result.setting.view->effort == level);
 }
+void parallel_side(std::string directory, m::MountInput config) {
+  Consumer consumer;
+  auto db = directory + "/settings.sqlite";
+  database_statement(db,
+                     "CREATE TABLE pal_runtime_settings(setting_key TEXT PRIMARY KEY,setting_value TEXT NOT NULL,updated_at TEXT NOT NULL);"
+                     "INSERT INTO pal_runtime_settings VALUES('active_llm_endpoint_id','endpoint-a','initial');"
+                     "INSERT INTO pal_runtime_settings VALUES('think_level:endpoint-a','off','initial');",
+                     true);
+  auto recovery = descriptors();
+  recovery.replay_shapes.push_back("anthropic_messages");
+  {
+    auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
+    check(key.failure.ok() && key.key);
+    b::DialogueOwner owner(directory, std::move(*key.key), recovery, 4);
+    check(take<b::DialogueStarted>(consumer.finish(owner, owner.start())).sequence == 0);
+    auto generation = configure_controls(owner, config);
+    check(bool(control<m::settings::Reply>(consumer, owner, m::settings::Configure{db})));
+    auto selected = control<m::HostCatalogueSettingsReceipt>(consumer, owner, m::HostCatalogueSettingsQuery{generation, false, std::string(when)});
+    check(selected.code == m::HostCatalogCode::ok && selected.setting.view && selected.setting.view->active == "endpoint-a");
+    successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(bound_input(owner, generation, 'a', "baseline", "baseline question")))), 1,
+               "baseline answer");
+    auto next = [&](b::DialogueStep step) {
+      auto* wait = std::get_if<b::DialogueWait>(&step);
+      if(!wait) return step;
+      pollfd item{wait->fd, POLLIN, 0};
+      check(::poll(&item, 1, 10000) == 1);
+      return owner.advance(wait->ticket);
+    };
+    auto side_success = [&](b::DialogueStep step, std::string expected) {
+      auto result = take<b::DialogueTurn>(std::move(step));
+      if(result.failure) std::cerr << "side failure " << static_cast<int>(result.failure->code) << '\n';
+      check(result.transient && result.response && result.joined && !result.failure && !result.cleanup && !result.persistence && !result.memory_closed &&
+            !result.checkpoint && !result.outstanding_stream);
+      check(std::get<ir::Text>(result.response->message.parts.front()).text == expected);
+    };
+    auto side_input = bound_input(owner, generation, 'a', "parallel-side", "parallel side question");
+    side_input.transient = true;
+    auto main_input = bound_input(owner, generation, 'a', "parallel-main", "parallel main question");
+    b::DialogueStep main = owner.begin(std::move(main_input));
+    auto main_ticket = std::get<b::DialogueWait>(main).ticket;
+    check(take<pr::EpochObservation>(owner.side_epoch()).same(side_input.epoch));
+    b::DialogueStep side = owner.begin(std::move(side_input));
+    auto side_ticket = std::get<b::DialogueWait>(side).ticket;
+    check(main_ticket.session != side_ticket.session);
+    check(take<b::DialogueStatus>(owner.status()).active_turns == 2);
+    auto wrong = side_ticket;
+    ++wrong.sequence;
+    check(take<b::DialogueFault>(owner.advance(wrong)).code == b::DialogueCode::stale);
+    check(!owner.close().closed && take<b::DialogueFault>(owner.control(m::HostCatalogueRouteQuery{generation, {}, false})).code == b::DialogueCode::busy);
+    // The private provider withholds both terminals until both actual
+    // requests arrive. Watch both independent exact receipt channels.
+    while(std::holds_alternative<b::DialogueWait>(main) || std::holds_alternative<b::DialogueWait>(side)) {
+      auto* a = std::get_if<b::DialogueWait>(&main);
+      auto* z = std::get_if<b::DialogueWait>(&side);
+      pollfd waits[]{{a ? a->fd : -1, POLLIN, 0}, {z ? z->fd : -1, POLLIN, 0}};
+      check(::poll(waits, 2, 10000) > 0);
+      if(a && waits[0].revents) main = owner.advance(a->ticket);
+      if(z && waits[1].revents) side = owner.advance(z->ticket);
+    }
+    successful(take<b::DialogueTurn>(std::move(main)), 2, "parallel main answer");
+    side_success(std::move(side), "parallel side answer");
+    check(take<b::DialogueStatus>(owner.status()).usage->total.request_count == 3);
+
+    // Capture while the next ordinary record is active. Take the side
+    // measurement only after that ordinary record is durably published.
+    auto late_side = bound_input(owner, generation, 'a', "late-side", "late side question");
+    late_side.transient = true;
+    main = owner.begin(bound_input(owner, generation, 'a', "late-main", "late main question"));
+    check(take<pr::EpochObservation>(owner.side_epoch()).same(late_side.epoch));
+    side = owner.begin(std::move(late_side));
+    check(std::holds_alternative<b::DialogueWait>(side));
+    while(std::holds_alternative<b::DialogueWait>(main)) main = next(std::move(main));
+    successful(take<b::DialogueTurn>(std::move(main)), 3, "late main answer");
+    check(take<b::DialogueStatus>(owner.status()).active_turns == 1);
+    check(!owner.close().closed && take<b::DialogueFault>(owner.offer_reset()).code == b::DialogueCode::busy);
+    while(std::holds_alternative<b::DialogueWait>(side)) side = next(std::move(side));
+    side_success(std::move(side), "late side answer");
+    auto status = take<b::DialogueStatus>(owner.status());
+    check(status.active_turns == 0 && status.usage && status.usage->total.request_count == 5 && status.usage->revision == 6);
+    check(owner.close().closed);
+  }
+  auto restored = b::read_cold_restore(directory, std::move(recovery));
+  check(restored.code == b::ColdRestoreCode::prepared && restored.sequence == 3 && restored.memory && restored.memory->records->index().keys.size() == 3);
+}
+
 void human_session(std::string directory, m::MountInput config) {
   Consumer consumer;
   config.headers.push_back({"X-Fixture-Binding", "first"});
@@ -1384,6 +1469,13 @@ int main(int argc, char** argv) {
     std::filesystem::remove_all(directory, ec);
     check(!ec);
     std::cout << "native dialogue lifecycle passed\n";
+    return 0;
+  }
+  if(mode == "parallel-side") {
+    parallel_side(directory, mount(argv[1], argv[2]));
+    std::filesystem::remove_all(directory, ec);
+    check(!ec);
+    std::cout << "native concurrent side passed\n";
     return 0;
   }
   if(mode == "human-session") {

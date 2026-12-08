@@ -7294,3 +7294,48 @@ the remaining Python business owners are still cutover requirements.
 The production source gate remains at 20 known Python construction/
 call sites and no complete production run entry. No live activation
 or remote CI.
+
+### Independent native parallel side slot
+
+The ordinary and one-shot side generation paths now have separate
+owner-affine operation slots, exact ticket namespaces and generated
+Jacquard lifecycle relations. The side slot holds the immutable
+closed-history selection captured before the ordinary turn publishes
+its next record. Retained preparation checks the original selection
+and measured receipt; it need not inspect or rebuild the new main
+history to finish. Both slots use the same semantic text observation
+reducer and the existing bounded FF model port. Exclusive control,
+compact and close refuse until outstanding side credit is settled.
+The main Save gate remains unchanged.
+
+Host ABI 147 adds the monotonic usage-ledger revision; image ABI 95
+is unchanged. The resident accounting observer adopts only newer
+snapshots and preserves explicit incomplete accounting if a physical
+receipt is missing. Reverse-order actual ledger responses test this
+contract. Generated SideQuestionPhase and the DialogueParallelSideSafety
+product with the ordinary phase verify independent receipt credit,
+exclusive control separation and the absence of side checkpoint
+authority. Actual guard and lifetime behavior is tested separately.
+
+The direct native driver uses an actual Anthropic shape and a private
+loopback provider that withholds both terminal responses until both
+physical requests have arrived. Another case captures the side
+selection while the ordinary record is active, settles the ordinary
+checkpoint before consuming the side preparation, then verifies the
+side request still excludes that new record. Five physical model
+requests advance the ledger to revision six, while a cold restore
+recovers exactly three ordinary records. The test checks stale
+tickets, refused exclusive control, and distinct active slot counts.
+Native concurrent driver also passed unsuppressed Memcheck.
+
+Final rebuilt independent bundle: 73 focused actual dialogue,
+catalogue, four-shape stream and deployment regressions passed.
+The rebuilt rich extension passed eight targeted policy/history
+contract cases. Ten focused CTest cases passed, including reverse
+ledger observation. Full actual dialogue TLC harness passed 28
+positive models and 87 expected mutant counterexamples (115
+reports). The human socket adapter remains serial; this stage
+establishes concurrent core ownership, not concurrent external
+presentation, tool-context composition or complete production run.
+The existing 20-site Python source gate remains open. No activation
+or remote CI.

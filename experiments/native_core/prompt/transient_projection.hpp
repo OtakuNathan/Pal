@@ -7,14 +7,10 @@ namespace pal::native_v1::prompt {
 // sealed R, never an active history record, mutable table borrow or tool
 // execution surface.
 class TransientProjection {
-  EpochObservation epoch_;
-  history::TableNumber selection_;
-  ir::BatchSeries series_;
   model::HostCataloguePreparation preparation_;
   model::CountProjection layout_;
-  TransientProjection(EpochObservation epoch, history::TableNumber selection, ir::BatchSeries series, model::HostCataloguePreparation preparation,
-                      model::CountProjection layout)
-      : epoch_(std::move(epoch)), selection_(selection), series_(std::move(series)), preparation_(std::move(preparation)), layout_(std::move(layout)) {}
+  TransientProjection(model::HostCataloguePreparation preparation, model::CountProjection layout)
+      : preparation_(std::move(preparation)), layout_(std::move(layout)) {}
 
 public:
   using Result = std::variant<TransientProjection, history::TableOutcome, EpochFailure>;
@@ -36,7 +32,7 @@ public:
       fixed = std::move(pinned.wire);
     }
     if(!fixed || !valid_fixed_epoch(fixed)) return history::TableOutcome{history::TableCode::schema, "invalid side-question preamble"};
-    auto history = table.idle_model_projection(history::ProjectionScope::ordinary);
+    auto history = table.borrow_closed_model_projection();
     if(!history.outcome) return history.outcome;
     auto continuity = project_continuity(table);
     if(!continuity.wire.outcome) return continuity.wire.outcome;
@@ -70,18 +66,13 @@ public:
     layout.active_input = right;
     model::HostCataloguePreparation preparation{std::move(policy), {std::move(budget), limits}, false, true, true, true};
     preparation.require_active_route = true;
-    return TransientProjection(std::move(epoch), history.selection, std::move(history.series), std::move(preparation), std::move(layout));
+    return TransientProjection(std::move(preparation), std::move(layout));
   }
   [[nodiscard]] model::HostCataloguePreparation preparation() const { return preparation_; }
-  [[nodiscard]] ModelProjection::BoundBinding bind(history::TurnTable& table, history::CutAuthority const& cut, model::HostCataloguePrepared receipt,
-                                                   std::uint32_t timeout, bool poll) const {
-    auto observed = observe_epoch(table, cut);
-    auto* epoch = std::get_if<EpochObservation>(&observed);
-    if(!epoch || !epoch_.same(*epoch)) return history::TableOutcome{history::TableCode::stale, "side-question epoch changed"};
-    auto history = table.idle_model_projection(history::ProjectionScope::ordinary);
-    if(!history.outcome) return history.outcome;
-    if(history.selection.value != selection_.value || history.series != series_)
-      return history::TableOutcome{history::TableCode::stale, "side-question history changed"};
+  // The admitted history snapshot is deliberately retained, not re-read
+  // after the main turn publishes another record. Model binding is checked
+  // against the exact measured input and actual selected catalogue.
+  [[nodiscard]] ModelProjection::BoundBinding bind(model::HostCataloguePrepared receipt, std::uint32_t timeout, bool poll) const {
     return ModelProjection::bind_receipt(preparation_.policy, layout_.active_input, layout_, std::move(receipt), timeout, poll);
   }
 };

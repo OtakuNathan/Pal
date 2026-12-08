@@ -33,8 +33,6 @@ Next ==
   \/ /\ state = "Opening" /\ state' = "Saving" /\ event' = "Save"
   \/ /\ state = "Joining" /\ state' = "Saving" /\ event' = "Save"
   \/ /\ state = "Preparing" /\ state' = "Ready" /\ event' = "Finish"
-  \/ /\ state = "Opening" /\ state' = "Ready" /\ event' = "Finish"
-  \/ /\ state = "Joining" /\ state' = "Ready" /\ event' = "Finish"
   \/ /\ state = "Saving" /\ state' = "Ready" /\ event' = "Finish"
   \/ /\ state = "Boot" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "Restoring" /\ state' = "Faulted" /\ event' = "Fault"

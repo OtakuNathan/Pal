@@ -59,6 +59,8 @@ struct Snapshot {
   Report total, keepalive;
   double estimated_keepalive_cost{}, known_cost{};
   std::vector<Report> by_endpoint;
+  // Monotone owner commit revision, independent of request counts.
+  std::uint64_t revision{};
 };
 enum class Code { ok, unavailable, invalid, overflow, busy };
 struct Reply {

@@ -1,21 +1,21 @@
 ---- MODULE DialogueTransientSafety ----
-EXTENDS DialoguePhase, Naturals
+EXTENDS SideQuestionPhase, Naturals
 \* A one-shot human side projection borrows a closed semantic selection.
 \* Main history and checkpoint are not effect targets of this operation.
-\* The same generated ordinary phase governs the physical receipt sequence.
+\* The generated side-question phase governs the physical receipt sequence.
 VARIABLES credit, next, ready, measured, stopped, stream, terminal, joined,
           accepted, historyWrites, checkpointWrites, last
 Limit == 8
 vars == <<state,event,credit,next,ready,measured,stopped,stream,terminal,joined,
           accepted,historyWrites,checkpointWrites,last>>
 SideInit ==
-  /\ state="Ready" /\ event="NONE" /\ credit=0 /\ next=1 /\ ready=FALSE
+  /\ state="Idle" /\ event="NONE" /\ credit=0 /\ next=1 /\ ready=FALSE
   /\ measured=FALSE /\ stopped=FALSE /\ stream=FALSE /\ terminal=FALSE /\ joined=FALSE
   /\ accepted=FALSE /\ historyWrites=0 /\ checkpointWrites=0 /\ last="init"
 Arm == /\ credit=0 /\ next<=Limit /\ credit'=next /\ next'=next+1 /\ ready'=FALSE
 Take == /\ credit#0 /\ ready /\ credit'=0 /\ ready'=FALSE /\ UNCHANGED next
 Begin ==
-  /\ state="Ready" /\ credit=0 /\ Next /\ event'="Begin"
+  /\ state="Idle" /\ credit=0 /\ Next /\ event'="Begin"
   /\ measured'=FALSE /\ stopped'=FALSE /\ stream'=FALSE /\ terminal'=FALSE /\ joined'=FALSE /\ accepted'=FALSE
   /\ last'="begin" /\ UNCHANGED <<credit,next,ready>>
 Measure ==
@@ -60,7 +60,7 @@ SideNext ==
   /\ UNCHANGED <<historyWrites,checkpointWrites>>
 SideSpec == SideInit /\ [][SideNext]_vars
 NoPublication == historyWrites=0 /\ checkpointWrites=0 /\ state#"Saving"
-ExactPhysicalFinish == accepted => joined /\ terminal /\ ~stopped /\ ~stream /\ state="Ready"
+ExactPhysicalFinish == accepted => joined /\ terminal /\ ~stopped /\ ~stream /\ state="Idle"
 NoOpenAfterStop == last="open" => ~stopped
-SingleCredit == (ready => credit#0) /\ (state="Ready" => credit=0 /\ ~stream)
+SingleCredit == (ready => credit#0) /\ (state="Idle" => credit=0 /\ ~stream)
 ====

@@ -2395,6 +2395,18 @@ public:
   // history. Keep scoped instructions rather than mistaking their ordinary
   // projection omission for provider incompatibility. No generation pin
   // or active record is created by this capture.
+  // A side owner borrows the ordinary closed selection even if the main
+  // record is active. The immutable series outlives later main publication.
+  [[nodiscard]] TableIdleProjection borrow_closed_model_projection() {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
+    auto const& cache = selections_[projection_index(ProjectionScope::ordinary)];
+    if(!cache.token || cache.epoch != settled_epoch_ || !cache.input.empty() || !cache.series) {
+      auto selected = select_history("", ProjectionScope::ordinary);
+      if(!selected.outcome) return {selected.outcome};
+    }
+    if(!cache.series) return {{TableCode::schema, "missing borrowed history projection"}};
+    return {{}, {cache.token}, cache.series, cache.control_handoff, cache.control_unbound};
+  }
   [[nodiscard]] TableIdleProjection idle_model_projection(ProjectionScope scope = ProjectionScope::preserve) {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
     auto const& cache = selections_[projection_index(scope)];

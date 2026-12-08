@@ -36,7 +36,9 @@ def main() -> int:
         command = [sys.executable, tool, "check", "--module", module, "--jar", jar,
                    "--output", output / name, "--workers", "1", "--heap", "256m", "--timeout", "60"]
         if support:
-            command += ["--support-module", phase if support is True else support]
+            supports = support if isinstance(support, (list, tuple)) else [phase if support is True else support]
+            for dependency in supports:
+                command += ["--support-module", dependency]
         if invariant:
             command += ["--kind", "mutant", "--expect-invariant", invariant]
         run(*command)
@@ -50,8 +52,15 @@ def main() -> int:
             "--check", "--terminals", '{"Closed"}')
         check(phase, "phase")
         check(safety, "safety", True)
+        side_phase = SPEC / "SideQuestionPhase.tla"
+        side_emitter = work / "side-phase"
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="side_question_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", side_emitter)
+        run(sys.executable, tool, "generate", "--emitter", side_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Faulted"}')
+        check(side_phase, "side_phase")
         transient = SPEC / "DialogueTransientSafety.tla"
-        check(transient, "transient", True)
+        check(transient, "transient", side_phase)
         for name, before, after, invariant in (
             ("transient_without_join", r"/\ accepted'= (joined /\ terminal /\ ~stopped)", r"/\ accepted'=TRUE", "ExactPhysicalFinish"),
             ("transient_history_write", r"/\ UNCHANGED <<historyWrites,checkpointWrites>>",
@@ -65,7 +74,23 @@ def main() -> int:
             module.write_text(source.replace(before, after, 1))
             (mutant / transient.with_suffix(".cfg").name).write_text(
                 f"SPECIFICATION SideSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
-            check(module, name, True, invariant)
+            check(module, name, side_phase, invariant)
+        parallel = SPEC / "DialogueParallelSideSafety.tla"
+        check(parallel, "parallel_side", [phase, side_phase])
+        for name, before, after, invariant in (
+            ("parallel_wrong_side_ticket", r"/\ ticket=sideCredit /\ claimed'=ticket", r"/\ claimed'=ticket", "ExactSide"),
+            ("parallel_exclusive_overlap", r'/\ main="Ready" /\ side="Idle" /\ mainCredit=NoTicket /\ sideCredit=NoTicket',
+             r'/\ main="Ready" /\ mainCredit=NoTicket', "ExclusiveSeparated"),
+        ):
+            source = parallel.read_text()
+            assert source.count(before) == 1
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / parallel.name
+            module.write_text(source.replace(before, after, 1))
+            (mutant / parallel.with_suffix(".cfg").name).write_text(
+                f"SPECIFICATION Spec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, [phase, side_phase], invariant)
         source = safety.read_text()
         for name, before, after, invariant in (
             ("wrong_ticket", r"/\ ticket=pending /\ claimed'=ticket", r"/\ claimed'=ticket", "ExactJoin"),

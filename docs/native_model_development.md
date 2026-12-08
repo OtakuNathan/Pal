@@ -543,7 +543,7 @@ preflight 增加重复的历史/metadata 准入。部署 image 仍由可信 bund
 提供，不能由持久化声明指定文件路径。新增符号是 additive API，
 已有 Model Host port 及 image ABI 未改变。
 
-### 人工只读旁路的模型契约（Host ABI 146 / image ABI 95）
+### 人工只读旁路的模型契约（Host ABI 147 / image ABI 95）
 
 Native 独立普通文本会话的 `/btw` 通过冻结的 L 和独立的 R
 构造 `TransientProjection`，不在主历史创建 active record。
@@ -558,3 +558,10 @@ Semantic Compact 同样明确传入 `semantic_compaction`。
 账本回执仍由 Model Owner 管理。主历史与 checkpoint 不参与旁路
 收尾。Host 和 shape/assembly/strategy images 必须使用匹配 ABI，
 IR ABI 不变。
+
+主 turn 与旁路各有 FF receipt、ticket 和 Jacquard 生命周期。
+旁路只绑定捕获时的不可变 closed selection，不受主 turn 后续
+checkpoint 影响。Host ABI 147 在 usage snapshot 增加单账本单调
+revision，消费端只接纳新的完整观测；缺失的 accounting 保持
+显式 incomplete，不能被后到的旧快照覆盖。image ABI 95 不变。
+当前独立 socket adapter 仍串行消费人工请求。

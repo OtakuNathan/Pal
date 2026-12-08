@@ -116,3 +116,69 @@ def test_native_warm_side_only_keeps_exact_durable_checkpoint_bytes(tmp_path, pr
     assert len(requests) == 3
     assert "temporary warm side" not in json.dumps(requests[-1])
     assert "answer 2" not in json.dumps(requests[-1])
+
+
+def test_native_parallel_side_slots_overlap_and_keep_original_snapshot(tmp_path):
+    import os
+    import subprocess
+
+    build = app().parent
+    driver = build / "native_dialogue_driver"
+    assert driver.is_file()
+    seen = {}
+    lock = threading.Lock()
+    both = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            value = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            name = next(item for message in reversed(value["messages"])
+                        for item in ("baseline","parallel main","parallel side","late main","late side")
+                        if item + " question" in json.dumps(message))
+            with lock:
+                assert name not in seen
+                seen[name] = value
+                if "parallel main" in seen and "parallel side" in seen:
+                    both.set()
+            if name.startswith("parallel"):
+                assert both.wait(10), "main and side requests did not physically overlap"
+            assert self.path.endswith("/messages")
+            data = json.dumps({"id":"provider-"+name,"model":value["model"],
+                "type":"message","role":"assistant","content":[{"type":"text","text":name+" answer"}],
+                "stop_reason":"end_turn","stop_sequence":None,
+                "usage":{"input_tokens":20,"output_tokens":4}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type","application/json")
+            self.send_header("Content-Length",str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self,*args):
+            pass
+
+    server=ThreadingHTTPServer(("127.0.0.1",0),Handler)
+    worker=threading.Thread(target=server.serve_forever,daemon=True)
+    worker.start()
+    try:
+        cmd=[str(driver),str(build/"pal_model_openai_completion.so"),
+             f"http://127.0.0.1:{server.server_port}/v1","parallel-side"]
+        if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK")=="1":
+            cmd=["valgrind","--error-exitcode=99","--leak-check=full",
+                 "--errors-for-leak-kinds=definite,indirect,possible","--track-fds=yes",*cmd]
+        result=subprocess.run(cmd,capture_output=True,text=True,timeout=90,
+              env={**os.environ,"PYTHONPATH":"/not-a-python-runtime"})
+        assert result.returncode==0,(result.stdout,result.stderr)
+        assert both.is_set() and set(seen)=={"baseline","parallel main","parallel side","late main","late side"}
+        as_text={name:json.dumps(value,ensure_ascii=False) for name,value in seen.items()}
+        assert "baseline answer" in as_text["parallel side"]
+        assert "parallel main question" not in as_text["parallel side"]
+        assert "parallel side question" not in as_text["late main"]
+        assert "parallel side answer" not in as_text["late main"]
+        assert "parallel main answer" in as_text["late side"]
+        assert "late main question" not in as_text["late side"] and "late main answer" not in as_text["late side"]
+        assert all(not value.get("tools") for value in seen.values())
+    finally:
+        both.set()
+        server.shutdown()
+        server.server_close()
+        worker.join(3)

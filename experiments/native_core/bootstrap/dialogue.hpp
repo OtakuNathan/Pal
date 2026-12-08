@@ -249,6 +249,7 @@ public:
   [[nodiscard]] std::variant<model::HostPersistedCatalogueReceipt, DialogueFault> configure_persisted(model::HostPersistedCatalogueQuery);
   [[nodiscard]] std::variant<model::CloseResult, DialogueFault> configure_secret_store(security::SecretStoreSetup);
   [[nodiscard]] std::variant<prompt::EpochObservation, DialogueFault> epoch();
+  [[nodiscard]] std::variant<prompt::EpochObservation, DialogueFault> side_epoch();
   [[nodiscard]] DialogueStep begin(DialogueInput);
   [[nodiscard]] std::variant<prompt::CompactProjection, DialogueFault> capture_compact();
   [[nodiscard]] DialogueStep compact(DialogueCompactInput);

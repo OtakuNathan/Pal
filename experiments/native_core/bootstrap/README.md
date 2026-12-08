@@ -752,30 +752,31 @@ turn. It captures the exact committed prompt epoch and ordinary closed
 history selection, retains the existing immutable L batches, and seals
 a separate active input containing the side question. The cold fixed
 prompt uses the same epoch renderer without publishing a preamble.
-No side record is opened in the main table. The exact captured
-epoch/selection and the measured model receipt must still match before
-the bound opening is admitted.
+No side record is opened in the main table. The captured selection
+and epoch remain pinned even if the ordinary turn subsequently commits;
+the retained model receipt must match that original capture.
 
 The side request uses a separate logical scope and explicitly typed
 `GenerationPurpose::side_question`; continuation strategies do not
 remember its response as a conversation parent. Semantic Compact also
-carries its existing explicit distinct purpose. The same owner joins
-the model stream and accounts for actual usage. A side reply, refusal
-or interruption has no history publication, checkpoint or auto-retry
-credit. No model output can enter the human command namespace.
+carries its existing explicit distinct purpose. A separate native owner
+slot, generated SideQuestionPhase, exact ticket and FF model port join
+the independent stream. Model usage snapshots carry a ledger revision:
+the observer accepts only newer snapshots, so interleaved receipts
+cannot rewind the aggregate. Missing accounting remains explicit.
 
-The existing Jacquard DialoguePhase now allows a physically settled
-side operation to return from Opening/Joining directly to Ready.
-The native guard admits those edges only for a side operation with
-no history record, live stream or checkpoint. The generated relation
-and separate DialogueTransientSafety model verify the receipt and
-no-publication path; ordinary turns still use the existing Save edge.
+An ordinary turn can advance while the side slot is active. A side reply,
+refusal or interruption has no history publication, checkpoint or
+auto-retry credit. Exclusive control, compaction and shutdown remain
+fenced while the side operation is outstanding. DialoguePhase retains
+the ordinary Save gate; DialogueTransientSafety and
+DialogueParallelSideSafety check the generated side relation and the
+product with the ordinary relation, respectively.
 
-This is the serial ordinary-human text side-question path of the
-independent composition. The socket keeps normal receipt ordering and
-interrupts at the existing safe boundary. A simultaneous independent
-side session and the original read-only plugin/tool context are not
-yet part of this native composition.
+The socket adapter still serializes human requests; the independent
+native owner slots do not yet imply simultaneous socket replies.
+The original read-only plugin/tool context is outside this composition.
+No model output can enter the human command namespace.
 
 ### Cold ordinary-dialogue configuration admission
 

@@ -1,4 +1,5 @@
 #include "usage_ledger.hpp"
+#include "usage_observation.hpp"
 #if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
 #error Model usage ledger must compile without exceptions
 #endif
@@ -81,4 +82,19 @@ int main() {
      observed.snapshot->total.request_count != 3 || observed.snapshot->total.provider_response_count != 1 ||
      observed.snapshot->by_endpoint[0].request_count != 3)
     return 25;
+  // Reverse two actual ledger snapshots. The consumer must not regress
+  // to the older aggregate, and a missing receipt remains sticky.
+  Ledger ordered;
+  if(!ordered.apply(Configure{"parallel", "stamp"}).accepted) return 26;
+  auto initial = ordered.apply(ReadSnapshot{});
+  auto older = ordered.finish_human(exact, facts, true, true);
+  auto newer = ordered.finish_human(exact, facts, true, true);
+  if(!initial.snapshot || initial.snapshot->revision != 1 || !older.snapshot || older.snapshot->revision != 2 || !newer.snapshot ||
+     newer.snapshot->revision != 3)
+    return 27;
+  Observation view;
+  if(view.accept(std::move(initial)) != Code::ok || view.accept(std::move(newer)) != Code::ok || view.accept(std::move(older)) != Code::ok || !view.view() ||
+     view.view()->revision != 3 || view.view()->total.request_count != 2)
+    return 28;
+  if(view.accept({Code::overflow}) != Code::overflow || view.view() || view.accept(ordered.apply(ReadSnapshot{})) != Code::ok || view.view()) return 29;
 }

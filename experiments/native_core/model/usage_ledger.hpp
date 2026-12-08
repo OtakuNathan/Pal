@@ -142,10 +142,13 @@ class Ledger {
   std::optional<Configure> config_;
   detail::Bucket total_, keepalive_;
   double estimated_{};
+  std::uint64_t revision_{};
+  [[nodiscard]] bool available_revision() const noexcept { return revision_ < std::numeric_limits<std::uint64_t>::max(); }
   std::map<std::string, detail::Bucket, std::less<>> endpoints_;
   std::map<std::pair<std::string, std::string>, bool> attempts_;
 
   template <class F> Reply endpoint_update(Identity identity, F apply) {
+    if(!available_revision()) return {Code::overflow};
     auto key = text::strip(std::move(identity.endpoint));
     if(key.empty()) key = "unknown";
     identity.endpoint = key;
@@ -157,6 +160,7 @@ class Ledger {
     if(!apply(candidate) || !apply(total) || !std::isfinite(total.usage.cost + keepalive_.usage.cost)) return {Code::overflow};
     endpoints_.insert_or_assign(std::move(key), std::move(candidate));
     total_ = std::move(total);
+    ++revision_;
     return {Code::ok, true};
   }
   Reply attempt(Attempt value) {
@@ -164,6 +168,7 @@ class Ledger {
     if(attempts_.contains(identity)) return {Code::ok, false};
     if(!std::isfinite(value.value.cost) || !std::isfinite(value.estimated_cost)) return {Code::invalid};
     if(value.keepalive) {
+      if(!available_revision()) return {Code::overflow};
       auto candidate = keepalive_;
       auto estimated = estimated_ + value.estimated_cost;
       if(!std::isfinite(estimated) || !candidate.attempt(value.value, value.success) ||
@@ -172,6 +177,7 @@ class Ledger {
         return {Code::overflow};
       keepalive_ = std::move(candidate);
       estimated_ = estimated;
+      ++revision_;
     } else {
       auto result = endpoint_update(std::move(value.identity), [facts = std::move(value.value), success = value.success](detail::Bucket& bucket) {
         return bucket.attempt(facts, success);
@@ -182,7 +188,8 @@ class Ledger {
     return {Code::ok, true};
   }
   Reply snapshot() const {
-    Snapshot value{config_->scope, config_->started_at, total_.report(), keepalive_.report(), estimated_, total_.usage.cost + keepalive_.usage.cost, {}};
+    Snapshot value{config_->scope, config_->started_at, total_.report(), keepalive_.report(), estimated_, total_.usage.cost + keepalive_.usage.cost, {},
+                   revision_};
     value.by_endpoint.reserve(endpoints_.size());
     for(auto const& [key, bucket] : endpoints_) {
       (void)key;
@@ -230,6 +237,7 @@ public:
           if constexpr(std::is_same_v<T, Configure>) {
             if(config_ || value.scope.empty() || value.started_at.empty()) return {Code::invalid};
             config_.emplace(std::move(value));
+            revision_ = 1;
             return {Code::ok, true};
           } else {
             if(!config_) return {Code::unavailable};
@@ -243,6 +251,7 @@ public:
             else if constexpr(std::is_same_v<T, FailedAttempt>)
               return endpoint_update(std::move(value.identity), [](detail::Bucket& bucket) { return bucket.attempt({}, false); });
             else if constexpr(std::is_same_v<T, FailedRequest>) {
+              if(!available_revision()) return {Code::overflow};
               auto total = total_;
               if(!total.fail_request()) return {Code::overflow};
               auto found = endpoints_.find(value.endpoint);
@@ -252,6 +261,7 @@ public:
                 found->second = std::move(candidate);
               }
               total_ = std::move(total);
+              ++revision_;
               return {Code::ok, true};
             } else return snapshot();
           }
