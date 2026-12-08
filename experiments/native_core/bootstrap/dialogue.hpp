@@ -116,6 +116,7 @@ struct DialogueTurn {
   std::optional<model::Joined> joined;
   std::optional<model::HostNumber> outstanding_stream;
   std::optional<model::usage::Code> accounting_failure;
+  bool transient = false;
 };
 // The user names a committed target. Advice carries no access descriptor,
 // provider submission or setting-write authority.
@@ -215,6 +216,7 @@ struct DialogueInput {
   model::budget::Limits limits;
   std::uint32_t timeout_ms = 30000;
   bool stream = false;
+  bool transient = false;
 };
 struct DialogueClarification {
   std::string message, text, timestamp;

@@ -533,6 +533,23 @@ struct DisplayEvent {
 };
 using EventSink = std::function<bool(DisplayKind, Json)>;
 bool turn_result(EventSink const& output, DialogueTurn value) {
+  if(value.transient) {
+    const bool clean = !value.cleanup && !value.persistence && !value.outstanding_stream && !value.memory_closed && !value.checkpoint;
+    if(clean && value.cancelled && !value.failure && (value.joined || value.extent == m::Extent::not_submitted))
+      return output(DisplayKind::interrupted, {{"event", "side_interrupted"}, {"extent", static_cast<int>(value.extent)}});
+    if(clean && !value.failure && !value.cancelled && value.joined && value.response && value.extent == m::Extent::submitted) {
+      std::string text;
+      for(auto const& part : value.response->message.parts)
+        if(auto* body = std::get_if<ir::Text>(&part)) text += body->text;
+      return output(DisplayKind::reply, {{"event", "side_reply"}, {"text", std::move(text)}, {"checkpoint", nullptr}});
+    }
+    auto reported = output(DisplayKind::failure, {{"event", "side_failed"},
+                                                  {"extent", static_cast<int>(value.extent)},
+                                                  {"cancelled", value.cancelled},
+                                                  {"failure", fault_json(value.failure)},
+                                                  {"cleanup", fault_json(value.cleanup)}});
+    return reported && clean;
+  }
   if(value.cancelled && !value.failure && !value.cleanup && !value.persistence && value.memory_closed && !value.outstanding_stream && value.checkpoint &&
      (value.joined || value.extent == m::Extent::not_submitted))
     return output(DisplayKind::interrupted,

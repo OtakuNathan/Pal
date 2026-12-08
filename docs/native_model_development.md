@@ -542,3 +542,19 @@ endpoint、不授权 provider request；实际模型 access 与全 catalogue
 preflight 增加重复的历史/metadata 准入。部署 image 仍由可信 bundle
 提供，不能由持久化声明指定文件路径。新增符号是 additive API，
 已有 Model Host port 及 image ABI 未改变。
+
+### 人工只读旁路的模型契约（Host ABI 146 / image ABI 95）
+
+Native 独立普通文本会话的 `/btw` 通过冻结的 L 和独立的 R
+构造 `TransientProjection`，不在主历史创建 active record。
+使用真实的 catalogue preparation 和 retained opening，并通过
+`HumanGenerateKind::side_question` 声明请求目的。Model Host 以
+`GenerationPurpose::side_question` 传给 SO；已有 stateful
+continuation 只在 `conversation` 目的下记忆 parent。
+Semantic Compact 同样明确传入 `semantic_compaction`。
+
+模型不感知 slash command 的原始入口或 channel 元数据。旁路不走
+工具面、不自动发出下一次 generation；实际 stream join 和 usage
+账本回执仍由 Model Owner 管理。主历史与 checkpoint 不参与旁路
+收尾。Host 和 shape/assembly/strategy images 必须使用匹配 ABI，
+IR ABI 不变。

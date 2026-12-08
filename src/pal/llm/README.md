@@ -26,7 +26,7 @@ Projection sessions are process-local derived state. Recovery restores L1,
 including native replay envelopes, then rebuilds the projection.
 
 The internal `LLM_SETTINGS` port includes ordered coherent snapshots and
-atomic fixed-key patches. Model-host ABI 145
+atomic fixed-key patches. Model-host ABI 146
 (`MODEL_SETTINGS_SNAPSHOT_ENABLED=1`) owns both the transaction and its
 actual before/after observations on the existing native FF storage lane.
 An unsuccessful write or readback returns a typed storage/cleanup extent,
@@ -35,6 +35,14 @@ requires the contract at startup and explicitly refuses an independent
 snapshot nested inside a staged compatibility transaction. The portable
 repository implements the same value contract. Plugin-specific key names
 and value interpretation remain with their owning modules.
+
+The independent human side-question path uses the distinct
+`GenerationPurpose::side_question` (Host ABI 146 / image ABI 95).
+It retains a disjoint logical scope, has no tool surface or history
+publication authority, and never remembers its response as an ordinary
+conversation continuation parent. Semantic Compact carries its existing
+separate purpose. The selected image remains responsible for provider
+continuation and transport policy.
 
 Strict native model metadata derives instruction support and effort
 transition facts from the selected assembly's existing immutable binding

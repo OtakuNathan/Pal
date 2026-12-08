@@ -1234,7 +1234,7 @@ void composed_human_host(std::string root, std::string manifest) {
   check(!first.restored.restored && first.restored.sequence == 0 && first.selection.setting.view && first.selection.setting.view->active == "fixture-offline");
   auto status = take<pal::native_v1::control::RegistryStatus>(first.host->configuration(b::ConfigurationQuery::control_inspect, joiner));
   check(status.code == pal::native_v1::execution::GateCode::ok && status.generation == 1 && !status.alias_count &&
-        status.commands == std::vector<std::string>({"compact", "confirm", "control", "interrupt", "model", "quit", "reset", "status", "think"}));
+        status.commands == std::vector<std::string>({"btw", "compact", "confirm", "control", "interrupt", "model", "quit", "reset", "status", "think"}));
   auto locked = take<b::HumanStartupFailure>(b::HumanDialogueHost::open(root, manifest, joiner));
   check(locked.stage == b::HumanStartupStage::root_lock && locked.cleanup.controls_closed && locked.cleanup.dialogue.closed);
   std::thread foreign([&] {

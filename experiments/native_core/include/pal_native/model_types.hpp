@@ -26,7 +26,7 @@ struct GenerationCacheScope {
   bool keepalive_requested = false;
   std::optional<KeepaliveTicket> compact_claim{};
 };
-enum class GenerationPurpose : std::uint8_t { conversation, semantic_compaction };
+enum class GenerationPurpose : std::uint8_t { conversation, semantic_compaction, side_question };
 // Typed owner context, independent of provider wire and projection scope.
 // Legacy scope is consulted only if the canonical logical scope is empty.
 struct GenerationContext {

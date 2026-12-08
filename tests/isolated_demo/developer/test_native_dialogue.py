@@ -37,14 +37,17 @@ def assert_native_control_panel(panel):
     assert panel["event"] == "control_panel"
     commands = panel["commands"]
     assert [item["name"] for item in commands] == [
-        "control", "status", "interrupt", "model", "think", "compact", "reset", "confirm", "quit",
+        "btw", "control", "status", "interrupt", "model", "think", "compact", "reset", "confirm", "quit",
     ]
     assert all(item["usage"].startswith("/" + item["name"]) and item["description"] for item in commands)
     assert next(item for item in commands if item["name"] == "reset")["usage"] == "/reset [confirm <request-id>]"
 
 
-@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-identity-config", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
+@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-socket-side-interrupt", "cli-identity-config", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
 def test_native_dialogue_owner(mode, tmp_path):
+    side_interrupt = mode == "cli-socket-side-interrupt"
+    if side_interrupt:
+        mode = "cli-socket-interrupt"
     root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
     if not root:
         pytest.skip("native model build not supplied")
@@ -531,7 +534,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                             assert before["state"]["preferences"]["preferences_blob"] == {"favorite": "tea"}
                             control_state = await legacy_command("status", "control")
                             assert await native_command("status", "control") == control_state
-                            expected_commands = sorted(["control", "status", "interrupt", "model", "think", "compact", "reset", "confirm", "quit"])
+                            expected_commands = sorted(["btw", "control", "status", "interrupt", "model", "think", "compact", "reset", "confirm", "quit"])
                             assert control_state == {"status": "ok", "activation": "live", "state": {
                                 "command_count": len(expected_commands), "alias_count": 0,
                                 "commands": expected_commands, "source": "resident_control_registry"}}
@@ -628,7 +631,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                         if mode == "cli-socket-interrupt":
                             idle = await send(first, "/interrupt")
                             assert idle[-1]["type"] == "done" and "No active turn" in idle[0]["text"]
-                            request = await first.send("first question")
+                            request = await first.send("/btw first question" if side_interrupt else "first question")
                             iterator = first.stream_response(request)
                             preview = await asyncio.wait_for(iterator.__anext__(), 30)
                             assert preview == {"type": "text_delta", "request_id": request, "text": "partial preview"}
@@ -659,9 +662,14 @@ def test_native_dialogue_owner(mode, tmp_path):
                             assert len(seen) == 2
                             assert "cancelled suffix" not in json.dumps(seen[1][1])
                             assert "second question" in json.dumps(seen[1][1])
+                            if side_interrupt:
+                                assert "first question" not in json.dumps(seen[1][1])
                             assert (await send(first, "/quit"))[-1]["type"] == "done"
                             assert json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))["event"] == "closed"
                             assert await asyncio.wait_for(proc.wait(), 30) == 0
+                            if side_interrupt:
+                                checked = subprocess.check_output([str(root / "pal-native"), "check-checkpoint", "--runtime-root",str(tmp_path)], text=True)
+                                assert checked == "checkpoint: authenticated\nsequence: 1\n"
                             return
                         if mode == "cli-socket-stream-failure":
                             request = await first.send("first question")

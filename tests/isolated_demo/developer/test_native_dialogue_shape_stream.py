@@ -64,7 +64,7 @@ def stream(shape: str, number: int) -> tuple[bytes, bytes]:
     return b"".join(frames[:split]), heartbeat + remainder
 
 
-def prepare(root: Path, shape: str, url: str, build: Path) -> Path:
+def prepare(root: Path, shape: str, url: str, build: Path, *, stateful=False) -> Path:
     root.chmod(0o700)
     with sqlite3.connect(root / "pal.sqlite3") as db:
         db.executescript("""
@@ -80,7 +80,7 @@ def prepare(root: Path, shape: str, url: str, build: Path) -> Path:
         """)
         capability = {"prompt_cache": {"enabled": False}}
         if shape == "gemini_interactions":
-            capability["continuation_mode"] = "full"
+            capability["continuation_mode"] = "auto" if stateful else "full"
         db.execute("INSERT INTO llm_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                    ("fixture-offline", "fixture", "offline", None, shape, "http", url,
                     "api_key_ref", "PAL_SYNTHETIC_HOST_KEY", 65536, 128, '["off","low","high"]',
@@ -89,12 +89,13 @@ def prepare(root: Path, shape: str, url: str, build: Path) -> Path:
         path = build / f"pal_model_{name}.so"
         assert path.is_file(), path
         return {"identity": name, "path": str(path), "revision": "shape-stream-fixture"}
+    assembly = "gemini_assembly" if stateful else "default_assembly"
     manifest = root / "deployment.json"
     manifest.write_text(json.dumps({
         "schema": "pal.native.dialogue.v1", "system": "native fixed prompt",
-        "shapes": [artifact(shape)], "assemblies": [artifact("default_assembly")],
+        "shapes": [artifact(shape)], "assemblies": [artifact(assembly)],
         "strategies": [artifact("common_strategies")],
-        "selections": [{"endpoint": "fixture-offline", "assembly": "default_assembly",
+        "selections": [{"endpoint": "fixture-offline", "assembly": assembly,
                         "strategy": "common_strategies", "ca": "", "direct": True}],
     }))
     (root / "config.toml").write_text(
@@ -103,8 +104,10 @@ def prepare(root: Path, shape: str, url: str, build: Path) -> Path:
     return manifest
 
 
-@pytest.mark.parametrize("shape", ROUTES)
-def test_four_shape_native_human_stream_and_recovery(tmp_path, shape):
+@pytest.mark.parametrize("shape,side_questions,stateful",
+    [(shape, side, False) for shape in ROUTES for side in (False, True)] +
+    [pytest.param("gemini_interactions", True, True, id="gemini-stateful-side")])
+def test_four_shape_native_human_stream_and_recovery(tmp_path, shape, side_questions, stateful):
     build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
     if not build:
         pytest.skip("native model build not supplied")
@@ -143,7 +146,7 @@ def test_four_shape_native_human_stream_and_recovery(tmp_path, shape):
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
     try:
-        manifest = prepare(tmp_path, shape, f"http://127.0.0.1:{server.server_port}/v1", build)
+        manifest = prepare(tmp_path, shape, f"http://127.0.0.1:{server.server_port}/v1", build, stateful=stateful)
         home = tmp_path / "home"
         home.mkdir()
         env = {"PATH": os.environ["PATH"], "HOME": str(home),
@@ -165,12 +168,12 @@ def test_four_shape_native_human_stream_and_recovery(tmp_path, shape):
                 ready = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
                 assert ready["event"] == "ready" and ready["restored"] == restored, ready
                 if restored:
-                    assert ready["checkpoint"] == 3
+                    assert ready["checkpoint"] == (2 if stateful else 1 if side_questions else 3)
                 reader, writer = await asyncio.open_unix_connection(tmp_path / "pal.sock")
                 ids = count()
                 session = SocketSession(reader, writer, read_socket_message, lambda: f"fixture-{next(ids)}")
                 for number in numbers:
-                    request = await session.send(f"question-{number}")
+                    request = await session.send(("/btw " if side_questions and number in (2,3) else "") + f"question-{number}")
                     iterator = session.stream_response(request)
                     preview = await asyncio.wait_for(iterator.__anext__(), 30)
                     assert preview == {"type": "text_delta", "request_id": request,
@@ -184,8 +187,12 @@ def test_four_shape_native_human_stream_and_recovery(tmp_path, shape):
                     if number == 2:
                         assert tail[-1]["type"] == "error", tail
                         fault = json.loads(tail[-1]["error_text"])[0]
-                        assert fault["event"] == "turn_failed" and fault["extent"] == 2
-                        assert fault["checkpoint"] == 2 and fault["failure"]
+                        assert fault["event"] == ("side_failed" if side_questions else "turn_failed") and fault["extent"] == 2
+                        assert fault["failure"]
+                        if side_questions:
+                            assert "checkpoint" not in fault
+                        else:
+                            assert fault["checkpoint"] == 2 and fault["failure"]
                         assert not any(frame["type"] == "llm_done" for frame in tail)
                     else:
                         assert tail[-1] == {"type": "llm_done", "request_id": request, "finish_reason": "stop"}
@@ -210,18 +217,31 @@ def test_four_shape_native_human_stream_and_recovery(tmp_path, shape):
                 else:
                     await errors
 
-        asyncio.run(run((1, 2, 3), False))
-        asyncio.run(run((4,), True))
+        if stateful:
+            asyncio.run(run((1,2,3,4),False))
+            asyncio.run(run((),True))
+        else:
+            asyncio.run(run((1, 2, 3), False))
+            asyncio.run(run((4,), True))
         assert len(seen) == 4
         # Committed prior text survives and remains replayable across restart.
         # The failed partial preview is never made into assistant history.
-        for current in seen[2:]:
-            wire = json.dumps(current, ensure_ascii=False)
-            assert "answer-1 " in wire and "answer-2 " not in wire, wire
-        assert "answer-3 " in json.dumps(seen[3], ensure_ascii=False)
+        for index,current in enumerate(seen[2:],2):
+            wire = json.dumps(current,ensure_ascii=False)
+            assert "answer-2 " not in wire, wire
+            if stateful and index == 3 and "previous_interaction_id" in current:
+                assert current["previous_interaction_id"] == "generation-1"
+            else:
+                assert "answer-1 " in wire, wire
+        if stateful:
+            assert all("previous_interaction_id" not in request for request in seen[1:3])
+        assert ("answer-3 " in json.dumps(seen[3], ensure_ascii=False)) is not side_questions
+        if side_questions:
+            assert "question-2" not in json.dumps(seen[3], ensure_ascii=False)
+            assert "question-3" not in json.dumps(seen[3], ensure_ascii=False)
         checkpoint = subprocess.check_output([str(cli), "check-checkpoint", "--runtime-root", str(tmp_path)],
                                              text=True, env=env)
-        assert checkpoint == "checkpoint: authenticated\nsequence: 4\n"
+        assert checkpoint == f"checkpoint: authenticated\nsequence: {2 if side_questions else 4}\n"
     finally:
         for event in release:
             event.set()

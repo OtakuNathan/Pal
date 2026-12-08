@@ -3,6 +3,7 @@
 #include "opaque_compact.hpp"
 #include "../execution/owner_cell.hpp"
 #include "../prompt/model_projection.hpp"
+#include "../prompt/transient_projection.hpp"
 #include "../prompt/switch_projection.hpp"
 #include "pal_native/model_host_port.hpp"
 #include <atomic>
@@ -123,6 +124,7 @@ class DialogueOwner::Impl {
     std::optional<pr::ModelProjection> projection;
     std::optional<m::HostNumber> stream;
     ir::ResponseRef staged;
+    std::optional<pr::TransientProjection> transient;
   };
   std::optional<Current> turn_;
   struct CompactCurrent {
@@ -188,6 +190,9 @@ class DialogueOwner::Impl {
   }
   DialogueStep report_terminal(bool healthy) {
     if(pending_ || !turn_) return fault(DialogueCode::invariant);
+    if(healthy && (phase_.state() == S::Opening || phase_.state() == S::Joining) &&
+       (!turn_->input.transient || turn_->record || turn_->stream || turn_->report.memory_closed || turn_->report.checkpoint))
+      return fault(DialogueCode::invariant);
     bool moved = healthy ? phase_.dispatch<E::Finish>() : phase_.dispatch<E::Fault>();
     if(!moved) return fault(DialogueCode::invariant);
     turn_->report.outstanding_stream = turn_->stream;
@@ -200,6 +205,13 @@ class DialogueOwner::Impl {
     if(turn.stream) return fault(DialogueCode::invariant);
     if(turn.stop) turn.report.cancelled = true;
     if(turn.report.cleanup) return report_terminal(false);
+    if(turn.input.transient) {
+      if(turn.record) return fault(DialogueCode::invariant);
+      // A side reply has no main-history publication or checkpoint credit.
+      if(turn.staged && !turn.report.failure && !turn.report.cancelled && turn.report.joined) turn.report.response = std::move(turn.staged);
+      else if(!turn.report.failure && !turn.report.cancelled) turn.report.failure = fault(DialogueCode::invariant);
+      return report_terminal(true);
+    }
     if(!turn.record) return report_terminal(true);
     auto closure = memory_->write([&](ColdMemory& state) -> h::TableOutcome {
       auto& table = *state.records;
@@ -320,13 +332,16 @@ class DialogueOwner::Impl {
       // user input has changed R; no provider generation was submitted.
       return schedule_measure();
     }
-    auto bound = memory_->write(
-        [&](ColdMemory& state) { return turn.projection->bind_catalogue(*state.records, std::move(value), turn.input.timeout_ms, turn.input.stream); });
+    auto bound = memory_->write([&](ColdMemory& state) {
+      if(turn.transient) return turn.transient->bind(*state.records, *state.cut, std::move(value), turn.input.timeout_ms, turn.input.stream);
+      return turn.projection->bind_catalogue(*state.records, std::move(value), turn.input.timeout_ms, turn.input.stream);
+    });
     if(auto* error = std::get_if<h::TableOutcome>(&bound)) return fail_before_stream(history_fault(*error));
     if(auto* error = std::get_if<m::Failure>(&bound)) return fail_before_stream(model_fault(std::move(*error)));
     if(auto* refusal = std::get_if<m::HostCataloguePrepared>(&bound)) return fail_before_stream(fault(DialogueCode::model, std::move(*refusal)));
     auto operation = model_operation<E::Open>(
-        DialogueOperation::open, m::BoundHumanGenerate{{std::get<m::BoundGenerateOpening>(std::move(bound)), turn.input.response_id, turn.input.stream}});
+        DialogueOperation::open, m::BoundHumanGenerate{{std::get<m::BoundGenerateOpening>(std::move(bound)), turn.input.response_id, turn.input.stream},
+                                                       turn.input.transient ? m::HumanGenerateKind::side_question : m::HumanGenerateKind::ordinary});
     if(auto* error = std::get_if<DialogueFault>(&operation)) {
       if(pending_) return fault(DialogueCode::invariant);
       return fail_before_stream(std::move(*error));
@@ -1081,6 +1096,22 @@ public:
     compact_.emplace(CompactCurrent{std::move(input), {std::move(id)}, std::move(source)});
     return std::get<DialogueWait>(std::move(operation));
   }
+  DialogueStep prepare_transient() {
+    auto& turn = *turn_;
+    turn.report.transient = true;
+    turn.input.surface.logical_scope_id = "btw:" + turn.input.turn;
+    auto projection = memory_->write([&](ColdMemory& state) {
+      return pr::TransientProjection::capture(*state.records, *state.cut, turn.input.epoch, std::move(turn.input.contributions), turn.input.message,
+                                              std::move(turn.input.text), turn.input.policy, turn.input.surface, turn.input.limits);
+    });
+    if(auto* error = std::get_if<h::TableOutcome>(&projection)) return fail_before_stream(history_fault(*error));
+    if(auto* error = std::get_if<pr::EpochFailure>(&projection)) return fail_before_stream(fault(DialogueCode::prompt, *error));
+    turn.transient = std::get<pr::TransientProjection>(std::move(projection));
+    auto prepared = turn.transient->preparation();
+    auto operation = model_operation<E::Measure>(DialogueOperation::prepare, std::move(prepared));
+    if(auto* error = std::get_if<DialogueFault>(&operation)) return fail_before_stream(std::move(*error));
+    return std::get<DialogueWait>(std::move(operation));
+  }
   DialogueStep begin(DialogueInput input) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(phase_.state() != S::Ready || pending_ || turn_) return fault(DialogueCode::busy);
@@ -1107,6 +1138,7 @@ public:
     auto id = input.turn;
     turn_.emplace(Current{std::move(input), {std::move(id)}});
     auto& turn = *turn_;
+    if(turn.input.transient) return prepare_transient();
     auto opening = memory_->write([&](ColdMemory& state) {
       auto& table = *state.records;
       auto prepared = table.prepare_opening(
@@ -1153,7 +1185,7 @@ public:
   std::variant<DialogueClarified, DialogueFault> clarify(DialogueTicket ticket, std::vector<DialogueClarification> values, std::string timestamp) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(!exact(ticket)) return fault(DialogueCode::stale);
-    if(phase_.state() != S::Preparing || !turn_ || turn_->stop) return fault(DialogueCode::busy);
+    if(phase_.state() != S::Preparing || !turn_ || turn_->stop || turn_->input.transient) return fault(DialogueCode::busy);
     if(values.empty() || values.size() > 64 || !ir::valid_utf8(timestamp)) return fault(DialogueCode::invalid);
     h::InterjectionAppend input{{}, false, std::move(timestamp), turn_->input.turn};
     input.members.reserve(values.size());

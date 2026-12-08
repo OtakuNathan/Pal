@@ -715,9 +715,8 @@ opaque successor section, for the independent v2 composition.
 The independent entry now links `pal_native_human_session` rather than
 implementing the ordinary turn and slash command transactions in the
 stdin/NDJSON adapter. The session takes an explicit trusted human-line
-value, with its own bounded input validation. It publishes the five
-manual built-in commands (`confirm`, `quit`, `compact`, `think`,
-`model`) through the existing native Control RouteRegistry and uses
+value, with its own bounded input validation. It publishes the manual built-in commands through the existing native
+Control RouteRegistry and uses
 typed slot identity. It owns the display-side one-use confirmation
 ticket; actual advice, model selection, effort, compact and memory
 authority remain in the existing Dialogue and model owners.
@@ -744,6 +743,39 @@ assistant response without any effect on the actual selected effort.
 This is the ordinary human control/session boundary of the independent
 native composition. It is not the production channel adapter, plugin
 route-registration lifecycle or general model/tool dispatch.
+
+### Explicit native one-shot text side question
+
+The independent human control registry includes `/btw <question>`.
+This entry admits an ordinary text response, not a tool-bearing agent
+turn. It captures the exact committed prompt epoch and ordinary closed
+history selection, retains the existing immutable L batches, and seals
+a separate active input containing the side question. The cold fixed
+prompt uses the same epoch renderer without publishing a preamble.
+No side record is opened in the main table. The exact captured
+epoch/selection and the measured model receipt must still match before
+the bound opening is admitted.
+
+The side request uses a separate logical scope and explicitly typed
+`GenerationPurpose::side_question`; continuation strategies do not
+remember its response as a conversation parent. Semantic Compact also
+carries its existing explicit distinct purpose. The same owner joins
+the model stream and accounts for actual usage. A side reply, refusal
+or interruption has no history publication, checkpoint or auto-retry
+credit. No model output can enter the human command namespace.
+
+The existing Jacquard DialoguePhase now allows a physically settled
+side operation to return from Opening/Joining directly to Ready.
+The native guard admits those edges only for a side operation with
+no history record, live stream or checkpoint. The generated relation
+and separate DialogueTransientSafety model verify the receipt and
+no-publication path; ordinary turns still use the existing Save edge.
+
+This is the serial ordinary-human text side-question path of the
+independent composition. The socket keeps normal receipt ordering and
+interrupts at the existing safe boundary. A simultaneous independent
+side session and the original read-only plugin/tool context are not
+yet part of this native composition.
 
 ### Cold ordinary-dialogue configuration admission
 

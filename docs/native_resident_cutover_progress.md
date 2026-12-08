@@ -7241,3 +7241,56 @@ provider inspection owner only; no claim of live L3 lifecycle, index
 mutation, embedding migration or full Memory cutover. The production
 source gate still identifies 20 old Python construction/call sites
 and no production run command. No live activation or remote CI.
+
+### Native one-shot ordinary-human side-question generation
+
+The independent human session now publishes `/btw <question>` through
+the existing native route owner. It retains the exact closed ordinary
+semantic selection and committed preamble, and seals a separate R
+projection. A cold side request renders a detached fixed epoch but
+does not publish it. There is no main L1 opening, reference acquisition,
+history close, prefix promotion or checkpoint operation. The shared
+retained-opening compiler validates the actual measured receipt, and
+the side projection checks its exact epoch and selection before
+submission.
+
+The existing dialogue phase and model FF operations join one actual
+ordinary text response and usage receipt, including refusal or
+interruption. Opening/Joining may now return to Ready without Save
+only for the explicit side branch and after physical settlement. The
+generated Jacquard relation checks against its emitter; separate
+DialogueTransientSafety checks no-publication, physical finish,
+stop and exact credit guards, with explicit counterexample mutants.
+The existing ordinary history lifecycle retains its Save gate.
+
+Host ABI 146 and image ABI 95 introduce explicit side-question
+generation purpose. The model host rejects a side request with the
+resident logical scope and passes the distinct purpose to the selected
+image. Its existing stateful continuation implementation remembers
+only conversation responses. Semantic Compact also passes its
+distinct purpose. No provider-specific branches in the dialogue
+owner, no model tool surface or model-authored command dispatch.
+
+Final rebuilt independent bundle and both direct native drivers:
+72 focused dialogue/model catalogue/four-shape stream/relocation
+regressions passed. Cold and warm side questions, unchanged durable
+checkpoint bytes on a warm side-only session, failures, unsolicited
+tool-shaped response refusal, actual stream interruption, post-side
+ordinary generation and restart all passed. Each of the four actual
+shape SOs passed normal and side streaming cases; additional actual
+Gemini stateful side case proved disjoint continuation scope with
+the following ordinary request in the same process. All 14 direct
+side/shape/interruption cases passed unsuppressed Memcheck. The
+rebuilt rich extension and matching image set passed eight targeted
+policy, preparation and history-contract regressions. Nine focused
+CTest cases passed. The full native dialogue formal harness passed
+26 positive models and 85 expected invariant counterexamples (111
+reports), including the new side-question safety model and mutants.
+
+This is an actual native serial ordinary-human one-shot dialogue
+path, not certification of the original concurrent side session or
+its plugin context. Full production plugin/sidecar composition and
+the remaining Python business owners are still cutover requirements.
+The production source gate remains at 20 known Python construction/
+call sites and no complete production run entry. No live activation
+or remote CI.

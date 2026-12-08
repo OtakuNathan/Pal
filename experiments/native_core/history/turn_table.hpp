@@ -2395,11 +2395,11 @@ public:
   // history. Keep scoped instructions rather than mistaking their ordinary
   // projection omission for provider incompatibility. No generation pin
   // or active record is created by this capture.
-  [[nodiscard]] TableIdleProjection idle_model_projection() {
+  [[nodiscard]] TableIdleProjection idle_model_projection(ProjectionScope scope = ProjectionScope::preserve) {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
-    auto const& cache = selections_[projection_index(ProjectionScope::preserve)];
+    auto const& cache = selections_[projection_index(scope)];
     if(!cache.token || cache.epoch != settled_epoch_ || !cache.input.empty() || !cache.series) {
-      auto selected = select_history("", ProjectionScope::preserve);
+      auto selected = select_history("", scope);
       if(!selected.outcome) return {selected.outcome};
     }
     if(cache.record_count != current_.records.size()) return {{TableCode::stale, "idle model advice requires closed history"}};

@@ -50,6 +50,22 @@ def main() -> int:
             "--check", "--terminals", '{"Closed"}')
         check(phase, "phase")
         check(safety, "safety", True)
+        transient = SPEC / "DialogueTransientSafety.tla"
+        check(transient, "transient", True)
+        for name, before, after, invariant in (
+            ("transient_without_join", r"/\ accepted'= (joined /\ terminal /\ ~stopped)", r"/\ accepted'=TRUE", "ExactPhysicalFinish"),
+            ("transient_history_write", r"/\ UNCHANGED <<historyWrites,checkpointWrites>>",
+             r"/\ historyWrites'=historyWrites+1 /\ UNCHANGED checkpointWrites", "NoPublication"),
+        ):
+            source = transient.read_text()
+            assert source.count(before) == 1
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / transient.name
+            module.write_text(source.replace(before, after, 1))
+            (mutant / transient.with_suffix(".cfg").name).write_text(
+                f"SPECIFICATION SideSpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, True, invariant)
         source = safety.read_text()
         for name, before, after, invariant in (
             ("wrong_ticket", r"/\ ticket=pending /\ claimed'=ticket", r"/\ claimed'=ticket", "ExactJoin"),

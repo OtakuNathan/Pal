@@ -119,7 +119,7 @@ std::optional<std::string> identifier() {
   return result;
 }
 
-enum class Command : std::uint64_t { confirm = 1, quit, compact, think, model, reset, interrupt, status, control };
+enum class Command : std::uint64_t { confirm = 1, quit, compact, think, model, reset, interrupt, status, control, btw };
 struct CommandDeclaration {
   Command command;
   std::string_view name, usage, description;
@@ -127,6 +127,7 @@ struct CommandDeclaration {
 // One declaration is the source of both publication and presentation.
 // The catalogue cannot advertise a command whose exact route was not mounted.
 constexpr std::array human_commands{
+    CommandDeclaration{Command::btw, "btw", "/btw <question>", "Ask a read-only text side question without adding history."},
     CommandDeclaration{Command::control, "control", "/control", "Show the control panel and command help."},
     CommandDeclaration{Command::status, "status", "/status", "Show activity, queued messages, active model and usage."},
     CommandDeclaration{Command::interrupt, "interrupt", "/interrupt", "Interrupt the active turn at its safe boundary."},
@@ -424,6 +425,40 @@ public:
     }
     return ConfigurationUnavailable{};
   }
+  HumanReply run_text(DialogueOwner& owner, DialogueJoiner& joiner, std::string text, std::string now, bool transient) {
+    auto exchange = control(owner, joiner, m::HostCatalogueRouteQuery{generation_, {}, false});
+    auto* route = receipt<m::HostCatalogueBindingReceipt>(exchange);
+    if(!route || route->code != m::HostCatalogCode::ok) return HumanFailed{HumanError::turn_prepare, std::move(exchange)};
+    if(!route->binding) return HumanRefused{HumanRefusal::no_active_model, std::move(exchange)};
+    auto observed = owner.epoch();
+    auto* epoch = std::get_if<prompt::EpochObservation>(&observed);
+    auto id = identifier();
+    if(!epoch || !id) return HumanFailed{HumanError::turn_prepare, std::move(exchange)};
+    auto binding = std::move(*route->binding);
+    auto contributions = configured_authors(epoch->cold());
+    auto step = joiner.finish(owner, owner.begin({*id,
+                                                  *id + "-user",
+                                                  std::move(text),
+                                                  now,
+                                                  *id + "-assistant",
+                                                  "pal:resident:ordinary",
+                                                  std::move(*epoch),
+                                                  std::move(contributions),
+                                                  prompt::RuntimePlacement::history,
+                                                  {std::move(binding.endpoint), std::move(binding.digest), generation_, policy(), {}, false, now},
+                                                  surface(),
+                                                  limits(),
+                                                  options_.request_ms,
+                                                  options_.stream && route->supports_streaming,
+                                                  transient}));
+    if(!step) return HumanFailed{HumanError::turn_wait};
+    if(auto* fault = std::get_if<DialogueFault>(&*step)) return HumanFailed{HumanError::turn, {}, std::move(*fault)};
+    auto* result = std::get_if<DialogueTurn>(&*step);
+    if(!result) return HumanFailed{HumanError::turn};
+    if(result->response && result->memory_closed && result->checkpoint && !result->failure && !result->cleanup && !result->persistence)
+      identity_->retire_cold();
+    return std::move(*result);
+  }
   HumanReply consume(DialogueOwner& owner, DialogueJoiner& joiner, HumanLine input) {
     if(!on_owner() || !generation_ || phase_.state() != S::Ready || !phase_.dispatch<E::Consume>()) return HumanFailed{HumanError::not_ready};
     ConfigurationJoiner scoped(joiner, *this);
@@ -467,6 +502,15 @@ private:
       if(kind == Command::confirm && args.empty()) return confirm(owner, joiner, std::move(*now));
       confirmation_.reset();
       switch(kind) {
+      case Command::btw: {
+        auto raw = std::string_view(command.raw);
+        std::size_t at = 0;
+        while(at < raw.size() && !utf8::consume_whitespace(raw, at)) {}
+        auto tail = raw.substr(at);
+        auto begin = utf8::first_nonspace(tail);
+        if(begin != tail.size()) return run_text(owner, joiner, std::string(tail.substr(begin)), std::move(*now), true);
+        break;
+      }
       case Command::control:
         if(args.empty()) {
           auto snapshot = routes_.command_catalogue();
@@ -514,37 +558,7 @@ private:
     }
     confirmation_.reset();
     if(auto cleanup = clear_reset(owner)) return HumanFailed{HumanError::reset_prepare, {}, std::move(cleanup)};
-    auto exchange = control(owner, joiner, m::HostCatalogueRouteQuery{generation_, {}, false});
-    auto* route = receipt<m::HostCatalogueBindingReceipt>(exchange);
-    if(!route || route->code != m::HostCatalogCode::ok) return HumanFailed{HumanError::turn_prepare, std::move(exchange)};
-    if(!route->binding) return HumanRefused{HumanRefusal::no_active_model, std::move(exchange)};
-    auto observed = owner.epoch();
-    auto* epoch = std::get_if<prompt::EpochObservation>(&observed);
-    auto id = identifier();
-    if(!epoch || !id) return HumanFailed{HumanError::turn_prepare, std::move(exchange)};
-    auto binding = std::move(*route->binding);
-    auto contributions = configured_authors(epoch->cold());
-    auto step = joiner.finish(owner, owner.begin({*id,
-                                                  *id + "-user",
-                                                  std::move(input.text),
-                                                  *now,
-                                                  *id + "-assistant",
-                                                  "pal:resident:ordinary",
-                                                  std::move(*epoch),
-                                                  std::move(contributions),
-                                                  prompt::RuntimePlacement::history,
-                                                  {std::move(binding.endpoint), std::move(binding.digest), generation_, policy(), {}, false, *now},
-                                                  surface(),
-                                                  limits(),
-                                                  options_.request_ms,
-                                                  options_.stream && route->supports_streaming}));
-    if(!step) return HumanFailed{HumanError::turn_wait};
-    if(auto* fault = std::get_if<DialogueFault>(&*step)) return HumanFailed{HumanError::turn, {}, std::move(*fault)};
-    auto* result = std::get_if<DialogueTurn>(&*step);
-    if(!result) return HumanFailed{HumanError::turn};
-    if(result->response && result->memory_closed && result->checkpoint && !result->failure && !result->cleanup && !result->persistence)
-      identity_->retire_cold();
-    return std::move(*result);
+    return run_text(owner, joiner, std::move(input.text), std::move(*now), false);
   }
 };
 HumanDialogueSession::HumanDialogueSession(HumanSessionOptions options) : impl_(std::make_unique<Impl>(options)) {}

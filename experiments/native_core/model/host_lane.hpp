@@ -4495,11 +4495,24 @@ private:
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid human accounting route")));
       return;
     }
-    generate_bound_on_lane(state, std::move(value.input), std::move(done), GenerationAccounting::human);
+    auto purpose = GenerationPurpose::conversation;
+    if(value.kind == HumanGenerateKind::side_question) {
+      if(seed.right->logical_scope_id.empty() || seed.right->logical_scope_id == "pal:resident") {
+        done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "side-question scope is not isolated")));
+        return;
+      }
+      purpose = GenerationPurpose::side_question;
+    } else if(value.kind == HumanGenerateKind::semantic_compact) purpose = GenerationPurpose::semantic_compaction;
+    else if(value.kind != HumanGenerateKind::ordinary) {
+      done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid human generation purpose")));
+      return;
+    }
+    generate_bound_on_lane(state, std::move(value.input), std::move(done), GenerationAccounting::human, purpose);
   }
   template <class Done>
   static void generate_bound_on_lane(ModelHostState& state, BoundRetainedGenerate value, Done done,
-                                     GenerationAccounting accounting = GenerationAccounting::none) {
+                                     GenerationAccounting accounting = GenerationAccounting::none,
+                                     GenerationPurpose purpose = GenerationPurpose::conversation) {
     auto& opening = value.opening;
     if(opening.seed.opaque_prefix || opening.seed.opaque_successor || (opening.seed.semantic_handoff && !opening.seed.semantic_prefix)) {
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid compact seed generation authority")));
@@ -4529,7 +4542,9 @@ private:
     generate_retained_on_lane(state,
                               {{std::move(opening.seed), std::move(opening.projection), MountRequest(std::move(*mount)), {}, opening.timeout_ms, opening.poll},
                                std::move(value.response_id),
-                               value.stream},
+                               value.stream,
+                               {},
+                               {purpose, {}}},
                               std::move(done), accounting);
   }
 
