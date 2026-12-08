@@ -151,9 +151,11 @@ HumanDialogueHost::~HumanDialogueHost() {
   auto result = impl_->close();
   if(!result.controls_closed || !result.dialogue.closed) std::fputs("native human host cleanup failed\n", stderr);
 }
-HumanReply HumanDialogueHost::consume(DialogueJoiner& joiner, HumanLine input) {
-  if(!impl_->on_owner() || !impl_->owner || !impl_->human) return HumanFailed{HumanError::not_ready};
-  return impl_->human->consume(*impl_->owner, joiner, std::move(input));
+HumanDelivery HumanDialogueHost::consume(DialogueJoiner& joiner, HumanEnvelope input) {
+  auto route = input.route;
+  if(!impl_->on_owner() || !impl_->owner || !impl_->human) return {route, HumanFailed{HumanError::not_ready}};
+  if(!route.scope || !route.request) return {route, HumanFailed{HumanError::invalid_input}};
+  return {route, impl_->human->consume(*impl_->owner, joiner, HumanLine{std::move(input.text), route.scope})};
 }
 HumanHostClose HumanDialogueHost::close() { return impl_->close(); }
 

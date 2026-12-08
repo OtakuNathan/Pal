@@ -36,6 +36,21 @@ struct HumanStartupFailure {
   HumanStartupEvidence evidence{};
   HumanHostClose cleanup{};
 };
+// The admitted adapter allocates nonzero scope/request identifiers, and
+// keeps protocol-specific reply targets exclusively in its own owner.
+// A scope must not be reused for a different connection/actor lifetime.
+struct HumanReplyRoute {
+  std::uint64_t scope, request;
+  bool operator==(HumanReplyRoute const&) const = default;
+};
+struct HumanEnvelope {
+  HumanReplyRoute route;
+  std::string text;
+};
+struct HumanDelivery {
+  HumanReplyRoute route;
+  HumanReply reply;
+};
 class HumanDialogueHost;
 struct HumanHostReady {
   std::unique_ptr<HumanDialogueHost> host;
@@ -55,7 +70,7 @@ public:
   // Only a complete startup may publish an owning host. A refusal retains
   // the failed operation evidence and the physical cleanup result.
   [[nodiscard]] static HumanHostStartup open(std::string root, std::string manifest, DialogueJoiner&);
-  [[nodiscard]] HumanReply consume(DialogueJoiner&, HumanLine);
+  [[nodiscard]] HumanDelivery consume(DialogueJoiner&, HumanEnvelope);
   [[nodiscard]] HumanHostClose close();
 };
 }

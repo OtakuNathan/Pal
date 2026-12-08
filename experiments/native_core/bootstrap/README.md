@@ -755,3 +755,25 @@ set into the subsequent durable save. An omitted or malformed
 contribution does not consume the staged archive or alter live
 History. Actual storage failure after publication still fences
 the enclosing graph until authenticated recovery.
+
+### Scoped human envelope and delivery
+
+The independent host now accepts a `HumanEnvelope` and returns a
+`HumanDelivery` carrying exactly the same opaque scope/request pair,
+including typed failure replies. The admitted channel adapter allocates
+these identifiers and owns the actual protocol reply target; zero
+identifiers are refused and callers must not reuse scopes across
+different actor/connection lifetimes. The stdin adapter allocates one
+scope and increasing request identifiers without changing the existing
+NDJSON presentation.
+
+Only normalized text enters the dialogue; the human control session
+uses the opaque scope solely to retire pending model-selection and reset
+confirmations on a scope change, before command classification. Neither
+scope nor request correlation enters the model request or History.
+The existing generated HumanSessionPhase still governs synchronous
+admission and completion; scope equality is a runtime payload guard,
+not a new lifecycle topology. A scope change conservatively invalidates
+the previous offer rather than maintaining per-actor pending queues.
+This is the actual host's typed boundary, not a production socket
+adapter, replay/deduplication ledger, or general channel outbox.

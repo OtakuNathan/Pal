@@ -119,7 +119,7 @@ class HumanDialogueSession::Impl {
   HumanSessionOptions options_;
   std::unique_ptr<IdentitySource> identity_;
   control::RouteRegistry routes_;
-  std::uint64_t generation_ = 0, mount_ = 0;
+  std::uint64_t generation_ = 0, mount_ = 0, scope_ = 0;
   std::optional<std::pair<DialogueTicket, bool>> confirmation_;
   struct PendingReset {
     std::string request;
@@ -319,7 +319,7 @@ public:
     if(mount_ && routes_.withdraw(mount_).code != execution::GateCode::ok) return false;
     confirmation_.reset();
     reset_confirmation_.reset();
-    mount_ = generation_ = 0;
+    mount_ = generation_ = scope_ = 0;
     identity_.reset();
     return phase_.dispatch<E::Close>();
   }
@@ -332,6 +332,16 @@ public:
 
 private:
   HumanReply dispatch(DialogueOwner& owner, DialogueJoiner& joiner, HumanLine input) {
+    if(!input.scope) return HumanFailed{HumanError::invalid_input};
+    // Both kinds of pending confirmation belong to one admitted human
+    // scope. Changing scope retires them before any command is classified.
+    // Do not forward scope to the History or Model owner.
+    if(input.scope != scope_) {
+      confirmation_.reset();
+      if(scope_)
+        if(auto cleanup = clear_reset(owner)) return HumanFailed{HumanError::reset_prepare, {}, std::move(cleanup)};
+      scope_ = input.scope;
+    }
     if(input.text.size() > 1024 * 1024 || !ir::valid_utf8(input.text) || input.text.find('\0') != input.text.npos) {
       confirmation_.reset();
       if(auto cleanup = clear_reset(owner)) return HumanFailed{HumanError::reset_prepare, {}, std::move(cleanup)};

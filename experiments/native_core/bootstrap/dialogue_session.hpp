@@ -6,6 +6,8 @@ namespace pal::native_v1::bootstrap {
 // tool result or general event can enter this command namespace.
 struct HumanLine {
   std::string text;
+  // Opaque adapter-assigned authority scope, not model metadata.
+  std::uint64_t scope = 0;
 };
 struct HumanEmpty {};
 struct HumanQuit {};

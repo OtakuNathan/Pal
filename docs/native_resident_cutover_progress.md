@@ -5082,3 +5082,26 @@ processes with zero definite/indirect/possible loss and zero memory
 errors (3,404 bytes still reachable in each). This is the independent
 ordinary human graph, not the full production execution/channel graph;
 no live runtime reset or deployment.
+
+### Native human envelope and scoped reply correlation
+
+The independent host's actual entry now consumes an owning
+`HumanEnvelope` and returns an owning `HumanDelivery` with the exact
+adapter-issued opaque scope/request pair, including refusals. The real
+stdin adapter uses this contract without changing its NDJSON output.
+Protocol reply targets remain adapter-owned and only human text is
+forwarded to History/Model. The existing HumanSessionPhase and physical
+receipt joins are unchanged; a runtime scope change retires pending
+model and reset confirmations before slash classification.
+
+The physical host fixture checks zero identifiers, exact correlation
+on success/refusal and foreign/reentrant entry, and cross-scope reset
+confirmation rejection without deleting the first exchange. The human
+session fixture checks cross-scope model confirmation rejection and
+successful same-scope selection. Exception-disabled independent build
+passed, focused pytest 5/5 (human session/host, CLI, mailbox and reset);
+actual host fixture Memcheck reports zero definite/indirect/possible
+loss and zero errors, 2,548 bytes still reachable. No new state-machine
+topology was introduced. This establishes the typed channel boundary
+for the independent human graph, not full socket/channel migration.
+No production deployment.

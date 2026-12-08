@@ -382,13 +382,13 @@ void human_session(std::string directory, m::MountInput config) {
     Joiner(Consumer* consumer, b::HumanDialogueSession* session) : consumer_(consumer), session_(session) {}
     std::optional<b::DialogueStep> finish(b::DialogueOwner& owner, b::DialogueStep step) override {
       ++joined;
-      auto nested = session_->consume(owner, *this, b::HumanLine{"/quit"});
+      auto nested = session_->consume(owner, *this, b::HumanLine{"/quit", 1});
       check(take<b::HumanFailed>(std::move(nested)).stage == b::HumanError::not_ready);
       check(!session_->close());
       return consumer_->finish(owner, std::move(step));
     }
   } joiner(&consumer, &session);
-  auto call = [&](std::string line) { return session.consume(owner, joiner, {std::move(line)}); };
+  auto call = [&](std::string line) { return session.consume(owner, joiner, {std::move(line), 1}); };
   check(!session.activate(generation));
   check(take<b::HumanFailed>(call("/model")).stage == b::HumanError::not_ready && !joiner.joined);
   check(session.configure_identity("", "native fixed prompt") && !session.configure_identity("", "replace"));
@@ -396,6 +396,12 @@ void human_session(std::string directory, m::MountInput config) {
   check(session.initialize_identity(true) && !session.initialize_identity(true));
   check(session.activate(generation) && !session.activate(generation));
   auto proposal = take<b::HumanAdvice>(call("/MODEL@Pal endpoint-b low"));
+  check(proposal.direct && !proposal.compact);
+  auto different = session.consume(owner, joiner, {"/confirm", 2});
+  check(take<b::HumanRefused>(std::move(different)).reason == b::HumanRefusal::no_confirmation);
+  check(take<b::HumanRefused>(call("/confirm")).reason == b::HumanRefusal::no_confirmation);
+  check(setting(db, "active_llm_endpoint_id") == "endpoint-a");
+  proposal = take<b::HumanAdvice>(call("/MODEL@Pal endpoint-b low"));
   check(proposal.direct && !proposal.compact);
   auto selected = take<m::HostSelectionReceipt>(call("/confirm"));
   check(selected.settings_committed && selected.published && selected.setting.view && selected.setting.view->active == "endpoint-b" &&
@@ -1189,8 +1195,9 @@ void composed_human_host(std::string root, std::string manifest) {
         tested = true;
         auto rejected = host->close();
         check(!rejected.controls_closed && !rejected.dialogue.closed);
-        auto recursive = host->consume(*this, {"not a second input"});
-        check(take<b::HumanFailed>(std::move(recursive)).stage == b::HumanError::not_ready);
+        auto recursive = host->consume(*this, {{2, 99}, "not a second input"});
+        check(recursive.route == b::HumanReplyRoute{2, 99});
+        check(take<b::HumanFailed>(std::move(recursive.reply)).stage == b::HumanError::not_ready);
       }
       return consumer_.finish(owner, std::move(step));
     }
@@ -1222,19 +1229,34 @@ void composed_human_host(std::string root, std::string manifest) {
     auto rejected = first.host->close();
     check(!rejected.controls_closed && !rejected.dialogue.closed && rejected.dialogue.failure &&
           rejected.dialogue.failure->code == b::DialogueCode::wrong_owner);
-    check(take<b::HumanFailed>(first.host->consume(joiner, {"foreign input"})).stage == b::HumanError::not_ready);
+    auto delivery = first.host->consume(joiner, {{4, 1}, "foreign input"});
+    check(delivery.route == b::HumanReplyRoute{4, 1});
+    check(take<b::HumanFailed>(std::move(delivery.reply)).stage == b::HumanError::not_ready);
   });
   foreign.join();
   joiner.host = first.host.get();
-  successful(take<b::DialogueTurn>(first.host->consume(joiner, {"first question"})), 1, "private first answer");
+  auto submit = [&](b::HumanReplyRoute route, std::string text) {
+    auto delivery = first.host->consume(joiner, {route, std::move(text)});
+    check(delivery.route == route);
+    return std::move(delivery.reply);
+  };
+  check(take<b::HumanFailed>(submit({0, 1}, "invalid scope")).stage == b::HumanError::invalid_input);
+  check(take<b::HumanFailed>(submit({1, 0}, "invalid request")).stage == b::HumanError::invalid_input);
+  successful(take<b::DialogueTurn>(submit({1, 1}, "first question")), 1, "private first answer");
   check(joiner.tested);
+  auto offer = take<b::HumanResetOffered>(submit({1, 2}, "/reset"));
+  auto confirm = "/reset confirm " + offer.request_id;
+  check(take<b::HumanRefused>(submit({2, 1}, confirm)).reason == b::HumanRefusal::no_confirmation);
+  check(take<b::HumanRefused>(submit({1, 3}, confirm)).reason == b::HumanRefusal::no_confirmation);
   auto closed = first.host->close();
   check(closed.controls_closed && closed.dialogue.closed && first.host->close().dialogue.closed);
-  check(take<b::HumanFailed>(first.host->consume(joiner, {"no further input"})).stage == b::HumanError::not_ready);
+  check(take<b::HumanFailed>(submit({1, 4}, "no further input")).stage == b::HumanError::not_ready);
   joiner.host = nullptr;
   auto second = take<b::HumanHostReady>(b::HumanDialogueHost::open(root, manifest, joiner));
   check(second.restored.restored && second.restored.sequence == 1);
-  successful(take<b::DialogueTurn>(second.host->consume(joiner, {"second question"})), 2, "private second answer");
+  auto delivery = second.host->consume(joiner, {{3, 1}, "second question"});
+  check(delivery.route == b::HumanReplyRoute{3, 1});
+  successful(take<b::DialogueTurn>(std::move(delivery.reply)), 2, "private second answer");
   auto done = second.host->close();
   check(done.controls_closed && done.dialogue.closed);
 }

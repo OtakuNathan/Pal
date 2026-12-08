@@ -436,6 +436,9 @@ int run_dialogue(std::string root, std::string manifest) {
               {"effort", ready.selection.setting.view->effort}}))
       return 1;
     if(!consumer.start_input()) return error("stdin");
+    // stdin is one admitted actor scope for this process. Correlation is
+    // assigned by the adapter, not parsed out of human/model text.
+    std::uint64_t request = 0;
     for(;;) {
       auto next = consumer.next_input();
       if(auto* end = std::get_if<InputEnd>(&next)) {
@@ -444,7 +447,11 @@ int run_dialogue(std::string root, std::string manifest) {
       }
       auto* text = std::get_if<std::string>(&next);
       if(!text) return error("stdin");
-      auto shown = present(ready.host->consume(consumer, HumanLine{std::move(*text)}));
+      HumanReplyRoute route{1, ++request};
+      if(!route.request) return error("stdin_correlation");
+      auto delivery = ready.host->consume(consumer, {route, std::move(*text)});
+      if(delivery.route != route) return error("stdin_correlation");
+      auto shown = present(std::move(delivery.reply));
       if(shown == DisplayResult::failed) return 1;
       if(shown == DisplayResult::quit) break;
     }
