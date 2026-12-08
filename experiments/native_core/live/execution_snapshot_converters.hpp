@@ -208,6 +208,8 @@ template <> struct py_backend::converter<::pal::native_v1::execution::snapshots:
       return Command{std::move(batch)};
     }
 #endif
+    case 29:
+      return command<ValidateRestoreReferences, std::vector<Ref>>(c, v);
     default:
       return {};
     }

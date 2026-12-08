@@ -246,7 +246,13 @@ Notes:
   other side is rolled back and its uncommitted snapshot is retired
 - Execution exposes one runtime-state port for logical input clocks, output
   references, file-read snapshots, and grants. Core alone coordinates whole-runtime
-  snapshot/restore/reset
+  snapshot/restore/reset. Native result-reference recovery validates the
+  complete detached batch on the existing snapshot Ledger via the versioned
+  restore contract. Installation repeats the storage-root and final-entry
+  path guards before changing any ledger state. A successful preflight does
+  not grant file access, and missing but correctly scoped references remain
+  legal recovery records. The Python port only converts detached values;
+  no per-reference filesystem validation runs in that native cold path
 - instance-level actions are hydrated at runtime and compiled into exact bound
   actions
 

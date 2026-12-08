@@ -1,5 +1,6 @@
 #include "snapshot_ledger.hpp"
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__cpp_exceptions) || defined(__EXCEPTIONS))
 #error "Native snapshot ledger must compile with exceptions disabled"
@@ -11,7 +12,39 @@ void check(bool ok) {
     std::abort();
   }
 }
+void restore_validation() {
+  std::error_code error;
+  auto path = (std::filesystem::temp_directory_path(error) / "pal-snapshot-restore-XXXXXX").string();
+  check(!error && ::mkdtemp(path.data()));
+  auto root = std::filesystem::canonical(path, error).string();
+  check(!error);
+  Pool pool;
+  auto ledger = pool.create(root);
+  check(ledger.code == Code::ok);
+  auto run = [&](Command command) { return pool.apply(ledger.value, std::move(command)); };
+  auto make = [&](char name) {
+    auto id = std::string(32, name);
+    return Ref{id, root + "/" + id + ".txt", "fixture-digest", 3, "fixture-origin", "full"};
+  };
+  auto keep = make('a'), missing = make('b'), bad = make('c');
+  bad.path = root + "/unrelated.txt";
+  check(run(ValidateRestoreReferences{{keep, missing}}).code == Code::ok);
+  check(std::get<std::vector<Ref>>(run(References{}).value).empty());
+  check(run(Restore{{keep, bad}}).code == Code::invalid);
+  check(std::get<std::vector<Ref>>(run(References{}).value).empty());
+  check(run(Restore{{keep}}).code == Code::ok);
+  std::filesystem::create_symlink(root + "/fixture-note", missing.path, error);
+  check(!error);
+  check(run(ValidateRestoreReferences{{keep, missing}}).code == Code::invalid);
+  check(run(Restore{{keep, missing}}).code == Code::invalid);
+  auto refs = std::get<std::vector<Ref>>(run(References{}).value);
+  check(refs.size() == 1 && refs.front().id == keep.id);
+  check(pool.close_all() == Code::ok);
+  std::filesystem::remove_all(path, error);
+  check(!error);
+}
 int main() {
+  restore_validation();
   Pool pool;
   auto ledger = pool.create("/snapshot");
   auto other = pool.create("/snapshot");

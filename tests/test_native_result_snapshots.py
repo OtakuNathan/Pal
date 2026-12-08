@@ -193,6 +193,93 @@ def test_native_capture_separate_ledger_retirement_and_full_credits(stores):
     assert not tuple(store.root.glob("*.pending"))
 
 
+def test_snapshot_restore_contract_refuses_old_native_binding():
+    from types import SimpleNamespace
+
+    old = SimpleNamespace(EXECUTION_SNAPSHOT_ENABLED=1, EXECUTION_SNAPSHOT_CAPTURE_ENABLED=1,
+                          EXECUTION_SNAPSHOT_REAP_ENABLED=1, EXECUTION_SNAPSHOT_SWEEP_ENABLED=1,
+                          EXECUTION_SNAPSHOT_PREVIEW_ENABLED=1)
+    with pytest.raises(RuntimeError, match="snapshot contract v2"):
+        native_snapshot_factory(old, None)
+    old.EXECUTION_SNAPSHOT_RESTORE_CONTRACT = 1
+    with pytest.raises(RuntimeError, match="snapshot contract v2"):
+        native_snapshot_factory(old, None)
+
+
+def test_native_checkpoint_reference_prepare_and_install_use_same_validation_owner(stores, tmp_path, monkeypatch):
+    from copy import deepcopy
+    from types import SimpleNamespace
+    from pal.execution.runtime_state import ExecutionRuntimeStatePort
+    from pal.execution.session_state import InMemoryLogicalExecutionState
+
+    _, store = stores
+    keep = store.capture("private saved text", call_id="c", lifetime="fixture")
+    root = store.root.resolve()
+    next_id = "b" * 32
+    missing = replace(keep, snapshot_id=next_id, path=str(root / (next_id + ".txt")))
+    bad = replace(missing, path=str(tmp_path / "not-a-snapshot.txt"))
+    port = ExecutionRuntimeStatePort(SimpleNamespace(logical_state=InMemoryLogicalExecutionState(), result_snapshots=store))
+    original = deepcopy(dict(port.snapshot_state()))
+
+    def payload(ref):
+        result = deepcopy(original)
+        result["result_snapshots"]["refs"].append(ref.to_dict())
+        return result
+
+    outside = tmp_path / "unrelated-note"
+    outside.write_text("untouched")
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("restore used the Python per-reference path validator")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "validate_reference", forbidden)
+        # The whole detached batch is admitted by the native owner.
+        with pytest.raises(ValueError, match="invalid result snapshot path"):
+            port.prepare_restore_state(payload(bad))
+        assert port.snapshot_state() == original
+        prepared = port.prepare_restore_state(payload(missing))
+        assert port.snapshot_state() == original
+        # A successful read-only preparation is not an install permit.
+        # Change only a disposable fixture entry between the two calls.
+        Path(missing.path).symlink_to(outside)
+        with pytest.raises(ValueError, match="invalid result snapshot path"):
+            port.install_prepared_state(prepared)
+        assert port.snapshot_state() == original
+        assert outside.read_text() == "untouched"
+        Path(missing.path).unlink()
+        # Legacy recovery permits missing but correctly scoped immutable
+        # references. No data read or file creation follows admission.
+        prepared = port.prepare_restore_state(payload(missing))
+        port.install_prepared_state(prepared)
+        assert port.snapshot_state() == payload(missing)
+        assert not Path(missing.path).exists()
+    assert Path(keep.path).read_text() == "private saved text"
+
+
+def test_native_checkpoint_refuses_redirected_snapshot_root(stores, tmp_path):
+    _, store = stores
+    keep = store.capture("private saved text", call_id="c", lifetime="fixture")
+    baseline = store.snapshot_state()
+    root = store.root.resolve()
+    original = tmp_path / "original-root"
+    unrelated = tmp_path / "other-root"
+    unrelated.mkdir()
+    note = unrelated / Path(keep.path).name
+    note.write_text("unrelated")
+    root.rename(original)
+    try:
+        root.symlink_to(unrelated, target_is_directory=True)
+        with pytest.raises(ValueError, match="invalid result snapshot path"):
+            store.validate_restore_references((keep,))
+        with pytest.raises(ValueError, match="invalid result snapshot path"):
+            store.restore_refs(baseline)
+        assert store.snapshot_state() == baseline and note.read_text() == "unrelated"
+    finally:
+        root.unlink()
+        original.rename(root)
+    assert Path(keep.path).read_text() == "private saved text"
+
+
 def test_native_restore_sweeps_orphan_names_under_exclusive_ledger_fence(stores, monkeypatch):
     _, store = stores
     keep = store.capture("keep", call_id="c", lifetime="s")

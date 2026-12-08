@@ -53,8 +53,10 @@ class ExecutionRuntimeStatePort:
         prepared = self._backend().prepare_replacement(logical_execution, turn_contexts=restored_contexts)
         try:
             from pal.shared.result_snapshot import ResultSnapshotRef
-            for item in dict(value.get("result_snapshots") or {}).get("refs", ()):
-                self.runtime.result_snapshots.validate_reference(ResultSnapshotRef.from_dict(item))
+            self.runtime.result_snapshots.validate_restore_references(
+                ResultSnapshotRef.from_dict(item)
+                for item in dict(value.get("result_snapshots") or {}).get("refs", ())
+            )
         except BaseException:
             prepared.discard()
             raise

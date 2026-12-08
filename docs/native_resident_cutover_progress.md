@@ -4926,3 +4926,38 @@ restart: both processes zero definite, indirect and possible loss, zero
 errors (3,404 and 2,676 bytes still reachable respectively). No lifecycle
 topology was changed; the preceding actual TLC and relation checks still
 apply. Production remains on legacy pending full graph and release gates.
+
+### Native result-reference recovery preflight and install
+
+Closed the result-reference path-validation slice of the existing
+Execution checkpoint state port. Its Python facade now passes one
+detached reference batch to the actual native snapshot Ledger rather
+than performing per-reference Python path checks. The selected native
+restore contract is version 2 and is required at owner construction;
+the old bridge cannot silently substitute the portable validator.
+The portable oracle retains its existing validation.
+
+The native restore operation itself repeats the cold path guard before
+staging any ownership changes: exact canonical storage root, scoped
+reference id/path and final-entry symlink rejection. This keeps the
+existing missing-but-correctly-scoped recovery semantics and adds no
+file-read grant. Root resolution runs only in this cold restore path;
+the existing hot native History reference check is unchanged. A valid
+preparation followed by an invalid path at installation does not
+publish any new ledger references. There is no change to invocation,
+capability, access or result delivery policy.
+
+Actual exception-disabled standalone Ledger driver and rich Portal
+extension rebuilt from the isolated source overlay (the unrelated
+File-async bridge remains excluded there). Focused actual-native and
+portable tests: 14 pytest passed including native contract refusal,
+complete reference batch, invalid path, redirected root, install-time
+symlink refusal and prior ownership retention; standalone CTest 1/1.
+Jacquard relation conformance and TLC snapshot suite: 4 safe models,
+12 deliberate mutants detected. Standalone Memcheck zero definite,
+indirect and possible losses, zero errors; 200 bytes still reachable
+from Lease checked-access registry, identical in the prior Ledger
+fixture without the new restore test. Production has not been activated.
+The complete Execution module graph, cross-module installation and
+actual reference protection across the independent Resident checkpoint
+remain separate integration work; this does not claim full cutover.

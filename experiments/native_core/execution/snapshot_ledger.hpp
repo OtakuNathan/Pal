@@ -1,5 +1,6 @@
 #pragma once
 #include <cerrno>
+#include <filesystem>
 #include <sys/stat.h>
 #include "owner_cell.hpp"
 #include <algorithm>
@@ -185,8 +186,8 @@ class Ledger {
 public:
   explicit Ledger(std::string root, std::string identity) : root_(std::move(root)), identity_(std::move(identity)) {}
   [[nodiscard]] std::string location() const { return root_; }
-  // The authored Facade's path preflight, on the snapshot owner. It does
-  // not grant file-read authority or change ledger ownership.
+  // Path preflight on the snapshot owner. It does not grant file-read
+  // authority or change ledger ownership.
   [[nodiscard]] Status validate_history_references(std::vector<Ref> const& refs) const noexcept {
     for(auto const& ref : refs) {
       if(!valid(ref)) return {Code::invalid};
@@ -196,6 +197,16 @@ public:
       } else if(errno != ENOENT && errno != ENOTDIR && errno != ELOOP) return {Code::invalid};
     }
     return {Code::ok, true};
+  }
+  [[nodiscard]] Status validate_restore_references(std::vector<Ref> const& refs) const noexcept {
+    if(refs.empty()) return {Code::ok, true};
+    // At cold restore, retain the legacy path-resolution check as well
+    // as the existing exact native path and final-entry symlink guards.
+    // Do not add a directory resolution to each hot History check.
+    std::error_code error;
+    auto resolved = std::filesystem::weakly_canonical(root_, error);
+    if(error || resolved != std::filesystem::path(root_)) return {Code::invalid};
+    return validate_history_references(refs);
   }
   [[nodiscard]] bool conservative() const noexcept {
     return lifecycle_.state() == LedgerMachine::State::Conservative || lifecycle_.state() == LedgerMachine::State::SweepingConservative;
@@ -383,6 +394,10 @@ public:
     return {Code::ok, true};
   }
   [[nodiscard]] Status restore(std::vector<Ref> incoming) {
+    // Repeat the path guard at installation, including the final-entry
+    // symlink check. The detached preflight is not an installation permit.
+    auto admitted = validate_restore_references(incoming);
+    if(admitted.code != Code::ok) return admitted;
     PreparedRefs refs{{}, {}, next_order_};
     Ids ids;
     for(auto& ref : incoming) {
@@ -529,9 +544,12 @@ struct ExtendOwner {
 struct ValidateHistoryReferences {
   std::vector<Ref> refs;
 };
+struct ValidateRestoreReferences {
+  std::vector<Ref> refs;
+};
 using Command = std::variant<Own, TransferOwners, Retain, Release, FinishDelivery, FinishRefs, PinHistory, LoanRequest, FinishTurn, DropHistory,
                              DetachHistories, ResetTransient, DiscardPending, Restore, FinishRestore, Disable, Lookup, References, ClaimReap, Settle,
-                             IsConservative, PublishCapture, RecoverOwner, ExtendOwner, ValidateHistoryReferences>;
+                             IsConservative, PublishCapture, RecoverOwner, ExtendOwner, ValidateHistoryReferences, ValidateRestoreReferences>;
 using ResponseValue = std::variant<std::monostate, bool, std::optional<Ref>, std::vector<Ref>, OwnerKey, std::vector<Claim>>;
 struct Response {
   Code code;
@@ -545,6 +563,7 @@ inline Response execute_read(Ledger const& ledger, Lookup q) { return box(ledger
 inline Response execute_read(Ledger const& ledger, References) { return box(ledger.references()); }
 inline Response execute_read(Ledger const& ledger, IsConservative) { return box(ledger.reclamation_disabled()); }
 inline Response execute_read(Ledger const& ledger, ValidateHistoryReferences q) { return box(ledger.validate_history_references(q.refs)); }
+inline Response execute_read(Ledger const& ledger, ValidateRestoreReferences q) { return box(ledger.validate_restore_references(q.refs)); }
 inline Response execute_write(Ledger& ledger, Own q) {
   if(q.value.owner.kind != OwnerKind::named) return {Code::invalid};
   return box(ledger.own(std::move(q.value)));
@@ -636,7 +655,7 @@ public:
         [&](auto value) -> Response {
           using T = std::remove_cvref_t<decltype(value)>;
           if constexpr(std::is_same_v<T, Lookup> || std::is_same_v<T, References> || std::is_same_v<T, IsConservative> ||
-                       std::is_same_v<T, ValidateHistoryReferences>)
+                       std::is_same_v<T, ValidateHistoryReferences> || std::is_same_v<T, ValidateRestoreReferences>)
             return found->second->read([value = std::move(value)](Ledger const& ledger) mutable { return execute_read(ledger, std::move(value)); });
           else
             return found->second->write([value = std::move(value)](Ledger& ledger) mutable -> Response {

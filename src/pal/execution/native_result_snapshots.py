@@ -65,6 +65,7 @@ class SnapshotOp(IntEnum):
     TRANSFER_HISTORY_PIN = 26
     TRANSFER_HISTORY_BATCH = 27
     VALIDATE_HISTORY_BATCH = 28
+    VALIDATE_RESTORE = 29
 
 
 class CaptureCode(IntEnum):
@@ -218,6 +219,7 @@ class SnapshotBinding(Protocol):
 
 class SnapshotModule(Protocol):
     EXECUTION_SNAPSHOT_ENABLED: int
+    EXECUTION_SNAPSHOT_RESTORE_CONTRACT: int
     EXECUTION_SNAPSHOT_CAPTURE_ENABLED: int
     EXECUTION_SNAPSHOT_REAP_ENABLED: int
     EXECUTION_SNAPSHOT_SWEEP_ENABLED: int
@@ -599,9 +601,22 @@ class NativeResultSnapshotStore(SnapshotFileEffects):
     def snapshot_state(self) -> dict[str, Any]:
         return {"refs": [ref.to_dict() for ref in self.references()]}
 
+    def validate_restore_references(self, refs: Iterable[ResultSnapshotRef]) -> None:
+        try:
+            self._write(SnapshotOp.VALIDATE_RESTORE, tuple(_ref(ref) for ref in refs))
+        except NativeSnapshotError as exc:
+            if exc.code == SnapshotCode.INVALID:
+                raise ValueError("invalid result snapshot path") from exc
+            raise
+
     def restore_refs(self, payload: Mapping[str, Any]) -> None:
-        refs = self._refs(ResultSnapshotRef.from_dict(item) for item in payload.get("refs", ()))
-        self._write(SnapshotOp.RESTORE, refs)
+        refs = tuple(_ref(ResultSnapshotRef.from_dict(item)) for item in payload.get("refs", ()))
+        try:
+            self._write(SnapshotOp.RESTORE, refs)
+        except NativeSnapshotError as exc:
+            if exc.code == SnapshotCode.INVALID:
+                raise ValueError("invalid result snapshot path") from exc
+            raise
 
     def finish_restore(self) -> None:
         # The coordinator also externally fences history publication.
@@ -644,14 +659,15 @@ def native_snapshot_factory(module: object, gate: NativeLifecycleGate) -> Snapsh
     capability = cast(SnapshotModule, module)
     try:
         enabled = (capability.EXECUTION_SNAPSHOT_ENABLED == 1 and
+                   capability.EXECUTION_SNAPSHOT_RESTORE_CONTRACT == 2 and
                    capability.EXECUTION_SNAPSHOT_CAPTURE_ENABLED == 1 and
                    capability.EXECUTION_SNAPSHOT_REAP_ENABLED == 1 and
                    capability.EXECUTION_SNAPSHOT_SWEEP_ENABLED == 1 and
                    capability.EXECUTION_SNAPSHOT_PREVIEW_ENABLED == 1)
     except AttributeError as exc:
-        raise RuntimeError("native snapshot pilot requires a snapshot I/O-enabled extension") from exc
+        raise RuntimeError("native snapshot owner requires snapshot contract v2 with I/O") from exc
     if enabled != 1:
-        raise RuntimeError("native snapshot pilot requires a snapshot I/O-enabled extension")
+        raise RuntimeError("native snapshot owner requires snapshot contract v2 with I/O")
     try:
         reference_turn_id = capability.HISTORY_REFERENCE_TURN_ID_ENABLED == 1
     except AttributeError:
