@@ -8199,3 +8199,56 @@ generation, L3, Dreaming and architecture cases passed (nine existing
 croniter deprecation warnings). Strict binding and domain mypy passed.
 Full independent resident, provider data effects and release gates remain
 open; no production activation or remote CI.
+
+### Native generation data snapshot, replay and content proof
+
+The existing native catalogue admission now retains the complete
+generation-data contract. Native swap capture and private candidate
+creation use the SQLite backup API after observing the source cursor in
+the same read snapshot, with catalogue registration and nonblocking
+filesystem reader/writer exclusion. Candidate reservation and backup
+commit have separate receipt extents, including failure after reserving
+a candidate. Registered candidate files are never overwritten implicitly;
+a copied source fence is restored only on the private candidate.
+Native delta replay reads the bounded change log in one source snapshot,
+admits exactly the six established content tables, copies the affected
+rows with fixed field contracts using prepared bindings, verifies each
+affected row (including deletion), and publishes the new cursor and
+changed document IDs only after the target transaction commits. A
+malformed change or an occupied/frozen candidate does not partially
+publish the delta. No provider embedding or lexical work is added to
+this owner.
+
+The native content proof streams SHA-256 over the original portable
+format: table order, physical column order, key order, UTF-8 compact
+JSON scalar lexemes and newline delimiters. It preserves Python's
+shortest float representation, exponent rules and control escapes, and
+refuses unsupported binary/invalid text values rather than changing
+their digest. The portable implementation is retained as an independent
+oracle. Native Dreaming uses the same backup owner for its explicit
+private source.sqlite3 workspace/dry-run export, including same-run
+recapture after a source change; this does not reserve a live generation
+and refuses a hardlink to the source. Python preserves provider-specific
+embedding/lexical work, guard installation/schema preparation and
+sealing, while the existing native durable swap owner consumes the
+actual data proof. Repository retirement checks now reuse the admitted
+catalogue method rather than direct Python catalogue SQL.
+
+Actual Portal extension rebuilt, including a dedicated full-width
+Cursor converter. The real native/portable swap fixture poisons all four
+legacy Python snapshot/replay/cursor/digest functions on its Native path.
+49 focused native data/swap/portable cases passed, including actual
+legacy 27874658 digest/snapshot/delta parity, same-run workspace
+recapture, frozen-source clone, writer-lock refusal, unknown change-log
+rollback, binary digest refusal, online source mutations, lost
+publication acknowledgement, restart and Dreaming publication. The
+actual exception-disabled driver passed seven Memcheck scenarios with
+zero definite/indirect/possible loss and zero errors; 20,009 floating
+values also matched the portable JSON lexemes exactly. All nine
+existing MemoryBackendSwap/Recovery TLC cases, including lost-delta,
+late-write, rollback, early-collection, pause/stale-backend negatives
+and recovery witness, passed. An additional 242 targeted startup,
+catalogue, generation, L3, Dreaming and architecture cases passed, with
+the nine existing croniter deprecation warnings. Strict binding and
+contract mypy passed. No new lifecycle topology. No deployment or remote CI.
+The complete independent resident and release remain open.

@@ -346,9 +346,21 @@ the exact persisted ready job, source head, physical source fence/cursor and
 unpublished private candidate while holding the candidate's existing ownership
 locks; archive rows, retired/current generation identities, binding/settings,
 Dreaming receipt and committed job phase settle in one database transaction.
-The provider still performs snapshot/replay, content-digest/embedding verification,
-lexical tokenization and candidate sealing. The portable store retains its
-independent oracle. No invocation or external provider authority is added.
+The Native generation data owner performs the actual SQLite backup and
+source cursor observation in one read snapshot; reserve-snapshot reports
+the catalogue reservation and candidate commit separately. Delta replay
+holds the candidate writer exclusion, copies only changed keys from a
+consistent source snapshot using fixed table/column contracts and verifies
+the copied row values before commit. It refuses unknown change-log tables
+and rolls back the entire replay on failure. A streaming SHA-256 proof
+preserves the existing portable compact-JSON scalar representation and
+physical column/key order; no JSON row list is materialized in Python.
+Private Dreaming workspace recapture and offline source export use the
+same backup owner with an explicit source.sqlite3 destination, preserving
+the replacement behavior of that private workspace without overwriting a
+registered generation or an alias of the source. The provider still
+performs embedding/lexical work and candidate sealing. The portable
+store retains its independent oracle. No invocation or external provider authority is added.
  Provider identities are qualified by the L3 domain and validated before
 module publication. Plugin cleanup preserves the committed selection. Dreaming and
 backend migration share `GenerationMaintenance`, the production generation reducer,

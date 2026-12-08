@@ -183,6 +183,7 @@ def test_actual_native_runtime_app_consumes_one_admitted_persistence_bundle(nati
     ("MEMORY_CATALOGUE_METADATA_ENABLED", "native memory catalogue metadata contract unavailable"),
     ("MEMORY_SWAP_STORE_ENABLED", "native memory swap store contract unavailable"),
     ("MEMORY_GENERATION_IMPORT_ENABLED", "native memory generation import contract unavailable"),
+    ("MEMORY_GENERATION_DATA_ENABLED", "native memory generation data contract unavailable"),
     ("MODEL_SERVICE_ENABLED", "requires the complete model service declaration"),
 ])
 def test_public_startup_rejects_incomplete_data_owners_before_provisioning(

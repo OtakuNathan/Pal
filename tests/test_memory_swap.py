@@ -25,13 +25,18 @@ from tests.test_native_live_bridge import native_module  # noqa: F401
 
 
 @pytest.fixture(params=["portable", "native"])
-def swap_runtime(tmp_path, request):
+def swap_runtime(tmp_path, request, monkeypatch):
     if request.param == "native":
         from pal.memory.native_catalogue import NativeMemoryCatalogueInitialization
         from pal.memory.native_generation import NativeMemoryGeneration
         module = request.getfixturevalue("native_module")
         storage = MemoryStorage(tmp_path, catalogue_initializer=NativeMemoryCatalogueInitialization(module),
                                 generation_owner=NativeMemoryGeneration(module))
+        from pal.memory import change_capture
+        def unexpected(*args, **kwargs):
+            pytest.fail("native generation data returned to portable row copy/digest")
+        for operation in ("snapshot", "replay", "cursor", "content_digest"):
+            monkeypatch.setattr(change_capture, operation, unexpected)
     else:
         storage = MemoryStorage(tmp_path)
     storage.create_initial()

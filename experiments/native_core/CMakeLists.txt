@@ -1580,6 +1580,13 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
             target_compile_options(native_memory_swap_store_driver PRIVATE -fno-exceptions)
             target_compile_definitions(native_memory_swap_store_driver PRIVATE JSON_NOEXCEPTION)
             target_link_libraries(native_memory_swap_store_driver PRIVATE SQLite::SQLite3 nlohmann_json::nlohmann_json)
+            add_executable(native_generation_data_driver
+                ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/generation_data_driver.cpp)
+            target_include_directories(native_generation_data_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include "${CMAKE_CURRENT_BINARY_DIR}/generated")
+            target_compile_options(native_generation_data_driver PRIVATE -fno-exceptions)
+            target_compile_definitions(native_generation_data_driver PRIVATE JSON_NOEXCEPTION)
+            target_link_libraries(native_generation_data_driver PRIVATE SQLite::SQLite3 OpenSSL::Crypto nlohmann_json::nlohmann_json)
+
 
 
 

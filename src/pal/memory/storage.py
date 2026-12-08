@@ -341,7 +341,27 @@ class MemoryStorage:
             connection.execute("INSERT OR REPLACE INTO memory_settings VALUES ('migration_source',?)", (str(legacy_path),))
         return generation
 
+    def native_repository_identity(self, repo: MemoryDurableRepository, expected: str | None = None) -> str:
+        if (repo.catalog is None or repo.catalog.catalog_path.resolve() != self.catalog_path.resolve()
+                or not repo.generation_id or (expected is not None and repo.generation_id != expected)
+                or repo.database.in_transaction()):
+            raise RuntimeError("Native generation operation requires the exact committed repository identity")
+        return repo.generation_id
+
     def snapshot(self, source: MemoryDurableRepository, destination: Path) -> None:
+        if self.catalogue_initializer is not None:
+            identity = self.native_repository_identity(source)
+            generation = destination.parent.name
+            if destination == self.path(generation):
+                self.catalogue_initializer.data_owner.snapshot(self.root.parent, identity, generation)
+            elif destination.name == "source.sqlite3":
+                # Dreaming's same-run recapture and offline dry-run export
+                # use a private database, not a registered generation.
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                self.catalogue_initializer.data_owner.workspace_snapshot(self.root.parent, identity, destination)
+            else:
+                raise RuntimeError("Native snapshot requires a generation or private source.sqlite3 destination")
+            return
         destination.parent.mkdir(parents=True, exist_ok=True)
         # A backup yields one consistent committed view, including WAL data.
         with source.write_lock:
@@ -353,6 +373,12 @@ class MemoryStorage:
 
     def candidate(self, source: MemoryDurableRepository) -> MemoryDurableRepository:
         generation = f"gen_{uuid4().hex}"
+        if self.catalogue_initializer is not None:
+            if self.read_only:
+                raise PermissionError("memory catalog is read-only")
+            identity = self.native_repository_identity(source)
+            self.catalogue_initializer.data_owner.snapshot(self.root.parent, identity, generation, reserve=True)
+            return self.open(generation)
         # Reserve ownership before writing files so interrupted construction
         # remains visible to retention/collection instead of orphaning a copy.
         with self.connection(write=True) as connection:

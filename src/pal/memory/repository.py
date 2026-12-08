@@ -91,11 +91,8 @@ class MemoryDurableRepository:
             try:
                 if self.frozen:
                     raise PermissionError("memory generation was frozen while waiting for a writer")
-                if self.catalog is not None:
-                    with self.catalog.connection() as connection:
-                        retired = connection.execute("SELECT retired_at FROM generations WHERE generation_id=?", (self.generation_id,)).fetchone()
-                    if retired and retired[0]:
-                        raise PermissionError("retired memory generation cannot accept writes")
+                if self.catalog is not None and self.catalog.is_retired(self.generation_id):
+                    raise PermissionError("retired memory generation cannot accept writes")
                 with self.database.atomic():
                     yield
             finally:
