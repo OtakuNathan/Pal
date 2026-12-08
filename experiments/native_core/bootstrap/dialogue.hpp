@@ -110,6 +110,9 @@ struct DialogueSwitchRequest {
 struct DialogueHandoffOptions {
   std::string run, timezone;
   std::uint32_t timeout_ms;
+  // Read only upon explicit compact confirmation. The detached next
+  // preamble is for post-compact advice, never the source projection.
+  std::optional<ir::MessageBatch> fixed_after_compact{};
 };
 struct DialogueConfirmSelection {
   DialogueTicket advice;

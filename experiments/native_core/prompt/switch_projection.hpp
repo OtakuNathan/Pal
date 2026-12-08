@@ -23,11 +23,7 @@ using SwitchProjection = std::variant<model::HostCatalogueSwitchQuery, history::
     if(!input.fixed_if_cold || !*input.fixed_if_cold)
       return history::TableOutcome{history::TableCode::invalid, "cold model advice requires fixed instructions"};
     fixed = std::move(*input.fixed_if_cold);
-    for(auto const& message : *fixed)
-      if((message.role != ir::Role::system && message.role != ir::Role::developer) || message.prompt_region != ir::Region::stable_system ||
-         message.state != ir::State::complete || message.replay || message.controls.has_effort() ||
-         std::any_of(message.parts.begin(), message.parts.end(), [](auto const& part) { return !std::holds_alternative<ir::Text>(part); }))
-        return history::TableOutcome{history::TableCode::schema, "invalid cold model advice fixed instructions"};
+    if(!valid_fixed_epoch(fixed)) return history::TableOutcome{history::TableCode::schema, "invalid cold model advice fixed instructions"};
   } else {
     if(input.fixed_if_cold) return history::TableOutcome{history::TableCode::invalid, "warm model advice cannot replace committed prompt"};
     auto pinned = table.preamble_batch(epoch.epoch, epoch.preamble);

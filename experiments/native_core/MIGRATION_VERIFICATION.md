@@ -9070,3 +9070,39 @@ SONAME 129 (additive native port symbols).
   6168dca6d633ba644e5afc3d52b60ff19494ad5cc6779b8b81f45cd88c1c395f.
   This verifies the explicit ordinary-human handoff; the complete
   production graph and final release gates are still unclosed.
+
+### Native persisted Identity and shared cold prompt renderer
+
+- Independent v2 dialogue manifest omits the system literal and reads
+  the existing native identity storage/projection. Warm L1 owns the
+  frozen preamble; the replacement profile is detached until a joined
+  successful Compact. Ordinary warm turns perform no identity DB
+  reads or fixed-body copies. Compatible model controls do not require
+  a pending profile read. Confirmed handoff keeps the old source seal
+  and evaluates the prospective fixed body against the actual target
+  after the durable compact; oversize target refuses the selection.
+- Exact cold read-only renderer vs committed PromptPlan message records
+  compared by the native prompt driver (including IDs). Profile fixture
+  exercises malformed startup, changed persisted profile, failed compact,
+  continued old preamble, successful semantic compact/new preamble,
+  restart, compatible direct switch with malformed pending profile and
+  refused explicit refresh. Cross-shape fixture exercises successful
+  portable profile handoff and target fixed-budget overflow. Actual
+  opaque replay suppression of plaintext fixed instructions is retained;
+  same-opaque-window persona refresh remains unverified.
+- Independent exception-disabled Release: 21 focused pytest, 6 CTest.
+  Rich edge identity repository/projection and prompt-layout regressions:
+  60 pytest and 2 CTest. No skipped selected tests. Generated
+  DialoguePhase conformance and pinned TLC rerun: 7 safe models and 28
+  expected mutant counterexamples. No new machine topology.
+- Unsuppressed Memcheck: 8 actual separate CLI processes, zero
+  definite, indirect or possible lost bytes; zero memory access errors.
+  CLI SHA256
+  197b1d58e876a29d561d37acd25038845a95c9aa82600b26d375d87139ca8aa3;
+  prompt model driver SHA256
+  5cd0a8939998b6a5eaa5f2e36558a5103ed910e70456014e18999c1c0eeaa548;
+  dialogue driver SHA256
+  f1c25193550d52ac027e6b63de67d4fe5fdbedf3ca6df0cf83c2bb7375ca1f85.
+  Host/image/IR ABI unchanged. Identity DB reads are synchronous
+  cold/control operations in this private CLI; no production graph,
+  channel integration or release acceptance is inferred.

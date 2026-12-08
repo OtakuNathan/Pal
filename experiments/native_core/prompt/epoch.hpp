@@ -53,6 +53,11 @@ struct EpochPrepared {
 };
 using EpochRead = std::variant<EpochObservation, EpochFailure>;
 using EpochResult = std::variant<EpochPrepared, EpochFailure>;
+using FixedEpochResult = std::variant<ir::MessageBatch, EpochFailure>;
+// Cold read-only advice and actual prompt preparation share the same
+// layout, renderer and stable message construction. No table mutation.
+[[nodiscard]] FixedEpochResult prepare_fixed_epoch(std::string epoch, std::vector<EpochContribution> contributions);
+[[nodiscard]] bool valid_fixed_epoch(ir::MessageBatch const& fixed) noexcept;
 
 // The only synchronous local borrows are the two resident-affine owners.
 // No reference crosses a suspension. The enclosing publication transaction

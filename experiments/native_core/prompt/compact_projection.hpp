@@ -40,6 +40,7 @@ using CompactProjectionResult = std::variant<CompactProjection, history::TableOu
   if(epoch.cold()) {
     if(!handoff || !fixed_handoff || !*fixed_handoff) return h::TableOutcome{h::TableCode::missing, "compact preamble not committed"};
     preamble = std::move(*fixed_handoff);
+    if(!valid_fixed_epoch(preamble)) return h::TableOutcome{h::TableCode::schema, "invalid handoff fixed instructions"};
   } else {
     if(fixed_handoff) return h::TableOutcome{h::TableCode::invalid, "warm compact cannot replace fixed preamble"};
     auto observed_preamble = table.preamble_batch(epoch.epoch, epoch.preamble);

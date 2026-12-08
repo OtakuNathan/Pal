@@ -10,14 +10,32 @@ import threading
 import pytest
 
 
-@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "controls", "persisted", "cli", "cli-compact", "owner-compact"])
+def create_identity_profile(db):
+    with sqlite3.connect(db) as connection:
+        connection.executescript("""
+            CREATE TABLE pal_personas(persona_id TEXT PRIMARY KEY,display_name TEXT NOT NULL,language TEXT NOT NULL,
+                vibe TEXT,tone TEXT,core_policy TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+            CREATE TABLE user_preferences(preference_id TEXT PRIMARY KEY,style_preference TEXT,timezone TEXT,
+                preferences_blob TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+            INSERT INTO pal_personas VALUES('default','Original Pal','en','warm',NULL,'["Verify facts."]','initial','initial');
+            INSERT INTO user_preferences VALUES('default','concise','UTC','{"favorite":"tea"}','initial','initial');
+        """)
+
+
+def update_identity_profile(db):
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE pal_personas SET display_name='Updated Pal',language='zh' WHERE persona_id='default'")
+        connection.execute("UPDATE user_preferences SET style_preference='detailed' WHERE preference_id='default'")
+
+
+@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "controls", "persisted", "cli", "cli-compact", "cli-profile", "owner-compact"])
 def test_native_dialogue_owner(mode, tmp_path):
     root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
     if not root:
         pytest.skip("native model build not supplied")
     root = Path(root).resolve()
     driver = root / "native_dialogue_driver"
-    if mode not in ("cli", "cli-compact") and not driver.exists():
+    if mode not in ("cli", "cli-compact", "cli-profile") and not driver.exists():
         pytest.skip("independent dialogue owner not built")
     seen = []
     bindings = []
@@ -48,6 +66,18 @@ def test_native_dialogue_owner(mode, tmp_path):
                     "continuity": {"constraints": [], "state": ["Two ordinary questions answered"],
                                    "decisions": [], "references": []}, "retained_result_refs": [],
                 }), 6: "private third answer"}[number]
+            if mode == "cli-profile":
+                answer = {1: "private first answer", 2: "not valid compact JSON", 3: "private second answer",
+                          4: json.dumps({"schema": "pal.compaction.continuity.v1", "kind": "pal",
+                              "summary": {"summary": "Portable profile history."},
+                              "continuity": {"constraints": [], "state": ["Two questions answered"],
+                                             "decisions": [], "references": []}, "retained_result_refs": []}),
+                          5: "private third answer", 6: "private fourth answer"}[number]
+                if number == 1:
+                    update_identity_profile(db)
+                if number == 6:
+                    with sqlite3.connect(db) as connection:
+                        connection.execute("UPDATE pal_personas SET core_policy='invalid'")
             if mode == "owner-compact":
                 answer = {1: "private first answer", 2: json.dumps({
                     "schema": "pal.compaction.continuity.v1", "kind": "pal",
@@ -100,8 +130,8 @@ def test_native_dialogue_owner(mode, tmp_path):
     try:
         command = [str(driver), str(root / "pal_model_openai_completion.so"),
                    f"http://127.0.0.1:{server.server_port}/v1", mode]
-        if mode in ("persisted", "cli", "cli-compact", "owner-compact"):
-            db = tmp_path / ("pal.sqlite3" if mode in ("cli", "cli-compact") else "fixture.sqlite")
+        if mode in ("persisted", "cli", "cli-compact", "cli-profile", "owner-compact"):
+            db = tmp_path / ("pal.sqlite3" if mode in ("cli", "cli-compact", "cli-profile") else "fixture.sqlite")
             # Private schema identical to the typed endpoint row and settings
             # storage contracts. No credential material is persisted.
             with sqlite3.connect(db) as connection:
@@ -125,7 +155,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                      f"http://127.0.0.1:{server.server_port}/v1","api_key_ref","PAL_SYNTHETIC_HOST_KEY",4096,64,
                      '["off","low","high"]',"off",0,1,0,'["text"]','["text"]',1,1,'{}',None))
             command.append(str(db))
-        if mode in ("cli", "cli-compact"):
+        if mode in ("cli", "cli-compact", "cli-profile"):
             cli = root / "pal-native"
             if not cli.exists() or "--deployment" not in subprocess.check_output([cli, "--help"], text=True):
                 pytest.skip("independent dialogue executable not built")
@@ -138,6 +168,10 @@ def test_native_dialogue_owner(mode, tmp_path):
                     "selections": [{"endpoint": endpoint, "assembly": "default_assembly",
                                     "strategy": "common_strategies", "ca": "", "direct": True}
                                    for endpoint in ("fixture-offline", "mirror-offline")]}
+            if mode == "cli-profile":
+                create_identity_profile(db)
+                spec["schema"] = "pal.native.dialogue.v2"
+                del spec["system"]
             manifest.write_text(json.dumps(spec))
             configuration = tmp_path / "config.toml"
             configuration.write_text("[budget]\ncontext_margin_min=16\nfallback_max_output_tokens=64\n[llm]\nrequest_timeout_seconds=3\n")
@@ -154,6 +188,35 @@ def test_native_dialogue_owner(mode, tmp_path):
                 if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
                     print(result.stderr)
                 return [json.loads(line) for line in result.stdout.splitlines()]
+            if mode == "cli-profile":
+                # An invalid native persisted profile is rejected before
+                # the owning dialogue or its model request is opened.
+                with sqlite3.connect(db) as connection:
+                    connection.execute("UPDATE pal_personas SET core_policy='invalid'")
+                assert invoke("", 1)[-1] == {"event": "error", "stage": "identity_profile"}
+                with sqlite3.connect(db) as connection:
+                    connection.execute("UPDATE pal_personas SET core_policy=?", ('["Verify facts."]',))
+                first = invoke("/model mirror-offline off\n/confirm\nfirst question\n/compact\nsecond question\n/compact\nthird question\n/quit\n")
+                assert [event["event"] for event in first] == ["ready", "advice", "selected", "reply", "compact_failed", "reply", "compacted", "reply", "closed"], first
+                assert first[3]["checkpoint"] == 1 and first[5]["checkpoint"] == 2
+                assert not first[4]["installed"] and first[4]["ready"]
+                assert first[6]["checkpoint"] == 3 and first[7]["checkpoint"] == 4
+                second = invoke("fourth question\n/model fixture-offline off\n/confirm\n/compact\n/quit\n")
+                assert second[0]["restored"] and second[0]["checkpoint"] == 4
+                assert second[1]["checkpoint"] == 5
+                # A broken pending identity is irrelevant to a direct
+                # compatible switch on the committed warm preamble.
+                assert [event["event"] for event in second] == ["ready", "reply", "advice", "selected", "refused", "closed"], second
+                assert second[2]["confirmable"] and second[3]["endpoint"] == "fixture-offline"
+                assert second[4]["reason"] == "identity_profile"
+                assert len(seen) == 6 and all(not body.get("tools") for _, body in seen)
+                wires = [json.dumps(body) for _, body in seen]
+                assert all("Original Pal" in wire and "Updated Pal" not in wire and "Style: concise" in wire for wire in wires[:4])
+                assert all("Updated Pal" in wire and "Original Pal" not in wire and "Style: detailed" in wire for wire in wires[4:])
+                assert all("Portable profile history." in wire for wire in wires[4:])
+                assert all("favorite: tea" in wire and "Verify facts." in wire for wire in wires)
+                assert not list((tmp_path / "data/core/history-outbox").glob("*.json"))
+                return
             if mode == "cli-compact":
                 first = invoke("/compact\nfirst question\n/compact\n/compact\n/quit\n")
                 assert [event["event"] for event in first] == ["ready", "compact_refused", "reply", "compact_failed", "compacted", "closed"], first
@@ -309,7 +372,7 @@ def test_native_dialogue_owner(mode, tmp_path):
         thread.join(2)
 
 
-@pytest.mark.parametrize("refuse", ["submit", "successor", "handoff", "handoff-refusal", "handoff-cas"])
+@pytest.mark.parametrize("refuse", ["submit", "successor", "handoff", "handoff-refusal", "handoff-cas", "handoff-profile", "handoff-profile-overflow"])
 def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
     build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
     if not build:
@@ -364,6 +427,11 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
                 else:
                     ordinary += 1
                     text = {1: "private first answer", 2: "private second answer", 3: "private third answer"}[ordinary]
+                    if ordinary == 2 and refuse.startswith("handoff-profile"):
+                        update_identity_profile(db)
+                        if refuse.endswith("overflow"):
+                            with sqlite3.connect(db) as connection:
+                                connection.execute("UPDATE pal_personas SET display_name=?", ("profile " * 20000,))
                 result = {"id": f"resp_{ordinary}", "object": "response", "model": body["model"], "status": "completed",
                           "output": [{"type": "message", "id": f"msg_{ordinary}", "role": "assistant", "status": "completed",
                                       "content": [{"type": "output_text", "text": text, "annotations": []}]}],
@@ -413,14 +481,19 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
         def artifact(name):
             return {"identity": name, "path": str(root / f"pal_model_{name}.so"), "revision": "fixture-v1"}
         manifest = tmp_path / "deployment.json"
-        manifest.write_text(json.dumps({"schema": "pal.native.dialogue.v1", "system": "native fixed prompt",
+        spec = {"schema": "pal.native.dialogue.v1", "system": "native fixed prompt",
             "shapes": [artifact("openai_response"), artifact("openai_completion")],
             "assemblies": [artifact("fixture_opaque_assembly"), artifact("default_assembly")],
             "strategies": [artifact("common_strategies")],
             "selections": [{"endpoint": "fixture-gpt-6.2-sol", "assembly": "fixture_opaque_assembly",
                             "strategy": "common_strategies", "ca": "", "direct": True},
                            {"endpoint": "fixture-offline", "assembly": "default_assembly",
-                            "strategy": "common_strategies", "ca": "", "direct": True}]}))
+                            "strategy": "common_strategies", "ca": "", "direct": True}]}
+        if refuse.startswith("handoff-profile"):
+            create_identity_profile(db)
+            spec["schema"] = "pal.native.dialogue.v2"
+            del spec["system"]
+        manifest.write_text(json.dumps(spec))
         (tmp_path / "config.toml").write_text("[budget]\ncontext_margin_min=16\nfallback_max_output_tokens=64\n[llm]\nrequest_timeout_seconds=3\ncompaction_timeout_seconds=3\n")
         def invoke(text, expected_exit=0):
             command = [str(cli), "dialogue", "--runtime-root", str(tmp_path), "--deployment", str(manifest)]
@@ -433,6 +506,45 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
             if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
                 print(result.stderr)
             return [json.loads(line) for line in result.stdout.splitlines()]
+        if refuse.startswith("handoff-profile"):
+            first = invoke("first question\n/compact\n/quit\n")
+            assert first[2]["event"] == "compacted" and first[2]["checkpoint"] == 2, first
+            overflow = refuse.endswith("overflow")
+            commands = "second question\n/model fixture-offline off\n/confirm\n" + ("" if overflow else "third question\n") + "/quit\n"
+            second = invoke(commands)
+            assert second[0]["restored"] and second[0]["checkpoint"] == 2
+            assert second[1]["event"] == "reply" and second[1]["checkpoint"] == 3
+            assert second[2]["compact_required"] and second[2]["compact_confirmable"], second
+            if overflow:
+                assert second[3]["event"] == "handoff_failed" and second[3]["ready"], second
+                assert second[3]["compact_installed"] and second[3]["compact_checkpoint"] == 4
+                assert "settings_committed" not in second[3]
+                with sqlite3.connect(db) as connection:
+                    assert connection.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='active_llm_endpoint_id'").fetchone() == ("fixture-gpt-6.2-sol",)
+                assert not any(path.endswith("/chat/completions") for path, _ in seen)
+            else:
+                assert second[3] == {"event": "selected", "endpoint": "fixture-offline", "effort": "off", "compact_checkpoint": 4}, second
+                assert second[4] == {"event": "reply", "text": "portable answer 3", "checkpoint": 5}
+                third = invoke("fourth question\n/quit\n")
+                assert third[0]["restored"] and third[0]["checkpoint"] == 5
+                assert third[1] == {"event": "reply", "text": "portable answer 4", "checkpoint": 6}
+                target = [json.dumps(body) for path, body in seen if path.endswith("/chat/completions")]
+                assert len(target) == 2 and all("Updated Pal" in wire and "Original Pal" not in wire and "Style: detailed" in wire and "Portable continuity fixture." in wire for wire in target)
+            source = [json.dumps(body) for path, body in seen if path.endswith("/responses")]
+            assert len(source) == 3 and "Original Pal" in source[0] and "Style: concise" in source[0]
+            # Opaque shape replay deliberately suppresses the plaintext
+            # preamble. Neither subsequent source request introduces
+            # the prospective target persona alongside the opaque seal.
+            assert all("Updated Pal" not in wire and "Style: detailed" not in wire for wire in source)
+            assert all("SYNTHETIC_WINDOW_1_" in wire for wire in source[1:])
+            assert "Produce a bounded continuity checkpoint" in source[-1]
+            assert "SYNTHETIC_WINDOW_1_" in source[-1]
+            assert compacts == 1 and semantic == 1
+            assert not list((tmp_path / "data/core/history-outbox").glob("*.json"))
+            archived = [json.loads(line) for file in (tmp_path / "data/conversation-history").glob("*.jsonl") for line in file.read_text().splitlines()]
+            messages = [row for row in archived if row["type"] == "message"]
+            assert len(messages) == len({row["message_id"] for row in messages}) == 4
+            return
         if refuse.startswith("handoff"):
             first = invoke("first question\n/compact\n/quit\n")
             assert [event["event"] for event in first] == ["ready", "reply", "compacted", "closed"], first

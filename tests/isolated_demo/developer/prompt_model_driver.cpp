@@ -282,6 +282,11 @@ void epoch_only() {
   invalid_utf8.front().text = std::string(1, static_cast<char>(0xff));
   auto malformed = pr::prepare_epoch(*state.records, *state.cut, {cold, "epoch-turn", "private-continuity", opening.token, std::move(invalid_utf8)}, false);
   check(std::get<pr::EpochFailure>(malformed).code == pr::EpochCode::author);
+  auto expected_fixed = take<ir::MessageBatch>(pr::prepare_fixed_epoch(cold.epoch, contributions(true)));
+  check(pr::valid_fixed_epoch(expected_fixed) && cold.same(take<pr::EpochObservation>(pr::observe_epoch(*state.records, *state.cut))));
+  auto invalid_fixed = contributions(true);
+  invalid_fixed.front().text.reset();
+  check(std::get<pr::EpochFailure>(pr::prepare_fixed_epoch(cold.epoch, std::move(invalid_fixed))).code == pr::EpochCode::author);
   auto candidate = prepare_prompt(state, "epoch-turn", opening.token, cold, contributions(true));
   check(candidate.mutation.changed && cold.same(take<pr::EpochObservation>(pr::observe_epoch(*state.records, *state.cut))));
   check(bool(state.records->abort(candidate.mutation.ticket)));
@@ -291,6 +296,9 @@ void epoch_only() {
   check(!warm.cold() && warm.epoch == cold.epoch);
   auto pinned = state.records->preamble_batch(warm.epoch, warm.preamble);
   check(bool(pinned.outcome) && pinned.wire && pinned.wire->size() == 2);
+  check(expected_fixed->size() == pinned.wire->size());
+  for(std::size_t i = 0; i < expected_fixed->size(); ++i)
+    check(take<ir::Json>(ir::encode_message((*expected_fixed)[i])) == take<ir::Json>(ir::encode_message((*pinned.wire)[i])));
   auto prior = state.records->model_projection("", "epoch-turn", token);
   check(bool(prior.outcome) && prior.right);
   // A changed persona is not read on the warm epoch; an actual changed

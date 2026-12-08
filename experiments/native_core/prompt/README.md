@@ -152,3 +152,15 @@ uses the same native assembly, with the original independent legacy
 renderer optionally invoked in a separate interpreter for wire text
 parity. Actual plugin callback collection and final Resident
 TurnProgram integration remain open.
+
+
+Cold switch advice now invokes `prepare_fixed_epoch`, a read-only
+projection sharing the actual layout/author validation and fixed
+system/developer renderer with `prepare_epoch`. The exact same epoch
+and author inputs produce the exact same sealed message records as
+the transaction's installed preamble. It does not create a table
+candidate, change the cut, or authorize generation. Cold handoff
+source/target inputs reuse the same typed fixed-message validation;
+warm advice continues to consume the committed pin. A prospective
+next-epoch candidate may be passed to a confirmed portable handoff
+for post-compact target assessment, independently of the source seal.

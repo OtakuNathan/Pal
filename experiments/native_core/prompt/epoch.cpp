@@ -22,6 +22,70 @@ pc::Candidate text_candidate(ir::Role role, bool instruction, std::string body) 
   if(!body.empty()) value.body_parts.emplace_back(ir::Text{std::move(body)});
   return value;
 }
+using CompiledAuthors = std::variant<CompiledL1Surface, EpochFailure>;
+CompiledAuthors compile_authors(std::vector<EpochContribution>& contributions, bool cold) {
+  L1SurfaceCompileInput source;
+  source.cold = cold;
+  source.source.freeze_persona = !cold;
+  auto count = contributions.size();
+  source.source.layout.fragments.reserve(count);
+  source.source.facts.reserve(count);
+  if(cold) source.bodies.reserve(count);
+  for(auto& item : contributions) {
+    auto const& f = item.fragment;
+    auto const& facts = item.facts;
+    if(!ir::valid_utf8(f.section) || !ir::valid_utf8(f.target) || !ir::valid_utf8(f.title) || !ir::valid_utf8(f.block_id) || !ir::valid_utf8(facts.provider) ||
+       !ir::valid_utf8(facts.normalized_tag) || (cold && item.text && !ir::valid_utf8(*item.text)))
+      return author_failure(source.source.layout.fragments.size());
+    source.source.layout.fragments.push_back(std::move(item.fragment));
+    source.source.facts.push_back(std::move(item.facts));
+    if(cold) source.bodies.push_back(item.text ? trim_render_text(*item.text) : std::string{});
+  }
+  auto compiled = compile_l1_surface(Layout(1), std::move(source));
+  if(compiled.base.layout.code != Code::ok) return EpochFailure{EpochCode::layout, {}, {}, compiled.base.layout.code, {}, compiled.base.layout.ordinal};
+  if(compiled.base.surface.code != Code::ok) return EpochFailure{EpochCode::layout, {}, {}, compiled.base.surface.code, {}, compiled.base.surface.ordinal};
+  return compiled;
+}
+FixedEpochResult render_fixed(std::string epoch, CompiledL1Surface& compiled, std::vector<EpochContribution> const& contributions) {
+  // First admission renders only the fixed instructions. Native coverage
+  // and the existing canonical durable schema remain authoritative.
+  for(auto const& block : compiled.base.layout.blocks)
+    if((block.region == Region::system || block.region == Region::developer) && !valid_text(contributions[block.ordinal].text))
+      return author_failure(block.ordinal);
+  auto digest = pc::digest(epoch);
+  if(auto* failure = std::get_if<pc::Failure>(&digest)) return EpochFailure{EpochCode::ir, {h::TableCode::plan, failure->diagnostic}};
+  auto id = "preamble:" + std::get<std::string>(std::move(digest)) + ':';
+  std::vector<ir::Message> stable;
+  for(std::size_t i = 0; i < compiled.instructions.size(); ++i) {
+    auto groups = std::move(compiled.instructions[i]);
+    for(auto& group : groups.values) group.body = trim_render_text(std::move(group.body));
+    auto rendered = render_groups(std::move(groups));
+    if(rendered.code != RenderCode::ok) return EpochFailure{EpochCode::render, {}, {}, {}, rendered.code, rendered.ordinal};
+    if(rendered.text.empty()) continue;
+    auto role = i == 0 ? ir::Role::system : ir::Role::developer;
+    ir::Message message{role, {ir::Text{std::move(rendered.text)}}, id + (i == 0 ? "system" : "developer")};
+    message.prompt_region = ir::Region::stable_system;
+    stable.push_back(std::move(message));
+  }
+  auto sealed = ir::NativeValues::seal_messages(std::move(stable));
+  if(auto* error = std::get_if<ir::Error>(&sealed)) return ir_failure(*error);
+  return std::get<ir::MessageBatch>(std::move(sealed));
+}
+}
+FixedEpochResult prepare_fixed_epoch(std::string epoch, std::vector<EpochContribution> contributions) {
+  if(epoch.empty() || epoch.find('\0') != epoch.npos || !ir::valid_utf8(epoch)) return author_failure(0);
+  auto authored = compile_authors(contributions, true);
+  if(auto* error = std::get_if<EpochFailure>(&authored)) return *error;
+  return render_fixed(std::move(epoch), std::get<CompiledL1Surface>(authored), contributions);
+}
+bool valid_fixed_epoch(ir::MessageBatch const& fixed) noexcept {
+  if(!fixed) return false;
+  for(auto const& message : *fixed)
+    if((message.role != ir::Role::system && message.role != ir::Role::developer) || message.prompt_region != ir::Region::stable_system ||
+       message.state != ir::State::complete || message.replay || message.controls.has_effort() ||
+       std::any_of(message.parts.begin(), message.parts.end(), [](auto const& part) { return !std::holds_alternative<ir::Text>(part); }))
+      return false;
+  return true;
 }
 EpochRead observe_epoch(h::TurnTable const& table, h::CutAuthority const& cut) {
   auto identity = table.identity();
@@ -54,55 +118,18 @@ EpochResult prepare_epoch(h::TurnTable& table, h::CutAuthority const& cut, Epoch
   if(auto error = validate_epoch(table, cut, input.observed, input.turn, input.active)) return *error;
   if(!ir::valid_utf8(input.boundary) || (input.runtime != RuntimePlacement::history && input.runtime != RuntimePlacement::model)) return author_failure(0);
   const bool cold = input.observed.cold();
-  L1SurfaceCompileInput source;
-  source.cold = cold;
-  source.source.freeze_persona = !cold;
-  auto count = input.contributions.size();
-  source.source.layout.fragments.reserve(count);
-  source.source.facts.reserve(count);
-  if(cold) source.bodies.reserve(count);
-  for(auto& item : input.contributions) {
-    auto const& f = item.fragment;
-    auto const& facts = item.facts;
-    if(!ir::valid_utf8(f.section) || !ir::valid_utf8(f.target) || !ir::valid_utf8(f.title) || !ir::valid_utf8(f.block_id) || !ir::valid_utf8(facts.provider) ||
-       !ir::valid_utf8(facts.normalized_tag) || (cold && item.text && !ir::valid_utf8(*item.text)))
-      return author_failure(source.source.layout.fragments.size());
-    source.source.layout.fragments.push_back(std::move(item.fragment));
-    source.source.facts.push_back(std::move(item.facts));
-    if(cold) source.bodies.push_back(item.text ? trim_render_text(*item.text) : std::string{});
-  }
-  auto compiled = compile_l1_surface(Layout(1), std::move(source));
-  if(compiled.base.layout.code != Code::ok) return EpochFailure{EpochCode::layout, {}, {}, compiled.base.layout.code, {}, compiled.base.layout.ordinal};
-  if(compiled.base.surface.code != Code::ok) return EpochFailure{EpochCode::layout, {}, {}, compiled.base.surface.code, {}, compiled.base.surface.ordinal};
+  auto authored = compile_authors(input.contributions, cold);
+  if(auto* error = std::get_if<EpochFailure>(&authored)) return *error;
+  auto compiled = std::get<CompiledL1Surface>(std::move(authored));
   h::PromptPlanInput plan;
   plan.request.boundary = std::move(input.boundary);
   plan.request.epoch = input.observed.epoch;
   plan.request.checklist = std::move(input.checklist);
   plan.settled = std::move(input.settled);
   if(cold) {
-    // First admission renders only the fixed instructions. Native coverage
-    // and the existing canonical durable schema remain authoritative.
-    for(auto const& block : compiled.base.layout.blocks)
-      if((block.region == Region::system || block.region == Region::developer) && !valid_text(input.contributions[block.ordinal].text))
-        return author_failure(block.ordinal);
-    auto digest = pc::digest(input.observed.epoch);
-    if(auto* failure = std::get_if<pc::Failure>(&digest)) return EpochFailure{EpochCode::ir, {h::TableCode::plan, failure->diagnostic}};
-    auto id = "preamble:" + std::get<std::string>(std::move(digest)) + ':';
-    std::vector<ir::Message> stable;
-    for(std::size_t i = 0; i < compiled.instructions.size(); ++i) {
-      auto groups = std::move(compiled.instructions[i]);
-      for(auto& group : groups.values) group.body = trim_render_text(std::move(group.body));
-      auto rendered = render_groups(std::move(groups));
-      if(rendered.code != RenderCode::ok) return EpochFailure{EpochCode::render, {}, {}, {}, rendered.code, rendered.ordinal};
-      if(rendered.text.empty()) continue;
-      auto role = i == 0 ? ir::Role::system : ir::Role::developer;
-      ir::Message message{role, {ir::Text{std::move(rendered.text)}}, id + (i == 0 ? "system" : "developer")};
-      message.prompt_region = ir::Region::stable_system;
-      stable.push_back(std::move(message));
-    }
-    auto sealed = ir::NativeValues::seal_messages(std::move(stable));
-    if(auto* error = std::get_if<ir::Error>(&sealed)) return ir_failure(*error);
-    plan.stable_payload = std::get<ir::MessageBatch>(std::move(sealed));
+    auto fixed = render_fixed(input.observed.epoch, compiled, input.contributions);
+    if(auto* error = std::get_if<EpochFailure>(&fixed)) return *error;
+    plan.stable_payload = std::get<ir::MessageBatch>(std::move(fixed));
   }
   RenderGroups reminders;
   for(auto const& entry : compiled.base.surface.entries) {

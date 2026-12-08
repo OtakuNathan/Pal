@@ -1072,7 +1072,8 @@ public:
     if(!confirmation.handoff) return fault(DialogueCode::advice_required);
     if(!valid_identity(confirmation.timestamp) || !valid_identity(confirmation.handoff->run) || confirmation.handoff->run.size() > 256 ||
        !valid_identity(confirmation.handoff->timezone) || !confirmation.handoff->timeout_ms || !advice_->proposal.expected_active ||
-       advice_->proposal.expected_active != observed_active_)
+       advice_->proposal.expected_active != observed_active_ ||
+       (confirmation.handoff->fixed_after_compact && !pr::valid_fixed_epoch(*confirmation.handoff->fixed_after_compact)))
       return fault(DialogueCode::invalid);
     // Reobserve the actual durable selection before any model effect;
     // a stale external settings writer must not authorize old advice.
@@ -1127,8 +1128,11 @@ public:
     auto& handoff = *handoff_;
     auto const& request = handoff.request;
     m::HostGenerationPolicyQuery query{request.endpoint, request.digest, request.generation, request.policy, {}, false, ""};
-    auto captured = memory_->write(
-        [&](ColdMemory& state) { return pr::capture_switch(*state.records, *state.cut, {std::move(query), request.surface, request.limits, handoff.fixed}); });
+    auto captured = memory_->write([&](ColdMemory& state) {
+      return pr::capture_switch(*state.records, *state.cut,
+                                {std::move(query), request.surface, request.limits,
+                                 handoff.options.fixed_after_compact ? handoff.options.fixed_after_compact : std::optional<ir::MessageBatch>{handoff.fixed}});
+    });
     if(auto* error = std::get_if<h::TableOutcome>(&captured)) return finish_handoff(true, history_fault(*error));
     if(auto* error = std::get_if<pr::EpochFailure>(&captured)) return finish_handoff(true, fault(DialogueCode::prompt, *error));
     auto operation =

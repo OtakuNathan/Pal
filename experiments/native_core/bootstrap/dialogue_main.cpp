@@ -1,7 +1,7 @@
 #include "dialogue.hpp"
 #include "../control/command_lexer.hpp"
 #include "../persistence/runtime_key.hpp"
-#include "../prompt/render.hpp"
+#include "../identity/service.hpp"
 #include "pal_native/runtime_config.hpp"
 #include <cmath>
 #include <cstdio>
@@ -91,7 +91,7 @@ bool exact(Json const& value, std::initializer_list<std::string_view> keys) {
   return true;
 }
 struct Deployment {
-  std::string system;
+  std::optional<std::string> system;
   m::HostEndpointPolicyQuery query;
 };
 std::optional<Deployment> deployment(std::string path) {
@@ -99,11 +99,17 @@ std::optional<Deployment> deployment(std::string path) {
   if(!bytes) return {};
   auto parsed = ir::parse_json(*bytes);
   auto* value = std::get_if<Json>(&parsed);
-  if(!value || !exact(*value, {"schema", "system", "shapes", "assemblies", "strategies", "selections"}) || field(*value, "schema") != "pal.native.dialogue.v1")
-    return {};
-  auto system = field(*value, "system");
-  if(!system || prompt::trim_render_text(*system).empty()) return {};
-  Deployment result{std::move(*system), {}};
+  if(!value) return {};
+  auto schema = field(*value, "schema");
+  std::optional<std::string> system;
+  if(schema == "pal.native.dialogue.v1") {
+    if(!exact(*value, {"schema", "system", "shapes", "assemblies", "strategies", "selections"})) return {};
+    system = field(*value, "system");
+    if(!system || prompt::trim_render_text(*system).empty()) return {};
+  } else if(schema == "pal.native.dialogue.v2") {
+    if(!exact(*value, {"schema", "shapes", "assemblies", "strategies", "selections"})) return {};
+  } else return {};
+  Deployment result{std::move(system), {}};
   auto artifacts = [&](char const* key, std::vector<m::ColdImageArtifact>& out) {
     auto const& array = (*value)[key];
     if(!array.is_array() || array.empty()) return false;
@@ -126,6 +132,56 @@ std::optional<Deployment> deployment(std::string path) {
     result.query.selections.push_back({std::move(*endpoint), std::move(*assembly), std::move(*strategy), std::move(*ca), item["direct"].get<bool>()});
   }
   return result;
+}
+// Cold/control-only profile reads use the actual Identity repository and
+// projection. L1, not this detached snapshot, owns the committed preamble.
+class IdentitySource {
+  std::optional<identity::ResidentIdentityOwner> owner_;
+  identity::PromptText current_;
+
+public:
+  [[nodiscard]] bool configure(std::string database, std::optional<std::string> fixture) {
+    if(fixture) {
+      current_.system = std::move(*fixture);
+      return true;
+    }
+    owner_.emplace();
+    if(!owner_->configure(std::move(database))) return false;
+    auto candidate = read();
+    if(!candidate) return false;
+    current_ = std::move(*candidate);
+    return true;
+  }
+  [[nodiscard]] bool persisted() const noexcept { return owner_.has_value(); }
+  [[nodiscard]] std::optional<identity::PromptText> read() {
+    if(!owner_) return current_;
+    auto refresh = owner_->apply(identity::RefreshIdentity{});
+    if(!refresh.storage || !refresh.snapshot.persona) return {};
+    auto projected = owner_->apply(identity::PromptSelection{"", true});
+    if(!projected.storage || prompt::trim_render_text(projected.prompt.system).empty() || !ir::valid_utf8(projected.prompt.system) ||
+       !ir::valid_utf8(projected.prompt.developer))
+      return {};
+    return std::move(projected.prompt);
+  }
+  void accept(identity::PromptText next) { current_ = std::move(next); }
+  [[nodiscard]] static std::vector<prompt::EpochContribution> contributions(identity::PromptText const& text, bool cold) {
+    std::vector<prompt::EpochContribution> result{{{"identity", "system", "", "", 10, 0, true, false, false},
+                                                   {"identity.prompt.default", "", false, false},
+                                                   cold ? std::optional<std::string>(text.system) : std::nullopt,
+                                                   {}}};
+    if(!text.developer.empty())
+      result.push_back({{"persona", "developer", "Pal Persona Defaults", "", 11, 0, true, false, false},
+                        {"identity.prompt.default", "", false, false},
+                        cold ? std::optional<std::string>(text.developer) : std::nullopt,
+                        {}});
+    return result;
+  }
+  [[nodiscard]] std::vector<prompt::EpochContribution> contributions(bool cold) const { return contributions(current_, cold); }
+};
+std::optional<ir::MessageBatch> fixed_prompt(std::string epoch, std::vector<prompt::EpochContribution> contributions) {
+  auto prepared = prompt::prepare_fixed_epoch(std::move(epoch), std::move(contributions));
+  if(auto* batch = std::get_if<ir::MessageBatch>(&prepared); batch && *batch) return std::move(*batch);
+  return {};
 }
 std::optional<std::string> timestamp() {
   auto now = std::time(nullptr);
@@ -232,11 +288,14 @@ bool turn_result(DialogueTurn value) {
     if(auto* body = std::get_if<ir::Text>(&part)) text += body->text;
   return emit({{"event", "reply"}, {"text", std::move(text)}, {"checkpoint", value.checkpoint->sequence}});
 }
+bool compact_complete(DialogueCompactReport const& value) {
+  return value.ready && value.installed && !value.failure && !value.cleanup && !value.candidate_failure && !value.cancelled && value.reconciliation &&
+         value.checkpoint && value.checkpoint->transport.ok() && value.checkpoint->reply.failure.ok();
+}
 bool compact_result(DialogueCompactReport value) {
   auto sequence =
       value.checkpoint && value.checkpoint->transport.ok() && value.checkpoint->reply.failure.ok() ? Json(value.checkpoint->reply.sequence) : Json(nullptr);
-  bool complete = value.ready && value.installed && !value.failure && !value.cleanup && !value.candidate_failure && !value.cancelled && value.reconciliation &&
-                  sequence.is_number();
+  bool complete = compact_complete(value);
   Json event{{"event", complete ? "compacted" : "compact_failed"},
              {"checkpoint", std::move(sequence)},
              {"installed", value.installed},
@@ -334,6 +393,8 @@ int run_dialogue(std::string root, std::string manifest) {
   std::string username(user->pw_name);
   std::vector<std::string> shapes;
   for(auto const& item : spec->query.shapes) shapes.push_back(item.identity);
+  IdentitySource identity;
+  if(!identity.configure(db, std::move(spec->system))) return error("identity_profile");
   auto key = p::runtime_key::resolve(root, p::runtime_key::Policy::create_if_pristine);
   if(!key.failure.ok() || !key.key) return error("key");
   DialogueOwner owner(root, std::move(*key.key), {{"pal:resident", {{"memory", "6", {"6"}, 100}}, p::manifest::Mode::compile, {}, {}}, std::move(shapes), ""},
@@ -387,6 +448,7 @@ int run_dialogue(std::string root, std::string manifest) {
               {"effort", captured->setting.view->effort}}))
       return 1;
     std::optional<std::pair<DialogueTicket, bool>> confirmation;
+    std::optional<identity::PromptText> pending_profile;
     for(;;) {
       auto next = line();
       if(std::holds_alternative<InputEnd>(next)) {
@@ -410,15 +472,32 @@ int run_dialogue(std::string root, std::string manifest) {
             auto id = identifier();
             auto compact_ms = cfg.llm_compaction_timeout_seconds * 1000;
             if(!id || !std::isfinite(compact_ms) || compact_ms < 1 || compact_ms > UINT32_MAX) return error("handoff_prepare");
-            confirmed.handoff.emplace(DialogueHandoffOptions{std::move(*id), "UTC", static_cast<std::uint32_t>(compact_ms)});
+            std::optional<ir::MessageBatch> successor;
+            if(identity.persisted()) {
+              pending_profile = identity.read();
+              if(!pending_profile) {
+                confirmation.reset();
+                if(!emit({{"event", "refused"}, {"reason", "identity_profile"}})) return 1;
+                continue;
+              }
+              auto observed = owner.epoch();
+              auto* epoch = std::get_if<prompt::EpochObservation>(&observed);
+              if(!epoch) return error("epoch");
+              successor = fixed_prompt(epoch->epoch, IdentitySource::contributions(*pending_profile, true));
+              if(!successor) return error("fixed_prompt");
+            }
+            confirmed.handoff.emplace(DialogueHandoffOptions{std::move(*id), "UTC", static_cast<std::uint32_t>(compact_ms), std::move(successor)});
           }
           confirmation.reset();
           auto step = consumer.finish(owner, owner.control(std::move(confirmed)));
           if(!step) return error("selection_wait");
           if(auto* handoff = std::get_if<DialogueHandoffReport>(&*step)) {
+            if(pending_profile && handoff->compact && compact_complete(*handoff->compact)) identity.accept(std::move(*pending_profile));
+            pending_profile.reset();
             if(!handoff_result(std::move(*handoff))) return 1;
             continue;
           }
+          pending_profile.reset();
           auto* receipt = std::get_if<DialogueControlReceipt>(&*step);
           auto* result = receipt ? std::get_if<m::HostSelectionReceipt>(&receipt->value) : nullptr;
           if(!result || result->code != m::HostSelectionCode::ok || !result->settings_committed || !result->published || !result->setting.view ||
@@ -428,6 +507,7 @@ int run_dialogue(std::string root, std::string manifest) {
           continue;
         }
         confirmation.reset();
+        pending_profile.reset();
         if(command.name == "quit" && args.empty()) break;
         // Standalone explicit human command. No auto-compact and no
         // control command is passed to the model as a user turn.
@@ -435,12 +515,18 @@ int run_dialogue(std::string root, std::string manifest) {
           auto id = identifier();
           auto compact_ms = cfg.llm_compaction_timeout_seconds * 1000;
           if(!id || !std::isfinite(compact_ms) || compact_ms < 1 || compact_ms > UINT32_MAX) return error("compact_prepare");
+          auto profile = identity.read();
+          if(!profile) {
+            if(!emit({{"event", "refused"}, {"reason", "identity_profile"}})) return 1;
+            continue;
+          }
           auto step = consumer.finish(
               owner, owner.compact({*id, *now, args.empty() ? "UTC" : args[0], generation, policy(cfg), limits(cfg), static_cast<std::uint32_t>(compact_ms)}));
           if(!step) return error("compact_wait");
           if(auto* refused = std::get_if<DialogueFault>(&*step)) {
             if(!emit({{"event", "compact_refused"}, {"fault", fault_json(*refused)}})) return 1;
           } else if(auto* done = std::get_if<DialogueCompactReport>(&*step)) {
+            if(compact_complete(*done)) identity.accept(std::move(*profile));
             if(!compact_result(std::move(*done))) return 1;
           } else return error("compact");
           continue;
@@ -484,14 +570,8 @@ int run_dialogue(std::string root, std::string manifest) {
           }
           std::optional<ir::MessageBatch> fixed;
           if(epoch->cold()) {
-            auto rendered = prompt::render_groups(prompt::group_blocks({{{"identity", "identity", prompt::trim_render_text(spec->system)}}}));
-            if(rendered.code != prompt::RenderCode::ok) return error("fixed_prompt");
-            ir::Message message{ir::Role::system, {ir::Text{std::move(rendered.text)}}, "control-fixed"};
-            message.prompt_region = ir::Region::stable_system;
-            auto sealed = ir::NativeValues::seal_messages({std::move(message)});
-            auto* batch = std::get_if<ir::MessageBatch>(&sealed);
-            if(!batch) return error("fixed_prompt");
-            fixed.emplace(std::move(*batch));
+            fixed = fixed_prompt(epoch->epoch, identity.contributions(true));
+            if(!fixed) return error("fixed_prompt");
           }
           auto receipt = consumer.control(
               owner, DialogueSwitchRequest{target->endpoint, args[1], target->digest, generation, policy(cfg), surface(true), limits(cfg), std::move(fixed)});
@@ -514,15 +594,13 @@ int run_dialogue(std::string root, std::string manifest) {
         continue;
       }
       confirmation.reset();
+      pending_profile.reset();
       auto route = binding(consumer, owner, generation);
       auto observed = owner.epoch();
       auto* epoch = std::get_if<prompt::EpochObservation>(&observed);
       auto id = identifier();
       if(!route || !epoch || !id) return error("turn_prepare");
-      std::vector<prompt::EpochContribution> contributions{{{"identity", "system", "", "", 0, 0, true, false, false},
-                                                            {"local.identity", "", false, false},
-                                                            epoch->cold() ? std::optional<std::string>(spec->system) : std::nullopt,
-                                                            {}}};
+      auto contributions = identity.contributions(epoch->cold());
       auto step = consumer.finish(owner, owner.begin({*id,
                                                       *id + "-user",
                                                       std::move(*text),

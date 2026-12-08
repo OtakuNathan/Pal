@@ -271,9 +271,14 @@ CAS remain authoritative.
 The operator-provided, trusted deployment manifest is a strict JSON
 object (up to 1 MiB):
 
-- `schema`: `pal.native.dialogue.v1`
-- `system`: nonempty fixed system text. An existing retained epoch keeps
-  its frozen preamble; changing this value does not rewrite retained L.
+- `schema`: `pal.native.dialogue.v2` for persisted identity. The
+  existing `pal_personas` and `user_preferences` tables are read by the
+  native Identity repository/projection. A missing or invalid persona
+  is a typed startup refusal, not a synthetic default.
+- The original private fixture schema `pal.native.dialogue.v1` still
+  accepts an explicit nonempty `system` literal. Version 2 forbids that
+  field: identity has one persisted source. Neither schema rewrites a
+  committed frozen preamble.
 - `shapes`, `assemblies`, `strategies`: arrays of
   `{identity,path,revision}` records. Paths are absolute and the actual
   Model registry validates descriptor identities and ABI. Never derive
@@ -497,3 +502,36 @@ Standalone loopback tests exercise actual Responses-to-Completion
 handoff from restored opaque history, submitted provider refusal,
 explicit retry, settings conflict after submission and target replay
 across restart. No new tool surface or live activation.
+
+### Persisted native Identity and fixed prompt
+
+Version 2 composes the existing native Identity repository and
+ProjectionOwner at independent startup. The only identity operations
+are reads; no defaults or profile edits are installed. The detached
+current profile supplies the first cold epoch, while the existing
+native table retains ownership of every committed preamble. A warm
+turn does not read the database or copy system/persona bodies.
+A human Compact reads a prospective profile, and only a confirmed
+successful native compact receipt adopts that next-epoch candidate.
+Profile reads here are synchronous cold/control operations using the
+existing SQLite service; async resident integration is not claimed.
+
+A direct model switch uses the current fixed pin and does not read the
+pending profile. Only explicit confirmation of a compact-required
+handoff loads the prospective profile. The old source seal is unaffected;
+fresh target assessment after durable compact uses the prospective
+fixed body, and a target whose new fixed prompt no longer fits refuses
+selection without rolling back the compact checkpoint. The cold advice
+path and actual cold PromptPlan preparation share one native layout and
+renderer. A direct C++ test compares their exact sealed message records
+and verifies that the read-only projection never publishes a preamble.
+
+The private semantic-compact fixture exercises a changed persisted
+persona, a failed compact, continued warm dialogue, successful compact,
+and restart. A malformed pending persona does not gate direct compatible
+model switching; an explicit compact refuses it before provider submit.
+The Responses-to-Completion handoff fixture checks refreshed target
+persona and a target fixed-budget overflow after durable compact.
+Existing opaque replay keeps its shape-owned suppression of plaintext
+fixed instructions; adopting a new profile in a purely opaque provider
+window is not verified as a provider-visible refresh by these tests.

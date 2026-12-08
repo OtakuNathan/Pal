@@ -4464,3 +4464,39 @@ responses; the target wire contains the portable continuity once, no
 opaque source replay. Restart continues on the persisted target. This
 closes the explicit ordinary-human portable handoff composition, not the
 full production owner graph or release gates. No live activation.
+
+
+### Persisted Identity and single cold fixed-prompt renderer
+
+The independent ordinary-dialogue composition now accepts a strict
+deployment schema v2 without a duplicate system-prompt field. It
+reads the existing SQLite persona/preferences through the real
+native Identity repository/projection; v1 remains a private literal
+fixture. No defaults or profile writes are performed. Missing or
+malformed identity refuses startup before model submission. Warm
+turns preserve the L1-owned frozen system/persona and do not read
+or copy the fixed bodies. Human Compact takes a detached profile
+candidate and publishes its use only after the existing successful
+durable receipt; failed compaction does not thaw the old prefix.
+The present CLI reads profile state synchronously at cold/control
+boundaries, not on the generation hot path.
+
+Cold model advice and actual cold prompt preparation now share a
+single fixed-message layout, renderer and typed author validation.
+Native conformance compares canonical encoded messages, including
+their local IDs for the same epoch; advice never commits a preamble.
+Direct compatible model switching does not consult a broken pending
+profile. A compact-required confirmation reads the prospective
+profile, leaves the current source untouched, and uses its fixed
+body for post-compact target reassessment. If the candidate is too
+large for the target, the compact remains committed but the model
+selection is refused. For ordinary text and cross-shape semantic
+handoff the actual loopback requests and restart exercise the old
+and new persona/prefs. Opaque provider replay continues to suppress
+the plaintext preamble under its existing shape policy; provider-
+visible persona refresh within the same opaque window remains a
+separate behavior to verify, not a claimed success.
+
+No new transition topology, tool surface, production activation
+or host/image ABI change. The full production owner graph and
+whole-release acceptance remain open.
