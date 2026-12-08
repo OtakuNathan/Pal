@@ -180,6 +180,7 @@ def test_actual_native_runtime_app_consumes_one_admitted_persistence_bundle(nati
     ("PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED", "memory metadata owner contract unavailable"),
     ("MEMORY_FENCE_RECOVERY_ENABLED", "native memory fence recovery contract unavailable"),
     ("MEMORY_CATALOGUE_INIT_ENABLED", "native memory catalogue initialization contract unavailable"),
+    ("MEMORY_CATALOGUE_METADATA_ENABLED", "native memory catalogue metadata contract unavailable"),
     ("MEMORY_GENERATION_IMPORT_ENABLED", "native memory generation import contract unavailable"),
     ("MODEL_SERVICE_ENABLED", "requires the complete model service declaration"),
 ])

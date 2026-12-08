@@ -1569,6 +1569,12 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
             target_include_directories(native_memory_generation_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include "${CMAKE_CURRENT_BINARY_DIR}/generated")
             target_compile_options(native_memory_generation_driver PRIVATE -fno-exceptions)
             target_link_libraries(native_memory_generation_driver PRIVATE SQLite::SQLite3)
+            add_executable(native_memory_catalogue_metadata_driver
+                ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/isolated_demo/developer/memory_catalogue_metadata_driver.cpp)
+            target_include_directories(native_memory_catalogue_metadata_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include "${CMAKE_CURRENT_BINARY_DIR}/generated")
+            target_compile_options(native_memory_catalogue_metadata_driver PRIVATE -fno-exceptions)
+            target_link_libraries(native_memory_catalogue_metadata_driver PRIVATE SQLite::SQLite3)
+
 
         endif()
         add_executable(native_model_usage_ledger_driver

@@ -15,6 +15,7 @@
 #include "../history/l3_directory.hpp"
 #include "../history/memory_fence.hpp"
 #include "../history/catalogue_init.hpp"
+#include "../history/catalogue_metadata.hpp"
 #include "../history/generation_import.hpp"
 #include "../kernel/port_roster.hpp"
 #include "../kernel/module_publication.hpp"
@@ -518,6 +519,15 @@ struct WithoutGil {
   WithoutGil() = default;
   WithoutGil(WithoutGil const&) = delete;
 };
+::pal::native_v1::memory::metadata::Receipt query_memory_catalogue(std::string root, unsigned kind, std::string generation) {
+  WithoutGil unlock;
+  return ::pal::native_v1::memory::metadata::query(std::move(root), kind, std::move(generation));
+}
+::pal::native_v1::memory::metadata::Receipt claim_memory_generation_profile(std::string root, std::string generation, std::string provider,
+                                                                            std::string profile) {
+  WithoutGil unlock;
+  return ::pal::native_v1::memory::metadata::claim(std::move(root), std::move(generation), std::move(provider), std::move(profile));
+}
 ::pal::native_v1::memory::catalogue::Receipt initialize_memory_catalogue(std::string root) {
   WithoutGil unlock;
   return ::pal::native_v1::memory::catalogue::initialize(std::move(root));
@@ -905,6 +915,7 @@ template <> struct py_backend::converter<pal_live::SessionPlacement> {
 #include "memory_checkpoint_metadata_converters.hpp"
 #include "memory_fence_converters.hpp"
 #include "memory_catalogue_converters.hpp"
+#include "memory_catalogue_metadata_converters.hpp"
 #include "memory_generation_converters.hpp"
 #include "archive_plan_converters.hpp"
 #include "archive_range_converters.hpp"
@@ -1466,6 +1477,8 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::L3CatalogIdentity::register_all(*state->context, module);
     portal::export_recover_memory_fence(*state->context, module, portal::pal_live::recover_memory_fence);
     portal::export_initialize_memory_catalogue(*state->context, module, portal::pal_live::initialize_memory_catalogue);
+    portal::export_query_memory_catalogue(*state->context, module, portal::pal_live::query_memory_catalogue);
+    portal::export_claim_memory_generation_profile(*state->context, module, portal::pal_live::claim_memory_generation_profile);
     portal::export_import_memory_generation(*state->context, module, portal::pal_live::import_memory_generation);
     portal::export_publish_memory_generation(*state->context, module, portal::pal_live::publish_memory_generation);
     portal::exports::PortRoster::register_all(*state->context, module);
@@ -1592,6 +1605,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_SHELL_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_MEMORY_METADATA_OWNER_ENABLED", 5) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_FENCE_RECOVERY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "MEMORY_CATALOGUE_INIT_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "MEMORY_CATALOGUE_METADATA_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "MEMORY_GENERATION_IMPORT_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PERSISTENCE_TYPED_MEMORY_METADATA_ENABLED", 2) != 0 ||
        PyModule_AddIntConstant(object, "ARCHIVE_MEMBERSHIP_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "ARCHIVE_OUTBOX_ENABLED", 11) != 0 ||

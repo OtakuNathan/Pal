@@ -8112,3 +8112,40 @@ logical-lifetime/restore and snapshot-transaction generated-relation
 TLC suites pass, including their expected mutants. No topology changed.
 Full active Execution, plugin graph, production run and remaining
 source audit/release gates remain open. No deployment or remote CI.
+
+
+### Native catalogue metadata and generation profile claim
+
+The same native catalogue admitted before provisioning now supplies the
+existing MemoryStorage/plugin facade with actual head/provider reads,
+frozen/retired/published observations, per-generation provider and embedding
+profile, optional swap-index readiness, and one-time profile claim. The
+head and provider are captured together. The fixed query enum does not
+accept arbitrary SQL; stored profile decoding is isolated to profile
+operations and checks that the actual JSON is an object with string/null
+values. An absent candidate binding has the existing portable default or
+absence behavior. Profile claim uses BEGIN IMMEDIATE, an exact provider
+and empty-profile condition, change-count verification, re-observation of
+the resulting row, explicit rollback/commit and separate durable extent.
+A competing writer or malformed persisted profile refuses. Python only
+authors/converts the declared profile DTO and maps the typed receipt, with
+the independent portable path retained. The built-in L3 instance consumes
+the same already admitted owner. The provider's private lexical/vector
+schema, generation swap and archive maintenance are separate.
+
+Actual Portal extension and exception-disabled metadata driver rebuilt.
+The first focused run had 195 passes and one test-fixture mismatch (the
+pinned portable revision has separate current/active_provider_id reads,
+not the later committed_binding API). Corrected only the oracle call;
+all 10 metadata cases then passed along with 23 boundary/source cases.
+The actual native path was tested with the Python SQL connection method
+poisoned. The pinned 27874658 reference checks existing, absent, retired,
+frozen, indexing and profile first-claim/conflict cases and persisted
+profile bytes. Error tests check missing root, malformed profile,
+unexpected trigger effects/rollback, busy writer and read-only refusal.
+Seven actual no-exception driver cases passed under Memcheck with no
+definite/indirect/possible loss or memory errors. Strict binding and
+contract mypy passed. Existing MemoryBackendSwap/Recovery positive and
+LateWriter negative TLC cases pass; no new lifecycle topology.
+Full resident release and 20 existing production construction sites still
+remain. No deployment or remote CI.

@@ -23,7 +23,7 @@ from pal.foundation import utc_now
 from pal.foundation.sqlite_database import OwnedSqliteDatabase
 from pal.memory.repository import MemoryDurableRepository
 from pal.memory.embedding_space import read_space, verify_space
-from pal.memory.native_catalogue import NativeMemoryCatalogueInitialization
+from pal.memory.native_catalogue import CatalogueQuery, NativeMemoryCatalogueInitialization
 from pal.memory.native_generation import NativeMemoryGeneration
 
 
@@ -86,6 +86,8 @@ class MemoryStorage:
             connection.close()
 
     def current(self) -> str:
+        if self.catalogue_initializer is not None:
+            return self.catalogue_initializer.committed_binding(self.root.parent)[0]
         with self.connection() as connection:
             row = connection.execute("SELECT generation_id FROM memory_head WHERE singleton=1").fetchone()
             if row is None:
@@ -93,22 +95,30 @@ class MemoryStorage:
             return str(row[0])
 
     def is_frozen(self, generation_id: str) -> bool:
+        if self.catalogue_initializer is not None:
+            return self.catalogue_initializer.query(self.root.parent, CatalogueQuery.FROZEN, generation_id).flag
         with self.connection() as connection:
             row = connection.execute("SELECT value FROM memory_settings WHERE key='frozen_generation'").fetchone()
         return bool(row and row[0] == generation_id)
 
     def is_retired(self, generation_id: str) -> bool:
+        if self.catalogue_initializer is not None:
+            return self.catalogue_initializer.query(self.root.parent, CatalogueQuery.RETIRED, generation_id).flag
         with self.connection() as connection:
             row = connection.execute("SELECT retired_at FROM generations WHERE generation_id=?", (generation_id,)).fetchone()
         return bool(row and row[0])
 
     def is_published(self, generation_id: str) -> bool:
+        if self.catalogue_initializer is not None:
+            return self.catalogue_initializer.query(self.root.parent, CatalogueQuery.PUBLISHED, generation_id).flag
         with self.connection() as connection:
             row = connection.execute("SELECT published_at FROM generations WHERE generation_id=?", (generation_id,)).fetchone()
         return bool(row and row[0])
 
     def committed_binding(self) -> tuple[str, str]:
         """One catalog snapshot, never a provider from a different head."""
+        if self.catalogue_initializer is not None:
+            return self.catalogue_initializer.committed_binding(self.root.parent)
         with self.connection() as connection:
             row = connection.execute(
                 "SELECT h.generation_id,COALESCE(b.provider_id,'sqlite_vec_l3') "
@@ -123,11 +133,16 @@ class MemoryStorage:
         return self.committed_binding()[1]
 
     def provider_for_generation(self, generation_id: str) -> str:
+        if self.catalogue_initializer is not None:
+            receipt = self.catalogue_initializer.query(self.root.parent, CatalogueQuery.PROVIDER, generation_id)
+            return receipt.provider if receipt.present else "sqlite_vec_l3"
         with self.connection() as connection:
             row = connection.execute("SELECT provider_id FROM generation_bindings WHERE generation_id=?", (generation_id,)).fetchone()
         return str(row[0]) if row else "sqlite_vec_l3"
 
     def generation_profile(self, generation_id: str) -> dict[str, str | None]:
+        if self.catalogue_initializer is not None:
+            return self.catalogue_initializer.query(self.root.parent, CatalogueQuery.PROFILE, generation_id).profile
         with self.connection() as connection:
             row = connection.execute("SELECT profile_json FROM generation_bindings WHERE generation_id=?", (generation_id,)).fetchone()
         return json.loads(row[0]) if row else {}
@@ -135,6 +150,11 @@ class MemoryStorage:
     def claim_generation_profile(self, generation_id: str, provider_id: str,
                                  profile: dict[str, str | None]) -> dict[str, str | None] | None:
         """Record a proven local space once; private candidates stay unpublished."""
+        if self.catalogue_initializer is not None:
+            if self.read_only:
+                raise PermissionError("memory catalog is read-only")
+            receipt = self.catalogue_initializer.claim_profile(self.root.parent, generation_id, provider_id, profile)
+            return receipt.profile if receipt.present else None
         with self.connection(write=True) as connection:
             row = connection.execute("SELECT provider_id,profile_json FROM generation_bindings WHERE generation_id=?", (generation_id,)).fetchone()
             if row is None:
@@ -154,6 +174,8 @@ class MemoryStorage:
             generation_id, row[0] if row else "sqlite_vec_l3", row[1] if row else "{}"))
 
     def indexing_pending(self, generation_id: str) -> bool:
+        if self.catalogue_initializer is not None:
+            return self.catalogue_initializer.query(self.root.parent, CatalogueQuery.INDEXING, generation_id).flag
         with self.connection() as connection:
             if not connection.execute("SELECT 1 FROM sqlite_master WHERE name='memory_swap_jobs'").fetchone():
                 return False

@@ -308,6 +308,18 @@ either commit. The existing initialization lock covers the whole sequence;
 the native operations also refuse a published head or a busy candidate.
 The provider-specific schema/index preparation and later generation swap
 remain separate ownership boundaries.
+The same admitted catalogue service now owns head/provider observation,
+freeze/retire/publish flags, generation provider and profile lookup,
+indexing-pending observation, and the one-time generation profile claim.
+The head and binding are observed in one SQL statement; profile JSON is
+decoded only for profile operations, not unrelated generation queries.
+Profile claim uses a native writer transaction with an exact empty-profile
+precondition, verifies the resulting row and returns its actual profile
+with a separate commit extent. Missing private bindings retain their
+existing absent/default semantics. Native queries do not create catalogue
+files, and lock contention or invalid persisted profile data refuses
+instead of falling back to Python. The legacy storage and provider-specific
+repository retain their independent implementations.
 
 On Native startup and built-in SQLite L3 attachment, abandoned generation
 fence recovery uses the same admitted C++/Portal operation. It takes the
