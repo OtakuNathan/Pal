@@ -31,20 +31,26 @@ selected but unresolved until that exact ID returns or the committed catalog
 selects another ID. Borrowed memory contexts share this directory and
 selection. The per-service native catalog identity owns the opaque filesystem
 path bytes and refuses a different catalog (validation does not claim it).
-Generation admission and readiness compare the exact catalog/provider and
-repository facts against the native selected identity. A final catalog
-claim refused after preliminary validation withdraws the candidate's exact
-registration. Native generation adoption now has a single exact in-flight
+Generation admission and readiness consume the narrow, value-only
+`GenerationBindingPort`; the general Memory directory no longer reaches
+through that port to SQLite repository or catalog objects. The provider
+observes the committed head and its provider together with one catalog
+query, and observes the repository identity and backend readiness under
+its generation boundary. SQLite-specific migration operations remain in
+the separate extended port. A failed registration observation or final
+catalog claim withdraws the candidate's exact registration.
+Native generation adoption (directory ABI 4) has a single exact in-flight
 binding ticket. It holds the admitted provider generation's work gate,
 checks the original committed catalog facts before invoking the provider,
-and settles only the same operation after observing its actual returned
-repository generation and current catalog identity. A stale/replaced
-provider cannot start a callback, an active provider cannot withdraw, and
-a failed or superseded callback cannot publish selection. The Python
-adapter releases its payload-association lock before provider I/O and
-does not replay provider effects upon missing receipts. Concrete SQLite
-catalog transactions, repository access and L3 callbacks retain their
-current contracts; they are not implemented by the directory.
+and settles only the same operation after observing its returned catalog,
+repository identity **and actual backend readiness**. A successful
+callback with an unready backend, changed catalog or mismatched repository
+has its own refusal and cannot publish the selection. A stale/replaced
+provider cannot start a callback, and an active provider cannot withdraw.
+The Python adapter releases its payload-association lock before provider
+I/O and does not replay provider effects upon missing receipts.
+Concrete SQLite catalog transactions, repository access and L3 callbacks
+remain with the provider; the directory does not implement them.
 
 Memory Review's native request-batch contract (ABI 5) owns the accepted
 provider rows, exact legacy digest, source-verification requirement and

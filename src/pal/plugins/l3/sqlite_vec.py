@@ -15,9 +15,11 @@ import math
 import json
 import threading
 from functools import wraps
+from pathlib import Path
 from dataclasses import InitVar, dataclass, field, replace
 from typing import Any
-from pal.memory.backend_contracts import SqliteGenerationPort
+from pal.memory.backend_contracts import (BackendBindingFacts, GenerationBindingFacts,
+                                          GenerationRegistrationFacts, SqliteGenerationPort)
 from pal.memory.storage import MemoryStorage
 
 from pal.foundation import utc_now
@@ -286,6 +288,30 @@ class SQLiteVecL3Plugin:
             raise RuntimeError("Backend has no managed generation catalog")
         return self.repository.catalog
 
+    def catalog_identity(self) -> Path:
+        with self._generation_lock:
+            return self.storage.catalog_path
+
+    def registration_facts(self) -> GenerationRegistrationFacts:
+        with self._generation_lock:
+            catalog = self.storage
+            if self.repository.read_only:
+                selected = catalog.provider_for_generation(self.repository.generation_id)
+            else:
+                _, selected = catalog.committed_binding()
+            return GenerationRegistrationFacts(catalog.catalog_path, selected)
+
+    def backend_binding_facts(self, generation_id: str) -> BackendBindingFacts:
+        with self._generation_lock:
+            return BackendBindingFacts(self.repository.generation_id, self.mounted and self.generation_is_bound(generation_id))
+
+    def binding_facts(self, generation_id: str) -> GenerationBindingFacts:
+        with self._generation_lock:
+            catalog = self.storage
+            current, provider = catalog.committed_binding()
+            return GenerationBindingFacts(catalog.catalog_path, current, provider,
+                                          self.backend_binding_facts(generation_id))
+
     @property
     def profile(self) -> dict[str, str | None]:
         return {"provider_id": self._embedding_provider_id(), "model_name": self._embedding_model_name(),
@@ -344,7 +370,7 @@ class SQLiteVecL3Plugin:
     def bind_generation(self, generation_id: str) -> None:
         with self._generation_lock:
             storage = self.repository.catalog
-            if storage is None or storage.current() != generation_id or storage.active_provider_id() != self.provider_id:
+            if storage is None or storage.committed_binding() != (generation_id, self.provider_id):
                 raise RuntimeError("Backend cannot bind an uncommitted memory generation")
             if storage.generation_profile(generation_id) != self.migration_identity:
                 raise RuntimeError("Backend embedding identity differs from the committed generation")

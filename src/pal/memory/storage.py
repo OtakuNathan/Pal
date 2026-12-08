@@ -135,8 +135,20 @@ class MemoryStorage:
             row = connection.execute("SELECT published_at FROM generations WHERE generation_id=?", (generation_id,)).fetchone()
         return bool(row and row[0])
 
+    def committed_binding(self) -> tuple[str, str]:
+        """One catalog snapshot, never a provider from a different head."""
+        with self.connection() as connection:
+            row = connection.execute(
+                "SELECT h.generation_id,COALESCE(b.provider_id,'sqlite_vec_l3') "
+                "FROM memory_head h LEFT JOIN generation_bindings b ON b.generation_id=h.generation_id "
+                "WHERE h.singleton=1"
+            ).fetchone()
+        if row is None:
+            raise RuntimeError("memory storage has not been initialized or migrated")
+        return str(row[0]), str(row[1])
+
     def active_provider_id(self) -> str:
-        return self.provider_for_generation(self.current())
+        return self.committed_binding()[1]
 
     def provider_for_generation(self, generation_id: str) -> str:
         with self.connection() as connection:

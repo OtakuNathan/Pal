@@ -6936,3 +6936,41 @@ IdentityConfigurationSafety (260 distinct states). Seven focused
 native bootstrap/configuration/identity/control CTests pass.
 The production public entry and remaining domain owner graph are
 still not certified; no live activation or remote CI.
+
+### Native L3 directory consumes coherent provider binding evidence
+
+The general Memory registration/selection path and the native directory
+adapter now depend on the narrow GenerationBindingPort. They consume
+catalog identity, detached registration facts, exact committed binding
+facts and backend readiness rather than accessing a provider's SQLite
+repository or catalog. The SQLite-specific generation migration port
+retains its separate implementation operations. The provider reads the
+catalog head and associated provider in one SQL snapshot and observes
+the returned repository identity and backend readiness under its own
+generation boundary. A failed preliminary registration observation
+withdraws the exact newly published candidate without adopting it.
+
+Native directory ABI 4 (L3Directory contract version 2) now requires
+positive actual backend readiness for a successful exact settlement.
+A changed committed catalog, mismatched repository or unready backend
+each has its own typed refusal; none publishes selection. The original
+generated Binding phase, work token, registration lifetime gate and
+lost-receipt/no-replay behavior remain unchanged. The portable oracle
+keeps the original selection policy, with the same narrowed provider
+observation interface. The stronger native settlement explicitly
+refuses a provider callback that claims success without a ready backend.
+
+Actual rebuilt Portal image advertises ABI 4. Final focused regression
+237 passed, covering provider-only detached boundary, one committed
+catalog snapshot, exact registration compensation, real generation
+swap and maintenance, module lifecycle and memory review. The
+exception-disabled standalone module-roster driver passed CTest and
+unsuppressed Memcheck (all blocks freed, zero memory-access errors,
+three standard descriptors). Generated L3BindingPhase conformance and
+actual TLC pass the two positive models, including L3BindingSafety
+(1,438 distinct states), and eight expected invariant counterexamples
+including the new unready-backend mutant. Contract mypy retains the
+same three unrelated diagnostics in native_logical_state and
+native_file_registry. This does not claim that the full plugin graph
+or production resident entry has been migrated; no live activation or
+remote CI.

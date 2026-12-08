@@ -84,7 +84,7 @@ template <> struct py_backend::converter<::pal::native_v1::memory::BindingReceip
          mount = history_py_detail::integer(PyTuple_GET_ITEM(raw, 2)), payload = history_py_detail::integer(PyTuple_GET_ITEM(raw, 3));
     auto provider = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 4));
     auto generation = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 5));
-    if(!code || *code > 7 || !op || !mount || !payload || !provider || !generation) return {};
+    if(!code || *code > 8 || !op || !mount || !payload || !provider || !generation) return {};
     return Value{static_cast<::pal::native_v1::memory::BindingCode>(*code), *op, *mount, *payload, std::move(*provider), std::move(*generation)};
   }
   static PyObject* to(context_t& ctx, Value value) {
@@ -98,16 +98,18 @@ template <> struct py_backend::converter<::pal::native_v1::memory::BindingSettle
   using Value = ::pal::native_v1::memory::BindingSettlement;
   using Identity = ::pal::native_v1::memory::BindingReceipt;
   static optional<Value> from(context_t& ctx, PyObject* raw) {
-    if(!catalog_py_detail::tuple(raw, 6)) return {};
+    if(!catalog_py_detail::tuple(raw, 7)) return {};
     auto identity = converter<Identity>::from(ctx, PyTuple_GET_ITEM(raw, 0));
     auto* success = PyTuple_GET_ITEM(raw, 1);
     auto provider = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 2));
     auto generation = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 3));
     auto repository = catalog_py_detail::text(ctx, PyTuple_GET_ITEM(raw, 4));
     auto* path = PyTuple_GET_ITEM(raw, 5);
-    if(!identity || !PyBool_Check(success) || !provider || !generation || !repository || !PyBytes_CheckExact(path)) return {};
+    auto* ready = PyTuple_GET_ITEM(raw, 6);
+    if(!identity || !PyBool_Check(success) || !provider || !generation || !repository || !PyBytes_CheckExact(path) || !PyBool_Check(ready)) return {};
     return Value{std::move(*identity),   success == Py_True,     std::move(*provider),
-                 std::move(*generation), std::move(*repository), std::string(PyBytes_AS_STRING(path), static_cast<std::size_t>(PyBytes_GET_SIZE(path)))};
+                 std::move(*generation), std::move(*repository), std::string(PyBytes_AS_STRING(path), static_cast<std::size_t>(PyBytes_GET_SIZE(path))),
+                 ready == Py_True};
   }
 };
 }

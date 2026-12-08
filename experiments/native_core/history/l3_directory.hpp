@@ -35,7 +35,7 @@ struct GenerationDecision {
 };
 
 using BindingPhase = jacquard::L3BindingPhase;
-enum class BindingCode { ok, invalid, busy, stale, exhausted, foreign_owner, catalog_changed, effect_mismatch };
+enum class BindingCode { ok, invalid, busy, stale, exhausted, foreign_owner, catalog_changed, effect_mismatch, backend_unready };
 struct BindingBegin {
   CommittedGenerationFacts facts;
   std::uint64_t mount, payload;
@@ -50,6 +50,7 @@ struct BindingSettlement {
   BindingReceipt identity;
   bool success;
   std::string catalog_provider, catalog_generation, repository_generation, catalog_path;
+  bool backend_ready;
 };
 inline std::optional<BindingPhase::State> binding_target(BindingPhase::State source, BindingPhase::Event event) noexcept {
   auto edges = BindingPhase::edges();
@@ -181,6 +182,7 @@ public:
       if(value.catalog_path != pending_->catalog_path || value.catalog_provider != pin.provider || value.catalog_generation != pin.generation)
         status = BindingCode::catalog_changed;
       else if(value.repository_generation != pin.generation) status = BindingCode::effect_mismatch;
+      else if(!value.backend_ready) status = BindingCode::backend_unready;
     }
     auto commit = value.success && status == BindingCode::ok;
     auto next = binding_target(phase_, commit ? BindingPhase::Event::Commit : BindingPhase::Event::Abort);

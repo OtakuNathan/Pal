@@ -54,9 +54,10 @@ def main() -> int:
         for name, old, new, invariant in (
             ('stale_operation', " /\\ attempt'=operation", '', 'SettlementExact'),
             ('stale_mount', " /\\ attemptMount'=pin", '', 'SettlementExact'),
-            ('failed_callback', "IF success' /\\ catalogOK' /\\ repositoryOK'", "IF catalogOK' /\\ repositoryOK'", 'CommitEvidence'),
-            ('changed_catalog', "IF success' /\\ catalogOK' /\\ repositoryOK'", "IF success' /\\ repositoryOK'", 'CommitEvidence'),
-            ('wrong_repository', "IF success' /\\ catalogOK' /\\ repositoryOK'", "IF success' /\\ catalogOK'", 'CommitEvidence'),
+            ('failed_callback', "IF success' /\\ catalogOK' /\\ repositoryOK' /\\ backendOK'", "IF catalogOK' /\\ repositoryOK' /\\ backendOK'", 'CommitEvidence'),
+            ('changed_catalog', "IF success' /\\ catalogOK' /\\ repositoryOK' /\\ backendOK'", "IF success' /\\ repositoryOK' /\\ backendOK'", 'CommitEvidence'),
+            ('wrong_repository', "IF success' /\\ catalogOK' /\\ repositoryOK' /\\ backendOK'", "IF success' /\\ catalogOK' /\\ backendOK'", 'CommitEvidence'),
+            ('unready_backend', "IF success' /\\ catalogOK' /\\ repositoryOK' /\\ backendOK'", "IF success' /\\ catalogOK' /\\ repositoryOK'", 'CommitEvidence'),
             ('busy_withdrawal', ' /\\ state="Idle" /\\ mount#0 /\\ mount\'=0', " /\\ mount#0 /\\ mount'=0", 'PendingExact'),
             ('wrong_selection', 'IF event\'="Commit" THEN target ELSE selected', 'IF event\'="Commit" THEN 0 ELSE selected', 'SelectionExact'),
         ):

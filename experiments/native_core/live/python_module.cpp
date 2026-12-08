@@ -173,7 +173,7 @@ class L3Directory {
   }
 
 public:
-  explicit L3Directory(unsigned version) : valid_(version == 1), access_(lease::access::make_rw<lease::access::shared>(value_)) {}
+  explicit L3Directory(unsigned version) : valid_(version == 2), access_(lease::access::make_rw<lease::access::shared>(value_)) {}
   Receipt claim(::pal::native_v1::kernel::ModuleClaim value) {
     if(!caller()) return {Code::foreign_owner};
     if(!valid_) return {Code::invalid};
@@ -1736,7 +1736,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "EXECUTION_CATALOG_PRESENTATION_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "TURN_STAGNATION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "TURN_STAGNATION_AUTHORED_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "TURN_STAGNATION_ACCEPTED_ENABLED", payload_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "L3_DIRECTORY_ENABLED", 3) != 0 || PyModule_AddIntConstant(object, "MODULE_ROSTER_ENABLED", 1) != 0 ||
+       PyModule_AddIntConstant(object, "L3_DIRECTORY_ENABLED", 4) != 0 || PyModule_AddIntConstant(object, "MODULE_ROSTER_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "MODULE_BACKGROUND_GATE_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "PORT_ROSTER_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "MODULE_PUBLICATION_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "MODULE_LIFECYCLE_DIRECTORY_ENABLED", 1) != 0 ||
        PyModule_AddIntConstant(object, "PROMPT_FRAGMENT_REGISTRY_ENABLED", 1) != 0 || PyModule_AddIntConstant(object, "FROZEN_TOOL_SURFACE_ENABLED", 1) != 0 ||

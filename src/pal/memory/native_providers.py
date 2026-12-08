@@ -11,6 +11,7 @@ from pathlib import Path
 import os
 from typing import Protocol, cast
 
+from pal.memory.backend_contracts import GenerationBindingPort
 from pal.memory.contracts import L3ProviderPort, L3ProviderResolver
 from pal.memory.repository import L3ProviderSelector
 from pal.shared.registration import RegistrationKey
@@ -20,7 +21,7 @@ Receipt = tuple[int, int, int]
 View = tuple[int, tuple[tuple[str, int, int], ...]]
 BindingReceipt = tuple[int, int, int, int, str, str]
 BindingBegin = tuple[str, str, str, str, int, int, bytes]
-BindingSettlement = tuple[BindingReceipt, bool, str, str, str, bytes]
+BindingSettlement = tuple[BindingReceipt, bool, str, str, str, bytes, bool]
 
 
 class _Directory(Protocol):
@@ -117,11 +118,11 @@ class NativeL3ProviderSelector(L3ProviderSelector):
 class NativeL3PluginRegistry:
     def __init__(self, module: object) -> None:
         native = cast(_Module, module)
-        if (getattr(native, "L3_DIRECTORY_ENABLED", 0) != 3
+        if (getattr(native, "L3_DIRECTORY_ENABLED", 0) != 4
                 or not all(callable(getattr(native, name, None)) for name in ("L3Directory", "L3CatalogIdentity"))):
             raise RuntimeError("native L3 directory/catalog contract unavailable")
         self._module = native
-        self._owner = native.L3Directory(1)
+        self._owner = native.L3Directory(2)
         self._payloads: dict[int, L3ProviderPort] = {}
         self._next_payload = 1
         self._binding_lock = RLock()
@@ -142,11 +143,12 @@ class NativeL3PluginRegistry:
             raise RuntimeError("L3 selection requires a committed memory generation")
         if code != 0:
             reason = {2: "busy", 3: "stale", 4: "exhausted", 5: "foreign owner",
-                      6: "catalog changed", 7: "repository binding mismatch"}.get(code, f"code={code}")
+                      6: "catalog changed", 7: "repository binding mismatch",
+                      8: "backend not ready"}.get(code, f"code={code}")
             raise RuntimeError(f"native L3 generation binding refused: {reason}")
 
     def _abort_binding(self, identity: BindingReceipt) -> None:
-        result = self._owner.settle_binding((identity, False, "", "", "", b""))
+        result = self._owner.settle_binding((identity, False, "", "", "", b"", False))
         self._check_binding(result)
         if result != identity:
             raise RuntimeError("native L3 abort receipt mismatch")
@@ -186,24 +188,20 @@ class NativeL3PluginRegistry:
             provider = self._resolve(mount, payload)
         if provider is None:
             raise KeyError(f"unknown l3 provider: {provider_id}")
-        port = provider.generation_port
+        port: GenerationBindingPort | None = provider.generation_port
         if port is None:
             raise RuntimeError("L3 selection requires a committed memory generation")
-        catalog = port.storage
-        current = catalog.current()
-        active = catalog.active_provider_id() if current == generation_id else ""
-        identity = self._begin_binding((provider_id, generation_id, active, current, mount,
-                                        payload, os.fsencode(catalog.catalog_path)))
+        facts = port.binding_facts(generation_id)
+        identity = self._begin_binding((provider_id, generation_id, facts.catalog_provider,
+                                        facts.catalog_generation, mount, payload, os.fsencode(facts.catalog_path)))
         try:
             port.bind_generation(generation_id)
             # Observe the actual returned repository and catalog after the
             # callback. A successful callback alone does not prove selection.
-            repository = port.repository
-            catalog = port.storage
-            current = catalog.current()
-            active = catalog.active_provider_id() if current == generation_id else ""
-            result = self._owner.settle_binding((identity, True, active, current,
-                                                 repository.generation_id, os.fsencode(catalog.catalog_path)))
+            facts = port.binding_facts(generation_id)
+            result = self._owner.settle_binding((identity, True, facts.catalog_provider, facts.catalog_generation,
+                                                 facts.backend.repository_generation, os.fsencode(facts.catalog_path),
+                                                 facts.backend.ready))
             self._check_binding(result)
             if result != identity:
                 raise RuntimeError("native L3 binding settlement receipt mismatch")

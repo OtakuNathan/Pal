@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 
 from pal.foundation import HeatPolicy, HeatStateMachine, utc_now
 from pal.memory.compaction_candidate import CompactionCandidate
+from pal.memory.backend_contracts import GenerationBindingPort
 from pal.memory.contracts import (
     OpeningInput, OpeningPublishedError, RegisteredOpeningOwner, RegisteredInterjectionPrefix, StandaloneRequestSeedOwner, NativeControlHistoryOwner,
     DEFAULT_GHOST_TTL,
@@ -451,10 +452,11 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
             raise RuntimeError("L3 provider selector is unavailable")
         self.validate_l3_provider(provider, module_id=f"l3.{provider.provider_id}")
         self.providers.register(provider)
-        port = provider.generation_port
+        port: GenerationBindingPort | None = provider.generation_port
         if port is not None:
             try:
-                self._l3_catalog.record(port.repository.catalog.catalog_path)
+                facts = port.registration_facts()
+                self._l3_catalog.record(facts.catalog_path)
             except BaseException as primary:
                 # A changed catalog must not leave a newly published
                 # candidate behind. Withdraw only this exact registration.
@@ -463,8 +465,7 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
                 except BaseException as cleanup:
                     primary.add_note(f"L3 registration rollback failed: {cleanup}")
                 raise
-            generation = port.repository.generation_id if port.repository.read_only else port.repository.catalog.current()
-            selected = port.repository.catalog.provider_for_generation(generation)
+            selected = facts.selected_provider
         else:
             selected = provider.provider_id
         try:
@@ -493,38 +494,35 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
             self.providers.bind_generation(provider_id, generation_id)
             return
         provider = self.providers.require(provider_id)
-        port = provider.generation_port
+        port: GenerationBindingPort | None = provider.generation_port
         selector = self.l3_selector
         if port is None or selector is None:
             raise RuntimeError("L3 selection requires a committed memory generation")
-        catalog = port.repository.catalog
-        current = catalog.current()
-        # Preserve the original I/O short-circuit for a mismatched generation.
-        # The final decision comes from the selected identity owner.
-        active = catalog.active_provider_id() if current == generation_id else ""
-        if not selector.is_committed(provider_id, generation_id, catalog_provider=active,
-                                     catalog_generation=current):
+        facts = port.binding_facts(generation_id)
+        if not selector.is_committed(provider_id, generation_id, catalog_provider=facts.catalog_provider,
+                                     catalog_generation=facts.catalog_generation):
             raise RuntimeError("L3 selection requires a committed memory generation")
         port.bind_generation(generation_id)
         selector._adopt(provider_id)
 
     def is_l3_generation_bound(self, provider_id: str, generation_id: str) -> bool:
         provider = self.providers.get(provider_id)
-        if provider is None or not provider.mounted or provider.generation_port is None:
+        if provider is None or not provider.mounted:
             return False
-        port = provider.generation_port
-        repository_generation = port.repository.generation_id
-        backend_ready = port.generation_is_bound(generation_id)
+        port: GenerationBindingPort | None = provider.generation_port
+        if port is None:
+            return False
+        facts = port.backend_binding_facts(generation_id)
         selector = self.l3_selector
         return selector is not None and selector.is_bound(
-            provider_id, generation_id, repository_generation=repository_generation,
-            backend_ready=backend_ready)
+            provider_id, generation_id, repository_generation=facts.repository_generation,
+            backend_ready=facts.ready)
 
     def validate_l3_provider(self, provider: L3ProviderPort, *, module_id: str) -> None:
         self.providers.validate(provider, module_id=module_id)
-        port = provider.generation_port
+        port: GenerationBindingPort | None = provider.generation_port
         if port is not None:
-            self._l3_catalog.validate(port.repository.catalog.catalog_path)
+            self._l3_catalog.validate(port.catalog_identity())
 
     def unregister_l3_provider(self, provider: L3ProviderPort) -> None:
         self.providers.unregister(provider)
