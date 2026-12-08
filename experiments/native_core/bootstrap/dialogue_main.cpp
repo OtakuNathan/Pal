@@ -520,8 +520,16 @@ int run_dialogue(std::string root, std::string manifest) {
             if(!emit({{"event", "refused"}, {"reason", "identity_profile"}})) return 1;
             continue;
           }
-          auto step = consumer.finish(
-              owner, owner.compact({*id, *now, args.empty() ? "UTC" : args[0], generation, policy(cfg), limits(cfg), static_cast<std::uint32_t>(compact_ms)}));
+          std::optional<ir::MessageBatch> successor;
+          if(identity.persisted()) {
+            auto observed = owner.epoch();
+            auto* epoch = std::get_if<prompt::EpochObservation>(&observed);
+            if(!epoch) return error("epoch");
+            successor = fixed_prompt(epoch->epoch, IdentitySource::contributions(*profile, true));
+            if(!successor) return error("fixed_prompt");
+          }
+          auto step = consumer.finish(owner, owner.compact({*id, *now, args.empty() ? "UTC" : args[0], generation, policy(cfg), limits(cfg),
+                                                            static_cast<std::uint32_t>(compact_ms), std::move(successor)}));
           if(!step) return error("compact_wait");
           if(auto* refused = std::get_if<DialogueFault>(&*step)) {
             if(!emit({{"event", "compact_refused"}, {"fault", fault_json(*refused)}})) return 1;

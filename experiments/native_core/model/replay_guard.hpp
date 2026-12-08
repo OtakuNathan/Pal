@@ -106,6 +106,19 @@ inline bool window_schema(ir::Replay const& replay) {
   return replay.shape.value == "openai_response" && marker != replay.payload.end() && marker->is_object() && marker->contains("version") &&
          marker->at("version") == 1 && has_text(*marker, "origin") && output != replay.payload.end() && window_output(*output);
 }
+inline bool ordinary_fixed_input(ir::FrozenInput const& prefix) {
+  if(!prefix) return false;
+  for(auto slice : prefix->slices())
+    for(auto message : slice.messages()) {
+      if((message.role != ir::Role::system && message.role != ir::Role::developer) || message.prompt_region != ir::Region::stable_system ||
+         message.instruction_scope != ir::Scope::persistent || message.state != ir::State::complete || message.replay || !message.valid_model_controls() ||
+         message.has_effort_update() || message.continuity_start())
+        return false;
+      for(auto const& part : message.parts)
+        if(!std::holds_alternative<ir::Text>(part)) return false;
+    }
+  return true;
+}
 inline bool ordinary_compact_source(ir::FrozenInput const& prefix) {
   if(!prefix || !prefix->count) return false;
   for(auto slice : prefix->slices())

@@ -36,7 +36,7 @@ def main() -> int:
         command = [sys.executable, tool, "check", "--module", module, "--jar", jar,
                    "--output", output / name, "--workers", "1", "--heap", "256m", "--timeout", "60"]
         if support:
-            command += ["--support-module", phase]
+            command += ["--support-module", phase if support is True else support]
         if invariant:
             command += ["--kind", "mutant", "--expect-invariant", invariant]
         run(*command)
@@ -167,6 +167,34 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, True, invariant)
+        # Verify the actual generated model-host compact phase as well
+        # for the new standalone fixed-successor identity invariant.
+        compact_phase = SPEC / "CompactAdmissionPhase.tla"
+        compact_emitter = work / "compact-phase"
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{SPEC.parent / 'model'}",
+            '-DSM_DEF="compact_admission_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", compact_emitter)
+        run(sys.executable, tool, "generate", "--emitter", compact_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Complete", "Refused"}')
+        check(compact_phase, "compact_phase")
+        for name in ("CompactAdmissionSafety", "CompactEvidenceSafety", "CompactCountOwnership", "CompactPhysicalJoinSafety"):
+            check(SPEC / f"{name}.tla", name, compact_phase)
+        fixed = SPEC / "CompactFixedSuccessorSafety.tla"
+        check(fixed, "fixed_successor", compact_phase)
+        source = fixed.read_text()
+        for name, before, after, invariant in (
+            ("fixed_wrong_start", r"/\ offered=fixed /\ claimed'=offered", r"/\ claimed'=offered", "ExactStart"),
+            ("fixed_wrong_successor", r"/\ preamble=fixed /\ built'=preamble", r"/\ built'=preamble", "ExactSuccessor"),
+            ("fixed_wrong_count", r"/\ receipt=built /\ counted'=receipt", r"/\ counted'=receipt", "ExactCount"),
+            ("fixed_early_count", r"/\ joined /\ counted#0", r"/\ TRUE", "PublicationAfterCount"),
+        ):
+            assert source.count(before) == 1
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / fixed.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, compact_phase, invariant)
     return 0
 
 

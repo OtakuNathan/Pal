@@ -98,7 +98,7 @@ inline std::variant<std::string, Failure> compact_seed_identity() {
 }
 // Reuse the retained semantic batches; only the new continuity seed is authored.
 inline ir::Result<ir::RequestRef> build_successor(ir::RequestRef base, bool pending, replay::CompactMarkerPin marker, replay::CompactOutputPin output,
-                                                  std::string identity) {
+                                                  std::string identity, ir::FrozenInput fixed = {}) {
   if(!base || !base->messages || !marker.value || !output.value) return ir::Error{ir::ErrorKind::schema, "missing native compact successor base"};
   ir::Json payload{{"_pal_compaction", ir::Json::object()}};
   if(auto error = replay::attach_compact_payload(payload, *output.value, {}, marker, marker.value->endpoint, marker.value->model)) return *error;
@@ -113,7 +113,20 @@ inline ir::Result<ir::RequestRef> build_successor(ir::RequestRef base, bool pend
   if(auto* error = std::get_if<ir::Error>(&created)) return *error;
   auto seed = std::get<ir::MessageBatch>(std::move(created));
   ir::Request next{seed, base->tools, base->policy, base->model_hint, base->logical_scope_id, base->request_instructions};
-  if(!pending) return ir::NativeValues::seal_request(std::move(next));
+  if(!pending) {
+    // The independent resident owns prospective fixed instructions.
+    // Count the real successor including them. Shape encoding alone
+    // determines whether the marker covers and suppresses that prefix.
+    if(fixed) {
+      auto inserted = ir::NativeValues::splice_input(fixed, fixed->count, std::move(seed));
+      if(auto* error = std::get_if<ir::Error>(&inserted)) return *error;
+      auto empty = ir::NativeValues::seal_messages({});
+      if(auto* error = std::get_if<ir::Error>(&empty)) return *error;
+      next.messages = std::get<ir::MessageBatch>(std::move(empty));
+      next.frozen_input = std::get<ir::FrozenInput>(std::move(inserted));
+    }
+    return ir::NativeValues::seal_request(std::move(next));
+  }
 
   auto frozen = base->frozen_input;
   if(!frozen) {

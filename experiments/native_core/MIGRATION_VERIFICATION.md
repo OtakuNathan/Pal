@@ -9106,3 +9106,46 @@ SONAME 129 (additive native port symbols).
   Host/image/IR ABI unchanged. Identity DB reads are synchronous
   cold/control operations in this private CLI; no production graph,
   channel integration or release acceptance is inferred.
+
+### Exact fixed successor for native opaque Compact (host SO 139)
+
+- Bound no-pending-R opaque Compact now retains the exact detached
+  prospective fixed input in preparation/seed/attempt and verifies
+  both source and successor identities. Source uses the old committed
+  preamble. Successor verification splices the new opaque marker
+  onto the retained prospective fixed range; shape encoding suppresses
+  only unchanged covered fixed items. No handwritten phase or change
+  to the shape/image/IR ABI. Bound attempts refuse legacy public manual
+  begin and direct effects from preparation, including before startup.
+- Actual model host fixture: missing/nonfixed successor refused;
+  same-content independently sealed successor and replaced source
+  refused; changed fixed body appears in the successor count while
+  unchanged fixed body is suppressed. Existing explicit settlement
+  and refusal paths retained.
+- Actual independent v2 CLI loopback fixture: a persisted persona
+  change while the old epoch is fixed, opaque Compact with changed
+  successor, explicit successor-count refusal and retry. The verified
+  successor input exactly equals the next actual generation prefix
+  after restart (with unchanged persisted profile data); old prefix
+  remains after failed compaction and no original daily message ID
+  is duplicated. Durable retention of the accepted prospective
+  preamble against an intervening profile edit is a separate gate.
+- Final independent exception-disabled Release: 23 dialogue/prompt/
+  policy pytest, 6 bound opaque model-host pytest, 6 CTest. Rich
+  rebuilt ABI 139 edge: 409 focused model pytest and 16 pinned
+  portable legacy compaction differential cases. No skips.
+- Generated DialoguePhase and CompactAdmissionPhase relation
+  conformance, pinned actual TLC: 13 safe models, 32 expected mutants.
+  The new abstract fixed-successor model checks exact start, build,
+  joined count identity and publication after count; C++ fixtures
+  verify real typed pin/receipt guards.
+- Unsuppressed Memcheck 4 actual CLI processes and 3 model-host driver
+  processes: zero definite, indirect or possible lost bytes, zero
+  memory access errors. Independent CLI links host 139, IR 32 and
+  no libpython. SHA256 CLI
+  e51986e5de12215eba74c0ea073593cf48901c6749225c650fbfcb8bf822e442;
+  model host driver
+  5d261942bff28a91a9697bb5217c0cd49991b8c0b69f2b7b1731afc94a386ea6;
+  dialogue driver
+  389da600bb71aaf256b585339907659864c474d9ebdc07cf50d79308fd588586.
+  No production activation or full production graph acceptance.

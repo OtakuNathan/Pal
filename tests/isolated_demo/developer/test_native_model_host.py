@@ -1427,6 +1427,7 @@ def test_standalone_logical_retry_pins_original_model_and_joins_carriers(mode):
 
 @pytest.mark.parametrize("mode,paths", [
     ("success", ["input_tokens", "compact", "input_tokens"]),
+    ("changed", ["input_tokens", "compact", "input_tokens"]),
     ("source", ["input_tokens"]),
     ("submit", ["input_tokens", "compact"]),
     ("output", ["input_tokens", "compact"]),
@@ -1495,13 +1496,15 @@ def test_standalone_bound_opaque_compact_program(mode, paths, tmp_path):
         assert [p for p, _ in seen] == ["/v1/responses/" + path for path in paths]
         assert all(body["model"] == "offline" and not body.get("tools") for _, body in seen)
         assert "ordinary fixture question" in json.dumps(seen[0][1]) and "ordinary fixture answer" in json.dumps(seen[0][1])
-        if mode == "success":
+        if mode in ("success", "changed"):
             receipt = json.loads(result.stdout)
             assert receipt["output"] == output
             assert receipt["marker"]["input_token_upper_bound"] == 41
             assert "fixed native preamble" in json.dumps(receipt["prefix"])
             assert "SYNTHETIC_OPAQUE_" in json.dumps(seen[2][1])
             assert "ordinary fixture answer" not in json.dumps(seen[2][1])
+            assert "fixed native preamble" not in json.dumps(seen[2][1])
+            assert ("new native preamble" in json.dumps(seen[2][1])) == (mode == "changed")
         else:
             assert json.loads(result.stdout)["failed"]
     finally:

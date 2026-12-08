@@ -26,8 +26,9 @@ public:
     auto binding = std::move(*selected.binding);
     if(binding.endpoint != policy.endpoint || binding.digest != policy.digest || binding.generation != policy.generation || policy.persist ||
        !limits.catalogue_owned || limits.verify || run.empty() || !ir::valid_utf8(run) || run.find('\0') != run.npos || !source.source.wire ||
-       !source.source.raw || source.source.wire->count != source.source.ids.size() || !source.successor.value ||
-       source.successor.value->ids.size() != source.source.leading)
+       !source.source.raw || source.source.wire->count != source.source.ids.size() || !source.successor.value || !source.successor.value->wire ||
+       source.successor.value->wire->count != source.successor.value->ids.size() || source.successor.value->ids.size() != source.successor.value->leading ||
+       !model::replay::ordinary_fixed_input(source.successor.value->wire))
       return h::TableOutcome{h::TableCode::invalid, "opaque compact requires exact idle frozen L with no pending R"};
     auto scope = "compact:" + run;
     ir::Policy surface;
@@ -39,6 +40,7 @@ public:
     model::HostCataloguePreparation input{std::move(policy), {std::move(budget), limits}, false, true, true, true};
     input.require_active_route = true;
     input.opaque_checkpoint = true;
+    input.opaque_successor = source.successor.value->wire;
     return OpaqueCompactProjection(std::move(binding), source.source.wire, std::move(input));
   }
   [[nodiscard]] model::HostCataloguePreparation preparation() const { return preparation_; }
@@ -51,8 +53,8 @@ public:
     auto seed = std::move(*receipt.prepared->input);
     if(!timeout || !seed.catalog || seed.catalog->owner != binding_.owner || seed.catalog->generation != binding_.generation ||
        seed.catalog->endpoint != binding_.endpoint || seed.catalog->digest != binding_.digest || seed.endpoint != binding_.endpoint ||
-       seed.opaque_prefix != prefix_ || seed.semantic_prefix || seed.active_input || !seed.right || !ir::tool_definitions(seed.right->tools).empty() ||
-       seed.right->policy.tool_choice != "none")
+       seed.opaque_prefix != prefix_ || seed.opaque_successor != preparation_.opaque_successor || seed.semantic_prefix || seed.active_input || !seed.right ||
+       !ir::tool_definitions(seed.right->tools).empty() || seed.right->policy.tool_choice != "none")
       return m::host_failure(m::FailureKind::invalid_request, m::Extent::not_submitted, "opaque compact measured binding changed");
     m::CountProjection layout{0, "", {}};
     layout.detached = prefix_;

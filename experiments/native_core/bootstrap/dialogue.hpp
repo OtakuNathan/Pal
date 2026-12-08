@@ -136,6 +136,7 @@ struct DialogueCompactInput {
   model::policy::Request policy;
   model::budget::Limits limits;
   std::uint32_t timeout_ms;
+  std::optional<ir::MessageBatch> fixed_after_compact{};
 };
 struct DialogueCompactReport {
   std::string run;

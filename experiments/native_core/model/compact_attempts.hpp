@@ -12,7 +12,7 @@ class Attempts {
     std::string endpoint;
     std::optional<replay::CatalogBinding> catalogue;
     ir::RequestRef::Identity source;
-    ir::FrozenInput opaque_prefix;
+    ir::FrozenInput opaque_prefix, opaque_successor;
     Admission admission;
     std::optional<CountTerms> active;
     std::uint64_t physical = 0; // exact HostStream carrier, cleared only at physical join/refusal
@@ -36,7 +36,7 @@ class Attempts {
     }
     Entry(CompactStart input)
         : endpoint(std::move(input.seed.endpoint)), catalogue(std::move(input.seed.catalog)), source(input.seed.right.identity()),
-          opaque_prefix(input.seed.opaque_prefix),
+          opaque_prefix(input.seed.opaque_prefix), opaque_successor(input.seed.opaque_successor),
           admission({input.seed.compact_facts.window}, {input.seed.compact_facts.maximum}, {input.seed.compact_facts.standard}, input.pending, input.tail),
           has_pending(input.pending), route(std::move(input.replay)), base(route ? marker_base(input.seed.right->policy.thinking_level) : std::nullopt) {
       retain_context(input.seed);
@@ -56,7 +56,9 @@ class Attempts {
 public:
   explicit Attempts(std::size_t capacity) : capacity_(capacity) {}
   CompactStarted begin(CompactStart input) {
-    if(!input.seed.right || input.seed.endpoint.empty()) return stale();
+    if(!input.seed.right || input.seed.endpoint.empty() || bool(input.seed.opaque_prefix) != bool(input.seed.opaque_successor) ||
+       (input.seed.opaque_successor && (input.pending || input.tail || !replay::ordinary_fixed_input(input.seed.opaque_successor))))
+      return stale();
     if(input.replay && (input.replay->model.empty() || input.replay->origin.empty() || input.replay->adapter.empty() || !input.replay->decimals ||
                         !input.seed.right->model_hint || *input.seed.right->model_hint != input.replay->model))
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "compact replay route does not match measured source");
@@ -68,8 +70,14 @@ public:
 
   [[nodiscard]] bool matches_native_source(AttemptId id, budget::GenerateSeed const& seed) const noexcept {
     auto found = entries_.find(id.value);
-    return found != entries_.end() && seed.opaque_prefix && seed.opaque_prefix == found->second.opaque_prefix && seed.right &&
-           found->second.source.matches(seed.right) && seed.endpoint == found->second.endpoint && same_catalogue(seed.catalog, found->second.catalogue);
+    return found != entries_.end() && seed.opaque_prefix && seed.opaque_prefix == found->second.opaque_prefix &&
+           seed.opaque_successor == found->second.opaque_successor && seed.right && found->second.source.matches(seed.right) &&
+           seed.endpoint == found->second.endpoint && same_catalogue(seed.catalog, found->second.catalogue);
+  }
+
+  [[nodiscard]] bool native_owned(AttemptId id) const noexcept {
+    auto found = entries_.find(id.value);
+    return found != entries_.end() && bool(found->second.opaque_prefix);
   }
 
   ProgramEffect program_effect(AttemptId id) const noexcept {
@@ -100,7 +108,9 @@ public:
        !entry.admission.awaits(stage))
       return stale();
     if(entry.route && (!seed.right->model_hint || *seed.right->model_hint != entry.route->model)) return stale();
-    if(stage == CountStage::source && (!entry.source.matches(seed.right) || entry.opaque_prefix != seed.opaque_prefix)) return stale();
+    if(stage == CountStage::source &&
+       (!entry.source.matches(seed.right) || (entry.opaque_prefix != seed.opaque_prefix || entry.opaque_successor != seed.opaque_successor)))
+      return stale();
     if(stage == CountStage::pending) {
       entry.pending.emplace(seed.right.identity());
       entry.retain_context(seed);
@@ -145,7 +155,9 @@ public:
       return {refused};
     bool source = operation == OwnedOp::describe_source;
     if(source) {
-      if(entry.source_described || !entry.source.matches(seed.right) || entry.opaque_prefix != seed.opaque_prefix) return {refused};
+      if(entry.source_described || !entry.source.matches(seed.right) ||
+         (entry.opaque_prefix != seed.opaque_prefix || entry.opaque_successor != seed.opaque_successor))
+        return {refused};
       entry.source_described = true;
       if(entry.has_pending) {
         if(entry.route) entry.evidence.emplace(std::move(evidence));
@@ -170,7 +182,8 @@ public:
     if(found == entries_.end()) return {Action::refused, 0, "Compact admission received an out-of-order receipt"};
     auto& entry = found->second;
     if(entry.active || entry.submitting || entry.physical || !entry.source_described || seed.endpoint != entry.endpoint ||
-       !same_catalogue(entry.catalogue, seed.catalog) || !entry.source.matches(seed.right) || entry.opaque_prefix != seed.opaque_prefix)
+       !same_catalogue(entry.catalogue, seed.catalog) || !entry.source.matches(seed.right) ||
+       (entry.opaque_prefix != seed.opaque_prefix || entry.opaque_successor != seed.opaque_successor))
       return {Action::refused, 0, "Compact admission received an out-of-order receipt"};
     if(entry.route && !entry.marker.value) return {Action::refused, 0, "native compact marker unavailable"};
     auto step = entry.admission.submission_target();
@@ -223,7 +236,8 @@ public:
       return stale();
     auto identity = compact_seed_identity();
     if(auto* failure = std::get_if<Failure>(&identity)) return std::move(*failure);
-    auto built = build_successor(entry.successor_base, entry.has_pending, entry.marker, entry.output, std::move(std::get<std::string>(identity)));
+    auto built = build_successor(entry.successor_base, entry.has_pending, entry.marker, entry.output, std::move(std::get<std::string>(identity)),
+                                 entry.opaque_successor);
     if(auto* error = std::get_if<ir::Error>(&built)) {
       auto failure = host_failure(FailureKind::invalid_request, Extent::not_submitted, std::string(error->diagnostic));
       failure.ir_error = error->kind;

@@ -535,3 +535,19 @@ persona and a target fixed-budget overflow after durable compact.
 Existing opaque replay keeps its shape-owned suppression of plaintext
 fixed instructions; adopting a new profile in a purely opaque provider
 window is not verified as a provider-visible refresh by these tests.
+
+### Exact opaque fixed successor
+
+Normal explicit Compact now supplies the prospective fixed identity
+batch to the readonly capture when using persisted identity. Source
+capture still uses the original committed preamble. The model owner
+retains and verifies that fixed-only successor independently of L,
+and counts it together with the new opaque window. Unchanged fixed
+items may be suppressed by the Responses shape, whereas changed fixed
+items must remain in the measured successor. The private fixture checks
+the exact count input against the real next generation prefix including
+restart and failure followed by explicit retry. This verifies changed
+persona visibility on the same opaque shape when the accepted profile
+is unchanged after Compact; durable retention of a prospective profile
+when the DB is edited between Compact and the next cold turn is still
+a separate persistence obligation.

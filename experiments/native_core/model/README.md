@@ -1839,3 +1839,24 @@ compact attempt or a model selection token. The ordinary model policy,
 shape SO and access mechanisms continue to supply the actual request.
 The Dialogue owner alone composes the durable compact receipt and fresh
 target assessment before the original selection CAS. Image ABI is unchanged.
+
+### Fixed successor seal for native opaque Compact (host SO 139)
+
+Catalogue preparation for the standalone bound no-pending-R program
+requires a second exact frozen input containing only persistent
+system/developer text. The attempt retains that seal independently
+of the original source. The retained seed, source-count and description/
+submission guards check both identities. The bound program owns the
+attempt from catalogue preparation, not only after its start; legacy
+direct compact effects and public manual begin cannot drive that route.
+The existing authorized Compact admission and carrier state machines
+do not change.
+
+The model-side successor builder uses the retained fixed range and
+the actual validated opaque result. The Responses shape compares the
+marker-covered source preamble with that range: unchanged items are
+suppressed, changed items retained. No second JSON codec or provider
+logic is introduced outside the shape. The measured successor's exact
+request pin and joined count still determine the finalized bound. Legacy
+pending-R and detached replay comparison remain distinct. Image/IR ABI
+are unchanged.

@@ -4500,3 +4500,37 @@ separate behavior to verify, not a claimed success.
 No new transition topology, tool surface, production activation
 or host/image ABI change. The full production owner graph and
 whole-release acceptance remain open.
+
+### Opaque Compact counts the actual prospective fixed successor
+
+Follow-up to the persisted Identity composition: the bound native opaque
+program previously built its no-pending-R successor from the marker
+alone. The next preamble was in the Prompt capture but discarded before
+the model attempt. This meant that a changed persona could add fixed
+wire items after the supposedly validated successor count.
+
+The independent compact owner now captures two detached native inputs:
+the immutable current L (with current preamble) and the prospective
+fixed successor (from the same accepted Identity candidate). The
+latter must contain only ordinary persistent system/developer text,
+not pending R. Both pins are retained by the catalogue preparation,
+seed and compact attempt (host SO 139). Replacing either pin, including
+an equivalent independently sealed fixed input, is refused before
+submission. Bound opaque attempts originate only from catalogue
+preparation; old direct compact-effect entrypoints refuse those
+attempts even before the bound program starts.
+
+The no-pending-R successor builder splices the validated opaque marker
+onto the retained prospective fixed range. The shape decides which
+ordinary items are covered by the original marker, exactly as on the
+next actual generation. The unchanged fixed prefix is suppressed; a
+changed fixed prefix remains in the verified count wire. The existing
+source/submit/successor physical receipts and failure settlement are
+unchanged. Failed successor count leaves the original history and
+profile selected. Tests compare the actual count input with the next
+generation prefix, including across process restart with unchanged
+profile data, and check changed profile on the same opaque shape.
+The next separate persistence obligation is to retain the accepted
+prospective preamble across a profile database edit between successful
+Compact and the next cold turn/restart; the CLI currently reloads
+identity at startup. No production activation or full graph acceptance.

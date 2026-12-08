@@ -2270,7 +2270,9 @@ public:
                              describe_compact_input(std::move(*pending), id, compact::OwnedOp::describe_pending, std::move(done));
                            });
   }
-  bool compact_program_owned(compact::AttemptId id) const noexcept { return compact_programs_.contains(id.value); }
+  bool compact_program_owned(compact::AttemptId id) const noexcept {
+    return compact_programs_.contains(id.value) || streams_.read([id](HostStreams const& streams) { return streams.compacts.native_owned(id); });
+  }
   compact::ProgramEffect compact_effect(compact::AttemptId id) const noexcept {
     return streams_.read([id](HostStreams const& streams) { return streams.compacts.program_effect(id); });
   }
@@ -2436,10 +2438,10 @@ public:
     auto opening = std::move(*input.start);
     auto& seed = opening.seed;
     auto const& layout = opening.projection;
-    if(!id.value || input.submit || !seed.catalog || seed.semantic_prefix || !seed.opaque_prefix || !seed.right || seed.active_input ||
-       seed.endpoint != seed.catalog->endpoint || layout.detached != seed.opaque_prefix || layout.active || layout.active_input || layout.skip ||
-       !layout.leading.empty() || !layout.preamble.empty() || !opening.timeout_ms || opening.poll || !ir::tool_definitions(seed.right->tools).empty() ||
-       seed.right->policy.tool_choice != "none") {
+    if(!id.value || input.submit || !seed.catalog || seed.semantic_prefix || !seed.opaque_prefix || !seed.opaque_successor || !seed.right ||
+       seed.active_input || seed.endpoint != seed.catalog->endpoint || layout.detached != seed.opaque_prefix || layout.active || layout.active_input ||
+       layout.skip || !layout.leading.empty() || !layout.preamble.empty() || !opening.timeout_ms || opening.poll ||
+       !ir::tool_definitions(seed.right->tools).empty() || seed.right->policy.tool_choice != "none") {
       done(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native opaque compact source binding changed"));
       return;
     }
@@ -3649,8 +3651,9 @@ private:
     auto* empty_guard = std::get_if<std::string>(&request.replay_policy);
     auto* profile = std::get_if<budget::BoundaryProfile>(&request.boundary);
     if(((input.semantic_checkpoint || input.opaque_checkpoint) && input.policy.persist) || (input.semantic_checkpoint && input.opaque_checkpoint) ||
-       (input.portable_handoff && !input.semantic_checkpoint) || request.key.endpoint != input.policy.endpoint || !input.budget.limits.catalogue_owned ||
-       !empty_guard || !empty_guard->empty() || request.resolved_policy || (request.surface && request.surface->policy.max_output_tokens) ||
+       (input.portable_handoff && !input.semantic_checkpoint) || (input.opaque_successor && !input.opaque_checkpoint) ||
+       request.key.endpoint != input.policy.endpoint || !input.budget.limits.catalogue_owned || !empty_guard || !empty_guard->empty() ||
+       request.resolved_policy || (request.surface && request.surface->policy.max_output_tokens) ||
        (profile && (profile->generation != input.policy.generation || profile->configuration != input.policy.digest)) ||
        (input.compact && (!input.retain_input || input.retain_usage || input.budget.limits.verify)) ||
        (input.generation_call.value &&
@@ -3700,7 +3703,8 @@ private:
          request.right_batch || request.frozen_tools || !request.stable.empty() || !request.right.empty() || request.preamble != "[]" || !request.surface ||
          request.surface->policy.tool_choice != "none" || !request.key.scope.starts_with("compact:") ||
          request.surface->logical_scope_id != request.key.scope || !request.surface->request_instructions.empty() || !request.surface->suffix.empty() ||
-         input.budget.limits.verify || !input.budget.limits.compact || !replay::ordinary_compact_source(request.frozen_input)) {
+         input.budget.limits.verify || !input.budget.limits.compact || !replay::ordinary_compact_source(request.frozen_input) ||
+         !replay::ordinary_fixed_input(input.opaque_successor)) {
         done(HostCataloguePrepared{{HostCatalogCode::invalid}});
         return;
       }
@@ -3727,9 +3731,12 @@ private:
     measure_planned(
         state, std::move(input.budget), input.retain_usage, input.retain_input,
         [&state, call = input.generation_call, admission = std::move(admission), compact = std::move(input.compact),
-         semantic_prefix = std::move(semantic_prefix), opaque_prefix = std::move(opaque_prefix), handoff = std::move(input.portable_handoff),
-         done = std::move(done)](budget::PreparedGeneration prepared) mutable {
-          if(opaque_prefix && prepared.input) prepared.input->opaque_prefix = std::move(opaque_prefix);
+         semantic_prefix = std::move(semantic_prefix), opaque_prefix = std::move(opaque_prefix), opaque_successor = std::move(input.opaque_successor),
+         handoff = std::move(input.portable_handoff), done = std::move(done)](budget::PreparedGeneration prepared) mutable {
+          if(opaque_prefix && prepared.input) {
+            prepared.input->opaque_prefix = std::move(opaque_prefix);
+            prepared.input->opaque_successor = std::move(opaque_successor);
+          }
           if(semantic_prefix && prepared.input) {
             prepared.input->semantic_prefix = std::move(semantic_prefix);
             prepared.input->semantic_handoff = std::move(handoff);
@@ -4224,7 +4231,7 @@ private:
     state.generate_retained_with_call(std::move(input), std::move(done), std::move(right));
   };
   template <class Done> static void generate_retained_on_lane(ModelHostState& state, RetainedGenerate value, Done done) {
-    if(value.opening.seed.opaque_prefix) {
+    if(value.opening.seed.opaque_prefix || value.opening.seed.opaque_successor) {
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "opaque compact seed is not generation authority")));
       return;
     }
@@ -4247,7 +4254,7 @@ private:
 
   template <class Done> static void generate_bound_on_lane(ModelHostState& state, BoundRetainedGenerate value, Done done) {
     auto& opening = value.opening;
-    if(opening.seed.opaque_prefix || (opening.seed.semantic_handoff && !opening.seed.semantic_prefix)) {
+    if(opening.seed.opaque_prefix || opening.seed.opaque_successor || (opening.seed.semantic_handoff && !opening.seed.semantic_prefix)) {
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid compact seed generation authority")));
       return;
     }
@@ -4281,7 +4288,7 @@ private:
 
 public:
   HostGenerateResult generate_retained(RetainedGenerate value) noexcept {
-    if(value.opening.seed.opaque_prefix)
+    if(value.opening.seed.opaque_prefix || value.opening.seed.opaque_successor)
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "opaque compact seed is not generation authority");
     if(value.response_id.empty()) return host_failure(FailureKind::invalid_request, Extent::not_submitted, "missing response identity");
     auto input = retained_generate_arguments(value);
@@ -4310,6 +4317,8 @@ public:
     return open_measured_count(std::move(input), CountMode::generation, terms);
   }
   CompactStarted begin_compact(CompactStart input) noexcept {
+    if(input.seed.opaque_prefix || input.seed.opaque_successor)
+      return host_failure(FailureKind::invalid_request, Extent::not_submitted, "native opaque attempt requires catalogue preparation");
     return wait<CompactStarted>([input = std::move(input)](ModelHostState& state, auto done) mutable { done(state.begin_compact(std::move(input))); },
                                 host_failure(FailureKind::closed), host_failure(FailureKind::unavailable));
   }

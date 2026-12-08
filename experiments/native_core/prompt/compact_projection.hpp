@@ -18,7 +18,8 @@ struct CompactProjection {
 };
 using CompactProjectionResult = std::variant<CompactProjection, history::TableOutcome, EpochFailure>;
 [[nodiscard]] inline CompactProjectionResult capture_compact_projection(history::TurnTable const& table, history::CutAuthority const& cut,
-                                                                        std::optional<ir::MessageBatch> fixed_handoff = {}, bool handoff = false) {
+                                                                        std::optional<ir::MessageBatch> fixed_handoff = {}, bool handoff = false,
+                                                                        std::optional<ir::MessageBatch> next_fixed = {}) {
   namespace h = history;
   auto current = cut.read();
   if(current.status != h::Status::ok || !current.stamp)
@@ -53,7 +54,9 @@ using CompactProjectionResult = std::variant<CompactProjection, history::TableOu
   if(captured.summary_only && !handoff) return h::TableOutcome{h::TableCode::missing, "left is already the compact summary"};
   auto source = h::project_owned_frozen_compact(captured.pin, preamble, true, model::replay::window_schema);
   if(!source.outcome) return source.outcome;
-  auto successor = h::project_owned_compact_successor(table, captured.pin, std::move(preamble), model::replay::window_schema);
+  if(next_fixed && !valid_fixed_epoch(*next_fixed)) return h::TableOutcome{h::TableCode::schema, "invalid compact successor instructions"};
+  auto successor =
+      h::project_owned_compact_successor(table, captured.pin, next_fixed ? std::move(*next_fixed) : std::move(preamble), model::replay::window_schema);
   if(!successor.outcome) return successor.outcome;
   return CompactProjection{std::move(stamp), std::move(epoch), std::move(captured.pin), std::move(source), std::move(successor.pin)};
 }

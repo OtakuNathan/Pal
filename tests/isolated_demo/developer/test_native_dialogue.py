@@ -372,7 +372,7 @@ def test_native_dialogue_owner(mode, tmp_path):
         thread.join(2)
 
 
-@pytest.mark.parametrize("refuse", ["submit", "successor", "handoff", "handoff-refusal", "handoff-cas", "handoff-profile", "handoff-profile-overflow"])
+@pytest.mark.parametrize("refuse", ["submit", "successor", "handoff", "handoff-refusal", "handoff-cas", "handoff-profile", "handoff-profile-overflow", "opaque-profile", "opaque-profile-refusal"])
 def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
     build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
     if not build:
@@ -403,7 +403,7 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
             if self.path.endswith("/input_tokens"):
                 # Refuse precisely the first attempt's successor, not the
                 # source count (nor the later explicit user request).
-                failed = refuse == "successor" and compacts == 1 and seen[-2][0].endswith("/compact")
+                failed = refuse in ("successor", "opaque-profile-refusal") and compacts == 1 and seen[-2][0].endswith("/compact")
                 result = {"object": "response.input_tokens", "input_tokens": 10**9 if failed else 41}
             elif self.path.endswith("/compact"):
                 compacts += 1
@@ -411,7 +411,8 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
                     status = 429
                     result = {"error": {"code": "fixture_limit", "message": "fixture refusal"}}
                 else:
-                    result = {"output": output(1 if compacts < 3 else 2), "usage": {"input_tokens": 80, "output_tokens": 41}}
+                    result = {"output": output(2 if compacts >= 3 or (refuse == "opaque-profile-refusal" and compacts == 2) else 1),
+                              "usage": {"input_tokens": 80, "output_tokens": 41}}
             elif self.path.endswith("/chat/completions"):
                 ordinary += 1
                 result = {"id": f"chat_{ordinary}", "model": body["model"], "choices": [{
@@ -427,6 +428,8 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
                 else:
                     ordinary += 1
                     text = {1: "private first answer", 2: "private second answer", 3: "private third answer"}[ordinary]
+                    if ordinary == 1 and refuse.startswith("opaque-profile"):
+                        update_identity_profile(db)
                     if ordinary == 2 and refuse.startswith("handoff-profile"):
                         update_identity_profile(db)
                         if refuse.endswith("overflow"):
@@ -489,7 +492,7 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
                             "strategy": "common_strategies", "ca": "", "direct": True},
                            {"endpoint": "fixture-offline", "assembly": "default_assembly",
                             "strategy": "common_strategies", "ca": "", "direct": True}]}
-        if refuse.startswith("handoff-profile"):
+        if refuse.startswith(("handoff-profile", "opaque-profile")):
             create_identity_profile(db)
             spec["schema"] = "pal.native.dialogue.v2"
             del spec["system"]
@@ -506,6 +509,38 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
             if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
                 print(result.stderr)
             return [json.loads(line) for line in result.stdout.splitlines()]
+        if refuse.startswith("opaque-profile"):
+            failure = refuse.endswith("refusal")
+            commands = "first question\n/compact\n" + ("second question\n/compact\n" if failure else "") + "/quit\n"
+            first = invoke(commands)
+            assert first[1]["checkpoint"] == 1
+            if failure:
+                assert first[2]["event"] == "compact_failed" and first[2]["ready"] and not first[2]["installed"], first
+                assert first[3]["checkpoint"] == 2 and first[4]["checkpoint"] == 3
+                assert first[4]["event"] == "compacted"
+                assert first[-1]["event"] == "closed"
+            else:
+                assert first[2]["event"] == "compacted" and first[2]["checkpoint"] == 2, first
+            checkpoint = 3 if failure else 2
+            second = invoke(("third question" if failure else "second question") + "\n/quit\n")
+            assert second[0]["restored"] and second[0]["checkpoint"] == checkpoint
+            assert second[1]["checkpoint"] == checkpoint + 1
+            assert compacts == (2 if failure else 1)
+            compact_wire = [body for path, body in seen if path.endswith("/compact")]
+            verify_wire = [body for i, (path, body) in enumerate(seen) if path.endswith("/input_tokens") and i and seen[i-1][0].endswith("/compact")]
+            ordinary_wire = [body for path, body in seen if path.endswith("/responses")]
+            assert len(verify_wire) == len(compact_wire) == compacts
+            assert all("Original Pal" in json.dumps(body) and "Updated Pal" not in json.dumps(body) for body in compact_wire)
+            assert all("Updated Pal" in json.dumps(body) and "Style: detailed" in json.dumps(body) and "Original Pal" not in json.dumps(body) for body in verify_wire)
+            assert all("Original Pal" in json.dumps(body) and "Updated Pal" not in json.dumps(body) for body in ordinary_wire[:-1])
+            assert ordinary_wire[-1]["input"][:-1] == verify_wire[-1]["input"], seen
+            assert sum(item.get("type") == "compaction" for item in ordinary_wire[-1]["input"]) == 1
+            assert "Updated Pal" in json.dumps(ordinary_wire[-1])
+            assert not list((tmp_path / "data/core/history-outbox").glob("*.json"))
+            archived = [json.loads(line) for file in (tmp_path / "data/conversation-history").glob("*.jsonl") for line in file.read_text().splitlines()]
+            messages = [row for row in archived if row["type"] == "message"]
+            assert len(messages) == len({row["message_id"] for row in messages}) == (4 if failure else 2)
+            return
         if refuse.startswith("handoff-profile"):
             first = invoke("first question\n/compact\n/quit\n")
             assert first[2]["event"] == "compacted" and first[2]["checkpoint"] == 2, first

@@ -612,6 +612,7 @@ struct GenerateSeed {
   ir::FrozenInput semantic_prefix{};
   ir::FrozenInput opaque_prefix{};
   std::optional<HostPortableHandoff> semantic_handoff{};
+  ir::FrozenInput opaque_successor{}; // exact detached fixed successor, no pending R
 };
 struct PrepareGeneration {
   PlanningInput budget;
@@ -1002,6 +1003,7 @@ struct HostCataloguePreparation {
   bool semantic_checkpoint = false;
   bool opaque_checkpoint = false;
   std::optional<HostPortableHandoff> portable_handoff{};
+  ir::FrozenInput opaque_successor{};
 };
 struct HostCataloguePrepared {
   HostGenerationPolicyReceipt admission;

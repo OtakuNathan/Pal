@@ -859,10 +859,12 @@ public:
     if(auto* error = std::get_if<pr::EpochFailure>(&value)) return fault(DialogueCode::prompt, *error);
     return std::get<pr::EpochObservation>(std::move(value));
   }
-  std::variant<pr::CompactProjection, DialogueFault> capture_compact() {
+  std::variant<pr::CompactProjection, DialogueFault> capture_compact(std::optional<ir::MessageBatch> next_fixed = {}) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(phase_.state() != S::Ready || pending_ || turn_) return fault(DialogueCode::busy);
-    auto captured = memory_->read([](ColdMemory const& state) { return pr::capture_compact_projection(*state.records, *state.cut); });
+    auto captured = memory_->read([next_fixed = std::move(next_fixed)](ColdMemory const& state) mutable {
+      return pr::capture_compact_projection(*state.records, *state.cut, {}, false, std::move(next_fixed));
+    });
     if(auto* failure = std::get_if<h::TableOutcome>(&captured)) return history_fault(*failure);
     if(auto* failure = std::get_if<pr::EpochFailure>(&captured)) return fault(DialogueCode::prompt, *failure);
     return std::get<pr::CompactProjection>(std::move(captured));
@@ -875,7 +877,7 @@ public:
     if(!valid_identity(input.run) || input.run.size() > 256 || !valid_identity(input.timestamp) || !valid_identity(input.timezone) || !input.timeout_ms ||
        !input.limits.catalogue_owned || input.limits.verify)
       return fault(DialogueCode::invalid);
-    auto source = capture_compact();
+    auto source = capture_compact(std::move(input.fixed_after_compact));
     if(auto* error = std::get_if<DialogueFault>(&source)) return std::move(*error);
     return start_compact(std::move(input), std::get<pr::CompactProjection>(std::move(source)));
   }

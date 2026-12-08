@@ -137,7 +137,19 @@ int bound_opaque(std::string image, std::string url, std::string expectation, st
   m::HostCataloguePreparation request{policy, {std::move(input), {0, 0, 0, 16, 0, 0, false, false, true, true}}, false, true, true, true};
   request.require_active_route = true;
   request.opaque_checkpoint = true;
+  ir::Message successor_fixed{ir::Role::system, {ir::Text{expectation == "changed" ? "new native preamble" : "fixed native preamble"}}, "next"};
+  successor_fixed.prompt_region = ir::Region::stable_system;
+  auto next_batch = std::get<ir::MessageBatch>(ir::NativeValues::seal_messages({std::move(successor_fixed)}));
+  auto next_slice = std::get<ir::MessageSlice>(ir::MessageSlice::select(next_batch, 0, 1));
+  auto next_fixed = std::get<ir::FrozenInput>(ir::NativeValues::seal_input({std::move(next_slice)}));
+  request.opaque_successor = next_fixed;
   auto wrong = request;
+  wrong.opaque_successor = {};
+  check(consumer.call<m::HostCataloguePrepared>(std::move(wrong)).admission.code == m::HostCatalogCode::invalid);
+  wrong = request;
+  wrong.opaque_successor = prefix; // real source contains dialogue, not fixed instructions
+  check(consumer.call<m::HostCataloguePrepared>(std::move(wrong)).admission.code == m::HostCatalogCode::invalid);
+  wrong = request;
   wrong.semantic_checkpoint = true;
   check(consumer.call<m::HostCataloguePrepared>(std::move(wrong)).admission.code == m::HostCatalogCode::invalid);
   wrong = request;
@@ -160,7 +172,11 @@ int bound_opaque(std::string image, std::string url, std::string expectation, st
   check(prepared.admission.code == m::HostCatalogCode::ok && prepared.prepared && prepared.prepared->input && prepared.attempt.value);
   auto id = prepared.attempt;
   auto seed = std::move(*prepared.prepared->input);
-  check(seed.opaque_prefix == prefix && !seed.semantic_prefix);
+  auto legacy_begin = host.begin_compact({seed, false, false});
+  check(std::holds_alternative<m::Failure>(legacy_begin) && std::get<m::Failure>(legacy_begin).extent == m::Extent::not_submitted);
+  auto legacy_control = host.control_compact({id, m::compact::ControlAction::described, true});
+  check(legacy_control.action == m::compact::Action::refused && legacy_control.diagnostic == "compact program owns effect");
+  check(seed.opaque_prefix == prefix && seed.opaque_successor == next_fixed && !seed.semantic_prefix);
   m::CountProjection projection{0, "", {}};
   projection.detached = prefix;
   m::BoundGenerateOpening opening{seed, projection, 3000, false};
@@ -178,6 +194,13 @@ int bound_opaque(std::string image, std::string url, std::string expectation, st
   forged.projection.detached = std::move(alien);
   auto proof = consumer.call<m::CompactProgramResult>(m::BoundOpaqueAdvance{id, std::move(forged)});
   check(std::holds_alternative<m::Failure>(proof) && std::get<m::Failure>(proof).extent == m::Extent::not_submitted);
+  auto copy_slice = std::get<ir::MessageSlice>(ir::MessageSlice::select(std::move(next_batch), 0, 1));
+  auto other_fixed = std::get<ir::FrozenInput>(ir::NativeValues::seal_input({std::move(copy_slice)}));
+  check(other_fixed != next_fixed);
+  auto swapped = opening;
+  swapped.seed.opaque_successor = std::move(other_fixed);
+  auto refused_successor = consumer.call<m::CompactProgramResult>(m::BoundOpaqueAdvance{id, std::move(swapped)});
+  check(std::holds_alternative<m::Failure>(refused_successor) && std::get<m::Failure>(refused_successor).extent == m::Extent::not_submitted);
   auto ordinary = consumer.call<m::HostGenerateResult>(m::BoundRetainedGenerate{opening, "not-generation", false});
   check(std::holds_alternative<m::Failure>(ordinary) && std::get<m::Failure>(ordinary).extent == m::Extent::not_submitted);
   auto result = consumer.call<m::CompactProgramResult>(m::BoundOpaqueAdvance{id, std::move(opening)});
@@ -226,8 +249,8 @@ int bound_opaque(std::string image, std::string url, std::string expectation, st
       continue;
     }
     if(auto* complete = std::get_if<m::compact::CatalogueResult>(&result)) {
-      check(expectation == "success" && joined == 3 && count == 2 && submissions == 1 && complete->tokens == 41 && complete->endpoint == "endpoint" &&
-            complete->model == "offline" && complete->output.value && complete->marker.value);
+      check((expectation == "success" || expectation == "changed") && joined == 3 && count == 2 && submissions == 1 && complete->tokens == 41 &&
+            complete->endpoint == "endpoint" && complete->model == "offline" && complete->output.value && complete->marker.value);
       auto const& marker = *complete->marker.value;
       check(marker.fields["adapter"] == "native-assembly.v1:" + digest && marker.fields["origin"] == origin && marker.fields["input_token_upper_bound"] == 41 &&
             marker.prefix);
@@ -240,7 +263,7 @@ int bound_opaque(std::string image, std::string url, std::string expectation, st
     failed = true;
     break;
   }
-  check(failed && expectation != "success");
+  check(failed && expectation != "success" && expectation != "changed");
   auto disposition = consumer.call<m::compact::FailureDisposition>(m::compact::Finish{id, possibly_submitted});
   check(disposition != m::compact::FailureDisposition::invalid);
   if(expectation == "source") check(!possibly_submitted && count == 1 && joined == 1);
