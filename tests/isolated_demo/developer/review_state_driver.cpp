@@ -39,19 +39,20 @@ int main() {
 #ifdef PAL_NATIVE_REVIEW_BATCH_DIGEST
   auto batch = request_batch(marked.state, "");
   assert(batch.code == Code::ok && batch.requests == projected.state && digest_string(batch.digest));
+  assert(!batch.requires_source_validation && batch.source_refs.empty());
   auto canonical = pal::native_v1::persistence::legacy_display::canonical_json(R"({"z":-0.0,"a":123456789012345678901234567890,"😀":1e-7})");
   assert(canonical && *canonical == R"({"a":123456789012345678901234567890,"z":-0.0,"😀":1e-07})");
   assert(!pal::native_v1::persistence::legacy_display::canonical_json("{"));
   auto wide = create("wide", "provider",
-                     R"({"task_id":"task","opaque":{"n":123456789012345678901234567890}})",
-                     R"({"endpoint_id":"local","reply_target":{}})",
-                     R"([{"kind":"fact","title":"one","summary":"body","source_excerpt":"source"}])", false);
+                     R"({"task_id":"task","opaque":{"n":123456789012345678901234567890},"source_dependencies":null,"memory_refs":["fact:a","fact:b"]})",
+                     R"({"endpoint_id":"local","reply_target":{}})", R"([{"kind":"fact","title":"one","summary":"body","source_excerpt":"source"}])", false);
   assert(wide.code == Code::ok);
   auto accepted = apply(wide.state, {"1", "accept", "c1", ""});
   auto decoded = decode(accepted.state);
   assert(decoded && decoded->source_json.find("123456789012345678901234567890") != std::string::npos);
   auto wide_batch = request_batch(accepted.state, "task");
   assert(wide_batch.code == Code::ok && wide_batch.requests.find("123456789012345678901234567890") != std::string::npos);
+  assert(wide_batch.requires_source_validation && wide_batch.source_refs == std::vector<std::string>({"fact:a", "fact:b"}));
   assert(request_batch(accepted.state, "other").code == Code::malformed);
   auto wide_authorized = submit(accepted.state, {"2", "submit", "", ""}, 1, wide_batch.digest);
   auto wide_finished = finish(wide_authorized.state, R"(["ref"])", R"({"metadata":{"n":123456789012345678901234567890}})");

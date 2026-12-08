@@ -6854,3 +6854,45 @@ positive models and 83 expected mutant counterexamples, including
 generated relation checks. No live activation or remote CI. Remaining
 complete resident/plugin/control/configuration owners and full release
 gates are not certified by this private ordinary-human composition.
+
+### Native review submission facts and provider-owned storage boundary
+
+Memory Review no longer reaches through a selected L3 provider to its
+private SQLite connection, repository lock or tombstone catalog.
+Native ReviewState ABI 5 projects the exact accepted provider rows,
+legacy SHA-256 authorization digest, source verification requirement
+and typed source references from a single decoded state. The original
+source remains lossless, including arbitrary-width opaque numbers.
+Dependency presence (including null) retains the existing mandatory
+producer validation; malformed reference-list types refuse explicitly.
+The Python facade consumes the typed batch and invokes the selected
+provider's explicit L3ReviewProviderPort. There is no unguarded
+commit_batch or repository-reflection fallback for providers that do
+not implement it.
+
+The SQLite provider owns receipt lookup and source-aware atomic
+submission. It pins the generation before taking the repository
+write lock, matching explicit forgetting's lock order. During review
+catalog reconciliation, a busy generation refuses receipt lookup
+rather than waiting across the catalog transaction. The original
+provider receipt digest, tombstone check, transaction, failure and
+lost-receipt recovery behavior remain in place. This closes the
+review/provider storage boundary, not the rest of the L3 plugin's
+internals or Python review effect facade.
+
+Actual rebuilt Portal image advertises ABI 5. 88 focused tests pass;
+278 broader focused tests pass, including both portable and native
+reviews, source dependency presence and malformed references, receipt
+recovery through a provider exposing only the review port, explicit
+missing capability and busy-generation refusal, forgetting after
+producer validation, durable checkpoint, L3 selection, memory
+maintenance, identity and generation lifetime. The standalone
+exception-disabled review-state CTest passes. Unsuppressed Memcheck
+reports zero definite/indirect/possible loss and zero access errors
+(200 reachable bytes in the pre-existing Lease registry). Actual TLC
+and generated relation conformance pass the two review-state positive
+models and seven expected invariant counterexamples; topology has
+not changed. Contract mypy reports three pre-existing diagnostics in
+native_logical_state and native_file_registry, neither modified by
+this change. No production activation, remote CI or full release
+claim.

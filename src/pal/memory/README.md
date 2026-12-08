@@ -46,6 +46,24 @@ does not replay provider effects upon missing receipts. Concrete SQLite
 catalog transactions, repository access and L3 callbacks retain their
 current contracts; they are not implemented by the directory.
 
+Memory Review's native request-batch contract (ABI 5) owns the accepted
+provider rows, exact legacy digest, source-verification requirement and
+typed source-reference list. Source dependency *presence*, including a
+null or empty value, requires the original producer's validation. Opaque
+source values are retained losslessly and do not become policy fields.
+Invalid reference-list types refuse rather than silently dropping references.
+
+Review consumes only the selected provider's explicit `L3ReviewProviderPort`:
+receipt lookup and source-aware atomic batch commit. The provider owns its
+generation and repository write boundary, including the tombstone check.
+Receipt lookup refuses a busy generation instead of blocking while holding
+the review catalog transaction. A missing port is an explicit unsupported
+capability; the facade never reaches through to a provider's repository or
+submits via an unguarded commit call. The existing SQLite provider retains
+its durable records and independent receipt digest; its projection and
+generation lifecycle remain provider-owned. The legacy Python provider
+facade remains until its own contract is replaced.
+
 Exposes:
 - `MemoryQuery`
 - `MemoryPack`

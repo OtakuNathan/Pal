@@ -35,7 +35,7 @@ def setup_review(tmp_path, request):
         from pal.memory.native_review_state import NativeReviewStatePolicy
         module = request.getfixturevalue("native_module")
         if (getattr(module, "MEMORY_REVIEW_STORE_ENABLED", 0) != 2
-                or getattr(module, "MEMORY_REVIEW_STATE_ENABLED", 0) != 4):
+                or getattr(module, "MEMORY_REVIEW_STATE_ENABLED", 0) != 5):
             pytest.skip("native review requires the full history image")
         options["review_store_factory"] = NativeReviewStoreFactory(module)
         options["review_state_policy"] = NativeReviewStatePolicy(module)
@@ -507,3 +507,88 @@ def test_review_opaque_source_survives_durable_provider_receipt(setup_review):
     assert reviews.commit(state["batch_id"])["references"] == result["references"]
     rows = provider.repository.database.execute_sql("SELECT count(*) FROM memory_batch_receipts").fetchone()
     assert rows[0] == 1
+
+
+def test_review_provider_port_is_the_only_storage_boundary(setup_review, monkeypatch):
+    reviews, provider, storage = setup_review
+    state = decision(reviews, stage(reviews), "accept", candidate_id="c1")
+    state = decision(reviews, state, "submit")
+
+    class PortOnly:
+        provider_id = provider.provider_id
+        review_port = provider.review_port
+
+        @property
+        def repository(self):
+            pytest.fail("review reached through the provider storage boundary")
+
+        @property
+        def commit_batch(self):
+            pytest.fail("review bypassed the source-aware commit port")
+
+    # Projection has its own existing L2 contract and uses the full provider.
+    # Only the review service sees the deliberately narrow provider view.
+    project = reviews.memory.project_mutation
+    def project_with_original_provider(result):
+        with patch.object(reviews.memory, "_resolve_l3_provider", return_value=provider):
+            project(result)
+
+    monkeypatch.setattr(reviews.memory, "project_mutation", project_with_original_provider)
+    monkeypatch.setattr(reviews.memory, "_resolve_l3_provider", lambda: PortOnly())
+    with patch.object(reviews, "_save", side_effect=RuntimeError("lost review receipt")):
+        with pytest.raises(RuntimeError, match="lost review receipt"):
+            reviews.commit(state["batch_id"])
+    assert len(provider.repository.list_projection_rows()) == 1
+    restored = MemoryReviewService(reviews.memory, storage)
+    try:
+        recovered = restored.get(state["batch_id"], ROUTE)
+        assert recovered["status"] == "completed"
+        assert restored.commit(state["batch_id"])["references"] == recovered["result"]["references"]
+        assert len(provider.repository.list_projection_rows()) == 1
+    finally:
+        restored.close()
+
+
+def test_review_without_source_aware_provider_port_refuses(setup_review, monkeypatch):
+    reviews, provider, _ = setup_review
+    state = decision(reviews, stage(reviews), "accept", candidate_id="c1")
+    state = decision(reviews, state, "submit")
+    monkeypatch.setattr(reviews.memory, "_resolve_l3_provider",
+                        lambda: SimpleNamespace(provider_id=provider.provider_id, commit_batch=provider.commit_batch))
+    with pytest.raises(ValueError, match="does not support atomic batch commits"):
+        reviews.commit(state["batch_id"])
+    assert not provider.repository.list_projection_rows()
+
+
+def test_review_rechecks_forgotten_source_after_validation(setup_review):
+    reviews, provider, _ = setup_review
+    ref = provider.commit(L3CommitRequest(kind="fact", title="source", summary="source",
+                                          search_text="source")).document_id
+    source = {"memory_refs": [ref], "source_dependencies": None}
+    state = decision(reviews, stage(reviews, source=source), "accept", candidate_id="c1")
+    state = decision(reviews, state, "submit")
+
+    def validate(actual):
+        assert actual == source
+        assert provider.delete(L3DeleteRequest(ref)).status == "ok"
+        return True
+
+    with pytest.raises(ValueError, match="references forgotten content"):
+        reviews.commit(state["batch_id"], validate_source=validate)
+    assert not provider.repository.list_projection_rows()
+    assert provider.repository.read_batch_receipt(state["batch_id"]) is None
+    assert reviews.get(state["batch_id"], ROUTE)["result"]["invalidated"]
+
+
+def test_review_receipt_lookup_refuses_busy_generation_without_replay(setup_review):
+    from concurrent.futures import ThreadPoolExecutor
+
+    reviews, provider, _ = setup_review
+    state = decision(reviews, stage(reviews), "accept", candidate_id="c1")
+    state = decision(reviews, state, "submit")
+    with provider._generation_lock, ThreadPoolExecutor(max_workers=1) as pool:
+        with pytest.raises(RuntimeError, match="receipt lookup not performed"):
+            pool.submit(reviews.get, state["batch_id"], ROUTE).result(timeout=3)
+    assert provider.repository.read_batch_receipt(state["batch_id"]) is None
+    assert reviews.get(state["batch_id"], ROUTE)["status"] == "authorized"
+    assert reviews.commit(state["batch_id"])["status"] == "ok"

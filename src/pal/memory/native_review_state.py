@@ -27,7 +27,7 @@ class _Owner(Protocol):
     def create(self, batch: str, provider: str, source: str, route: str, candidates: str, legacy: bool) -> Receipt: ...
     def check_owner(self, value: tuple[Identity, Identity]) -> Receipt: ...
     def select_pending(self, value: PendingQuery) -> Receipt: ...
-    def requests(self, state: str, source_task: str) -> tuple[int, str, str, str]: ...
+    def requests(self, state: str, source_task: str) -> tuple[int, str, str, str, bool, tuple[str, ...]]: ...
     def resume(self, state: str, route: str) -> Receipt: ...
     def apply(self, state: str, value: Action) -> Receipt: ...
     def submit(self, state: str, value: Action, requests: int, digest: str) -> Receipt: ...
@@ -100,9 +100,9 @@ class NativeReviewStatePolicy:
             enabled, factory = native.MEMORY_REVIEW_STATE_ENABLED, native.MemoryReviewState
         except AttributeError as error:
             raise RuntimeError("native memory review state contract unavailable") from error
-        if enabled != 4 or not callable(factory):
+        if enabled != 5 or not callable(factory):
             raise RuntimeError("native memory review state contract unavailable")
-        self._owner = factory(4)
+        self._owner = factory(5)
 
     def create(self, batch_id: str, provider_id: str, source: dict[str, Any], route: ControlRoute,
                candidates: list[dict[str, Any]], normalizer: MemoryCandidateNormalizer, *, legacy: bool) -> ReviewState:
@@ -131,11 +131,14 @@ class NativeReviewStatePolicy:
         return states[int(raw)]
 
     def request_batch(self, state: ReviewState) -> ReviewRequestBatch:
-        code, diagnostic, raw, digest = self._owner.requests(_json(state), str(state["source"].get("task_id") or ""))
+        code, diagnostic, raw, digest, requires_validation, refs = self._owner.requests(_json(state), str(state["source"].get("task_id") or ""))
         _check((code, diagnostic, "", False))
-        if not raw or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        if (not raw or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                or not isinstance(requires_validation, bool) or not isinstance(refs, tuple)
+                or not all(isinstance(ref, str) for ref in refs)):
             raise RuntimeError("native memory review request receipt mismatch")
-        return ReviewRequestBatch(tuple(L3CommitRequest(**row) for row in json.loads(raw)), digest)
+        return ReviewRequestBatch(tuple(L3CommitRequest(**row) for row in json.loads(raw)), digest,
+                                  requires_validation, refs)
 
     def requests(self, state: ReviewState) -> tuple[L3CommitRequest, ...]:
         return self.request_batch(state).requests

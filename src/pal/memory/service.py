@@ -46,6 +46,8 @@ from pal.memory.contracts import (
     L3CommitRequest,
     L3BatchCommitRequest,
     L3BatchCommitResult,
+    L3BatchReceipt,
+    L3ReviewProviderPort,
     L3CorrectRequest,
     L3DeleteRequest,
     L3MutationResult,
@@ -133,6 +135,17 @@ class DetachedL3Provider:
     def commit(self, request: L3CommitRequest) -> L3MutationResult:
         _ = request
         return L3MutationResult(status=RuntimeStatus.SKIPPED, document_id="")
+
+    @property
+    def review_port(self) -> L3ReviewProviderPort:
+        return self
+
+    def read_batch_receipt(self, batch_id: str) -> L3BatchReceipt | None:
+        return None
+
+    def commit_review_batch(self, request: L3BatchCommitRequest,
+                            source_refs: tuple[str, ...]) -> L3BatchCommitResult:
+        return self.commit_batch(request)
 
     def commit_batch(self, request: L3BatchCommitRequest) -> L3BatchCommitResult:
         _ = request

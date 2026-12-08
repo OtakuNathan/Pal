@@ -12,7 +12,7 @@ class MemoryReviewState {
   }
 
 public:
-  explicit MemoryReviewState(unsigned version) : valid_(version == 4) {}
+  explicit MemoryReviewState(unsigned version) : valid_(version == 5) {}
   Reply create(std::string batch, std::string provider, std::string source, std::string route, std::string candidates, bool legacy) const {
     return invoke(::pal::native_v1::memory::review_state::create, std::move(batch), std::move(provider), std::move(source), std::move(route),
                   std::move(candidates), legacy);

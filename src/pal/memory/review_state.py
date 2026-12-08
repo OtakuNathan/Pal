@@ -25,6 +25,8 @@ class ReviewAction:
 class ReviewRequestBatch:
     requests: tuple[L3CommitRequest, ...]
     digest: str
+    requires_source_validation: bool
+    source_refs: tuple[str, ...]
 
 
 class ReviewStatePolicy(Protocol):
@@ -106,7 +108,12 @@ class PortableReviewStatePolicy:
 
     def request_batch(self, state: ReviewState) -> ReviewRequestBatch:
         requests = self.requests(state)
-        return ReviewRequestBatch(requests, content_hash([asdict(row) for row in requests]))
+        source = state["source"]
+        refs = source.get("memory_refs", [])
+        if not isinstance(refs, list) or not all(isinstance(ref, str) for ref in refs):
+            raise RuntimeError("invalid durable memory review state")
+        return ReviewRequestBatch(requests, content_hash([asdict(row) for row in requests]),
+                                  "source_dependencies" in source, tuple(refs))
 
     def resume(self, state: ReviewState, route: ControlRoute) -> ReviewState:
         state["route"] = asdict(route)

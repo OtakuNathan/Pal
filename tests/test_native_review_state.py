@@ -23,7 +23,7 @@ DIGEST = "a" * 64
 
 @pytest.fixture
 def native_policy(native_module):
-    if getattr(native_module, "MEMORY_REVIEW_STATE_ENABLED", 0) != 4:
+    if getattr(native_module, "MEMORY_REVIEW_STATE_ENABLED", 0) != 5:
         pytest.skip("native review state requires the full history image")
     return NativeReviewStatePolicy(native_module)
 
@@ -335,4 +335,31 @@ def test_native_review_source_keeps_strict_authority_and_duplicate_refusals(nati
     state["drafts"][0]["decision"] = "accepted"
     raw = json.dumps(state, separators=(",", ":")).replace('"key":1', '"key":1,"key":2')
     receipt = native_policy._owner.requests(raw, "")
-    assert receipt[0] != 0 and receipt[2:] == ("", "")
+    assert receipt[0] != 0 and receipt[2:] == ("", "", False, ())
+
+
+@pytest.mark.parametrize("source,required,refs", [
+    ({}, False, ()),
+    ({"source_dependencies": None}, True, ()),
+    ({"source_dependencies": {"opaque": 2**180 + 19}, "memory_refs": ["fact:一", "fact:二", "fact:一"]},
+     True, ("fact:一", "fact:二", "fact:一")),
+])
+def test_review_batch_carries_provider_source_contract(native_policy, source, required, refs):
+    portable = PortableReviewStatePolicy()
+    state = stage(portable, source, [FACT])
+    state["drafts"][0]["decision"] = "accepted"
+    batch = native_policy.request_batch(state)
+    assert batch == portable.request_batch(state)
+    assert batch.requires_source_validation is required
+    assert batch.source_refs == refs
+    assert batch.requests[0].payload["source"] == source
+
+
+@pytest.mark.parametrize("refs", [None, "fact:one", {"fact:one": True}, [1], [2**140]])
+def test_malformed_review_source_references_refused(native_policy, refs):
+    portable = PortableReviewStatePolicy()
+    state = stage(portable, {"memory_refs": refs}, [FACT])
+    state["drafts"][0]["decision"] = "accepted"
+    for policy in (portable, native_policy):
+        with pytest.raises(RuntimeError, match="invalid durable"):
+            policy.request_batch(state)

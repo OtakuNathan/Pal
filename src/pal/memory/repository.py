@@ -25,7 +25,7 @@ from pal.memory.models import (
 from pal.memory.schema import ensure_memory_schema, ensure_sqlite_vec_loaded
 from pal.memory.embedding_space import read_space, require_vector
 
-from pal.memory.contracts import L3ProviderPort, L3ProviderResolver
+from pal.memory.contracts import L3BatchReceipt, L3ProviderPort, L3ProviderResolver
 from pal.memory.swap_state import binding_ready
 from pal.shared.text_search import compile_jieba_fts_queries, jieba_fts_text, normalize_search_text
 
@@ -152,6 +152,12 @@ class MemoryDurableRepository:
         self.database.create_tables([self.Fact, self.Case, self.Topic, self.Embedding, self.Vector], safe=True)
         ensure_memory_schema(self.database)
         self.ensure_fts_indexes_synced()
+
+    def read_batch_receipt(self, batch_id: str) -> L3BatchReceipt | None:
+        row = self.database.execute_sql(
+            "SELECT request_hash,results_json FROM memory_batch_receipts WHERE batch_id=?", (batch_id,)
+        ).fetchone()
+        return L3BatchReceipt(row[0], row[1]) if row is not None else None
 
     def upsert_fact(self, *, fact_id: str, payload: dict[str, Any]) -> MemoryFactModel:
         now = utc_now()

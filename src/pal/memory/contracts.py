@@ -261,6 +261,21 @@ class L3BatchCommitResult:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True, slots=True)
+class L3BatchReceipt:
+    request_hash: str
+    results_json: str
+
+
+class L3ReviewProviderPort(Protocol):
+    """Provider-owned receipt lookup and atomic review submission."""
+
+    def read_batch_receipt(self, batch_id: str) -> L3BatchReceipt | None: ...
+
+    def commit_review_batch(self, request: L3BatchCommitRequest,
+                            source_refs: tuple[str, ...]) -> L3BatchCommitResult: ...
+
+
 @dataclass(frozen=True)
 class L3RetireResult:
     status: str
@@ -353,6 +368,9 @@ class L3ProviderPort(Protocol):
 
     @property
     def generation_port(self) -> SqliteGenerationPort | None: ...
+
+    @property
+    def review_port(self) -> L3ReviewProviderPort | None: ...
 
     def attach(self, call: IntrospectionCall) -> IntrospectionResult: ...
 

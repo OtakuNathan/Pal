@@ -95,10 +95,13 @@ inline std::optional<SourceRecord> source_record(std::string input) {
   SourceRecord source{Json::object(), "{"};
   bool first = true;
   for(auto& member : *members) {
-    if(member.key == "task_id" || member.key == "source_kind" || member.key == "normalization_diagnostics") {
+    if(member.key == "task_id" || member.key == "source_kind" || member.key == "normalization_diagnostics" || member.key == "memory_refs") {
       auto value = parsed(member.value);
-      if(!value) return {};
+      if(!value || (member.key == "memory_refs" && !strings(*value))) return {};
       source.policy[member.key] = std::move(*value);
+    } else if(member.key == "source_dependencies") {
+      // Presence alone requires verification by the original producer.
+      source.policy[member.key] = true;
     }
     if(!first) source.raw += ',';
     first = false;
@@ -245,10 +248,8 @@ inline Reply select_pending(PendingQuery query) {
 }
 // Only the normalized human Task identity crosses the language boundary.
 // Accepted-draft selection, scope and mutation identity are owned here.
-inline Reply requests(std::string raw, std::string source_task) {
-  auto state = decode(std::move(raw));
-  if(!state) return malformed();
-  auto const& source = state->value.at("source");
+inline Reply requests_from_state(State state, std::string source_task) {
+  auto const& source = state.value.at("source");
   auto task = source.find("task_id");
   if(task == source.end() || !proposal::truthy(*task)) {
     if(!source_task.empty()) return malformed();
@@ -257,8 +258,8 @@ inline Reply requests(std::string raw, std::string source_task) {
     return refused("Bunshin proposal has no authoritative Task binding.");
   std::string rows = "[";
   bool first = true;
-  auto batch = state->value.at("batch_id").get<std::string>();
-  for(auto const& draft : state->value.at("drafts")) {
+  auto batch = state.value.at("batch_id").get<std::string>();
+  for(auto const& draft : state.value.at("drafts")) {
     if(draft.at("decision") != "accepted") continue;
     auto const& content = draft.at("content");
     Json task_id = nullptr, canonical = nullptr;
@@ -302,10 +303,15 @@ inline Reply requests(std::string raw, std::string source_task) {
     row["payload"] = nullptr;
     if(!first) rows += ',';
     first = false;
-    rows += with_raw_member(std::move(row), "payload", with_raw_member(std::move(payload), "source", state->source_json));
+    rows += with_raw_member(std::move(row), "payload", with_raw_member(std::move(payload), "source", state.source_json));
   }
   rows += ']';
   return {Code::ok, {}, std::move(rows)};
+}
+inline Reply requests(std::string raw, std::string source_task) {
+  auto state = decode(std::move(raw));
+  if(!state) return malformed();
+  return requests_from_state(std::move(*state), std::move(source_task));
 }
 inline std::size_t line_break(std::string_view value) noexcept {
   if(value.empty()) return 0;
@@ -492,8 +498,7 @@ inline Reply reconcile(std::string raw, std::string digest, std::string receipt_
 inline Reply fail(std::string raw, std::string diagnostic, std::string provider_raw) {
   auto state = decode(std::move(raw));
   auto provider = opaque_object(std::move(provider_raw));
-  if(!state || !provider || !digest_string(state->value.at("authorization").get<std::string>()) || !transition(*state, E::Fail) ||
-     !advance(*state))
+  if(!state || !provider || !digest_string(state->value.at("authorization").get<std::string>()) || !transition(*state, E::Fail) || !advance(*state))
     return malformed();
   state->value["error"] = std::move(diagnostic);
   state->value.at("result")["provider_result"] = nullptr;

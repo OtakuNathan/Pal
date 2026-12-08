@@ -86,9 +86,10 @@ template <> struct py_backend::converter<::pal::native_v1::memory::review_state:
 };
 template <> struct py_backend::converter<::pal::native_v1::memory::review_state::BatchReply> {
   static PyObject* to(context_t& ctx, ::pal::native_v1::memory::review_state::BatchReply value) {
-    return history_py_detail::checked(Py_BuildValue("(iNNN)", static_cast<int>(value.code), converter<std::string>::to(ctx, std::move(value.diagnostic)),
-                                                    converter<std::string>::to(ctx, std::move(value.requests)),
-                                                    converter<std::string>::to(ctx, std::move(value.digest))));
+    return history_py_detail::checked(
+        Py_BuildValue("(iNNNON)", static_cast<int>(value.code), converter<std::string>::to(ctx, std::move(value.diagnostic)),
+                      converter<std::string>::to(ctx, std::move(value.requests)), converter<std::string>::to(ctx, std::move(value.digest)),
+                      value.requires_source_validation ? Py_True : Py_False, catalog_py_detail::strings_to(ctx, value.source_refs)));
   }
 };
 }

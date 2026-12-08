@@ -34,7 +34,7 @@ from pal.memory import (
 )
 from pal.memory.mutations import mutation_id_from_call
 from pal.memory.candidates import memory_star_from_args, star_text_fields
-from pal.memory.contracts import L3BatchCommitRequest, L3BatchCommitResult
+from pal.memory.contracts import L3BatchCommitRequest, L3BatchCommitResult, L3BatchReceipt, L3ReviewProviderPort
 from pal.memory.embedding import EmbeddingProviderPort, OllamaEmbeddingProvider
 from pal.memory.embedding_config import embedding_configuration
 from pal.memory.embedding_space import (
@@ -647,6 +647,32 @@ class SQLiteVecL3Plugin:
             structured=payload,
             llm_text=render_titled_structured_for_llm("L3 provider indexes refreshed", payload),
         )
+
+    @property
+    def review_port(self) -> L3ReviewProviderPort:
+        return self
+
+    def read_batch_receipt(self, batch_id: str) -> L3BatchReceipt | None:
+        # Review holds its catalog transaction while reconciling. Do not
+        # wait on a generation operation which may itself need that catalog.
+        if not self._generation_lock.acquire(blocking=False):
+            raise RuntimeError("memory provider generation is busy; receipt lookup not performed")
+        try:
+            return self.repository.read_batch_receipt(batch_id)
+        finally:
+            self._generation_lock.release()
+
+    @_generation_operation
+    def commit_review_batch(self, request: L3BatchCommitRequest,
+                            source_refs: tuple[str, ...]) -> L3BatchCommitResult:
+        # The generation is pinned before the write boundary, in the same
+        # order as explicit forgetting. No deletion can slip between the
+        # source check and the batch transaction within this provider.
+        with self.repository.write_lock:
+            catalog = self.repository.catalog
+            if catalog and any(catalog.is_deleted(ref) for ref in source_refs):
+                raise ValueError("The proposal references forgotten content; review its source again.")
+            return self.commit_batch(request)
 
     @_generation_operation
     def commit_batch(self, request: L3BatchCommitRequest) -> L3BatchCommitResult:

@@ -2,12 +2,11 @@
 from __future__ import annotations
 
 import json
-from contextlib import nullcontext
 from dataclasses import asdict
 
 from pal.control.contracts import ControlRoute
 from pal.foundation import utc_now
-from pal.memory.contracts import L3BatchCommitRequest
+from pal.memory.contracts import L3BatchCommitRequest, L3ReviewProviderPort
 from pal.memory.mutations import content_hash
 from pal.memory.proposals import MemoryProposalBatch
 from pal.memory.review_store import ReviewRecord
@@ -84,13 +83,15 @@ class MemoryReviewService:
         if not self.state_policy.should_reconcile(state):
             return state
         provider = self.memory._resolve_l3_provider()
-        repo = getattr(provider, "repository", None)
-        if repo is None or not self.state_policy.matches_provider(state, getattr(provider, "provider_id", None)):
+        if provider is None or not self.state_policy.matches_provider(state, provider.provider_id):
             return state
-        receipt = repo.database.execute_sql("SELECT request_hash,results_json FROM memory_batch_receipts WHERE batch_id=?", (state["batch_id"],)).fetchone()
+        port: L3ReviewProviderPort | None = getattr(provider, "review_port", None)
+        if port is None:
+            return state
+        receipt = port.read_batch_receipt(state["batch_id"])
         if receipt is not None:
             digest = self.state_policy.request_batch(state).digest
-            return self.state_policy.reconcile(state, digest, receipt[0], receipt[1])
+            return self.state_policy.reconcile(state, digest, receipt.request_hash, receipt.results_json)
         return state
 
     def apply(self, batch_id, args, route):
@@ -118,20 +119,13 @@ class MemoryReviewService:
                 requests = batch.requests
                 self.state_policy.check_submission(state, batch.digest)
             provider = self.memory._resolve_l3_provider()
-            commit = getattr(provider, "commit_batch", None)
-            if not callable(commit) or not self.state_policy.matches_provider(state, getattr(provider, "provider_id", None)):
+            port: L3ReviewProviderPort | None = getattr(provider, "review_port", None)
+            if port is None or provider is None or not self.state_policy.matches_provider(state, provider.provider_id):
                 raise ValueError("The original memory provider is unavailable or does not support atomic batch commits.")
-            repository = getattr(provider, "repository", None)
-            if "source_dependencies" in state["source"]:
+            if batch.requires_source_validation:
                 if not callable(validate_source) or not validate_source(state["source"]):
                     raise ValueError("The proposal source is invalid or cannot currently be verified; nothing was submitted.")
-            # Share the mutation boundary with explicit forgetting. A deletion
-            # cannot slip between the tombstone check and the batch commit.
-            with getattr(repository, "write_lock", nullcontext()):
-                catalog = getattr(repository, "catalog", None)
-                if catalog and any(catalog.is_deleted(ref) for ref in state["source"].get("memory_refs", [])):
-                    raise ValueError("The proposal references forgotten content; review its source again.")
-                result = commit(L3BatchCommitRequest(batch_id, requests))
+            result = port.commit_review_batch(L3BatchCommitRequest(batch_id, requests), batch.source_refs)
             provider_result = asdict(result)
             with operation.transaction() as db:
                 if result.status == "ok":
