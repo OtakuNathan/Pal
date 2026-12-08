@@ -397,6 +397,8 @@ std::string_view error_stage(HumanError value) noexcept {
     return "reset_prepare";
   case HumanError::reset_wait:
     return "reset_wait";
+  case HumanError::refresh_wait:
+    return "refresh_wait";
   }
   std::terminate();
 }
@@ -429,6 +431,44 @@ DisplayResult present(EventSink const& output, HumanReply value) {
                                                             {"message", "Reset working dialogue? Searchable history is preserved in the archive."}}));
         } else if constexpr(std::is_same_v<T, HumanResetRefused>) {
           return rendered(output(DisplayKind::failure, {{"event", "reset_refused"}, {"fault", fault_json(item.fault)}}));
+        } else if constexpr(std::is_same_v<T, HumanRefreshSourceRefused>) {
+          return rendered(output(DisplayKind::failure, {{"event", "model_refresh_refused"}, {"source_code", static_cast<int>(item.reason)}}));
+        } else if constexpr(std::is_same_v<T, m::HostCatalogueRefreshReceipt>) {
+          Json event{{"event", item.code == m::HostCatalogueRefreshCode::ok ? "model_refreshed" : "model_refresh_failed"},
+                     {"code", static_cast<int>(item.code)},
+                     {"generation", item.generation},
+                     {"ready", item.ready},
+                     {"published", item.published}};
+          if(item.catalogue) {
+            if(auto* published = std::get_if<m::HostCatalogReceipt>(&*item.catalogue)) {
+              event["catalogue_code"] = static_cast<int>(published->code);
+              event["added"] = std::move(published->added);
+              event["removed"] = std::move(published->removed);
+              event["refused"] = std::move(published->refused);
+              event["transports_retired"] = published->transports_retired;
+              event["keepalive_cleared"] = published->keepalive_cleared;
+              if(published->failure) {
+                event["effect_kind"] = static_cast<int>(published->failure->kind);
+                event["effect_extent"] = static_cast<int>(published->failure->extent);
+              }
+            } else if(auto* refused = std::get_if<m::HostEndpointPolicyInventory>(&*item.catalogue)) {
+              event["policy_code"] = static_cast<int>(refused->code);
+              event["diagnostic"] = std::move(refused->diagnostic);
+              event["field"] = static_cast<int>(refused->field);
+              event["refused"] = std::move(refused->refused);
+            }
+          }
+          if(item.storage) {
+            event["storage_code"] = static_cast<int>(item.storage->code);
+            event["storage_extent"] = static_cast<int>(item.storage->extent);
+            event["storage_system"] = item.storage->sqlite_code;
+            event["storage_cleanup"] = item.storage->cleanup_code;
+          }
+          if(item.selection) {
+            event["endpoint"] = item.selection->active.value_or("");
+            event["effort"] = item.selection->effort;
+          }
+          return rendered(output(item.code == m::HostCatalogueRefreshCode::ok ? DisplayKind::control : DisplayKind::failure, std::move(event)) && item.ready);
         } else if constexpr(std::is_same_v<T, HumanAdvice>) {
           auto* result = std::get_if<m::HostCatalogueSwitchReceipt>(&item.receipt.value);
           if(!result || !result->assessment) return DisplayResult::failed;

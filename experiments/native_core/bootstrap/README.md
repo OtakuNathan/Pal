@@ -353,8 +353,10 @@ used as a command or subsequent input.
 
 Explicit user controls: `/think` reads effort and `/think <level>`
 commits effort, `/model` lists committed endpoints and
-`/model <endpoint> <level>` requests switch advice, `/confirm` consumes
-the current one-use advice ticket, `/compact` requests explicit
+`/model <endpoint> <level>` requests switch advice, `/model refresh`
+reloads the trusted model deployment and persisted catalogue without
+changing the active model/effort, `/confirm` consumes the current
+one-use advice ticket, `/compact` requests explicit
 compaction, `/reset` offers a one-use 60-second reset confirmation,
 `/reset confirm <request_id>` consumes it, and `/quit` closes.
 The reset offer is bound to the exact durable checkpoint and epoch,
@@ -821,3 +823,33 @@ The adapter supports ordinary text and built-in human controls, not
 attachments, active sends, delivery acknowledgement/recovery, generic
 plugin controls, or a production Channel Hub/outbox. Replies are emitted
 after the native operation completes, not provider-streamed deltas.
+
+
+### Native human catalogue refresh
+
+The actual owning HumanDialogueHost retains a typed model deployment
+source and the initial resident composition. `/model refresh` reads the
+same trusted manifest (bounded regular file, no FIFO wait), validates
+unchanged identity source and passive module roster, and submits the
+new inventory through the existing FF ModelControl receipt. Both
+explicit and declaration-authoritative model bindings reuse the
+same actual persisted catalogue compiler.
+
+Host SO ABI 141 adds a human-bound catalogue refresh transaction.
+The current active/observed selection and effective effort must match
+their durable settings before admission, the candidate must contain
+that active endpoint and admit the same effort, and the existing
+catalogue preparation must accept the replay compatibility of every
+retained ID. These guards do not repair or write settings. The existing
+catalogue publication owns retirement of old transports/keepalive and
+the exact generation commit. The new generation and preserved selection
+are returned together after a final read-only settings guard. A
+prepublication refusal retains the old generation; readiness is
+reported only when its actual selection still agrees. A postpublication
+failure retains the published-generation evidence and refuses further
+ordinary operations, rather than claiming rollback. The human
+controller updates its pin from the exact receipt and never changes
+frozen History during refresh. A new model/shape strategy which
+requires a different replay contract still needs the existing handoff
+or offline replacement. Actual local human input alone can trigger the
+control; model output never enters this namespace.

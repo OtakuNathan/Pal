@@ -32,14 +32,14 @@ def update_identity_profile(db):
         connection.execute("UPDATE user_preferences SET style_preference='detailed' WHERE preference_id='default'")
 
 
-@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
+@pytest.mark.parametrize("mode", ["json", "stream", "failures", "storage-conflict", "controls", "persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "human-session", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"])
 def test_native_dialogue_owner(mode, tmp_path):
     root = os.environ.get("PAL_NATIVE_MODEL_BUILD")
     if not root:
         pytest.skip("native model build not supplied")
     root = Path(root).resolve()
     driver = root / "native_dialogue_driver"
-    if mode not in ("cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-human-session") and not driver.exists():
+    if mode not in ("cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-human-session") and not driver.exists():
         pytest.skip("independent dialogue owner not built")
     if (mode.startswith("cli-passive") or mode == "cli-reset") and not driver.exists():
         pytest.skip("native passive module fixture not built")
@@ -89,6 +89,8 @@ def test_native_dialogue_owner(mode, tmp_path):
                     "continuity": {"constraints": [], "state": ["Two ordinary questions answered"],
                                    "decisions": [], "references": []}, "retained_result_refs": [],
                 }), 6: "private third answer"}[number]
+            if mode == "cli-model-refresh":
+                answer = {1: "/model refresh", 2: "private second answer", 3: "private third answer"}[number]
             if mode == "cli-guidance-upgrade":
                 answer = {1: "private first answer", 2: "private second answer", 3: json.dumps({
                     "schema": "pal.compaction.continuity.v1", "kind": "pal",
@@ -159,8 +161,8 @@ def test_native_dialogue_owner(mode, tmp_path):
     try:
         command = [str(driver), str(root / "pal_model_openai_completion.so"),
                    f"http://127.0.0.1:{server.server_port}/v1", mode]
-        if mode in ("persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"):
-            db = tmp_path / ("pal.sqlite3" if mode in ("cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-human-session", "human-host") else "fixture.sqlite")
+        if mode in ("persisted", "cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-human-session", "owner-compact", "owner-compact-modules", "human-host"):
+            db = tmp_path / ("pal.sqlite3" if mode in ("cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-human-session", "human-host") else "fixture.sqlite")
             # Private schema identical to the typed endpoint row and settings
             # storage contracts. No credential material is persisted.
             with sqlite3.connect(db) as connection:
@@ -184,7 +186,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                      f"http://127.0.0.1:{server.server_port}/v1","api_key_ref","PAL_SYNTHETIC_HOST_KEY",4096,64,
                      '["off","low","high"]',"off",0,1,0,'["text"]','["text"]',1,1,'{}',None))
             command.append(str(db))
-        if mode in ("cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-human-session", "human-host"):
+        if mode in ("cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-socket", "cli-human-session", "human-host"):
             cli = Path(os.environ.get("PAL_NATIVE_DIALOGUE_CLI", str(root / "pal-native")))
             if not cli.exists() or "--deployment" not in subprocess.check_output([cli, "--help"], text=True):
                 pytest.skip("independent dialogue executable not built")
@@ -197,7 +199,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                     "selections": [{"endpoint": endpoint, "assembly": "default_assembly",
                                     "strategy": "common_strategies", "ca": "", "direct": True}
                                    for endpoint in ("fixture-offline", "mirror-offline")]}
-            if mode in ("cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-reset") or mode.startswith("cli-passive"):
+            if mode in ("cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-reset") or mode.startswith("cli-passive"):
                 create_identity_profile(db)
                 spec["schema"] = "pal.native.dialogue.v2"
                 del spec["system"]
@@ -649,6 +651,111 @@ def test_native_dialogue_owner(mode, tmp_path):
                 assert all(not body.get("tools") and "Original Pal" in json.dumps(body) for _, body in seen)
                 assert all(json.dumps(body).count(REPOSITORY_WORK_GUIDANCE) == 1 for _, body in seen)
                 assert "private checklist note" not in str(seen) and "second note" not in str(seen)
+                return
+            if mode == "cli-model-refresh":
+                # A live independent resident consumes the real model lane
+                # refresh receipt. No model response can invoke this command.
+                declared_spec = {key: value for key, value in spec.items() if key != "selections"}
+                declared_spec.update(schema="pal.native.dialogue.v4", modules=["memory"],
+                                     transport={"ca": "", "direct": True})
+                manifest.write_text(json.dumps(declared_spec))
+                declaration = {"native_model": {"assembly": "default_assembly", "common_strategy": "common_strategies",
+                                                "replay_contract": "fixture:refresh", "options": {}}}
+                with sqlite3.connect(db) as connection:
+                    connection.execute("UPDATE llm_endpoints SET capabilities_blob=?", (json.dumps(declaration),))
+                env = {**os.environ, "PYTHONHOME": "/pal-fixture-no-python", "PYTHONPATH": "/pal-fixture-no-python",
+                       "PAL_SYNTHETIC_HOST_KEY": "private-fixture-key"}
+                invocation = command
+                if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                    invocation = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--show-leak-kinds=all", *command]
+                process = subprocess.Popen(invocation, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                           text=True, bufsize=1, env=env)
+                def receive(kind):
+                    assert select.select([process.stdout], [], [], 30)[0], kind
+                    line = process.stdout.readline()
+                    assert line, (kind, process.poll())
+                    event = json.loads(line)
+                    assert event["event"] == kind, event
+                    return event
+                def send(line, kind):
+                    process.stdin.write(line + "\n")
+                    process.stdin.flush()
+                    return receive(kind)
+                try:
+                    assert receive("ready")["endpoint"] == "fixture-offline"
+                    assert send("first question", "reply")["text"] == "/model refresh"
+                    assert send("/model mirror-offline low", "advice")["confirmable"]
+                    new_declaration = {"native_model": {"assembly": "deepseek_assembly", "common_strategy": "common_strategies",
+                                                        "replay_contract": "fixture:third", "options": {}}}
+                    with sqlite3.connect(db) as connection:
+                        connection.execute("INSERT INTO llm_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                            ("deepseek-deepseek-v4-pro","deepseek","deepseek-v4-pro",None,"anthropic_messages","http",
+                             f"http://127.0.0.1:{server.server_port}/v1","api_key_ref","PAL_SYNTHETIC_HOST_KEY",4096,64,
+                             '["off","low","high"]',"off",0,1,0,'["text"]','["text"]',2,1,json.dumps(new_declaration),None))
+                    # The new row cannot be materialized through an
+                    # unregistered SO. Old generation survives the refusal.
+                    refused = send("/model refresh", "model_refresh_failed")
+                    assert refused["generation"] == 1 and refused["ready"] and not refused["published"]
+                    assert refused["policy_code"] == 4 and refused["refused"] == "deepseek-deepseek-v4-pro"
+                    assert send("/confirm", "refused")["reason"] == "no_confirmation"
+                    assert len(send("/model", "models")["entries"]) == 2
+                    # Admit the actual additional shape and assembly from
+                    # the changed trusted manifest, without restarting.
+                    expanded = {**declared_spec,
+                                "shapes": declared_spec["shapes"] + [artifact("anthropic_messages")],
+                                "assemblies": declared_spec["assemblies"] + [artifact("deepseek_assembly")]}
+                    manifest.write_text(json.dumps(expanded))
+                    refreshed = send("/model refresh", "model_refreshed")
+                    assert refreshed["generation"] == 2 and refreshed["ready"] and refreshed["published"]
+                    assert refreshed["added"] == ["deepseek-deepseek-v4-pro"] and refreshed["endpoint"] == "fixture-offline"
+                    assert refreshed["effort"] == "off" and refreshed["transports_retired"]
+                    assert {entry["endpoint"] for entry in send("/model", "models")["entries"]} == {
+                        "fixture-offline", "mirror-offline", "deepseek-deepseek-v4-pro"}
+                    # Active model removal is not an implicit handoff.
+                    with sqlite3.connect(db) as connection:
+                        connection.execute("UPDATE llm_endpoints SET enabled=0 WHERE endpoint_id='fixture-offline'")
+                    refused = send("/model refresh", "model_refresh_failed")
+                    assert refused["catalogue_code"] == 3 and refused["ready"] and refused["generation"] == 2
+                    with sqlite3.connect(db) as connection:
+                        connection.execute("UPDATE llm_endpoints SET enabled=1 WHERE endpoint_id='fixture-offline'")
+                        changed = {"native_model": {**declaration["native_model"], "replay_contract": "fixture:incompatible"}}
+                        connection.execute("UPDATE llm_endpoints SET capabilities_blob=? WHERE endpoint_id='fixture-offline'", (json.dumps(changed),))
+                    refused = send("/model refresh", "model_refresh_failed")
+                    assert refused["catalogue_code"] == 3 and not refused["published"] and refused["ready"] and refused["generation"] == 2
+                    with sqlite3.connect(db) as connection:
+                        connection.execute("UPDATE llm_endpoints SET capabilities_blob=? WHERE endpoint_id='fixture-offline'", (json.dumps(declaration),))
+                    manifest.write_text(json.dumps({**expanded, "modules": ["memory", "checklist"]}))
+                    assert send("/model refresh", "model_refresh_refused")["source_code"] == 2
+                    manifest.unlink()
+                    os.mkfifo(manifest)
+                    assert send("/model refresh", "model_refresh_refused")["source_code"] == 1
+                    manifest.unlink()
+                    manifest.write_text(json.dumps(expanded))
+                    assert send("second question", "reply")["checkpoint"] == 2
+                    assert send("/model mirror-offline low", "advice")["confirmable"]
+                    assert send("/confirm", "selected")["endpoint"] == "mirror-offline"
+                    assert send("/think high", "effort")["level"] == "high"
+                    assert send("/model refresh", "model_refreshed")["generation"] == 3
+                    assert send("third question", "reply")["checkpoint"] == 3
+                    assert len(seen) == 3 and seen[0][1]["messages"][0] == seen[1][1]["messages"][0]
+                    assert seen[2][1]["reasoning_effort"] == "high"
+                    # An external settings edit cannot get a new model by
+                    # refreshing. No generation is published; readiness is
+                    # explicitly lost until the host is re-opened knowingly.
+                    with sqlite3.connect(db) as connection:
+                        connection.execute("UPDATE pal_runtime_settings SET setting_value='fixture-offline' WHERE setting_key='active_llm_endpoint_id'")
+                    failed = send("/model refresh", "model_refresh_failed")
+                    assert failed["code"] == 3 and failed["generation"] == 3 and not failed["ready"] and not failed["published"]
+                    process.stdin.close()
+                    assert process.wait(timeout=30) == 1
+                    stderr = process.stderr.read()
+                    if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                        print(stderr)
+                    assert len(seen) == 3
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait(timeout=10)
                 return
             if mode == "cli-declared-models":
                 # No provider-specific strategy inference in the bootstrap.

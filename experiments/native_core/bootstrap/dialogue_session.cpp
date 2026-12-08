@@ -119,6 +119,7 @@ class HumanDialogueSession::Impl {
   Phase phase_;
   HumanSessionOptions options_;
   std::unique_ptr<IdentitySource> identity_;
+  std::unique_ptr<HumanModelRefreshSource> refresh_source_;
   control::RouteRegistry routes_;
   std::uint64_t generation_ = 0, mount_ = 0, scope_ = 0;
   std::optional<std::pair<DialogueTicket, bool>> confirmation_;
@@ -128,6 +129,25 @@ class HumanDialogueSession::Impl {
   };
   std::optional<PendingReset> reset_confirmation_;
   bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
+  HumanReply refresh_models(DialogueOwner& owner, DialogueJoiner& joiner) {
+    if(!refresh_source_) return HumanRefreshSourceRefused{HumanRefreshSourceError::unavailable};
+    auto source = refresh_source_->read();
+    if(auto* failure = std::get_if<HumanRefreshSourceError>(&source)) return HumanRefreshSourceRefused{*failure};
+    auto exchange = control(owner, joiner, DialogueCatalogueRefreshRequest{{generation_, std::get<m::HostEndpointPolicyQuery>(std::move(source))}});
+    auto* refreshed = receipt<m::HostCatalogueRefreshReceipt>(exchange);
+    if(!refreshed) return HumanFailed{HumanError::refresh_wait, std::move(exchange)};
+    if((refreshed->published ? generation_ == std::numeric_limits<std::uint64_t>::max() || refreshed->generation != generation_ + 1
+                             : refreshed->generation != generation_) ||
+       (refreshed->code == m::HostCatalogueRefreshCode::ok && (!refreshed->published || !refreshed->ready))) {
+      // Preserve actual publication evidence even when the session cannot
+      // admit the returned generation. Never report a fictitious rollback.
+      refreshed->ready = false;
+      refreshed->code = refreshed->published ? m::HostCatalogueRefreshCode::post_commit : m::HostCatalogueRefreshCode::stale;
+      return std::move(*refreshed);
+    }
+    if(refreshed->published) generation_ = refreshed->generation;
+    return std::move(*refreshed);
+  }
   [[nodiscard]] static std::vector<prompt::EpochContribution> persisted_authors(identity::PromptText const& text) {
     auto result = IdentitySource::contributions(text, true);
     result.push_back(prompt::repository_work_contribution(true));
@@ -308,6 +328,11 @@ public:
   bool initialize_identity(bool cold) {
     return on_owner() && phase_.state() == S::Prepared && identity_ && identity_->initialize(cold) && phase_.dispatch<E::Initialize>();
   }
+  bool configure_refresh(std::unique_ptr<HumanModelRefreshSource> source) {
+    if(!on_owner() || phase_.state() != S::Initialized || refresh_source_ || !source) return false;
+    refresh_source_ = std::move(source);
+    return true;
+  }
   bool activate(std::uint64_t generation) {
     if(!on_owner() || phase_.state() != S::Initialized || !generation || !options_.request_ms || !options_.compact_ms || !options_.fallback_output)
       return false;
@@ -332,6 +357,7 @@ public:
     reset_confirmation_.reset();
     mount_ = generation_ = scope_ = 0;
     identity_.reset();
+    refresh_source_.reset();
     return phase_.dispatch<E::Close>();
   }
   HumanReply consume(DialogueOwner& owner, DialogueJoiner& joiner, HumanLine input) {
@@ -386,6 +412,7 @@ private:
         if(args.size() <= 1) return think(owner, joiner, std::move(*now), std::move(args));
         break;
       case Command::model:
+        if(args.size() == 1 && args.front() == "refresh") return refresh_models(owner, joiner);
         if(args.empty() || args.size() == 2) return model_control(owner, joiner, std::move(args));
         break;
       default:
@@ -434,6 +461,7 @@ bool HumanDialogueSession::configure_identity(std::string database, std::optiona
   return impl_->configure_identity(std::move(database), std::move(fixture));
 }
 bool HumanDialogueSession::initialize_identity(bool cold) { return impl_->initialize_identity(cold); }
+bool HumanDialogueSession::configure_refresh(std::unique_ptr<HumanModelRefreshSource> source) { return impl_->configure_refresh(std::move(source)); }
 bool HumanDialogueSession::activate(std::uint64_t generation) { return impl_->activate(generation); }
 bool HumanDialogueSession::close() { return impl_->close(); }
 HumanReply HumanDialogueSession::consume(DialogueOwner& owner, DialogueJoiner& joiner, HumanLine input) {

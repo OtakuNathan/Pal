@@ -5,6 +5,8 @@
 #include <fcntl.h>
 #include <pwd.h>
 #include <sys/file.h>
+#include <sys/stat.h>
+#include <cerrno>
 #include <thread>
 #include <unistd.h>
 
@@ -14,28 +16,30 @@ namespace m = model;
 namespace p = persistence;
 using Json = ir::Json;
 constexpr std::size_t max_line = 1024 * 1024;
-struct File {
-  FILE* value;
-  ~File() {
-    if(value) std::fclose(value);
-  }
-};
-struct Directory {
+struct Descriptor {
   int fd = -1;
-  ~Directory() {
+  ~Descriptor() {
     if(fd >= 0) ::close(fd);
   }
 };
 std::optional<std::string> read_manifest(std::string path) {
-  File file{std::fopen(path.c_str(), "rb")};
-  if(!file.value) return {};
+  // A cold control reads only a bounded regular manifest. A replaced
+  // FIFO/device must not block the resident waiting for input.
+  Descriptor file{::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK)};
+  struct stat info{};
+  if(file.fd < 0 || ::fstat(file.fd, &info) || !S_ISREG(info.st_mode) || info.st_size < 0 || static_cast<std::uint64_t>(info.st_size) > max_line) return {};
   std::string data;
+  data.reserve(static_cast<std::size_t>(info.st_size));
   char bytes[4096];
-  while(auto count = std::fread(bytes, 1, sizeof(bytes), file.value)) {
-    if(count > max_line - data.size()) return {};
-    data.append(bytes, count);
+  for(;;) {
+    auto count = ::read(file.fd, bytes, sizeof(bytes));
+    if(count < 0 && errno == EINTR) continue;
+    if(count < 0 || static_cast<std::size_t>(count) > max_line - data.size()) return {};
+    if(!count) break;
+    data.append(bytes, static_cast<std::size_t>(count));
   }
-  if(std::ferror(file.value)) return {};
+  auto fd = std::exchange(file.fd, -1);
+  if(::close(fd)) return {};
   return data;
 }
 std::optional<std::string> field(Json const& value, std::string_view key) {
@@ -130,13 +134,36 @@ std::optional<Deployment> deployment(std::string path) {
   }
   return result;
 }
+// The source retains the actual startup composition and only proposes a
+// fresh trusted model inventory. It cannot remount other resident owners.
+class ManifestModelRefreshSource final : public HumanModelRefreshSource {
+  std::string path_;
+  std::optional<std::string> system_;
+  std::vector<p::manifest::Module> modules_;
+  std::uint64_t attempts_;
+  static std::vector<p::manifest::Module> ordered(std::vector<p::manifest::Module> modules) {
+    std::sort(modules.begin(), modules.end(), [](auto const& a, auto const& b) { return a.id < b.id; });
+    return modules;
+  }
+
+public:
+  ManifestModelRefreshSource(std::string path, std::optional<std::string> system, std::vector<p::manifest::Module> modules, std::uint64_t attempts)
+      : path_(std::move(path)), system_(std::move(system)), modules_(ordered(std::move(modules))), attempts_(attempts) {}
+  HumanRefreshSourceRead read() override {
+    auto candidate = deployment(path_);
+    if(!candidate) return HumanRefreshSourceError::invalid_deployment;
+    if(candidate->system != system_ || ordered(std::move(candidate->modules)) != modules_) return HumanRefreshSourceError::changed_composition;
+    candidate->query.default_recovery_attempts = attempts_;
+    return std::move(candidate->query);
+  }
+};
 }
 
 class HumanDialogueHost::Impl {
 public:
   const std::thread::id thread = std::this_thread::get_id();
   bool on_owner() const noexcept { return std::this_thread::get_id() == thread; }
-  Directory guard;
+  Descriptor guard;
   std::unique_ptr<HumanDialogueSession> human;
   std::unique_ptr<DialogueOwner> owner;
   HumanHostClose close() {
@@ -183,7 +210,9 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::string manifest,
   if(impl.guard.fd < 0 || flock(impl.guard.fd, LOCK_EX | LOCK_NB)) return fail(Stage::root_lock);
   auto db = root + "/pal.sqlite3";
   if(!std::filesystem::is_regular_file(db, ec) || ec) return fail(Stage::database);
-  auto spec = deployment(std::move(manifest));
+  manifest = std::filesystem::absolute(manifest, ec).lexically_normal().string();
+  if(ec) return fail(Stage::deployment);
+  auto spec = deployment(manifest);
   if(!spec) return fail(Stage::deployment);
   config::Owner config_owner(root + "/config.toml");
   auto configuration = config_owner.dialogue();
@@ -195,6 +224,7 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::string manifest,
   std::string username(user->pw_name);
   std::vector<std::string> shapes;
   for(auto const& item : spec->query.shapes) shapes.push_back(item.identity);
+  auto refresh = std::make_unique<ManifestModelRefreshSource>(std::move(manifest), spec->system, spec->modules, cfg->recovery_attempts);
   impl.human = std::make_unique<HumanDialogueSession>(HumanSessionOptions{cfg->fallback_output, cfg->context_margin, cfg->request_ms, cfg->compact_ms});
   if(!impl.human->configure_identity(db, std::move(spec->system))) return fail(Stage::identity_profile);
   auto key = p::runtime_key::resolve(root, p::runtime_key::Policy::create_if_pristine);
@@ -240,7 +270,7 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::string manifest,
   if(!captured || captured->code != m::HostCatalogCode::ok || !captured->setting.view || !captured->setting.storage || captured->setting.rejected_declaration ||
      !captured->setting.view->active)
     return fail(Stage::selection, std::move(*receipt));
-  if(!impl.human->activate(generation)) return fail(Stage::control_routes);
+  if(!impl.human->configure_refresh(std::move(refresh)) || !impl.human->activate(generation)) return fail(Stage::control_routes);
   return HumanHostReady{std::move(host), std::move(*initial), std::move(*captured)};
 }
 }

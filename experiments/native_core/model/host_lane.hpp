@@ -3009,6 +3009,106 @@ public:
     configure_catalog(std::get<HostCatalogUpdate>(std::move(compiled)),
                       [done = std::move(done)](HostCatalogReceipt result) mutable { done(HostPersistedCatalogueReceipt(std::move(result))); });
   }
+  // Read-only guard for the observed selection and its effective effort.
+  // No default repair, settings commit, access or generation is admitted.
+  settings::Reply refresh_selection_guard(settings::SelectionView expected, std::optional<settings::EffortQuery> rules) {
+    auto current = selection_.snapshot();
+    if(!expected.active || !current || current->active != expected.active || current->observed != expected.active || current->effort != expected.effort ||
+       !rules || rules->endpoint != *expected.active || rules->persist)
+      return {settings::Code::stale};
+    auto stored = settings_.read({{settings::Kind::active, {}}});
+    if(!stored) return stored;
+    if(stored.value && !ir::valid_utf8(*stored.value)) return {settings::Code::invalid};
+    if(settings::detail::normalized_active(std::move(stored.value)) != expected.active) return {settings::Code::stale};
+    auto effective = settings::resolve_effort(settings_, std::move(*rules));
+    if(!effective.storage) return std::move(effective.storage);
+    if(!effective.declaration_valid || effective.needs_persistence || effective.effective.value_or("") != expected.effort) return {settings::Code::stale};
+    return {};
+  }
+  template <class Done> void refresh_persisted_catalogue(HostCatalogueRefreshQuery input, Done done) {
+    using Code = HostCatalogueRefreshCode;
+    auto generation = endpoint_configuration_.generation();
+    HostCatalogueRefreshReceipt out{Code::stale, generation};
+    if(pending_catalog_ || pending_selection_) {
+      out.code = Code::busy;
+      done(std::move(out));
+      return;
+    }
+    if(!generation || input.candidate.expected_generation != generation || !input.candidate.policy.inventory.enabled_only || input.expected_active.empty()) {
+      done(std::move(out));
+      return;
+    }
+    auto selected = selection_.snapshot();
+    if(!selected || selected->active != input.expected_active || selected->observed != selected->active) {
+      done(std::move(out));
+      return;
+    }
+    auto old_rules = [&] { return endpoint_configuration_.effort_query(input.expected_active, false, {}); };
+    auto initial = refresh_selection_guard(*selected, old_rules());
+    if(!initial) {
+      out.code = Code::settings;
+      out.storage = std::move(initial);
+      done(std::move(out));
+      return;
+    }
+    auto refuse = [&](Code code, HostPersistedCatalogueReceipt evidence) {
+      // The old catalogue is still authoritative. Verify its admission
+      // rather than reporting it ready if another settings writer raced.
+      auto guard = refresh_selection_guard(*selected, old_rules());
+      out.code = guard ? code : Code::settings;
+      out.ready = bool(guard);
+      out.catalogue.emplace(std::move(evidence));
+      out.storage = std::move(guard);
+      if(out.ready) out.selection = *selected;
+      done(std::move(out));
+    };
+    auto compiled = compile_bound_catalogue(read_endpoint_policies(std::move(input.candidate.policy)), generation);
+    if(auto* failed = std::get_if<HostEndpointPolicyInventory>(&compiled)) {
+      refuse(Code::policy, HostPersistedCatalogueReceipt(std::move(*failed)));
+      return;
+    }
+    auto candidate = std::get<HostCatalogUpdate>(std::move(compiled));
+    auto active = std::ranges::find_if(candidate.endpoints, [&](auto const& row) { return row.endpoint == input.expected_active; });
+    auto conflict = [&] {
+      HostCatalogReceipt receipt{HostCatalogCode::replay_conflict, generation};
+      receipt.refused = input.expected_active;
+      refuse(Code::catalogue, HostPersistedCatalogueReceipt(std::move(receipt)));
+    };
+    if(active == candidate.endpoints.end() || !active->generation_rules) {
+      conflict();
+      return;
+    }
+    auto const& rules = *active->generation_rules;
+    auto guard = refresh_selection_guard(*selected,
+                                         settings::EffortQuery{input.expected_active, active->declared_levels, rules.allowed, rules.default_level, false, {}});
+    if(!guard) {
+      if(guard.code == settings::Code::stale) conflict();
+      else {
+        auto old = refresh_selection_guard(*selected, old_rules());
+        out.code = Code::settings;
+        out.ready = bool(old);
+        out.storage = std::move(guard);
+        if(out.ready) out.selection = std::move(*selected);
+        done(std::move(out));
+      }
+      return;
+    }
+    // The existing catalogue publication owns compatibility checks,
+    // exact transport retirement and the generation commit.
+    configure_catalog(std::move(candidate), [this, selected = std::move(*selected), done = std::move(done)](HostCatalogReceipt receipt) mutable {
+      HostCatalogueRefreshReceipt out{Code::catalogue, receipt.generation};
+      out.published = receipt.code == HostCatalogCode::ok;
+      auto effect_safe = receipt.code == HostCatalogCode::invalid || receipt.code == HostCatalogCode::replay_conflict;
+      out.catalogue.emplace(std::move(receipt));
+      auto rules = endpoint_configuration_.effort_query(*selected.active, false, {});
+      auto guard = refresh_selection_guard(selected, std::move(rules));
+      out.storage = guard;
+      out.ready = bool(guard) && (out.published || effect_safe);
+      out.code = out.published ? (out.ready ? Code::ok : Code::post_commit) : (guard ? Code::catalogue : Code::settings);
+      if(out.ready) out.selection = std::move(selected);
+      done(std::move(out));
+    });
+  }
   template <class Done> void prepare_selection(HostSelectionPrepare input, Done done, std::optional<std::string> commit_timestamp = {}) {
     if(pending_selection_ || pending_catalog_ || !next_selection_ticket_) {
       done(HostSelectionReceipt{HostSelectionCode::busy});
@@ -3643,6 +3743,9 @@ private:
           else if constexpr(std::is_same_v<Input, HostBoundSelectionCommit>)
             state.commit_bound_selection(std::move(value),
                                          [done = std::move(done)](HostSelectionReceipt result) mutable { done(ModelControlResult(std::move(result))); });
+          else if constexpr(std::is_same_v<Input, HostCatalogueRefreshQuery>)
+            state.refresh_persisted_catalogue(
+                std::move(value), [done = std::move(done)](HostCatalogueRefreshReceipt result) mutable { done(ModelControlResult(std::move(result))); });
         },
         std::move(input));
   }

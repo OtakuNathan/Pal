@@ -1147,7 +1147,10 @@ public:
               return m::ModelControlInput(std::move(value));
             } else {
               if(!settings_observed_) return fault(DialogueCode::settings_unobserved);
-              if constexpr(std::is_same_v<T, DialogueConfirmSelection>) {
+              if constexpr(std::is_same_v<T, DialogueCatalogueRefreshRequest>) {
+                if(!observed_active_) return fault(DialogueCode::settings_unobserved);
+                return m::ModelControlInput(m::HostCatalogueRefreshQuery{std::move(value.candidate), *observed_active_});
+              } else if constexpr(std::is_same_v<T, DialogueConfirmSelection>) {
                 if(!advice_ || value.advice != advice_->ticket || advice_->handoff) return fault(DialogueCode::advice_required);
                 if(!valid_identity(value.timestamp)) return fault(DialogueCode::invalid);
                 return m::ModelControlInput(m::HostBoundSelectionCommit{advice_->proposal, std::move(value.timestamp)});
@@ -1319,6 +1322,15 @@ public:
         settings_observed_ = false;
     } else if(auto* effort = std::get_if<m::HostCatalogueEffortReadReceipt>(&result)) {
       if(!effort->storage) settings_observed_ = false;
+    } else if(auto* refreshed = std::get_if<m::HostCatalogueRefreshReceipt>(&result)) {
+      if(!refreshed->ready || !refreshed->selection || refreshed->selection->active != observed_active_ || refreshed->selection->observed != observed_active_) {
+        settings_observed_ = false;
+        observed_active_.reset();
+        if(refreshed->ready) {
+          refreshed->ready = false;
+          refreshed->code = refreshed->published ? m::HostCatalogueRefreshCode::post_commit : m::HostCatalogueRefreshCode::settings;
+        }
+      }
     } else if(auto* selected = std::get_if<m::HostSelectionReceipt>(&result)) {
       // Preserve the actual model/settings commit receipt.
       observe_selection(*selected);

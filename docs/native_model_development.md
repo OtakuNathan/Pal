@@ -258,6 +258,18 @@ assembly、不从 DB 推导可执行路径。原显式选择 manifest 保留给�
 CA/direct 策略。等价声明的两种绑定方式具有相同 replay/configuration digest；
 为旧 endpoint 新增 replay contract 属于显式配置变更，启动不自动修改历史或 DB。
 
+### 独立 Native Resident 热刷新（Host ABI 141）
+
+从私有 Native human host 人工执行 `/model refresh`，使用同一可信
+deployment 文件与 DB 重新编译 catalogue。允许新增已注册的镜像/endpoint，
+也允许先更新可信镜像清单再刷新；不会重新绑定其他模块。Model Owner 在既有
+FF control receipt 中验证当前 active/effort 的持久设置与已发布视图一致，
+候选仍包含当前 endpoint 且不改变 effort，然后复用现有 replay-conflict
+守卫、传输退役和 catalogue publication。成功后复查设置并交付精确新
+generation；发布前失败保留旧 registry，发布后如果设置守卫失效则报告
+已发布但不可继续的真实结果。刷新不写模型选择、不提交 LLM generation、
+不重组 L，也不替代跨模型 Compact/确认操作。该操作没有模型工具入口。
+
 ### 当前可操作的热加载路径
 
 Python 冷 facade 的 `src/pal/llm/native_model_service.py::NativeModelHost._image` 将可信 identity 限定为 `[a-z0-9_]{1,64}`，解析同一 image root 里的 `pal_model_<identity>.so`，不允许越出 root。 `_encode_mount_config` 传入三个明确路径， `prepare_endpoint_plan` 构建 native binding pin。实际 endpoint 更新通过已有 endpoint repository/refresh owner，`LLMRuntime.refresh_llm_endpoints()` 处理相容性；不是直接修改 resident registry 内存。

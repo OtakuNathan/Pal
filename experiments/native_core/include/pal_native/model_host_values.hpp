@@ -371,6 +371,21 @@ struct HostPersistedCatalogueQuery {
   HostEndpointPolicyQuery policy;
 };
 using HostPersistedCatalogueReceipt = std::variant<HostCatalogReceipt, HostEndpointPolicyInventory>;
+// Human-bound refresh preserves the already admitted model and effort;
+// it cannot select a fallback or grant a new replay contract.
+struct HostCatalogueRefreshQuery {
+  HostPersistedCatalogueQuery candidate;
+  std::string expected_active;
+};
+enum class HostCatalogueRefreshCode { ok, stale, busy, settings, policy, catalogue, post_commit };
+struct HostCatalogueRefreshReceipt {
+  HostCatalogueRefreshCode code;
+  std::uint64_t generation;
+  bool ready = false, published = false;
+  std::optional<HostPersistedCatalogueReceipt> catalogue;
+  std::optional<settings::Reply> storage;
+  std::optional<settings::SelectionView> selection;
+};
 class RecoveryBinding;
 using RecoveryBindingRef = std::shared_ptr<RecoveryBinding const>;
 struct RecoveryPermit {
@@ -1117,9 +1132,10 @@ struct AsyncAccept {
 // No arbitrary repository write or model-generated control invocation.
 using ModelControlInput =
     std::variant<settings::Configure, HostCatalogueSettingsQuery, HostCatalogueViewQuery, HostCatalogueEffortRead, HostCatalogueEffortCommit,
-                 HostCatalogueSwitchQuery, HostSelectionCommit, HostBoundSelectionCommit, HostCatalogueRouteQuery>;
-using ModelControlResult = std::variant<settings::Reply, HostCatalogueSettingsReceipt, HostCatalogueViewReceipt, HostCatalogueEffortReadReceipt,
-                                        HostCatalogueEffortReceipt, HostCatalogueSwitchReceipt, HostSelectionReceipt, HostCatalogueBindingReceipt>;
+                 HostCatalogueSwitchQuery, HostSelectionCommit, HostBoundSelectionCommit, HostCatalogueRouteQuery, HostCatalogueRefreshQuery>;
+using ModelControlResult =
+    std::variant<settings::Reply, HostCatalogueSettingsReceipt, HostCatalogueViewReceipt, HostCatalogueEffortReadReceipt, HostCatalogueEffortReceipt,
+                 HostCatalogueSwitchReceipt, HostSelectionReceipt, HostCatalogueBindingReceipt, HostCatalogueRefreshReceipt>;
 using ModelAsyncInput = std::variant<HostCataloguePreparation, RetainedGenerate, AsyncObserve, AsyncClose, AsyncCancel, AsyncAccept, ModelControlInput,
                                      BoundRetainedGenerate, BoundOpaqueAdvance, compact::Finish>;
 using ModelAsyncResult = std::variant<HostCataloguePrepared, HostGenerateResult, Observed, CloseResult, CancelResult, ModelControlResult, CompactProgramResult,

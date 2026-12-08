@@ -5216,3 +5216,55 @@ zero memory errors (200–2,676 bytes still reachable). No new state
 machine or production activation. This removes duplicate model-image
 selection from a declared native deployment, not the remaining full
 production plugin/Turn/Channel/Bunshin composition.
+
+### Actual native human model catalogue refresh
+
+The independent owning host retains the trusted model deployment source
+and its original identity/passive-owner composition. Its native command
+registry routes `/model refresh` to a typed FF ModelControl operation;
+the model never receives this control namespace. The source accepts
+the same bounded regular deployment file (nonregular replacements are
+refused without waiting), and cannot change the resident's module
+roster or identity source. Newly declared endpoint/SO identities are
+resolved through the actual model catalogue compiler.
+
+Host SO ABI 141 adds the owning refresh query and receipt. Before
+publication the Model lane verifies the observed active selection and
+effective effort against durable settings without writing/repairing
+them; the candidate must retain that endpoint and the same effort.
+The existing catalogue preparation checks replay compatibility for
+all retained IDs and owns transport/keepalive retirement and generation
+publication. The final selection guard joins the exact result; a
+prepublication refusal retains the previous generation, while a
+postpublication settings failure retains the actual new-generation
+evidence but marks the host not ready. The session advances its pin
+only from the joined receipt. No frozen History mutation or LLM
+generation is part of the refresh.
+
+Actual long-lived private CLI/loopback fixture exercises model output
+looking like a slash command, failed admission of a DB endpoint before
+its shape/assembly are registered, successful addition of the actual
+Messages/DeepSeek image declaration without process restart, stale
+confirmation refusal, active removal and incompatible same-ID replay
+contract refusal with old generation preserved, roster/FIFO refusal,
+continued ordinary dialogue, explicit compatible selection and effort
+change, second refresh, byte-identical old preamble, and a durable
+out-of-band selection edit causing failed readiness without a
+publication or another generation. The new endpoint's actual policy
+descriptor is admitted; this fixture does not generate through that
+new cross-shape endpoint. The postpublication external-settings race
+is covered by the abstract model and guard, not a separately injected
+physical race.
+
+Independent exception-disabled ABI 141 build, no libpython link.
+Endpoint declaration/policy and independent dialogue tests 35/35;
+final focused refresh/declared/host/socket tests 4/4. Actual rich
+Portal model and strategy-image hot-refresh regressions 3/3,
+bootstrap/config/checkpoint/relocated bundle CTest 3/3 (existing
+File-async overlay exclusions unchanged). Real refresh lifecycle
+under Memcheck: zero definite, indirect or possible loss and zero
+memory errors, 2,676 bytes still reachable. Existing generated
+DialoguePhase relation conformance checked; new
+DialogueCatalogueRefreshSafety passes with five expected mutants
+for missing admission, active/effort preservation, stale pin and
+unchecked readiness. No production deployment or full-graph claim.

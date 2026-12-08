@@ -66,6 +66,28 @@ def main() -> int:
             (mutant / safety.with_suffix(".cfg").name).write_text(
                 f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, True, invariant)
+        refresh = SPEC / "DialogueCatalogueRefreshSafety.tla"
+        check(refresh, "catalogue_refresh", True)
+        source = refresh.read_text()
+        for name, before, after, invariant in (
+            ("refresh_unchecked", r"/\ valid /\ keepsActive /\ keepsEffort /\ checked",
+             r"/\ valid /\ keepsActive /\ keepsEffort", "PublicationAdmitted"),
+            ("refresh_removed_active", r"/\ valid /\ keepsActive /\ keepsEffort /\ checked",
+             r"/\ valid /\ keepsEffort /\ checked", "PreservesActive"),
+            ("refresh_changed_effort", r"/\ valid /\ keepsActive /\ keepsEffort /\ checked",
+             r"/\ valid /\ keepsActive /\ checked", "PreservesEffort"),
+            ("refresh_stale_generation", "sessionGeneration'=generation", "sessionGeneration'=sessionGeneration", "GenerationJoined"),
+            ("refresh_unobserved_ready", r"ready'=(settingsSame /\ (published \/ effectSafe))",
+             "ready'=TRUE", "ReadyAfterSettingsGuard"),
+        ):
+            assert source.count(before) == 1
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / refresh.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, True, invariant)
         control = SPEC / "DialogueControlSafety.tla"
         check(control, "control", True)
         source = control.read_text()

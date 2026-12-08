@@ -30,7 +30,8 @@ enum class HumanError {
   turn_wait,
   turn,
   reset_prepare,
-  reset_wait
+  reset_wait,
+  refresh_wait
 };
 struct HumanControlEvidence {
   std::optional<DialogueControlReceipt> receipt;
@@ -59,9 +60,20 @@ struct HumanAdvice {
   DialogueControlReceipt receipt;
   bool direct, compact;
 };
-using HumanReply = std::variant<HumanEmpty, HumanQuit, HumanRefused, HumanFailed, HumanCompactRefused, HumanAdvice, model::HostCatalogueEffortReadReceipt,
-                                model::HostCatalogueEffortReceipt, model::HostCatalogueViewReceipt, model::HostSelectionReceipt, DialogueCompactReport,
-                                DialogueHandoffReport, DialogueTurn, HumanResetOffered, HumanResetRefused, DialogueResetReport>;
+enum class HumanRefreshSourceError { unavailable, invalid_deployment, changed_composition };
+struct HumanRefreshSourceRefused {
+  HumanRefreshSourceError reason;
+};
+using HumanRefreshSourceRead = std::variant<model::HostEndpointPolicyQuery, HumanRefreshSourceError>;
+class HumanModelRefreshSource {
+public:
+  virtual ~HumanModelRefreshSource() = default;
+  [[nodiscard]] virtual HumanRefreshSourceRead read() = 0;
+};
+using HumanReply =
+    std::variant<HumanEmpty, HumanQuit, HumanRefused, HumanFailed, HumanCompactRefused, HumanAdvice, model::HostCatalogueEffortReadReceipt,
+                 model::HostCatalogueEffortReceipt, model::HostCatalogueViewReceipt, model::HostSelectionReceipt, DialogueCompactReport, DialogueHandoffReport,
+                 DialogueTurn, HumanResetOffered, HumanResetRefused, DialogueResetReport, HumanRefreshSourceRefused, model::HostCatalogueRefreshReceipt>;
 
 struct HumanSessionOptions {
   std::uint64_t fallback_output, context_margin;
@@ -86,6 +98,7 @@ public:
   HumanDialogueSession& operator=(HumanDialogueSession const&) = delete;
   [[nodiscard]] bool configure_identity(std::string database, std::optional<std::string> fixture);
   [[nodiscard]] bool initialize_identity(bool cold);
+  [[nodiscard]] bool configure_refresh(std::unique_ptr<HumanModelRefreshSource>);
   [[nodiscard]] bool activate(std::uint64_t catalogue_generation);
   [[nodiscard]] bool close();
   [[nodiscard]] HumanReply consume(DialogueOwner&, DialogueJoiner&, HumanLine);

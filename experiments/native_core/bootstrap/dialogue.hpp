@@ -123,9 +123,12 @@ struct DialogueConfirmSelection {
   std::string timestamp;
   std::optional<DialogueHandoffOptions> handoff{};
 };
-using DialogueControlInput =
-    std::variant<model::settings::Configure, model::HostCatalogueSettingsQuery, model::HostCatalogueViewQuery, model::HostCatalogueRouteQuery,
-                 model::HostCatalogueEffortRead, model::HostCatalogueEffortCommit, DialogueSwitchRequest, DialogueConfirmSelection>;
+struct DialogueCatalogueRefreshRequest {
+  model::HostPersistedCatalogueQuery candidate;
+};
+using DialogueControlInput = std::variant<model::settings::Configure, model::HostCatalogueSettingsQuery, model::HostCatalogueViewQuery,
+                                          model::HostCatalogueRouteQuery, model::HostCatalogueEffortRead, model::HostCatalogueEffortCommit,
+                                          DialogueSwitchRequest, DialogueConfirmSelection, DialogueCatalogueRefreshRequest>;
 struct DialogueControlReceipt {
   DialogueTicket ticket;
   model::ModelControlResult value;

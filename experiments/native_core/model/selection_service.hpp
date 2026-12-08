@@ -56,6 +56,7 @@ class SelectionService {
 
 public:
   [[nodiscard]] std::optional<std::string> active() const { return current_ ? current_->active : std::nullopt; }
+  [[nodiscard]] std::optional<SelectionView> snapshot() const { return current_; }
   [[nodiscard]] bool matches_observed(std::optional<std::string> expected) const noexcept { return current_ && current_->observed == expected; }
   // Only the host's authorized selection transaction calls this operation.
   SelectionReceipt commit(Store& store, Commit value) {
