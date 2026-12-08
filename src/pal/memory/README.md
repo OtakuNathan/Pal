@@ -111,6 +111,16 @@ the prepared owners and facade containers; a cut-owner refusal in prepare
 leaves the previous history intact.
 
 
+Memory candidate normalization is a pure Native data contract in the full
+Native profile. It owns candidate field validation, ordered topic
+deduplication, cap and diagnostics, not review decisions or authorization.
+The Native compact validator returns the complete normalized checkpoint
+payload, including candidates, diagnostics and retained snapshot references;
+Python does not reconstruct these fields. The Native MemoryReview facade
+uses the same normalizer via Portal. The language edge accepts JSON
+values only (no implicit tuple-to-array or key coercion). The portable
+normalizer remains an independent comparison implementation.
+
 Interaction rule:
 - Pal and Bunshin instantiate the same `MemoryService` behavior and
   `MemoryPromptFragmentProvider`

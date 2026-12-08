@@ -6181,3 +6181,42 @@ job and L3 plugin implementations are unchanged. This is the actual
 generation-selection effect boundary, not completion of the whole
 MemoryService or independent resident composition. No remote CI or
 production activation.
+
+### Native memory-candidate normalization and complete compact receipt
+
+The full Native compact validator now emits one complete validated
+checkpoint payload, including normalized candidates, ordered diagnostics
+and retained snapshot references. It no longer returns raw candidate JSON
+and separate references for Python to normalize and assemble. The
+semantic checkpoint contract is version 2; Native binding refuses an
+absent or older image instead of silently selecting the portable policy.
+The actual Native Memory Bootstrap also injects the same C++ memory
+candidate normalizer into the existing review facade, including borrowed
+memory contexts. Native owns validation, field filtering, legacy
+diagnostics, topic ordering/deduplication, STAR fields, and cap or uncapped
+mode. The adapter only converts JSON values; it explicitly refuses
+non-JSON Python values instead of silently coercing tuple/key types. The
+portable normalizer remains independent. Review authorization, edits,
+provider effects and durable review storage are unchanged; no new phase
+topology or execution authority.
+
+A 1,200-case randomized independent differential plus 50 fixed
+value/limit cases passed exact data, order and diagnostic equality on
+JSON input. Existing compact checkpoint parity includes its 300
+generated wrapper/schema cases. Actual native review staging uses the
+same native contract, with cap/uncapped comparison and real Bootstrap
+observation. Final focused regression 94 passed, including compact
+installation, control transactions, Memory Review, L3 and two local
+HTTP dialogue/restore cases; final compact/review subset passed on the
+last source ordering. The independent exception-disabled native
+turn-table and checkpoint-owner graph CTests passed. The independent
+native executable was rebuilt; three actual CLI compact/profile/passive
+cases passed, including a separate compact/restart run under Memcheck.
+The checked turn-table driver had zero definite, indirect or possible
+loss and zero memory errors (the existing 4,424-byte reachable cache
+remains). Focused new adapter mypy passed; exact parent comparison
+removed two diagnostics (101 vs 103), no new diagnostics. The local
+native compaction CTest registration includes the checkpoint suite.
+No live activation or remote CI. This retires the candidate-data
+and compact validation adapter boundary, not the whole Memory Review
+owner or independent resident production composition.

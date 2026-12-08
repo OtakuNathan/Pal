@@ -1,5 +1,6 @@
 #pragma once
 #include "prompt_context.hpp"
+#include "memory_proposals.hpp"
 #include "pal_native/prompt_ir.hpp"
 #include <algorithm>
 #include <array>
@@ -16,9 +17,9 @@ enum class Host { pal, bunshin };
 inline constexpr std::string_view schema = "pal.compaction.continuity.v1";
 struct Validated {
   Code code = Code::ok;
-  std::string diagnostic, summary, payload, candidates, references, rendered;
+  std::string diagnostic, summary, payload, rendered;
 };
-inline Validated refused(std::string diagnostic, Code code = Code::validation) { return {code, std::move(diagnostic), {}, {}, {}, {}, {}}; }
+inline Validated refused(std::string diagnostic, Code code = Code::validation) { return {code, std::move(diagnostic), {}, {}, {}}; }
 inline std::string_view trim(std::string_view value) noexcept {
   auto [start, length] = prompt_context::trim_extent(value);
   return value.substr(start, length);
@@ -199,6 +200,12 @@ inline Validated validate(std::string raw, std::string policy, std::string kind,
     if(!it->is_array() || std::any_of(it->begin(), it->end(), [](auto const& item) { return !text(item); }))
       return refused("continuity." + it.key() + " must be an array of non-empty strings");
   auto rendered = render(host, summary, continuity, refs);
-  return {Code::ok, {}, std::move(summary), payload.dump(), candidates.dump(), refs.dump(), std::move(rendered)};
+  if(accepts_candidates) {
+    auto normalized = memory::proposal::normalize(std::move(candidates));
+    payload["memory_candidates"] = std::move(normalized.candidates);
+    if(!normalized.diagnostics.empty()) payload["compaction_diagnostics"] = std::move(normalized.diagnostics);
+  }
+  if(!refs.empty()) payload["result_snapshots"] = std::move(refs);
+  return {Code::ok, {}, std::move(summary), payload.dump(), std::move(rendered)};
 }
 }

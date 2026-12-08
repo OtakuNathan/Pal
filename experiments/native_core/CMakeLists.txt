@@ -879,7 +879,7 @@ if(PAL_NATIVE_BUILD_TESTS)
         add_test(NAME native_live_compaction_policy
             COMMAND ${CMAKE_COMMAND} -E env
                 PAL_NATIVE_LIVE_DIR=$<TARGET_FILE_DIR:_pal_native_resident>
-                ${Python3_EXECUTABLE} -m pytest -q tests/test_native_compaction_policy.py)
+                ${Python3_EXECUTABLE} -m pytest -q tests/test_native_compaction_policy.py tests/test_native_compact_checkpoint.py)
         set_tests_properties(native_live_compaction_policy PROPERTIES
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../..)
         add_test(NAME native_live_control

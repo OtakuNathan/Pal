@@ -14,7 +14,7 @@ from pal.foundation import utc_now
 from pal.foundation.diagnostics import diagnostic_reason
 from pal.memory.contracts import L3BatchCommitRequest, L3CommitRequest
 from pal.memory.mutations import content_hash
-from pal.memory.proposals import MemoryProposalBatch, STAR_FIELDS, normalize_memory_candidates
+from pal.memory.proposals import MAX_MEMORY_CANDIDATES, MemoryProposalBatch, STAR_FIELDS
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS memory_reviews (
  batch_id TEXT PRIMARY KEY, source_hash TEXT NOT NULL, state_json TEXT NOT NULL,
@@ -39,6 +39,7 @@ def _batch_failure_notice(result: dict) -> str:
 class MemoryReviewService:
     def __init__(self, memory, storage=None):
         self.memory = memory
+        self.normalizer = memory.memory_candidate_normalizer
         self.storage = storage
         self.lock = threading.RLock()
         self._ephemeral = sqlite3.connect(":memory:", check_same_thread=False) if storage is None else None
@@ -78,7 +79,7 @@ class MemoryReviewService:
                 if row[0] != digest:
                     raise ValueError("Proposal content changed under the same ID; use a new proposal version.")
                 return state
-            candidates, diagnostics = normalize_memory_candidates(list(proposal.candidates), limit=None if legacy else 5)
+            candidates, diagnostics = self.normalizer(list(proposal.candidates), limit=None if legacy else MAX_MEMORY_CANDIDATES)
             diagnostics.extend(source.get("normalization_diagnostics") or [])
             drafts = []
             for index, item in enumerate(candidates):

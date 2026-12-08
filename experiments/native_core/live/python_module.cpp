@@ -490,11 +490,22 @@ public:
   explicit CompactCheckpoint(unsigned version) : version_(version) {}
   ::pal::native_v1::history::checkpoint::Validated validate(std::string raw, std::string policy, std::string kind, bool candidates,
                                                             std::string references) const {
-    if(version_)
+    if(version_ != 1)
       return ::pal::native_v1::history::checkpoint::refused("unsupported checkpoint contract version", ::pal::native_v1::history::checkpoint::Code::capture);
     return ::pal::native_v1::history::checkpoint::validate(std::move(raw), std::move(policy), std::move(kind), candidates, std::move(references));
   }
 };
+class MemoryCandidateNormalizer {
+  const bool valid_;
+
+public:
+  explicit MemoryCandidateNormalizer(unsigned version) : valid_(version == 1) {}
+  ::pal::native_v1::memory::proposal::Receipt normalize(std::string raw, bool capped, unsigned limit) const {
+    if(!valid_) return {::pal::native_v1::memory::proposal::Code::invalid_version};
+    return ::pal::native_v1::memory::proposal::normalize_json(std::move(raw), capped, limit);
+  }
+};
+
 #endif
 struct WithoutGil {
   PyThreadState* state = PyEval_SaveThread();
@@ -1494,6 +1505,7 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
     portal::exports::HistoryTable::register_all(*state->context, module);
     portal::exports::CompactCheckpoint::register_all(*state->context, module);
+    portal::exports::MemoryCandidateNormalizer::register_all(*state->context, module);
     portal::export_pin_interjection_body(*state->context, module, portal::pal_live::pin_interjection_body);
     portal::export_read_interjection_body(*state->context, module, portal::pal_live::read_interjection_body);
     portal::export_read_submission(*state->context, module, portal::pal_live::read_submission);
@@ -1699,7 +1711,8 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
        PyModule_AddIntConstant(object, "HISTORY_INTERJECTION_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_CONTEXT_MUTATION_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_TOOL_CONTEXT_ENABLED", payload_enabled && model_enabled) != 0 ||
-       PyModule_AddIntConstant(object, "COMPACT_CHECKPOINT_ENABLED", payload_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "MEMORY_CANDIDATE_NORMALIZER_ENABLED", payload_enabled) != 0 ||
+       PyModule_AddIntConstant(object, "COMPACT_CHECKPOINT_ENABLED", payload_enabled ? 2 : 0) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_PROMPT_PLAN_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_TEXT_CONTEXT_DIGEST_ENABLED", payload_enabled) != 0 ||
        PyModule_AddIntConstant(object, "HISTORY_RECORD_ACTION_ENABLED", payload_enabled) != 0 ||

@@ -821,6 +821,13 @@ BEGIN_CLASS(pal_live, CompactCheckpoint)
         DECL_MEMBER_FUNCTION(::pal::native_v1::history::checkpoint::Validated, std::string, std::string, std::string, bool, std::string)
     END_MEMBER_CALLABLE_GROUP
 END_CLASS
+BEGIN_CLASS(pal_live, MemoryCandidateNormalizer)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(normalize)
+        DECL_MEMBER_FUNCTION(::pal::native_v1::memory::proposal::Receipt, std::string, bool, unsigned)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS
+
 #endif
 
 // Cold resident identity projection publication and immutable prompt reads.

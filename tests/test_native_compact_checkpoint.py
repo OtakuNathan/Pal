@@ -114,3 +114,152 @@ def test_native_checkpoint_generated_differential_cases(native_policy):
                            lambda text: text + " done"])
         raw = wrap(raw)
         assert outcome(native_policy, raw) == outcome(portable, raw), raw
+
+
+
+@pytest.fixture
+def native_candidate_module(native_module):
+    if getattr(native_module, "MEMORY_CANDIDATE_NORMALIZER_ENABLED", 0) != 1:
+        pytest.skip("native memory candidate normalization requires the full history image")
+    return native_module
+
+def test_native_candidate_normalization_matches_independent_legacy(native_candidate_module):
+    native_module = native_candidate_module
+    import random
+    from pal.memory.native_proposals import NativeMemoryCandidateNormalizer
+    from pal.memory.proposals import normalize_memory_candidates
+
+    native = NativeMemoryCandidateNormalizer(native_module)
+    rng = random.Random(7194)
+    fact = {"kind": " FACT ", "title": "Title", "summary": "Body", "source_excerpt": "Excerpt",
+            "topics": [" a ", "a", "\u3000", "中文", "中文"], "why_durable": None}
+    case = {**fact, "kind": " CASE ", "star": {"result": "Result", "situation": "Situation",
+                                             "action": "Action", "task": "Task", "unused": "removed"}}
+    random_values = [None, False, True, 0, -0.0, 1, 3.4, "", "\u3000", "x\0中", [], {}, ["a"], [1],
+                     {"x": "y"}, {"situation": "s", "task": "t", "action": "a", "result": "r"}]
+    fields = (*fact.keys(), "confidence", "task_id", "search_text", "canonical_key", "star", "extra")
+    fixed = [None, False, {}, "text", [], [fact], [case], [None, {"kind": []}, {"kind": {}}, fact, case],
+             [{**fact, "source_excerpt": 0, "search_text": "fallback"}],
+             [{**fact, "topics": " \u2003 first  \u3000"}]]
+    for value in fixed:
+        for limit in (None, 0, -1, 1, 5):
+            actual = native(value, limit=limit)
+            expected = normalize_memory_candidates(value, limit=limit)
+            assert actual == expected
+            assert json.dumps(actual, ensure_ascii=False) == json.dumps(expected, ensure_ascii=False)
+
+    def candidate():
+        if rng.randrange(6) == 0:
+            return rng.choice(random_values)
+        value = dict(rng.choice((fact, case)))
+        for _ in range(rng.randrange(5)):
+            key = rng.choice(fields)
+            if rng.randrange(4) == 0:
+                value.pop(key, None)
+            else:
+                value[key] = rng.choice(random_values)
+        entries = list(value.items())
+        rng.shuffle(entries)
+        return dict(entries)
+
+    for _ in range(1200):
+        value = [candidate() for _ in range(rng.randrange(11))]
+        limit = rng.choice((None, 0, 1, 3, 5, -1))
+        actual = native(value, limit=limit)
+        expected = normalize_memory_candidates(value, limit=limit)
+        assert actual == expected, (value, limit)
+        assert json.dumps(actual, ensure_ascii=False) == json.dumps(expected, ensure_ascii=False)
+
+
+def test_native_proposal_binding_refuses_old_abi_and_malformed_input(native_candidate_module):
+    native_module = native_candidate_module
+    from types import ModuleType
+    from pal.memory.native_proposals import NativeMemoryCandidateNormalizer
+
+    old = ModuleType("old")
+    old.COMPACT_CHECKPOINT_ENABLED = 1
+    with pytest.raises(RuntimeError, match="semantic checkpoint contract unavailable"):
+        bind_native_compaction_policy(old)
+    with pytest.raises(RuntimeError, match="normalizer unavailable"):
+        NativeMemoryCandidateNormalizer(old)
+    owner = native_module.MemoryCandidateNormalizer(1)
+    assert owner.normalize('{"x":1,"x":2}', True, 5)[0] == 1
+    assert owner.normalize("[", True, 5)[0] == 1
+    assert native_module.MemoryCandidateNormalizer(999).normalize("[]", True, 5)[0] == 2
+    native = NativeMemoryCandidateNormalizer(native_module)
+    for non_json in (("tuple",), [{"topics": ("tuple",)}], [{1: "non-string key"}]):
+        with pytest.raises(ValueError, match="must be a JSON value"):
+            native(non_json)
+
+
+def test_native_review_stage_uses_same_normalizer_as_checkpoint(native_candidate_module):
+    native_module = native_candidate_module
+    from pal.control.contracts import ControlRoute
+    from pal.memory.native_proposals import NativeMemoryCandidateNormalizer
+    from pal.memory.proposals import MemoryProposalBatch
+    from pal.memory.service import MemoryService
+
+    native = NativeMemoryCandidateNormalizer(native_module)
+    memory = MemoryService(memory_candidate_normalizer=native, l2_store=None)
+    legacy = MemoryService()
+    route = ControlRoute("local", "socket", {"session_id": "review"})
+    raw = checkpoint()["memory_candidates"]
+    batch = MemoryProposalBatch("fixture", tuple([None, *raw, *raw, *raw, *raw, *raw, *raw]), {})
+    left = legacy.reviews.stage(batch, route)
+    right = memory.reviews.stage(batch, route)
+    assert right == left
+    assert memory.reviews.normalizer is native
+    assert memory.borrow_context().memory_candidate_normalizer is native
+    uncapped = MemoryProposalBatch("uncapped", batch.candidates, batch.source)
+    left = legacy.reviews.stage(uncapped, route, legacy=True)
+    right = memory.reviews.stage(uncapped, route, legacy=True)
+    assert right == left
+    assert len(right["drafts"]) == 6
+
+
+def test_actual_native_bootstrap_review_normalizes_in_cpp(native_candidate_module, tmp_path, monkeypatch):
+    native_module = native_candidate_module
+    import asyncio
+    from pal.bootstrap import compose_runtime
+    from pal.control.contracts import ControlRoute
+    from pal.core.native_profile import _PILOTS
+    from pal.memory.native_proposals import NativeMemoryCandidateNormalizer
+    from pal.memory.proposals import MemoryProposalBatch
+    from pal.wizard import WizardService
+
+    for variable in _PILOTS.values():
+        monkeypatch.delenv(variable, raising=False)
+
+    async def run():
+        wizard = WizardService()
+        root = wizard.provision_stub_runtime(tmp_path / "runtime")
+        handle = compose_runtime(wizard=wizard, registration=root.registration,
+                                 database=root.database, native_core=True)
+        try:
+            memory = handle.memory_service
+            assert isinstance(memory.memory_candidate_normalizer, NativeMemoryCandidateNormalizer)
+            review = memory.reviews
+            assert review.normalizer is memory.memory_candidate_normalizer
+            normalizer = review.normalizer
+            owner = normalizer._owner
+            calls = []
+
+            class Observed:
+                def normalize(self, raw, capped, limit):
+                    calls.append((capped, limit))
+                    return owner.normalize(raw, capped, limit)
+
+            normalizer._owner = Observed()
+            route = ControlRoute("local", "socket", {"session_id": "fixture"})
+            candidates = checkpoint()["memory_candidates"]
+            staged = review.stage(MemoryProposalBatch("native-review", tuple([None, *candidates]), {}), route)
+            assert calls == [(True, 5)]
+            assert staged["status"] == "reviewing"
+            assert len(staged["drafts"]) == 1
+            assert staged["diagnostics"] == ["memory_candidates[0]:invalid_object", "memory_candidates[1]:invalid_object",
+                                             "memory_candidates[2]:extra_fields_removed"]
+            assert staged["authorization"] == ""
+        finally:
+            await handle.stop_async()
+
+    asyncio.run(run())

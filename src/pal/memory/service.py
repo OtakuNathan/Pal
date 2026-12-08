@@ -69,6 +69,7 @@ from pal.memory.compact import (
     normalize_l1_transcript,
 )
 from pal.memory.providers import L3CatalogIdentity, L3PluginRegistry
+from pal.memory.proposals import MemoryCandidateNormalizer, normalize_memory_candidates
 from pal.memory.native_providers import NativeL3CatalogIdentity, NativeL3DirectoryRefusal, NativeL3PluginRegistry
 from pal.memory.repository import L3ProviderSelector
 from pal.memory.tool_protocol import l1_tool_protocol_validation_error
@@ -352,6 +353,7 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
 
     # A role's result cites L3 identities. The resident needs no recall ledger.
     role_recall_refs: dict[str, str] | None = field(default=None, repr=False)
+    memory_candidate_normalizer: MemoryCandidateNormalizer = field(default=normalize_memory_candidates, repr=False)
 
     @property
     def context_epoch(self) -> int:
@@ -414,6 +416,7 @@ class MemoryService(RegisteredOpeningOwner, StandaloneRequestSeedOwner, NativeCo
                       for t in self.history_root.left_turns())
         context = MemoryService(l1_store=InMemoryL1Store(self.l1_store.turns.new_like(turns)), providers=self.providers,
                                 l3_selector=self.l3_selector, history_owner_factory=self.history_owner_factory,
+                                memory_candidate_normalizer=self.memory_candidate_normalizer,
                                 l2_store=InMemoryL2Store() if self.l2_store is not None else None)
         context.history_root.promote()
         return context

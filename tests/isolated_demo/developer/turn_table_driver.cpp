@@ -555,7 +555,22 @@ void semantic_checkpoint_contract() {
   auto available = R"([{"snapshot_id":"r","path":"old"},{"snapshot_id":"r","path":"new"}])";
   auto good = checkpoint::validate("```json\n" + raw + "\n```", "pal.compaction.continuity.v1", "pal", true, available);
   check(good.code == checkpoint::Code::ok && good.summary == "继续 ,}");
-  check(good.references == R"([{"snapshot_id":"r","path":"new"}])" && good.candidates == "[null]");
+  auto document = ir::parse_json(good.payload);
+  check(std::holds_alternative<ir::Json>(document));
+  auto payload = std::get<ir::Json>(std::move(document));
+  check(payload.at("result_snapshots").dump() == R"([{"snapshot_id":"r","path":"new"}])");
+  check(payload.at("memory_candidates").empty());
+  check(payload.at("compaction_diagnostics").dump() == R"(["memory_candidates[0]:invalid_object"])");
+  namespace proposal = pal::native_v1::memory::proposal;
+  auto normalized = proposal::normalize_json(
+      R"([{"kind":" FACT ","title":"title","summary":"body","search_text":"text","topics":[" a ","a","　","中文"],"extra":true},{"kind":[]},null])", true, 5);
+  check(normalized.code == proposal::Code::ok);
+  check(normalized.candidates == R"([{"kind":"fact","title":"title","summary":"body","search_text":"text","topics":["a","中文"],"source_excerpt":"text"}])");
+  check(normalized.diagnostics ==
+        R"(["memory_candidates[0]:extra_fields_removed","memory_candidates[1]:unhashable type: 'list'","memory_candidates[2]:invalid_object"])");
+  check(proposal::normalize_json("null", true, 5).candidates == "[]");
+  check(proposal::normalize_json("{}", true, 5).diagnostics == R"(["memory_candidates:invalid_array"])");
+  check(proposal::normalize_json("[", false, 0).code == proposal::Code::malformed);
   check(good.rendered.find("- r: new (historical output, not current source state)") != std::string::npos);
   check(checkpoint::validate(raw, "pal.compaction.continuity.v1", "pal", true, "[]").diagnostic == "retained_result_refs contains an unknown snapshot ID");
   check(checkpoint::validate(R"({"x":1,"x":2})", "pal.compaction.continuity.v1", "pal", true, "[]").diagnostic == "output is not valid JSON");
