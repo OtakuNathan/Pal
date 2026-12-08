@@ -3,8 +3,8 @@
 #include "pal_native/resident.hpp"
 
 namespace pal::native_v1::bootstrap {
-// Ordinary human text is the only input surface of this adapter. Its
-// recipe is a value from the already initialized native model/prompt owner.
+// Ordinary human generation uses a recipe from the already initialized
+// native model/prompt owner. Catalogue controls never enter this recipe.
 struct DialogueTextRecipe {
   model::HostGenerationPolicyQuery policy;
   model::budget::Surface surface;
@@ -45,11 +45,16 @@ public:
   virtual Reply::Result enqueue(DialogueTextDelivery) noexcept = 0;
   virtual void diagnose(DialogueTextDiagnostic) noexcept = 0;
   virtual void settled(DialogueTextSettlement) noexcept {}
+  virtual void quiesce() noexcept {}
   virtual ~DialogueTextSink() = default;
 };
 // The common Resident drives each effect on its actual FF/libuv owner.
 // An already restored/configured owner is transferred on that same loop.
 // No Python effect bridge, second reducer, implicit tool route or fallback.
+// Closed native human catalogue surface; not a generic domain effect port.
+using CatalogueControlInput = std::variant<model::HostCatalogueViewQuery, model::HostCatalogueEffortRead, model::HostCatalogueEffortCommit>;
+using CatalogueControlResult = std::variant<DialogueStep, Fault>;
+using CatalogueControlDone = std::function<void(CatalogueControlResult)>;
 struct DialogueTextDetach {
   DialogueClose dialogue;
   std::unique_ptr<DialogueTextSink> sink;
@@ -64,6 +69,10 @@ public:
   ~DialogueTextEffects();
   DialogueTextEffects(DialogueTextEffects const&) = delete;
   [[nodiscard]] bool attach(uv_loop_s&, std::unique_ptr<DialogueOwner>, DialogueTextRecipe, std::unique_ptr<DialogueTextSink>) noexcept;
+  [[nodiscard]] Enqueue catalogue(CatalogueControlInput, CatalogueControlDone) noexcept;
+  // Stop ingress first and defer physical detach until an admitted
+  // catalogue receipt has been joined, even during Resident shutdown.
+  void quiesce(std::function<void()> joined) noexcept;
   [[nodiscard]] DialogueTextDetach detach_sink() noexcept;
   [[nodiscard]] DialogueClose detach() noexcept;
   Enqueue submit(Effect) noexcept override;

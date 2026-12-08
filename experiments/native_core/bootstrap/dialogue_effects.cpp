@@ -102,6 +102,8 @@ class DialogueTextEffects::Impl {
   std::optional<Active> active_;
   std::optional<Effect> pending_;
   std::optional<DialogueWait> waiting_;
+  CatalogueControlDone catalogue_done_;
+  std::function<void()> catalogue_join_;
   std::array<std::unique_ptr<Watch>, 8> watches_;
   std::uint64_t last_sequence_ = 0;
   bool poisoned_ = false;
@@ -138,9 +140,19 @@ class DialogueTextEffects::Impl {
         },
         std::move(request));
   }
+  void finish_catalogue(CatalogueControlResult outcome) {
+    auto done = std::exchange(catalogue_done_, {});
+    done(std::move(outcome));
+    if(catalogue_join_) {
+      auto joined = std::exchange(catalogue_join_, {});
+      joined();
+    }
+  }
   void io_fault(int status) {
     poisoned_ = true;
-    fault_pending({FaultKind::transport, Extent::uncertain, "native dialogue receipt watch: " + std::to_string(status)});
+    Fault fault{FaultKind::transport, Extent::uncertain, "native dialogue receipt watch: " + std::to_string(status)};
+    if(catalogue_done_) return finish_catalogue(std::move(fault));
+    fault_pending(std::move(fault));
   }
   void watch(DialogueWait wait) {
     waiting_ = std::move(wait);
@@ -263,6 +275,7 @@ class DialogueTextEffects::Impl {
   }
   void consume(DialogueStep step) {
     if(auto* wait = std::get_if<DialogueWait>(&step)) return watch(std::move(*wait));
+    if(catalogue_done_) return finish_catalogue(std::move(step));
     if(!pending_) return io_fault(UV_EINVAL);
     if(std::holds_alternative<Request<Open>>(*pending_)) {
       if(auto* opened = std::get_if<DialogueOpened>(&step)) {
@@ -369,9 +382,25 @@ public:
     recipe_ = std::move(recipe);
     return true;
   }
+  Enqueue catalogue(CatalogueControlInput input, CatalogueControlDone done) noexcept {
+    if(!on_owner() || poisoned_ || catalogue_join_) return Enqueue::closed;
+    if(active_ || pending_ || waiting_ || catalogue_done_) return Enqueue::full;
+    if(!done || std::visit([](auto const& value) { return value.generation; }, input) != recipe_->policy.generation) return Enqueue::invalid;
+    // The current endpoint binding is unchanged by effort-only operations.
+    // The model owner resolves its persisted effort afresh during preflight.
+    catalogue_done_ = std::move(done);
+    consume(std::visit([this](auto value) { return owner_->control(std::move(value)); }, std::move(input)));
+    return Enqueue::queued;
+  }
+  void quiesce(std::function<void()> joined) noexcept {
+    if(!on_owner() || !joined) return;
+    sink_->quiesce();
+    if(catalogue_done_) catalogue_join_ = std::move(joined);
+    else joined();
+  }
   Enqueue submit(Effect effect) noexcept {
     if(!on_owner()) return Enqueue::closed;
-    if(pending_ || (waiting_ && !poisoned_)) return Enqueue::full;
+    if(catalogue_done_ || pending_ || (waiting_ && !poisoned_)) return Enqueue::full;
     auto ticket = std::visit([](auto const& request) { return request.ticket; }, effect);
     if(!ticket.sequence || !ticket.owner.generation || ticket.sequence <= last_sequence_) return Enqueue::duplicate;
     if(active_ && !same(active_->lease, ticket.owner)) return Enqueue::invalid;
@@ -431,6 +460,7 @@ public:
   }
   DialogueTextDetach detach_sink() noexcept {
     if(!on_owner()) return {{false, DialogueFault{DialogueCode::wrong_owner}}, {}};
+    if(catalogue_done_) return {{false, DialogueFault{DialogueCode::busy}}, {}};
     // No watched operation can be silently discarded during a normal stop.
     int watch_failure = 0;
     for(auto& watch : watches_) {
@@ -466,6 +496,10 @@ bool DialogueTextEffects::attach(uv_loop_s& loop, std::unique_ptr<DialogueOwner>
                                  std::unique_ptr<DialogueTextSink> sink) noexcept {
   return impl_->attach(loop, std::move(owner), std::move(recipe), std::move(sink));
 }
+Enqueue DialogueTextEffects::catalogue(CatalogueControlInput input, CatalogueControlDone done) noexcept {
+  return impl_->catalogue(std::move(input), std::move(done));
+}
+void DialogueTextEffects::quiesce(std::function<void()> joined) noexcept { impl_->quiesce(std::move(joined)); }
 DialogueTextDetach DialogueTextEffects::detach_sink() noexcept { return impl_->detach_sink(); }
 DialogueClose DialogueTextEffects::detach() noexcept { return detach_sink().dialogue; }
 Enqueue DialogueTextEffects::submit(Effect effect) noexcept { return impl_->submit(std::move(effect)); }

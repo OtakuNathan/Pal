@@ -205,7 +205,8 @@ HumanControlEvidence control(DialogueOwner& owner, DialogueJoiner& joiner, Dialo
   return evidence(joiner.finish(owner, owner.control(std::move(input))));
 }
 HumanReply catalogue_exchange(DialogueOwner& owner, DialogueJoiner& joiner, HumanCatalogueOperation operation) {
-  return human_catalogue_reply(std::move(operation.expected), joiner.finish(owner, owner.control(std::move(operation.input))));
+  auto input = std::visit([](auto value) -> DialogueControlInput { return value; }, std::move(operation.input));
+  return human_catalogue_reply(std::move(operation.expected), joiner.finish(owner, owner.control(std::move(input))));
 }
 }
 HumanCatalogueOperation human_catalogue_view(std::uint64_t generation) {

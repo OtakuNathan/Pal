@@ -1366,12 +1366,50 @@ class CommonTextService final : public LoopService {
   std::optional<std::string> deployment_;
   std::unique_ptr<HumanDialogueHost> host_;
   std::optional<std::uint64_t> ticket_;
+  std::uint64_t catalogue_generation_ = 0;
   bool attached_ = false;
   std::unique_ptr<DialogueTextSink> retired_sink_;
   std::function<void()> stop_;
   std::array<uv_signal_t, 2> signals_{};
   std::array<bool, 2> signal_initialized_{};
   DialogueClose dialogue_{true, {}};
+
+  Enqueue catalogue(control::CommandLexeme command, LocalCatalogueFrames done) noexcept {
+    if(!command.present || !done) return Enqueue::invalid;
+    // These are the four one-receipt catalogue operations of the native
+    // human controller. Selection and refresh are separate transactions.
+    std::optional<HumanCatalogueOperation> operation;
+    auto now = dialogue_timestamp();
+    if(!now) return Enqueue::closed;
+    if(command.name == "model" && command.arguments.empty()) operation = human_catalogue_view(catalogue_generation_);
+    else if(command.name == "model" && command.arguments.size() == 1 && command.arguments[0] != "refresh")
+      operation = human_target_effort(catalogue_generation_, std::move(command.arguments[0]), std::move(*now));
+    else if(command.name == "think" && command.arguments.empty()) operation = human_current_effort(catalogue_generation_, std::move(*now));
+    else if(command.name == "think" && command.arguments.size() == 1)
+      operation = human_commit_effort(catalogue_generation_, std::move(command.arguments[0]), std::move(*now));
+    if(!operation) return Enqueue::invalid;
+    return effects_.catalogue(std::move(operation->input),
+                              [expected = std::move(operation->expected), done = std::move(done)](CatalogueControlResult result) mutable {
+                                if(auto* fault = std::get_if<Fault>(&result)) {
+                                  done({{{"type", "error"},
+                                         {"finish_reason", "error"},
+                                         {"error_text", Json{{"event", "catalogue_receipt_fault"},
+                                                             {"kind", static_cast<int>(fault->kind)},
+                                                             {"extent", static_cast<int>(fault->extent)},
+                                                             {"diagnostic", std::move(fault->diagnostic)}}
+                                                            .dump()}}});
+                                  return;
+                                }
+                                std::vector<DisplayEvent> events;
+                                auto shown = present(
+                                    [&events](DisplayKind kind, Json body) {
+                                      events.push_back({kind, std::move(body)});
+                                      return true;
+                                    },
+                                    human_catalogue_reply(std::move(expected), std::move(std::get<DialogueStep>(result))));
+                                done(socket_frames(std::move(events), shown, {}));
+                              });
+  }
 
 public:
   HumanHostClose host_close;
@@ -1400,6 +1438,7 @@ public:
       return false;
     }
     ticket_ = transferred->ticket;
+    catalogue_generation_ = transferred->recipe.policy.generation;
     auto sink = std::make_unique<LocalResidentTextChannel>();
     auto* socket = sink.get(); // synchronous startup-only borrow
     if(!effects_.attach(loop, std::move(transferred->owner), std::move(transferred->recipe), std::move(sink))) {
@@ -1415,7 +1454,8 @@ public:
       signals_[i].data = this;
       if(uv_signal_start(&signals_[i], [](uv_signal_t* h, int) { static_cast<CommonTextService*>(h->data)->stop_(); }, i ? SIGTERM : SIGINT)) return false;
     }
-    if(!socket->start(loop, root_, std::move(ingress))) {
+    if(!socket->start(loop, root_, std::move(ingress),
+                      [this](control::CommandLexeme command, LocalCatalogueFrames done) { return catalogue(std::move(command), std::move(done)); })) {
       emit({{"event", "error"}, {"stage", "common_socket_start"}});
       return false;
     }
@@ -1444,6 +1484,13 @@ public:
         signal_initialized_[i] = false;
       }
     stop_ = {};
+    if(attached_) {
+      effects_.quiesce([this] { finish_effect_shutdown(); });
+      return;
+    }
+    join_host({});
+  }
+  void finish_effect_shutdown() noexcept {
     if(attached_) {
       auto detached = effects_.detach_sink();
       dialogue_ = std::move(detached.dialogue);

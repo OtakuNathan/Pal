@@ -19,6 +19,7 @@ def main() -> int:
     parser.add_argument("--jar", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cxx", default="c++")
+    parser.add_argument("--local-text-only", action="store_true", help="Check only the local Resident channel relation and receipt guards")
     args = parser.parse_args()
     jacquard, jar, output = args.jacquard.resolve(), args.jar.resolve(), args.output.resolve()
     expected = json.loads((SPEC.parents[2] / "spec/tlc-suite.json").read_text())["tool"]["sha256"]
@@ -43,8 +44,40 @@ def main() -> int:
             command += ["--kind", "mutant", "--expect-invariant", invariant]
         run(*command)
 
+    def check_local_text(work):
+        local_text_phase = SPEC / "LocalResidentTextPhase.tla"
+        local_text_emitter = work / "local-text-phase"
+        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
+            '-DSM_DEF="local_resident_text_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", local_text_emitter)
+        run(sys.executable, tool, "generate", "--emitter", local_text_emitter, "--output", SPEC,
+            "--check", "--terminals", '{"Closed"}')
+        check(local_text_phase, "local_text_phase")
+        local_text = SPEC / "LocalResidentTextSafety.tla"
+        check(local_text, "local_text", local_text_phase)
+        for name, before, after, invariant in (
+            ("local_text_wrong_route", r"candidate=route /\ claimed'=candidate", r"claimed'=candidate", "ExactRoute"),
+            ("local_text_duplicate_reply", r"/\ Exact /\ ~terminal", r"/\ Exact", "OneTerminal"),
+            ("local_text_offer_after_stop", r'/\ state="Serving" /\ route=0', r'/\ state \in {"Serving","Draining"} /\ route=0', "NoOfferAfterStop"),
+            ("local_text_close_before_output", r'/\ route=0 /\ output=0 /\ Next', r'/\ route=0 /\ Next', "CloseDrains"),
+            ("local_text_control_text_reply", r'/\ kind="text" /\ Exact /\ ~terminal', r'/\ Exact /\ ~terminal', "ControlNoTextReply"),
+            ("local_text_close_before_control", r'/\ route=0 /\ output=0 /\ Next', r'/\ (route=0 \/ kind="control") /\ output=0 /\ Next', "ControlDrains"),
+            ("local_text_root_early", r'/\ state="Closed" /\ joined /\ loan', r'/\ loan', "RootUntilPhysicalJoin"),
+        ):
+            source = local_text.read_text()
+            assert source.count(before) == 1
+            mutant = work / name
+            mutant.mkdir()
+            module = mutant / local_text.name
+            module.write_text(source.replace(before, after, 1))
+            module.with_suffix(".cfg").write_text(
+                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
+            check(module, name, local_text_phase, invariant)
+
     with tempfile.TemporaryDirectory(prefix="pal-dialogue-tlc-") as temp:
         work = Path(temp)
+        if args.local_text_only:
+            check_local_text(work)
+            return 0
         emitter = work / "phase"
         run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
             '-DSM_DEF="dialogue_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", emitter)
@@ -458,31 +491,7 @@ def main() -> int:
             module.with_suffix(".cfg").write_text(
                 f"SPECIFICATION Spec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
             check(module, name, [ingress_phase, outbox_phase], invariant)
-        local_text_phase = SPEC / "LocalResidentTextPhase.tla"
-        local_text_emitter = work / "local-text-phase"
-        run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",
-            '-DSM_DEF="local_resident_text_phase.inc"', jacquard / "tools/emit_tla.cpp", "-o", local_text_emitter)
-        run(sys.executable, tool, "generate", "--emitter", local_text_emitter, "--output", SPEC,
-            "--check", "--terminals", '{"Closed"}')
-        check(local_text_phase, "local_text_phase")
-        local_text = SPEC / "LocalResidentTextSafety.tla"
-        check(local_text, "local_text", local_text_phase)
-        for name, before, after, invariant in (
-            ("local_text_wrong_route", r"candidate=route /\ claimed'=candidate", r"claimed'=candidate", "ExactRoute"),
-            ("local_text_duplicate_reply", r"/\ Exact /\ ~terminal", r"/\ Exact", "OneTerminal"),
-            ("local_text_offer_after_stop", r'/\ state="Serving" /\ route=0', r'/\ state \in {"Serving","Draining"} /\ route=0', "NoOfferAfterStop"),
-            ("local_text_close_before_output", r'/\ route=0 /\ output=0 /\ Next', r'/\ route=0 /\ Next', "CloseDrains"),
-            ("local_text_root_early", r'/\ state="Closed" /\ joined /\ loan', r'/\ loan', "RootUntilPhysicalJoin"),
-        ):
-            source = local_text.read_text()
-            assert source.count(before) == 1
-            mutant = work / name
-            mutant.mkdir()
-            module = mutant / local_text.name
-            module.write_text(source.replace(before, after, 1))
-            module.with_suffix(".cfg").write_text(
-                f"SPECIFICATION SafetySpec\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n")
-            check(module, name, local_text_phase, invariant)
+        check_local_text(work)
         human_phase = SPEC / "HumanSessionPhase.tla"
         human_emitter = work / "human-phase"
         run(args.cxx, "-std=c++14", f"-I{jacquard / 'include'}", f"-I{DSL}",

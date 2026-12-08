@@ -9079,3 +9079,43 @@ regressions passed, including real model switching, effort changes,
 unselected startup, catalogue refresh, common socket generation and
 the additional model catalogue / target effort / unknown endpoint
 checks. No full gate, deployment or push.
+
+### Native catalogue and thinking controls on the common owner loop
+
+The private common Resident socket now runs actual model catalogue list,
+target effort read, current effort read and effort commit against the
+same restored DialogueOwner/model settings owner. The closed typed
+catalogue request family shares the existing human controller's request
+and receipt decoder; there is no Python call, second settings owner,
+or nested event loop. The local socket keeps exactly one opaque route
+until the control receipt is interpreted by the existing presentation
+adapter. Slash commands never become model messages. Effort commits
+do not change catalogue binding or prompt history: subsequent model
+preflight resolves the owner's persisted setting.
+
+On shutdown, ingress quiesces before physical detach; an admitted
+catalogue receipt and its local output complete before model/socket
+retirement and root-guard release. A watch failure carries a typed
+uncertain-extent fault rather than an invented successful commit.
+The generated channel and dialogue relations are unchanged; the
+channel safety model now distinguishes text and control receipts,
+including a control still outstanding at Stop. Focused generated
+relation conformance and TLC: two safe models, seven expected mutant
+counterexamples (including ordinary reply to control and premature
+control retirement).
+
+Actual two-process private socket acceptance covers model listing,
+target effort, missing endpoint, invalid level, off → high → low,
+unchanged frozen message prefix, a physical 429, restart with low,
+and a real SQLite writer contention during effort commit. A separate
+peer observes maintenance while the owner remains responsive; SIGTERM
+during that admitted commit drains its terminal receipt and persists
+the new effort before closing the process. No control reaches the
+provider or increments ordinary generation count. Ten focused tests
+passed, plus the prefix-specific rerun. Both actual host Memchecks:
+zero definite, indirect or possible loss, zero errors, 2,676 bytes
+still reachable in dependencies per process.
+
+Still missing on this common socket: model selection/confirmation and
+refresh transactions, compact/reset, configuration and side/preview,
+other production composition gates. No deployment/push or remote CI.

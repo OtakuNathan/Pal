@@ -106,7 +106,7 @@ struct HumanCatalogueExpectation {
   std::string endpoint;
 };
 struct HumanCatalogueOperation {
-  DialogueControlInput input;
+  CatalogueControlInput input;
   HumanCatalogueExpectation expected;
 };
 [[nodiscard]] HumanCatalogueOperation human_catalogue_view(std::uint64_t generation);

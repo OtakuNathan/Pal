@@ -506,18 +506,39 @@ def test_native_dialogue_owner(mode, tmp_path):
                             interrupted = await receive(first, cancelled)
                             assert interrupted[-1]["type"] == "llm_done" and interrupted[-1]["finish_reason"] == "interrupted"
                             assert not any("discarded cancellation" in frame.get("text", "") for frame in interrupted)
+                            catalogue = await send(second, "/MODEL@Pal")
+                            assert catalogue[-1]["type"] == "done"
+                            models = json.loads(catalogue[0]["text"])
+                            assert models["selected"] == "fixture-offline" and len(models["entries"]) == 2
+                            target = await send(first, "/model mirror-offline")
+                            assert json.loads(target[0]["text"])["entries"][0]["endpoint"] == "mirror-offline"
+                            assert (await send(first, "/model missing"))[-1]["type"] == "error"
+                            current = await send(second, "/think")
+                            assert json.loads(current[0]["text"])["entries"][0]["level"] == "off"
+                            assert (await send(first, "/think invalid"))[-1]["type"] == "error"
+                            changed = await send(second, "/think high")
+                            assert changed[-1]["type"] == "done" and json.loads(changed[0]["text"])["level"] == "high"
+                            assert len(seen) == 1  # no catalogue command reaches the model
                             success = await send(first, "first question")
                             assert success[0]["text"] == "private first answer" and success[-1]["type"] == "llm_done"
+                            assert seen[1][1]["reasoning_effort"] == "high"
                             failure = await send(second, "failing question")
                             assert failure[-1]["type"] == "error"
                             diagnostic = json.loads(failure[-1]["error_text"])
                             assert diagnostic["failure"]["http_status"] == 429 and diagnostic["failure"]["model_extent"] == 2
-                            refusal = await send(second, "/model")
-                            assert refusal[-1]["type"] == "error"
+                            refusal = await send(second, "/model mirror-offline low")
+                            assert refusal[-1]["type"] == "error"  # selection is not yet admitted
+                            changed = await send(first, "/think low")
+                            assert changed[-1]["type"] == "done" and json.loads(changed[0]["text"])["level"] == "low"
                             resumed = await send(second, "after failure")
                             assert resumed[0]["text"] == "private fourth answer" and resumed[-1]["type"] == "llm_done"
                             assert len(seen) == 4 and all(not body.get("tools") for _, body in seen)
+                            assert seen[2][1]["reasoning_effort"] == "high" and seen[3][1]["reasoning_effort"] == "low"
+                            frozen = seen[1][1]["messages"]
+                            assert seen[2][1]["messages"][:len(frozen)] == frozen
+                            assert seen[3][1]["messages"][:len(frozen)] == frozen
                             wire = json.dumps(seen[-1][1])
+                            assert "/think" not in wire and "/model" not in wire
                             assert "private first answer" in wire and "discarded cancellation" not in wire
                             assert "failing question" in wire and "after failure" in wire
                             assert (await send(first, "/quit"))[-1]["type"] == "done"
@@ -535,7 +556,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                             try:
                                 recovered = json.loads(await asyncio.wait_for(again.stdout.readline(), 30))
                                 assert recovered["event"] == "ready" and recovered["common_resident"] and recovered["restored"]
-                                assert recovered["checkpoint"] == 10
+                                assert recovered["checkpoint"] == 10 and recovered["effort"] == "low"
                                 peer = await connect()
                                 reply = await send(peer, "question after restart")
                                 assert reply[0]["text"] == "private restarted answer" and reply[-1]["type"] == "llm_done"
@@ -543,8 +564,30 @@ def test_native_dialogue_owner(mode, tmp_path):
                                 replayed = json.dumps(seen[-1][1])
                                 assert "private first answer" in replayed and "private fourth answer" in replayed
                                 assert "discarded cancellation" not in replayed
-                                assert (await send(peer, "/quit"))[-1]["type"] == "done"
+                                assert seen[-1][1]["reasoning_effort"] == "low"
+                                # Hold the real settings writer. A second socket may
+                                # observe the pending control while the owner loop
+                                # stays responsive. SIGTERM must drain the exact
+                                # receipt before the model/root/socket are retired.
+                                observer = await connect()
+                                with sqlite3.connect(db) as external:
+                                    external.execute("BEGIN IMMEDIATE")
+                                    request = await peer.send("/think high")
+                                    deadline = time.monotonic() + 3
+                                    while True:
+                                        status = await send(observer, "/status")
+                                        if json.loads(status[0]["text"])["activity"] == "maintenance":
+                                            break
+                                        assert time.monotonic() < deadline, status
+                                        await asyncio.sleep(0.01)
+                                    again.terminate()
+                                    await asyncio.sleep(0.1)
+                                    external.rollback()
+                                committed = await receive(peer, request)
+                                assert committed[-1]["type"] == "done" and json.loads(committed[0]["text"])["level"] == "high"
                                 assert json.loads(await asyncio.wait_for(again.stdout.readline(), 30))["event"] == "closed"
+                                with sqlite3.connect(db) as external:
+                                    assert external.execute("SELECT setting_value FROM pal_runtime_settings WHERE setting_key='think_level:fixture-offline'").fetchone() == ("high",)
                                 assert await asyncio.wait_for(again.wait(), 30) == 0
                                 assert not socket_path.exists()
                             finally:
