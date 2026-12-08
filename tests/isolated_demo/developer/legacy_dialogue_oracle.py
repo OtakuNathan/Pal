@@ -84,7 +84,7 @@ def process_memory(pid: int) -> dict[str, int]:
     return {"rss_kib": rollup["Rss"], "pss_kib": rollup["Pss"], "hwm_kib": status["VmHWM"]}
 
 
-async def dialogue(root: Path, lines: list[str], *, measure: bool = False) -> dict:
+async def dialogue(root: Path, lines: list[str], *, measure: bool = False, checklist: bool = False) -> dict:
     from pal.bootstrap import compose_runtime
     from pal.channel.endpoints.socket_protocol import read_socket_message
     from pal.runtime_app import PalRuntimeApp
@@ -109,6 +109,14 @@ async def dialogue(root: Path, lines: list[str], *, measure: bool = False) -> di
                 if task.done():
                     task.result()
                 await asyncio.sleep(.02)
+        if checklist:
+            # Human-authored fixture only. No tool invocation or external
+            # effects are used to create the passive authored context.
+            service = handle.core.context.port_registry.get("checklist:checklist")
+            assert service is not None
+            service.upsert([{"step": "private checklist note", "status": "pending"},
+                            {"step": "second note", "status": "in_progress"},
+                            {"step": "completed private note", "status": "completed"}])
         reader, writer = await asyncio.open_unix_connection(str(root / "pal.sock"))
         session = SocketSession(reader, writer, read_socket_message, lambda: str(uuid4()))
         if measure:
@@ -204,6 +212,10 @@ def main() -> None:
     mode, root, *args = sys.argv[1:]
     if mode == "prepare":
         provision(Path(root), args[0], *args[1:])
+    elif mode == "checklist":
+        assert not args
+        result = asyncio.run(dialogue(Path(root), ["first private question", "second private question", "third private question"], checklist=True))
+        print("PAL_ORACLE_RESULT=" + json.dumps(result))
     elif mode == "benchmark":
         assert not args
         result = asyncio.run(dialogue(Path(root), benchmark_lines(), measure=True))

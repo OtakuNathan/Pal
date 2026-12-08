@@ -7,7 +7,7 @@
 namespace pal::native_v1::bootstrap {
 // Detached, type-erased evidence from a state-only module. These outcomes
 // carry no operation, execution or file-access authority.
-enum class PassiveStage { bind, decode, capture, prepare, install, finish, transaction };
+enum class PassiveStage { bind, decode, capture, prepare, install, finish, transaction, observe };
 struct PassiveDomainFailure {
   int code;
   std::size_t index;
@@ -20,6 +20,12 @@ struct PassiveModuleFault {
 };
 template <class T> using PassiveOutcome = std::variant<T, PassiveModuleFault>;
 using PassiveContributions = std::vector<persistence::ModuleContribution>;
+// Only the explicit checklist prompt facts, not its persisted DTO or
+// operation authority. Absent module and inactive plan are distinct.
+struct ChecklistFacts {
+  bool active = false;
+  std::vector<std::string> remaining;
+};
 
 class PassiveCheckpointPlan;
 // Published only from a fully prepared, installed and finished detached
@@ -35,6 +41,7 @@ public:
   PassiveCheckpointModules(PassiveCheckpointModules const&) = delete;
   PassiveCheckpointModules& operator=(PassiveCheckpointModules const&) = delete;
   [[nodiscard]] PassiveOutcome<PassiveContributions> capture();
+  [[nodiscard]] PassiveOutcome<std::optional<ChecklistFacts>> checklist_facts() const;
   [[nodiscard]] std::optional<PassiveModuleFault> record_user(std::string turn);
 };
 

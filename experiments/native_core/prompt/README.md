@@ -208,3 +208,21 @@ model-switch advice and the compact/handoff successor); explicit v1
 fixture preambles retain their existing contract. Reset admits the next
 cold configuration through the same owner. No tool surface or
 execution authority changes.
+
+### Installed Native checklist prompt observation
+
+The actual ordinary Native Dialogue Owner now consumes the restored
+Checklist owner's typed active/remaining observation before prompt
+preparation. An unmounted owner and a mounted inactive checklist are
+distinct. It supplies the existing history fact planner with the
+ordinary selected history's checklist evidence, not the checkpoint
+DTO or a second progress store. The selection caches only existing
+immutable indexed checklist pins; a closed-history replacement clears
+the cache with the selected series. The following model preparation
+reuses that selection. The planner emits the established runtime fact
+on change and does not repeat it on a warm unchanged history. Completed
+steps and owner-only fields do not reach the shape codec as metadata.
+Compact replaces the prior evidence; the still-active owner contributes
+again in the new epoch, while reset clears the owner and old evidence.
+This is passive authored prompt context only, not tool access or a
+claim that checklist items establish task completion.

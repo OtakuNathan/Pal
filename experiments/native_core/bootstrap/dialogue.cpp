@@ -1533,10 +1533,19 @@ public:
     turn.completion.reset();
     if(turn.stop || turn.report.cleanup) return request_close();
     if(!phase_.dispatch<E::PrepareRecord>()) return fail_before_stream(fault(DialogueCode::invariant));
+    if(!passive_modules_) return fail_before_stream(fault(DialogueCode::invariant));
+    auto observed = passive_modules_->checklist_facts();
+    if(auto* failed = std::get_if<PassiveModuleFault>(&observed)) return fail_before_stream(fault(DialogueCode::module_state, std::move(*failed)));
+    auto checklist = std::get<std::optional<ChecklistFacts>>(std::move(observed));
     auto prepared = memory_->write([&](ColdMemory& state) -> pr::EpochResult {
-      auto value = pr::prepare_epoch(
-          *state.records, *state.cut,
-          {turn.input.epoch, turn.input.turn, turn.input.boundary, turn.active, std::move(turn.input.contributions), turn.input.reminders}, false);
+      pr::EpochInput input{turn.input.epoch, turn.input.turn, turn.input.boundary, turn.active, std::move(turn.input.contributions), turn.input.reminders};
+      if(checklist) {
+        auto evidence = state.records->ordinary_checklist_evidence();
+        if(auto* error = std::get_if<h::TableOutcome>(&evidence)) return pr::EpochFailure{pr::EpochCode::history, *error};
+        input.settled = std::get<std::vector<h::TableSelectionPin>>(std::move(evidence));
+        input.checklist.emplace(h::prompt_context::Checklist{checklist->active, std::move(checklist->remaining)});
+      }
+      auto value = pr::prepare_epoch(*state.records, *state.cut, std::move(input), false);
       if(auto* accepted = std::get_if<pr::EpochPrepared>(&value); accepted && accepted->mutation.changed) {
         if(auto error = pr::validate_epoch(*state.records, *state.cut, accepted->observed, accepted->turn, accepted->active)) {
           auto aborted = state.records->abort(accepted->mutation.ticket);

@@ -276,7 +276,8 @@ void private_head(std::string directory, bool active, bool checklist = false, bo
       modules.push_back({"checklist", "1", {std::move(packed.value)}});
     } else {
       c::Owner notes;
-      check(take<c::Snapshot>(notes.replace({{"private checklist note", "pending"}, {"second note", "in_progress"}})).active);
+      check(take<c::Snapshot>(notes.replace({{"private checklist note", "pending"}, {"second note", "in_progress"}, {"completed private note", "completed"}}))
+                .active);
       modules.push_back(take<p::ModuleContribution>(notes.capture()));
     }
   }
@@ -295,7 +296,10 @@ void verify_passive(std::string directory, std::uint64_t sequence, bool empty = 
   check(record["schema_version"] == "1" && record["payload"].contains("plan"));
   auto plan = record["payload"]["plan"];
   if(empty) check(plan.is_null());
-  else check(plan == p::Json::array({{{"step", "private checklist note"}, {"status", "pending"}}, {{"step", "second note"}, {"status", "in_progress"}}}));
+  else
+    check(plan == p::Json::array({{{"step", "private checklist note"}, {"status", "pending"}},
+                                  {{"step", "second note"}, {"status", "in_progress"}},
+                                  {{"step", "completed private note"}, {"status", "completed"}}}));
 }
 // The SQLite database is a private fixture using the original schema.
 // All production reads/writes are performed by the native model owner.

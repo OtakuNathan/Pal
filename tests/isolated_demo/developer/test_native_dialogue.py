@@ -1068,6 +1068,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                             assert len(seen) == 2 and "Original Pal" in json.dumps(seen[0][1])
                             wire = json.dumps(seen[1][1])
                             assert "Updated Pal" in wire and "Original Pal" not in wire and "first question" not in wire
+                            assert "private checklist note" in json.dumps(seen[0][1]) and "private checklist note" not in wire
                             # A genuine post-commit archive failure must not
                             # admit ordinary generation on a stale recipe.
                             calendar = tmp_path / "data/conversation-history"
@@ -1916,6 +1917,7 @@ def test_native_dialogue_owner(mode, tmp_path):
                 wires = [json.dumps(body) for _, body in seen]
                 assert "Original Pal" in wires[0] and all("Updated Pal" in wire for wire in wires[1:])
                 assert "first question" not in wires[1] and "first question" not in wires[2] and "second question" not in wires[2]
+                assert "private checklist note" in wires[0] and all("private checklist note" not in wire for wire in wires[1:])
                 assert all(wire.count(REPOSITORY_WORK_GUIDANCE) == 1 for wire in wires)
                 assert not list((tmp_path / "data/core/history-outbox").glob("*.json"))
                 rows = [json.loads(line) for file in calendar.glob("*.jsonl") for line in file.read_text().splitlines()]
@@ -1968,7 +1970,15 @@ def test_native_dialogue_owner(mode, tmp_path):
                 assert len(seen) == 3 and authorizations == ["Bearer private-fixture-key"] * 3
                 assert all(not body.get("tools") and "Original Pal" in json.dumps(body) for _, body in seen)
                 assert all(json.dumps(body).count(REPOSITORY_WORK_GUIDANCE) == 1 for _, body in seen)
-                assert "private checklist note" not in str(seen) and "second note" not in str(seen)
+                # The mounted checklist owner contributes only its
+                # authored active steps through the established history
+                # fact. Completed steps and local owner fields stay out.
+                for _, body in seen:
+                    wire = json.dumps(body)
+                    assert wire.count("private checklist note") == int(populated)
+                    assert wire.count("second note") == int(populated)
+                    assert "completed private note" not in wire
+                    assert "checklist_active" not in wire
                 return
             if mode == "cli-model-refresh":
                 # A live independent resident consumes the real model lane
@@ -2351,9 +2361,18 @@ def test_native_dialogue_owner(mode, tmp_path):
             assert compact[:len(first)] == first and compact[len(first)] == ("assistant", "private first answer")
             assert compact[-1][0] == "user" and "Produce a bounded continuity checkpoint" in compact[-1][1]
             assert "Private fixture dialogue was summarized." in resumed[-1][1]
-            assert "first question" not in str(resumed) and resumed[-1][1].endswith("second question")
+            assert "first question" not in str(resumed)
+            suffix = "second question"
+            if mode == "owner-compact-modules":
+                suffix += "Pal runtime: Checklist: 2 unfinished steps.\n- private checklist note\n- second note"
+            assert resumed[-1][1].endswith(suffix)
             assert authorizations == ["Bearer private-fixture-key"] * 3
-            assert "private checklist note" not in str(seen)
+            for _, body in seen:
+                wire = json.dumps(body)
+                assert wire.count("private checklist note") == int(mode == "owner-compact-modules")
+                assert wire.count("second note") == int(mode == "owner-compact-modules")
+                assert "completed private note" not in wire
+                assert "checklist_active" not in wire
             if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
                 print(result.stderr)
             return

@@ -9746,3 +9746,44 @@ launch and native cache tests. Unimplemented configuration commands
 remain outside this admitted native entry inventory. In particular,
 the whole production Resident, full extension lifecycle, and Bunshin
 composition are not yet certified. No activation, remote CI or push.
+
+### Actual Checklist owner feeds Native Prompt/History
+
+The independent/common Resident previously recovered the real native
+Checklist module but did not consume its active plan during ordinary
+prompt preparation. The owner now supplies its typed active/remaining
+facts through the passive module port; absent owner, inactive plan, and
+typed refusal remain distinct. Preflight supplies the existing
+`prepare_epoch` checklist evidence and uses the existing history fact
+planner, not a second checklist state. The ordinary history selection
+retains only immutable pins with indexed checklist evidence, and the
+following model projection reuses that exact selection. The closed
+history revision invalidates those pins with the series, including
+compact/reset. No extra whole-L body materialization or independent
+prompt history is introduced.
+
+The active checklist steps are deliberate authored context, matching
+the Python reference, not arbitrary checkpoint metadata. Completed
+steps and owner fields stay out of the provider request. The former
+partial-passive fixtures asserted the active text was absent; that
+expectation is now replaced with exact visible-fact assertions based on
+an independent actual legacy owner and provider wire oracle. The
+new fixture mounts the real pinned legacy Checklist owner, seeds three
+passive rows (two unfinished, one completed), sends three ordinary
+questions to a loopback provider, and compares the exact checklist fact
+against the actual default common Native Resident from a private
+authenticated predecessor checkpoint. Two native turns share a process,
+then a fresh process resumes. Every wire contains the fact exactly
+once, without the completed row or local metadata; the saved Checklist
+is unchanged and the Execution clock advances three times. Existing
+compact cases verify the new epoch reintroduces the actual remaining
+fact; reset cases verify that the cleared checklist does not leak into
+the successor. No new model capability or state topology was added.
+
+Final direct exception-disabled Lease-checked Release build passed.
+Seven focused dialogue/compact/reset cases and six focused bundle/
+predecessor/independent legacy cases passed. Actual common checklist
+start/restart under Valgrind (two native processes) reported zero
+definite/indirect/possible losses, zero access errors and only standard
+descriptors. The full production extension/Execution/Bunshin graph
+remains unadmitted; no live configuration or production activation.

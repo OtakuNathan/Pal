@@ -1136,6 +1136,7 @@ class TurnTable final {
     std::size_t record_count = 0;
     bool control_exact = false, control_handoff = false, control_unbound = false, control_seed_duplicate = false;
     ir::BatchSeries series;
+    std::vector<TableSelectionPin> checklist_evidence;
     ir::MessageBatch control_head{};
     ProjectionFacts control_facts;
     std::size_t control_count{};
@@ -2295,6 +2296,7 @@ public:
     result.records.reserve(current_.records.size());
     std::vector<ir::MessageBatch> selected_batches;
     selected_batches.reserve(current_.records.size());
+    std::vector<TableSelectionPin> checklist_evidence;
     // Only the preserved idle control selection needs these facts.
     // Ordinary generation selections do not scan IDs for a control seed.
     const bool inspect_control = scope == ProjectionScope::preserve && input.empty();
@@ -2334,6 +2336,9 @@ public:
       result.summary.control_handoff |= f.control_handoff;
       result.summary.control_unbound_opaque |= f.control_unbound_opaque;
       result.summary.replay_bindings.insert(f.replay_bindings.begin(), f.replay_bindings.end());
+      // Retain only the indexed evidence used by checklist projection.
+      // The actual message bodies stay in their existing immutable pins.
+      if(scope == ProjectionScope::ordinary && !record.selected_raw.checklist->empty()) checklist_evidence.push_back(record.selected_raw);
       result.records.push_back({record.turn.id, std::move(batch), std::move(facts), record.selected_raw});
     }
     auto sealed = ir::BatchSeries::seal(std::move(selected_batches));
@@ -2344,6 +2349,7 @@ public:
     cache.token = next_selection_++;
     cache.record_count = result.records.size();
     cache.series = result.series;
+    cache.checklist_evidence = std::move(checklist_evidence);
     cache.control_exact = result.summary.control_exact;
     cache.control_handoff = result.summary.control_handoff;
     cache.control_unbound = result.summary.control_unbound_opaque;
@@ -2354,6 +2360,15 @@ public:
     cache.control_adjustment.reset();
     result.token = {cache.token};
     return result;
+  }
+  [[nodiscard]] std::variant<std::vector<TableSelectionPin>, TableOutcome> ordinary_checklist_evidence() {
+    if(!on_owner()) return TableOutcome{TableCode::wrong_owner, "foreign turn owner"};
+    auto const& cache = selections_[projection_index(ProjectionScope::ordinary)];
+    if(!cache.token || cache.epoch != settled_epoch_ || !cache.input.empty() || !cache.series) {
+      auto selected = select_history("", ProjectionScope::ordinary);
+      if(!selected.outcome) return selected.outcome;
+    }
+    return cache.checklist_evidence;
   }
   // The stable preamble is obtained from the active record's committed
   // epoch, never reconstructed from a caller's request description.
@@ -4618,6 +4633,7 @@ public:
       settled_epoch_ = epoch_;
       for(auto& selection : selections_) {
         selection.series = {};
+        selection.checklist_evidence.clear();
         selection.control_head = {};
         selection.control_facts = {};
         selection.control_count = 0;

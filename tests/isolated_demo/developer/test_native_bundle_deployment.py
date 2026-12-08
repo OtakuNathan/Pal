@@ -652,3 +652,97 @@ def test_bundle_introduces_execution_while_recovering_predecessor_active_record(
         server.shutdown()
         server.server_close()
         thread.join(5)
+
+
+def test_common_bundle_checklist_prompt_matches_independent_legacy(tmp_path, provider):
+    import asyncio
+    import sys
+    from itertools import count
+    from pal.channel.endpoints.socket_protocol import read_socket_message
+    from pal.memory.persistence.journal import open_resident_journal
+    from pal.tty.session import SocketSession
+
+    pinned = os.environ.get("PAL_NATIVE_CATALOGUE_LEGACY_ROOT")
+    if not pinned:
+        pytest.skip("pinned independent legacy source required")
+    legacy = Path(pinned).resolve()
+    assert subprocess.check_output(["git", "-C", str(legacy), "rev-parse", "HEAD"], text=True).strip() == "278746586f47da59a16db6e36b60e8378a3792bf"
+    assert not subprocess.check_output(["git", "-C", str(legacy), "status", "--porcelain", "--", "src"], text=True).strip()
+    build = _build()
+    executable = build / "pal-native"
+    driver = build / "native_dialogue_driver"
+    assert driver.is_file()
+    url, seen = provider
+    old_root, root, home = (tmp_path / name for name in ("old", "r", "home"))
+    home.mkdir()
+    env = {"PATH": os.environ["PATH"], "HOME": str(home), "PAL_HOME": str(old_root),
+           "PYTHONPATH": str(legacy / "src"), "PYTHONNOUSERSITE": "1",
+           "PAL_ORACLE_LEGACY_ROOT": str(legacy), "PAL_DIALOGUE_ORACLE_KEY": "local-synthetic", "LANG": "C.UTF-8"}
+    oracle = Path(__file__).with_name("legacy_dialogue_oracle.py")
+    for operation, extra in (("prepare", (url,)), ("checklist", ())):
+        result = subprocess.run([sys.executable, str(oracle), operation, str(old_root), *extra],
+                                cwd=legacy, env=env, capture_output=True, text=True, timeout=75)
+        assert result.returncode == 0, (result.stdout, result.stderr)
+    assert len(seen) == 3
+    prior = list(seen)
+    seen.clear()
+
+    _seed(root, url)
+    subprocess.run([str(driver), "--seed-passive", str(root)], check=True, timeout=10)
+    old = open_resident_journal(root, read_only=True).read()
+    assert old["sequence"] == 1 and set(old["modules"]) == {"memory", "checklist"}
+
+    async def run(questions, checkpoint):
+        proc = await asyncio.create_subprocess_exec(*_command(executable, root, entry="dialogue-resident-socket"),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_environment())
+        errors = asyncio.create_task(proc.stderr.read())
+        session = None
+        try:
+            ready = json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))
+            assert ready["event"] == "ready" and ready["common_resident"] and ready["restored"] and ready["checkpoint"] == checkpoint, ready
+            reader, writer = await asyncio.open_unix_connection(root / "pal.sock")
+            ids = count()
+            session = SocketSession(reader, writer, read_socket_message, lambda: f"checklist-{next(ids)}")
+            async def send(line):
+                identity = await session.send(line)
+                async def collect():
+                    return [frame async for frame in session.stream_response(identity)]
+                frames = await asyncio.wait_for(collect(), 30)
+                assert all(frame["request_id"] == identity for frame in frames)
+                return frames
+            for question in questions:
+                frames = await send(question)
+                assert frames[-1]["type"] == "llm_done", frames
+                assert "".join(frame.get("text", "") for frame in frames) == f"answer {len(seen)}"
+            assert (await send("/quit"))[-1]["type"] == "done"
+            assert json.loads(await asyncio.wait_for(proc.stdout.readline(), 30))["event"] == "closed"
+            assert await asyncio.wait_for(proc.wait(), 30) == 0
+        finally:
+            if session:
+                await session.aclose()
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+            stderr = (await errors).decode(errors="replace")
+            if proc.returncode or os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+                print(stderr)
+            if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1" and proc.returncode == 0:
+                assert "ERROR SUMMARY: 0 errors" in stderr
+
+    asyncio.run(run(("first private question", "second private question"), 1))
+    asyncio.run(run(("third private question",), 7))
+    assert len(seen) == 3
+    final = open_resident_journal(root, read_only=True).read()
+    assert final["sequence"] == 10 and final["modules"]["checklist"] == old["modules"]["checklist"]
+    assert final["modules"]["execution"]["payload"]["logical_execution"]["sessions"]["pal:resident"]["current_user_turn"] == 3
+    # Both implementations carry the exact same authored checklist fact.
+    # The native warm R adds no second copy, and completed/private owner
+    # fields never reach the provider. The legacy full tool surface is
+    # intentionally not compared to the independent text-only native graph.
+    fact = "Pal runtime: Checklist: 2 unfinished steps.\n- private checklist note\n- second note"
+    for legacy_body, native_body in zip(prior, seen, strict=True):
+        for body in (legacy_body, native_body):
+            assert json.dumps(body).count(json.dumps(fact)[1:-1]) == 1, body["messages"]
+            assert "completed private note" not in json.dumps(body)
+        assert not native_body.get("tools")
+        assert "checklist_active" not in json.dumps(native_body)

@@ -31,6 +31,7 @@ struct Port {
   virtual PassiveOutcome<p::ModuleContribution> capture() = 0;
   virtual std::optional<PassiveModuleFault> finish_restore() = 0;
   virtual std::optional<PassiveModuleFault> record_user(std::string) { return {}; }
+  virtual PassiveOutcome<std::optional<ChecklistFacts>> checklist_facts() const { return std::optional<ChecklistFacts>{}; }
 };
 struct PreparedPort {
   virtual ~PreparedPort() = default;
@@ -60,6 +61,17 @@ public:
     auto installed = owner_.install(std::move(value));
     if(auto* failed = std::get_if<checklist::Failure>(&installed)) return checklist_fault(PassiveStage::install, *failed);
     return std::get<bool>(installed);
+  }
+  PassiveOutcome<std::optional<ChecklistFacts>> checklist_facts() const override {
+    auto observed = owner_.show();
+    if(auto* failed = std::get_if<checklist::Failure>(&observed)) return checklist_fault(PassiveStage::observe, *failed);
+    auto snapshot = std::get<std::optional<checklist::Snapshot>>(std::move(observed));
+    ChecklistFacts facts;
+    facts.active = snapshot.has_value();
+    if(snapshot)
+      for(auto& item : snapshot->plan)
+        if(item.status != checklist::Status::completed) facts.remaining.push_back(std::move(item.step));
+    return std::optional<ChecklistFacts>(std::move(facts));
   }
   // Checklist has no deferred references to other owner ports.
   std::optional<PassiveModuleFault> finish_restore() override { return {}; }
@@ -240,6 +252,18 @@ PassiveOutcome<std::unique_ptr<PassiveCheckpointModules>> PassiveCheckpointPlan:
     }
     if(auto fault = settle(transaction, std::move(step), std::move(refused))) return std::move(*fault);
   }
+}
+
+PassiveOutcome<std::optional<ChecklistFacts>> PassiveCheckpointModules::checklist_facts() const {
+  if(impl_->thread != std::this_thread::get_id()) return failure("checklist", PassiveStage::observe, tx::Code::wrong_owner);
+  for(auto const& slot : impl_->slots) {
+    if(slot.id != "checklist") continue;
+    if(!slot.owner) return failure(slot.id, PassiveStage::observe, tx::Code::invalid);
+    auto facts = slot.owner->checklist_facts();
+    if(auto* value = std::get_if<std::optional<ChecklistFacts>>(&facts); value && !*value) return failure(slot.id, PassiveStage::observe, tx::Code::invalid);
+    return facts;
+  }
+  return std::optional<ChecklistFacts>{};
 }
 
 std::optional<PassiveModuleFault> PassiveCheckpointModules::record_user(std::string turn) {
